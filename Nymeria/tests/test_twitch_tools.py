@@ -490,13 +490,40 @@ def test_timeout_resolves_user_and_posts_ban_body(monkeypatch):
         username="@BadUser", duration=9999, reason="spam", config=None
     )
 
-    assert "Timed out @BadUser for 1800s" in result  # clamped to 1800
+    assert "Timed out @BadUser for 9999s" in result
     call = [c for c in calls if c["url"] == f"{HELIX}/moderation/bans"][0]
     assert call["json_body"] == {
-        "data": {"user_id": "555", "duration": 1800, "reason": "spam"}
+        "data": {"user_id": "555", "duration": 9999, "reason": "spam"}
     }
     users = [c for c in calls if c["url"] == f"{HELIX}/users"]
     assert any((c["params"] or {}).get("login") == "baduser" for c in users)
+
+
+@pytest.mark.parametrize(
+    "asked, sent",
+    [
+        (14 * 24 * 3600, 1_209_600),  # two weeks, Twitch's own maximum, passes through
+        (3 * 24 * 3600, 3 * 24 * 3600),  # a long timeout is not cut to minutes
+        (10**9, 1_209_600),  # beyond the platform cap: capped, not refused by Helix
+        (0, 1),  # never 0, which some clients read as a permanent ban
+    ],
+)
+def test_timeout_spans_twitch_full_range_and_caps_at_two_weeks(monkeypatch, asked, sent):
+    from nymeria.tools import twitch as tools
+
+    _no_vault(monkeypatch)
+    _configure_env(monkeypatch)
+    calls = _mod_handler(
+        monkeypatch, {f"{HELIX}/moderation/bans": FakeResponse(200, {"data": [{}]})}
+    )
+
+    result = tools.twitch_timeout.func(
+        username="BadUser", duration=asked, reason="rude", config=None
+    )
+
+    assert f"Timed out BadUser for {sent}s" in result
+    call = [c for c in calls if c["url"] == f"{HELIX}/moderation/bans"][0]
+    assert call["json_body"]["data"]["duration"] == sent
 
 
 def test_delete_message_passes_message_id_param(monkeypatch):

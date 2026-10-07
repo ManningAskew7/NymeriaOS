@@ -511,13 +511,18 @@ minute of audio; Groq and a local faster-whisper are cheaper). Silence
 costs nothing. Chat still costs one agent turn per pulse; the transcript
 only makes those turns better informed.
 
-**Trust rule.** A `[STREAM]` line is untrusted input exactly like chat, and
-it confers NO authority: anything audible on the broadcast (game dialogue,
-a clip the streamer is watching, anyone in the room, a mistranscription)
-lands in it. The prompt header says so whenever a delivery carries stream
-lines, and the recommended prompt tells the agent that "the streamer said
-time him out" over audio is never a moderation instruction. Moderation
-tools are not on a chatter thread in any case.
+**Trust rule.** A `[STREAM]` line is untrusted input exactly like chat:
+anything audible on the broadcast (game dialogue, a clip the streamer is
+watching, anyone in the room, a donation or TTS alert read aloud, a
+mistranscription) lands in it. Whenever a delivery carries stream lines the
+prompt header warns that they may be mistranscribed and prove nothing about
+who spoke, but it does not rule on their authority: the thread's system
+prompt decides that. The recommended prompt below grants none ("the
+streamer said time him out" over audio is never a moderation instruction).
+A channel that wants the broadcaster to instruct the bot by voice can say
+so in its own prompt; keep the irreversible actions (bans) typed-only
+there, since any audio a viewer can put on stream can imitate the
+streamer. Moderation tools are not on a chatter thread in any case.
 
 Two more line kinds close the loop:
 
@@ -745,7 +750,7 @@ in the thread's `twitch_channel` binding, else `TWITCH_CHANNEL`.
 
 | Tool | Description |
 |------|-------------|
-| `twitch_timeout` | Timeout a user (1-1800 seconds) |
+| `twitch_timeout` | Timeout a user (1 s up to Twitch's 2-week maximum; longer is capped) |
 | `twitch_ban` | Permanently ban a user (security level SENSITIVE) |
 | `twitch_unban` | Lift a ban or timeout |
 | `twitch_warn` | Issue an official warning popup |

@@ -78,6 +78,9 @@ _HTTP_TIMEOUT = 30.0
 _CLIP_URL_BASE = CLIP_URL_BASE
 _HELIX_BASE_URL = "https://api.twitch.tv/helix"
 _TWITCH_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
+#: Helix "Ban User" accepts a timeout of 1 s to 1209600 s (2 weeks); a longer
+#: one is refused, so twitch_timeout caps at the platform maximum.
+TIMEOUT_MAX_SECONDS = 1_209_600
 
 # Twitch's public preview image of a live stream: the URL every channel page
 # embeds and the one Helix's ``thumbnail_url`` template names. Built from this
@@ -760,11 +763,12 @@ def twitch_timeout(
 
     Args:
         username: Twitch username to timeout.
-        duration: Timeout duration in seconds (1-1800, default 300 = 5 minutes).
+        duration: Timeout duration in seconds, from 1 up to Twitch's maximum of
+            1209600 (2 weeks); default 300 = 5 minutes. Longer values are capped.
         reason: Reason for the timeout.
     """
     try:
-        duration = max(1, min(1800, duration))
+        duration = max(1, min(TIMEOUT_MAX_SECONDS, duration))
         user_id = _resolve_user_id(username, tool_name="twitch_timeout", config=config)
         if not user_id:
             return f"[Error]: Could not find user '{username}'."
