@@ -324,12 +324,26 @@ def resolve_done_recurrence_anchor(item: Optional[TodoItem]) -> datetime:
     actually ran, so it does not move under the second writer.
 
     Both orderings then land the same slot, which is what a double-writer
-    design needs. Post-finalize: ``last_execution`` is day N, one interval is
-    day N+1, already the armed slot, so a late done is a no-op. Pre-finalize
-    (mid-turn): ``last_execution`` is still day N-1, one interval lands on day
-    N which is already past, and ``calculate_next_recurrence_time``'s
-    skip-forward normalizes it to day N+1. Idempotent by construction rather
-    than by luck.
+    design needs, because the ticker stamps ``last_execution`` with the
+    firing slot at FIRE START (``Ticker._execute_scheduled_todo``), not only
+    at finalize. Post-finalize: ``last_execution`` is day N, one interval is
+    day N+1, already the armed slot, so a late done is a no-op. Mid-turn:
+    ``last_execution`` is ALSO day N, so the done lands day N+1 directly.
+
+    Before Oct 2026 the mid-turn case still held day N-1 and leaned on
+    ``calculate_next_recurrence_time``'s skip-forward ("day N is already
+    past"). That only holds while day N-1 sits exactly on today's cadence.
+    When it sat later in the day than the firing slot (a DST re-anchor, a
+    manually moved time, a now-relative seed), one interval landed later the
+    SAME day, still in the future: a second fire minutes or hours after the
+    first, which finalize then stamped as ``last_execution``, so it repeated
+    every day. A done on a due slot the ticker has not fired (scheduler down)
+    still takes the old shape and is only safe on-cadence.
+
+    Callers resolve the anchor from the item as it stood BEFORE their own
+    writes: ``nym_todo`` can set ``scheduled_for`` in the same call that marks
+    done, and a never-run TODO would otherwise anchor on that just-written
+    time.
 
     Two anchor sources it deliberately tolerates:
 
@@ -337,11 +351,13 @@ def resolve_done_recurrence_anchor(item: Optional[TodoItem]) -> datetime:
       (a completion time, not a slot), but no recurring TODO with a usable
       recurrence can reach it. See the proof comment at that writer.
     - A resumed TODO (#154 / #247 auto-pause, or any explicit reschedule)
-      carries a ``last_execution`` older than its new ``scheduled_for``,
-      because the resume writes only the schedule. Advancing from the stale
-      slot is then more than one interval behind, so skip-forward still lands
-      the next FUTURE slot, keeping the original cadence rather than
-      re-anchoring on the operator's new time. It never skips an occurrence.
+      carries a ``last_execution`` older than its new ``scheduled_for`` until
+      that slot fires, because the resume writes only the schedule. A done
+      BEFORE then advances from the stale slot and skip-forward lands the
+      next future slot of the OLD cadence; once the new slot fires, the
+      fire-start stamp makes it the anchor and the series continues from
+      the operator's time (the ticker's own re-arm always did). Interim
+      until backlog #295's stored set time.
     """
     if item is not None:
         if item.last_execution is not None:

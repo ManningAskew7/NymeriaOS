@@ -1421,6 +1421,132 @@ def test_mid_run_done_advance_is_left_alone_by_finalize(
     assert abs(refreshed.last_execution.timestamp() - fire_time.timestamp()) < 1
 
 
+# ── A done marked during the fire turn advances from the FIRING slot ──────
+# The ticker stamps last_execution with the firing slot at fire start, so the
+# agent's mid-run done and the ticker's own re-arm advance from one slot.
+# Before Oct 2026 the stamp happened only at finalize: a mid-run done advanced
+# from the PREVIOUS slot, and when that sat later in the day than the firing
+# one (a DST re-anchor, a moved time, a now-relative seed) the TODO re-armed
+# later the SAME day and fired twice, every day (the mates' Discord instance
+# Oct 6-7; docker-dev after the Oct 4 Sydney DST change).
+
+# The mates' agent's exact call, every day of the incident.
+_DONE_WITH_SCHEDULE = {"status": "done", "scheduled_for": "1d", "recurrence": "1d"}
+
+
+def _fire_with_mid_run_todo_calls(
+    agent: FakeAgent, ticker: Ticker, monkeypatch, todo, calls: list[dict]
+) -> list[str]:
+    """Fire ``todo`` through the real ticker while the fake turn makes
+    ``calls`` (kwargs for the real ``nym_todo`` tool) mid-run, as an agent
+    closing its own TODO does. Returns the tool results."""
+    from nymeria.tools import todo as todo_tools
+
+    monkeypatch.setattr(todo_tools, "_todo_manager", agent.todo_manager)
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: agent._schedule_db)
+    results: list[str] = []
+
+    async def fake_astream(**kwargs):
+        config = {
+            "configurable": {"user_id": "owner", "thread_id": kwargs["thread_id"]}
+        }
+        for call in calls:
+            results.append(
+                todo_tools.nym_todo.func(todo_id=todo.id, config=config, **call)
+            )
+        yield {"type": "response", "content": "Still no new rate."}
+
+    agent.astream = fake_astream
+    ticker._execute_scheduled_todo(_indexed_entry(agent, todo))
+    assert len(results) == len(calls), "the fake turn never ran"
+    assert not [r for r in results if r.startswith("[Error]")], results
+    return results
+
+
+def _assert_one_fire_today(agent: FakeAgent, todo_id: str, slot: datetime) -> None:
+    """Re-armed to exactly tomorrow's slot, in the item AND the polled index,
+    with nothing left due before it."""
+    refreshed = agent.todo_manager.get_todo_by_id("owner", todo_id)
+    assert refreshed is not None
+    assert refreshed.scheduled_for == slot + timedelta(days=1)
+    assert refreshed.last_execution == slot
+    row = agent._schedule_db.get_entry(todo_id)
+    assert row is not None
+    assert row.scheduled_for == (slot + timedelta(days=1)).timestamp()
+    due_before_tomorrow = agent._schedule_db.get_due(
+        before=(slot + timedelta(hours=23)).timestamp()
+    )
+    assert todo_id not in [e.todo_id for e in due_before_tomorrow]
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [_DONE_WITH_SCHEDULE],
+        [{"scheduled_for": "1d"}, {"status": "done"}],
+        [{"status": "done"}],
+    ],
+    ids=["one-call", "rearm-then-done", "done-only"],
+)
+@pytest.mark.parametrize(
+    "prior_offset",
+    [timedelta(seconds=24.417446), timedelta(hours=1)],
+    ids=["seconds-later-seed", "dst-hour-later"],
+)
+def test_mid_run_done_never_rearms_a_second_fire_the_same_day(
+    tmp_path: Path, api_client_builder, monkeypatch, calls, prior_offset
+):
+    """The previous run sat later in the day than today's slot (yesterday
+    00:15:24 against 00:15:00; or 22:00 UTC against a DST re-anchored 21:00).
+    Marking today's fire done mid-run, in any call shape, re-arms tomorrow's
+    slot, not "previous run + 1 day", which is still ahead today. It also
+    heals the series: last_execution becomes today's real slot, so the
+    off-cadence history cannot re-seed tomorrow."""
+    agent = _agent(tmp_path, api_client_builder)
+    ticker = _make_ticker(agent)
+    slot = (datetime.now(timezone.utc) - timedelta(seconds=2)).replace(microsecond=0)
+    todo = _add_recurring_todo(
+        agent, task="Check the gold bar rate", scheduled_for=slot, recurrence="1d"
+    )
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        item = todo_list.get_item(todo.id)
+        assert item is not None
+        item.last_execution = slot - timedelta(days=1) + prior_offset
+
+    _fire_with_mid_run_todo_calls(agent, ticker, monkeypatch, todo, calls)
+
+    _assert_one_fire_today(agent, todo.id, slot)
+
+
+def test_first_fire_done_with_scheduled_for_keeps_the_cadence(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """The series' FIRST fire (no last_execution yet) closed with
+    done + scheduled_for="1d" re-arms exactly one interval after the slot
+    that fired. It used to anchor on the call's own now+1d and add a day on
+    top: the next day never fired and the series moved to a now-derived
+    time, the seed of the mates' double fires.
+
+    Teeth note: the end-to-end reproduction of that production call, closed
+    by two independent layers (the fire-start stamp, and the tool reading
+    its anchor before its own write), so it goes red only with BOTH removed
+    (verified by mutation). Each layer's own teeth live in the parametrized
+    test above and in test_todo_tool_scoping.py."""
+    agent = _agent(tmp_path, api_client_builder)
+    ticker = _make_ticker(agent)
+    slot = (datetime.now(timezone.utc) - timedelta(seconds=2)).replace(microsecond=0)
+    todo = _add_recurring_todo(
+        agent, task="Check the gold bar rate", scheduled_for=slot, recurrence="1d"
+    )
+    assert todo.last_execution is None
+
+    _fire_with_mid_run_todo_calls(
+        agent, ticker, monkeypatch, todo, [_DONE_WITH_SCHEDULE]
+    )
+
+    _assert_one_fire_today(agent, todo.id, slot)
+
+
 def test_retry_giveup_honors_mid_run_reschedule(
     tmp_path: Path, api_client_builder
 ):

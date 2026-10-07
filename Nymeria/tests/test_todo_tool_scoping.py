@@ -228,20 +228,22 @@ def test_nym_todo_recurring_done_before_ticker_rearm_lands_the_same_slot(
     tmp_path: Path,
     monkeypatch,
 ):
-    """The mid-turn ordering reaches the SAME slot as the late one.
+    """A done on a due slot whose ``last_execution`` is still day N-1.
 
-    Marking done during the scheduled turn leaves ``last_execution`` at day N-1
-    (the previous run stamped it) and ``scheduled_for`` at the day N slot that
-    is currently firing. Advancing from day N-1 lands on day N, which is already
-    past, so ``calculate_next_recurrence_time``'s skip-forward normalizes it to
-    day N+1: the same answer the post-finalize ordering gives, which is what
-    makes the two writers idempotent instead of additive.
+    This is the UNSTAMPED shape: the day N slot is due but the ticker has not
+    fired it (a fired turn now has ``last_execution`` = day N from fire
+    start; the full-ticker tests in test_todo_execution_guard.py pin that).
+    Advancing from an ON-cadence day N-1 lands on day N, already past, so
+    ``calculate_next_recurrence_time``'s skip-forward normalizes it to day
+    N+1, the same slot the late ordering reaches. Off-cadence history breaks
+    that normalization (one interval can land later the same day), which is
+    why the fired path no longer relies on it.
 
-    Teeth: this pins the advance HAPPENING in the mid-turn ordering (red if
-    the done-path stops rescheduling). It cannot discriminate the anchor
-    choice, because here both anchors land the same slot by design; the
-    late-done test above and the frozen-clock origin test in
-    test_api_todos_router.py carry that regression.
+    Teeth: this pins the advance HAPPENING (red if the done-path stops
+    rescheduling). It cannot discriminate the anchor choice, because here
+    both anchors land the same slot by design; the late-done test above and
+    the frozen-clock origin test in test_api_todos_router.py carry that
+    regression.
     """
     manager = TodoManager(tmp_path)
     monkeypatch.setattr(todo_tools, "_todo_manager", manager)
@@ -267,6 +269,48 @@ def test_nym_todo_recurring_done_before_ticker_rearm_lands_the_same_slot(
     assert updated.scheduled_for == day_n + timedelta(days=1)
     assert updated.last_execution == day_n - timedelta(days=1)
     assert _row_time(schedule_db, todo_id) == day_n + timedelta(days=1)
+
+
+def test_nym_todo_done_with_scheduled_for_advances_from_the_pre_call_slot(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """A done that also passes ``scheduled_for`` lands where a plain done does.
+
+    The series has never run (no ``last_execution``) and its slot is due, so
+    the occurrence being completed is the slot it held BEFORE this call. The
+    done-path used to resolve its anchor after ``update_item`` had applied
+    the call's own "1d" (now + 1 day), then add another interval on top: an
+    occurrence was skipped and the series moved to a now-derived, off-cadence
+    time. The explicit time itself is superseded by the recurrence advance.
+    A still-FUTURE slot is deliberately not pinned here: whether an early
+    done consumes a never-run series' first slot is open as backlog #396.
+    """
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+
+    slot = utc_now().replace(microsecond=0) - timedelta(minutes=3)
+    todo_id = _seed_rearmed_recurring(
+        manager, schedule_db, slot=slot, last_execution=None
+    )
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id,
+        status="done",
+        scheduled_for="1d",
+        recurrence="1d",
+        config=_config("thread-a"),
+    )
+
+    updated = manager.get_todos("owner").get_item(todo_id)
+    assert result.startswith(f"[Completed]: TODO {todo_id}")
+    assert "auto-rescheduled" in result
+    assert updated.status == TodoStatus.PENDING
+    assert updated.scheduled_for == slot + timedelta(days=1)
+    assert updated.last_execution == slot
+    assert _row_time(schedule_db, todo_id) == slot + timedelta(days=1)
 
 
 def test_nym_todo_done_on_paused_schedule_does_not_resume(

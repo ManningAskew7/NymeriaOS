@@ -2290,7 +2290,7 @@ class CommandBackendClient:
             _reschedule_recurring_done,
             _todo_to_response,
         )
-        from .todo_constants import validate_recurrence
+        from .todo_constants import resolve_done_recurrence_anchor, validate_recurrence
         from .todo_manager import TodoManager, TodoStatus
 
         target_user_id = self._checked_user_id(user_id)
@@ -2339,6 +2339,9 @@ class CommandBackendClient:
             item = todo_list.get_item(todo_id)
             if not item:
                 _raise_http_status(404, f"TODO '{todo_id}' not found")
+            # Read before this edit's own scheduled_for lands (see
+            # _reschedule_recurring_done).
+            done_anchor = resolve_done_recurrence_anchor(item)
             success = todo_list.update_item(
                 todo_id=todo_id,
                 task=patch.get("task"),
@@ -2355,7 +2358,9 @@ class CommandBackendClient:
             if status == TodoStatus.DONE:
                 updated = todo_list.get_item(todo_id)
                 if updated:
-                    _reschedule_recurring_done(todo_list, updated, todo_id)
+                    _reschedule_recurring_done(
+                        todo_list, updated, todo_id, anchor=done_anchor
+                    )
             updated_item = todo_list.get_item(todo_id)
         if updated_item is None:
             _raise_http_status(404, f"TODO '{todo_id}' not found after update")

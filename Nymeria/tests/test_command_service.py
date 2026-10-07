@@ -4237,6 +4237,37 @@ def test_update_todo_patches_and_clears_fields_in_the_store(
     assert stored.thread_id == "other-thread"
 
 
+def test_update_todo_done_with_a_schedule_advances_from_the_pre_edit_slot(
+    api_client_builder, tmp_path
+) -> None:
+    """`/todos edit <id> --status done --when 1d` (the in-process PATCH
+    twin) lands where a plain done does: the never-run series advances from
+    the slot it held before the edit, not from the edit's own now + 1 day
+    plus another day (one occurrence skipped, the series moved off its
+    time)."""
+    backend, settings = _todo_backend(api_client_builder, tmp_path)
+    todo_manager = TodoManager(settings.data_dir)
+    slot = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=3)
+    with todo_manager.atomic_update("owner") as todo_list:
+        item = todo_list.add_item(
+            "Check the gold bar rate",
+            scheduled_for=slot,
+            thread_id="t1",
+            created_by="user",
+            recurrence="1d",
+        )
+        assert item is not None
+    todo_id = item.id
+
+    run(backend.update_todo("owner", todo_id, status="done", scheduled_for="1d"))
+
+    stored = todo_manager.get_todos("owner").get_item(todo_id)
+    assert stored is not None
+    assert stored.status.value == "pending"
+    assert stored.scheduled_for == slot + timedelta(days=1)
+    assert stored.last_execution == slot
+
+
 def test_update_todo_rejects_a_bad_status_with_a_clean_400(
     api_client_builder, tmp_path
 ) -> None:

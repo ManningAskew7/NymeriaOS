@@ -133,16 +133,25 @@ def _advance_recurring_done(
     anchor_item,
     todo_id: str,
     recurrence: str,
+    *,
+    anchor: datetime,
 ) -> Optional[datetime]:
     """Reschedule a recurring TODO after a done transition.
 
-    Advances from the occurrence being completed (``anchor_item``, resolved by
-    the shared ``resolve_done_recurrence_anchor``) to the next recurrence time,
-    flips the item back to PENDING at that time, and stamps ``last_execution``.
-    Returns the new scheduled datetime, or ``None`` when the recurrence has no
-    further slot. The schedule-db sync stays caller-side: the nym_todo update
-    path and the MCP completion path branch differently around this reschedule,
-    so only the shared state mutation lives here.
+    Advances from ``anchor``, the occurrence being completed, to the next
+    recurrence time, flips the item back to PENDING at that time, and stamps
+    ``last_execution``. Returns the new scheduled datetime, or ``None`` when
+    the recurrence has no further slot. The schedule-db sync stays
+    caller-side: the nym_todo update path and the MCP completion path branch
+    differently around this reschedule, so only the shared state mutation
+    lives here.
+
+    ``anchor`` is required, and callers resolve it with the shared
+    ``resolve_done_recurrence_anchor`` from the item as it stood BEFORE their
+    own writes. nym_todo can write ``scheduled_for`` in the same call that
+    marks done; resolving afterwards anchored a never-run TODO on the time the
+    call had just written ("1d" from now) and added another interval on top,
+    skipping an occurrence and leaving the series off its cadence (Oct 2026).
 
     This used to read the schedule row and treat that as the anchor, which is
     exactly the row the ticker's own re-arm had already advanced; see
@@ -157,7 +166,6 @@ def _advance_recurring_done(
         # the pause intact; resume stays an explicit reschedule. Mirrors the
         # REST complete and /todos complete guards.
         return None
-    anchor = resolve_done_recurrence_anchor(anchor_item)
     existing_origin = anchor_item.recurrence_anchor if anchor_item else None
     rescheduled_time, origin_to_persist = compute_recurrence_reschedule(
         recurrence, anchor, existing_origin
@@ -201,8 +209,10 @@ def nym_todo(
     These are YOUR tasks. Scheduled TODOs auto-wake you to execute them.
     Use scheduled_for to prompt yourself at a specific time.
 
-    Recurring TODOs auto-reschedule when marked done; use nym_todo_delete or
-    clear_recurrence to stop them permanently.
+    Recurring TODOs auto-reschedule when marked done, to one interval after
+    the occurrence being completed; a scheduled_for passed in the same done
+    call is superseded by that advance, so leave it out. Use nym_todo_delete
+    or clear_recurrence to stop them permanently.
 
     A future scheduled_for, optionally with a recurrence, exempts a TODO from
     the staleness watchdog: use that to park a waiting TODO, and model a
@@ -374,6 +384,10 @@ def nym_todo(
         if not item:
             return _todo_not_found_for_thread(todo_id)
 
+        # The occurrence a done completes, read before update_item applies
+        # this call's own scheduled_for (see _advance_recurring_done).
+        done_anchor = resolve_done_recurrence_anchor(item)
+
         success = todo_list.update_item(
             todo_id,
             task=task,
@@ -393,7 +407,7 @@ def nym_todo(
             # Auto-reschedule recurring TODOs marked as done
             if todo_status == TodoStatus.DONE and item.recurrence:
                 rescheduled_time = _advance_recurring_done(
-                    todo_list, item, todo_id, item.recurrence
+                    todo_list, item, todo_id, item.recurrence, anchor=done_anchor
                 )
                 if rescheduled_time:
                     item = todo_list.get_item(todo_id)
@@ -491,6 +505,7 @@ def _todo_complete_internal(
 
         task_name = item.task
         has_recurrence = item.recurrence
+        done_anchor = resolve_done_recurrence_anchor(item)
         success = todo_list.complete_item(todo_id)
         if success:
             logger.info(f"TODO completed for user {user_id}: {todo_id}")
@@ -498,7 +513,7 @@ def _todo_complete_internal(
             # Auto-reschedule recurring TODOs
             if has_recurrence:
                 rescheduled_time = _advance_recurring_done(
-                    todo_list, item, todo_id, has_recurrence
+                    todo_list, item, todo_id, has_recurrence, anchor=done_anchor
                 )
 
             # Sync schedule database

@@ -268,8 +268,9 @@ fire turn wins over the post-run automation**. The ticker never touches
 `scheduled_for` while a run is in flight, so at finalize time any difference
 from the slot that fired, including None from a mid-run `clear_schedule`,
 proves a deliberate write (the run's own `nym_todo` re-arm, a GUI/REST edit,
-or the done-path advance). The ticker then skips the re-arm/clear, stamps
-`last_execution` with the slot that actually ran, returns its own fire-start
+or the done-path advance). The ticker then skips the re-arm/clear, re-stamps
+`last_execution` with the slot that actually ran (already stamped at fire
+start, see below), returns its own fire-start
 IN_PROGRESS to PENDING (a lifecycle write, not agent intent; any other
 status the run set is preserved), and re-syncs the schedule row from the
 item, so a mid-run re-arm to a time already past fires on the next poll
@@ -295,30 +296,40 @@ complete / PATCH-to-done endpoints, `/todos complete`). The ticker re-arm
 anchors on its own poll-time snapshot of the slot it just ran; every done-path
 anchors on the OCCURRENCE being completed via the shared
 `core/todo_constants.resolve_done_recurrence_anchor` (`last_execution`, else
-`scheduled_for`, else now). Neither trusts whatever the schedule row happens
-to say at write time, and both land the same slot: a "done" during
-the scheduled turn moves `scheduled_for` off the fired slot, so the guard
-above makes finalize honor it rather than rewrite the same value, and a
-"done" minutes after the ticker already re-armed is a no-op.
+`scheduled_for`, else now), read from the item as it stood BEFORE the call's
+own writes. The ticker stamps `last_execution` with the firing slot at FIRE
+START, so a "done" during the scheduled turn advances from the same slot as
+the ticker's own re-arm (the guard above then makes finalize honor it), and a
+"done" minutes after the ticker already re-armed is a no-op. A
+`scheduled_for` passed in the same done call is superseded by the advance.
 Anchoring on the current row instead advanced twice and silently dropped the
 following occurrence, which is what skipped five daily reminders in production
-before 2026-08-26.
+before 2026-08-26. Before 2026-10-07 the stamp happened only at finalize, so a
+mid-run done advanced from the PREVIOUS slot; when that sat later in the day
+than the firing one (a DST re-anchor, a moved time, a now-relative seed) it
+re-armed later the SAME day, finalize stamped that phantom slot, and the TODO
+fired twice every day. Reading the anchor after the call's own write also let
+a series' first done (`scheduled_for="1d"` plus `done`) skip a day.
 
 One cadence consequence of honoring mid-run re-arms: fixed-duration
 recurrence advances from the last FIRED slot, so a chain of re-arms
 (13:00 fires, re-arms 13:38, 13:38 fires, ...) re-anchors the daily slot on
-wherever the chain ends unless it ends in a "done" (whose anchor restores
-the original cadence) or an explicit re-arm to the original time. A stable
-cadence anchor for fixed durations is an open design question (backlog
-#295).
+wherever the chain ends, a "done" included (the follow-up wake is the
+firing slot), unless the agent re-arms to the original time explicitly.
+Before 2026-10-07 a done restored 13:00 for one day and then seeded the
+daily double fire above. The agreed fix is a stored set time for every
+interval (backlog #295): `scheduled_for` with `recurrence` sets the series,
+`scheduled_for` alone moves only the next wake.
 
-Two consequences of the occurrence anchor are deliberate. Marking a recurring
+Two consequences of the occurrence anchor. Deliberate: marking a recurring
 TODO done EARLY (before the armed slot fires) does not consume that
 occurrence: the item returns to pending at the already-armed slot, so the
-worst case is a redundant reminder, never a silently skipped one. And a
-one-off `scheduled_for` edit defers only that occurrence: the next completion
-returns the series to its origin cadence, which is also what keeps a #154
-resume from re-anchoring the whole series on the resume time. Completing a
+worst case is a redundant reminder, never a silently skipped one (a series
+that has never fired is the exception, backlog #396). Interim: a
+`scheduled_for` edit currently MOVES the series once that slot fires (the
+ticker's re-arm and a done both advance from the fired slot), and so does a
+#154 resume at an arbitrary time; #295's set-time model makes a lone
+`scheduled_for` edit a one-off deferral again. Completing a
 #154-paused TODO never re-arms it on any path: resume stays an explicit
 reschedule.
 
@@ -657,7 +668,12 @@ behaviour until edited or recreated.
 
 **Risk:** Daylight saving time transitions could cause missed or double executions.
 
-**Current Behavior:** All times stored as UTC timestamps.
+**Current Behavior:** All times stored as UTC timestamps. Fixed-duration
+recurrence is exact UTC arithmetic (`1d` is 24 hours), so a daily TODO keeps
+its UTC time and its LOCAL time shifts by an hour across a DST change
+(backlog #487). Moving a series back to its local time is a `scheduled_for`
+edit; the same-day double fire that edit used to cause was fixed 2026-10-07
+(the fire-start stamp above).
 
 **Mitigation:** Using UTC internally avoids most DST issues, but display in `USER_TIMEZONE` may show unexpected values during transitions.
 

@@ -1740,8 +1740,7 @@ class Ticker:
         logger.info(f"Executing scheduled TODO {todo.id} for user {entry.user_id}: {todo.task[:50]}...")
 
         try:
-            with self.todo_manager.atomic_update(entry.user_id) as todo_list:
-                todo_list.update_item(todo.id, status=TodoStatus.IN_PROGRESS)
+            self._mark_fire_started(entry, todo.id)
         except Exception:
             self._release_execution_marker(todo.id, entry.user_id)
             raise
@@ -1795,6 +1794,23 @@ class Ticker:
     # ------------------------------------------------------------------
     # Helpers for _execute_scheduled_todo
     # ------------------------------------------------------------------
+
+    def _mark_fire_started(self, entry: ScheduledTodoEntry, todo_id: str) -> None:
+        """Flip the TODO to IN_PROGRESS and stamp the firing slot.
+
+        ``last_execution`` is stamped BEFORE the turn runs, so a done the
+        agent marks mid-run advances from the same slot as this ticker's own
+        re-arm (``resolve_done_recurrence_anchor`` carries the Oct 2026
+        double-fire incident this closes). Retries re-fire the same slot, so
+        the stamp is idempotent across attempts.
+        """
+        with self.todo_manager.atomic_update(entry.user_id) as todo_list:
+            todo_list.update_item(todo_id, status=TodoStatus.IN_PROGRESS)
+            item = todo_list.get_item(todo_id)
+            if item is not None:
+                item.last_execution = datetime.fromtimestamp(
+                    entry.scheduled_for, timezone.utc
+                )
 
     def _execute_workflow_todo(
         self, entry: ScheduledTodoEntry, todo, thread_id: str
@@ -2067,10 +2083,10 @@ class Ticker:
             # Same contract as _handle_recurrence's honored branch: a
             # schedule write made during the run (the agent's own re-arm, a
             # REST/GUI edit) wins over the automatic +10min backoff, and the
-            # notes it may have set stay untouched. No last_execution stamp
-            # here: the occurrence did not complete, matching the normal
-            # backoff branch. The row re-sync is the same JSON-authority
-            # belt as the other honored branch.
+            # notes it may have set stay untouched. No further
+            # last_execution write here: the fire-start stamp already names
+            # this slot, matching the normal backoff branch. The row re-sync
+            # is the same JSON-authority belt as the other honored branch.
             self.todo_manager.sync_schedule_to_db(
                 entry.user_id, todo.id, self.schedule_db
             )
@@ -2258,8 +2274,9 @@ class Ticker:
         silently destroying mid-run re-arms ("remind me again in 35 min") on
         recurring TODOs and clearing the documented self-rescheduling-watcher
         pattern for non-recurring ones. When honoring, ``last_execution`` is
-        stamped with the slot that actually ran (the done-anchor invariant,
-        ``resolve_done_recurrence_anchor``), the ticker's own fire-start
+        re-stamped with the slot that actually ran (the done-anchor
+        invariant, ``resolve_done_recurrence_anchor``; fire start already
+        stamped it, so this is a belt), the ticker's own fire-start
         IN_PROGRESS returns to PENDING (a lifecycle write, not agent intent;
         any other status the run set is preserved), and the schedule DB row
         is re-synced from the JSON, so a mid-run re-arm to a time already

@@ -58,6 +58,8 @@ def _reschedule_recurring_done(
     todo_list: TodoList,
     item: TodoItem,
     todo_id: str,
+    *,
+    anchor: datetime,
 ) -> None:
     """Roll a just-completed recurring TODO forward to its next occurrence.
 
@@ -68,9 +70,13 @@ def _reschedule_recurring_done(
     the same object ``item`` references, so the caller's reference is updated in
     place.
 
-    The anchor is the shared ``resolve_done_recurrence_anchor``: the occurrence
-    being completed, NOT this row's current ``scheduled_for``, which the
-    ticker's own re-arm may already have moved past it.
+    ``anchor`` is the occurrence being completed, resolved by the caller with
+    the shared ``resolve_done_recurrence_anchor`` from the item as it stood
+    BEFORE the request's own writes: a PATCH that sets ``scheduled_for`` and
+    ``status=done`` together would otherwise anchor a never-run series on the
+    time it just wrote and skip an occurrence. It is NOT this row's current
+    ``scheduled_for``, which the ticker's own re-arm may already have moved
+    past it.
     """
     if not item.recurrence:
         return
@@ -81,7 +87,7 @@ def _reschedule_recurring_done(
         # pause marker and the failure streak). The TODO completes as done
         # with the pause intact; resume stays an explicit reschedule.
         return
-    recurrence_anchor = resolve_done_recurrence_anchor(item)
+    recurrence_anchor = anchor
     next_execution, origin_to_persist = compute_recurrence_reschedule(
         item.recurrence, recurrence_anchor, item.recurrence_anchor
     )
@@ -375,6 +381,9 @@ def create_todos_router(
 
             _raise_if_todo_executing(schedule_db, todo_id, user_id, settings)
 
+            # The occurrence a done completes, read before this request's own
+            # scheduled_for lands (see _reschedule_recurring_done).
+            done_anchor = resolve_done_recurrence_anchor(item)
             success = todo_list.update_item(
                 todo_id=todo_id,
                 task=request.task,
@@ -397,7 +406,9 @@ def create_todos_router(
             if status == TodoStatus.DONE:
                 updated = todo_list.get_item(todo_id)
                 if updated:
-                    _reschedule_recurring_done(todo_list, updated, todo_id)
+                    _reschedule_recurring_done(
+                        todo_list, updated, todo_id, anchor=done_anchor
+                    )
 
             # Re-fetch the updated item (still in memory)
             updated_item = todo_list.get_item(todo_id)
@@ -485,6 +496,7 @@ def create_todos_router(
             _raise_if_todo_executing(schedule_db, todo_id, user_id, settings)
 
             has_recurrence = item.recurrence
+            done_anchor = resolve_done_recurrence_anchor(item)
             success = todo_list.complete_item(todo_id)
             if not success:
                 raise HTTPException(
@@ -494,7 +506,9 @@ def create_todos_router(
 
             # Auto-reschedule recurring TODOs
             if has_recurrence:
-                _reschedule_recurring_done(todo_list, item, todo_id)
+                _reschedule_recurring_done(
+                    todo_list, item, todo_id, anchor=done_anchor
+                )
 
             # Re-fetch the updated item
             item = todo_list.get_item(todo_id)
