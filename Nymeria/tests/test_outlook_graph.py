@@ -564,3 +564,32 @@ def test_resolve_targets_conversation_cap_is_judged_before_the_deleted_filter(mo
     assert ok is False
     assert err.startswith("Conversation 'big...' has more than 50 messages; the limit is 50 per call.")
     assert len(calls) == 1  # refused before the Deleted Items lookup
+
+
+# ---------------------------------------------------------------------------
+# MICROSOFT_TENANT_ID: refresh posts to the tenant's token endpoint (2026-10-08)
+# ---------------------------------------------------------------------------
+
+
+def test_refresh_token_grant_posts_to_the_tenant_token_endpoint(monkeypatch):
+    """A single-tenant app registration 400s the /common endpoint, so the
+    refresh must follow MICROSOFT_TENANT_ID at CALL time (an env reload applies
+    without a restart); unset, it posts to the module's /common ``TOKEN_URL``."""
+    seen = []
+
+    def _handler(method, url, **kw):
+        seen.append(url)
+        return _resp(200, {"access_token": "at", "refresh_token": "rt", "expires_in": 3600})
+
+    _stub_policy_client(monkeypatch, _handler)
+
+    monkeypatch.delenv("MICROSOFT_TENANT_ID", raising=False)
+    status, body, detail = og.refresh_token_grant("rt0", client_id="cid", scope="offline_access")
+    assert (status, detail) == (200, "") and body["access_token"] == "at"
+    assert seen[-1] == og.TOKEN_URL == "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", "1337dbd8-c8ff-41b5-89e4-7656118e66a0")
+    og.refresh_token_grant("rt0", client_id="cid", scope="offline_access")
+    assert seen[-1] == (
+        "https://login.microsoftonline.com/1337dbd8-c8ff-41b5-89e4-7656118e66a0/oauth2/v2.0/token"
+    )

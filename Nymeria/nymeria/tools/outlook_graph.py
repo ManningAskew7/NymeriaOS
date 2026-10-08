@@ -11,9 +11,10 @@ Tokens are minted by ``request_credential(provider="outlook", kind="oauth")``
 and live in the vault; legacy ``microsoft.json`` files are still honoured via
 :func:`auth_cache_utils.resolve_oauth_cache`.
 
-Egress: both hosts this module reaches are module constants
-(``MICROSOFT_TOKEN_URI`` and ``GRAPH_BASE``); a caller only ever supplies a
-PATH segment, never a host. ``tests/test_service_integration_egress.py``
+Egress: both hosts this module reaches are fixed (the login host behind
+``MICROSOFT_TOKEN_URI`` and ``GRAPH_BASE``); a caller only ever supplies a
+PATH segment, never a host. ``MICROSOFT_TENANT_ID`` swaps the token endpoint's
+tenant segment through the registry (``_token_url``), never its host. ``tests/test_service_integration_egress.py``
 declares that carve-out for this file.
 """
 
@@ -42,6 +43,13 @@ GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 # secret. Still a destination worth pinning, and a second literal would be a
 # second place to drift.
 TOKEN_URL = MICROSOFT_TOKEN_URI
+
+
+def _token_url() -> str:
+    """The token endpoint for THIS call: the registry's, which follows ``MICROSOFT_TENANT_ID``."""
+    descriptor = get_oauth_provider("outlook")
+    return descriptor.token_uri if descriptor is not None else TOKEN_URL
+
 
 # Legacy Microsoft token cache filename (device-code flow, pre-vault).
 OUTLOOK_CACHE_FILENAME = "microsoft.json"
@@ -224,7 +232,7 @@ def try_complete_pending_auth(user_id: str) -> bool:
     try:
         with _http_client(timeout=10) as client:
             response = client.post(
-                TOKEN_URL,
+                _token_url(),
                 data={
                     "client_id": _client_id(),
                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
@@ -308,7 +316,7 @@ def refresh_token_grant(
     """
     with _http_client(timeout=timeout) as client:
         response = client.post(
-            TOKEN_URL,
+            _token_url(),
             data={
                 "client_id": client_id,
                 "grant_type": "refresh_token",

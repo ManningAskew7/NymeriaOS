@@ -21,8 +21,13 @@ either ``NYMERIA_PUBLIC_URL`` or the agent passing ``use_localhost=True``;
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import logging
+import os
+import re
+from dataclasses import dataclass, field, replace
 from typing import Callable, Literal, Optional
+
+logger = logging.getLogger(__name__)
 
 
 OAuthFlow = Literal["auth_code", "device_code"]
@@ -33,7 +38,11 @@ _GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 # Public, unlike its `_GOOGLE_*` siblings: see the note beside `__all__`.
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
-_MICROSOFT_AUTHORITY = "https://login.microsoftonline.com/common"
+_MICROSOFT_LOGIN_HOST = "https://login.microsoftonline.com"
+# The seed authority. A tenant-specific one (``MICROSOFT_TENANT_ID``) is
+# substituted at lookup time by ``get_oauth_provider`` / ``list_oauth_providers``;
+# the seed descriptors and this constant always carry ``/common``.
+_MICROSOFT_AUTHORITY = f"{_MICROSOFT_LOGIN_HOST}/common"
 _MICROSOFT_AUTH_URI = f"{_MICROSOFT_AUTHORITY}/oauth2/v2.0/authorize"
 MICROSOFT_TOKEN_URI = f"{_MICROSOFT_AUTHORITY}/oauth2/v2.0/token"
 _MICROSOFT_DEVICE_CODE_URI = f"{_MICROSOFT_AUTHORITY}/oauth2/v2.0/devicecode"
@@ -343,16 +352,70 @@ OAUTH_PROVIDERS: dict[str, OAuthProviderDescriptor] = {
 }
 
 
+# A tenant id (GUID), a verified domain, or one of Entra's aliases
+# (``organizations``, ``consumers``). It becomes ONE path segment of the login
+# host, so anything outside this charset is refused rather than URL-encoded.
+_MICROSOFT_TENANT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$")
+_warned_tenants: set[str] = set()
+
+
+def microsoft_tenant() -> str:
+    """The Entra authority segment: ``MICROSOFT_TENANT_ID`` or ``common``.
+
+    Read from the process environment at call time (not import), like
+    ``MICROSOFT_MCP_CLIENT_ID``: an env-file edit followed by
+    ``POST /settings/reload`` applies without a restart (neither is a Settings
+    field, so ``/env set`` does not cover them). A single-tenant Azure app registration rejects the ``/common`` authority
+    (AADSTS50194), which is what this setting exists for. A malformed value is
+    ignored with one warning per value: the host never changes, and Entra would
+    only 400 a bad segment anyway.
+    """
+    raw = (os.environ.get("MICROSOFT_TENANT_ID") or "").strip()
+    if not raw:
+        return "common"
+    if not _MICROSOFT_TENANT_RE.match(raw):
+        if raw not in _warned_tenants:
+            _warned_tenants.add(raw)
+            logger.warning(
+                "MICROSOFT_TENANT_ID %r is not a tenant id, domain or Entra alias; "
+                "using the /common authority",
+                raw,
+            )
+        return "common"
+    return raw
+
+
+def _with_microsoft_tenant(descriptor: OAuthProviderDescriptor) -> OAuthProviderDescriptor:
+    """Rebase a Microsoft descriptor's three login endpoints onto the configured tenant."""
+    if not descriptor.token_uri.startswith(f"{_MICROSOFT_AUTHORITY}/"):
+        return descriptor
+    tenant = microsoft_tenant()
+    if tenant == "common":
+        return descriptor
+    authority = f"{_MICROSOFT_LOGIN_HOST}/{tenant}"
+    return replace(
+        descriptor,
+        auth_uri=f"{authority}/oauth2/v2.0/authorize",
+        token_uri=f"{authority}/oauth2/v2.0/token",
+        device_authorization_uri=f"{authority}/oauth2/v2.0/devicecode",
+    )
+
+
 def get_oauth_provider(provider_id: str | None) -> Optional[OAuthProviderDescriptor]:
-    """Return the descriptor for ``provider_id`` (case-insensitive), or ``None``."""
+    """Return the descriptor for ``provider_id`` (case-insensitive), or ``None``.
+
+    Microsoft descriptors come back on the ``MICROSOFT_TENANT_ID`` authority
+    when one is set; ``OAUTH_PROVIDERS`` itself always holds the ``/common`` seed.
+    """
     if not provider_id:
         return None
-    return OAUTH_PROVIDERS.get(provider_id.strip().lower())
+    descriptor = OAUTH_PROVIDERS.get(provider_id.strip().lower())
+    return _with_microsoft_tenant(descriptor) if descriptor is not None else None
 
 
 def list_oauth_providers() -> list[OAuthProviderDescriptor]:
-    """Return all registered OAuth providers in registration order."""
-    return list(OAUTH_PROVIDERS.values())
+    """Return all registered OAuth providers in registration order (tenant applied)."""
+    return [_with_microsoft_tenant(d) for d in OAUTH_PROVIDERS.values()]
 
 
 def is_known_oauth_provider(provider_id: str | None) -> bool:

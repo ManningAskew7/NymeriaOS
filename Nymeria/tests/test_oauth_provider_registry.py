@@ -191,3 +191,84 @@ def test_token_endpoint_consumers_take_the_registry_value_verbatim():
     # Legacy cache filenames can still produce an unregistered Google-family id.
     assert _resolve_provider_token_uri("google_unknown_future") == GOOGLE_TOKEN_URI
     assert _resolve_provider_token_uri("some_other_vendor") == ""
+
+
+# ---------------------------------------------------------------------------
+# MICROSOFT_TENANT_ID: the authority follows the operator's tenant (2026-10-08)
+# ---------------------------------------------------------------------------
+
+_MS_COMMON = "https://login.microsoftonline.com/common"
+
+
+def _microsoft_uris(descriptor):
+    return (descriptor.auth_uri, descriptor.token_uri, descriptor.device_authorization_uri)
+
+
+def test_outlook_authority_is_common_when_no_tenant_is_set(monkeypatch):
+    monkeypatch.delenv("MICROSOFT_TENANT_ID", raising=False)
+    assert _microsoft_uris(get_oauth_provider("outlook")) == (
+        f"{_MS_COMMON}/oauth2/v2.0/authorize",
+        f"{_MS_COMMON}/oauth2/v2.0/token",
+        f"{_MS_COMMON}/oauth2/v2.0/devicecode",
+    )
+    # Blank counts as unset.
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", "   ")
+    assert get_oauth_provider("outlook").token_uri == f"{_MS_COMMON}/oauth2/v2.0/token"
+
+
+@pytest.mark.parametrize(
+    "tenant",
+    ["1337dbd8-c8ff-41b5-89e4-7656118e66a0", "contoso.onmicrosoft.com", "organizations"],
+)
+def test_outlook_authority_follows_microsoft_tenant_id(monkeypatch, tenant):
+    """A single-tenant app registration rejects /common (AADSTS50194), so every
+    Microsoft endpoint, the listing, and the refresh resolver must agree on the
+    tenant; the raw seed stays /common."""
+    from nymeria.tools.auth_cache_utils import _resolve_provider_token_uri
+
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", tenant)
+    authority = f"https://login.microsoftonline.com/{tenant}"
+    expected = (
+        f"{authority}/oauth2/v2.0/authorize",
+        f"{authority}/oauth2/v2.0/token",
+        f"{authority}/oauth2/v2.0/devicecode",
+    )
+    assert _microsoft_uris(get_oauth_provider("outlook")) == expected
+    assert _microsoft_uris(get_oauth_provider("Outlook")) == expected
+    listed = next(d for d in list_oauth_providers() if d.provider_id == "outlook")
+    assert _microsoft_uris(listed) == expected
+    assert _resolve_provider_token_uri("outlook") == expected[1]
+    assert OAUTH_PROVIDERS["outlook"].token_uri == f"{_MS_COMMON}/oauth2/v2.0/token"
+    # Everything else on the descriptor is untouched.
+    assert get_oauth_provider("outlook").userinfo_uri == OAUTH_PROVIDERS["outlook"].userinfo_uri
+    assert get_oauth_provider("outlook").scopes == OAUTH_PROVIDERS["outlook"].scopes
+
+
+def test_microsoft_tenant_id_never_touches_google(monkeypatch):
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", "contoso.onmicrosoft.com")
+    assert get_oauth_provider("google_gmail") == OAUTH_PROVIDERS["google_gmail"]
+    assert get_oauth_provider("google_gmail").token_uri == GOOGLE_TOKEN_URI
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["evil.example/..", "a b", "/common", "tenant?x=1", "-leading", "x" * 129, "common/../other"],
+)
+def test_malformed_microsoft_tenant_id_falls_back_to_common_and_warns(monkeypatch, caplog, bad):
+    """The tenant is one path segment of the login host: anything that could
+    reshape the URL is refused, the /common seed is used, and the operator is
+    told once."""
+    import logging
+
+    from nymeria.config import oauth_providers as reg
+
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", bad)
+    monkeypatch.setattr(reg, "_warned_tenants", set())
+    with caplog.at_level(logging.WARNING, logger="nymeria.config.oauth_providers"):
+        first = get_oauth_provider("outlook")
+        second = get_oauth_provider("outlook")
+    assert _microsoft_uris(first) == _microsoft_uris(OAUTH_PROVIDERS["outlook"])
+    assert second == first
+    warnings = [r for r in caplog.records if "MICROSOFT_TENANT_ID" in r.getMessage()]
+    assert len(warnings) == 1, "exactly one warning per bad value, not one per lookup"
+    assert "/common" in warnings[0].getMessage()

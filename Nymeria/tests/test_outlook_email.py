@@ -480,3 +480,27 @@ def test_try_complete_pending_auth_posts_to_bare_token_url(monkeypatch):
 
     assert oe.try_complete_pending_auth("u1") is False
     assert posted["url"] == oe.TOKEN_URL
+
+
+def test_try_complete_pending_auth_posts_to_the_tenant_token_url(monkeypatch):
+    """The legacy device-code exchange follows MICROSOFT_TENANT_ID too: a
+    single-tenant app registration 400s the /common endpoint (2026-10-08)."""
+    monkeypatch.setattr(
+        og.auth_utils,
+        "load_token_cache",
+        lambda *a, **k: {
+            "pending_auth": {"device_code": "dc-1", "expires_at": time.time() + 100}
+        },
+    )
+    posted = {}
+
+    def _fake_post(url, **kwargs):
+        posted["url"] = url
+        return SimpleNamespace(status_code=400)
+
+    _stub_policy_client(monkeypatch, og, post=_fake_post)
+    monkeypatch.setenv("MICROSOFT_TENANT_ID", "contoso.onmicrosoft.com")
+
+    assert oe.try_complete_pending_auth("u1") is False
+    assert posted["url"] == "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token"
+    assert posted["url"] != oe.TOKEN_URL
