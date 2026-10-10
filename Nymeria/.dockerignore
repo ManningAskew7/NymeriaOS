@@ -75,11 +75,14 @@ docs/
 *.md
 !requirements*.txt
 
-# Development files
-.env.example
-.env.docker
-.env.docker.*
-.env.docker.example
+# Secrets and local config. Every one of these is bind-mounted or env-loaded
+# at runtime, never needed at build time; baked in, they sit readable under
+# /app, outside the data dir the file tools' credential denylist guards.
+# .env.* covers .env.docker*, per-bot files like .env.twitch-chatter, and the
+# tracked *.example templates (not needed in the image either).
+.env.*
+google_credentials.json*
+firebase-service-account.json*
 # A leftover local-install config would bake into the image (secrets included)
 # and load inside the container with override=True.
 config.env
