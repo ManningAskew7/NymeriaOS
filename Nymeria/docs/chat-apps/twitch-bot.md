@@ -502,8 +502,13 @@ backoff | stt_paused | error` and the heartbeat details carry `listener`
 and `listener_error`. Health is never affected by the listener. The
 single-container image (`Dockerfile.single`) carries the Discord,
 Telegram, and Slack SDKs but not the Twitch extra (its listener alone adds
-about 120 MB), so that shape runs no Twitch bot; the compose stack's slim and
-full images and a native install with `nymeriaos[twitch]` can.
+about 120 MB), so that shape runs no Twitch bot as built; the compose stack's
+slim and full images and a native install with `nymeriaos[twitch]` can. To
+give a single-container deployment a bot, build a small image `FROM` it that
+pip-installs the `twitch` extra's three packages (twitchio, streamlink, av,
+at the extra's version ranges) and run `run.py twitch-bot` from that image as
+a second container beside the app, pointed at it with `--api-url` and
+reading the app's `SLIM_SERVICE_TOKEN.txt` from the shared data volume.
 
 Cost: one STT request per voiced window, so roughly 200 to 300 requests
 per talkative hour at 12 s windows (OpenAI's transcribe pricing is per
