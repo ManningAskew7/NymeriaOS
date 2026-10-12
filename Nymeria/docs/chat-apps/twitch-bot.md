@@ -783,6 +783,10 @@ unified `channel.moderate` v2 subscription first (needs
 `moderator:read:warnings` among others), falling back to individual
 `channel.ban` / `channel.unban` / `channel.chat.message_delete`
 subscriptions. Failures are non-fatal: the bot works without mod awareness.
+A 403 on the v2 subscription at boot means the bot token was issued without
+the full moderator:read set (an older token): bans, timeouts, unbans, and
+deletes still arrive through the fallback, but warnings and timeout
+removals do not until the bot token is re-issued (section 3).
 
 AutoMod holds ride separate `automod.message.hold` / `automod.message.update`
 v2 subscriptions on the bot token (`moderator:manage:automod`). A held
