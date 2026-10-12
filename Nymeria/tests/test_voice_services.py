@@ -281,6 +281,104 @@ def test_stt_service_passes_multipart_fields(fake_http):
     assert req["data"] == {"model": "whisper-1", "language": "en"}
 
 
+def _diarize(fake_http, payload, **call_kwargs):
+    """Run STTService.transcribe_segments against a canned JSON response."""
+
+    class _JsonResponse(_FakeResponse):
+        def json(self) -> dict[str, Any]:
+            return payload
+
+    async def post(self, url, **kwargs):
+        _FakeAsyncClient.captured.append({"url": url, **kwargs})
+        return _JsonResponse()
+
+    stt = STTService("http://x/v1", "k", "gpt-4o-transcribe-diarize", language="en")
+    _FakeAsyncClient.post = post  # type: ignore[method-assign]
+    try:
+        return asyncio.run(stt.transcribe_segments(b"wav", "window.wav", "audio/wav", **call_kwargs))
+    finally:
+        del _FakeAsyncClient.post
+
+
+def test_diarized_request_carries_paired_speaker_references_and_parses_segments(fake_http):
+    segments = _diarize(
+        fake_http,
+        {
+            "text": "hi chat hello",
+            "segments": [
+                {"speaker": "Silk", "start": 0.4, "end": 1.9, "text": " hi chat "},
+                {"speaker": "A", "start": "2.5", "end": 3.0, "text": "hello"},
+                {"speaker": "B", "start": 4.0, "end": 4.2, "text": "   "},  # empty: dropped
+                {"speaker": " C ", "start": "soon", "text": "no time"},  # bad start: None
+                "not a segment",
+            ],
+        },
+        known_speakers=[voice.KnownSpeaker("Silk", b"RIFFsilk"), voice.KnownSpeaker("Bob", b"RIFFbob")],
+    )
+    req = fake_http[0]
+    assert req["url"] == "http://x/v1/audio/transcriptions"
+    assert req["files"]["file"] == ("window.wav", b"wav", "audio/wav")
+    assert req["data"] == {
+        "model": "gpt-4o-transcribe-diarize",
+        "response_format": "diarized_json",
+        "chunking_strategy": "auto",
+        "language": "en",
+        # Names and references pair by position; references are WAV data URLs.
+        "known_speaker_names[]": ["Silk", "Bob"],
+        "known_speaker_references[]": [
+            "data:audio/wav;base64,UklGRnNpbGs=",
+            "data:audio/wav;base64,UklGRmJvYg==",
+        ],
+    }
+    assert segments == [
+        voice.SpeechSegment("Silk", "hi chat", 0.4, 1.9),
+        voice.SpeechSegment("A", "hello", 2.5, 3.0),
+        voice.SpeechSegment("C", "no time", None, None),
+    ]
+
+
+def test_diarized_request_without_speakers_sends_no_reference_fields(fake_http):
+    _diarize(fake_http, {"segments": []})
+    assert not any(k.startswith("known_speaker") for k in fake_http[0]["data"])
+
+
+@pytest.mark.parametrize(
+    "payload, expected",
+    [
+        # A shape change (no segments) degrades to one UNLABELLED segment.
+        ({"text": " words only "}, [voice.SpeechSegment("", "words only")]),
+        ({"segments": [{"speaker": "A", "text": " "}], "text": "fallback"}, [voice.SpeechSegment("", "fallback")]),
+        ({"segments": [], "text": ""}, []),
+        ({}, []),
+    ],
+)
+def test_diarized_response_without_usable_segments_falls_back_to_its_text(fake_http, payload, expected):
+    assert _diarize(fake_http, payload) == expected
+
+
+def test_only_the_http_stt_service_can_diarize():
+    from nymeria.core.voice_local import LocalFasterWhisperSTTService
+
+    assert isinstance(STTService("http://x/v1", "k", "m"), voice.SupportsDiarize)
+    local = get_stt_service(make_settings(stt_provider="faster-whisper"))
+    assert isinstance(local, LocalFasterWhisperSTTService)
+    assert not isinstance(local, voice.SupportsDiarize)
+
+
+def test_stt_model_override_is_per_consumer():
+    """The Twitch listener's model override never changes STT_MODEL's users."""
+    settings = make_settings(stt_provider="openai", openai_api_key="sk-x", stt_model="gpt-4o-mini-transcribe")
+    listener_stt = get_stt_service(settings, model="gpt-4o-transcribe-diarize")
+    assert isinstance(listener_stt, STTService) and listener_stt.model == "gpt-4o-transcribe-diarize"
+    plain = get_stt_service(settings)
+    assert isinstance(plain, STTService) and plain.model == "gpt-4o-mini-transcribe"
+    # An override also beats the provider default, and reaches the local engine.
+    groq = get_stt_service(make_settings(stt_provider="groq", groq_api_key="g"), model="whisper-x")
+    assert isinstance(groq, STTService) and groq.model == "whisper-x"
+    local = get_stt_service(make_settings(stt_provider="faster-whisper"), model="tiny")
+    assert getattr(local, "model") == "tiny"
+
+
 # ── HTTP services: shared _post_audio error translation + kwarg forwarding ───
 
 
@@ -335,6 +433,7 @@ def test_post_audio_translates_http_status_error(monkeypatch):
     with pytest.raises(VoiceServiceError) as excinfo:
         asyncio.run(tts.synthesize("hi"))
     assert str(excinfo.value) == "TTS request failed (503): " + "x" * 500
+    assert excinfo.value.status_code == 503  # callers branch on it (the Twitch listener)
 
 
 def test_post_audio_status_error_label_is_per_provider(monkeypatch):
@@ -352,6 +451,7 @@ def test_post_audio_translates_request_error(monkeypatch):
     with pytest.raises(VoiceServiceError) as excinfo:
         asyncio.run(tts.synthesize("hi"))
     assert str(excinfo.value) == "TTS connection error: network down"
+    assert excinfo.value.status_code is None
 
 
 def test_post_audio_forwards_only_given_kwargs(monkeypatch):

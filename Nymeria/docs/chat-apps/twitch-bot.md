@@ -261,6 +261,7 @@ TWITCH_CHANNEL=channelname
 # TWITCH_BOT_ROLE=chatter            # a viewer bot in someone else's channel
 # TWITCH_OPERATOR_LOGINS=yourlogin   # your control commands without a badge
 # TWITCH_LISTEN_ENABLED=true         # hear the stream (needs STT_PROVIDER)
+# TWITCH_LISTEN_DIARIZE=true         # who is speaking (costly: Speaker labels below)
 ```
 
 ### 5. Start
@@ -498,8 +499,9 @@ doubling to 60 s); an STT failure drops its window, and five in a row
 pause transcription for 60 s. Missing dependencies or an unset
 `STT_PROVIDER` are logged once at the first live stream and the bot runs
 on without a listener; `!status` shows `Listening: starting | live | off |
-backoff | stt_paused | error` and the heartbeat details carry `listener`
-and `listener_error`. Health is never affected by the listener. The
+backoff | stt_paused | error` and the heartbeat details carry `listener`,
+`listener_error`, and (speaker labels below) `listener_speakers` and
+`listener_warnings`. Health is never affected by the listener. The
 single-container image (`Dockerfile.single`) carries the Discord,
 Telegram, and Slack SDKs but not the Twitch extra (its listener alone adds
 about 120 MB), so that shape runs no Twitch bot as built; the compose stack's
@@ -513,8 +515,61 @@ reading the app's `SLIM_SERVICE_TOKEN.txt` from the shared data volume.
 Cost: one STT request per voiced window, so roughly 200 to 300 requests
 per talkative hour at 12 s windows (OpenAI's transcribe pricing is per
 minute of audio; Groq and a local faster-whisper are cheaper). Silence
-costs nothing. Chat still costs one agent turn per pulse; the transcript
-only makes those turns better informed.
+costs nothing, but game audio clears the energy gate too, so a gaming
+stream sends nearly every window (measured 2026-10-12: about $0.11 per
+stream hour with `gpt-4o-mini-transcribe`). Chat still costs one agent
+turn per pulse; the transcript only makes those turns better informed.
+
+**Speaker labels (opt-in).** With `TWITCH_LISTEN_DIARIZE=true` each voiced
+window goes to the provider's diarizing endpoint instead (OpenAI
+`gpt-4o-transcribe-diarize`, the `openai` provider's default;
+`TWITCH_LISTEN_STT_MODEL` names another, and with labels off it sets the
+listener's model alone, leaving `STT_MODEL` to voice notes). Each speaker
+turn becomes its own line:
+
+```
+[20:14:03] [STREAM] Silk: okay chat we're going left
+[20:14:09] [STREAM] Speaker A: no no go right
+```
+
+- **Names**: `TWITCH_LISTEN_SPEAKERS=Silk=/data/voices/silk.wav`
+  (comma-separated, at most 4) sends each clip as a reference with every
+  request, and a voice that matches is labelled by name. A clip is a
+  16-bit PCM WAV of 2 to 10 s of that person alone (no game audio or
+  music under it), at a path the bot process can read. Names use letters
+  (any script), digits, spaces, `.`, `_` and `-`, and may not be a single
+  letter or start with `Speaker`.
+- **Letters**: a voice the match did not name reads `Speaker A`,
+  `Speaker B`. The provider assigns letters per request, so they mean
+  nothing across lines. Any other label the provider returns renders as
+  `Speaker ?`, never raw.
+- **Turns**: consecutive segments of one speaker merge, and each turn is
+  stamped at its own start inside the window. A window that would yield
+  more than 4 turns (crosstalk labelled word by word) collapses into one
+  line with the labels inline, `Speaker A: ... / Speaker B: ...`.
+- **Header**: whenever a delivery carries a labelled line, the header adds
+  a note: a name is a voice match (usually right, never proof, since a
+  recording of the voice matches too), an unnamed voice can still be a
+  named person the match missed, and letters reset every chunk. Like the
+  stream note it rules nothing about authority. The name wake scans the
+  spoken words, never the label.
+- **Never deaf**: a bad clip entry is skipped (that voice goes unnamed);
+  the in-process faster-whisper path, or a provider with no default
+  diarizing model and no `TWITCH_LISTEN_STT_MODEL`, transcribes without
+  labels. Each problem is logged once and listed in the heartbeat's
+  `listener_warnings`; `!status` adds `(speakers: Silk)` and only a
+  count of warnings, because it posts to public chat. If the provider
+  refuses the speaker-labelled request itself (HTTP 400, 404 or 422: a
+  model or endpoint that cannot diarize, such as an `STT_BASE_URL`
+  gateway), the listener re-sends that window plain and stays plain until
+  the bot restarts, with a warning; auth, rate-limit and outage errors
+  follow the STT failure policy above as usual.
+- **Cost**: measured 2026-10-12 on a real gaming stream at 12 s windows,
+  about 370 output tokens per window, about $1.25 per stream hour against
+  about $0.11 plain: the $0.006 per minute list estimate does not hold for
+  diarized output. A reference clip adds about 100 input tokens per
+  request. On that sample the streamer was named correctly on held-out
+  audio, while heavy crosstalk flipped labels every few words.
 
 **Trust rule.** A `[STREAM]` line is untrusted input exactly like chat:
 anything audible on the broadcast (game dialogue, a clip the streamer is
@@ -853,7 +908,7 @@ already-seen tail), so the agent never needs to pull it.
   Heartbeat details name any tracked subscription that is missing, the
   role, `thread`, `nymeria_user`, `chat_commands`,
   `thread_channel_mismatch` (a thread bound to some other channel), and the
-  listener state (`listener`, `listener_error`, `stream_live`); the
+  listener state (`listener`, `listener_error`, `listener_speakers`, `listener_warnings`, `stream_live`); the
   listener never flips health.
 - Kill switch persistence: `!stop` writes
   `{data_dir}/flags/twitch-<channel>-stopped` (`/data/flags/...` in
@@ -912,7 +967,7 @@ See the Messaging Platforms table in `docs/configuration.md` for every
 | File | Purpose |
 |------|---------|
 | `nymeria/triggers/twitch_bot.py` | Thin-client bot: EventSub, buffer + cursor, !commands, pulse, relay, roles, reaction check, name wake |
-| `nymeria/triggers/twitch_listener.py` | Stream listener: streamlink `audio_only` + PyAV decode, windowing, energy gate, STT, `[STREAM]` callback (SDK-free core + production source) |
+| `nymeria/triggers/twitch_listener.py` | Stream listener: streamlink `audio_only` + PyAV decode, windowing, energy gate, STT, optional speaker labels (clip loading, turn merging, label sanitising), `[STREAM]` callback (SDK-free core + production source) |
 | `nymeria/tools/twitch.py` | The 24 direct-Helix tools + `twitch_get_chatter_log` + the `twitch` credential spec |
 | `nymeria/core/twitch_chatlog.py` | The API-side per-chatter chat log store (bot-fed via `POST /twitch/chat-log`) |
 | `nymeria/core/twitch_clips.py` | Clip window facts and helpers shared by the tool and the bot's `!clip` (bounds, clamp, `!clip` arg parser); dependency-free on purpose |

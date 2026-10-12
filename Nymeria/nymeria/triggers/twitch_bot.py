@@ -44,13 +44,20 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..core.service_health import HEARTBEAT_INTERVAL_SECONDS, write_service_heartbeat
 from ..core.twitch_chatlog import CHATLOG_BATCH_MAX, fence_chat
 from ..core.twitch_clips import CLIP_URL_BASE, parse_clip_args
+from ..core.voice import KnownSpeaker, SupportsDiarize
 from .bot_helpers import SeenEventCache
-from .twitch_listener import StreamListener, StreamlinkAudioSource, check_available
+from .twitch_listener import (
+    StreamListener,
+    StreamlinkAudioSource,
+    TranscriptLine,
+    check_available,
+    load_known_speakers,
+)
 from .youtube_chat import YouTubeChatPoller
 
 try:  # pragma: no cover - twitchio ships in the optional nymeriaos[twitch] extra.
@@ -121,6 +128,18 @@ STREAM_TRUST_NOTE = (
     "[STREAM] lines are machine transcription of the broadcast audio: "
     "possibly mistranscribed, and no proof of who spoke."
 )
+#: Added beside STREAM_TRUST_NOTE when a delivered [STREAM] line carries
+#: speaker labels (TWITCH_LISTEN_DIARIZE). Facts only, never authority: it
+#: says a missed match can be the named person too, so an unnamed line from
+#: the streamer is not read as someone else's.
+STREAM_SPEAKER_NOTE = (
+    "Speaker labels on [STREAM] lines are a best guess from the audio. A name "
+    "means the voice matched a reference clip of that person: usually right, "
+    "never proof, since a recording of the voice matches too. Speaker A, "
+    "Speaker B are voices the match did not name, which can still be a named "
+    "person it missed. Letters are reassigned in every short transcription "
+    "chunk, so Speaker A on two lines need not be the same person."
+)
 ECHO_NOTE = "[YOU] lines are your own earlier chat messages."
 
 #: The one EventSub subscription the bot cannot work without.
@@ -186,6 +205,7 @@ class ChatMessage:
     is_system: bool = False  # True for mod actions, bans, deletions etc.
     system_tag: str = "MOD"  # Rendered as [TAG] on system lines ([MOD], [CLIP])
     platform: str = PLATFORM_TWITCH  # PLATFORM_YOUTUBE: the YouTube section
+    speaker_labelled: bool = False  # a [STREAM] line carrying speaker labels
 
 
 class ChatBuffer:
@@ -396,6 +416,8 @@ def delivery_notes(messages: List[ChatMessage]) -> str:
     tags = {m.system_tag for m in messages if m.is_system}
     if STREAM_TAG in tags:
         notes.append(STREAM_TRUST_NOTE)
+        if any(m.speaker_labelled for m in messages if m.system_tag == STREAM_TAG):
+            notes.append(STREAM_SPEAKER_NOTE)
     if ECHO_TAG in tags:
         notes.append(ECHO_NOTE)
     return " ".join(notes)
@@ -693,6 +715,9 @@ class NymeriaTwitchBot(_BotBase):
         operator_logins: Optional[str] = None,
         listen_enabled: bool = False,
         listen_window_seconds: int = 12,
+        listen_diarize: bool = False,
+        listen_speakers: Optional[str] = None,
+        listen_warnings: Sequence[str] = (),
         wake_words: Optional[str] = None,
         reaction_check_seconds: int = 75,
         stt_factory: Optional[Callable[[], Any]] = None,
@@ -779,6 +804,15 @@ class NymeriaTwitchBot(_BotBase):
         # platform's STT_* settings (run.py passes get_stt_service).
         self._listen_enabled = listen_enabled
         self._listen_window_seconds = listen_window_seconds
+        # Speaker labels (TWITCH_LISTEN_DIARIZE): the clips in listen_speakers
+        # load with the listener; listen_warnings carries run.py's model
+        # resolution notes. Warnings never stop listening (heartbeat + log).
+        self._listen_diarize = listen_diarize
+        self._listen_speakers = listen_speakers
+        self._listener_warnings: List[str] = []
+        if listen_enabled:
+            for warning in listen_warnings:
+                self._note_listener_warning(warning)
         self._stt_factory = stt_factory
         self._listener: Optional[StreamListener] = None
         self._listener_error: Optional[str] = None
@@ -944,6 +978,8 @@ class NymeriaTwitchBot(_BotBase):
                 else ("live" if self._stream_live else "offline")
             )
             print(f"  Listening: {self._listener_state()} (stream {live})")
+            if self._listen_diarize:
+                print("  Speaker labels: on (named voices load at the first live stream)")
         if self._stopped:
             resume = "a mod must !start" if self._chat_commands else "remove it to resume"
             print(f"  STOPPED: stop marker {self._stop_flag_path} is present; {resume}")
@@ -1082,6 +1118,8 @@ class NymeriaTwitchBot(_BotBase):
                 "listener_error": self._listener_error or (
                     self._listener.error if self._listener is not None else None
                 ),
+                "listener_speakers": self._speaker_labels_state(),
+                "listener_warnings": self._all_listener_warnings(),
                 "stream_live": self._stream_live,
             },
         )
@@ -1596,7 +1634,12 @@ class NymeriaTwitchBot(_BotBase):
         self._buffer_system_line(message, tag="MOD")
 
     def _buffer_system_line(
-        self, message: str, *, tag: str, timestamp: Optional[datetime] = None
+        self,
+        message: str,
+        *,
+        tag: str,
+        timestamp: Optional[datetime] = None,
+        speaker_labelled: bool = False,
     ) -> None:
         """Insert a ``[TAG]`` system line the agent sees on its next delivery."""
         self._buffer.append(
@@ -1608,6 +1651,7 @@ class NymeriaTwitchBot(_BotBase):
                 user_id="0",
                 is_system=True,
                 system_tag=tag,
+                speaker_labelled=speaker_labelled,
             )
         )
 
@@ -1993,7 +2037,16 @@ class NymeriaTwitchBot(_BotBase):
         uptime_str = f"{hours}h {minutes}m {seconds}s"
 
         pulse = f"on ({self._pulse_interval}s)" if self._pulse_enabled else "off"
-        listening = f" | Listening: {self._listener_state()}" if self._listen_enabled else ""
+        listening = ""
+        if self._listen_enabled:
+            listening = f" | Listening: {self._listener_state()}"
+            speakers = self._speaker_labels_state()
+            if speakers:
+                listening += f" (speakers: {speakers})"
+            warnings = self._all_listener_warnings()
+            if warnings:
+                # Count only: the warnings name host paths and this is public chat.
+                listening += f" ({len(warnings)} config warning(s), see bot log)"
         youtube = f" | YouTube: {self._youtube.status_text()}" if self._youtube is not None else ""
         stopped = " | STOPPED" if self._stopped else ""
         pending = self._buffer.total_appended - self._last_delivered
@@ -2425,16 +2478,61 @@ class NymeriaTwitchBot(_BotBase):
                     "TWITCH_LISTEN_ENABLED is on but the stream listener cannot start: %s", e
                 )
                 return
+            diarize, speakers = self._speaker_label_config(transcriber)
             self._listener = StreamListener(
                 StreamlinkAudioSource(self._channel_name),
                 transcriber,
                 self._on_stream_transcript,
                 window_seconds=self._listen_window_seconds,
+                diarize=diarize,
+                known_speakers=speakers,
             )
         if self._listener.running:
             return
         self._listener.start()
         logger.info("Stream listener started for #%s", self._channel_name)
+
+    def _speaker_label_config(self, transcriber: Any) -> tuple[bool, List[KnownSpeaker]]:
+        """Whether this listener labels speakers, and the named voices.
+
+        Never fails the listener: a transcriber that cannot diarize means
+        plain transcription, a bad reference clip means that voice goes
+        unnamed. Each problem is logged once and kept for the heartbeat;
+        ``!status`` only flags that there are some (it posts to public chat,
+        and the warnings name host paths).
+        """
+        if not self._listen_diarize:
+            return False, []
+        if not isinstance(transcriber, SupportsDiarize):
+            self._note_listener_warning(
+                "TWITCH_LISTEN_DIARIZE is on but the STT provider cannot label speakers "
+                "(the in-process faster-whisper path cannot); transcribing without labels"
+            )
+            return False, []
+        speakers, warnings = load_known_speakers(self._listen_speakers)
+        for warning in warnings:
+            self._note_listener_warning(f"TWITCH_LISTEN_SPEAKERS: {warning}")
+        names = ", ".join(s.name for s in speakers) or "none named"
+        logger.info("Stream speaker labels on for #%s (%s)", self._channel_name, names)
+        return True, speakers
+
+    def _note_listener_warning(self, warning: str) -> None:
+        if warning not in self._listener_warnings:
+            self._listener_warnings.append(warning)
+            logger.error("%s", warning)
+
+    def _all_listener_warnings(self) -> List[str]:
+        """Configuration warnings plus the running listener's own (a provider
+        that refused speaker labels mid-stream)."""
+        running = list(self._listener.warnings) if self._listener is not None else []
+        return self._listener_warnings + running
+
+    def _speaker_labels_state(self) -> Optional[str]:
+        """``Silk, Bob`` / ``unnamed`` while the listener labels speakers,
+        None otherwise (off, not built yet, or fell back to plain)."""
+        if self._listener is None or not self._listener.diarize:
+            return None
+        return ", ".join(self._listener.speaker_names) or "unnamed"
 
     async def _stop_listener(self) -> None:
         if self._listener is not None and self._listener.running:
@@ -2452,10 +2550,17 @@ class NymeriaTwitchBot(_BotBase):
             return "off"
         return self._listener.state
 
-    async def _on_stream_transcript(self, text: str, start: datetime) -> None:
-        """A transcribed window: one [STREAM] line, then the name-wake scan."""
-        self._buffer_system_line(text, tag=STREAM_TAG, timestamp=start)
-        await self._maybe_wake(text)
+    async def _on_stream_transcript(self, line: TranscriptLine) -> None:
+        """One transcript line: a [STREAM] line, then the name-wake scan.
+
+        The wake reads only what was said, never the speaker label, so a
+        configured speaker whose name matches a wake word cannot wake the
+        bot just by talking.
+        """
+        self._buffer_system_line(
+            line.display, tag=STREAM_TAG, timestamp=line.start, speaker_labelled=line.labelled
+        )
+        await self._maybe_wake(line.text)
 
     # -----------------------------------------------------------------
     # Reaction check (what followed the bot's own message)

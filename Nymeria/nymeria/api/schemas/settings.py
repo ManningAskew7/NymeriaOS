@@ -290,7 +290,10 @@ class ServerSettingsUpdate(BaseModel):
     twitch_client_id: Optional[str] = None
     twitch_client_secret: Optional[str] = None
     twitch_command_context_count: Optional[int] = Field(default=None, ge=5, le=200)
+    twitch_listen_diarize: Optional[bool] = None
     twitch_listen_enabled: Optional[bool] = None
+    twitch_listen_speakers: Optional[str] = None
+    twitch_listen_stt_model: Optional[str] = None
     twitch_listen_wake_words: Optional[str] = None
     twitch_listen_window_seconds: Optional[int] = Field(default=None, ge=5, le=30)
     twitch_operator_logins: Optional[str] = None

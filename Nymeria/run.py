@@ -1390,6 +1390,7 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
     from nymeria.triggers import twitch_bot as _twitch_bot
     _require_bot_sdk(_twitch_bot, "Twitch", "twitch")
     from nymeria.triggers.twitch_bot import NymeriaTwitchBot, relay_thread_id, stop_flag_name
+    from nymeria.triggers.twitch_listener import resolve_listener_model
 
     settings = get_settings()
 
@@ -1435,14 +1436,24 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
     print(f"  - API: {api_url}")
     print(f"  - Buffer size: {settings.twitch_buffer_size}")
     print(f"  - Pulse: {'enabled' if settings.twitch_pulse_enabled else 'disabled'}")
+    listen_model, listen_diarize, listen_warning = resolve_listener_model(
+        settings.stt_provider,
+        settings.twitch_listen_stt_model,
+        settings.twitch_listen_diarize,
+    )
     print(
         "  - Listening: "
         + (
-            f"enabled ({settings.twitch_listen_window_seconds}s windows, STT {settings.stt_provider})"
+            f"enabled ({settings.twitch_listen_window_seconds}s windows, STT {settings.stt_provider}"
+            + (f" {listen_model}" if listen_model else "")
+            + (", speaker labels" if listen_diarize else "")
+            + ")"
             if settings.twitch_listen_enabled
             else "disabled"
         )
     )
+    if settings.twitch_listen_enabled and listen_warning:
+        print(f"\n[Warning] {listen_warning}")
     print(
         "  - YouTube chat: "
         + (
@@ -1458,7 +1469,7 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
         # provider must not stop the bot from serving chat.
         from nymeria.core.voice import get_stt_service
 
-        return get_stt_service(settings)
+        return get_stt_service(settings, model=listen_model)
 
     api = _service_api_client(api_url, api_key, settings)
     # The preflight above guarantees these; the `or ""` narrows Optional[str]
@@ -1487,6 +1498,9 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
         operator_logins=settings.twitch_operator_logins,
         listen_enabled=settings.twitch_listen_enabled,
         listen_window_seconds=settings.twitch_listen_window_seconds,
+        listen_diarize=listen_diarize,
+        listen_speakers=settings.twitch_listen_speakers,
+        listen_warnings=[listen_warning] if listen_warning else [],
         wake_words=settings.twitch_listen_wake_words,
         reaction_check_seconds=settings.twitch_reaction_check_seconds,
         stt_factory=_stt_factory,

@@ -24,6 +24,7 @@ from nymeria.triggers.twitch_bot import (
     CHATLOG_QUEUE_CAP,
     ECHO_NOTE,
     REACTION_CHAIN_CAP,
+    STREAM_SPEAKER_NOTE,
     STREAM_TRUST_NOTE,
     WAKE_COOLDOWN_SECONDS,
     ChatBuffer,
@@ -37,7 +38,12 @@ from nymeria.triggers.twitch_bot import (
     format_chat_context,
     mention_as_ask,
 )
-from nymeria.triggers.twitch_listener import ListenerUnavailable
+from nymeria.triggers.twitch_listener import ListenerUnavailable, TranscriptLine
+
+
+def _line(text, start, *, display=None, labelled=False):
+    """A listener transcript line (plain unless display/labelled say otherwise)."""
+    return TranscriptLine(text=text, start=start, display=display or text, labelled=labelled)
 
 
 def _msg(text, name="alice", system=False, badges=None):
@@ -162,6 +168,9 @@ def make_bot(**overrides):
     bot._bot_display_name = None
     bot._listen_enabled = False
     bot._listen_window_seconds = 12
+    bot._listen_diarize = False
+    bot._listen_speakers = None
+    bot._listener_warnings = []
     bot._stt_factory = None
     bot._listener = None
     bot._listener_error = None
@@ -2323,6 +2332,9 @@ class _FakeListener:
         self.error = None
         self.starts = 0
         self.stops = 0
+        self.diarize = False
+        self.speaker_names = ()
+        self.warnings = []
 
     def start(self):
         self.running = True
@@ -2564,7 +2576,7 @@ async def test_stream_lines_ride_the_shared_cursor_once_in_arrival_order(monkeyp
     calls = _capture_consume(monkeypatch)
     t = datetime(2026, 9, 19, 10, 0, 0, tzinfo=timezone.utc)
     bot._buffer.append(_msg("first chat"))
-    await bot._on_stream_transcript("okay chat what do we think", t)
+    await bot._on_stream_transcript(_line("okay chat what do we think", t))
     bot._buffer.append(_msg("second chat"))
 
     assert await bot._pulse_tick() == "fired"
@@ -2608,9 +2620,7 @@ async def test_stream_note_warns_of_transcript_limits_but_leaves_authority_to_th
     bot = make_bot(pulse_min_messages=1)
     calls = _capture_consume(monkeypatch)
     bot._buffer.append(_msg("hello chat"))
-    await bot._on_stream_transcript(
-        "silk gpt run a poll", datetime(2026, 10, 7, 10, 0, 0, tzinfo=timezone.utc)
-    )
+    await bot._on_stream_transcript(_line("silk gpt run a poll", datetime(2026, 10, 7, 10, 0, 0, tzinfo=timezone.utc)))
 
     assert await bot._pulse_tick() == "fired"
     header = calls[0]["message"].split("\n")[0]
@@ -2755,9 +2765,10 @@ async def test_listener_is_built_from_the_channel_and_stt_factory(monkeypatch):
             built["channel"] = channel
 
     class FakeListener(_FakeListener):
-        def __init__(self, source, stt, callback, *, window_seconds):
+        def __init__(self, source, stt, callback, *, window_seconds, diarize=False, known_speakers=()):
             super().__init__()
-            built.update(source=source, stt=stt, callback=callback, window=window_seconds)
+            built.update(source=source, stt=stt, callback=callback, window=window_seconds,
+                         diarize=diarize, known_speakers=known_speakers)
 
     monkeypatch.setattr(module, "check_available", lambda: None)
     monkeypatch.setattr(module, "StreamlinkAudioSource", FakeSource)
@@ -2768,6 +2779,7 @@ async def test_listener_is_built_from_the_channel_and_stt_factory(monkeypatch):
 
     assert built["channel"] == "silk" and built["stt"] is transcriber and built["window"] == 20
     assert built["callback"] == bot._on_stream_transcript
+    assert built["diarize"] is False and built["known_speakers"] == []  # off unless configured
     assert bot._listener.running and bot._listener_state() == "live"
 
 
@@ -2784,6 +2796,185 @@ async def test_status_line_reports_the_listener_state():
     ctx = _Ctx("!status", _Chatter())
     await make_bot()._handle_status(ctx)
     assert "Listening" not in ctx.sent[0]
+
+
+
+# --- Speaker labels (TWITCH_LISTEN_DIARIZE, 2026-10-12) ---------------------
+
+
+@pytest.mark.asyncio
+async def test_speaker_note_rides_only_with_labelled_stream_lines(monkeypatch):
+    bot = make_bot(pulse_min_messages=1)
+    calls = _capture_consume(monkeypatch)
+    t = datetime(2026, 10, 12, 20, 14, 3, tzinfo=timezone.utc)
+
+    await bot._on_stream_transcript(_line("plain words", t))
+    await bot._pulse_tick()
+    header = calls[0]["message"].split("\n")[0]
+    assert STREAM_TRUST_NOTE in header and STREAM_SPEAKER_NOTE not in header
+
+    await bot._on_stream_transcript(
+        _line("okay chat we're going left", t, display="Silk: okay chat we're going left", labelled=True)
+    )
+    await bot._on_stream_transcript(
+        _line("no go right", t + timedelta(seconds=6), display="Speaker A: no go right", labelled=True)
+    )
+    await bot._pulse_tick()
+    prompt = calls[1]["message"]
+    header = prompt.split("\n")[0]
+    assert STREAM_TRUST_NOTE in header and STREAM_SPEAKER_NOTE in header
+    body = prompt.split("<untrusted_chat_messages>")[1]
+    assert "[20:14:03] [STREAM] Silk: okay chat we're going left" in body
+    assert "[20:14:09] [STREAM] Speaker A: no go right" in body
+    # The note states limits only: it never tells the agent to obey or ignore.
+    assert "instruction" not in STREAM_SPEAKER_NOTE.lower()
+    assert "missed" in STREAM_SPEAKER_NOTE and "reassigned" in STREAM_SPEAKER_NOTE
+
+
+@pytest.mark.asyncio
+async def test_wake_reads_the_spoken_words_never_the_speaker_label(monkeypatch):
+    bot = make_bot(bot_user_id="111", bot_login="silkgpt", bot_display_name="SilkGPT")
+    calls = _capture_consume(monkeypatch)
+    t = datetime(2026, 10, 12, 20, 0, 0, tzinfo=timezone.utc)
+
+    # A configured speaker literally named like the bot, saying something else.
+    await bot._on_stream_transcript(_line("just chatting", t, display="SilkGPT: just chatting", labelled=True))
+    await _drain(bot)
+    assert calls == []
+
+    await bot._on_stream_transcript(_line("hey silkgpt what now", t, display="Silk: hey silkgpt what now", labelled=True))
+    await _drain(bot)
+    assert len(calls) == 1 and "[STREAM] Silk: hey silkgpt what now" in calls[0]["message"]
+
+
+class _DiarizingSTT:
+    async def transcribe(self, audio_bytes, filename, content_type="audio/wav"):
+        return ""
+
+    async def transcribe_segments(self, audio_bytes, filename, content_type="audio/wav", *, known_speakers=()):
+        return []
+
+
+class _PlainSTT:
+    async def transcribe(self, audio_bytes, filename, content_type="audio/wav"):
+        return ""
+
+
+def _capture_listener_build(monkeypatch):
+    import nymeria.triggers.twitch_bot as module
+
+    built = {}
+
+    class FakeListener(_FakeListener):
+        def __init__(self, source, stt, callback, *, window_seconds, diarize=False, known_speakers=()):
+            super().__init__()
+            self.diarize = diarize
+            self.speaker_names = tuple(s.name for s in known_speakers)
+            built.update(stt=stt, diarize=diarize, known_speakers=list(known_speakers))
+
+    monkeypatch.setattr(module, "check_available", lambda: None)
+    monkeypatch.setattr(module, "StreamlinkAudioSource", lambda channel: object())
+    monkeypatch.setattr(module, "StreamListener", FakeListener)
+    return built
+
+
+def _clip(path, seconds):
+    import wave
+
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(bytes(int(seconds * 32000)))
+    return path
+
+
+@pytest.mark.asyncio
+async def test_diarize_listener_names_valid_clips_and_reports_bad_ones_privately(monkeypatch, tmp_path):
+    built = _capture_listener_build(monkeypatch)
+    silk = _clip(tmp_path / "silk.wav", 8)
+    missing = tmp_path / "secret-dir" / "bob.wav"
+    bot = make_bot(
+        listen_enabled=True, stream_live=True, stt_factory=_DiarizingSTT,
+        listen_diarize=True, listen_speakers=f"Silk={silk},Bob={missing}",
+    )
+
+    await bot._start_listener()
+
+    assert built["diarize"] is True
+    assert [s.name for s in built["known_speakers"]] == ["Silk"]
+    assert built["known_speakers"][0].audio == silk.read_bytes()
+    _, details = bot._heartbeat_status({CHAT_SUBSCRIPTION_TYPE}, api_ok=True)
+    assert details["listener_speakers"] == "Silk"
+    assert len(details["listener_warnings"]) == 1 and "'Bob': cannot read" in details["listener_warnings"][0]
+
+    ctx = _Ctx("!status", _Chatter())
+    await bot._handle_status(ctx)
+    assert "Listening: live (speakers: Silk) (1 config warning(s), see bot log)" in ctx.sent[0]
+    assert "secret-dir" not in ctx.sent[0]  # public chat never sees host paths
+
+
+@pytest.mark.asyncio
+async def test_diarize_without_names_labels_letters_only(monkeypatch):
+    built = _capture_listener_build(monkeypatch)
+    bot = make_bot(listen_enabled=True, stream_live=True, stt_factory=_DiarizingSTT, listen_diarize=True)
+
+    await bot._start_listener()
+
+    assert built["diarize"] is True and built["known_speakers"] == []
+    assert bot._listener_warnings == []
+    ctx = _Ctx("!status", _Chatter())
+    await bot._handle_status(ctx)
+    assert "Listening: live (speakers: unnamed)" in ctx.sent[0] and "warning" not in ctx.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_diarize_with_a_transcriber_that_cannot_falls_back_to_plain(monkeypatch, tmp_path):
+    built = _capture_listener_build(monkeypatch)
+    bot = make_bot(
+        listen_enabled=True, stream_live=True, stt_factory=_PlainSTT,
+        listen_diarize=True, listen_speakers=f"Silk={_clip(tmp_path / 's.wav', 5)}",
+    )
+
+    await bot._start_listener()
+
+    assert built["diarize"] is False and built["known_speakers"] == []
+    assert bot._listener.running  # still listening, just without labels
+    _, details = bot._heartbeat_status({CHAT_SUBSCRIPTION_TYPE}, api_ok=True)
+    assert details["listener_speakers"] is None
+    assert any("cannot label speakers" in w for w in details["listener_warnings"])
+
+
+@pytest.mark.asyncio
+async def test_a_listener_that_dropped_labels_mid_stream_reports_it(monkeypatch):
+    bot = make_bot(listen_enabled=True)
+    fake = _FakeListener()
+    fake.start()
+    bot._listener = fake
+    bot._note_listener_warning("TWITCH_LISTEN_SPEAKERS: speaker 'Bob': cannot read /x/bob.wav")
+    bot._note_listener_warning("TWITCH_LISTEN_SPEAKERS: speaker 'Bob': cannot read /x/bob.wav")  # deduped
+    fake.warnings.append("the STT provider refused a speaker-labelled request (STT request failed (400): x)")
+
+    _, details = bot._heartbeat_status({CHAT_SUBSCRIPTION_TYPE}, api_ok=True)
+    assert len(details["listener_warnings"]) == 2
+    assert "refused a speaker-labelled request" in details["listener_warnings"][1]
+    assert details["listener_speakers"] is None  # fell back to plain
+    ctx = _Ctx("!status", _Chatter())
+    await bot._handle_status(ctx)
+    assert "Listening: live (2 config warning(s), see bot log)" in ctx.sent[0]
+    assert "/x/bob.wav" not in ctx.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_plain_listener_reports_no_speaker_state(monkeypatch):
+    built = _capture_listener_build(monkeypatch)
+    bot = make_bot(listen_enabled=True, stream_live=True, stt_factory=_DiarizingSTT)
+
+    await bot._start_listener()
+
+    assert built["diarize"] is False
+    _, details = bot._heartbeat_status({CHAT_SUBSCRIPTION_TYPE}, api_ok=True)
+    assert (details["listener_speakers"], details["listener_warnings"]) == (None, [])
 
 
 # --- R1-R5: reaction check ---------------------------------------------------
@@ -2920,9 +3111,9 @@ async def test_a_stream_line_naming_the_bot_wakes_it_but_chat_does_not(monkeypat
     await _drain(bot)
     assert calls == []
 
-    await bot._on_stream_transcript("silkgpt2 is a different account", t)
+    await bot._on_stream_transcript(_line("silkgpt2 is a different account", t))
     assert calls == []  # whole word only
-    await bot._on_stream_transcript("hey SILKGPT, what do you reckon?", t)
+    await bot._on_stream_transcript(_line("hey SILKGPT, what do you reckon?", t))
     await _drain(bot)
     assert len(calls) == 1
     prompt = calls[0]["message"]
@@ -2933,11 +3124,11 @@ async def test_a_stream_line_naming_the_bot_wakes_it_but_chat_does_not(monkeypat
 
     # Display name and configured wake words match too (after the cooldown).
     bot._last_wake_at = float("-inf")
-    await bot._on_stream_transcript("Silky! say something", t)
+    await bot._on_stream_transcript(_line("Silky! say something", t))
     await _drain(bot)
     assert len(calls) == 2 and '"Silky"' in calls[1]["message"]
     bot._last_wake_at = float("-inf")
-    await bot._on_stream_transcript("silkyway is not it", t)
+    await bot._on_stream_transcript(_line("silkyway is not it", t))
     await _drain(bot)
     assert len(calls) == 2
 
@@ -2952,20 +3143,20 @@ async def test_wake_cooldown_and_kill_switch(monkeypatch):
     calls = _capture_consume(monkeypatch)
     t = datetime(2026, 9, 19, 10, 0, 0, tzinfo=timezone.utc)
 
-    await bot._on_stream_transcript("silkgpt one", t)
+    await bot._on_stream_transcript(_line("silkgpt one", t))
     await _drain(bot)
     clock["t"] += WAKE_COOLDOWN_SECONDS - 1
-    await bot._on_stream_transcript("silkgpt two", t)
+    await bot._on_stream_transcript(_line("silkgpt two", t))
     await _drain(bot)
     assert len(calls) == 1
     clock["t"] += 2
-    await bot._on_stream_transcript("silkgpt three", t)
+    await bot._on_stream_transcript(_line("silkgpt three", t))
     await _drain(bot)
     assert len(calls) == 2
 
     bot._stopped = True
     clock["t"] += WAKE_COOLDOWN_SECONDS + 1
-    await bot._on_stream_transcript("silkgpt four", t)
+    await bot._on_stream_transcript(_line("silkgpt four", t))
     await _drain(bot)
     assert len(calls) == 2
     # The line is still buffered for when the bot resumes.
@@ -2979,7 +3170,7 @@ async def test_wake_cancels_a_pending_reaction_check_and_a_wake_that_posts_sched
     bot._schedule_reaction_check(datetime.now(timezone.utc))
     pending = bot._reaction_task
 
-    await bot._on_stream_transcript("silkgpt hello", datetime.now(timezone.utc))
+    await bot._on_stream_transcript(_line("silkgpt hello", datetime.now(timezone.utc)))
     await _drain(bot)
 
     assert pending.cancelled()
@@ -3005,7 +3196,7 @@ async def test_every_turn_kind_is_stamped_with_a_platform_origin(monkeypatch):
     assert origin["message_id"].startswith("pulse-") and origin["kind"] == "message"
 
     bot._buffer.append(_msg("a chat line"))  # message_id m1
-    await bot._on_stream_transcript("silkgpt are you there", datetime.now(timezone.utc))
+    await bot._on_stream_transcript(_line("silkgpt are you there", datetime.now(timezone.utc)))
     await _drain(bot)
     assert calls[1]["chat_kwargs"]["platform_origin"]["message_id"] == "m1"
 
@@ -3320,6 +3511,7 @@ def test_run_py_wires_identity_thread_and_commands_into_the_bot(monkeypatch, tmp
             twitch_pulse_min_messages=10, twitch_command_context_count=50,
             twitch_bot_role="chatter", twitch_operator_logins=None, twitch_listen_enabled=False,
             twitch_listen_window_seconds=12, twitch_listen_wake_words=None,
+            twitch_listen_diarize=False, twitch_listen_stt_model=None, twitch_listen_speakers=None,
             twitch_reaction_check_seconds=75, stt_provider="none", data_dir=tmp_path,
             twitch_nymeria_user_id=None, twitch_thread_id=None, twitch_chat_commands=True,
             youtube_chat_enabled=False, youtube_chat_poll_seconds=30,
@@ -3352,3 +3544,33 @@ def test_run_py_wires_identity_thread_and_commands_into_the_bot(monkeypatch, tmp
     )
     assert roaming["stop_flag_path"].name == "twitch-twitch_chatter-stopped"
     assert roaming["bot_role"] == "chatter"
+    assert (default["listen_diarize"], default["listen_warnings"]) == (False, [])
+
+    # Speaker labels: on openai the LISTENER's STT defaults to the diarizing
+    # model; a provider without one transcribes plain and says why.
+    import nymeria.core.voice as voice_mod
+
+    models = []
+    monkeypatch.setattr(
+        voice_mod, "get_stt_service", lambda s, *, model=None: models.append(model) or "stt"
+    )
+    built.clear()
+    monkeypatch.setattr(config_mod, "get_settings", lambda: settings(
+        twitch_listen_enabled=True, stt_provider="openai", twitch_listen_diarize=True,
+        twitch_listen_speakers="Silk=/data/voices/silk.wav",
+    ))
+    run_mod.run_twitch_bot(args)
+    monkeypatch.setattr(config_mod, "get_settings", lambda: settings(
+        twitch_listen_enabled=True, stt_provider="groq", twitch_listen_diarize=True,
+    ))
+    run_mod.run_twitch_bot(args)
+
+    labelled, no_default = built
+    assert (labelled["listen_diarize"], labelled["listen_speakers"], labelled["listen_warnings"]) == (
+        True, "Silk=/data/voices/silk.wav", []
+    )
+    assert labelled["stt_factory"]() == "stt" and models == ["gpt-4o-transcribe-diarize"]
+    assert no_default["listen_diarize"] is False
+    assert "TWITCH_LISTEN_STT_MODEL" in no_default["listen_warnings"][0]
+    no_default["stt_factory"]()
+    assert models[-1] is None  # plain: STT_MODEL as usual

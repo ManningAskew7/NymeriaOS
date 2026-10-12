@@ -1,10 +1,12 @@
 """Voice services for TTS and STT."""
 
 import asyncio
+import base64
 import io
 import logging
 import os
-from typing import Any, Optional, Protocol, Tuple, cast
+from dataclasses import dataclass
+from typing import Any, List, Optional, Protocol, Sequence, Tuple, cast, runtime_checkable
 
 import httpx
 
@@ -21,7 +23,16 @@ _VOICE_NOTE_FORMATS = {"mp3", "opus"}
 
 
 class VoiceServiceError(Exception):
-    """Raised when a voice service call fails."""
+    """Raised when a voice service call fails.
+
+    ``status_code`` is the HTTP status when the provider answered with an
+    error (None for transport failures and local engines), so a caller can
+    tell "this request shape was refused" from "the provider is down".
+    """
+
+    def __init__(self, message: str = "", *, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class SupportsSynthesize(Protocol):
@@ -39,6 +50,54 @@ class SupportsTranscribe(Protocol):
 
     async def transcribe(self, audio_bytes: bytes, filename: str,
                          content_type: str = "audio/wav") -> str: ...
+
+
+@dataclass(frozen=True)
+class SpeechSegment:
+    """One stretch of a speaker-labelled transcript.
+
+    ``speaker`` is the provider's label verbatim: a known speaker's name when
+    a reference clip matched, otherwise a per-request letter (OpenAI: ``A``,
+    ``B``, ...), or empty when the response carried no segments at all.
+    ``start``/``end`` are seconds from the start of the submitted audio,
+    None when the provider omitted them.
+    """
+
+    speaker: str
+    text: str
+    start: Optional[float] = None
+    end: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class KnownSpeaker:
+    """A named voice for diarization: ``audio`` is a short clip of that person
+    alone (OpenAI accepts up to four, 2 to 10 seconds each)."""
+
+    name: str
+    audio: bytes
+    content_type: str = "audio/wav"
+
+
+@runtime_checkable
+class SupportsDiarize(Protocol):
+    """STT that can say who spoke: segments, each with a speaker label."""
+
+    async def transcribe_segments(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        content_type: str = "audio/wav",
+        *,
+        known_speakers: Sequence[KnownSpeaker] = (),
+    ) -> List[SpeechSegment]: ...
+
+
+def _seconds_or_none(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 async def _post_audio(
@@ -67,7 +126,10 @@ async def _post_audio(
             return resp
         except httpx.HTTPStatusError as e:
             detail = e.response.text[:500] if e.response else str(e)
-            raise VoiceServiceError(f"{status_error_label} ({e.response.status_code}): {detail}")
+            raise VoiceServiceError(
+                f"{status_error_label} ({e.response.status_code}): {detail}",
+                status_code=e.response.status_code,
+            )
         except httpx.RequestError as e:
             raise VoiceServiceError(f"{connection_error_label}: {e}")
 
@@ -370,6 +432,78 @@ class STTService:
         logger.info(f"STT transcribed {len(audio_bytes)} bytes -> {len(text)} chars")
         return text
 
+    async def transcribe_segments(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        content_type: str = "audio/wav",
+        *,
+        known_speakers: Sequence[KnownSpeaker] = (),
+    ) -> List[SpeechSegment]:
+        """Transcribe with speaker labels (OpenAI ``diarized_json``).
+
+        Needs a diarizing model (``gpt-4o-transcribe-diarize``); any other
+        model makes the provider reject the request, which surfaces as a
+        ``VoiceServiceError`` like every other STT failure. Each known
+        speaker rides along as a name plus a base64 data-URL reference clip,
+        and segments in that voice come back labelled with the name.
+        ``chunking_strategy=auto`` is required above 30 s of audio and
+        harmless below. A response without usable segments but with text
+        (a shape change) degrades to one unlabelled segment.
+        """
+        url = f"{self.base_url}/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        files = {"file": (filename, audio_bytes, content_type)}
+        data: dict[str, Any] = {
+            "model": self.model,
+            "response_format": "diarized_json",
+            "chunking_strategy": "auto",
+        }
+        if self.language:
+            data["language"] = self.language
+        if known_speakers:
+            # httpx repeats a multipart field for a list value; a list of
+            # (key, value) tuples is NOT accepted alongside files.
+            data["known_speaker_names[]"] = [s.name for s in known_speakers]
+            data["known_speaker_references[]"] = [
+                f"data:{s.content_type};base64,{base64.b64encode(s.audio).decode('ascii')}"
+                for s in known_speakers
+            ]
+
+        resp = await _post_audio(
+            url,
+            files=files,
+            data=data,
+            headers=headers,
+            status_error_label="STT request failed",
+            connection_error_label="STT connection error",
+        )
+        result = resp.json()
+        segments: List[SpeechSegment] = []
+        for raw in result.get("segments") or []:
+            if not isinstance(raw, dict):
+                continue
+            seg_text = str(raw.get("text") or "").strip()
+            if not seg_text:
+                continue
+            segments.append(
+                SpeechSegment(
+                    speaker=str(raw.get("speaker") or "").strip(),
+                    text=seg_text,
+                    start=_seconds_or_none(raw.get("start")),
+                    end=_seconds_or_none(raw.get("end")),
+                )
+            )
+        if not segments:
+            whole = str(result.get("text") or "").strip()
+            if whole:
+                segments.append(SpeechSegment(speaker="", text=whole))
+        logger.info(
+            f"STT diarized {len(audio_bytes)} bytes -> {len(segments)} segment(s), "
+            f"{len({s.speaker for s in segments})} speaker label(s)"
+        )
+        return segments
+
 
 def _resolve_api_key(provider_key: Optional[str], settings: Settings,
                      *, keyless_ok: bool = False) -> str:
@@ -516,18 +650,23 @@ def get_tts_service(settings: Settings) -> SupportsSynthesize:
     )
 
 
-def get_stt_service(settings: Settings) -> SupportsTranscribe:
-    """Build an STT service from current settings. Raises VoiceServiceError if not configured."""
+def get_stt_service(settings: Settings, *, model: Optional[str] = None) -> SupportsTranscribe:
+    """Build an STT service from current settings. Raises VoiceServiceError if not configured.
+
+    ``model`` overrides ``STT_MODEL`` for one consumer (the Twitch stream
+    listener's ``TWITCH_LISTEN_STT_MODEL``) without touching anyone else's.
+    """
     provider = settings.stt_provider
     if provider == "none":
         raise VoiceServiceError("STT is not configured. Set STT_PROVIDER in settings.")
+    model = model or settings.stt_model
 
     if provider == "faster-whisper" and not settings.stt_base_url:
         # No sidecar URL: run whisper in-process (nymeriaos[voice-local] extra).
         from .voice_local import LocalFasterWhisperSTTService
 
         return LocalFasterWhisperSTTService(
-            model=settings.stt_model or "",
+            model=model or "",
             language=settings.stt_language,
             download_root=settings.data_dir / "voice" / "whisper",
         )
@@ -547,6 +686,6 @@ def get_stt_service(settings: Settings) -> SupportsTranscribe:
     return STTService(
         base_url=base_url,
         api_key=api_key,
-        model=settings.stt_model or _STT_MODEL_DEFAULTS.get(provider, ""),
+        model=model or _STT_MODEL_DEFAULTS.get(provider, ""),
         language=settings.stt_language,
     )

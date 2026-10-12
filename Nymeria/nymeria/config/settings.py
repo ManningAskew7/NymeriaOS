@@ -1512,6 +1512,29 @@ class Settings(BaseSettings):
     twitch_listen_window_seconds: int = Field(
         default=12, ge=5, le=30, description="Seconds of stream audio per STT window"
     )
+    twitch_listen_diarize: bool = Field(
+        default=False,
+        description=(
+            "Label who is speaking in [STREAM] lines (OpenAI gpt-4o-transcribe-diarize "
+            "by default); measured about 10x the STT cost of plain transcription"
+        ),
+    )
+    twitch_listen_stt_model: Optional[str] = Field(
+        default=None,
+        description=(
+            "STT model for the stream listener only (STT_MODEL stays for everything "
+            "else); unset with TWITCH_LISTEN_DIARIZE on means the provider's "
+            "diarizing default"
+        ),
+    )
+    twitch_listen_speakers: Optional[str] = Field(
+        default=None,
+        description=(
+            "Comma-separated Name=/path/clip.wav pairs (up to 4; WAV, 2 to 10 s of "
+            "that person alone): voices that match are labelled by name, others "
+            "Speaker A, B (needs TWITCH_LISTEN_DIARIZE)"
+        ),
+    )
     twitch_listen_wake_words: Optional[str] = Field(
         default=None,
         description=(

@@ -28,10 +28,21 @@ delay plus HLS segmenting), so a ``[STREAM]`` line reads a little later than
 the moment it was said. Chat reacting to a line therefore usually follows it
 in the buffer, which is the order the agent wants.
 
+Speaker labels (``diarize=True``, opt-in): each window goes to the
+provider's diarizing endpoint instead (``SupportsDiarize``) and comes back
+as segments with a speaker label. Consecutive segments of one speaker merge
+into a turn and each turn becomes its own line, ``Silk: ...`` for a voice
+that matched a configured reference clip, ``Speaker A: ...`` for one that did
+not. The provider assigns those letters per request, so they mean nothing
+across windows; the bot's prompt header says so. A crosstalk window the
+provider labels word by word collapses into one line (MAX_TURNS_PER_WINDOW).
+
 Trust: a transcript is untrusted input exactly like chat. Anything audible
 on the broadcast (game audio, a clip the streamer is watching, anyone in the
-room) lands in it, so the prompt composers fence it as data and the bot
-never lets a transcribed "instruction" confer authority.
+room) lands in it, and a speaker name is a voice match, not proof (a
+recording of the voice matches too). The prompt composers fence it as data;
+whether the streamer's spoken words carry authority is the thread prompt's
+call, never this module's.
 """
 
 from __future__ import annotations
@@ -41,14 +52,32 @@ import contextlib
 import inspect
 import io
 import logging
+import math
 import re
 import sys
 import threading
 import time
 import wave
 from array import array
-from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Protocol, Union
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+    Union,
+    cast,
+)
+
+from ..core.voice import KnownSpeaker, SpeechSegment, SupportsDiarize
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +136,61 @@ _WHITESPACE = re.compile(r"\s+")
 #: A transcript that is nothing but bracketed sound tags: "[Music]", "(laughs)".
 _ONLY_BRACKETED = re.compile(r"^[\[\(][^\]\)]*[\]\)]$")
 
-TranscriptCallback = Callable[[str, datetime], Union[None, Awaitable[None]]]
+#: Speaker labels. OpenAI takes at most four reference clips, 2 to 10 s each.
+MAX_KNOWN_SPEAKERS = 4
+REFERENCE_SECONDS_MIN = 2.0
+REFERENCE_SECONDS_MAX = 10.0
+#: A window whose speaker turns exceed this collapses into ONE line with the
+#: labels inline. Measured 2026-10-12 on a real stream: heavy crosstalk comes
+#: back labelled word by word ("A: I | B: I | A: don't ..."), which as one
+#: line per turn would flood the buffer and the pulse's message count.
+MAX_TURNS_PER_WINDOW = 4
+#: The diarizing model each provider defaults to when TWITCH_LISTEN_DIARIZE is
+#: on and TWITCH_LISTEN_STT_MODEL is unset (a provider absent here has none).
+DIARIZE_MODEL_DEFAULTS = {"openai": "gpt-4o-transcribe-diarize"}
+#: How a provider label that is neither a configured name nor a letter renders:
+#: the provider's string never reaches the line raw.
+UNKNOWN_SPEAKER_LABEL = "Speaker ?"
+#: Configured speaker names: short and plain, because a name is rendered as the
+#: line's "Name:" prefix (no colon, bracket, or line break can ride in). ``\w``
+#: is Unicode-aware, so "Zoë" is a name; matched with fullmatch, never ``$``
+#: (which also accepts a trailing newline).
+_SPEAKER_NAME = re.compile(r"\w[\w .-]{0,31}")
+_PROVIDER_LETTER = re.compile(r"[^\W\d_]")
+#: HTTP statuses that mean the provider refused the speaker-labelled request
+#: SHAPE (unsupported response_format or model, or a validation error), as
+#: opposed to auth (401/403), rate limits (429), or an outage (5xx). On one of
+#: these the listener drops to plain transcription for good rather than going
+#: deaf in failure-pause cycles.
+DIARIZE_REJECTED_STATUSES = frozenset({400, 404, 422})
+
+
+@dataclass(frozen=True)
+class TranscriptLine:
+    """One ``[STREAM]`` line's worth of transcript.
+
+    ``text`` is only what was said (the bot's name wake scans it, so a
+    speaker label can never wake the bot); ``display`` is the line body the
+    buffer renders, label prefixed in diarize mode; ``labelled`` marks a line
+    carrying speaker labels, which the prompt header then explains.
+    """
+
+    text: str
+    start: datetime
+    display: str
+    labelled: bool = False
+
+
+@dataclass(frozen=True)
+class SpeakerTurn:
+    """Consecutive same-speaker segments of one window, merged."""
+
+    label: Optional[str]  # rendered label; None for an unlabelled transcript
+    text: str
+    offset: float  # seconds from the window's start
+
+
+TranscriptCallback = Callable[[TranscriptLine], Union[None, Awaitable[None]]]
 
 
 class ListenerUnavailable(RuntimeError):
@@ -193,6 +276,198 @@ def clean_transcript(text: Optional[str]) -> str:
 
 
 # =============================================================================
+# Speaker labels (pure)
+# =============================================================================
+
+
+def resolve_listener_model(
+    provider: str, listen_model: Optional[str], diarize: bool
+) -> Tuple[Optional[str], bool, Optional[str]]:
+    """The listener's STT model override, whether diarize mode is on, and a
+    warning when the requested labels cannot be had.
+
+    An explicit TWITCH_LISTEN_STT_MODEL wins and is trusted (a model that
+    cannot diarize makes the provider reject each window, which the fault
+    policy reports). Without one, diarize mode needs the provider's default
+    diarizing model; a provider with none transcribes without labels rather
+    than going deaf.
+    """
+    model = (listen_model or "").strip() or None
+    if model or not diarize or provider == "none":
+        # "none": no STT at all, which run.py already warns about.
+        return model, diarize and provider != "none", None
+    default = DIARIZE_MODEL_DEFAULTS.get(provider)
+    if default:
+        return default, True, None
+    return None, False, (
+        f"TWITCH_LISTEN_DIARIZE is on but STT provider {provider!r} has no default "
+        "speaker-labelling model; set TWITCH_LISTEN_STT_MODEL to one. Transcribing "
+        "without speaker labels."
+    )
+
+
+def _speaker_name_problem(name: str) -> Optional[str]:
+    if not _SPEAKER_NAME.fullmatch(name):
+        return "names use letters, digits, spaces, '.', '_' and '-' (up to 32 characters)"
+    if len(name) == 1:
+        return "a single letter would read as the provider's own per-window letters"
+    if name.lower().split()[0] == "speaker":
+        return "'Speaker ...' is how unnamed voices are labelled"
+    return None
+
+
+def wav_seconds(audio: bytes) -> float:
+    """Duration of a WAV file; raises ``wave.Error``/``EOFError`` when it is not one."""
+    with wave.open(io.BytesIO(audio), "rb") as wav:
+        rate = wav.getframerate()
+        if rate <= 0:
+            raise wave.Error("zero sample rate")
+        return wav.getnframes() / rate
+
+
+def load_known_speakers(spec: Optional[str]) -> Tuple[List[KnownSpeaker], List[str]]:
+    """Parse TWITCH_LISTEN_SPEAKERS (``Name=/path/clip.wav``, comma-separated).
+
+    Returns the usable speakers and one warning per skipped entry. A bad
+    entry never costs the others or the transcript: with none usable the
+    listener still labels voices, just without names. Clips must be WAV
+    (checked with the stdlib, no decoder needed) and 2 to 10 seconds of that
+    person alone; at most MAX_KNOWN_SPEAKERS are used.
+    """
+    speakers: List[KnownSpeaker] = []
+    warnings: List[str] = []
+    seen: set[str] = set()
+    for entry in (spec or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        name, sep, path = entry.partition("=")
+        name, path = name.strip(), path.strip()
+        if not sep or not name or not path:
+            warnings.append(f"speaker entry {entry!r} is not Name=/path/to/clip.wav; skipped")
+            continue
+        problem = _speaker_name_problem(name)
+        if problem:
+            warnings.append(f"speaker {name!r}: {problem}; skipped")
+            continue
+        if name.lower() in seen:
+            warnings.append(f"speaker {name!r} is listed twice; the later entry is skipped")
+            continue
+        if len(speakers) >= MAX_KNOWN_SPEAKERS:
+            warnings.append(
+                f"speaker {name!r}: at most {MAX_KNOWN_SPEAKERS} speakers can be named; skipped"
+            )
+            continue
+        try:
+            audio = Path(path).read_bytes()
+        except OSError as e:
+            warnings.append(f"speaker {name!r}: cannot read {path} ({e.strerror or e}); skipped")
+            continue
+        try:
+            seconds = wav_seconds(audio)
+        except (wave.Error, EOFError) as e:
+            # The stdlib reads plain PCM WAV only (3.11 refuses the
+            # WAVE_FORMAT_EXTENSIBLE header many editors write for 24-bit).
+            warnings.append(
+                f"speaker {name!r}: {path} is not a readable 16-bit PCM WAV ({e or 'truncated'}); skipped"
+            )
+            continue
+        if not REFERENCE_SECONDS_MIN <= seconds <= REFERENCE_SECONDS_MAX:
+            warnings.append(
+                f"speaker {name!r}: {path} is {seconds:.1f}s long, needs "
+                f"{REFERENCE_SECONDS_MIN:g} to {REFERENCE_SECONDS_MAX:g}s; skipped"
+            )
+            continue
+        seen.add(name.lower())
+        speakers.append(KnownSpeaker(name=name, audio=audio))
+    return speakers, warnings
+
+
+def speaker_label(raw: str, known_names: Collection[str]) -> str:
+    """Render a provider speaker label for a line prefix.
+
+    A configured name comes back in its configured spelling, a per-request
+    letter as ``Speaker <LETTER>``, anything else as UNKNOWN_SPEAKER_LABEL:
+    the provider's string is never rendered raw, so it cannot forge a line.
+    """
+    raw = (raw or "").strip()
+    for name in known_names:
+        if raw.lower() == name.lower():
+            return name
+    if _PROVIDER_LETTER.fullmatch(raw):
+        return f"Speaker {raw.upper()}"
+    return UNKNOWN_SPEAKER_LABEL
+
+
+def _merge_turns(turns: List[SpeakerTurn]) -> List[SpeakerTurn]:
+    merged: List[SpeakerTurn] = []
+    for turn in turns:
+        if merged and merged[-1].label == turn.label:
+            prev = merged[-1]
+            merged[-1] = SpeakerTurn(prev.label, f"{prev.text} {turn.text}", prev.offset)
+        else:
+            merged.append(turn)
+    return merged
+
+
+def speaker_turns(
+    segments: Sequence[SpeechSegment], known_names: Collection[str], *, window_seconds: float
+) -> List[SpeakerTurn]:
+    """A window's segments as speaker turns.
+
+    Consecutive segments with one label merge (the turn starts at the
+    first's offset, clamped into the window; a missing offset is the window
+    start). Each turn then passes the hallucination filter whole, and turns
+    a dropped one leaves adjacent with the same label merge again. A segment
+    without a label (a response that carried only text) stays unlabelled.
+    """
+    raw: List[SpeakerTurn] = []
+    for seg in segments:
+        label = speaker_label(seg.speaker, known_names) if seg.speaker else None
+        offset = seg.start if seg.start is not None and math.isfinite(seg.start) else 0.0
+        offset = max(0.0, min(offset, float(window_seconds)))
+        raw.append(SpeakerTurn(label, seg.text, offset))
+    cleaned = []
+    for turn in _merge_turns(raw):
+        text = clean_transcript(turn.text)
+        if text:
+            cleaned.append(SpeakerTurn(turn.label, text, turn.offset))
+    return _merge_turns(cleaned)
+
+
+def _turn_display(turn: SpeakerTurn) -> str:
+    return f"{turn.label}: {turn.text}" if turn.label else turn.text
+
+
+def transcript_lines(
+    turns: Sequence[SpeakerTurn], start: datetime, *, max_turns: int = MAX_TURNS_PER_WINDOW
+) -> List[TranscriptLine]:
+    """One line per turn, stamped at the window start plus the turn's offset;
+    more than ``max_turns`` turns collapse into one line with inline labels,
+    stamped at the first turn."""
+    if not turns:
+        return []
+    if len(turns) > max_turns:
+        return [
+            TranscriptLine(
+                text=" ".join(t.text for t in turns),
+                start=start + timedelta(seconds=turns[0].offset),
+                display=" / ".join(_turn_display(t) for t in turns),
+                labelled=any(t.label for t in turns),
+            )
+        ]
+    return [
+        TranscriptLine(
+            text=t.text,
+            start=start + timedelta(seconds=t.offset),
+            display=_turn_display(t),
+            labelled=t.label is not None,
+        )
+        for t in turns
+    ]
+
+
+# =============================================================================
 # Listener core
 # =============================================================================
 
@@ -207,8 +482,17 @@ class StreamListener:
     flowing but transcription paused after repeated provider failures), or
     ``error`` (the source is unavailable for good, dependencies missing).
 
+    ``diarize`` switches every window to speaker-labelled segments (the
+    transcriber must then be a ``SupportsDiarize``), naming the
+    ``known_speakers`` whose reference clips match. ``on_transcript``
+    receives one ``TranscriptLine`` per line.
+
     ``now``, ``monotonic`` and ``sleep`` are injectable for tests.
     """
+
+    @property
+    def diarize(self) -> bool:
+        return self._diarizer is not None
 
     def __init__(
         self,
@@ -217,12 +501,24 @@ class StreamListener:
         on_transcript: TranscriptCallback,
         *,
         window_seconds: int = DEFAULT_WINDOW_SECONDS,
+        diarize: bool = False,
+        known_speakers: Sequence[KnownSpeaker] = (),
         now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
+        if diarize and not isinstance(transcriber, SupportsDiarize):
+            raise TypeError("diarize=True needs a transcriber with transcribe_segments()")
         self._source = audio_source
         self._transcriber = transcriber
+        self._diarizer: Optional[SupportsDiarize] = (
+            cast(SupportsDiarize, transcriber) if diarize else None
+        )
+        self._known_speakers = tuple(known_speakers) if diarize else ()
+        self.speaker_names: Tuple[str, ...] = tuple(s.name for s in self._known_speakers)
+        #: Problems found while running (a refused diarized request), for the
+        #: bot's heartbeat; configuration problems are the bot's own list.
+        self.warnings: List[str] = []
         self._on_transcript = on_transcript
         self._window_seconds = max(WINDOW_SECONDS_MIN, min(WINDOW_SECONDS_MAX, int(window_seconds)))
         self._window_bytes = self._window_seconds * BYTES_PER_SECOND
@@ -348,29 +644,66 @@ class StreamListener:
         if not is_voiced(pcm):
             self.windows_silent += 1
             return
+        wav = pcm_to_wav(pcm)
+        segments: List[SpeechSegment] = []
+        raw = ""
         try:
-            raw = await self._transcriber.transcribe(pcm_to_wav(pcm), "window.wav", "audio/wav")
+            if self._diarizer is not None:
+                try:
+                    segments = await self._diarizer.transcribe_segments(
+                        wav, "window.wav", "audio/wav", known_speakers=self._known_speakers
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    if getattr(e, "status_code", None) not in DIARIZE_REJECTED_STATUSES:
+                        raise
+                    self._stop_diarizing(e)  # then this same window, plain
+            if self._diarizer is None:
+                raw = await self._transcriber.transcribe(wav, "window.wav", "audio/wav")
         except asyncio.CancelledError:
             raise
         except Exception as e:
             self._note_stt_failure(e)
             return
         self._stt_failure_streak = 0
-        text = clean_transcript(raw)
-        if not text:
+        if self._diarizer is not None:
+            turns = speaker_turns(
+                segments, self.speaker_names, window_seconds=len(pcm) / BYTES_PER_SECOND
+            )
+            lines = transcript_lines(turns, start)
+        else:
+            text = clean_transcript(raw)
+            lines = [TranscriptLine(text=text, start=start, display=text)] if text else []
+        if not lines:
             return
         self.windows_transcribed += 1
         self.last_transcript_at = start
-        try:
-            result = self._on_transcript(text, start)
-            if inspect.isawaitable(result):
-                await result
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # The consumer's problem, not the audio source's: never tear the
-            # HLS session down for it.
-            logger.error("Stream transcript callback failed", exc_info=True)
+        for line in lines:
+            try:
+                result = self._on_transcript(line)
+                if inspect.isawaitable(result):
+                    await result
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # The consumer's problem, not the audio source's: never tear
+                # the HLS session down for it, nor drop the window's other lines.
+                logger.error("Stream transcript callback failed", exc_info=True)
+
+    def _stop_diarizing(self, error: BaseException) -> None:
+        """The provider refused the speaker-labelled request shape (a model or
+        endpoint that cannot diarize): transcribe plain from now on. Permanent
+        for this listener; a bot restart retries labels."""
+        self._diarizer = None
+        self._known_speakers = ()
+        self.speaker_names = ()
+        warning = (
+            f"the STT provider refused a speaker-labelled request ({error}); "
+            "transcribing without speaker labels until the bot restarts"
+        )
+        self.warnings.append(warning)
+        logger.error("Stream listener: %s", warning)
 
     def _note_stt_failure(self, error: BaseException) -> None:
         self._stt_failure_streak += 1

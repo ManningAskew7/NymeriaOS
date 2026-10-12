@@ -652,6 +652,11 @@ services:
       # the platform STT_* provider (the same variables the api gets).
       TWITCH_LISTEN_ENABLED: ${TWITCH_LISTEN_ENABLED:-false}
       TWITCH_LISTEN_WINDOW_SECONDS: ${TWITCH_LISTEN_WINDOW_SECONDS:-12}
+      # Speaker labels (opt-in, about 10x the STT cost): clips are container
+      # paths, so mount them (the bot's data volume is the easy place).
+      TWITCH_LISTEN_DIARIZE: ${TWITCH_LISTEN_DIARIZE:-false}
+      TWITCH_LISTEN_STT_MODEL: ${TWITCH_LISTEN_STT_MODEL:-}
+      TWITCH_LISTEN_SPEAKERS: ${TWITCH_LISTEN_SPEAKERS:-}
       TWITCH_LISTEN_WAKE_WORDS: ${TWITCH_LISTEN_WAKE_WORDS:-}
       TWITCH_REACTION_CHECK_SECONDS: ${TWITCH_REACTION_CHECK_SECONDS:-75}
       # YouTube half (multistreamers): the bot reads the live YouTube chat
