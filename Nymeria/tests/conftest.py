@@ -435,6 +435,25 @@ def clear_settings_cache():
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_activity_compaction_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test with zeroed activity-log compaction counters.
+
+    ``core/activity_log.py`` compacts a user's log every
+    ``COMPACTION_APPEND_INTERVAL`` appends, counted in a module-global dict
+    that otherwise survives from test to test. Under xdist the earlier tests
+    on a worker pushed a shared id (``owner``, ``default``) toward the
+    interval, so compaction fired inside whichever test made the crossing
+    append; one that had patched ``get_settings`` with a partial fake then
+    died on ``activity_retention_hours`` (the 2026-10-12 flake in
+    ``test_trigger_action_success_resets_health``, order-dependent, never
+    reproducible alone). A test that wants compaction makes its own appends.
+    """
+    from nymeria.core import activity_log
+
+    monkeypatch.setattr(activity_log, "_append_counters", {})
+
+
 @pytest.fixture
 def api_client_builder(
     monkeypatch: pytest.MonkeyPatch,
