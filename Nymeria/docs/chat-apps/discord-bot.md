@@ -476,7 +476,7 @@ Both interactive and autonomous SSE flows use the shared `SSEEventHandler` proto
 
 ## Autonomous Task Delivery
 
-The bot maintains a background SSE connection to `GET /autonomous/stream`. When a scheduled TODO, watchdog nudge, or trigger runs on a Discord thread, the bot streams the same event types it uses for regular chat into the originating channel:
+The bot maintains one background SSE connection to `GET /autonomous/stream` per process: a Discord gateway reconnect that re-fires `on_ready` keeps the running listener instead of opening another (every connection receives its own copy of each event, so a second one would deliver every result twice), and a listener that has ended is replaced. A stream that goes silent for 60 seconds (the API sends a keepalive every 10) is treated as dead and reopened. When a scheduled TODO, watchdog nudge, or trigger runs on a Discord thread, the bot streams the same event types it uses for regular chat into the originating channel:
 
 - Delivery is attach-preferred: on `task_started` the bot opens the per-thread turn stream (`GET /threads/{thread_id}/turn/stream`) and renders the turn from that canonical buffer, ignoring the firehose transcript copies while attached. Non-attachable turns fall back to rendering the firehose events exactly as before.
 - Fanout-mirrored events (`fanout: true`, a queued prompt's re-publication of a busy holder turn) are dropped wholesale so one turn is never delivered twice.

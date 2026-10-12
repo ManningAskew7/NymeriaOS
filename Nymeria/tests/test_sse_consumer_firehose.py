@@ -308,3 +308,71 @@ def test_firehose_without_should_stop_loops_until_cancelled(monkeypatch, caplog)
     assert seen == [{"type": "t"}]
     # No terminal "stopped" log: the while-True loop never falls through.
     assert "Telegram SSE listener stopped" not in caplog.text
+
+
+def test_firehose_abandons_a_silent_stream_and_reconnects(monkeypatch, caplog):
+    """A half-open stream (headers, then not one byte) is dropped after the
+    read-silence bound and the loop reconnects, instead of waiting forever.
+
+    Real loopback server and real httpx: the bound is enforced by the
+    transport, which the fake client above cannot exercise. The API sends a
+    keepalive every 10s, so total silence means the connection is dead.
+    """
+    monkeypatch.setattr(sse_consumer, "FIREHOSE_READ_TIMEOUT_SECONDS", 0.3)
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    seen: list = []
+    accepted: list[int] = []
+    state = {"stop": False}
+
+    async def scenario() -> None:
+        holds: list[asyncio.Event] = []
+
+        async def handle(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            accepted.append(len(accepted) + 1)
+            writer.write(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            if len(accepted) >= 2:
+                writer.write(b'data: {"type": "after_reconnect"}\n\n')
+            await writer.drain()
+            hold = asyncio.Event()
+            holds.append(hold)
+            await hold.wait()  # never another byte: the half-open case
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def on_event(event):
+            seen.append(event)
+            state["stop"] = True
+
+        try:
+            await asyncio.wait_for(
+                consume_autonomous_firehose(
+                    base_url=f"http://127.0.0.1:{port}",
+                    api_key="key",
+                    on_event=on_event,
+                    log_label="API",
+                    logger=logging.getLogger("test.firehose.silent"),
+                    should_stop=lambda: state["stop"],
+                    initial_delay=0.01,
+                ),
+                timeout=5,
+            )
+        finally:
+            for hold in holds:
+                hold.set()
+            server.close()
+            await server.wait_closed()
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+
+    assert accepted == [1, 2]
+    assert seen == [{"type": "after_reconnect"}]
+    assert "API SSE stream silent for 0.3s" in caplog.text

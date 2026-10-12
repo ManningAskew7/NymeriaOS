@@ -538,7 +538,7 @@ If HTML parsing fails (malformed tags in AI output), the bot falls back to plain
 
 ## Autonomous Task Delivery
 
-The bot maintains a background SSE connection to `GET /autonomous/stream`. When a watchdog or scheduled TODO fires on a Telegram thread, the bot streams the events into the chat the same way it streams a regular conversation:
+The bot maintains a background SSE connection to `GET /autonomous/stream`; a stream that goes silent for 60 seconds (the API sends a keepalive every 10) is treated as dead and reopened. When a watchdog or scheduled TODO fires on a Telegram thread, the bot streams the events into the chat the same way it streams a regular conversation:
 
 - Delivery is attach-preferred: on `task_started` the bot opens the per-thread turn stream (`GET /threads/{thread_id}/turn/stream`) and renders the turn from that canonical buffer, ignoring the firehose transcript copies while attached. Turns that are not attachable (for example non-buffered headless workflow runs) fall back to rendering the firehose events exactly as before.
 - Fanout-mirrored events (`fanout: true`, a queued prompt's re-publication of a busy holder turn) are dropped wholesale so one turn is never delivered twice.

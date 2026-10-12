@@ -1108,6 +1108,15 @@ async def _report_todo_delivery(
         )
 
 
+# Read-silence bound on the firehose stream. The API emits a `: keepalive`
+# comment after 10s of silence (api/routers/autonomous_stream.py), so a
+# minute without one byte means a half-open connection (a network blip the
+# TCP stack never surfaced), not an idle bus. Unbounded, aiter_lines waits
+# forever and the bot's listener task never ends, and the Discord bot's
+# one-listener guard (_start_sse_listener) trusts a live task.
+FIREHOSE_READ_TIMEOUT_SECONDS = 60.0
+
+
 async def consume_autonomous_firehose(
     *,
     base_url: str,
@@ -1155,7 +1164,8 @@ async def consume_autonomous_firehose(
 
     while not stopped():
         try:
-            async with httpx.AsyncClient(timeout=None) as client:
+            timeout = httpx.Timeout(None, read=FIREHOSE_READ_TIMEOUT_SECONDS)
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream("GET", url, headers=headers) as resp:
                     if resp.status_code != 200:
                         logger.error(f"SSE connection failed: {resp.status_code}")
@@ -1175,7 +1185,11 @@ async def consume_autonomous_firehose(
                         await on_event(event)
 
         except httpx.ReadTimeout:
-            logger.debug("SSE read timeout, reconnecting...")
+            logger.warning(
+                f"{log_label} SSE stream silent for "
+                f"{FIREHOSE_READ_TIMEOUT_SECONDS:g}s despite keepalives; "
+                "reconnecting"
+            )
         except httpx.ConnectError:
             logger.warning(
                 f"Cannot reach API at {base_url}, retrying in {reconnect_delay}s"

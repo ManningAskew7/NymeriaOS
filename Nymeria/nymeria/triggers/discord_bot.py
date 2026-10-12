@@ -300,6 +300,8 @@ class NymeriaDiscordBot(_BotBase):
         self._fallback_prompt_messages: Dict[str, tuple[Any, Any, float]] = {}
         self._user_resolver = UserResolver(self.api, "discord", logger=logger)
         self._health_task: Optional[asyncio.Task] = None
+        # The ONE autonomous firehose listener (see _start_sse_listener).
+        self._sse_task: Optional[asyncio.Task] = None
 
     async def _request_self_restart(self) -> None:
         """Gracefully stop this bot process so the supervisor restarts it."""
@@ -984,6 +986,9 @@ class NymeriaDiscordBot(_BotBase):
             print(f"  - {guild.name} (ID: {guild.id})")
 
         self._start_health_heartbeat()
+        # Before the command sync: a Discord error there aborts on_ready, and
+        # autonomous delivery must not depend on slash-command registration.
+        self._start_sse_listener()
 
         # Sync per-guild only (instant updates, no duplicates).
         assert self.application_id is not None, "application_id must be set after login"
@@ -994,14 +999,33 @@ class NymeriaDiscordBot(_BotBase):
             await self.tree.sync(guild=guild)
             logger.info(f"Slash commands synced to guild: {guild.name}")
 
-        # Start SSE listener for autonomous task results
-        print(f"  Event source: API SSE ({self.api.base_url}/autonomous/stream)")
-        self.loop.create_task(self._api_sse_listener())
-
     def _start_health_heartbeat(self) -> None:
         if self._health_task is not None and not self._health_task.done():
             return
         self._health_task = self.loop.create_task(self._health_heartbeat_loop())
+
+    def _start_sse_listener(self) -> None:
+        """Start the autonomous firehose listener unless one is already live.
+
+        discord.py re-fires ``on_ready`` whenever a gateway reconnect cannot
+        RESUME, and the listener outlives the gateway session. Spawning one
+        per ``on_ready`` stacked a live ``/autonomous/stream`` subscriber per
+        re-identify, and every subscriber delivers its own copy of each
+        event: on the mates instance eight listeners posted one TODO result
+        eight times (2026-10-09). A listener that has ended is replaced at
+        the next ``on_ready``. In practice it ends only on ``close()``: the
+        consumer survives every error and reconnects on its own, including
+        out of a silent half-open stream (``FIREHOSE_READ_TIMEOUT_SECONDS``),
+        which is what makes trusting a live task safe.
+        """
+        if self._sse_task is not None and not self._sse_task.done():
+            logger.info(
+                "Discord session re-established; autonomous event listener "
+                "already running, not starting another"
+            )
+            return
+        print(f"  Event source: API SSE ({self.api.base_url}/autonomous/stream)")
+        self._sse_task = self.loop.create_task(self._api_sse_listener())
 
     async def _health_heartbeat_loop(self) -> None:
         """Publish health only while Discord and the Nymeria API are usable."""
