@@ -138,13 +138,10 @@
   let llmProvider = $state<LLMProvider>('anthropic');
   let llmProviderRoute = $state<ProviderRoute | null>(null);
   let llmModel = $state('claude-sonnet-4-20250514');
-  // Model tiers (used by /fast, /smart, the fallback chain, spawn_thread
-  // aliases). Each may be a model id or provider:model for a different provider.
-  let llmFastModel = $state('');
-  let llmSmartModel = $state('');
-  // Background/utility tier (powers the extraction_prompt step now, more
-  // background tasks later). A model id or provider:model; optional base-URL
-  // override points it at a local server or CLIProxy independently of the main.
+  // Optional background model: utility work and background sub-agents; blank
+  // turns those features off. A model id or provider:model; the optional
+  // base-URL override points it at a local server or CLIProxy independently
+  // of the main provider.
   let llmBackgroundModel = $state('');
   let llmBackgroundBaseUrl = $state('');
   let llmFallbackModels = $state(''); // comma/newline-separated provider:model entries
@@ -258,8 +255,6 @@
     llmProvider = settings.llm_provider;
     llmProviderRoute = settings.llm_provider_route;
     llmModel = settings.llm_model;
-    llmFastModel = settings.llm_fast_model ?? '';
-    llmSmartModel = settings.llm_smart_model ?? '';
     llmBackgroundModel = settings.llm_background_model ?? '';
     llmBackgroundBaseUrl = settings.llm_background_base_url ?? '';
     llmFallbackModels = (settings.llm_fallback_models ?? []).join(', ');
@@ -432,8 +427,6 @@
       const result = await api.updateServerSettings({
         llm_provider: llmProvider,
         llm_model: llmModel,
-        llm_fast_model: llmFastModel.trim(),
-        llm_smart_model: llmSmartModel.trim(),
         llm_background_model: llmBackgroundModel.trim(),
         llm_background_base_url: llmBackgroundBaseUrl.trim(),
         llm_fallback_models: llmFallbackModels.trim(),
@@ -730,40 +723,29 @@
           </div>
 
           <div class="setting-group">
-            <label class="setting-label">Fast model</label>
+            <label class="setting-label" for="llm-background-model">Background model</label>
             <input
-              type="text"
-              class="setting-input"
-              bind:value={llmFastModel}
-              placeholder="blank = provider default"
-            />
-            <label class="setting-label">Smart model</label>
-            <input
-              type="text"
-              class="setting-input"
-              bind:value={llmSmartModel}
-              placeholder="blank = primary model"
-            />
-            <label class="setting-label">Background model</label>
-            <input
+              id="llm-background-model"
               type="text"
               class="setting-input"
               bind:value={llmBackgroundModel}
-              placeholder="blank = primary model"
+              placeholder="blank = off"
             />
-            <label class="setting-label">Background base URL (optional)</label>
+            <label class="setting-label" for="llm-background-base-url">Background base URL (optional)</label>
             <input
+              id="llm-background-base-url"
               type="text"
               class="setting-input"
               bind:value={llmBackgroundBaseUrl}
               placeholder="blank = inherit provider base URL"
             />
             <p class="hint">
-              Tiers for /fast, /smart, /background, the quick-pick, and
-              spawn_thread aliases. A model id, or provider:model to use a
-              different provider. The background tier powers the
-              extraction_prompt step and future background tasks; its optional
-              base URL points it at a local server or CLIProxy.
+              Optional. A cheap or local model for utility work (extraction,
+              attachment reading, thread titles, workflow LLM steps) and
+              background sub-agents. Leave blank to turn those features off;
+              nothing else changes. A model id, or provider:model to use a
+              different provider; the optional base URL points it at a local
+              server or CLIProxy.
             </p>
           </div>
 

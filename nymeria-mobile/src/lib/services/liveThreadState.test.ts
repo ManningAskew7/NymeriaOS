@@ -74,8 +74,7 @@ function settings(model: string) {
     llm_provider: 'anthropic',
     llm_provider_route: 'default',
     llm_model: model,
-    llm_fast_model_resolved: null,
-    llm_smart_model_resolved: null,
+    llm_background_model_resolved: null,
     memory_char_limit: null,
   };
 }
@@ -164,12 +163,12 @@ describe('the live thread-state deps reach the stores the chips read', () => {
   it('a request failure is the humanized error card and nothing else', async () => {
     (api.executeCommand as Mock).mockRejectedValue(new TypeError('Failed to fetch'));
 
-    await runLiveTypedCommand('/fast', threadId, '/fast');
+    await runLiveTypedCommand('/background', threadId, '/background');
 
     const card = chatStore.messages[chatStore.messages.length - 1];
     expect(card).toMatchObject({
       kind: 'command_result',
-      content: 'Could not run the /fast command: Failed to fetch',
+      content: 'Could not run the /background command: Failed to fetch',
       status: 'error',
     });
     expect(api.getThreadContextStats).not.toHaveBeenCalled();

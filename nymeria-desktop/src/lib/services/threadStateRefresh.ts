@@ -3,8 +3,8 @@ import type { CommandExecuteResponse, CommandResultLevel, ContextStats } from '$
 /**
  * Re-reading a thread's state after something outside a turn changed it
  * (#440): a typed slash command (`/model X thread`, `/provider switch`,
- * `/fast`, `/smart`, `/fallback revert`, a bare global `/model`) or a
- * Thread Settings write (Save, Reset, the hold Revert). Before this only a
+ * `/fallback revert`, a bare global `/model`) or a Thread Settings write
+ * (Save, Reset, the hold Revert). Before this only a
  * turn's `done` refreshed the header chips and the status bar, so they
  * showed the old model, and a `fallback:` chip for a hold already ended,
  * until the next turn finished.

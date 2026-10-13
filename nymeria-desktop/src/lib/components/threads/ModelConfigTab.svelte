@@ -29,6 +29,7 @@
     coerceProviderRoute,
     hasRouteChoice,
     providerRouteLabel,
+    backgroundRouteFields,
     providerSpecFor,
     supportedRoutesForProvider,
   } from '$lib/utils/providerRoutes';
@@ -161,33 +162,28 @@
     void holdClock;
     return fallbackHoldChip({ activeLlmFallback: activeFallback }, globalModel) !== null ? activeFallback : null;
   });
-  const fastTierRef = $derived(serverSettingsStore.fastModelResolved || '');
-  const smartTierRef = $derived(serverSettingsStore.smartModelResolved || '');
+  // Empty when no background model is set, which hides the quick-pick.
+  const backgroundRef = $derived(serverSettingsStore.backgroundModelResolved || '');
 
-  // Quick-pick: fill this thread's model (and provider, when the tier targets a
-  // different one) from the resolved fast/smart tier so the user need not hunt
-  // for the model id. The backend only prefixes provider: for cross-provider
-  // tiers, so a bare ref maps straight onto the model field.
-  function knownProviderIds(): Set<string> {
-    return new Set([
-      'anthropic', 'openai', 'openrouter', 'google', 'gemini', 'mistral',
-      'groq', 'deepseek', 'xai', 'ollama', 'together', 'fireworks', 'custom',
-      ...providerCatalog.map((p) => p.id),
-    ]);
-  }
-
-  function applyTier(tier: 'fast' | 'smart') {
-    const ref = tier === 'fast' ? fastTierRef : smartTierRef;
-    if (!ref) return;
-    const idx = ref.indexOf(':');
-    if (idx > 0 && knownProviderIds().has(ref.slice(0, idx))) {
-      const provider = ref.slice(0, idx);
-      llmProvider = provider;
-      threadDisplayProvider = toThreadDisplayProvider(provider, null);
-      llmModel = ref.slice(idx + 1);
-    } else {
-      llmModel = ref;
-    }
+  // Quick-pick: apply the whole background route (provider, model, base URL)
+  // and clear the overrides that belonged to the thread's previous endpoint.
+  // The field values come from backgroundRouteFields (utils/providerRoutes).
+  function applyBackgroundModel() {
+    const fields = backgroundRouteFields(
+      backgroundRef,
+      serverSettingsStore.backgroundBaseUrl,
+      providerCatalog
+    );
+    if (!fields) return;
+    // A blank base URL means inherit here; toThreadDisplayProvider reads ''
+    // on Anthropic as the direct API, so it gets null instead.
+    threadDisplayProvider = toThreadDisplayProvider(fields.llmProvider, fields.llmBaseUrl || null);
+    llmProvider = fields.llmProvider;
+    llmModel = fields.llmModel;
+    llmBaseUrl = fields.llmBaseUrl;
+    llmApiKey = fields.llmApiKey;
+    llmProviderRoute = fields.llmProviderRoute;
+    llmOpenAiApiMode = fields.llmOpenAiApiMode;
   }
 
   // Effort-clamp warning targets the model this thread will actually use
@@ -482,15 +478,10 @@
           </span>
         </div>
       {/if}
-      {#if fastTierRef || smartTierRef}
-        <div class="tier-quickpick">
-          <span class="field-hint">Quick tier:</span>
-          {#if fastTierRef}
-            <button type="button" class="tier-btn" onclick={() => applyTier('fast')} data-tooltip={`Fast tier: ${fastTierRef}`}>Fast</button>
-          {/if}
-          {#if smartTierRef}
-            <button type="button" class="tier-btn" onclick={() => applyTier('smart')} data-tooltip={`Smart tier: ${smartTierRef}`}>Smart</button>
-          {/if}
+      {#if backgroundRef}
+        <div class="model-quickpick">
+          <span class="field-hint">Quick pick:</span>
+          <button type="button" class="quickpick-btn" onclick={applyBackgroundModel} data-tooltip={`Background model: ${backgroundRef}`}>Background</button>
         </div>
       {/if}
     </div>
@@ -733,16 +724,16 @@
     margin-bottom: var(--spacing-md);
   }
 
-  .tier-quickpick {
+  .model-quickpick {
     display: flex;
     align-items: center;
     gap: var(--spacing-xs);
     margin-top: var(--spacing-xs);
   }
-  .tier-quickpick .field-hint {
+  .model-quickpick .field-hint {
     margin-top: 0;
   }
-  .tier-btn {
+  .quickpick-btn {
     padding: var(--spacing-xs) var(--spacing-sm);
     font-size: var(--font-size-xs);
     color: var(--text-primary);
@@ -752,7 +743,7 @@
     cursor: pointer;
     transition: border-color var(--transition-fast);
   }
-  .tier-btn:hover {
+  .quickpick-btn:hover {
     border-color: var(--accent-primary);
   }
 

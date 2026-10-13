@@ -130,8 +130,7 @@ function settings(model: string) {
     llm_provider: 'anthropic',
     llm_provider_route: 'default',
     llm_model: model,
-    llm_fast_model_resolved: null,
-    llm_smart_model_resolved: null,
+    llm_background_model_resolved: null,
     memory_char_limit: null,
   };
 }

@@ -35,8 +35,8 @@ const SETTINGS = {
   llm_provider: 'anthropic',
   llm_provider_route: 'anthropic_messages',
   llm_model: 'claude-fable-5',
-  llm_fast_model_resolved: 'claude-haiku-4-5',
-  llm_smart_model_resolved: 'claude-fable-5',
+  llm_background_model_resolved: 'claude-haiku-4-5',
+  llm_background_base_url: 'http://localhost:1234/v1',
   memory_char_limit: 4000,
 };
 
@@ -155,7 +155,7 @@ describe('serverSettingsStore', () => {
   // #242: the hook fires on every connection switch, including a switch to
   // another backend whose owner is also `default`. Nothing the previous
   // backend served may survive it, or the header chip and the Model tab's
-  // fast/smart quick-picks keep reading (and saving) that server's models.
+  // Background quick-pick keep reading (and saving) that server's models.
   it('a connection switch drops every value, not just the loaded flag', async () => {
     hooks.identity = { role: 'admin' };
     (api.getServerSettings as Mock).mockResolvedValue(SETTINGS);
@@ -169,18 +169,61 @@ describe('serverSettingsStore', () => {
     expect(store.provider).toBeNull();
     expect(store.providerRoute).toBeNull();
     expect(store.model).toBeNull();
-    expect(store.fastModelResolved).toBeNull();
-    expect(store.smartModelResolved).toBeNull();
+    expect(store.backgroundModelResolved).toBeNull();
+    expect(store.backgroundBaseUrl).toBeNull();
     expect(store.memoryCharLimit).toBeNull();
 
     (api.getServerSettings as Mock).mockResolvedValue({
       ...SETTINGS,
       llm_model: 'claude-opus-5',
-      llm_fast_model_resolved: 'claude-sonnet-5',
+      llm_background_model_resolved: 'ollama:qwen3:8b',
+      llm_background_base_url: 'http://host.docker.internal:11434',
     });
     await store.load();
     expect(store.model).toBe('claude-opus-5');
-    expect(store.fastModelResolved).toBe('claude-sonnet-5');
+    expect(store.backgroundModelResolved).toBe('ollama:qwen3:8b');
+    expect(store.backgroundBaseUrl).toBe('http://host.docker.internal:11434');
+  });
+
+  // The Background quick-pick shows only while this is non-null, so a server
+  // with no background model (or one cleared since the last load) must read
+  // as null, never as the previous value.
+  it('maps the background ref, and null when the server has no background model', async () => {
+    hooks.identity = { role: 'admin' };
+    (api.getServerSettings as Mock).mockResolvedValue(SETTINGS);
+    const store = createServerSettingsStore();
+    await store.load();
+    expect(store.backgroundModelResolved).toBe('claude-haiku-4-5');
+    expect(store.backgroundBaseUrl).toBe('http://localhost:1234/v1');
+
+    // `/background clear`, then a settings refresh.
+    (api.getServerSettings as Mock).mockResolvedValue({
+      ...SETTINGS,
+      llm_background_model_resolved: null,
+      llm_background_base_url: null,
+    });
+    await store.refresh();
+    expect(store.loaded).toBe(true);
+    expect(store.backgroundModelResolved).toBeNull();
+    expect(store.backgroundBaseUrl).toBeNull();
+
+    (api.getServerSettings as Mock).mockResolvedValue(SETTINGS);
+    await store.refresh();
+    expect(store.backgroundModelResolved).toBe('claude-haiku-4-5');
+    expect(store.backgroundBaseUrl).toBe('http://localhost:1234/v1');
+
+    // A blank stored base URL is no override: the quick-pick inherits.
+    (api.getServerSettings as Mock).mockResolvedValue({ ...SETTINGS, llm_background_base_url: '' });
+    await store.refresh();
+    expect(store.backgroundBaseUrl).toBeNull();
+
+    // A server older than the field omits it entirely.
+    const legacy: Record<string, unknown> = { ...SETTINGS, llm_model: 'claude-opus-5' };
+    delete legacy.llm_background_model_resolved;
+    (api.getServerSettings as Mock).mockResolvedValue(legacy);
+    await store.refresh();
+    expect(store.model).toBe('claude-opus-5');
+    expect(store.backgroundModelResolved).toBeNull();
   });
 
   it('a load in flight across a switch never writes the previous backend values', async () => {
@@ -237,7 +280,7 @@ describe('serverSettingsStore', () => {
     expect(api.getServerSettings).toHaveBeenCalledTimes(1);
     expect(store.loaded).toBe(true);
     expect(store.settled).toBe(true);
-    expect(store.fastModelResolved).toBe('claude-haiku-4-5');
+    expect(store.backgroundModelResolved).toBe('claude-haiku-4-5');
     expect(errorsStore.push).not.toHaveBeenCalled();
   });
 });

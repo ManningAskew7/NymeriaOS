@@ -9,8 +9,12 @@ export function createServerSettingsStore() {
   let provider = $state<string | null>(null);
   let providerRoute = $state<string | null>(null);
   let model = $state<string | null>(null);
-  let fastModelResolved = $state<string | null>(null);
-  let smartModelResolved = $state<string | null>(null);
+  // The background model's effective ref (bare model on the main provider,
+  // else provider:model), or null when no background model is set.
+  let backgroundModelResolved = $state<string | null>(null);
+  // The background model's base URL override, or null when it uses its
+  // provider's normal endpoint. The quick-pick applies it with the model.
+  let backgroundBaseUrl = $state<string | null>(null);
   let memoryCharLimit = $state<number | null>(null);
   let loading = $state(false);
   let loaded = $state(false);
@@ -39,7 +43,7 @@ export function createServerSettingsStore() {
   // Reset on every connection switch and account change. These are the
   // CONNECTED backend's global settings: a switch to another backend whose
   // owner shares this account id used to keep showing, and seeding the Model
-  // tab's fast/smart quick-picks from, the previous server's values (#242).
+  // tab's Background quick-pick from, the previous server's values (#242).
   // The values are dropped, not just flagged stale, so nothing can read the
   // old backend's model between the switch and the new load.
   registerIdentityReloadHook(() => {
@@ -47,8 +51,8 @@ export function createServerSettingsStore() {
     provider = null;
     providerRoute = null;
     model = null;
-    fastModelResolved = null;
-    smartModelResolved = null;
+    backgroundModelResolved = null;
+    backgroundBaseUrl = null;
     memoryCharLimit = null;
     loaded = false;
     loading = false;
@@ -60,8 +64,8 @@ export function createServerSettingsStore() {
     get provider() { return provider; },
     get providerRoute() { return providerRoute; },
     get model() { return model; },
-    get fastModelResolved() { return fastModelResolved; },
-    get smartModelResolved() { return smartModelResolved; },
+    get backgroundModelResolved() { return backgroundModelResolved; },
+    get backgroundBaseUrl() { return backgroundBaseUrl; },
     get memoryCharLimit() { return memoryCharLimit; },
     get loading() { return loading; },
     get loaded() { return loaded; },
@@ -80,8 +84,8 @@ export function createServerSettingsStore() {
         provider = settings.llm_provider;
         providerRoute = settings.llm_provider_route;
         model = settings.llm_model;
-        fastModelResolved = settings.llm_fast_model_resolved;
-        smartModelResolved = settings.llm_smart_model_resolved;
+        backgroundModelResolved = settings.llm_background_model_resolved ?? null;
+        backgroundBaseUrl = settings.llm_background_base_url || null;
         memoryCharLimit = settings.memory_char_limit;
         loaded = true;
         latched403 = false;

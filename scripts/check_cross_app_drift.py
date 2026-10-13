@@ -116,6 +116,8 @@ EXACT_MATCH: set[str] = {
     "lib/utils/inputTips.ts",
     "lib/utils/modelOptions.ts",
     "lib/utils/providerRoutes.ts",
+    # The model-ref split and the Background quick-pick route fields.
+    "lib/utils/providerRoutes.test.ts",
     "lib/utils/reasoningEffort.ts",
     "lib/utils/time.ts",
     "lib/utils/todoTools.ts",

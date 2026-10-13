@@ -203,11 +203,11 @@ describe('runTypedCommand', () => {
       throw new TypeError('Failed to fetch');
     });
 
-    await runTypedCommand(deps, '/fast', 't-1', '/fast');
+    await runTypedCommand(deps, '/background', 't-1', '/background');
 
     expect(cards).toEqual([{
-      line: '/fast',
-      markdown: 'Could not run the /fast command: Failed to fetch',
+      line: '/background',
+      markdown: 'Could not run the /background command: Failed to fetch',
       success: false,
       level: undefined,
     }]);
@@ -219,9 +219,9 @@ describe('runTypedCommand', () => {
     const pending = deferred<CommandExecuteResponse>();
     deps.executeCommand = vi.fn(() => pending.promise);
 
-    const done = runTypedCommand(deps, '/smart', 't-1', '/smart');
+    const done = runTypedCommand(deps, '/model claude-y thread', 't-1', '/model');
     state.current = 't-2';
-    pending.resolve({ success: true, markdown: 'Smart model on.', command: 'smart', level: 'success' });
+    pending.resolve({ success: true, markdown: 'Thread model set.', command: 'model', level: 'success' });
     await done;
 
     expect(log).toContain('stats:t-1');

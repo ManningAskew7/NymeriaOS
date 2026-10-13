@@ -135,10 +135,10 @@
     {
       id: 'tiers',
       group: 'Configure',
-      label: 'Models & Tiers',
-      title: 'Models and tiers',
+      label: 'Background & fallback',
+      title: 'Background and fallback',
       description:
-        'Reasoning effort, sampling, and the fast/smart/background aliases features resolve against.',
+        'Reasoning effort, sampling, the optional background model, and the fallback chain.',
       adminOnly: true,
     },
     {

@@ -106,13 +106,10 @@
   let llmProvider = $state<LLMProvider>('anthropic');
   let llmProviderRoute = $state<ProviderRoute | null>(null);
   let llmModel = $state('claude-sonnet-4-20250514');
-  // Model tiers (used by /fast, /smart, the fallback chain, and spawn_thread
-  // aliases). Each may be a model id or provider:model for a different provider.
-  let llmFastModel = $state('');
-  let llmSmartModel = $state('');
-  // Background/utility tier (powers the extraction_prompt step now, more
-  // background tasks later). A model id or provider:model; optional base-URL
-  // override points it at a local server or CLIProxy independently of the main.
+  // Optional background model: utility work and background sub-agents; blank
+  // turns those features off. A model id or provider:model; the optional
+  // base-URL override points it at a local server or CLIProxy independently
+  // of the main provider.
   let llmBackgroundModel = $state('');
   let llmBackgroundBaseUrl = $state('');
   let llmFallbackModels = $state(''); // comma/newline-separated provider:model entries
@@ -122,7 +119,7 @@
   let llmFallbackSwitchMode = $state<'auto' | 'ask'>('auto');
   let llmFallbackPromptTimeoutSeconds = $state(180);
   let llmRefusalSwapMode = $state<'off' | 'ask' | 'auto'>('ask');
-  // LLM tab sub-view toggle: main provider / model tiers.
+  // LLM tab sub-view toggle: main provider / background model and fallback chain.
   let llmSubView = $state<'main' | 'fallback'>('main');
   let llmTemperature = $state(1);
   let showModelHelp = $state(false);
@@ -688,8 +685,6 @@
         ? coerceProviderRoute(llmProvider, providerCatalog, llmProviderRoute)
         : null,
       llmModel,
-      llmFastModel,
-      llmSmartModel,
       llmBackgroundModel,
       llmBackgroundBaseUrl,
       llmFallbackModels,
@@ -910,8 +905,6 @@
     displayProvider = toDisplayProvider(settings.llm_provider, settings.llm_base_url || '');
     llmProviderRoute = settings.llm_provider_route;
     llmModel = settings.llm_model;
-    llmFastModel = settings.llm_fast_model ?? '';
-    llmSmartModel = settings.llm_smart_model ?? '';
     llmBackgroundModel = settings.llm_background_model ?? '';
     llmBackgroundBaseUrl = settings.llm_background_base_url ?? '';
     llmFallbackModels = (settings.llm_fallback_models ?? []).join(', ');
@@ -1184,8 +1177,6 @@
         return {
           llm_provider: actualProvider,
           llm_model: llmModel,
-          llm_fast_model: llmFastModel.trim(),
-          llm_smart_model: llmSmartModel.trim(),
           llm_background_model: llmBackgroundModel.trim(),
           llm_background_base_url: llmBackgroundBaseUrl.trim(),
           llm_fallback_models: llmFallbackModels.trim(),
@@ -1817,7 +1808,7 @@
             ariaLabel="Provider configuration view"
             tabs={[
               { id: 'main', label: 'Main' },
-              { id: 'fallback', label: 'Tiers' },
+              { id: 'fallback', label: 'Background & fallback' },
             ]}
             active={llmSubView}
             onSelect={(id) => (llmSubView = id as 'main' | 'fallback')}
@@ -2224,33 +2215,11 @@
 
         {#if llmSubView === 'fallback'}
         <p class="hint">
-          Model tiers route work to a cheaper or stronger model. The
-          <code>/fast</code>, <code>/smart</code> and <code>/background</code>
-          commands, the per-thread quick-pick, and <code>spawn_thread</code>
-          aliases all use these. Each value may be a model id, or
-          <code>provider:model</code> to use a different provider with its own
-          credentials, so one provider's outage does not disable every tier.
+          Optional models besides the main one: a background model for utility
+          work, and a fallback chain for when the main model fails. Each value
+          may be a model id, or <code>provider:model</code> to use a different
+          provider with its own credentials.
         </p>
-
-        <div class="field">
-          <label for="llm-fast-model">Fast model</label>
-          <input
-            id="llm-fast-model"
-            type="text"
-            bind:value={llmFastModel}
-            placeholder="blank = provider default (e.g. claude-haiku-4-5-20251001)"
-          />
-        </div>
-
-        <div class="field">
-          <label for="llm-smart-model">Smart model</label>
-          <input
-            id="llm-smart-model"
-            type="text"
-            bind:value={llmSmartModel}
-            placeholder="blank = primary model (e.g. anthropic:claude-opus-4-8)"
-          />
-        </div>
 
         <div class="field">
           <label for="llm-background-model">Background model</label>
@@ -2258,13 +2227,15 @@
             id="llm-background-model"
             type="text"
             bind:value={llmBackgroundModel}
-            placeholder="blank = primary model; powers extraction and background tasks"
+            placeholder="blank = off (e.g. claude-haiku-4-5 or ollama:qwen3:8b)"
           />
           <p class="hint">
-            Utility tier for the <code>extraction_prompt</code> step
-            (<code>fetch_url_nymeria</code> and <code>file_read</code>) and
-            future background tasks. A small local model works well (no tool
-            calling required).
+            Optional. A cheap or local model for utility work (extraction,
+            attachment reading, thread titles, workflow LLM steps) and
+            background sub-agents. Leave blank to turn those features off;
+            nothing else changes. Also settable from chat with
+            <code>/background set &lt;model&gt;</code>, and offered as a
+            quick pick on each thread's Model tab.
           </p>
         </div>
 
@@ -2279,7 +2250,7 @@
           <p class="hint">
             Point the background model at a local server or CLIProxy
             independently of the main provider. Blank inherits the resolved
-            provider's base URL like fast/smart.
+            provider's base URL.
           </p>
         </div>
 

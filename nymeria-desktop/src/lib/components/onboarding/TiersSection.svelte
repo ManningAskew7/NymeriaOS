@@ -28,8 +28,6 @@
   let maxTokens = $state('');
   let topP = $state('');
   let topK = $state('');
-  let fastModel = $state('');
-  let smartModel = $state('');
   let backgroundModel = $state('');
   let fallbackModels = $state('');
   let fallbackHoldSeconds = $state('');
@@ -46,8 +44,6 @@
     maxTokens = settings.llm_max_tokens != null ? String(settings.llm_max_tokens) : '';
     topP = settings.llm_top_p != null ? String(settings.llm_top_p) : '';
     topK = settings.llm_top_k != null ? String(settings.llm_top_k) : '';
-    fastModel = settings.llm_fast_model ?? '';
-    smartModel = settings.llm_smart_model ?? '';
     backgroundModel = settings.llm_background_model ?? '';
     fallbackModels = (settings.llm_fallback_models ?? []).join(', ');
     fallbackHoldSeconds =
@@ -79,12 +75,6 @@
       if (tp !== undefined) updates.llm_top_p = tp;
       const tk = numberOrUndefined(topK);
       if (tk !== undefined) updates.llm_top_k = tk;
-      if (fastModel.trim() !== (settings?.llm_fast_model ?? '')) {
-        updates.llm_fast_model = fastModel.trim();
-      }
-      if (smartModel.trim() !== (settings?.llm_smart_model ?? '')) {
-        updates.llm_smart_model = smartModel.trim();
-      }
       if (backgroundModel.trim() !== (settings?.llm_background_model ?? '')) {
         updates.llm_background_model = backgroundModel.trim();
       }
@@ -159,39 +149,18 @@
 </div>
 
 <div class="sf-field">
-  <span class="sf-label">Model tiers</span>
-  <div class="sf-grid">
-    <label class="sf-sub">
-      <span>Fast</span>
-      <input
-        class="sf-input"
-        type="text"
-        bind:value={fastModel}
-        placeholder={settings?.llm_fast_model_resolved ?? 'Derived from main model'}
-      />
-    </label>
-    <label class="sf-sub">
-      <span>Smart</span>
-      <input
-        class="sf-input"
-        type="text"
-        bind:value={smartModel}
-        placeholder={settings?.llm_smart_model_resolved ?? 'Derived from main model'}
-      />
-    </label>
-    <label class="sf-sub">
-      <span>Background</span>
-      <input
-        class="sf-input"
-        type="text"
-        bind:value={backgroundModel}
-        placeholder={settings?.llm_background_model_resolved ?? 'Derived from main model'}
-      />
-    </label>
-  </div>
+  <label class="sf-label" for="setup-background-model">Background model</label>
+  <input
+    id="setup-background-model"
+    class="sf-input"
+    type="text"
+    bind:value={backgroundModel}
+    placeholder="Blank = off (e.g. claude-haiku-4-5)"
+  />
   <p class="sf-hint">
-    Cheap, capable, and off-hours aliases other features resolve against. Accepts
-    <code>provider:model</code> refs; blank derives from the main model.
+    Optional. A cheap or local model for utility work (extraction, attachment reading,
+    thread titles, workflow LLM steps) and background sub-agents. Leave blank to turn
+    those features off; nothing else changes. Accepts <code>provider:model</code> refs.
   </p>
 </div>
 

@@ -44,6 +44,7 @@
     coerceProviderRoute,
     hasRouteChoice,
     providerRouteLabel,
+    backgroundRouteFields,
     providerSpecFor,
     supportedRoutesForProvider,
   } from '$lib/utils/providerRoutes';
@@ -182,27 +183,25 @@
     return llmProvider || serverSettingsStore.provider || '';
   }
 
-  const fastTierRef = $derived(serverSettingsStore.fastModelResolved || '');
-  const smartTierRef = $derived(serverSettingsStore.smartModelResolved || '');
+  // Empty when no background model is set, which hides the quick-pick.
+  const backgroundRef = $derived(serverSettingsStore.backgroundModelResolved || '');
 
-  // Quick-pick: fill this thread's model (and provider, when the tier targets a
-  // different one) from the resolved fast/smart tier. The backend only prefixes
-  // provider: for cross-provider tiers, so a bare ref maps onto the model field.
-  function applyTier(tier: 'fast' | 'smart') {
-    const ref = tier === 'fast' ? fastTierRef : smartTierRef;
-    if (!ref) return;
-    const known = new Set([
-      'anthropic', 'openai', 'openrouter', 'google', 'gemini', 'mistral',
-      'groq', 'deepseek', 'xai', 'ollama', 'together', 'fireworks', 'custom',
-      ...providerCatalog.map((p) => p.id),
-    ]);
-    const idx = ref.indexOf(':');
-    if (idx > 0 && known.has(ref.slice(0, idx))) {
-      llmProvider = ref.slice(0, idx);
-      llmModel = ref.slice(idx + 1);
-    } else {
-      llmModel = ref;
-    }
+  // Quick-pick: apply the whole background route (provider, model, base URL)
+  // and clear the overrides that belonged to the thread's previous endpoint.
+  // The field values come from backgroundRouteFields (utils/providerRoutes).
+  function applyBackgroundModel() {
+    const fields = backgroundRouteFields(
+      backgroundRef,
+      serverSettingsStore.backgroundBaseUrl,
+      providerCatalog
+    );
+    if (!fields) return;
+    llmProvider = fields.llmProvider;
+    llmModel = fields.llmModel;
+    llmBaseUrl = fields.llmBaseUrl;
+    llmApiKey = fields.llmApiKey;
+    llmProviderRoute = fields.llmProviderRoute;
+    llmOpenAiApiMode = fields.llmOpenAiApiMode;
   }
 
   function selectedRoute(): ProviderRoute {
@@ -1494,15 +1493,10 @@
               </span>
             </div>
           {/if}
-          {#if fastTierRef || smartTierRef}
-            <div class="tier-quickpick">
-              <span class="hint">Quick tier:</span>
-              {#if fastTierRef}
-                <button type="button" class="tier-btn" onclick={() => applyTier('fast')} title={`Fast tier: ${fastTierRef}`}>Fast</button>
-              {/if}
-              {#if smartTierRef}
-                <button type="button" class="tier-btn" onclick={() => applyTier('smart')} title={`Smart tier: ${smartTierRef}`}>Smart</button>
-              {/if}
+          {#if backgroundRef}
+            <div class="model-quickpick">
+              <span class="hint">Quick pick:</span>
+              <button type="button" class="quickpick-btn" onclick={applyBackgroundModel} title={`Background model: ${backgroundRef}`}>Background</button>
             </div>
           {/if}
         </div>
@@ -2350,16 +2344,16 @@
     cursor: pointer;
   }
 
-  .tier-quickpick {
+  .model-quickpick {
     display: flex;
     align-items: center;
     gap: var(--spacing-xs);
     margin-top: var(--spacing-xs);
   }
-  .tier-quickpick .hint {
+  .model-quickpick .hint {
     margin-top: 0;
   }
-  .tier-btn {
+  .quickpick-btn {
     padding: var(--spacing-xs) var(--spacing-sm);
     font-size: var(--font-size-xs);
     color: var(--text-primary);

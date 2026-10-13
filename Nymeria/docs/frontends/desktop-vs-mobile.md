@@ -215,7 +215,7 @@ Desktop: ~2100 lines plus a desktop-only Provider Setup wizard. Mobile: 1272 lin
 
 Desktop's first-run surface is the onboarding setup hub
 (`components/onboarding/`, desktop-only): a full-page welcome plus a
-skip-anywhere section rail (Backend, LLM Provider, Models & Tiers, Agent, RAG,
+skip-anywhere section rail (Backend, LLM Provider, Background & fallback, Agent, RAG,
 Integrations, Appearance) that reads and writes the same `GET`/`PATCH
 /settings` config the `nymeria init` CLI wizard manages, so a CLI-configured
 backend shows its real values and the user can just leave. Only the backend

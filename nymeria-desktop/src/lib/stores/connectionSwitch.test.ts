@@ -117,8 +117,8 @@ function settings(model: string) {
     llm_provider: 'anthropic',
     llm_provider_route: 'default',
     llm_model: model,
-    llm_fast_model_resolved: `${model}-fast`,
-    llm_smart_model_resolved: `${model}-smart`,
+    llm_background_model_resolved: `${model}-background`,
+    llm_background_base_url: `http://${model}.local:1234/v1`,
     memory_char_limit: 4000,
   };
 }
@@ -171,7 +171,8 @@ describe('applyConnection A to B, both owners `default`', () => {
     expect(configStore.identity?.id).toBe('default');
     expect(currentIdentityScope()?.backend).toBe(B);
     expect(serverSettingsStore.model).toBeNull();
-    expect(serverSettingsStore.fastModelResolved).toBeNull();
+    expect(serverSettingsStore.backgroundModelResolved).toBeNull();
+    expect(serverSettingsStore.backgroundBaseUrl).toBeNull();
     expect(serverSettingsStore.loaded).toBe(false);
     expect(threadConfigStore.getConfig(THREAD)).toBeUndefined();
     expect(threadsStore.currentThreadId).toBeNull();
@@ -179,7 +180,8 @@ describe('applyConnection A to B, both owners `default`', () => {
     (api.getServerSettings as Mock).mockResolvedValueOnce(settings('model-b'));
     await serverSettingsStore.load();
     expect(serverSettingsStore.model).toBe('model-b');
-    expect(serverSettingsStore.smartModelResolved).toBe('model-b-smart');
+    expect(serverSettingsStore.backgroundModelResolved).toBe('model-b-background');
+    expect(serverSettingsStore.backgroundBaseUrl).toBe('http://model-b.local:1234/v1');
   });
 
   it('a re-sign-in on the SAME backend (new token, same account) still resets: every switch is a switch', async () => {
@@ -222,7 +224,8 @@ describe('the reset runs BEFORE the config names B (review S-MED-1)', () => {
       expect(configStore.apiUrl).toBe(B);
       expect(configStore.identity).toBeNull();
       expect(serverSettingsStore.model).toBeNull();
-      expect(serverSettingsStore.fastModelResolved).toBeNull();
+      expect(serverSettingsStore.backgroundModelResolved).toBeNull();
+      expect(serverSettingsStore.backgroundBaseUrl).toBeNull();
       expect(threadConfigStore.getConfig(THREAD)).toBeUndefined();
       expect(threadsStore.currentThreadId).toBeNull();
       expect(threadsStore.threads.some((t) => t.id === 'a-only')).toBe(false);

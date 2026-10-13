@@ -1112,13 +1112,11 @@ export interface RagUserSettingsUpdate {
 export interface ServerSettings {
   llm_provider: LLMProvider;
   llm_model: string;
-  llm_fast_model: string | null;
-  llm_smart_model: string | null;
   llm_background_model: string | null;
   llm_background_base_url: string | null;
-  // Read-only effective tier refs the fast/smart/background aliases resolve to.
-  llm_fast_model_resolved: string | null;
-  llm_smart_model_resolved: string | null;
+  // Read-only effective ref the background model resolves to (bare model on
+  // the main provider, else provider:model), used by the per-thread Background
+  // quick-pick. Null when no background model is set.
   llm_background_model_resolved: string | null;
   llm_fallback_models: string[];
   llm_temperature: number;
@@ -1148,7 +1146,6 @@ export interface ServerSettings {
   compact_threshold_mode: 'percentage' | 'tokens';
   compact_threshold_tokens: number;
   compact_keep_messages: number;
-  compact_model: string | null;
   sliding_window_cycles: number;
   tool_output_max_chars: number;
   memory_char_limit: number;
@@ -1255,8 +1252,6 @@ export interface CLIProxyApplyRouteResponse {
 export interface ServerSettingsUpdate {
   llm_provider?: LLMProvider;
   llm_model?: string;
-  llm_fast_model?: string;
-  llm_smart_model?: string;
   llm_background_model?: string;
   llm_background_base_url?: string;
   llm_fallback_models?: string;
@@ -1607,7 +1602,6 @@ export interface ServerSettingsUpdate {
   compact_threshold_mode?: 'percentage' | 'tokens';
   compact_threshold_tokens?: number;
   compact_keep_messages?: number;
-  compact_model?: string | null;
   sliding_window_cycles?: number;
   tool_output_max_chars?: number;
   memory_char_limit?: number;
