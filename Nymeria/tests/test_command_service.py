@@ -1605,7 +1605,9 @@ def test_sequential_tools_in_process_whitelist_persists_tristate() -> None:
     assert manager.configs["t1"].sequential_tool_execution is None
 
 
-def test_fast_command_switches_thread_and_sets_global() -> None:
+def test_fast_and_smart_commands_are_gone() -> None:
+    """The fast/smart tiers were retired for the main/background/fallback
+    roles: their commands no longer exist, and nothing is written."""
     service = CommandService()
     api = FakeCommandApi()
     ctx = CommandContext(
@@ -1616,73 +1618,34 @@ def test_fast_command_switches_thread_and_sets_global() -> None:
         is_admin=True,
     )
 
-    toggled = run(service.execute(ctx, "/fast", api=api))
-    did_set = run(service.execute(ctx, "/fast set gpt-mini", api=api))
-
-    assert toggled.success is True
-    # LLM_FAST_MODEL is unset, so "fast" resolves to openai's provider default.
-    assert (
-        "update_thread_config",
-        ("thread-1",),
-        {
-            "user_id": "alice",
-            "llm_config": {"provider": "openai", "model": "gpt-4o-mini"},
-        },
-    ) in api.calls
-    assert did_set.success is True
-    assert (
-        "update_settings",
-        (),
-        {"user_id": "alice", "llm_fast_model": "gpt-mini"},
-    ) in api.calls
+    for line in ("/fast", "/smart on", "/fast set gpt-mini", "/smart set x"):
+        result = run(service.execute(ctx, line, api=api))
+        assert result.success is False, line
+    assert not any(
+        name in {"update_settings", "update_thread_config"} for name, _a, _kw in api.calls
+    )
+    names = {cmd.name for cmd in service._commands.values()}
+    assert not names & {"fast", "smart", "fast set", "smart set"}
 
 
-class _SmartTierCommandApi(FakeCommandApi):
+class _BackgroundSetCommandApi(FakeCommandApi):
     async def get_settings(self, user_id: str | None = None) -> dict[str, Any]:
         data = await super().get_settings(user_id=user_id)
-        data["llm_smart_model"] = "anthropic:claude-opus-4-8"
+        data["llm_background_model"] = "anthropic:claude-haiku-4-5-20251001"
+        data["llm_background_base_url"] = "http://localhost:1234/v1"
         return data
 
 
-def test_smart_command_switches_to_cross_provider_tier() -> None:
+def test_background_show_with_a_model_names_its_route() -> None:
     service = CommandService()
-    api = _SmartTierCommandApi()
-    ctx = CommandContext(
-        user_id="alice",
-        thread_id="thread-1",
-        actor="user",
-        surface="cli",
-        is_admin=True,
-    )
+    api = _BackgroundSetCommandApi()
+    ctx = CommandContext(user_id="alice", thread_id="thread-1", actor="user", surface="cli", is_admin=True)
 
-    result = run(service.execute(ctx, "/smart on", api=api))
-
-    assert result.success is True
-    assert (
-        "update_thread_config",
-        ("thread-1",),
-        {
-            "user_id": "alice",
-            "llm_config": {"provider": "anthropic", "model": "claude-opus-4-8"},
-        },
-    ) in api.calls
-
-
-def test_fast_set_rejects_tier_alias() -> None:
-    service = CommandService()
-    api = FakeCommandApi()
-    ctx = CommandContext(
-        user_id="alice",
-        thread_id="thread-1",
-        actor="user",
-        surface="cli",
-        is_admin=True,
-    )
-
-    result = run(service.execute(ctx, "/fast set smart", api=api))
-
-    assert result.success is False
-    assert not any(name == "update_settings" for name, _args, _kw in api.calls)
+    shown = run(service.execute(ctx, "/background", api=api))
+    assert shown.success is True
+    assert "Background model: anthropic:claude-haiku-4-5-20251001" in shown.markdown
+    assert "Resolves to: claude-haiku-4-5-20251001 (anthropic)" in shown.markdown
+    assert "Base URL override: http://localhost:1234/v1" in shown.markdown
 
 
 def test_background_command_shows_set_and_clears() -> None:
@@ -1696,10 +1659,14 @@ def test_background_command_shows_set_and_clears() -> None:
         is_admin=True,
     )
 
-    # Show: unset background resolves to the main model, no settings write.
+    # Show: unset background says the features are off and how to set one;
+    # it never names the main model as a stand-in, and writes nothing.
     shown = run(service.execute(ctx, "/background", api=api))
     assert shown.success is True
-    assert "gpt-test" in shown.markdown
+    assert "Background model: not set." in shown.markdown
+    assert "Background features are off" in shown.markdown
+    assert "/background set <model>" in shown.markdown
+    assert "gpt-test" not in shown.markdown
     assert not any(name == "update_settings" for name, _a, _kw in api.calls)
 
     # Set the model.
@@ -1723,6 +1690,7 @@ def test_background_command_shows_set_and_clears() -> None:
     # Clear writes empty strings for both keys.
     did_clear = run(service.execute(ctx, "/background clear", api=api))
     assert did_clear.success is True
+    assert "Background features are off" in did_clear.markdown
     assert (
         "update_settings",
         (),
@@ -1744,9 +1712,9 @@ def test_background_set_rejects_tier_alias() -> None:
         is_admin=True,
     )
 
-    result = run(service.execute(ctx, "/background set smart", api=api))
-
-    assert result.success is False
+    for role in ("smart", "main", "fast", "background"):
+        result = run(service.execute(ctx, f"/background set {role}", api=api))
+        assert result.success is False, role
     assert not any(name == "update_settings" for name, _a, _kw in api.calls)
 
 
@@ -4362,9 +4330,11 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
     # `settings reload`, the #302 config-reload command. 155 with `/code`,
     # the admin-only break-glass to Claude Code, executable. 158 with the
     # #410 /scheduler family: root overview + status + release, executable.
-    # 159 with `settings clear`, the #434 app-saved-settings clear, executable.)
-    assert len(service._commands) == 159
-    assert sum(cmd.executable for cmd in service._commands.values()) == 150
+    # 159 with `settings clear`, the #434 app-saved-settings clear, executable.
+    # 155 after the fast/smart model tiers were retired for the model roles:
+    # fast + fast set + smart + smart set, all executable.)
+    assert len(service._commands) == 155
+    assert sum(cmd.executable for cmd in service._commands.values()) == 146
 
     help_cmd = by_name["help"]
     assert help_cmd.category == "General"
@@ -8314,42 +8284,23 @@ def test_tools_list_rejects_a_second_argument() -> None:
     assert not [call for call in api.calls if call[0] == "get_default_tools"]
 
 
-def test_fast_set_is_a_registered_child_and_requires_a_model_id() -> None:
+def test_background_set_is_a_registered_child_and_requires_a_model_id() -> None:
     service = CommandService()
     api = FakeCommandApi()
 
-    missing = run(service.execute(_ctx(), "/fast set", api=api))
+    missing = run(service.execute(_ctx(), "/background set", api=api))
     assert missing.success is False
     assert "Missing required argument: model-id" in missing.markdown
-    assert "Usage: `/fast set <model-id>`" in missing.markdown
+    assert "Usage: `/background set <model-id>`" in missing.markdown
     assert not [call for call in api.calls if call[0] == "update_settings"]
 
-    written = run(service.execute(_ctx(), "/smart set anthropic:claude-opus-4-8", api=api))
+    written = run(service.execute(_ctx(), "/background set anthropic:claude-haiku-4-5", api=api))
     assert written.success is True, written.markdown
     assert (
         "update_settings",
         (),
-        {"user_id": "alice", "llm_smart_model": "anthropic:claude-opus-4-8"},
+        {"user_id": "alice", "llm_background_model": "anthropic:claude-haiku-4-5"},
     ) in api.calls
-
-
-def test_fast_rejects_an_unknown_mode_and_points_at_the_set_verb() -> None:
-    service = CommandService()
-    api = FakeCommandApi()
-
-    # One stray word is the handler's own rejection, which names the verb.
-    unknown = run(service.execute(_ctx(), "/fast summarize", api=api))
-    assert unknown.success is False
-    assert "Usage: `/fast [on|off|set <model-id>]`" in unknown.markdown
-    assert "Subcommands: set." in unknown.markdown
-
-    # A second word is a binder rejection, which layers the same guidance.
-    extra = run(service.execute(_ctx(), "/fast on now", api=api))
-    assert extra.success is False
-    assert "Unexpected argument `now`" in extra.markdown
-    assert "Valid subcommands: set." in extra.markdown
-
-    assert not [call for call in api.calls if call[0] == "update_thread_config"]
 
 
 def test_background_verbs_bind_and_reject_extras() -> None:

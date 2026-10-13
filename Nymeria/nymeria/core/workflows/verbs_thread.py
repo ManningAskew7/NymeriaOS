@@ -20,7 +20,9 @@ Two shapes behind one verb:
 
 ``schema=`` runs the turn normally, then extracts structured JSON from the
 reply with the shared structured-output helper (post-hoc extraction,
-plan-settled). ``kit=`` activates a skill or Skill Kit on a FRESH spawn
+plan-settled) on the user's background model. Background is optional, so
+``schema=`` with none set is refused BEFORE the turn runs (no tokens spent on a
+reply that could not be extracted). ``kit=`` activates a skill or Skill Kit on a FRESH spawn
 (existing threads take kits via ``nym.threads.configure``).
 
 This module also owns the ``nym.threads.*`` definition verbs (phase 5):
@@ -64,7 +66,7 @@ from typing import Any, List, Optional, Tuple
 
 from .registry import VerbContext, VerbError, register_verb
 from .structured import ainvoke_structured
-from .verbs_llm import DEFAULT_LLM_TIER, build_llm_for_thread
+from .verbs_llm import DEFAULT_LLM_MODEL, build_llm_for_thread
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +324,7 @@ async def _run_existing(
 
 
 def _build_spawn_args(agent: Any, args: dict) -> dict:
-    from ...config.model_tiers import is_thread_tier_alias, split_provider_model
+    from ...config.model_tiers import is_model_role, split_provider_model
 
     spawn_args: dict = {"prompt": str(args.get("prompt") or "")}
     if args.get("title") is not None:
@@ -338,7 +340,9 @@ def _build_spawn_args(agent: Any, args: dict) -> dict:
         spawn_args["kit"] = str(args["kit"])
     model = str(args.get("model") or "").strip()
     if model:
-        if is_thread_tier_alias(model):
+        if is_model_role(model):
+            # spawn_thread resolves roles itself (and refuses an unset
+            # background before creating anything).
             spawn_args["llm_model"] = model
         else:
             provider, model_name = split_provider_model(
@@ -354,7 +358,7 @@ async def _extract(ctx: VerbContext, agent: Any, text: str, schema: Any) -> Any:
     # ctx.user_id rides along as the credential-owner fallback for unclaimed
     # threads (dev-todo #76), matching the nym.llm wire path.
     llm = await asyncio.to_thread(
-        build_llm_for_thread, agent, ctx.thread_id, DEFAULT_LLM_TIER, ctx.user_id
+        build_llm_for_thread, agent, ctx.thread_id, DEFAULT_LLM_MODEL, ctx.user_id
     )
     prompt = (
         "Extract the requested data from this sub-agent reply. Use only what "
@@ -391,6 +395,15 @@ async def _thread_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
     agent = _current_agent()
     if agent is None:
         raise VerbError("no agent runtime is available for nym.thread")
+    if schema is not None:
+        from ...config.model_tiers import BACKGROUND_SET_HOW, background_configured
+
+        if not background_configured(agent.settings):
+            raise VerbError(
+                "schema= extracts the reply with the background model, and none "
+                f"is set. Set one with {BACKGROUND_SET_HOW}, or omit schema= and "
+                "read the reply text."
+            )
 
     id_or_title = args.get("id_or_title")
     if id_or_title is not None:
@@ -588,8 +601,8 @@ def _apply_thread_configuration(
     invalidation the other fields use).
     """
     from ...config.model_tiers import (
-        is_thread_tier_alias,
-        resolve_tier,
+        BackgroundModelNotConfigured,
+        resolve_role,
         split_provider_model,
     )
     from ..agent_llm_config import release_fallback_for_config_write
@@ -608,23 +621,26 @@ def _apply_thread_configuration(
 
     model = str(args.get("model") or "").strip()
     if model:
-        if is_thread_tier_alias(model):
-            resolved = resolve_tier(
-                model, agent.settings, provider=agent.settings.llm_provider
-            )
-            if resolved is None:
-                raise VerbError(f"model tier {model!r} could not be resolved")
-            provider, model_name = resolved
+        try:
+            role_ref = resolve_role(model, agent.settings)
+        except BackgroundModelNotConfigured as exc:
+            raise VerbError(f'model={model!r}: {exc} Or use model="main".') from None
+        update: dict = {}
+        if role_ref is not None:
+            provider, model_name = role_ref.provider, role_ref.model
+            # A role names the whole route: the background base URL override,
+            # or None (inherit) for main, so a thread moving off background
+            # never keeps pointing at the background server.
+            update["base_url"] = role_ref.base_url
         else:
             provider, model_name = split_provider_model(
                 model, agent.settings.llm_provider
             )
+        update.update(provider=provider, model=model_name)
         if tc.llm_config is not None:
-            tc.llm_config = tc.llm_config.model_copy(
-                update={"provider": provider, "model": model_name}
-            )
+            tc.llm_config = tc.llm_config.model_copy(update=update)
         else:
-            tc.llm_config = ThreadLLMConfig(provider=provider, model=model_name)
+            tc.llm_config = ThreadLLMConfig(**update)
         # The shared hold-release rule (#236) as a non-user writer: workflow
         # code is agent-authored (VerbContext carries no actor, and an
         # admin's agent self-approves its own revision), so a model change

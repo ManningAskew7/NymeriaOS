@@ -41,7 +41,7 @@ class CoreFakeClient:
         self.settings = {
             "llm_provider": "openai",
             "llm_model": "gpt-global",
-            "llm_fast_model": "gpt-fast",
+            "llm_background_model": "gpt-bg",
             "llm_temperature": 0.2,
             "llm_max_tokens": 1024,
             "llm_extended_thinking": False,

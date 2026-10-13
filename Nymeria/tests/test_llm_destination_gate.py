@@ -412,6 +412,20 @@ def test_the_background_tier_host_counts_as_configured():
     )
 
 
+def test_a_thread_spawned_on_the_background_role_keeps_its_route_end_to_end():
+    """spawn_thread(llm_model="background") writes the background base URL
+    onto the child's config. The turn path must honour it with the configured
+    credential rather than refusing it as a caller-named destination."""
+    host = "http://background.example:9000/v1"
+    config, agent = _resolve(
+        thread_base_url=host,
+        thread_provider="openai",
+        llm_background_base_url=host,
+    )
+    assert config.base_url == host
+    assert config.api_key == _OPERATOR_KEY
+
+
 def test_a_malformed_url_does_not_open_the_gate():
     """Anything unparseable must read as a redirection, not as 'no host'."""
     assert _redirects(

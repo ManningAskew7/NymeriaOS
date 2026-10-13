@@ -46,7 +46,12 @@ from ..core.http_policy import (
     HTTPPolicyViolation,
     requests_get_with_policy,
 )
-from .llm_extract import extraction_attribution, run_extraction
+from .llm_extract import (
+    extraction_attribution,
+    extraction_available,
+    extraction_unset_error,
+    run_extraction,
+)
 from .web_batch import run_batched
 
 logger = logging.getLogger(__name__)
@@ -650,10 +655,13 @@ def fetch_url_nymeria(
                  prose; on an RSS/Atom feed this returns the raw feed XML instead
                  of the rendered item list).
         extraction_prompt: Leave empty to return the full readable page. Provide
-                 a prompt (e.g. "pricing tiers and limits") and a secondary LLM
-                 reads the page and returns only what the prompt asks for,
-                 instead of the full text. Best for large pages where you want a
-                 few specific facts; skip it for small pages (just read them).
+                 a prompt (e.g. "pricing tiers and limits") and the user's
+                 background model reads the page and returns only what the
+                 prompt asks for, instead of the full text. Best for large pages
+                 where you want a few specific facts; skip it for small pages
+                 (just read them). Needs a background model: when the user has
+                 not set one, the call returns an [Error] before fetching, so
+                 call again without extraction_prompt.
                  The LLM sees the cleaned page up to ~30k tokens, so for very
                  large pages it can miss content past that; the result is tagged
                  with the model that produced it, and the tag says so when the
@@ -686,6 +694,10 @@ def fetch_url_nymeria(
         url_list = [url.strip()]
     else:
         return "[Error]: Provide a url or pipe/comma-separated urls."
+
+    if extraction_prompt.strip() and not extraction_available():
+        # Checked before any fetch: the agent re-calls without the prompt.
+        return extraction_unset_error()
 
     extract = extract.strip().lower()
     if extract not in _EXTRACT_FORMATS:

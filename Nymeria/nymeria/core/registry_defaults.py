@@ -167,23 +167,16 @@ _TODO_FILTER_PARAM = CommandParam(
     description="Status filter (default: active)",
 )
 
-# ``/fast`` and ``/smart`` take the same bare toggle grammar.
-_TIER_MODE_PARAM = CommandParam(
-    "mode",
-    label="on|off|set <model-id>",
-    description="Turn the tier on or off (omit to toggle)",
-)
-
-# ``/fast set`` and ``/smart set`` store one tier value each. The model id is a
-# rest param because the hand parser joined the remaining tokens.
-_TIER_MODEL_PARAMS = (
+# ``/background set`` stores the background model. The model id is a rest
+# param because the hand parser joined the remaining tokens.
+_BACKGROUND_MODEL_PARAMS = (
     CommandParam(
         "model",
         kind="rest",
         required=True,
         label="model-id",
         choices_ref="models",
-        description="Model id, or provider:model to route the tier elsewhere",
+        description="Model id, or provider:model to use another provider",
     ),
 )
 
@@ -530,50 +523,13 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("models", "model_list"),
         params=(),
     )
-    # Tier commands (backlog #129). The `set`, `set-url`, and `clear` verbs used
-    # to be tokens the parent handler dispatched on; registering them (the
-    # /fallback idiom) gives each verb its own declared schema and lets
-    # longest-prefix dispatch route it, leaving each root with the on/off
-    # grammar it advertises.
-    service.register(
-        "fast",
-        description="Switch this thread to the fast model tier",
-        category="LLM",
-        mutates_state=True,
-        danger_level="normal",
-        # Bare "/fast" toggles and on/off set the thread override; `set` is a
-        # registered path routed before this handler. No choices: the root's
-        # own usage error is the one that names the verbs, and the label keeps
-        # the usage line advertising them.
-        params=(_TIER_MODE_PARAM,),
-    )
-    service.register(
-        "fast set",
-        description="Set the model id stored for the fast tier",
-        category="LLM",
-        mutates_state=True,
-        danger_level="normal",
-        params=_TIER_MODEL_PARAMS,
-    )
-    service.register(
-        "smart",
-        description="Switch this thread to the smart model tier",
-        category="LLM",
-        mutates_state=True,
-        danger_level="normal",
-        params=(_TIER_MODE_PARAM,),
-    )
-    service.register(
-        "smart set",
-        description="Set the model id stored for the smart tier",
-        category="LLM",
-        mutates_state=True,
-        danger_level="normal",
-        params=_TIER_MODEL_PARAMS,
-    )
+    # The background model (the optional `background` role). The `set`,
+    # `set-url`, and `clear` verbs are registered children (the /fallback
+    # idiom, backlog #129) so each has its own declared schema and
+    # longest-prefix dispatch routes it. Global only: there is no thread toggle.
     service.register(
         "background",
-        description="Show or set the global background/utility model tier",
+        description="Show or set the background model (optional; powers utility features)",
         category="LLM",
         mutates_state=True,
         danger_level="normal",
@@ -586,15 +542,15 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "background set",
-        description="Set the model id stored for the background tier",
+        description="Set the background model",
         category="LLM",
         mutates_state=True,
         danger_level="normal",
-        params=_TIER_MODEL_PARAMS,
+        params=_BACKGROUND_MODEL_PARAMS,
     )
     service.register(
         "background set-url",
-        description="Set a base URL override for the background tier",
+        description="Set a base URL override for the background model",
         category="LLM",
         mutates_state=True,
         danger_level="normal",
@@ -604,13 +560,13 @@ def register_default_commands(service: "CommandService") -> None:
                 kind="rest",
                 required=True,
                 label="base-url",
-                description="Base URL the background tier should call",
+                description="Base URL the background model should call",
             ),
         ),
     )
     service.register(
         "background clear",
-        description="Clear the background tier (falls back to the main model)",
+        description="Clear the background model (background features turn off)",
         category="LLM",
         mutates_state=True,
         danger_level="normal",

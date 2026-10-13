@@ -337,24 +337,10 @@ def add_init_arguments(parser: argparse.ArgumentParser) -> None:
         help="Reasoning effort for the primary model (medium recommended)",
     )
     parser.add_argument(
-        "--fast-model", default=None, metavar="MODEL",
-        help=(
-            "Fast model tier (LLM_FAST_MODEL); a model id or provider:model "
-            "for a different provider"
-        ),
-    )
-    parser.add_argument(
-        "--smart-model", default=None, metavar="MODEL",
-        help=(
-            "Smart model tier (LLM_SMART_MODEL); a model id or provider:model "
-            "for a different provider"
-        ),
-    )
-    parser.add_argument(
         "--background-model", default=None, metavar="MODEL",
         help=(
-            "Background model tier (LLM_BACKGROUND_MODEL) for extraction and "
-            "background tasks; a model id or provider:model"
+            "Optional background model (LLM_BACKGROUND_MODEL) for utility "
+            "features and cheap sub-agents; a model id or provider:model"
         ),
     )
     parser.add_argument(
@@ -499,8 +485,6 @@ def _build_state(args: argparse.Namespace) -> WizardState:
         ("context", "context_strategy"),
         ("timezone", "user_timezone"),
         ("reasoning_effort", "llm_effort"),
-        ("fast_model", "llm_fast_model"),
-        ("smart_model", "llm_smart_model"),
         ("background_model", "llm_background_model"),
         ("fallback_models", "llm_fallback_models"),
         ("fallback_hold_seconds", "llm_fallback_hold_seconds"),

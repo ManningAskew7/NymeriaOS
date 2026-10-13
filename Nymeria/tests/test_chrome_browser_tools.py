@@ -60,6 +60,16 @@ _PNG_1PX = base64.b64decode(
 
 
 @pytest.fixture(autouse=True)
+def background_model_set(monkeypatch):
+    """chrome_find refuses without a background model; most tests here fake the
+    matcher (run_extraction) and assume one is set. The unset path has its
+    own test, which re-patches this to False."""
+    import nymeria.tools.llm_extract as llm_extract
+
+    monkeypatch.setattr(llm_extract, "extraction_available", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def isolate_state(monkeypatch):
     """Fresh coordinator + clean chrome-subscriber set between tests.
 
@@ -1167,6 +1177,30 @@ def test_backend_cap_stops_claiming_completeness_over_an_upstream_cut(workspace)
 
 
 # ---------- find ----------
+
+
+def test_find_without_a_background_model_refuses_before_touching_the_tab(monkeypatch) -> None:
+    """The matcher is the background model: with none set, chrome_find says so
+    and points at chrome_read_page, without a browser round trip or LLM call."""
+    import nymeria.tools.llm_extract as llm_extract
+
+    monkeypatch.setattr(llm_extract, "extraction_available", lambda: False)
+    matched = []
+    monkeypatch.setattr(llm_extract, "run_extraction", lambda c, p: matched.append(p))
+    sent = []
+
+    async def fake_run(**kwargs):
+        sent.append(kwargs)
+        return None, "[Error]: should not be called"
+
+    monkeypatch.setattr(chrome_browser_module, "_run", fake_run)
+    out = asyncio.run(
+        chrome_find.ainvoke({"tab_id": 1, "query": "the add to cart button"}, config=_config())
+    )
+
+    assert out.startswith("[Error]: chrome_find needs a background model")
+    assert "chrome_read_page" in out
+    assert sent == [] and matched == []
 
 
 def test_find_returns_matching_refs(monkeypatch) -> None:

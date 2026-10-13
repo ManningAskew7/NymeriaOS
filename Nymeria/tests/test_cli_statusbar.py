@@ -427,6 +427,18 @@ def test_runtime_startup_load_applies_persisted_layout(
     assert runtime._script_runner is None
 
 
+def test_a_saved_layout_naming_the_retired_fast_segment_still_loads(tmp_path: Path) -> None:
+    """B20: the FAST segment went with the fast tier. A layout saved before
+    that keeps loading: the stale ref is dropped, the rest survives."""
+    config_path = tmp_path / "cli.json"
+    config_path.write_text(
+        json.dumps({"status_bar": {"top": ["brand", "model", "fast", "thread"]}}),
+        encoding="utf-8",
+    )
+    layout = load_statusbar_layout(config_path)
+    assert layout.top == ("brand", "model", "thread")
+
+
 def test_runtime_script_layout_creates_and_stops_runner(
     tmp_path: Path,
     monkeypatch,
@@ -453,7 +465,6 @@ def test_default_segment_keys_are_the_documented_builtins() -> None:
         "notice",
         "connection",
         "model",
-        "fast",
         "reasoning",
         "thread",
         "context",

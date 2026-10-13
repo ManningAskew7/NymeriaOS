@@ -158,15 +158,11 @@ class ServerSettingsResponse(BaseModel):
 
     llm_provider: str
     llm_model: str
-    llm_fast_model: Optional[str] = None
-    llm_smart_model: Optional[str] = None
     llm_background_model: Optional[str] = None
     llm_background_base_url: Optional[str] = None
-    # Read-only effective "provider:model" the fast/smart/background aliases
-    # resolve to (configured value or default), used by the per-thread tier
-    # quick-pick.
-    llm_fast_model_resolved: Optional[str] = None
-    llm_smart_model_resolved: Optional[str] = None
+    # Read-only effective ref the background model resolves to (bare model on
+    # the main provider, else "provider:model"), used by the per-thread
+    # Background quick-pick. None when no background model is set.
     llm_background_model_resolved: Optional[str] = None
     llm_fallback_models: list[str] = Field(default_factory=list)
     llm_temperature: float
@@ -199,7 +195,6 @@ class ServerSettingsResponse(BaseModel):
     compact_threshold_mode: str = "tokens"
     compact_threshold_tokens: int = 200_000
     compact_keep_messages: int
-    compact_model: Optional[str] = None
     compact_proactive_enabled: bool = False
     compact_proactive_idle_seconds: int = 210
     compact_proactive_min_pct: int = 85
@@ -244,6 +239,15 @@ class ServerSettingsResponse(BaseModel):
     rag_rerank_enabled: bool = False
     rag_rerank_provider: str = "llm"
     rag_rerank_model: Optional[str] = None
+
+
+# Settings that no longer exist but that released desktop and mobile builds
+# still send on every LLM-tab save (the fast/smart model tiers, retired
+# 2026-10 for the three model roles). The applier drops these with a log line
+# instead of rejecting the whole update as unknown, so an older client keeps
+# saving against a newer server. Shrink-only: delete an entry once no
+# supported client sends it.
+RETIRED_SETTING_KEYS = frozenset({"llm_fast_model", "llm_smart_model"})
 
 
 class ServerSettingsUpdate(BaseModel):
@@ -311,8 +315,6 @@ class ServerSettingsUpdate(BaseModel):
 
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
-    llm_fast_model: Optional[str] = None
-    llm_smart_model: Optional[str] = None
     llm_background_model: Optional[str] = None
     llm_background_base_url: Optional[str] = None
     llm_fallback_models: Optional[str] = None
@@ -876,7 +878,6 @@ class ServerSettingsUpdate(BaseModel):
         le=2_000_000,
     )
     compact_keep_messages: Optional[int] = None
-    compact_model: Optional[str] = None
     compact_proactive_enabled: Optional[bool] = None
     compact_proactive_idle_seconds: Optional[int] = Field(
         default=None, ge=30, le=3600

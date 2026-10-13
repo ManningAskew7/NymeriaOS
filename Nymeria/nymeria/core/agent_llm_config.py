@@ -135,8 +135,8 @@ def _split_llm_fallback_ref(
 ) -> tuple[str, str]:
     """Split provider:model fallback refs while preserving model IDs with colons.
 
-    Delegates to the shared splitter so fallback entries and the fast/smart
-    tier aliases parse the ``provider:model`` convention identically.
+    Delegates to the shared splitter so fallback entries and model-role refs
+    parse the ``provider:model`` convention identically.
     """
     return split_provider_model(value, default_provider)
 
@@ -353,8 +353,8 @@ def release_fallback_for_config_write(
 
     - ``revert``: an explicit revert or user route choice (the
       ``clear_active_fallback`` flag: ``/fallback revert``, the GUI and bot
-      Revert buttons, a user's ``/model``/``/provider switch``/``/fast``
-      while held). Reason "changed" if the route also moved, else
+      Revert buttons, a user's ``/model``/``/provider switch`` while
+      held). Reason "changed" if the route also moved, else
       "reverted".
     - the write changed the configured route (:func:`route_changed`) and
       ``keep`` is not set. Reason "changed".

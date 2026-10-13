@@ -1685,40 +1685,24 @@ class Settings(BaseSettings):
     llm_model: str = Field(
         default="claude-sonnet-4-6", description="Model identifier"
     )
-    llm_fast_model: Optional[str] = Field(
-        default=None,
-        description=(
-            "Fast/cheap model tier used by the /fast command and the 'fast' "
-            "alias. May be a model ID for the active provider or provider:model "
-            "for any known provider. Unset uses a provider-aware default."
-        ),
-    )
-    llm_smart_model: Optional[str] = Field(
-        default=None,
-        description=(
-            "Smart/high-capability model tier used by the /smart command and "
-            "the 'smart' alias. May be a model ID for the active provider or "
-            "provider:model for any known provider. Unset falls back to the "
-            "primary llm_model."
-        ),
-    )
     llm_background_model: Optional[str] = Field(
         default=None,
         description=(
-            "Background/utility model tier used by the /background command and "
-            "the 'background' alias. Powers secondary tasks like the "
-            "extraction_prompt step (fetch_url_nymeria and file_read). May be a "
-            "model ID for the active provider or provider:model for any known "
-            "provider. Unset falls back to the primary llm_model. Local models "
-            "work well here (no tool calling needed)."
+            "Optional background model: utility work (extraction_prompt, "
+            "Outlook attachment reading, thread titles, workflow LLM steps, RAG "
+            "blurbs and rerank) and cheap sub-agents (the 'background' model "
+            "role). A model ID for the active provider, or provider:model for "
+            "any known provider; a cheap cloud model or a local one. Unset "
+            "means those features are off or fall back to non-LLM behaviour: "
+            "nothing picks a model on the user's behalf."
         ),
     )
     llm_background_base_url: Optional[str] = Field(
         default=None,
         description=(
-            "Optional base URL override for the background model tier, e.g. a "
-            "local model server or CLIProxy. Blank inherits the resolved "
-            "provider's base URL like the fast/smart tiers."
+            "Optional base URL override for the background model, e.g. a local "
+            "model server or CLIProxy. Blank inherits the resolved provider's "
+            "base URL."
         ),
     )
     llm_fallback_models: Optional[str] = Field(
@@ -2856,10 +2840,6 @@ class Settings(BaseSettings):
         ge=2,
         le=20,
         description="Minimum messages before compaction is allowed (summary replaces all)"
-    )
-    compact_model: Optional[str] = Field(
-        default=None,
-        description="Model for summarization (defaults to main model, can use cheaper)"
     )
     # Proactive idle compaction: when a turn ends with occupancy at or above
     # compact_proactive_min_pct percent of the auto-compact trigger and the

@@ -66,8 +66,8 @@ SEARCH_THRESHOLD = 10
 # declaring the ref. The marker drives the picker's default action (the
 # cursor parks on it, a reflexive Enter applies it), and a resolver cannot
 # know which command it is feeding: the models ref marks the CHAT model,
-# which is the wrong default for /fast set, /background set, and friends
-# (measured: a reflexive Enter overwrote the tier with the chat model).
+# which is the wrong default for /background set and friends (measured: a
+# reflexive Enter overwrote the stored model with the chat model).
 # threads is safe by construction: current = the calling thread, and
 # re-switching to it is a no-op. Everything else is stripped.
 KEEP_CURRENT_REFS: frozenset[str] = frozenset({"threads"})

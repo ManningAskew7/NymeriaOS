@@ -1983,7 +1983,7 @@ the plain usage error by design, as do secret-adjacent grammars
 single-select picker would misrepresent). Examples live today on
 `/thread switch`, `/tools enable|disable`, `/skills enable|disable`,
 `/triggers enable|disable|delete`, `/hook enable|disable|delete`,
-`/mcp test|retry|remove`, `/fast set`, `/smart set`, `/provider switch`,
+`/mcp test|retry|remove`, `/background set`, `/provider switch`,
 and `/fallback remove` (whose option set is the configured chain itself,
 not the model catalog).
 
@@ -2275,7 +2275,7 @@ GET /settings
 Authorization: Bearer <token>
 ```
 
-**Response:** includes LLM settings such as `llm_provider`, `llm_model`, `llm_base_url`, the model tier settings `llm_fast_model`, `llm_smart_model`, `llm_background_model`, and `llm_background_base_url` (each with a read-only `*_resolved` companion giving the effective `provider:model`), `llm_context_length`, `llm_ollama_num_ctx`, `llm_provider_route`, `openai_api_mode`, LLM stream retry settings, `llm_fallback_hold_seconds`, `llm_fallback_reclaim_interval_seconds`, and the fallback-consent settings `llm_fallback_switch_mode`, `llm_fallback_prompt_timeout_seconds`, and `llm_refusal_swap_mode`; context settings such as `context_management`, `compact_threshold`, and `compact_keep_messages`; tool runtime settings such as `tool_output_max_chars`; plus voice runtime settings such as `tts_provider`, `tts_base_url`, `tts_model`, `tts_voice`, `tts_output_format`, `tts_speed`, `stt_provider`, `stt_base_url`, `stt_model`, `stt_language`, and `voice_default_thread_id`; plus RAG engine settings such as `embedding_provider`, `embedding_model`, `embedding_dimensions`, `rag_retrieval_mode`, `rag_rerank_enabled`, `rag_rerank_provider`, `rag_rerank_model`, and `rag_embed_tool_results`.
+**Response:** includes LLM settings such as `llm_provider`, `llm_model`, `llm_base_url`, the optional background model settings `llm_background_model` and `llm_background_base_url` (plus the read-only `llm_background_model_resolved`: the effective ref, a bare model when it rides `llm_provider`, else `provider:model`, and `null` when no background model is set), `llm_context_length`, `llm_ollama_num_ctx`, `llm_provider_route`, `openai_api_mode`, LLM stream retry settings, `llm_fallback_hold_seconds`, `llm_fallback_reclaim_interval_seconds`, and the fallback-consent settings `llm_fallback_switch_mode`, `llm_fallback_prompt_timeout_seconds`, and `llm_refusal_swap_mode`; context settings such as `context_management`, `compact_threshold`, and `compact_keep_messages`; tool runtime settings such as `tool_output_max_chars`; plus voice runtime settings such as `tts_provider`, `tts_base_url`, `tts_model`, `tts_voice`, `tts_output_format`, `tts_speed`, `stt_provider`, `stt_base_url`, `stt_model`, `stt_language`, and `voice_default_thread_id`; plus RAG engine settings such as `embedding_provider`, `embedding_model`, `embedding_dimensions`, `rag_retrieval_mode`, `rag_rerank_enabled`, `rag_rerank_provider`, `rag_rerank_model`, and `rag_embed_tool_results`.
 
 Settings are server-wide. The authenticated user controls access to the endpoint, but the returned LLM provider/model/base URL are not scoped to that user. Provider and capability API keys are not included in this response.
 
@@ -2456,8 +2456,6 @@ Authorization: Bearer <admin-token>
 {
   "llm_provider": "openrouter",
   "llm_model": "anthropic/claude-sonnet-4",
-  "llm_fast_model": "anthropic/claude-haiku-4.5",
-  "llm_smart_model": "anthropic/claude-opus-4",
   "llm_background_model": "openai:gpt-4o-mini",
   "llm_background_base_url": "",
   "llm_fallback_models": ["anthropic:claude-haiku-4-5-20251001"],
@@ -2492,11 +2490,9 @@ Authorization: Bearer <admin-token>
 | Field | Type | Range | Description |
 |-------|------|-------|-------------|
 | `llm_provider` | string | - | Provider ID. `anthropic` uses Anthropic Messages; OpenAI-compatible IDs are listed by `GET /settings/llm/providers`. |
-| `llm_model` | string | - | Model identifier |
-| `llm_fast_model` | string | - | Fast model tier for the `/fast` command and the `fast` alias. A `model-id` or `provider:model-id`. Unset uses a provider-aware default. |
-| `llm_smart_model` | string | - | Smart model tier for the `/smart` command and the `smart` alias. A `model-id` or `provider:model-id`. Unset falls back to `llm_model`. |
-| `llm_background_model` | string | - | Background/utility model tier for the `/background` command and the `background` alias; powers the `extraction_prompt` step (`fetch_url_nymeria`, `file_read`). A `model-id` or `provider:model-id`. Unset falls back to `llm_model`. |
-| `llm_background_base_url` | string | - | Optional base URL override for the background tier (e.g. a local model server or CLIProxy). Blank inherits the resolved provider's base URL like the fast/smart tiers. |
+| `llm_model` | string | - | Model identifier (the `main` model role) |
+| `llm_background_model` | string | - | Optional background model (the `background` model role, also set by `/background set`). Powers `extraction_prompt` (`fetch_url_nymeria`, `file_read`, `chrome_read_text`), `chrome_find`, `nym.llm`'s default model, `nym.thread(schema=...)` and sub-agents spawned on the `background` role. A `model-id` or `provider:model-id`. Unset (or blank) turns those features off with an error naming how to set one; nothing falls back to `llm_model`. |
+| `llm_background_base_url` | string | - | Optional base URL override for the background model (e.g. a local model server or CLIProxy). Blank inherits the resolved provider's base URL. |
 | `llm_fallback_models` | string[] / comma string on PATCH | - | Ordered backend model fallback chain used after primary retries are exhausted. PATCH accepts a comma-separated string; entries may be `model-id` or `provider:model-id`. |
 | `llm_temperature` | float | 0.0-2.0 | Sampling temperature |
 | `llm_max_tokens` | int | 1-1000000 | Max output tokens |
@@ -2541,7 +2537,9 @@ Authorization: Bearer <admin-token>
 
 An unknown field anywhere in the request returns `400` naming the field with
 near-match suggestions, and applies nothing (all-or-nothing; unknown keys are
-never silently dropped). `warnings` carries advisory notes about values that
+never silently dropped). The one exception is the retired `llm_fast_model` and
+`llm_smart_model`, which older desktop and mobile builds still send on every LLM
+save: those two are dropped with a log line and the rest of the update applies. `warnings` carries advisory notes about values that
 were applied but look wrong, currently a `nymeria_public_url` value that is
 not an http(s) URL or matches a known email-rewriter wrapper (Outlook Safe
 Links, Proofpoint urldefense).
@@ -4179,7 +4177,7 @@ not activity). Key fields for callable threads:
 | `llm_config.provider_route` | string | Per-thread adapter route override: `native`, `openai_compat`, or `anthropic_messages`. Only applies to providers whose catalog row advertises multiple `supported_routes` (`anthropic_messages` routes a gateway's Claude models through langchain-anthropic for native thinking). |
 | `llm_config.fallback_switch_mode` | string | Per-thread override of `llm_fallback_switch_mode` (`auto`/`ask`); null inherits the global. |
 | `llm_config.refusal_swap_mode` | string | Per-thread override of `llm_refusal_swap_mode` (`off`/`ask`/`auto`); null inherits the global. |
-| `clear_active_fallback` | bool | Revert an active fallback hold (the GUI chip / Model-tab Revert, a user's `/model <name> thread`, `/provider switch <p> thread`, `/fast`/`/smart` while held, mirroring `/fallback revert`): clears `active_llm_fallback` and latches a model-facing end note for the thread's next turn, naming the model the thread is configured to run after this write. Without it a write ends a hold only when it changes the thread's route (provider or model, compared as effective values against the global defaults, or the thread's `base_url`, `api_key`, `provider_route`, `openai_api_mode`); reasoning effort, temperature, compaction, consent-mode and non-LLM edits, and a Save that resubmits the unchanged route (or sends `clear_llm_config` on a thread whose override changed nothing), keep it. A plain write that changes the route from anyone but a user (`keep_active_fallback` below) keeps it. The end note's `reason` is `changed` when the route moved, else `reverted`, and `expired` for a hold that had expired but was not yet evicted. |
+| `clear_active_fallback` | bool | Revert an active fallback hold (the GUI chip / Model-tab Revert, a user's `/model <name> thread` or `/provider switch <p> thread` while held, mirroring `/fallback revert`): clears `active_llm_fallback` and latches a model-facing end note for the thread's next turn, naming the model the thread is configured to run after this write. Without it a write ends a hold only when it changes the thread's route (provider or model, compared as effective values against the global defaults, or the thread's `base_url`, `api_key`, `provider_route`, `openai_api_mode`); reasoning effort, temperature, compaction, consent-mode and non-LLM edits, and a Save that resubmits the unchanged route (or sends `clear_llm_config` on a thread whose override changed nothing), keep it. A plain write that changes the route from anyone but a user (`keep_active_fallback` below) keeps it. The end note's `reason` is `changed` when the route moved, else `reverted`, and `expired` for a hold that had expired but was not yet evicted. |
 | `keep_active_fallback` | bool | Keep an active hold through a route change: the configuration saves while the hold, the outage safety net, stays until a user ends it. Only an explicit user ends a hold, so every non-user writer keeps it: the route commands of the agent (and any other non-user command actor; these dispatch in-process, so over HTTP only an API client that chooses to sends it) and the workflow `threads.configure` verb. `clear_active_fallback` wins when both are set. |
 | `telegram_autonomous_delivery` | `"full" \| "notify_only" \| "off"` | Telegram delivery for autonomous outputs. Default `full`. |
 | `in_app_notification_level` | `"notify_only" \| "all_autonomous" \| "off"` | Notification-center behavior. Default `notify_only`. |
@@ -5529,8 +5527,8 @@ on the spot. Every resolution publishes `fallback_prompt_resolved`. An active ho
 on expiry (never, for a permanent hold), when the primary answers again
 (holds nobody chose; a hold the user approved or made permanent gets a
 one-time revert offer instead: `fallback_hold_reclaimed`), `/fallback revert`, or a user's
-thread route command (`/model <name> thread`, `/provider switch <p> thread`,
-`/fast`/`/smart`). An agent's model command (or any non-user writer's)
+thread route command (`/model <name> thread`, `/provider switch <p> thread`).
+An agent's model command (or any non-user writer's)
 saves its configuration but keeps the hold. A thread-scope CLIProxy
 apply-route always ends it (an explicit route choice); the PATCH rule above
 governs the remaining writers.

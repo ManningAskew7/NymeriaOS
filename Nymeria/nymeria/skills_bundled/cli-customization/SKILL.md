@@ -38,7 +38,7 @@ Two bars, each an ordered list of segment refs:
 A segment ref is one of:
 
 - a built-in key: `brand`, `activity`, `notice`, `connection`, `model`,
-  `fast`, `reasoning`, `thread`, `context`, `tps`, `queued`, `cwd`
+  `reasoning`, `thread`, `context`, `tps`, `queued`, `cwd`
 - `text:<literal>`: a static label (e.g. `text:PROD`)
 - `script:<command>`: a script segment run periodically on the user's own
   machine (JSON snapshot on stdin, first stdout line shown). You can READ

@@ -143,7 +143,6 @@ EXPECTED_DROPPED_ROOTS: tuple[str, ...] = (
     # 2). Their bare readouts join the other dropped roots on Discord; the
     # `show`/`list` subcommands still carry them.
     "env",
-    "fast",
     "mcp",
     "memory",
     # `models` became `model list` in backlog #131, which turns `model` into a
@@ -157,7 +156,6 @@ EXPECTED_DROPPED_ROOTS: tuple[str, ...] = (
     "scheduler",
     "settings",
     "skills",
-    "smart",
     "team",
     # The todos family generated since #143. The bare `/todos` list was
     # never invokable on Discord anyway (the hand cog was also a group);

@@ -41,7 +41,7 @@ _TIMEOUT_SECONDS = 10
 # EXTRA_SEGMENT_KEYS); the CLI re-validates on apply, so drift degrades to
 # a clear ack error, not a crash.
 _BUILTIN_SEGMENTS = (
-    "brand", "activity", "notice", "connection", "model", "fast",
+    "brand", "activity", "notice", "connection", "model",
     "reasoning", "thread", "context", "tps", "queued", "cwd",
 )
 # Valid refs everywhere, excluded from the default top-bar order.
@@ -143,7 +143,7 @@ async def cli_statusbar_set(
     line printed into the transcript after each turn, default
     "turn_time tps").
     segments: ordered segment refs. Each ref is a built-in segment key
-    (brand, activity, notice, connection, model, fast, reasoning, thread,
+    (brand, activity, notice, connection, model, reasoning, thread,
     context, tps, queued, cwd, plus turn_time and cost, which render only
     in explicit layouts) or "text:<literal>" for a static label. An EMPTY
     list resets the bar to its default (top: built-in order, under: hidden,

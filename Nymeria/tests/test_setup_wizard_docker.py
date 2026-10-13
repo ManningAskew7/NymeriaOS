@@ -1590,7 +1590,7 @@ def test_a_route_change_asks_about_every_route_key_and_model_the_app_saved(
         "LLM_BASE_URL=http://litellm.example:4000/v1\n"
         "LLM_MODEL=gpt-app\n"
         f"OPENAI_API_KEY=sk-{DUMMY}-litellm\n"
-        "LLM_FAST_MODEL=gpt-fast\n"
+        "LLM_BACKGROUND_MODEL=gpt-bg\n"
     )
     root, fake = _installed(monkeypatch, tmp_path, *_OPENAI, app_file=app_file)
     console = _interactive(monkeypatch, "y", "n")
@@ -1598,12 +1598,12 @@ def test_a_route_change_asks_about_every_route_key_and_model_the_app_saved(
     assert setup_main([*_docker(), "--root", str(root), *_ANTHROPIC]) == 0
 
     assert console.prompts == [
-        "Remove the app-saved route settings (LLM_BASE_URL, LLM_FAST_MODEL, "
+        "Remove the app-saved route settings (LLM_BACKGROUND_MODEL, LLM_BASE_URL, "
         "LLM_MODEL) so this choice takes effect? [Y/n]",
         "Remove the app-saved OPENAI_API_KEY so this choice takes effect? [y/N]",
     ]
     out = console.text
-    assert "LLM_BASE_URL (route), LLM_FAST_MODEL (model), LLM_MODEL (model)." in out
+    assert "LLM_BACKGROUND_MODEL (model), LLM_BASE_URL (route), LLM_MODEL (model)." in out
     assert "it only works with the app's own gateway route" in out
     assert fake.text() == f"OPENAI_API_KEY=sk-{DUMMY}-litellm\n"
 

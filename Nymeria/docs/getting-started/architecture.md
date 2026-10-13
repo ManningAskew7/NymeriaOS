@@ -483,7 +483,6 @@ See [compaction-and-checkpoints.md](../agent-systems/compaction-and-checkpoints.
 ```bash
 CONTEXT_MANAGEMENT=auto_compact  # auto_compact, sliding_window, or none
 COMPACT_THRESHOLD=0.8            # Trigger at 80% of context limit (0.05-0.95)
-COMPACT_MODEL=                   # Optional: use cheaper model for summarization
 ```
 
 **Manual Compaction:**

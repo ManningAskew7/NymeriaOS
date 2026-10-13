@@ -96,7 +96,7 @@ def test_choices_ref_options_come_from_the_resolver_registry(
     # The resolver's current marker is STRIPPED for refs outside
     # KEEP_CURRENT_REFS: the marker parks the cursor and a reflexive Enter
     # applies it, but a shared resolver cannot know which command it feeds
-    # (the models ref marks the CHAT model, wrong for /fast set).
+    # (the models ref marks the CHAT model, wrong for /background set).
     assert options[0]["current"] is False
 
 

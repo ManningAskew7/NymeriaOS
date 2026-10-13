@@ -6682,120 +6682,52 @@ class _CommandExecutor(
             lines.append(f"(showing 25 of {len(models)})")
         return "\n".join(lines)
 
-    async def _cmd_fast(self, bound: BoundArgs) -> str | CommandOutput:
-        return await self._apply_tier_command("fast", bound)
-
-    async def _cmd_smart(self, bound: BoundArgs) -> str | CommandOutput:
-        return await self._apply_tier_command("smart", bound)
-
-    async def _cmd_fast_set(self, bound: BoundArgs) -> str | CommandOutput:
-        return await self._set_tier_model("fast", bound)
-
-    async def _cmd_smart_set(self, bound: BoundArgs) -> str | CommandOutput:
-        return await self._set_tier_model("smart", bound)
-
-    async def _set_tier_model(self, tier: str, bound: BoundArgs) -> str | CommandOutput:
-        """Shared /fast set and /smart set handler: store one tier value."""
-        from ..config.model_tiers import is_tier_alias
-
-        model_id = str(bound.get("model") or "").strip()
-        if is_tier_alias(model_id):
-            return command_error(
-                f"Cannot set the {tier} tier to another tier alias "
-                f"({model_id}). Use a model id or provider:model."
-            )
-        key = "llm_fast_model" if tier == "fast" else "llm_smart_model"
-        result = await self.api.update_settings(
-            user_id=self.user_id, **{key: model_id}
-        )
-        msg = f"{tier.capitalize()} model set to {model_id}."
-        if result.get("restart_required"):
-            msg += " (restart required to take effect)"
-        return command_success(msg)
-
-    async def _apply_tier_command(self, tier: str, bound: BoundArgs) -> str | CommandOutput:
-        """Shared /fast and /smart handler: show / toggle / on / off."""
-        from ..config.model_tiers import plan_tier_switch, resolve_tier
-
-        label = tier.capitalize()
-        # `set` is a registered child with its own schema, so the only tokens
-        # that reach the root are the toggle words and typos.
-        sub = str(bound.get("mode") or "").lower()
-        if sub not in {"", "on", "off"}:
-            return self._usage_error(tier)
-        settings = await self.api.get_settings()
-
-        if not self.thread_id:
-            resolved = resolve_tier(tier, settings)
-            if resolved is None or not resolved[1]:
-                return command_error(f"{label} model is not configured.")
-            return f"{label} tier resolves to {resolved[1]} ({resolved[0]})."
-
-        # Resolve against the thread's effective provider so an unset tier honors
-        # a per-thread provider override (matching the CLI handler).
-        tc = await self.api.get_thread_config(self.thread_id)
-        llm_cfg = (tc or {}).get("llm_config") or {}
-        cur_provider = str(llm_cfg.get("provider") or settings.get("llm_provider") or "")
-        cur_model = str(llm_cfg.get("model") or settings.get("llm_model") or "").strip()
-
-        plan = plan_tier_switch(
-            tier,
-            settings,
-            cur_provider=cur_provider,
-            cur_model=cur_model,
-            mode=sub or "toggle",
-        )
-        if plan is None:
-            return command_error(f"{label} model is not configured.")
-        target_provider, target_model, enabled = plan
-
-        # A user's toggle is an explicit route choice and ends a live
-        # fallback hold; any other actor's keeps it (#236, F1/F3).
-        hold_note = await self._write_thread_route(
-            {"provider": target_provider, "model": target_model},
-            self._hold_from_thread_config(tc),
-        )
-        mode = label if enabled else "default"
-        return command_success(
-            f"This thread switched to {mode} model "
-            f"({target_model}, {target_provider})." + hold_note
-        )
-
     async def _cmd_background(self, bound: BoundArgs) -> str:
-        """Show the global background/utility model tier.
+        """Show the background model (the optional ``background`` role).
 
-        Unlike /fast and /smart this never switches the thread's agent model: the
-        background tier is a utility model (extraction now, more later), so it is
-        global-only with no thread toggle. The set, set-url, and clear verbs are
-        registered children with their own schemas, and `show` is a whole-path
-        alias of the root, so this takes zero arguments.
+        Global only: it never switches a thread's model. The set, set-url, and
+        clear verbs are registered children with their own schemas, and `show`
+        is a whole-path alias of the root, so this takes zero arguments.
         """
-        from ..config.model_tiers import resolve_tier
+        from ..config.model_tiers import (
+            BACKGROUND,
+            BACKGROUND_SET_HOW,
+            BackgroundModelNotConfigured,
+            resolve_role,
+        )
 
         settings = await self.api.get_settings()
-
-        configured = str(settings.get("llm_background_model") or "").strip()
         base_url = str(settings.get("llm_background_base_url") or "").strip()
-        resolved = resolve_tier("background", settings)
-        lines = []
-        if configured:
-            lines.append(f"Background model: {configured}")
-        else:
-            lines.append("Background model: (unset, falls back to the main model)")
-        if resolved and resolved[1]:
-            lines.append(f"Resolves to: {resolved[1]} ({resolved[0]})")
+        try:
+            ref = resolve_role(BACKGROUND, settings)
+        except BackgroundModelNotConfigured:
+            return "\n".join(
+                [
+                    "Background model: not set.",
+                    "Background features are off: extraction_prompt, chrome_find, "
+                    "accurate Outlook PDF and image reading, LLM thread titles, workflow "
+                    "LLM steps (nym.llm, nym.thread schema=), RAG blurbs and "
+                    "rerank, and background sub-agents. Everything else works "
+                    "as normal.",
+                    f"Set one with {BACKGROUND_SET_HOW}.",
+                ]
+            )
+        configured = str(settings.get("llm_background_model") or "").strip()
+        lines = [f"Background model: {configured}"]
+        if ref is not None:
+            lines.append(f"Resolves to: {ref.model} ({ref.provider})")
         if base_url:
             lines.append(f"Base URL override: {base_url}")
         return "\n".join(lines)
 
     async def _cmd_background_set(self, bound: BoundArgs) -> str | CommandOutput:
-        from ..config.model_tiers import is_tier_alias
+        from ..config.model_tiers import is_model_role
 
         model_id = str(bound.get("model") or "").strip()
-        if is_tier_alias(model_id):
+        if is_model_role(model_id):
             return command_error(
-                "Cannot set the background tier to another tier alias "
-                f"({model_id}). Use a model id or provider:model."
+                f"Cannot set the background model to a role name ({model_id}). "
+                "Use a model id or provider:model."
             )
         result = await self.api.update_settings(
             user_id=self.user_id, llm_background_model=model_id
@@ -6840,7 +6772,9 @@ class _CommandExecutor(
             {"llm_background_base_url": ""},
             {"llm_background_base_url": old_value},
         )
-        return command_success("Background model cleared (falls back to the main model).")
+        return command_success(
+            "Background model cleared. Background features are off until one is set."
+        )
 
     # /fallback, /think and the /provider family live in
     # command_executor_llm.py (LLMCommandsMixin).
@@ -6880,9 +6814,6 @@ class _CommandExecutor(
         lines.append(f"  keep messages: {settings.get('compact_keep_messages', '?')}")
         lines.append(f"  memory char limit: {settings.get('memory_char_limit', '?')}")
         lines.append(f"  memory max entries: {settings.get('memory_max_entries', '?')}")
-        compact_model = settings.get("compact_model")
-        if compact_model:
-            lines.append(f"  compact model: {compact_model}")
 
         lines.append("")
         lines.append("System")

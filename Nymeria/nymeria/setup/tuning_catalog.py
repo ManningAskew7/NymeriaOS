@@ -319,24 +319,10 @@ FALLBACK_HOLD_FIELD = TuningField(
 
 MODEL_TIER_FIELDS: tuple[TuningField, ...] = (
     TuningField(
-        key="llm_fast_model",
-        env_var="LLM_FAST_MODEL",
-        label="Fast model (optional)",
-        placeholder="blank = provider default; provider:model for cross-provider",
-        kind="str",
-    ),
-    TuningField(
-        key="llm_smart_model",
-        env_var="LLM_SMART_MODEL",
-        label="Smart model (optional)",
-        placeholder="blank = primary model; provider:model for cross-provider",
-        kind="str",
-    ),
-    TuningField(
         key="llm_background_model",
         env_var="LLM_BACKGROUND_MODEL",
         label="Background model (optional)",
-        placeholder="blank = primary model; powers extraction and background tasks",
+        placeholder="blank = background features off; a cheap or local model, provider:model ok",
         kind="str",
     ),
     TuningField(
@@ -713,7 +699,7 @@ def tuning_summary_lines(state: "WizardState") -> list[str]:
         if env:
             tier_bits.append(f"{field.env_var}={env[field.env_var]}")
     if tier_bits:
-        lines.append(f"Model tiers: {', '.join(tier_bits)}")
+        lines.append(f"Background and fallback models: {', '.join(tier_bits)}")
     effort = selected_effort(state)
     if effort is not None:
         effective = effective_effort_for_state(state, effort)

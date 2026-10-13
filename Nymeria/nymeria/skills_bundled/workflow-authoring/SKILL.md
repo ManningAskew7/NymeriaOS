@@ -35,8 +35,10 @@ First decide the artifact:
 
 - `nym.tools.<name>(...)`: any tool you could call yourself, same role gates
   and credentials (resolved parent-side; workflow code never sees secrets).
-- `nym.llm(prompt, schema=, model=)`: one-shot LLM, no thread. Defaults to
-  the cheap fast tier. The safest, cheapest AI step.
+- `nym.llm(prompt, schema=, model=)`: one-shot LLM, no thread. Runs on the
+  user's background model (their cheap or local one) by default. Background is
+  optional: when none is set the call raises an error naming `/background set`,
+  so pass `model="main"` for the main model. The safest, cheapest AI step.
 - `nym.thread(prompt, id_or_title=, schema=, mode=)`: a full sub-agent turn,
   in an existing callable thread or a fresh spawn. Expensive; use when the
   step needs tools plus judgment, or to deliver into a conversation.
@@ -61,9 +63,12 @@ schemas as top-level kwargs only.
 
 ## Economics: nym.llm vs nym.thread
 
-`nym.llm` is a stateless completion on the fast tier: use it for extraction,
-classification, one-paragraph judgment. `nym.thread` spins a real agent turn
-with tools and history: minutes and real money. Default to `nym.llm`; reach
+`nym.llm` is a stateless completion on the background model: use it for
+extraction, classification, one-paragraph judgment, with a narrow, fully
+specified prompt (it may be a small model). `nym.thread(schema=)` also
+extracts on the background model, so it is refused when none is set.
+`nym.thread` spins a real agent turn with tools and history: minutes and real
+money. Default to `nym.llm`; reach
 for `nym.thread` only when the step genuinely needs tool use or must land in
 a visible conversation. A workflow with neither costs zero tokens per fire.
 

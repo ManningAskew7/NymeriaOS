@@ -205,7 +205,8 @@ async def test_llm_verb_plain_text(monkeypatch):
     assert result == "the answer"
     # The workflow run's user rides along as the credential-owner fallback
     # for unclaimed threads (dev-todo #76).
-    assert seen == {"thread_id": "t1", "model": "fast", "acting_user_id": "tester"}
+    # No model named: the background role (the user's cheap model).
+    assert seen == {"thread_id": "t1", "model": "background", "acting_user_id": "tester"}
 
 
 async def test_llm_verb_schema_returns_dict(monkeypatch):
@@ -236,9 +237,8 @@ def _fake_agent(cfg, **settings_overrides):
     values = dict(
         llm_provider=cfg.provider,
         llm_model=cfg.model,
-        llm_fast_model="",
-        llm_smart_model="",
         llm_background_model="",
+        llm_background_base_url="",
     )
     values.update(settings_overrides)
     settings = SimpleNamespace(**values)
@@ -261,18 +261,78 @@ async def test_build_llm_no_override_keeps_thread_config(monkeypatch):
     assert built["cfg"].api_key == "k"
 
 
-async def test_build_llm_tier_alias_same_provider_keeps_endpoint(monkeypatch):
+async def test_build_llm_background_uses_the_background_route_not_the_thread(monkeypatch):
+    """B17: the background role runs the canonical background route (its own
+    endpoint, the base URL override, the lowest effort), never a model swap
+    onto the thread's endpoint."""
+    import nymeria.core.background_llm as background_llm
+
+    built = {}
+    thread_cfg = LLMConfig(
+        provider="anthropic", model="m0", api_key="thread-key", base_url="http://thread"
+    )
+    background_cfg = LLMConfig(
+        provider="openai", model="qwen", api_key="bg", base_url="http://localhost:1234/v1"
+    )
+    seen = {}
+
+    def fake_builder(settings, *, max_tokens, request_timeout=90):
+        seen["settings"], seen["max_tokens"] = settings, max_tokens
+        return background_cfg
+
+    monkeypatch.setattr(background_llm, "build_background_llm_config", fake_builder)
+    monkeypatch.setattr(verbs_llm, "_create_llm", lambda c: built.setdefault("cfg", c))
+    agent = _fake_agent(thread_cfg, llm_background_model="openai:qwen")
+    for spelling in ("background", "fast"):
+        built.clear()
+        verbs_llm.build_llm_for_thread(agent, "t1", spelling)
+        assert built["cfg"] is background_cfg
+    assert seen["settings"] is agent.settings
+    assert seen["max_tokens"] is None
+
+
+async def test_build_llm_background_unset_is_a_verb_error_naming_the_fix(monkeypatch):
+    created = []
+    monkeypatch.setattr(verbs_llm, "_create_llm", lambda c: created.append(c))
+    cfg = LLMConfig(provider="anthropic", model="m0", api_key="k")
+    with pytest.raises(VerbError) as excinfo:
+        verbs_llm.build_llm_for_thread(_fake_agent(cfg), "t1", "background")
+    message = str(excinfo.value)
+    assert "/background set" in message
+    assert 'model="main"' in message
+    assert created == []
+
+
+async def test_build_llm_main_is_the_global_pair_even_on_a_cross_provider_thread(monkeypatch):
+    """B1: main means the GLOBAL provider and model, whatever provider the
+    calling thread is on (the old `default` paired the thread's provider with
+    the global model id)."""
+    built: dict = {}
+    thread_cfg = LLMConfig(provider="openai", model="gpt-thread", api_key="k")
+    agent = _fake_agent(thread_cfg, llm_provider="anthropic", llm_model="claude-main")
+    monkeypatch.setattr(verbs_llm, "_create_llm", lambda c: built.setdefault("cfg", c))
+    monkeypatch.setattr(
+        verbs_llm,
+        "_cross_provider_overrides",
+        lambda settings, provider: {
+            "base_url": "http://proxy",
+            "api_key": "k2",
+            "provider_route": None,
+        },
+    )
+    verbs_llm.build_llm_for_thread(agent, "t1", "main")
+    assert (built["cfg"].provider, built["cfg"].model) == ("anthropic", "claude-main")
+
+
+async def test_build_llm_main_same_provider_keeps_endpoint(monkeypatch):
     built = {}
     cfg = LLMConfig(
-        provider="anthropic", model="m0", api_key="k", base_url="http://proxy"
+        provider="anthropic", model="m-thread", api_key="k", base_url="http://proxy"
     )
-    agent = _fake_agent(cfg, llm_fast_model="claude-fast")
-    monkeypatch.setattr(
-        verbs_llm, "_create_llm", lambda c: built.setdefault("cfg", c)
-    )
-    verbs_llm.build_llm_for_thread(agent, "t1", "fast")
-    assert built["cfg"].model == "claude-fast"
-    assert built["cfg"].provider == "anthropic"
+    agent = _fake_agent(cfg, llm_model="claude-main")
+    monkeypatch.setattr(verbs_llm, "_create_llm", lambda c: built.setdefault("cfg", c))
+    verbs_llm.build_llm_for_thread(agent, "t1", "default")
+    assert built["cfg"].model == "claude-main"
     assert built["cfg"].api_key == "k"
     assert built["cfg"].base_url == "http://proxy"
 
@@ -587,10 +647,10 @@ async def test_thread_verb_schema_extracts_from_reply(monkeypatch):
         captured["prompt"], captured["schema"] = prompt, schema
         return {"answer": 3}
 
+    agent = _thread_agent(_thread_tc())
+    agent.settings.llm_background_model = "claude-haiku-4-5-20251001"
     monkeypatch.setattr(verbs_thread, "_check_ownership", lambda a, u, t: None)
-    monkeypatch.setattr(
-        verbs_thread, "_current_agent", lambda: _thread_agent(_thread_tc())
-    )
+    monkeypatch.setattr(verbs_thread, "_current_agent", lambda: agent)
     monkeypatch.setattr(verbs_thread, "_invoke_thread", lambda *a: "raw reply here")
     monkeypatch.setattr(
         verbs_thread,
@@ -606,6 +666,27 @@ async def test_thread_verb_schema_extracts_from_reply(monkeypatch):
     assert result == {"answer": 3}
     assert "raw reply here" in captured["prompt"]
     assert captured["schema"] == SCHEMA
+
+
+async def test_thread_verb_schema_without_background_refuses_before_the_turn(monkeypatch):
+    """schema= extracts on the background model: with none set the verb
+    refuses BEFORE running the sub-agent turn, so no tokens go on a reply
+    that could not be extracted."""
+    ran = []
+    monkeypatch.setattr(verbs_thread, "_check_ownership", lambda a, u, t: None)
+    monkeypatch.setattr(
+        verbs_thread, "_current_agent", lambda: _thread_agent(_thread_tc())
+    )
+    monkeypatch.setattr(verbs_thread, "_invoke_thread", lambda *a: ran.append(a) or "reply")
+    with pytest.raises(VerbError) as excinfo:
+        await verbs_thread._thread_verb(
+            _ctx(),
+            "thread",
+            {"prompt": "p", "id_or_title": "target-1", "schema": SCHEMA},
+        )
+    assert "background model" in str(excinfo.value)
+    assert "/background set" in str(excinfo.value)
+    assert ran == []
 
 
 async def test_thread_verb_cancellation_cascades_abort(monkeypatch):
@@ -1044,6 +1125,46 @@ async def test_threads_configure_applies_fields(monkeypatch):
     assert "web_search" not in tc.disabled_tools
     assert "bash_execute" in tc.disabled_tools
     assert agent._saved  # persisted
+
+
+async def test_threads_configure_background_role_writes_the_whole_route(monkeypatch):
+    """A role names the whole route: background carries its base URL override,
+    and moving to main clears it so the thread never keeps pointing at the
+    background server."""
+    tc = _configure_tc()
+    agent = _configure_agent(tc)
+    agent.settings.llm_model = "claude-main"
+    agent.settings.llm_background_model = "openai:qwen"
+    agent.settings.llm_background_base_url = "http://localhost:1234/v1"
+    monkeypatch.setattr(verbs_thread, "_current_agent", lambda: agent)
+    monkeypatch.setattr(verbs_thread, "_check_ownership", lambda a, u, t, name="x": None)
+
+    await verbs_thread._threads_configure_verb(
+        _ctx(), "threads.configure", {"id_or_title": "t-9", "model": "background"}
+    )
+    assert (tc.llm_config.provider, tc.llm_config.model) == ("openai", "qwen")
+    assert tc.llm_config.base_url == "http://localhost:1234/v1"
+
+    await verbs_thread._threads_configure_verb(
+        _ctx(), "threads.configure", {"id_or_title": "t-9", "model": "main"}
+    )
+    assert (tc.llm_config.provider, tc.llm_config.model) == ("anthropic", "claude-main")
+    assert tc.llm_config.base_url is None
+
+
+async def test_threads_configure_background_unset_is_refused(monkeypatch):
+    tc = _configure_tc()
+    agent = _configure_agent(tc)
+    agent.settings.llm_background_model = None
+    monkeypatch.setattr(verbs_thread, "_current_agent", lambda: agent)
+    monkeypatch.setattr(verbs_thread, "_check_ownership", lambda a, u, t, name="x": None)
+    with pytest.raises(VerbError) as excinfo:
+        await verbs_thread._threads_configure_verb(
+            _ctx(), "threads.configure", {"id_or_title": "t-9", "model": "fast"}
+        )
+    assert "/background set" in str(excinfo.value)
+    assert tc.llm_config is None
+    assert not agent._saved
 
 
 async def test_threads_configure_model_change_saves_but_keeps_a_live_hold(monkeypatch):

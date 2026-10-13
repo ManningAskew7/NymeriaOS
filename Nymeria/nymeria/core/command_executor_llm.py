@@ -332,8 +332,8 @@ class LLMCommandsMixin:
         """The hold flag a thread-scope route command sends with its write
         (#236). Empty without a live hold, so that write is unchanged.
 
-        A user's ``/model``, ``/provider switch`` and ``/fast``/``/smart``
-        are an explicit route choice and end the hold even when they
+        A user's ``/model`` and ``/provider switch`` are an explicit route
+        choice and end the hold even when they
         re-assert the configured model (the natural "get me back" move,
         which the route-change diff alone would read as no change). Every
         other actor keeps it (F3): ``/fallback revert`` is the user's, and
@@ -353,7 +353,7 @@ class LLMCommandsMixin:
         self, llm_config: dict[str, Any], hold: Mapping[str, Any] | None
     ) -> str:
         """The thread-scope route commands' shared write (``/model ...
-        thread``, ``/provider switch ... thread``, ``/fast``/``/smart``):
+        thread``, ``/provider switch ... thread``):
         the route plus the actor's hold flag, under the one hold-release
         rule (#236). Returns the reply suffix naming what happened to a
         live hold ("" without one, so the reply is unchanged)."""

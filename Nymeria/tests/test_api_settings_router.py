@@ -38,8 +38,6 @@ class FakeSettings:
     data_dir: Path
     llm_provider: str = "anthropic"
     llm_model: str = "claude-test"
-    llm_fast_model: str | None = None
-    llm_smart_model: str | None = None
     llm_background_model: str | None = None
     llm_background_base_url: str | None = None
     llm_fallback_models: str = DEFAULT_LLM_FALLBACK_MODELS
@@ -276,9 +274,9 @@ class FakeSettingsProvider:
                 "LLM_REASONING_EFFORT",
                 self.settings.llm_reasoning_effort,
             ),
-            llm_fast_model=os.environ.get(
-                "LLM_FAST_MODEL",
-                self.settings.llm_fast_model,
+            llm_background_model=os.environ.get(
+                "LLM_BACKGROUND_MODEL",
+                self.settings.llm_background_model,
             ),
             llm_fallback_models=os.environ.get(
                 "LLM_FALLBACK_MODELS",
@@ -3016,7 +3014,6 @@ def test_command_backend_get_settings_matches_route_payload(
     settings = FakeSettings(
         project_root=tmp_path,
         data_dir=tmp_path,
-        llm_smart_model="anthropic:claude-smart",
         llm_background_model="openai:gpt-bg",
         llm_background_base_url="http://bg.example",
         dynamic_tool_binding=True,
@@ -3067,7 +3064,6 @@ def test_command_backend_get_settings_carries_previously_missing_fields(
     settings = FakeSettings(
         project_root=tmp_path,
         data_dir=tmp_path,
-        llm_smart_model="anthropic:claude-smart",
         llm_background_model="openai:gpt-bg",
         dynamic_tool_binding=True,
         embedding_provider="cohere",
@@ -3078,8 +3074,9 @@ def test_command_backend_get_settings_carries_previously_missing_fields(
 
     backend_dict = asyncio.run(backend.get_settings())
 
-    assert backend_dict["llm_smart_model"] == "anthropic:claude-smart"
     assert backend_dict["llm_background_model"] == "openai:gpt-bg"
+    # Cross-provider ref for the per-thread Background quick-pick.
+    assert backend_dict["llm_background_model_resolved"] == "openai:gpt-bg"
     assert backend_dict["dynamic_tool_binding"] is True
     assert backend_dict["embedding_provider"] == "cohere"
     assert backend_dict["rag_rerank_model"] == "rerank-v3"
@@ -3208,6 +3205,54 @@ def test_patch_settings_unknown_key_is_rejected_not_ignored(
     env_text = env_path.read_text(encoding="utf-8")
     assert "LLM_MODEL=old-model" in env_text
     assert "new-model" not in env_text
+
+
+def test_patch_settings_from_an_older_client_drops_retired_tier_keys(
+    tmp_path: Path, monkeypatch
+):
+    """B5: released desktop/mobile builds send llm_fast_model and
+    llm_smart_model on every LLM-tab save. Those keys are retired, so they
+    are dropped (never written) while the rest of that save applies, instead
+    of the whole save being refused as unknown."""
+    monkeypatch.setenv("LLM_MODEL", "old-model")
+    env_path = tmp_path / ".env"
+    env_path.write_text("LLM_MODEL=old-model\n", encoding="utf-8")
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path)
+
+    response = client.patch(
+        "/settings",
+        headers=_auth(token),
+        json={
+            "llm_model": "new-model",
+            "llm_fast_model": "claude-haiku-4-5",
+            "llm_smart_model": "",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == ["llm_model"]
+    env_text = env_path.read_text(encoding="utf-8")
+    assert "LLM_MODEL=new-model" in env_text
+    assert "LLM_FAST_MODEL" not in env_text
+    assert "LLM_SMART_MODEL" not in env_text
+
+    # The drop is narrow: a genuinely unknown key still refuses the save.
+    refused = client.patch(
+        "/settings",
+        headers=_auth(token),
+        json={"llm_model": "other", "llm_fast_modell": "x"},
+    )
+    assert refused.status_code == 400
+
+
+def test_get_settings_background_resolved_is_null_when_unset(
+    tmp_path: Path, monkeypatch
+):
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path)
+    body = client.get("/settings", headers=_auth(token)).json()
+    assert body["llm_background_model"] is None
+    assert body["llm_background_model_resolved"] is None
+    assert "llm_fast_model" not in body and "llm_smart_model_resolved" not in body
 
 
 def test_patch_settings_env_show_advertised_key_is_settable(

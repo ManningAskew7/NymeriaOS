@@ -710,9 +710,11 @@ def file_read(
             images.
         extraction_prompt: Leave empty to return the file contents as-is.
             Provide a prompt (e.g. "the failed requests and their timestamps")
-            and a secondary LLM reads the file and returns only what the prompt
-            asks for, instead of the full text. Best for large files where you
-            want a few specific facts; skip it for small files (just read them).
+            and the user's background model reads the file and returns only
+            what the prompt asks for, instead of the full text. Best for large
+            files where you want a few specific facts; skip it for small files
+            (just read them). Needs a background model: when the user has not
+            set one, the call returns an [Error], so read without it.
             The LLM sees the file up to ~30k tokens, so for very large files
             narrow with offset/max_lines (or grep) to the relevant section
             first; the result is tagged with the model that produced it.

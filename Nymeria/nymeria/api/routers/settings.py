@@ -86,6 +86,7 @@ from ..schemas.settings import (
     RagComboResponse,
     RagEmbedderOptionResponse,
     RagRerankerOptionResponse,
+    RETIRED_SETTING_KEYS,
     ServerSettingsResponse,
     ServerSettingsUpdate,
     SystemPromptResponse,
@@ -199,8 +200,6 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
     "LLM": (
         "llm_provider",
         "llm_model",
-        "llm_fast_model",
-        "llm_smart_model",
         "llm_background_model",
         "llm_background_base_url",
         "llm_fallback_models",
@@ -251,7 +250,6 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "compact_threshold_mode",
         "compact_threshold_tokens",
         "compact_keep_messages",
-        "compact_model",
         "compact_proactive_enabled",
         "compact_proactive_idle_seconds",
         "compact_proactive_min_pct",
@@ -378,25 +376,31 @@ def _fallback_model_list(value: Any) -> list[str]:
     return models
 
 
-def _resolved_tier_ref(settings: Any, tier: str) -> Optional[str]:
-    """Effective tier ref for the GET response (provider:model or bare model).
+def _resolved_background_ref(settings: Any) -> Optional[str]:
+    """The background model's effective ref for the GET response.
 
-    Returns the model alone when the tier inherits the primary provider, or
-    ``provider:model`` when it targets a different provider, so the per-thread
-    tier quick-pick can fill provider+model directly. ``None`` when unresolved.
+    The bare model when it rides the main provider, else ``provider:model``, so
+    the per-thread Background quick-pick can fill provider and model directly.
+    ``None`` when no background model is set.
     """
     from ...config.llm_providers import normalize_llm_provider
-    from ...config.model_tiers import resolve_tier
+    from ...config.model_tiers import (
+        BACKGROUND,
+        BackgroundModelNotConfigured,
+        resolve_role,
+    )
 
-    resolved = resolve_tier(tier, settings)
-    if not resolved or not resolved[1]:
+    try:
+        ref = resolve_role(BACKGROUND, settings)
+    except BackgroundModelNotConfigured:
         return None
-    provider, model = resolved
-    if normalize_llm_provider(provider) == normalize_llm_provider(
+    if ref is None or not ref.model:
+        return None
+    if normalize_llm_provider(ref.provider) == normalize_llm_provider(
         getattr(settings, "llm_provider", "")
     ):
-        return model
-    return f"{provider}:{model}"
+        return ref.model
+    return f"{ref.provider}:{ref.model}"
 
 
 def serialize_server_settings(settings: Any) -> ServerSettingsResponse:
@@ -412,13 +416,9 @@ def serialize_server_settings(settings: Any) -> ServerSettingsResponse:
     return ServerSettingsResponse(
         llm_provider=settings.llm_provider,
         llm_model=settings.llm_model,
-        llm_fast_model=settings.llm_fast_model,
-        llm_smart_model=settings.llm_smart_model,
         llm_background_model=settings.llm_background_model,
         llm_background_base_url=settings.llm_background_base_url,
-        llm_fast_model_resolved=_resolved_tier_ref(settings, "fast"),
-        llm_smart_model_resolved=_resolved_tier_ref(settings, "smart"),
-        llm_background_model_resolved=_resolved_tier_ref(settings, "background"),
+        llm_background_model_resolved=_resolved_background_ref(settings),
         llm_fallback_models=_fallback_model_list(settings.llm_fallback_models),
         llm_temperature=settings.llm_temperature,
         llm_max_tokens=settings.llm_max_tokens,
@@ -450,7 +450,6 @@ def serialize_server_settings(settings: Any) -> ServerSettingsResponse:
         compact_threshold_mode=settings.compact_threshold_mode,
         compact_threshold_tokens=settings.compact_threshold_tokens,
         compact_keep_messages=settings.compact_keep_messages,
-        compact_model=settings.compact_model,
         compact_proactive_enabled=settings.compact_proactive_enabled,
         compact_proactive_idle_seconds=settings.compact_proactive_idle_seconds,
         compact_proactive_min_pct=settings.compact_proactive_min_pct,
@@ -634,8 +633,6 @@ _LLM_FIELDS = frozenset(
     {
         "llm_provider",
         "llm_model",
-        "llm_fast_model",
-        "llm_smart_model",
         "llm_fallback_models",
         "llm_temperature",
         "llm_max_tokens",
@@ -769,6 +766,15 @@ def apply_server_settings_update(
     credential field changed, and report whether a restart is still required. Returns
     the response dict both callers send back.
     """
+    # Retired keys an older client still sends are dropped, not rejected
+    # (RETIRED_SETTING_KEYS): the rest of that client's save applies.
+    retired = sorted(k for k in (updates.model_extra or {}) if k in RETIRED_SETTING_KEYS)
+    if retired:
+        updates = updates.model_copy()
+        for key in retired:
+            (updates.model_extra or {}).pop(key, None)
+        logger.info("Ignoring retired setting(s) in update: %s", ", ".join(retired))
+
     # Unknown keys land in model_extra (the schema's extra="allow" exists for
     # exactly this) and reject the WHOLE update: a partial apply would report
     # success while dropping the caller's real intent, the same lie the

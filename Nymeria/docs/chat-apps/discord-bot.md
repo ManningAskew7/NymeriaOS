@@ -210,8 +210,8 @@ command also adds a doc row.
 
 One structural caveat runs through the whole tree: Discord makes a
 multi-command family a GROUP, and a group is not itself invokable, so a
-family's bare root action does not exist on Discord (`/fast` offers `set` but
-not the bare toggle; same for the other dropped roots pinned in the generator's
+family's bare root action does not exist on Discord (`/background` offers `set`,
+`set-url` and `clear` but not the bare readout; same for the other dropped roots pinned in the generator's
 `EXPECTED_DROPPED_ROOTS`). Where that cost a real capability rather than a
 shortcut, a hand command gives it back: `/set-model` and `/show-settings`.
 `/provider set` is deliberately never generated: its `key=value` pairs carry
@@ -275,11 +275,9 @@ During streamed replies, Discord now surfaces compaction events instead of hidin
 | `/think [mode]` | Set extended thinking mode: `off`, `on`, `low`, `medium`, `high`. Without argument, shows current state. |
 | `/status` | Comprehensive dashboard: model, provider, context bar, tools count, uptime, watchdog, task counts, Discord respond mode and channel context state. |
 | `/usage session` | Token and cost usage for the current session. |
-| `/fast set <model>` | Set the model id stored for the fast tier. |
-| `/smart set <model>` | Set the model id stored for the smart tier. |
-| `/background set <model>` | Set the background-turn model. |
-| `/background set-url <url>` | Point background turns at a different base URL. |
-| `/background clear` | Clear the background model (falls back to the main model). |
+| `/background set <model>` | Set the optional background model (utility features such as `extraction_prompt`, plus cheap background sub-agents). |
+| `/background set-url <url>` | Set a base URL override for the background model. |
+| `/background clear` | Clear the background model (background features turn off; nothing falls back to the main model). |
 | `/provider list [all] [tier]` | List LLM providers grouped by support tier. Defaults to the curated tiers plus the active provider; `all` adds the unverified tier, `tier` shows one tier only. The `cliproxy` tier is absent on Discord: `/provider cliproxy` is blocked here, so the section that advertises it is not rendered. |
 | `/provider switch <provider> [scope]` | Switch the active provider globally or for this channel. |
 | `/provider test [provider]` | Probe a provider's credentials and reachability. |

@@ -816,11 +816,14 @@ def spawn_thread(
         llm_provider, llm_model, llm_temperature, llm_max_tokens,
         llm_extended_thinking, llm_reasoning_effort: Optional LLM overrides
             for this thread. Omit to inherit global settings. llm_model also
-            accepts the tier aliases "fast", "smart", or "default": these
-            resolve to the configured fast/smart/primary model (and may route to
-            a different provider), so you can pick a cheap model for simple
-            sub-tasks or a stronger model for hard ones without naming an exact
-            model ID.
+            accepts the model roles "main" (the user's primary model) and
+            "background" (the user's cheap or local model, which may route to a
+            different provider), so you can pick a model without naming an
+            exact ID. A background thread suits a narrow, fully specified task:
+            put everything it needs in the prompt, since it may be a small
+            model. "background" is optional: when the user has not set one,
+            the spawn is refused before anything is created; spawn with "main"
+            instead.
         kit: Optional skill or Skill Kit name to activate on the new
             thread (e.g. "web-research"). The skill is added to the
             child's enabled_skills; if it is a Skill Kit, its
@@ -883,7 +886,11 @@ def spawn_thread(
         - instructions max 5000 chars; title truncated to 80 chars.
         - ttl_hours must be >= 1 when set.
     """
-    from ..config.model_tiers import is_thread_tier_alias, resolve_tier
+    from ..config.model_tiers import (
+        BackgroundModelNotConfigured,
+        is_model_role,
+        resolve_role,
+    )
     from ..core.agent import get_current_agent
     from ..core.event_bus import publish_sync_event
     from ..core.thread_config import ThreadConfig, ThreadLLMConfig
@@ -1013,6 +1020,26 @@ def spawn_thread(
     if mode_norm == "branched" and not parent_thread_id:
         return "[Error]: mode='branched' requires a parent thread; call this from inside a thread."
 
+    # Expand a model role ("main"/"background", or a legacy spelling) into a
+    # concrete provider + model (+ the background base URL override) so the
+    # child carries real ids; the runtime resolves a cross-provider ref's
+    # credentials through the existing machinery. Resolved before the rate
+    # limit records this spawn, so an unset background refuses without
+    # spending a slot or creating anything.
+    llm_base_url: Optional[str] = None
+    if is_model_role(llm_model):
+        try:
+            role_ref = resolve_role(llm_model, agent.settings)
+        except BackgroundModelNotConfigured:
+            from ..core.background_llm import background_unset_error
+
+            return background_unset_error(
+                f"llm_model={str(llm_model).strip()!r}",
+                'Spawn with llm_model="main" (or a model id) instead.',
+            )
+        if role_ref is not None:
+            llm_provider, llm_model, llm_base_url = role_ref
+
     max_depth = int(
         os.environ.get("NYMERIA_MAX_SPAWN_DEPTH", DEFAULT_MAX_SPAWN_DEPTH)
     )
@@ -1047,20 +1074,6 @@ def spawn_thread(
     if tool_error:
         return tool_error
 
-    # Expand a thread tier alias ("fast"/"smart"/"default") into a concrete
-    # provider+model so the child thread carries real IDs. A tier may target a
-    # different provider (provider:model), which the runtime resolves credentials
-    # for via the existing cross-provider fallback machinery. The global-only
-    # "background" utility tier is excluded: it never becomes a thread model.
-    if is_thread_tier_alias(llm_model):
-        resolved_tier = resolve_tier(
-            llm_model,
-            agent.settings,
-            provider=llm_provider or agent.settings.llm_provider,
-        )
-        if resolved_tier is not None:
-            llm_provider, llm_model = resolved_tier
-
     llm_config = None
     if any(
         v is not None
@@ -1080,6 +1093,7 @@ def spawn_thread(
             max_tokens=llm_max_tokens,
             extended_thinking=llm_extended_thinking,
             reasoning_effort=llm_reasoning_effort,
+            base_url=llm_base_url,
         )
 
     slug = _slug_from_title(title)

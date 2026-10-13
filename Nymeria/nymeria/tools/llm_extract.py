@@ -5,10 +5,12 @@ and asks a dedicated, optional model to read it and return only what was asked
 for. It is used by `fetch_url_nymeria` (web pages/PDFs) and `file_read` (local
 files) so both surface the same `extraction_prompt` knob with one implementation.
 
-The model is resolved from the global `background` model tier
-(`llm_background_model`, a small local model works well; no tool calling
-needed), falling back to the main agent model. The nested call severs callbacks
-so its tokens never leak into the parent agent's live SSE transcript.
+The model is the user's optional `background` model (`LLM_BACKGROUND_MODEL`;
+route rules in `core/background_llm.py`). There is no fallback to the main
+model: with background unset this returns an `[Error]:` telling the agent to
+read without `extraction_prompt` (callers also check up front, before any fetch
+or read). The nested call severs callbacks so its tokens never leak into the
+parent agent's live SSE transcript.
 """
 
 from __future__ import annotations
@@ -91,80 +93,40 @@ def _is_transient_extraction_error(error: Exception) -> bool:
     return is_retryable_llm_error(error)
 
 
-def build_extraction_llm_config(settings):
-    """Build an LLMConfig for the extraction step.
+# Output budget for one extraction answer. Deliberately short: extraction
+# returns only what the prompt asked for, and the #198 truncation flag tells the
+# agent when a cut happened.
+EXTRACTION_MAX_OUTPUT_TOKENS = 1500
 
-    Resolves the `background` model tier (`llm_background_model`). When the
-    background model resolves to the main provider and no explicit
-    `llm_background_base_url` override is set, the main model's base_url and key
-    nuance are inherited (this is what keeps CLIProxy working, since CLIProxy is
-    reached via the generic LLM_BASE_URL, not a provider-specific env var).
-    Otherwise the resolved provider's own base_url/key are used, with
-    `llm_background_base_url` overriding the base_url when present.
+
+def extraction_unset_error() -> str:
+    """The `[Error]:` an extraction_prompt call returns when background is unset."""
+    from ..core.background_llm import background_unset_error
+
+    return background_unset_error(
+        "extraction_prompt",
+        "Call again without extraction_prompt to get the raw content.",
+    )
+
+
+def extraction_available() -> bool:
+    """True when a background model is set, so extraction_prompt can run.
+
+    Callers check this BEFORE fetching or reading, so an unset background
+    costs no wasted fetch: the agent re-calls without extraction_prompt.
     """
-    from ..config.llm_providers import (
-        cliproxy_base_url_for_provider,
-        normalize_llm_provider,
-        resolve_provider_api_key,
-        resolve_provider_base_url,
-    )
-    from ..config.model_tiers import resolve_tier
-    from ..vendor.react_agent.config import LLMConfig
+    from ..config import get_settings
+    from ..core.background_llm import background_configured
 
-    main_provider = normalize_llm_provider(settings.llm_provider or "")
-    resolved = resolve_tier("background", settings) or (
-        main_provider,
-        str(settings.llm_model or ""),
-    )
-    provider, model = resolved
-    override_base_url = (getattr(settings, "llm_background_base_url", None) or "").strip() or None
+    return background_configured(get_settings())
 
-    if override_base_url:
-        # Explicit override always wins (e.g. a local server or a specific proxy).
-        base_url = resolve_provider_base_url(
-            provider, configured_base_url=override_base_url, settings=settings
-        )
-    elif provider == main_provider:
-        # Same provider as the main model: inherit the main base_url verbatim.
-        # This is what keeps a CLIProxy/local main endpoint working, since the
-        # proxy is reached via the generic LLM_BASE_URL, not a provider env var.
-        base_url = settings.llm_base_url
-    else:
-        # Cross-provider background model: when the main endpoint is CLIProxy,
-        # derive this provider's matching CLIProxy path; otherwise fall back to
-        # the provider's own configured/default endpoint.
-        base_url = cliproxy_base_url_for_provider(
-            provider, settings.llm_base_url
-        ) or resolve_provider_base_url(provider, settings=settings)
 
-    if provider == "anthropic":
-        # A configured Anthropic base_url means a proxy (CLIProxy expects the
-        # cpx-* ANTHROPIC_API_KEY); only direct Anthropic calls use the direct key.
-        api_key = (
-            settings.anthropic_api_key
-            if base_url
-            else (settings.anthropic_direct_api_key or settings.anthropic_api_key)
-        )
-    elif provider == main_provider and not override_base_url:
-        # Inherit the main provider's key, exactly like the unset-background path.
-        api_key = {
-            "openai": settings.openai_api_key,
-            "openrouter": settings.openrouter_api_key,
-        }.get(provider) or settings.get_api_key_for_provider()
-    else:
-        api_key = resolve_provider_api_key(provider, settings=settings)
+def build_extraction_llm_config(settings):
+    """The background route with extraction's output budget (seam for tests)."""
+    from ..core.background_llm import build_background_llm_config
 
-    return LLMConfig(
-        provider=provider,
-        model=model,
-        api_key=api_key,
-        base_url=base_url,
-        temperature=None,
-        max_tokens=1500,
-        provider_route=getattr(settings, "llm_provider_route", None),
-        openai_api_mode=settings.openai_api_mode,
-        request_timeout=90,
-        stream_max_retries=0,
+    return build_background_llm_config(
+        settings, max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS, request_timeout=90
     )
 
 
@@ -183,15 +145,16 @@ def run_extraction(content: str, prompt: str) -> ExtractionResult:
     from ..config import get_settings
     from ..vendor.react_agent.providers import create_llm
 
+    from ..core.background_llm import BackgroundModelNotConfigured
+
     config = None
     try:
-        config = build_extraction_llm_config(get_settings())
+        try:
+            config = build_extraction_llm_config(get_settings())
+        except BackgroundModelNotConfigured:
+            return ExtractionResult(extraction_unset_error(), "")
         if not config.model:
-            return ExtractionResult(
-                "[Error]: No extraction model configured. Set the background "
-                "model in settings or configure a default LLM.",
-                "",
-            )
+            return ExtractionResult(extraction_unset_error(), "")
         llm = create_llm(config)
         instruction = prompt.strip() or "Summarize the key points of this content."
         messages = [

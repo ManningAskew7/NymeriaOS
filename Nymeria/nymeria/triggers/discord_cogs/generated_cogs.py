@@ -57,7 +57,7 @@ class GeneratedCommandsCog(commands.Cog):
 
     background_group = app_commands.Group(
         name="background",
-        description="Show or set the global background/utility model tier",
+        description="Show or set the background model (optional; powers utility features)",
     )
 
     browser_group = app_commands.Group(
@@ -73,11 +73,6 @@ class GeneratedCommandsCog(commands.Cog):
     env_group = app_commands.Group(
         name="env",
         description="View and set environment variables",
-    )
-
-    fast_group = app_commands.Group(
-        name="fast",
-        description="Switch this thread to the fast model tier",
     )
 
     mcp_group = app_commands.Group(
@@ -113,11 +108,6 @@ class GeneratedCommandsCog(commands.Cog):
     skills_group = app_commands.Group(
         name="skills",
         description="List skills visible on this thread",
-    )
-
-    smart_group = app_commands.Group(
-        name="smart",
-        description="Switch this thread to the smart model tier",
     )
 
     team_group = app_commands.Group(
@@ -342,7 +332,7 @@ class GeneratedCommandsCog(commands.Cog):
 
     @background_group.command(
         name="clear",
-        description="Clear the background tier (falls back to the main model)",
+        description="Clear the background model (background features turn off)",
     )
     async def cmd_background_clear(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -354,10 +344,10 @@ class GeneratedCommandsCog(commands.Cog):
 
     @background_group.command(
         name="set",
-        description="Set the model id stored for the background tier",
+        description="Set the background model",
     )
     @app_commands.describe(
-        model="Model id, or provider:model to route the tier elsewhere",
+        model="Model id, or provider:model to use another provider",
     )
     async def cmd_background_set(
         self,
@@ -386,10 +376,10 @@ class GeneratedCommandsCog(commands.Cog):
 
     @background_group.command(
         name="set-url",
-        description="Set a base URL override for the background tier",
+        description="Set a base URL override for the background model",
     )
     @app_commands.describe(
-        base_url="Base URL the background tier should call",
+        base_url="Base URL the background model should call",
     )
     async def cmd_background_set_url(
         self,
@@ -653,38 +643,6 @@ class GeneratedCommandsCog(commands.Cog):
             interaction,
             "env show",
             require_admin=True,
-        )
-
-    @fast_group.command(
-        name="set",
-        description="Set the model id stored for the fast tier",
-    )
-    @app_commands.describe(
-        model="Model id, or provider:model to route the tier elsewhere",
-    )
-    async def cmd_fast_set(
-        self,
-        interaction: discord.Interaction,
-        model: str,
-    ) -> None:
-        await interaction.response.defer(ephemeral=True)
-        parts: list[str] = []
-        parts.append(shlex.quote(model))
-        await self.bot._send_backend_command(
-            interaction,
-            "fast set",
-            args=" ".join(parts),
-            require_admin=False,
-        )
-
-    @cmd_fast_set.autocomplete("model")
-    async def _ac_fast_set_model(
-        self,
-        interaction: discord.Interaction,
-        current: str,
-    ) -> list[app_commands.Choice[str]]:
-        return await AUTOCOMPLETE_RESOLVERS["models"](
-            self.bot, interaction, current
         )
 
     @mcp_group.command(
@@ -1508,38 +1466,6 @@ class GeneratedCommandsCog(commands.Cog):
             self.bot, interaction, current
         )
 
-    @smart_group.command(
-        name="set",
-        description="Set the model id stored for the smart tier",
-    )
-    @app_commands.describe(
-        model="Model id, or provider:model to route the tier elsewhere",
-    )
-    async def cmd_smart_set(
-        self,
-        interaction: discord.Interaction,
-        model: str,
-    ) -> None:
-        await interaction.response.defer(ephemeral=True)
-        parts: list[str] = []
-        parts.append(shlex.quote(model))
-        await self.bot._send_backend_command(
-            interaction,
-            "smart set",
-            args=" ".join(parts),
-            require_admin=False,
-        )
-
-    @cmd_smart_set.autocomplete("model")
-    async def _ac_smart_set_model(
-        self,
-        interaction: discord.Interaction,
-        current: str,
-    ) -> list[app_commands.Choice[str]]:
-        return await AUTOCOMPLETE_RESOLVERS["models"](
-            self.bot, interaction, current
-        )
-
     @app_commands.command(
         name="status",
         description="Model, context, tools, and task summary",
@@ -2142,7 +2068,6 @@ GENERATED_COMMAND_NAMES: tuple[str, ...] = (
     "env get",
     "env set",
     "env show",
-    "fast set",
     "mcp delete",
     "mcp discover",
     "mcp list",
@@ -2174,7 +2099,6 @@ GENERATED_COMMAND_NAMES: tuple[str, ...] = (
     "skills list",
     "skills search",
     "skills show",
-    "smart set",
     "status",
     "team list",
     "team show",
@@ -2224,7 +2148,6 @@ COMMAND_CATEGORIES: dict[str, str] = {
     "env get": "Settings",
     "env set": "Settings",
     "env show": "Settings",
-    "fast set": "LLM",
     "mcp delete": "MCP",
     "mcp discover": "MCP",
     "mcp list": "MCP",
@@ -2256,7 +2179,6 @@ COMMAND_CATEGORIES: dict[str, str] = {
     "skills list": "Skills",
     "skills search": "Skills",
     "skills show": "Skills",
-    "smart set": "LLM",
     "status": "Status",
     "team list": "Thread",
     "team show": "Thread",

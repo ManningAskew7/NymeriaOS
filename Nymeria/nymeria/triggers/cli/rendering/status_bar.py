@@ -51,7 +51,6 @@ class StatusBarContext:
     model: str = ""
     disconnected: bool = False
     reasoning_label: str = ""
-    fast_mode_active: bool = False
     cwd: str | Path | None = None
     queued_count: int = 0
     notice: StatusNotice | None = None
@@ -441,23 +440,6 @@ def _model_provider(
     return StatusSegment(text=str(model), priority=2, min_width=8)
 
 
-def _fast_provider(
-    renderer: StatusBarRenderer,
-    state: CLIUIState,
-    capabilities: Any,
-    context: StatusBarContext,
-    now: float,
-) -> StatusSegment | None:
-    if not context.fast_mode_active:
-        return None
-    return StatusSegment(
-        text="FAST",
-        style_class="status.accent",
-        priority=1,
-        min_width=4,
-    )
-
-
 def _reasoning_provider(
     renderer: StatusBarRenderer,
     state: CLIUIState,
@@ -623,7 +605,6 @@ _DEFAULT_SEGMENT_PROVIDERS: dict[str, SegmentProvider] = {
     "notice": _notice_provider,
     "connection": _connection_provider,
     "model": _model_provider,
-    "fast": _fast_provider,
     "reasoning": _reasoning_provider,
     "thread": _thread_provider,
     "context": _context_usage_provider,

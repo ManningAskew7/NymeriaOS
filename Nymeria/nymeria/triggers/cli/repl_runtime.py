@@ -581,7 +581,6 @@ class _RichReplRuntime:
             model=self._model_label(),
             disconnected=is_disconnected_client(self.app._client),
             reasoning_label=self.app._repl_reasoning_label,
-            fast_mode_active=self.app._repl_fast_active,
             cwd=Path.cwd(),
             queued_count=len(self._pending_submissions),
             notice=self._status_notice,
@@ -603,7 +602,7 @@ class _RichReplRuntime:
         return self.app.state.thread_id
 
     def _model_label(self) -> str:
-        # Explicit /fast or /model override wins everywhere.
+        # An explicit /model override wins everywhere.
         if self.app._repl_model_label:
             return self.app._repl_model_label
         # Disconnected: no backend to report a model. Show nothing rather than

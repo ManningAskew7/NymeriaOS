@@ -154,7 +154,6 @@ class CLIApp:
         self._repl_thread_label: str | None = None
         self._repl_model_label: str | None = None
         self._repl_reasoning_label: str = ""
-        self._repl_fast_active = False
         self._header_snapshot: CLIHeaderSnapshot | None = None
         self._header_refresh_pending = False
         self._startup_history_thread_id: str | None = None
@@ -1017,10 +1016,6 @@ class CLIApp:
             refresh_header = True
         elif action_type == "set_model":
             self._repl_model_label = str(action.get("model") or "")
-            self._repl_fast_active = bool(action.get("fast_mode", False))
-            refresh_header = True
-        elif action_type == "set_fast_mode":
-            self._repl_fast_active = bool(action.get("active", False))
             refresh_header = True
         elif action_type == "set_reasoning":
             enabled = bool(action.get("enabled"))

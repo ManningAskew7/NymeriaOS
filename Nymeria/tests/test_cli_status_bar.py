@@ -81,26 +81,6 @@ def test_activity_status_uses_desktop_label_duration_and_safe_detail() -> None:
     assert "do not show raw thinking" not in text
 
 
-def test_status_bar_shows_fast_mode_indicator() -> None:
-    renderer = StatusBarRenderer()
-    caps = FakeTerminalCapabilities(width=120)
-    state = create_initial_state(thread_id="thread-1", now=0.0)
-
-    text = renderer.render_text(
-        state,
-        capabilities=caps,
-        context=StatusBarContext(
-            connection_label="api ok 24ms",
-            model="gpt-fast",
-            fast_mode_active=True,
-        ),
-        now=0.0,
-    )
-
-    assert "gpt-fast" in text
-    assert "FAST" in text
-
-
 def test_status_bar_omits_model_when_disconnected() -> None:
     # dev-todo #37: a CLI started before the backend must not present its local
     # Settings default as the active model. The disconnected label carries the
@@ -519,7 +499,6 @@ def test_status_segments_come_from_keyed_registry_in_default_order() -> None:
         "notice",
         "connection",
         "model",
-        "fast",
         "reasoning",
         "thread",
         "context",

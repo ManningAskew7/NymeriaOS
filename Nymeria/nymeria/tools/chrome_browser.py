@@ -2656,9 +2656,11 @@ async def chrome_read_text(
         invalid selector is refused by name, never "read failed").
     max_chars: model-facing cap; the overflow spills to a file you can read.
     extraction_prompt: leave empty to get the text as-is. Provide a prompt
-        (e.g. "the order total and delivery date") and a secondary LLM reads
-        the page and returns only that, which keeps a long page out of your
-        context entirely. Best for big pages where you need a few facts.
+        (e.g. "the order total and delivery date") and the user's background
+        model reads the page and returns only that, which keeps a long page
+        out of your context entirely. Best for big pages where you need a few
+        facts. Needs a background model: when the user has not set one, the
+        call returns an [Error], so read without it.
         The [Extracted by ...] tag says so when that model was cut at its
         output limit mid-answer (the tail may be missing: narrow the
         prompt); without that clause the extraction ran to its own finish.
@@ -2800,9 +2802,22 @@ async def chrome_find(
     Returns "no matches" rather than an error when nothing fits, so a failed
     search costs you a note instead of a dead turn. Prefer this over reading a
     whole large page when you already know what you want to interact with.
+
+    The matching is done by the user's background model. When the user has not
+    set one, this returns an [Error] before touching the tab: use
+    chrome_read_page and pick the ``[ref=@eN]`` yourself.
     """
     if not query.strip():
         return "[Error]: query is required (describe the element you want)."
+    from .llm_extract import extraction_available
+
+    if not extraction_available():
+        from ..core.background_llm import background_unset_error
+
+        return background_unset_error(
+            "chrome_find",
+            "Use chrome_read_page and pick the [ref=@eN] tag yourself.",
+        )
     payload, error = await _run(
         command_type="snapshot", args={"tab_id": tab_id, "detail": "interactive"}, config=config
     )

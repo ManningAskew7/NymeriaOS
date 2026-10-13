@@ -101,12 +101,6 @@ class _DoorApi(FakeCommandApi):
         self.door = door
         self.agent = agent
 
-    async def get_settings(self, user_id: str | None = None) -> dict[str, Any]:
-        data = await super().get_settings(user_id=user_id)
-        data["llm_fast_model"] = "openai:gpt-test-mini"
-        data["llm_smart_model"] = "openai:gpt-test-smart"
-        return data
-
     async def get_thread_config(self, thread_id: str, user_id: str | None = None) -> dict[str, Any]:
         self.calls.append(("get_thread_config", (thread_id,), {"user_id": user_id}))
         return await self.door.get_thread_config(thread_id, user_id=user_id)
@@ -297,11 +291,9 @@ def test_a_permanent_hold_ends_on_a_model_command(harness, shape):
     ("command", "expected"),
     [
         ("/provider switch anthropic thread", ("anthropic", GLOBAL_MODEL)),
-        ("/fast on", (GLOBAL_PROVIDER, "gpt-test-mini")),
-        ("/smart on", (GLOBAL_PROVIDER, "gpt-test-smart")),
     ],
 )
-def test_provider_switch_and_fast_end_the_hold(harness, shape, command, expected):
+def test_provider_switch_ends_the_hold(harness, shape, command, expected):
     harness.seed(active_llm_fallback=_hold())
 
     result, _api = harness.command(shape, command)
@@ -318,16 +310,16 @@ def test_provider_switch_and_fast_end_the_hold(harness, shape, command, expected
 @pytest.mark.parametrize(
     ("command", "configured_model"),
     [
-        ("/fast on", "gpt-test-mini"),
+        (f"/model {GLOBAL_MODEL} thread", GLOBAL_MODEL),
         (f"/provider switch {GLOBAL_PROVIDER} thread", GLOBAL_MODEL),
     ],
 )
 def test_a_reasserted_route_command_still_ends_the_hold(
     harness, shape, command, configured_model
 ):
-    """/fast on while already on the fast model, or switching to the
-    provider the thread already runs, writes the same route: only the
-    command's explicit revert ends the hold."""
+    """/model naming the model the thread already runs, or switching to the
+    provider it already runs, writes the same route: only the command's
+    explicit revert ends the hold."""
     harness.seed(
         llm_config=ThreadLLMConfig(provider=GLOBAL_PROVIDER, model=configured_model),
         active_llm_fallback=_hold(),
@@ -807,8 +799,6 @@ def test_base_url_empty_and_none_are_different_routes(harness, shape):
     [
         (f"/model {NEW_MODEL} thread", (GLOBAL_PROVIDER, NEW_MODEL)),
         ("/provider switch anthropic thread", ("anthropic", GLOBAL_MODEL)),
-        ("/fast on", (GLOBAL_PROVIDER, "gpt-test-mini")),
-        ("/smart on", (GLOBAL_PROVIDER, "gpt-test-smart")),
     ],
 )
 def test_a_non_user_actors_route_command_saves_but_keeps_the_hold(

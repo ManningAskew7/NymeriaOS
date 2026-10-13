@@ -134,7 +134,7 @@ LLM_ROUTE_KEYS: frozenset[str] = frozenset({
 # classifier (a wrong model is an error, not a leak), but an app-saved gpt-*
 # model under this run's new anthropic route fails every turn.
 ROUTE_MODEL_KEYS: frozenset[str] = frozenset(
-    {"LLM_MODEL", "LLM_FAST_MODEL", "LLM_SMART_MODEL", "LLM_BACKGROUND_MODEL"}
+    {"LLM_MODEL", "LLM_BACKGROUND_MODEL"}
 )
 
 _VENDOR_LABELS = {"openai": "OpenAI", "google": "Google AI (Gemini)"}

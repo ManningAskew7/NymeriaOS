@@ -1,9 +1,10 @@
 """``nym.llm``: a one-shot configured LLM call, the safest AI primitive.
 
 No thread, no lock, no recursion (plan: "The SDK surface"). The model
-defaults to the FAST tier: workflow glue steps (triage, classify, extract)
-are the economic case for a one-shot, and an author who wants thread-grade
-quality passes ``model="default"``/``"smart"`` or a ``provider:model`` ref.
+defaults to the user's BACKGROUND model: workflow glue steps (triage,
+classify, extract) are the economic case for a one-shot. Background is
+optional, so an unset one is a VerbError that names the fix; an author who
+wants thread-grade quality passes ``model="main"`` or a ``provider:model`` ref.
 
 Heavy imports are function-local (the repo circular-import idiom); the small
 module-level aliases are deliberate monkeypatch seams for tests (the
@@ -22,7 +23,8 @@ from .structured import ainvoke_structured, normalize_message_content
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LLM_TIER = "fast"
+# The role nym.llm runs on when the caller names no model.
+DEFAULT_LLM_MODEL = "background"
 
 
 def _current_agent() -> Optional[Any]:
@@ -47,33 +49,57 @@ def build_llm_for_thread(
 ) -> Any:
     """A configured chat model for ``thread_id`` with an optional model override.
 
-    Base config comes from the per-thread accessor (per-thread overrides and
-    the reasoning-effort clamp already applied). ``model`` accepts a tier
-    alias (``fast``/``smart``/``default``/``background``), a ``provider:model``
-    ref, or a bare model name on the thread's provider. A same-provider swap
-    keeps the thread's endpoint and key; a cross-provider swap resolves that
-    provider's endpoint and key from settings (the ``build_extraction_llm_config``
-    branch, including the CLIProxy path derivation and the Anthropic
-    direct-vs-proxy key nuance). The reasoning effort is re-clamped for the
-    new model: the thread's value was clamped for the ORIGINAL model's ladder.
+    ``model`` accepts a role (``main``/``background``, or a legacy spelling), a
+    ``provider:model`` ref, or a bare model name on the thread's provider.
+
+    - ``background`` runs the canonical background route
+      (``core/background_llm.build_background_llm_config``: its own endpoint,
+      the base URL override, the lowest effort), never the thread's endpoint.
+      Unset raises a VerbError naming the fix; there is no fallback to main.
+    - Anything else starts from the per-thread accessor (per-thread overrides
+      and the reasoning-effort clamp already applied). A same-provider swap
+      keeps the thread's endpoint and key; a cross-provider swap resolves that
+      provider's endpoint and key from settings
+      (``background_llm.cross_provider_endpoint``). The reasoning effort is
+      re-clamped for the new model: the thread's value was clamped for the
+      ORIGINAL model's ladder.
 
     ``acting_user_id`` (the workflow run's user) is the credential-owner
     fallback for unclaimed threads (dev-todo #76), so a scheduled workflow
     running on a synthetic thread id resolves user-owned vault LLM
     credentials exactly like an interactive turn.
     """
-    from ...config.model_tiers import resolve_tier, split_provider_model
+    from ...config.model_tiers import (
+        BACKGROUND,
+        BackgroundModelNotConfigured,
+        canonical_role,
+        resolve_role,
+        split_provider_model,
+    )
+
+    wanted = str(model or "").strip()
+    if canonical_role(wanted) == BACKGROUND:
+        from ..background_llm import build_background_llm_config
+
+        try:
+            cfg = build_background_llm_config(agent.settings, max_tokens=None)
+        except BackgroundModelNotConfigured as exc:
+            raise VerbError(
+                f"nym.llm runs on the background model by default. {exc} "
+                'Or pass model="main" to use the main model.'
+            ) from None
+        return _create_llm(cfg)
 
     if acting_user_id:
         cfg = agent.get_llm_config_for_thread(thread_id, acting_user_id)
     else:
         cfg = agent.get_llm_config_for_thread(thread_id)
-    wanted = str(model or "").strip()
     if wanted:
-        pair = resolve_tier(wanted, agent.settings, provider=cfg.provider)
-        if pair is None:
-            pair = split_provider_model(wanted, cfg.provider)
-        provider, model_name = pair
+        ref = resolve_role(wanted, agent.settings)
+        if ref is not None:
+            provider, model_name = ref.provider, ref.model
+        else:
+            provider, model_name = split_provider_model(wanted, cfg.provider)
         if model_name and (provider != cfg.provider or model_name != cfg.model):
             if provider == cfg.provider:
                 cfg = replace(cfg, model=model_name)
@@ -96,34 +122,10 @@ def build_llm_for_thread(
 
 
 def _cross_provider_overrides(settings: Any, provider: str) -> dict:
-    """Endpoint/key/route for a provider OTHER than the thread's own."""
-    from ...config.llm_providers import (
-        cliproxy_base_url_for_provider,
-        resolve_provider_api_key,
-        resolve_provider_base_url,
-        resolve_provider_route,
-    )
+    """Endpoint/key/route for a provider OTHER than the thread's own (seam)."""
+    from ..background_llm import cross_provider_endpoint
 
-    base_url = cliproxy_base_url_for_provider(
-        provider, settings.llm_base_url
-    ) or resolve_provider_base_url(provider, settings=settings)
-    if provider == "anthropic":
-        # A configured base_url means a proxy (CLIProxy expects the cpx-* key);
-        # only direct Anthropic calls use the direct key.
-        api_key = (
-            settings.anthropic_api_key
-            if base_url
-            else (settings.anthropic_direct_api_key or settings.anthropic_api_key)
-        )
-    else:
-        api_key = resolve_provider_api_key(provider, settings=settings)
-    return {
-        "base_url": base_url,
-        "api_key": api_key,
-        "provider_route": resolve_provider_route(
-            provider, global_route=getattr(settings, "llm_provider_route", None)
-        ),
-    }
+    return cross_provider_endpoint(settings, provider)
 
 
 def _reclamp_effort(provider: str, model: str, effort: Any, provider_route: Any) -> Any:
@@ -143,7 +145,7 @@ async def _llm_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
     if not prompt:
         raise VerbError("nym.llm requires a non-empty prompt")
     schema = args.get("schema")
-    model = args.get("model", DEFAULT_LLM_TIER)
+    model = args.get("model", DEFAULT_LLM_MODEL)
 
     agent = _current_agent()
     if agent is None:

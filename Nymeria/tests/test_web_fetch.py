@@ -703,6 +703,7 @@ def test_extraction_prompt_gates_the_llm_call(monkeypatch):
         return "EXTRACTED", "fake-model", False
 
     monkeypatch.setattr(web_fetch, "run_extraction", fake_extraction)
+    monkeypatch.setattr(web_fetch, "extraction_available", lambda: True)
 
     full = web_fetch.fetch_url_nymeria.func(url="https://example.com/page")
     assert "prompt" not in calls       # empty extraction_prompt never calls the model
@@ -723,6 +724,7 @@ def test_truncated_extraction_owns_up_in_the_attribution(monkeypatch):
     monkeypatch.setattr(
         web_fetch, "run_extraction", lambda content, prompt: ("EXTRACTED", "fake-model", True)
     )
+    monkeypatch.setattr(web_fetch, "extraction_available", lambda: True)
 
     out = web_fetch.fetch_url_nymeria.func(
         url="https://example.com/page", extraction_prompt="pricing tiers"
@@ -739,12 +741,40 @@ def test_extraction_error_short_circuits(monkeypatch):
         "run_extraction",
         lambda content, prompt: ("[Error]: Extraction step failed: X", "", False),
     )
+    monkeypatch.setattr(web_fetch, "extraction_available", lambda: True)
 
     out = web_fetch.fetch_url_nymeria.func(
         url="https://example.com/page", extraction_prompt="anything"
     )
     assert out.startswith("[Error]: Extraction step failed")
     assert "Extracted by" not in out
+
+
+def test_extraction_prompt_without_a_background_model_errors_before_fetching(monkeypatch):
+    """No background model: refuse up front, so the agent re-calls without the
+    prompt instead of paying for a fetch it cannot use."""
+    fetched = []
+    monkeypatch.setattr(
+        web_fetch,
+        "requests_get_with_policy",
+        lambda *a, **k: fetched.append(a) or (FakeResponse(content=_ARTICLE_HTML), [], None),
+    )
+    extracted = []
+    monkeypatch.setattr(
+        web_fetch, "run_extraction", lambda content, prompt: extracted.append(prompt)
+    )
+    monkeypatch.setattr(web_fetch, "extraction_available", lambda: False)
+
+    out = web_fetch.fetch_url_nymeria.func(
+        url="https://example.com/page", extraction_prompt="pricing tiers"
+    )
+    assert out.startswith("[Error]: extraction_prompt needs a background model")
+    assert "without extraction_prompt" in out
+    assert fetched == [] and extracted == []
+
+    # A plain read is unaffected by the missing background model.
+    plain = web_fetch.fetch_url_nymeria.func(url="https://example.com/page")
+    assert "The Heading" in plain
 
 
 # --- review hardening: size cap, redaction, spill fallback, sanitization ------
