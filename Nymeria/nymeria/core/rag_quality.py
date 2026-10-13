@@ -1,11 +1,13 @@
 """Optional LLM-assisted RAG quality helpers: contextual retrieval + reranking.
 
 Both features are OFF by default (``settings.rag_contextual_enabled`` and
-``settings.rag_rerank_enabled``) because each adds an LLM call. They are
-deliberately defensive: any failure falls back to the non-LLM behavior so a flaky
-model or provider never breaks indexing or search. The LLM is built from the
-thread's resolved ``LLMConfig`` via the same provider factory the agent uses, so
-contextual notes and reranks honor per-thread model overrides.
+``settings.rag_rerank_enabled``) because each adds an LLM call. They run on the
+user's optional background model (``core/background_llm.py``): a one-sentence
+blurb and an index ordering are exactly the narrow jobs it is for. They are
+deliberately defensive: with no background model set, or on any failure, they
+fall back to the non-LLM behaviour (no blurb, the fused order) so a missing or
+flaky model never breaks indexing or search. An unset background is logged once
+per process per feature, not per chunk.
 """
 
 import json
@@ -13,6 +15,10 @@ import logging
 import re
 import time
 from typing import List, Optional
+
+# List content (a thinking block plus text, as langchain-anthropic returns
+# whenever thinking ran) flattened to its text parts.
+from .background_llm import response_text
 
 logger = logging.getLogger(__name__)
 
@@ -29,40 +35,81 @@ _RERANK_SYS = (
 )
 
 
-def _llm_for(agent, thread_id):
-    """Build a chat model from the thread's resolved LLM config."""
+# Output budgets: a blurb is one sentence; a rerank is a JSON array of at most
+# ``top_n`` small integers.
+_BLURB_MAX_TOKENS = 200
+_RERANK_MAX_TOKENS = 300
+_BACKGROUND_TIMEOUT_SECONDS = 60
+
+# Features already warned about an unset background in this process.
+_UNSET_WARNED: set = set()
+
+
+def warn_background_unset_once(feature: str) -> None:
+    if feature in _UNSET_WARNED:
+        return
+    _UNSET_WARNED.add(feature)
+    from ..config.model_tiers import BACKGROUND_SET_HOW
+
+    logger.warning(
+        "%s is on, but no background model is set, so it is skipped. Set one with %s.",
+        feature,
+        BACKGROUND_SET_HOW,
+    )
+
+
+def _background_llm(settings, max_tokens: int, feature: str):
+    """A chat model on the background route, or None (warned once) when unset."""
+    from ..core.background_llm import BackgroundModelNotConfigured, build_background_llm_config
     from ..vendor.react_agent.providers import create_llm
-    # Use the agent's public accessor rather than the private
-    # ``_get_llm_config_for_thread`` facade (slice 07 F10).
-    llm_config = agent.get_llm_config_for_thread(thread_id)
-    return create_llm(llm_config)
+
+    if settings is None:
+        from ..config import get_settings
+
+        settings = get_settings()
+    try:
+        config = build_background_llm_config(
+            settings, max_tokens=max_tokens, request_timeout=_BACKGROUND_TIMEOUT_SECONDS
+        )
+    except BackgroundModelNotConfigured:
+        warn_background_unset_once(feature)
+        return None
+    return create_llm(config)
+
+
+def _invoke(llm, messages):
+    # callbacks=[] severs the nested call from a parent agent's event stream,
+    # so a rerank inside rag_search never leaks tokens into the live transcript.
+    return llm.invoke(messages, config={"callbacks": []})
 
 
 def generate_contextual_blurb(
-    agent,
-    thread_id: Optional[str],
     content: str,
     chunk_type: str,
     llm=None,
     max_chars: int = 240,
+    settings=None,
 ) -> Optional[str]:
     """Generate a one-sentence situating context for a chunk (Anthropic-style
-    contextual retrieval). Returns None on any failure."""
+    contextual retrieval) on the background model. Returns None when no
+    background model is set and on any failure."""
     if not content or not content.strip():
         return None
     try:
         from langchain_core.messages import HumanMessage, SystemMessage
-        llm = llm or _llm_for(agent, thread_id)
+        llm = llm or _background_llm(settings, _BLURB_MAX_TOKENS, "RAG contextual retrieval")
+        if llm is None:
+            return None
         prompt = (
             f"Snippet type: {chunk_type}\n"
             f"Snippet:\n{content[:1500]}\n\n"
             "Write one short sentence situating this snippet to aid retrieval."
         )
-        resp = llm.invoke([
+        resp = _invoke(llm, [
             SystemMessage(content=_CONTEXT_SYS),
             HumanMessage(content=prompt),
         ])
-        text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        text = response_text(getattr(resp, "content", ""))
         text = " ".join(text.split())
         return text[:max_chars] or None
     except Exception as e:
@@ -101,33 +148,35 @@ def _apply_order(
 
 
 def llm_rerank(
-    agent,
-    thread_id: Optional[str],
     query: str,
     results: List,
     top_n: int = 20,
     llm=None,
+    settings=None,
 ) -> List:
-    """Reorder a ChunkResult list by LLM listwise relevance to the query.
+    """Reorder a ChunkResult list by listwise relevance on the background model.
 
     Only the first ``top_n`` are reranked; anything beyond is appended unchanged.
-    Returns the input list unchanged on any failure.
+    Returns the input list unchanged when no background model is set and on
+    any failure.
     """
     if not results or len(results) == 1:
         return results
     try:
         from langchain_core.messages import HumanMessage, SystemMessage
-        llm = llm or _llm_for(agent, thread_id)
+        llm = llm or _background_llm(settings, _RERANK_MAX_TOKENS, "LLM rerank")
+        if llm is None:
+            return results
         candidates = results[:top_n]
         listing = "\n".join(
             f"[{i}] {' '.join((getattr(r, 'content', '') or '').split())[:300]}"
             for i, r in enumerate(candidates)
         )
-        resp = llm.invoke([
+        resp = _invoke(llm, [
             SystemMessage(content=_RERANK_SYS),
             HumanMessage(content=f"Query: {query}\n\nSnippets:\n{listing}"),
         ])
-        text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        text = response_text(getattr(resp, "content", ""))
         order = _parse_index_order(text, len(candidates))
         if not order:
             return results

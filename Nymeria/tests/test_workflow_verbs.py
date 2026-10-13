@@ -1152,6 +1152,37 @@ async def test_threads_configure_background_role_writes_the_whole_route(monkeypa
     assert tc.llm_config.base_url is None
 
 
+async def test_threads_configure_role_drops_the_threads_own_key_and_route(monkeypatch):
+    """A bring-your-own-key thread moved onto a role must not carry its key,
+    route or API mode to the role's endpoint (they belonged to the old one)."""
+    from nymeria.core.thread_config import ThreadLLMConfig
+
+    tc = _configure_tc(
+        llm_config=ThreadLLMConfig(
+            provider="openai",
+            model="gpt-x",
+            base_url="https://byok.example/v1",
+            api_key="sk-users-own-key",
+            provider_route="openai_compat",
+            openai_api_mode="responses",
+            temperature=0.3,
+        )
+    )
+    agent = _configure_agent(tc)
+    agent.settings.llm_model = "claude-main"
+    monkeypatch.setattr(verbs_thread, "_current_agent", lambda: agent)
+    monkeypatch.setattr(verbs_thread, "_check_ownership", lambda a, u, t, name="x": None)
+
+    await verbs_thread._threads_configure_verb(
+        _ctx(), "threads.configure", {"id_or_title": "t-9", "model": "main"}
+    )
+
+    llm = tc.llm_config
+    assert (llm.provider, llm.model) == ("anthropic", "claude-main")
+    assert (llm.base_url, llm.api_key, llm.provider_route, llm.openai_api_mode) == (None, None, None, None)
+    assert llm.temperature == 0.3  # unrelated tuning stays
+
+
 async def test_threads_configure_background_unset_is_refused(monkeypatch):
     tc = _configure_tc()
     agent = _configure_agent(tc)

@@ -389,7 +389,6 @@ services:
       # .env.docker still reaches the api and worker through env_file (#408).
       SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-http://searxng:8080}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_EXTRACTION_MODEL: ${GEMINI_EXTRACTION_MODEL:-gemini-3-flash-preview}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_DEFAULT_CHAT_ID: ${TELEGRAM_DEFAULT_CHAT_ID:-}

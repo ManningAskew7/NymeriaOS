@@ -1648,6 +1648,25 @@ def test_background_show_with_a_model_names_its_route() -> None:
     assert "Base URL override: http://localhost:1234/v1" in shown.markdown
 
 
+class _RoleNamedBackgroundApi(FakeCommandApi):
+    async def get_settings(self, user_id: str | None = None) -> dict[str, Any]:
+        data = await super().get_settings(user_id=user_id)
+        data["llm_background_model"] = "main"  # e.g. written straight into the env file
+        return data
+
+
+def test_background_show_flags_a_role_name_stored_as_the_model() -> None:
+    service = CommandService()
+    ctx = CommandContext(user_id="alice", thread_id="thread-1", actor="user", surface="cli", is_admin=True)
+
+    shown = run(service.execute(ctx, "/background", api=_RoleNamedBackgroundApi()))
+
+    assert shown.success is True
+    assert "which is a role name, not a model id" in shown.markdown
+    assert "Background features are off" in shown.markdown
+    assert "Resolves to" not in shown.markdown
+
+
 def test_background_command_shows_set_and_clears() -> None:
     service = CommandService()
     api = FakeCommandApi()

@@ -2607,25 +2607,24 @@ class Settings(BaseSettings):
     )
 
     # Gemini: the google LLM route's key, plus the DIRECT Google callers (Gemini
-    # TTS, image generation, attachment extraction), which read it through
+    # TTS, image generation), which read it through
     # ``gemini_media_api_key`` so a gateway's key never goes to Google.
     gemini_api_key: Optional[str] = Field(
         default=None,
         description=(
-            "Google Gemini API key: the google LLM route, plus Gemini TTS, image "
-            "generation and attachment extraction unless it holds a gateway key"
+            "Google Gemini API key: the google LLM route, plus Gemini TTS and image "
+            "generation unless it holds a gateway key"
         ),
     )
     gemini_direct_api_key: Optional[str] = Field(
         default=None,
         description=(
-            "Direct Google Gemini API key for Gemini TTS, image generation and "
-            "attachment extraction; wins over GEMINI_API_KEY, and is the only "
+            "Direct Google Gemini API key for Gemini TTS and image generation; "
+            "wins over GEMINI_API_KEY, and is the only "
             "key they use when GEMINI_API_KEY holds a gateway key (a CLIProxy "
             "antigravity route)"
         ),
     )
-    gemini_extraction_model: str = Field(default="gemini-3-flash-preview", description="Gemini model for attachment text extraction")
 
     # MCP discovery registries
     mcp_registry_url: str = Field(
@@ -3435,7 +3434,7 @@ class Settings(BaseSettings):
 
     @property
     def gemini_media_api_key(self) -> Optional[str]:
-        """The key for DIRECT Google calls: Gemini TTS, image generation, extraction.
+        """The key for DIRECT Google calls: Gemini TTS and image generation.
 
         GEMINI_DIRECT_API_KEY first, else GEMINI_API_KEY unless it holds a
         gateway's key (``gemini_key_is_gateway_owned``). The LLM route never

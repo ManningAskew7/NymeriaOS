@@ -438,6 +438,16 @@ async def run_turn(agent: Any, spec: TurnSpec, sink: TurnSink | None = None,
                                     event_type="thread_updated", thread_id=spec.thread_id, user_id=spec.user_id,
                                     data={"title": title, "title_source": "auto"}, origin_client_id=spec.client_id,
                                 )
+                            # A better title from the background model, off the
+                            # turn path; a no-op when none is set.
+                            from .thread_titles import schedule_llm_title
+
+                            schedule_llm_title(
+                                agent, spec.settings or getattr(agent, "settings", None),
+                                user_id=spec.user_id, thread_id=spec.thread_id, heuristic_title=title,
+                                first_message=message, first_reply="".join(result.response_parts),
+                                publish_sync_event=spec.publish_sync_event,
+                            )
             except Exception:
                 logger.warning("Failed to auto-title thread %s", spec.thread_id, exc_info=True)
         if holder.buffer is not None:

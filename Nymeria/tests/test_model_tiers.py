@@ -60,6 +60,18 @@ def test_background_unset_raises_and_never_falls_back() -> None:
         resolve_role("background", _settings(llm_background_model="   "))
 
 
+def test_a_role_name_stored_as_the_background_model_counts_as_unset() -> None:
+    # "main" is not a model id: calling a model literally named "main" would
+    # 404 with no hint, so every background feature reports how to fix it.
+    for stored in ("main", "background", "Fast"):
+        settings = _settings(llm_background_model=stored)
+        assert not background_configured(settings)
+        with pytest.raises(BackgroundModelNotConfigured) as excinfo:
+            resolve_role("background", settings)
+        assert "role name, not a model id" in str(excinfo.value)
+        assert "/background set" in str(excinfo.value)
+
+
 def test_background_bare_model_resolves_against_the_global_provider() -> None:
     assert resolve_role(
         "background", _settings(llm_background_model="claude-haiku-4-5-20251001")

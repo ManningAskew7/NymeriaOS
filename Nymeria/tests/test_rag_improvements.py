@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
 from nymeria.core.memory_index import ChunkResult, MemoryIndex, parse_anchor_string
 from nymeria.core.time_utils import utc_now
 
@@ -649,7 +650,8 @@ class _FakeLLM:
     def __init__(self, content):
         self._content = content
 
-    def invoke(self, _messages):
+    def invoke(self, _messages, config=None):
+        self.config = config
         return _FakeResp(self._content)
 
 
@@ -665,25 +667,112 @@ def _results(n):
 def test_llm_rerank_reorders_with_fake_llm():
     from nymeria.core.rag_quality import llm_rerank
 
-    out = llm_rerank(None, None, "q", _results(3), top_n=20, llm=_FakeLLM("[2, 0, 1]"))
+    llm = _FakeLLM("[2, 0, 1]")
+    out = llm_rerank("q", _results(3), top_n=20, llm=llm)
     assert [r.id for r in out] == ["2", "0", "1"]
+    # Severed from the parent agent's event stream (rerank runs inside a tool).
+    assert llm.config == {"callbacks": []}
 
 
 def test_llm_rerank_falls_back_on_unusable_output():
     from nymeria.core.rag_quality import llm_rerank
 
-    out = llm_rerank(None, None, "q", _results(3), llm=_FakeLLM("no indices here"))
+    out = llm_rerank("q", _results(3), llm=_FakeLLM("no indices here"))
     assert [r.id for r in out] == ["0", "1", "2"]  # unchanged
+
+
+def test_blurb_and_rerank_read_text_out_of_thinking_list_content():
+    """A thinking model answers in content blocks; only the text parts count."""
+    from nymeria.core.rag_quality import generate_contextual_blurb, llm_rerank
+
+    blocks = [{"type": "thinking", "thinking": "hmm [9]"}, {"type": "text", "text": "About the budget."}]
+    assert generate_contextual_blurb("some content", "memory", llm=_FakeLLM(blocks)) == "About the budget."
+    order = [{"type": "thinking", "thinking": "maybe [0, 1]"}, {"type": "text", "text": "[1, 0]"}]
+    assert [r.id for r in llm_rerank("q", _results(2), llm=_FakeLLM(order))] == ["1", "0"]
 
 
 def test_generate_contextual_blurb_trims():
     from nymeria.core.rag_quality import generate_contextual_blurb
 
     out = generate_contextual_blurb(
-        None, None, "some content", "memory",
+        "some content", "memory",
         llm=_FakeLLM("  This is about the user's budget.  "),
     )
     assert out == "This is about the user's budget."
+
+
+def _rag_settings(**kwargs):
+    from nymeria.config.settings import Settings
+
+    kwargs.setdefault("llm_provider", "anthropic")
+    kwargs.setdefault("llm_model", "claude-main")
+    kwargs.setdefault("llm_base_url", None)
+    kwargs.setdefault("llm_background_model", None)
+    kwargs.setdefault("llm_background_base_url", None)
+    kwargs.setdefault("anthropic_api_key", "sk-test")
+    return Settings(_env_file=None, **kwargs)
+
+
+@pytest.fixture
+def fresh_unset_warnings(monkeypatch):
+    import nymeria.core.rag_quality as rq
+
+    monkeypatch.setattr(rq, "_UNSET_WARNED", set())
+
+
+def test_blurb_and_rerank_run_on_the_background_model(monkeypatch, fresh_unset_warnings):
+    from nymeria.core import rag_quality as rq
+    from nymeria.vendor.react_agent import providers
+
+    configs = []
+
+    def fake_create(config):
+        configs.append(config)
+        return _FakeLLM("[1, 0]" if len(configs) > 1 else "A blurb.")
+
+    monkeypatch.setattr(providers, "create_llm", fake_create)
+    settings = _rag_settings(llm_background_model="claude-haiku-4-5-20251001")
+
+    assert rq.generate_contextual_blurb("content", "memory", settings=settings) == "A blurb."
+    out = rq.llm_rerank("q", _results(2), settings=settings)
+
+    assert [r.id for r in out] == ["1", "0"]
+    assert [(c.provider, c.model) for c in configs] == [("anthropic", "claude-haiku-4-5-20251001")] * 2
+    # Narrow jobs, small budgets: never the main model's open-ended output cap.
+    assert [c.max_tokens for c in configs] == [rq._BLURB_MAX_TOKENS, rq._RERANK_MAX_TOKENS]
+
+
+def test_unset_background_skips_blurb_and_rerank_and_warns_once(monkeypatch, caplog, fresh_unset_warnings):
+    from nymeria.core import rag_quality as rq
+    from nymeria.vendor.react_agent import providers
+
+    monkeypatch.setattr(providers, "create_llm", lambda config: pytest.fail("no model call when unset"))
+    settings = _rag_settings()
+    results = _results(3)
+
+    with caplog.at_level("WARNING", logger="nymeria.core.rag_quality"):
+        for _ in range(3):
+            assert rq.generate_contextual_blurb("content", "memory", settings=settings) is None
+            assert rq.llm_rerank("q", results, settings=settings) is results
+
+    warnings = [r.getMessage() for r in caplog.records if "no background model is set" in r.getMessage()]
+    assert len(warnings) == 2  # one per feature, not one per chunk or search
+    assert all("/background set" in w for w in warnings)
+
+
+def test_rag_search_reports_llm_rerank_skipped_without_a_background(monkeypatch, fresh_unset_warnings):
+    import nymeria.config as config_pkg
+    from nymeria.tools import memory as mem
+
+    monkeypatch.setattr(config_pkg, "get_settings", lambda: _rag_settings())
+    results = [types.SimpleNamespace(id="1"), types.SimpleNamespace(id="2")]
+
+    status, out = mem._do_rerank_with_status(
+        query="q", results=results, provider="llm",
+        model=None, api_key=None, onnx_file=None, top_n=20)
+
+    assert status == "skipped (no background model set)"
+    assert out is results
 
 
 # --- rag_search tool output format -----------------------------------------
@@ -835,14 +924,14 @@ def test_do_rerank_with_status_flags_misconfig_and_detects_reorder(monkeypatch):
 
     # Managed provider with no api key -> misconfigured, order untouched.
     status, out = mem._do_rerank_with_status(
-        config={}, query="q", results=results, provider="voyage",
+        query="q", results=results, provider="voyage",
         model="rerank-2.5", api_key=None, onnx_file=None, top_n=20)
     assert "misconfigured" in status and "api_key" in status
     assert out is results
 
     # Local provider with no model -> misconfigured.
     status, _ = mem._do_rerank_with_status(
-        config={}, query="q", results=results, provider="local",
+        query="q", results=results, provider="local",
         model=None, api_key=None, onnx_file=None, top_n=20)
     assert "misconfigured" in status and "model" in status
 
@@ -850,7 +939,7 @@ def test_do_rerank_with_status_flags_misconfig_and_detects_reorder(monkeypatch):
     monkeypatch.setattr("nymeria.core.rag_quality.api_rerank",
                         lambda *a, **k: list(reversed(results)))
     status, out = mem._do_rerank_with_status(
-        config={}, query="q", results=results, provider="voyage",
+        query="q", results=results, provider="voyage",
         model="rerank-2.5", api_key="key", onnx_file=None, top_n=20)
     assert status == "applied (reordered)"
     assert [r.id for r in out] == ["3", "2", "1"]
@@ -859,7 +948,7 @@ def test_do_rerank_with_status_flags_misconfig_and_detects_reorder(monkeypatch):
     monkeypatch.setattr("nymeria.core.rag_quality.api_rerank",
                         lambda *a, **k: list(results))
     status, _ = mem._do_rerank_with_status(
-        config={}, query="q", results=results, provider="voyage",
+        query="q", results=results, provider="voyage",
         model="rerank-2.5", api_key="key", onnx_file=None, top_n=20)
     assert status == "ran (no reorder)"
 

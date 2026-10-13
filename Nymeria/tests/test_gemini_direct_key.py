@@ -1,9 +1,8 @@
 """The Gemini direct key (#152): direct Google callers never send a gateway's key.
 
 GEMINI_API_KEY is the google LLM route's key slot, so a CLIProxy antigravity
-route stores the proxy's ``cpx-`` gatekeeper there. Gemini TTS, image
-generation and Outlook attachment extraction call Google DIRECTLY, so they
-resolve through ``Settings.gemini_media_api_key``: GEMINI_DIRECT_API_KEY
+route stores the proxy's ``cpx-`` gatekeeper there. Gemini TTS and image
+generation call Google DIRECTLY, so they resolve through ``Settings.gemini_media_api_key``: GEMINI_DIRECT_API_KEY
 first, else GEMINI_API_KEY only while no gateway owns it. The wizard asks
 for the direct slot on such a route and retires a stale gatekeeper when the
 route is abandoned.
@@ -239,23 +238,19 @@ def test_image_gen_tool_never_sends_a_gatekeeper_from_the_direct_env_var(
     assert genai_client.keys == []
 
 
-def test_outlook_extraction_uses_the_direct_key(monkeypatch, genai_client):
+def test_outlook_attachment_reading_never_calls_google(monkeypatch, genai_client):
+    """Outlook PDFs and images read on the background model (or the PDF's
+    text layer), never through a Google key, even when one is configured."""
+    import base64
+
     from nymeria.tools import outlook_attachments as oa
 
-    _use_settings(monkeypatch, _antigravity(gemini_direct_api_key=DIRECT_KEY))
-    result = oa._extract_with_gemini("aGVsbG8=", "application/pdf", "a.pdf")
-    assert genai_client.keys == [DIRECT_KEY]
-    assert "stop after construction" in result
-
-
-def test_outlook_extraction_never_sends_the_gatekeeper(monkeypatch, genai_client):
-    from nymeria.tools import outlook_attachments as oa
-
-    _use_settings(monkeypatch, _antigravity())
-    result = oa._extract_with_gemini("aGVsbG8=", "application/pdf", "a.pdf")
+    _use_settings(monkeypatch, _settings(gemini_direct_api_key=DIRECT_KEY, gemini_api_key=REAL_KEY))
+    for name, mime in (("a.pdf", "application/pdf"), ("b.png", "image/png")):
+        oa._extract_attachment(
+            {"name": name, "mime_type": mime, "data_b64": base64.b64encode(b"not really").decode()}
+        )
     assert genai_client.keys == []
-    assert result.startswith("[Error]")
-    assert "GEMINI_DIRECT_API_KEY" in result
 
 
 # --- the wizard ---------------------------------------------------------------

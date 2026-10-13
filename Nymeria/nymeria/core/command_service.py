@@ -6698,21 +6698,25 @@ class _CommandExecutor(
 
         settings = await self.api.get_settings()
         base_url = str(settings.get("llm_background_base_url") or "").strip()
+        configured = str(settings.get("llm_background_model") or "").strip()
         try:
             ref = resolve_role(BACKGROUND, settings)
-        except BackgroundModelNotConfigured:
-            return "\n".join(
-                [
-                    "Background model: not set.",
-                    "Background features are off: extraction_prompt, chrome_find, "
-                    "accurate Outlook PDF and image reading, LLM thread titles, workflow "
-                    "LLM steps (nym.llm, nym.thread schema=), RAG blurbs and "
-                    "rerank, and background sub-agents. Everything else works "
-                    "as normal.",
-                    f"Set one with {BACKGROUND_SET_HOW}.",
-                ]
+        except BackgroundModelNotConfigured as exc:
+            # Unset, or set to a role name (which is not a model id).
+            head = (
+                ["Background model: not set."]
+                if not configured
+                else [f"Background model: {exc}"]
             )
-        configured = str(settings.get("llm_background_model") or "").strip()
+            off = (
+                "Background features are off: extraction_prompt, chrome_find, "
+                "accurate Outlook PDF and image reading, LLM thread titles, workflow "
+                "LLM steps (nym.llm, nym.thread schema=), RAG blurbs and "
+                "rerank, and background sub-agents. Everything else works "
+                "as normal."
+            )
+            tail = [] if configured else [f"Set one with {BACKGROUND_SET_HOW}."]
+            return "\n".join([*head, off, *tail])
         lines = [f"Background model: {configured}"]
         if ref is not None:
             lines.append(f"Resolves to: {ref.model} ({ref.provider})")

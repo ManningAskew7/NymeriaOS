@@ -19,7 +19,7 @@ from langchain_core.tools import InjectedToolArg, tool
 
 from ..core.memory_index import parse_anchor_string
 from ..core.time_utils import utc_now
-from .utils import get_effective_thread_id, get_user_id
+from .utils import get_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,6 @@ _MANAGED_RERANKERS = ("voyage", "cohere", "zeroentropy")
 
 
 def _do_rerank_with_status(
-    config,
     query: str,
     results: list,
     provider: str,
@@ -116,15 +115,16 @@ def _do_rerank_with_status(
             reranked = local_rerank(
                 model, query, results, top_n=top_n, onnx_file=onnx_file,
             )
-        else:  # 'llm' (default) or unknown -> listwise LLM rerank
-            from ..core.agent import get_current_agent
+        else:  # 'llm' (default) or unknown -> listwise rerank on the background model
+            from ..config import get_settings
+            from ..core.background_llm import background_configured
             from ..core.rag_quality import llm_rerank
-            agent = get_current_agent()
-            if agent is None:
-                return ("skipped (no agent for llm rerank)", results)
-            reranked = llm_rerank(
-                agent, get_effective_thread_id(config), query, results, top_n=top_n,
-            )
+            settings = get_settings()
+            if not background_configured(settings):
+                from ..core.rag_quality import warn_background_unset_once
+                warn_background_unset_once("LLM rerank")
+                return ("skipped (no background model set)", results)
+            reranked = llm_rerank(query, results, top_n=top_n, settings=settings)
     except Exception as e:
         logger.warning(f"rag_search rerank skipped: {e}")
         return (f"error, kept fused order ({type(e).__name__})", results)
@@ -469,7 +469,7 @@ def rag_search(
                 rerank_status = "skipped (<=1 candidate)"
             else:
                 rerank_status, results = _do_rerank_with_status(
-                    config, query, results, rt.rerank_provider, rt.rerank_model,
+                    query, results, rt.rerank_provider, rt.rerank_model,
                     rt.rerank_api_key, rt.rerank_local_onnx, rt.rerank_top_n,
                 )
 

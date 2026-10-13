@@ -2513,7 +2513,7 @@ Authorization: Bearer <admin-token>
 | `openrouter_api_key` | string | - | Write-only OpenRouter global API key |
 | `embedding_api_key` | string | - | Write-only OpenAI-compatible embeddings key. Do not set this to a CLIProxy `cpx-*` gatekeeper key. |
 | `gemini_api_key` | string | - | Write-only Gemini key: the `google` LLM route, and the Gemini media tools unless it is a gateway's key |
-| `gemini_direct_api_key` | string | - | Write-only direct Google key for Gemini TTS, image generation, and attachment extraction; wins over `gemini_api_key` and is required for them on a CLIProxy antigravity route |
+| `gemini_direct_api_key` | string | - | Write-only direct Google key for Gemini TTS and image generation; wins over `gemini_api_key` and is required for them on a CLIProxy antigravity route |
 | `perplexity_api_key` | string | - | Write-only Perplexity key for web search |
 | `llm_stream_max_retries` | int | 0-10 | Retries for transient LLM call/stream failures. Post-stream failures rewind to the latest checkpoint before retrying. |
 | `llm_stream_retry_initial_delay` | float | 0-60 | Initial LLM retry backoff delay in seconds |
@@ -2786,7 +2786,7 @@ owned by another user is not returned.
 | Field | Description |
 |-------|-------------|
 | `title` | Server-authoritative display title |
-| `title_source` | `"auto"` (generated from first message), `"user"` (manual rename), `"callable"` (synced from callable_name) |
+| `title_source` | `"auto"` (generated from the first message; with a background model set, replaced moments later by a short LLM title, announced as `thread_updated` to every client including the sender, unless the thread was renamed first), `"user"` (manual rename), `"callable"` (synced from callable_name) |
 | `pinned` | Whether thread is pinned to top |
 | `platform` | Origin surface: `"desktop"`, `"callable"`, `"discord"`, `"telegram"`, `"slack"`, `"whatsapp"`, `"teams"`, `"trigger"`, `"webhook"` |
 | `callable` | Whether the saved per-thread config currently marks the thread callable |

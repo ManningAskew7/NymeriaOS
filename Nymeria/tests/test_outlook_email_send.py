@@ -372,8 +372,8 @@ def _docx_bytes():
     return buf.getvalue()
 
 
-def test_docx_extracts_paragraphs_and_tables_without_gemini(monkeypatch):
-    monkeypatch.setattr(oa, "_extract_with_gemini", lambda *a, **k: pytest.fail("Gemini must not see a DOCX"))
+def test_docx_extracts_paragraphs_and_tables_without_the_background_model(monkeypatch):
+    monkeypatch.setattr(oa, "_transcribe", lambda *a, **k: pytest.fail("the background model must not see a DOCX"))
     b64 = base64.b64encode(_docx_bytes()).decode()
     out = oa._extract_attachment({"name": "paper.docx", "mime_type": oa._DOCX_MIME, "data_b64": b64})
     assert "Decision paper" in out and "PART-1 | qty 3" in out
@@ -382,11 +382,11 @@ def test_docx_extracts_paragraphs_and_tables_without_gemini(monkeypatch):
     assert "Decision paper" in out2
 
 
-def test_pdf_still_routes_to_gemini_and_legacy_doc_is_refused(monkeypatch):
+def test_pdf_routes_to_the_pdf_reader_and_legacy_doc_is_refused(monkeypatch):
     seen = {}
-    monkeypatch.setattr(oa, "_extract_with_gemini", lambda data, mime, name: seen.update(mime=mime, name=name) or "ok")
+    monkeypatch.setattr(oa, "_read_pdf", lambda data, name, deadline=None: seen.update(data=data, name=name) or "ok")
     assert oa._extract_attachment({"name": "q.pdf", "mime_type": "application/pdf", "data_b64": "QQ=="}) == "ok"
-    assert seen == {"mime": "application/pdf", "name": "q.pdf"}
+    assert seen == {"data": "QQ==", "name": "q.pdf"}
     out = oa._extract_attachment({"name": "old.doc", "mime_type": oa._LEGACY_DOC_MIME, "data_b64": "QQ=="})
     assert out.startswith("[Skipped]: 'old.doc' is a legacy binary .doc file")
 

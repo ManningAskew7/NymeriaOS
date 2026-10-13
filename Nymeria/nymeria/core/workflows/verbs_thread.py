@@ -630,8 +630,16 @@ def _apply_thread_configuration(
             provider, model_name = role_ref.provider, role_ref.model
             # A role names the whole route: the background base URL override,
             # or None (inherit) for main, so a thread moving off background
-            # never keeps pointing at the background server.
-            update["base_url"] = role_ref.base_url
+            # never keeps pointing at the background server. The thread's
+            # own key, route and API mode belonged to its old endpoint, so
+            # they go too: a bring-your-own-key thread moved to main must
+            # not send its key to the operator's endpoint.
+            update.update(
+                base_url=role_ref.base_url,
+                api_key=None,
+                provider_route=None,
+                openai_api_mode=None,
+            )
         else:
             provider, model_name = split_provider_model(
                 model, agent.settings.llm_provider

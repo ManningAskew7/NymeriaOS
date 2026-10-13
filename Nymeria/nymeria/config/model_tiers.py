@@ -114,9 +114,20 @@ def _setting(settings: Any, key: str) -> Any:
     return getattr(settings, key, None)
 
 
+def _background_value(settings: Any) -> str:
+    return str(_setting(settings, "llm_background_model") or "").strip()
+
+
 def background_configured(settings: Any) -> bool:
-    """True when a background model is set (the role can be resolved)."""
-    return bool(str(_setting(settings, "llm_background_model") or "").strip())
+    """True when a usable background model is set (the role can be resolved).
+
+    A role name stored as the background model (``main``, ``background``,
+    a legacy spelling) is not a model id, so it counts as unset: every
+    background feature then says how to fix it instead of calling a model
+    literally named ``main``.
+    """
+    value = _background_value(settings)
+    return bool(value) and not is_model_role(value)
 
 
 def resolve_role(role: Any, settings: Any) -> Optional[RoleRef]:
@@ -134,9 +145,14 @@ def resolve_role(role: Any, settings: Any) -> Optional[RoleRef]:
     if canonical == MAIN:
         return RoleRef(global_provider, str(_setting(settings, "llm_model") or "").strip())
 
-    raw = str(_setting(settings, "llm_background_model") or "").strip()
+    raw = _background_value(settings)
     if not raw:
         raise BackgroundModelNotConfigured()
+    if is_model_role(raw):
+        raise BackgroundModelNotConfigured(
+            f"The background model is set to {raw!r}, which is a role name, not a model id. "
+            f"Set a model with {BACKGROUND_SET_HOW}."
+        )
     provider, model = split_provider_model(raw, global_provider)
     base_url = str(_setting(settings, "llm_background_base_url") or "").strip() or None
     return RoleRef(provider, model, base_url)

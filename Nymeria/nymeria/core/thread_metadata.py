@@ -593,6 +593,23 @@ class ThreadMetadataManager:
 
         return None  # Title already set by user/callable/platform
 
+    def replace_auto_title(
+        self, user_id: str, thread_id: str, expected_title: str, new_title: str
+    ) -> bool:
+        """Compare-and-set an auto title: swap it only if it is still ``expected_title``.
+
+        The LLM title (``core/thread_titles.py``) lands seconds after the
+        heuristic one; a rename by anyone in between (user, agent, platform)
+        changes the title or its source, and that rename must win.
+        """
+        with self.atomic_update(user_id) as store:
+            meta = store.threads.get(thread_id)
+            if meta is None or meta.title_source != "auto" or meta.title != expected_title:
+                return False
+            meta.title = new_title
+            meta.updated_at = utc_now()
+            return True
+
     def set_title(
         self,
         user_id: str,

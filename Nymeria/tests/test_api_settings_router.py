@@ -81,7 +81,6 @@ class FakeSettings:
     compact_threshold_mode: str = "percentage"
     compact_threshold_tokens: int = 100_000
     compact_keep_messages: int = 4
-    compact_model: str | None = None
     compact_proactive_enabled: bool = False
     compact_proactive_idle_seconds: int = 210
     compact_proactive_min_pct: int = 85
@@ -128,7 +127,6 @@ class FakeSettings:
     perplexity_search_model: str = "sonar-pro"
     gemini_api_key: str | None = None
     gemini_direct_api_key: str | None = None
-    gemini_extraction_model: str = "gemini-test"
     embedding_provider: str = "openai"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int | None = None
@@ -3243,6 +3241,22 @@ def test_patch_settings_from_an_older_client_drops_retired_tier_keys(
         json={"llm_model": "other", "llm_fast_modell": "x"},
     )
     assert refused.status_code == 400
+
+
+def test_patch_settings_refuses_a_role_name_as_the_background_model(
+    tmp_path: Path, monkeypatch
+):
+    env_path = tmp_path / ".env"
+    env_path.write_text("LLM_MODEL=old-model\n", encoding="utf-8")
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path)
+
+    for role in ("main", "fast"):
+        response = client.patch(
+            "/settings", headers=_auth(token), json={"llm_background_model": role}
+        )
+        assert response.status_code == 422, response.text
+        assert "role name, not a model id" in response.text
+    assert "LLM_BACKGROUND_MODEL" not in env_path.read_text(encoding="utf-8")
 
 
 def test_get_settings_background_resolved_is_null_when_unset(

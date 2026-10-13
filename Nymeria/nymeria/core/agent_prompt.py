@@ -756,17 +756,15 @@ def index_conversation_turn(
             metadata["tool_activity"] = raw
             metadata["tool_names"] = [a["name"] for a in activity]
 
-        # Optional contextual-retrieval blurb (off by default; adds one LLM call).
-        # ``generate_contextual_blurb`` still reads from the host (it resolves an
-        # LLM off it); this opt-in path is the one place agent_prompt hands its
-        # host to another module, and it is only reached when the setting is on.
+        # Optional contextual-retrieval blurb (off by default; one background
+        # model call; skipped, warned once, when no background model is set).
         context = None
         settings = getattr(host, "settings", None)
         try:
             if settings is not None and getattr(settings, "rag_contextual_enabled", False):
                 from .rag_quality import generate_contextual_blurb
                 context = generate_contextual_blurb(
-                    host, thread_id, turn_content, "conversation"
+                    turn_content, "conversation", settings=settings
                 )
         except Exception as e:
             logger.warning(f"Contextual blurb skipped: {e}")

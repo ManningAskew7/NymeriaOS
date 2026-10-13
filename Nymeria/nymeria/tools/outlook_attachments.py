@@ -6,7 +6,11 @@ Graph and extracts text with the right method per type:
 - CSV/TXT/MD/HTML: direct decode
 - XLSX/XLS: openpyxl to markdown tables
 - DOCX: python-docx (the same extractor the prompt-attachment pipeline uses)
-- PDF and images: Gemini multimodal extraction
+- PDF: the user's optional background model reads it natively when it reads
+  PDFs; otherwise (or when that call fails) the PDF's text layer via pypdf,
+  with a note that tables may be garbled
+- Images: transcribed by a vision-capable background model, else skipped
+  with a note
 Optionally saves the raw files into the workspace (``save_to``).
 
 Outbound (helpers used by the send, draft, reply and forward tools in
@@ -22,6 +26,7 @@ import logging
 import mimetypes
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -53,9 +58,33 @@ _XLSX_MIMES = {
 }
 _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _LEGACY_DOC_MIME = "application/msword"
-_GEMINI_MIMES = {"application/pdf"}
+_PDF_MIME = "application/pdf"
+_IMAGE_EXT_MIMES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "bmp": "image/bmp",
+    "tif": "image/tiff",
+    "tiff": "image/tiff",
+    "webp": "image/webp",
+}
 
-_SYSTEM_INSTRUCTION = (
+# Seconds one background transcription call may take. Longer than the
+# extraction default: a multi-page PDF transcript is a long answer.
+TRANSCRIPTION_REQUEST_TIMEOUT = 180
+# Attachments are read one after another inside ONE tool call, which the tool
+# node kills at ``tool_timeout``. Background reads share a budget of that
+# timeout minus this margin; once it runs low, the rest take their no-model
+# path (text layer, or a skip note) instead of starting a call the kill would
+# orphan mid-flight, still spending quota.
+_TOOL_TIMEOUT_MARGIN_SECONDS = 30
+# Below this many seconds left, a background read is not started.
+_MIN_TRANSCRIPTION_SECONDS = 20
+
+# Background transcription prompts. One job per call, a fixed instruction, and
+# a verbatim transcript as the only output, so a small model can do it well.
+_TRANSCRIBE_SYSTEM = (
     "You are a document extraction specialist. Your job is to extract text "
     "content from documents with 100% accuracy. You never summarize, interpret, "
     "or omit content. You preserve exact formatting of part numbers, model numbers, "
@@ -63,7 +92,7 @@ _SYSTEM_INSTRUCTION = (
     "For tables, you always use markdown table format with proper column alignment."
 )
 
-_EXTRACTION_PROMPT = """Extract ALL text content from this document accurately.
+_PDF_PROMPT = """Extract ALL text content from this document accurately.
 Pay special attention to:
 - Part numbers, catalog numbers, and model numbers (preserve exact formatting including hyphens, slashes, and spaces)
 - Quantities and units
@@ -73,6 +102,14 @@ Pay special attention to:
 
 Return the extracted content as plain text. For tables, use markdown table format.
 Do not summarize or interpret. Extract verbatim."""
+
+_IMAGE_PROMPT = """Transcribe ALL text in this image exactly as written.
+Preserve part numbers, model numbers, quantities, prices and contact details
+character for character. Reproduce tables as markdown tables.
+
+After the transcript, describe any non-text content (a photo, drawing, chart
+or logo) in one or two short sentences. If the image has no text, say so and
+give only the short description. Do not summarize or interpret the text."""
 
 
 def _download_attachments(
@@ -210,9 +247,9 @@ def _extract_xlsx(data_b64: str, filename: str) -> str:
 def _extract_docx(data_b64: str, filename: str) -> str:
     """Extract a .docx through the prompt-attachment pipeline's python-docx extractor.
 
-    Gemini rejects the DOCX MIME type, so this never goes near it. The sandbox
-    extractor works on paths (it writes a sidecar), so the bytes take a short
-    trip through a temporary directory.
+    DOCX never goes to the background model: python-docx reads it exactly. The
+    sandbox extractor works on paths (it writes a sidecar), so the bytes take a
+    short trip through a temporary directory.
     """
     from ..core.attachment_sandbox import _extract_docx as sandbox_extract_docx
 
@@ -233,58 +270,201 @@ def _extract_docx(data_b64: str, filename: str) -> str:
         return f"[Error]: Failed to extract Word document '{filename}': {e}"
 
 
-def _extract_with_gemini(data_b64: str, mime_type: str, filename: str) -> str:
-    """Send file to Gemini for multimodal text extraction."""
+def _background_ref():
+    """The background model's resolved ref, or None when none is set."""
     from ..config import get_settings
-    settings = get_settings()
-
-    api_key = settings.gemini_media_api_key
-    if not api_key:
-        return (
-            f"[Error]: No Google API key for Gemini extraction: set "
-            f"{settings.gemini_media_key_hint()}. Cannot extract PDF or image attachments."
-        )
-
-    model = settings.gemini_extraction_model
+    from ..config.model_tiers import BACKGROUND, BackgroundModelNotConfigured, resolve_role
 
     try:
-        from google import genai
-        from google.genai import types
+        return resolve_role(BACKGROUND, get_settings())
+    except BackgroundModelNotConfigured:
+        return None
 
-        client = genai.Client(api_key=api_key)
 
-        # Decode base64 to raw bytes
-        file_bytes = base64.b64decode(data_b64)
+def transcription_deadline() -> float:
+    """The monotonic time by which this tool call's background reads must end."""
+    from ..config import get_settings
 
-        response = client.models.generate_content(
-            model=model,
-            config=types.GenerateContentConfig(
-                system_instruction=_SYSTEM_INSTRUCTION,
-            ),
-            # pyrefly: ignore[bad-argument-type]  # genai contents= union; list[Part|str] is valid
-            contents=[
-                types.Part.from_bytes(
-                    data=file_bytes,
-                    mime_type=mime_type,
-                ),
-                _EXTRACTION_PROMPT,
-            ],
+    tool_timeout = getattr(get_settings(), "tool_timeout", 300) or 300
+    budget = max(_MIN_TRANSCRIPTION_SECONDS, int(tool_timeout) - _TOOL_TIMEOUT_MARGIN_SECONDS)
+    return time.monotonic() + budget
+
+
+def _seconds_left(deadline: Optional[float]) -> float:
+    if deadline is None:
+        return float(TRANSCRIPTION_REQUEST_TIMEOUT)
+    return deadline - time.monotonic()
+
+
+_OUT_OF_TIME = (
+    "This call has no time left to read it with the background model (attachments "
+    "are read one after another); call again with skip= naming the ones already read"
+)
+
+
+def _transcribe(block: dict, prompt: str, timeout: float):
+    """One background call over a single file or image block; a ``BackgroundResult``.
+
+    No in-call retry: a failed read falls straight back to the no-model path,
+    which costs less of the tool's time budget than a second timeout would.
+    """
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from ..config import get_settings
+    from ..core.background_llm import (
+        BackgroundModelNotConfigured,
+        BackgroundResult,
+        build_background_llm_config,
+        invoke_background,
+    )
+
+    try:
+        # max_tokens None: the provider factory's per-model ceiling, because a
+        # transcript is as long as the document (extraction's 1500 would cut it).
+        config = build_background_llm_config(
+            get_settings(),
+            max_tokens=None,
+            request_timeout=max(1, int(min(TRANSCRIPTION_REQUEST_TIMEOUT, timeout))),
+        )
+    except BackgroundModelNotConfigured:  # cleared between the check and the call
+        return BackgroundResult("[Error]: no background model is set.", "")
+    messages = [
+        SystemMessage(content=_TRANSCRIBE_SYSTEM),
+        HumanMessage(content=[block, {"type": "text", "text": prompt}]),
+    ]
+    return invoke_background(config, messages, label="Transcription", retry=False)
+
+
+def _transcription_attribution(model: str, truncated: bool) -> str:
+    """``[Transcribed by ...]``, amended when the transcript was cut (#198)."""
+    if not truncated:
+        return f"[Transcribed by {model}]"
+    return (
+        f"[Transcribed by {model}; the transcript hit the model's output limit, so the "
+        "tail is missing. Save the file with save_to to read the rest another way.]"
+    )
+
+
+def _failure_detail(error_text: str) -> str:
+    """An ``[Error]: ...`` result reduced to a clause for a fallback note."""
+    return error_text.removeprefix("[Error]:").strip().rstrip(".")
+
+
+def _read_pdf(data_b64: str, filename: str, deadline: Optional[float] = None) -> str:
+    """Read a PDF: natively on a background model that reads PDFs, else its text layer.
+
+    The native read keeps tables and columns intact; the text layer is the
+    no-model path and the safety net when the native call fails (a route that
+    rejects file blocks, a PDF over the provider's page limit, an empty answer).
+    """
+    from ..config.model_capabilities import supports_documents
+    from ..config.model_tiers import BACKGROUND_SET_HOW
+
+    ref = _background_ref()
+    if ref is None:
+        cause = "No background model is set"
+        fix = f" For an accurate read, the user can set one that reads PDFs with {BACKGROUND_SET_HOW}."
+    elif not supports_documents(ref.model):
+        cause = f"The background model ({ref.model}) does not read PDFs"
+        fix = f" For an accurate read, the user can set one that does with {BACKGROUND_SET_HOW}."
+    elif _seconds_left(deadline) < _MIN_TRANSCRIPTION_SECONDS:
+        cause = _OUT_OF_TIME
+        fix = ""
+    else:
+        block = {"type": "file", "base64": data_b64, "mime_type": _PDF_MIME, "filename": filename}
+        result = _transcribe(block, _PDF_PROMPT, _seconds_left(deadline))
+        if not result.text.startswith("[Error]:"):
+            return f"{_transcription_attribution(result.model, result.truncated)}\n\n{result.text}"
+        cause = f"The background model ({ref.model}) could not read this PDF ({_failure_detail(result.text)})"
+        fix = ""
+
+    from ..core.attachment_sandbox import format_pdf_pages, pdf_text_by_page
+
+    try:
+        pages = pdf_text_by_page(base64.b64decode(data_b64))
+    except ImportError:
+        return f"[Error]: pypdf is not installed, so '{filename}' cannot be read. {cause}."
+    except Exception as e:
+        return f"[Error]: Could not open '{filename}' as a PDF ({type(e).__name__}). {cause}."
+    if not any(pages):
+        if not fix:
+            return (
+                f"[Error]: '{filename}' has no text layer (it looks scanned), and {cause[0].lower()}{cause[1:]}. "
+                "Save it with save_to to keep the file."
+            )
+        return (
+            f"[Warning]: '{filename}' has no text layer (it looks scanned), so reading it needs a "
+            f"background model that reads PDFs. {cause}.{fix} Save it with save_to to keep the file meanwhile."
+        )
+    note = (
+        f"[Info]: {cause}, so this was read from the PDF's text layer: tables and columns "
+        f"may be garbled.{fix}"
+    )
+    return f"{note}\n\n{format_pdf_pages(pages)}"
+
+
+def _read_image(
+    data_b64: str, mime_type: str, filename: str, deadline: Optional[float] = None
+) -> str:
+    """Transcribe an image on a vision-capable background model, else skip it with a note."""
+    from ..config.model_capabilities import get_attachment_limits, supports_vision
+    from ..config.model_tiers import BACKGROUND_SET_HOW
+
+    ref = _background_ref()
+    if ref is None or not supports_vision(ref.model):
+        cause = (
+            "no background model is set"
+            if ref is None
+            else f"the background model ({ref.model}) does not read images"
+        )
+        return (
+            f"[Skipped]: '{filename}' is an image, and {cause}. Reading images needs a "
+            f"vision-capable background model: the user can set one with {BACKGROUND_SET_HOW}. "
+            "Use save_to to keep the file meanwhile."
         )
 
-        if response.text:
-            return response.text
-        else:
-            return f"[Warning]: Gemini returned empty response for '{filename}'."
+    if _seconds_left(deadline) < _MIN_TRANSCRIPTION_SECONDS:
+        return f"[Skipped]: '{filename}' is an image. {_OUT_OF_TIME}."
 
-    except ImportError:
-        return "[Error]: google-genai package not installed. Cannot extract PDF or image attachments."
+    from ..core.image_limits import get_model_max_image_dimension
+    from .image_read import prepare_image_for_native_context
+
+    max_image_bytes = get_attachment_limits(ref.model).get("max_image_bytes")
+    if not isinstance(max_image_bytes, int) or max_image_bytes <= 0:
+        max_image_bytes = 5 * 1024 * 1024
+    try:
+        raw = base64.b64decode(data_b64)
+        fitted, fitted_mime, fit_error = prepare_image_for_native_context(
+            raw,
+            max_image_bytes=max_image_bytes,
+            long_edge_ceiling=get_model_max_image_dimension(ref.model),
+        )
     except Exception as e:
-        logger.error(f"Gemini extraction failed for '{filename}': {e}")
-        return f"[Error]: Gemini extraction failed for '{filename}': {e}"
+        return f"[Error]: Could not prepare image '{filename}' for reading ({type(e).__name__})."
+    if fit_error:
+        return f"[Error]: Image '{filename}' cannot be read: {fit_error}."
+    if fitted_mime is None:
+        return f"[Skipped]: '{filename}' is labelled {mime_type} but is not a readable image."
+    payload = base64.b64encode(fitted).decode("ascii") if fitted is not None else data_b64
+    result = _transcribe(
+        {"type": "image", "base64": payload, "mime_type": fitted_mime},
+        _IMAGE_PROMPT,
+        _seconds_left(deadline),
+    )
+    if result.text.startswith("[Error]:"):
+        return (
+            f"[Error]: The background model ({ref.model}) could not read image '{filename}' "
+            f"({_failure_detail(result.text)}). Use save_to to keep the file."
+        )
+    return f"{_transcription_attribution(result.model, result.truncated)}\n\n{result.text}"
 
 
-def _extract_attachment(att: dict) -> str:
-    """Route an attachment to the appropriate extractor."""
+def _extract_attachment(att: dict, deadline: Optional[float] = None) -> str:
+    """Route an attachment to the appropriate extractor.
+
+    ``deadline`` (monotonic seconds) bounds the background reads of one tool
+    call; see ``transcription_deadline``.
+    """
     name = att["name"]
     mime = att["mime_type"].lower()
     data_b64 = att["data_b64"]
@@ -311,16 +491,18 @@ def _extract_attachment(att: dict) -> str:
     if mime == _LEGACY_DOC_MIME or ext == "doc":
         return (
             f"[Skipped]: '{name}' is a legacy binary .doc file, which neither the Word extractor "
-            "nor Gemini accepts. Ask the sender for .docx or PDF, or save it with save_to and "
-            "convert it with a desktop tool."
+            "nor the PDF reader accepts. Ask the sender for .docx or PDF, or save it with save_to "
+            "and convert it with a desktop tool."
         )
 
-    if mime in _GEMINI_MIMES or mime.startswith("image/") or ext == "pdf":
-        gemini_mime = "application/pdf" if (ext == "pdf" and not mime.startswith("image/")) else mime
-        return _extract_with_gemini(data_b64, gemini_mime, name)
+    if mime.startswith("image/"):
+        return _read_image(data_b64, mime, name, deadline)
 
-    if ext in ("png", "jpg", "jpeg", "gif", "bmp", "tiff", "webp"):
-        return _extract_with_gemini(data_b64, f"image/{'jpeg' if ext == 'jpg' else ext}", name)
+    if mime == _PDF_MIME or ext == "pdf":
+        return _read_pdf(data_b64, name, deadline)
+
+    if ext in _IMAGE_EXT_MIMES:
+        return _read_image(data_b64, _IMAGE_EXT_MIMES[ext], name, deadline)
 
     return f"[Skipped]: Unsupported file type '{mime}' ({name}). Supported: PDF, DOCX, XLSX, CSV, TXT, images."
 
@@ -374,7 +556,16 @@ def outlook_get_attachments(
     - CSV/TXT/HTML files: decoded directly
     - Excel spreadsheets: extracted as markdown tables
     - Word .docx: paragraphs and tables extracted with the document parser
-    - PDFs and images: extracted using Gemini AI for high accuracy
+    - PDFs: read by the user's background model when one is set and reads PDFs
+      (tables stay intact; the result is tagged [Transcribed by <model>]).
+      Otherwise, or if that read fails, the PDF's text layer is used and the
+      result says tables may be garbled; a scanned PDF (no text layer) then
+      cannot be read.
+    - Images: transcribed (text verbatim, other content briefly described) by a
+      vision-capable background model; skipped with a note when there is none.
+    Background reads share this call's time limit: if it runs low, the remaining
+    PDFs use their text layer and images are skipped, each with a note; call
+    again with skip= naming the attachments already read to finish the rest.
     Legacy binary .doc files cannot be extracted (they can still be saved).
 
     Use this when an email has attachments containing part lists, BOMs,
@@ -442,17 +633,19 @@ def outlook_get_attachments(
         if saved:
             saved_note += "\nSaved:\n" + "\n".join(f"  - {p}" for p in saved)
 
+    deadline = transcription_deadline()
+
     # Single attachment: return directly without wrapper
     if total == 1:
         att = attachments[0]
-        content = _extract_attachment(att)
+        content = _extract_attachment(att, deadline)
         return f"[Attachment: {att['name']} ({att['mime_type']})]\n\n{content}{skip_note}{saved_note}"
 
     # Multiple attachments: use delimiters
     sections = []
     for i, att in enumerate(attachments, 1):
         header = f"=== Attachment {i}/{total}: {att['name']} ({att['mime_type']}) ==="
-        content = _extract_attachment(att)
+        content = _extract_attachment(att, deadline)
         sections.append(f"{header}\n{content}")
 
     result = "\n\n".join(sections)

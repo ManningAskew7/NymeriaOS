@@ -334,19 +334,39 @@ def extract_text(path: Path, mime_type: str) -> tuple[Optional[Path], Optional[i
     return None, None
 
 
-def _extract_pdf(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:
+def pdf_text_by_page(data: bytes) -> list[str]:
+    """A PDF's text layer, one stripped string per page (empty where a page has none).
+
+    Bytes in, so callers without a file (Outlook attachments) share the one
+    pypdf reader with the prompt-attachment pipeline. A scanned PDF comes back
+    as all-empty pages: callers decide what that means. Raises on a PDF pypdf
+    cannot open at all (encrypted without a password, not a PDF).
+    """
+    import io
+
     from pypdf import PdfReader
-    reader = PdfReader(str(path))
-    chunks: list[str] = []
+
+    reader = PdfReader(io.BytesIO(data))
+    pages: list[str] = []
     for i, page in enumerate(reader.pages):
         try:
             text = page.extract_text() or ""
         except Exception as e:
             logger.debug("PDF page %d extract failed: %s", i, e)
             text = ""
-        chunks.append(f"--- Page {i + 1} ---\n{text.strip()}\n")
-    out.write_text("\n".join(chunks), encoding="utf-8")
-    return out, len(reader.pages)
+        pages.append(text.strip())
+    return pages
+
+
+def format_pdf_pages(pages: list[str]) -> str:
+    """Render ``pdf_text_by_page`` output with one ``--- Page N ---`` header per page."""
+    return "\n".join(f"--- Page {i + 1} ---\n{text}\n" for i, text in enumerate(pages))
+
+
+def _extract_pdf(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:
+    pages = pdf_text_by_page(path.read_bytes())
+    out.write_text(format_pdf_pages(pages), encoding="utf-8")
+    return out, len(pages)
 
 
 def _extract_docx(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:

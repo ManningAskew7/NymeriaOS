@@ -242,7 +242,6 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "perplexity_search_model",
         "gemini_api_key",
         "gemini_direct_api_key",
-        "gemini_extraction_model",
     ),
     "Context": (
         "context_management",

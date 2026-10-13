@@ -88,6 +88,24 @@ def test_base_url_override_wins_for_a_local_server():
     assert cfg.base_url == "http://localhost:1234/v1"
 
 
+def test_override_arm_resolves_the_route_for_the_background_provider():
+    # An ollama background model with its own server, on a deployment whose
+    # global route is openai_compat: the override URL takes ollama's
+    # OpenAI-compatible path, and the route is ollama's, not inherited blindly.
+    cfg = build_background_llm_config(
+        _Settings(
+            llm_provider="google",
+            llm_provider_route="openai_compat",
+            llm_background_model="ollama:qwen3:8b",
+            llm_background_base_url="http://localhost:11434",
+        ),
+        max_tokens=100,
+    )
+    assert (cfg.provider, cfg.model) == ("ollama", "qwen3:8b")
+    assert cfg.provider_route == "openai_compat"
+    assert cfg.base_url == "http://localhost:11434/v1"
+
+
 def test_cross_provider_derives_the_cliproxy_openai_path():
     # main=anthropic via CLIProxy, background=openai with no override: the
     # openai-compat /v1 path on the same proxy, NOT api.openai.com direct.
@@ -133,6 +151,26 @@ def test_effort_is_pinned_to_the_lowest_level_the_model_accepts():
         _Settings(llm_background_model="claude-opus-5-5"), max_tokens=10
     )
     assert always_on.reasoning_effort == "low"
+
+
+def test_always_on_thinking_gets_headroom_over_a_small_answer_budget():
+    from nymeria.core.background_llm import THINKING_HEADROOM_TOKENS
+
+    # Claude 5.5 cannot switch thinking off; thinking bills against max_tokens.
+    capped = build_background_llm_config(
+        _Settings(llm_background_model="claude-haiku-5-5"), max_tokens=40
+    )
+    assert capped.reasoning_effort not in (None, "off")
+    assert capped.max_tokens == 40 + THINKING_HEADROOM_TOKENS
+    # A model where thinking is off keeps the exact budget; None stays None.
+    exact = build_background_llm_config(
+        _Settings(llm_background_model="claude-haiku-4-5-20251001"), max_tokens=40
+    )
+    assert (exact.reasoning_effort, exact.max_tokens) == ("off", 40)
+    uncapped = build_background_llm_config(
+        _Settings(llm_background_model="claude-haiku-5-5"), max_tokens=None
+    )
+    assert uncapped.max_tokens is None
 
 
 def test_no_sampling_overrides_ride_a_background_call():

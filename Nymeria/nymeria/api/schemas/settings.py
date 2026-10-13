@@ -243,7 +243,7 @@ class ServerSettingsResponse(BaseModel):
 
 # Settings that no longer exist but that released desktop and mobile builds
 # still send on every LLM-tab save (the fast/smart model tiers, retired
-# 2026-10 for the three model roles). The applier drops these with a log line
+# 2026-10 for the main and background model roles). The applier drops these with a log line
 # instead of rejecting the whole update as unknown, so an older client keeps
 # saving against a newer server. Shrink-only: delete an entry once no
 # supported client sends it.
@@ -367,10 +367,9 @@ class ServerSettingsUpdate(BaseModel):
     rag_rerank_model: Optional[str] = None
     rag_rerank_api_key: Optional[str] = None
     gemini_api_key: Optional[str] = None
-    # Direct Google key for Gemini TTS / image generation / attachment
-    # extraction; never an LLM-route credential (so no graph rebuild).
+    # Direct Google key for Gemini TTS / image generation; never an LLM-route
+    # credential (so no graph rebuild).
     gemini_direct_api_key: Optional[str] = None
-    gemini_extraction_model: Optional[str] = None
     perplexity_api_key: Optional[str] = None
     perplexity_search_model: Optional[str] = None
     groq_api_key: Optional[str] = None
@@ -943,6 +942,19 @@ class ServerSettingsUpdate(BaseModel):
         if isinstance(value, str):
             normalized = value.strip().lower()
             return normalized or None
+        return value
+
+    @field_validator("llm_background_model")
+    @classmethod
+    def _reject_role_as_background_model(cls, value):
+        """A role name (``main``, ``fast``, ...) is not a model id to store."""
+        from ...config.model_tiers import is_model_role
+
+        if isinstance(value, str) and is_model_role(value):
+            raise ValueError(
+                f"{value.strip()!r} is a model role name, not a model id; give the "
+                "background model's id (provider:model for another provider), or blank to clear it"
+            )
         return value
 
     @field_validator("user_timezone")
