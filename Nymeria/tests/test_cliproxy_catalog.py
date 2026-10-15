@@ -36,11 +36,36 @@ def test_every_entry_has_a_complete_route_shape():
         ), spec.id
         assert spec.default_model, spec.id
         # Browser flows complete via POST /oauth-callback and need the
-        # normalizer name; device flows complete server-side without one.
+        # normalizer name; a target without one can only complete
+        # server-side, so it must be a device flow. (A device target MAY
+        # keep a callback name for an older proxy that served it as a
+        # browser flow: grok, pinned below.)
         if spec.flow == "browser":
             assert spec.callback_provider, spec.id
-        else:
-            assert spec.callback_provider is None, spec.id
+        if spec.callback_provider is None:
+            assert spec.flow == "device", spec.id
+
+
+def test_grok_is_a_device_flow_that_keeps_its_v71_callback_name():
+    """S3: CLIProxy v7.2+ serves xAI as a device flow (v8.0.29
+    RequestXAIToken), so the catalog says device. v7.1 served it as a
+    browser PKCE flow; keeping the "xai" callback name lets start_oauth
+    read an unannounced v7.1 start as browser and keep the paste path."""
+    spec = get_cliproxy_provider("grok")
+    assert spec is not None
+    assert spec.flow == "device"
+    assert spec.callback_provider == "xai"
+    assert "device" in spec.description.lower()
+    assert "7.1.x proxies only" not in spec.description
+
+
+def test_gemini_cli_says_it_is_gone_from_current_proxies():
+    """S4: removed upstream in v7.2.20, so the probe hides it on the pin;
+    the entry stays (v7.1 rollback) but must not read as a live option."""
+    spec = get_cliproxy_provider("gemini-cli")
+    assert spec is not None
+    assert "removed from CLIProxy v7.2.20" in spec.description
+    assert "Antigravity" in spec.description
 
 
 def test_claude_routes_anthropic_root_with_gatekeeper_key():
@@ -95,9 +120,10 @@ def test_grok_routes_openai_v1_responses():
 def test_kimi_and_grok_default_models():
     """kimi-k3 is the user-priority default (newest, 1M context per the
     proxy's live registry; source-audit-verified, no live login yet).
-    grok-4.3 stays default over grok-4.5 until the proxy upgrade (backlog
-    #151): the pinned v7.1.61 deletes grok-4.5's reasoning config before
-    the POST, so it would think invisibly."""
+    grok-4.3 stays default over grok-4.5 until the xai channel is
+    re-verified on the upgraded proxy (backlog #151): v7.1.61 deletes
+    grok-4.5's reasoning config before the POST, so it would think
+    invisibly there."""
     kimi = get_cliproxy_provider("kimi")
     grok = get_cliproxy_provider("grok")
     assert kimi is not None and grok is not None

@@ -11,10 +11,15 @@ desktop and mobile frontends; frontends must not re-derive route shapes.
 The catalog is intentionally a superset of what any one proxy binary serves:
 support is probe-gated at runtime (`CLIProxyManagementClient.probe_providers`
 treats a 404 on the auth-url endpoint as unsupported). Baseline on the pinned
-v7.1.61 binary (2026-06-10): claude, codex, gemini-cli, antigravity, kimi and
-grok respond; qwen and iflow were removed upstream after the v6.9.x line, so
-they have no entries here (re-adding one is a single spec if an older binary
-is ever pinned again).
+v8.0.29 binary (source-checked 2026-10-15; the same on v7.2.159 and v7.3.20):
+claude, codex, antigravity, kimi and grok respond, kimi and grok as device
+flows that announce themselves (`flow: "device"` plus a `user_code` in the
+auth-url answer). gemini-cli was removed upstream in v7.2.20: its auth-url
+404s, so the probe hides it, and `type: gemini` auth files are no longer
+served. The previous pin, v7.1.61 (2026-06-10), still serves all six, with
+grok as a browser flow. qwen and iflow were removed upstream after the v6.9.x
+line, so they have no entries here (re-adding one is a single spec if an
+older binary is ever pinned again).
 """
 
 from __future__ import annotations
@@ -44,6 +49,11 @@ class CLIProxyProviderSpec:
     # OAuth wiring: GET /v0/management/{oauth_endpoint}-auth-url starts the
     # flow; callback_provider is the name POST /oauth-callback's normalizer
     # accepts (None for device flows, which complete server-side by polling).
+    # `flow` is the flow the current pin serves; the flow a STARTED login
+    # actually uses is decided per proxy by start_oauth (a v7.2+ device flow
+    # announces itself; with no announcement a target that has a
+    # callback_provider is a browser flow), so a target whose flow changed
+    # across proxy versions keeps its callback name for the older binary.
     oauth_endpoint: str
     flow: OAuthFlow
     callback_provider: Optional[str]
@@ -171,18 +181,23 @@ CLIPROXY_PROVIDERS: tuple[CLIProxyProviderSpec, ...] = (
         # on a real login's /v1/models).
         model_owner="antigravity",
     ),
+    # Removed upstream in CLIProxy v7.2.20 (gemini-cli-auth-url 404s and
+    # `type: gemini` auth files are no longer served), so on the current pin
+    # the probe reports it unsupported and no login lists for it. Kept for
+    # v7.1.x proxies only; nothing here needs to change when one is retired.
     CLIProxyProviderSpec(
         id="gemini-cli",
         label="Gemini CLI (Google account, legacy)",
         description=(
-            "LEGACY: prefer Antigravity for Gemini (lossless native wire, "
-            "richer model pool). Google Code Assist OAuth with GCP project "
-            "onboarding, kept as a separate-quota fallback for when "
-            "Antigravity is unavailable. Deliberately stays on the proxy's "
-            "OpenAI-compatible /v1 endpoint: the proxy's native inbound for "
-            "this channel destroys ALL thought signatures, so the "
-            "sentinel-stamped compat wire is the least-bad option "
-            "(measured 2026-08-07)."
+            "LEGACY, and removed from CLIProxy v7.2.20 onward: newer proxies "
+            "no longer offer this login, so pick Antigravity for Gemini "
+            "(lossless native wire, richer model pool). On a v7.1 proxy: "
+            "Google Code Assist OAuth with GCP project onboarding, kept as a "
+            "separate-quota fallback for when Antigravity is unavailable. "
+            "Deliberately stays on the proxy's OpenAI-compatible /v1 "
+            "endpoint: the proxy's native inbound for this channel destroys "
+            "ALL thought signatures, so the sentinel-stamped compat wire is "
+            "the least-bad option (measured 2026-08-07)."
         ),
         oauth_endpoint="gemini-cli",
         flow="browser",
@@ -235,22 +250,30 @@ CLIPROXY_PROVIDERS: tuple[CLIProxyProviderSpec, ...] = (
         # field is omitted (the 2026-08 xai channel audit, recorded in
         # shipped/07's 2026-08-07 Kimi/Grok CLIProxy channel treatment entry).
         description=(
-            "xAI OAuth (7.1.x proxies only). Routes as the openai provider "
-            "in responses mode at the proxy /v1 URL, the highest-fidelity "
-            "wire for this channel (reasoning streams and replays)."
+            "xAI device-code login (approve on x.ai, entering the shown "
+            "code if asked; no callback). Routes as the openai provider in "
+            "responses mode at the proxy /v1 URL, the highest-fidelity wire "
+            "for this channel (reasoning streams and replays)."
         ),
         oauth_endpoint="xai",
-        flow="browser",
+        # A device flow from CLIProxy v7.2 (auth_files_provider_oauth.go
+        # RequestXAIToken: the answer carries flow "device", user_code and
+        # expires_in, and the proxy polls xAI itself). v7.1.x served it as a
+        # browser PKCE flow with no flow announcement, which is why the
+        # callback name stays: start_oauth reads an unannounced grok start
+        # as a browser flow, so the paste path keeps working on a v7.1
+        # proxy (rollback) while a v7.2+ start never offers one.
+        flow="device",
         callback_provider="xai",
         nymeria_provider="openai",
         url_shape="v1",
         key_setting="openai_api_key",
         api_mode="responses",
         # grok-4.3: full none/low/medium/high ladder + 1M context + the only
-        # flagship inside the pinned v7.1.61 reasoning allowlist. grok-4.5
-        # stays non-default until the proxy upgrade (backlog #151): v7.1.61
-        # deletes its reasoning config before the POST, so it thinks
-        # invisibly.
+        # flagship inside the v7.1.61 reasoning allowlist. grok-4.5 stays
+        # non-default until the xai channel is re-verified on the v8.0.29
+        # pin (backlog #151): v7.1.61 deletes its reasoning config before
+        # the POST, so it thinks invisibly there.
         default_model="grok-4.3",
         auth_file_provider="xai",
     ),

@@ -2555,11 +2555,15 @@ class CommandBackendClient:
             started = await client.start_oauth(spec)
         except CLIProxyManagementError as error:
             self._cliproxy_raise(error)
+        # Same fields as the /cliproxy/oauth/start route body: the flow the
+        # proxy runs and, for a v7.2+ device flow, the code to show.
         return {
             "provider": spec.id,
-            "flow": spec.flow,
+            "flow": started.get("flow") or spec.flow,
             "url": started["url"],
             "state": started["state"],
+            "user_code": started.get("user_code") or "",
+            "expires_in": started.get("expires_in"),
         }
 
     async def cliproxy_oauth_callback(

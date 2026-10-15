@@ -60,9 +60,16 @@ class CLIProxyOAuthStartRequest(BaseModel):
 
 class CLIProxyOAuthStartResponse(BaseModel):
     provider: str
+    # The flow the proxy runs for this login (decide paste-versus-poll from
+    # this, not the catalog: grok is browser on v7.1, device on v7.2+).
     flow: Literal["browser", "device"]
     url: str
     state: str
+    # Device flows on v7.2+: the code to show the user ("" otherwise; the
+    # url may already embed it) and its lifetime in seconds (None when the
+    # proxy did not report one).
+    user_code: str = ""
+    expires_in: Optional[int] = None
 
 
 class CLIProxyOAuthCallbackRequest(BaseModel):

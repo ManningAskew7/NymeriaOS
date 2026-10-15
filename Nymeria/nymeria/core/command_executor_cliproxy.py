@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import parse_qs, urlparse
@@ -73,19 +74,21 @@ class CliproxyCommandsMixin:
     # either a catalog target id (start the chain at the target step) or a
     # reserved step token dispatched by the form the previous step
     # returned. In-flight state (the proxy's pending-session token, the
-    # auth URL, the cached model list) lives in ``core.provider_setup``'s
-    # parallel store with the same sliding 10-minute TTL, which also
-    # matches the proxy's own OAuth session lifetime.
+    # auth URL, a device flow's user code, the cached model list) lives in
+    # ``core.provider_setup``'s parallel store with the same sliding
+    # 10-minute TTL (v7.1's OAuth session lifetime; v7.2+ sessions live 30
+    # minutes, and each step re-arms the store's window).
     #
-    # INVARIANT (the confirm-on-ok rule): a polled "ok" from the proxy
-    # proves nothing (it answers ok for unknown/expired sessions), so
-    # every completion check goes through the server-side confirmed
-    # status (``cliproxy_oauth_status``), which verifies an active auth
-    # file exists before reporting ok AND refuses a paste-less ok on a
-    # session old enough to have expired (the relogin trap; the session
-    # ledger + guard live in ``cliproxy/management_client.py``, stamped
-    # inside the client's start_oauth/oauth_callback, so every surface
-    # shares one predicate).
+    # INVARIANT (the confirm-on-ok rule): the proxy's polled status never
+    # proves a login on its own (v7.1 answers ok for unknown/expired
+    # sessions; v7.2+ answers "unknown or expired state" for a login that
+    # landed a minute ago), so every completion check goes through the
+    # server-side confirmed status (``cliproxy_oauth_status``), which
+    # verifies an active auth file exists before reporting ok AND refuses
+    # an answer on a paste-less session old enough to have expired (the
+    # relogin trap; the session ledger + guard live in
+    # ``cliproxy/management_client.py``, stamped inside the client's
+    # start_oauth/oauth_callback, so every surface shares one predicate).
 
     _CLIPROXY_URL_SHAPES = {
         "root": "proxy root URL",
@@ -477,11 +480,21 @@ class CliproxyCommandsMixin:
                 f"Could not start the {spec.label} login: "
                 + self._cliproxy_error_detail(error)
             )
+        expires_in = started.get("expires_in")
         updated = setup_store.update_cliproxy_login(
             self.user_id,
             oauth_state=str(started.get("state") or ""),
             auth_url=str(started.get("url") or ""),
             flow=str(started.get("flow") or spec.flow),
+            # Always written, so a restart never re-shows a previous code.
+            user_code=str(started.get("user_code") or "").strip(),
+            # Keep the chain alive as long as the printed code is valid
+            # (capped at the proxy's 30-minute session life).
+            login_deadline=(
+                time.monotonic() + min(float(expires_in), 1800.0)
+                if isinstance(expires_in, (int, float)) and expires_in > 0
+                else 0.0
+            ),
         )
         if updated is None:
             return self._CLIPROXY_GONE
@@ -511,6 +524,8 @@ class CliproxyCommandsMixin:
         paste/check re-rails leave it False: there the rail was printed one
         step ago and only the delta is news.
         """
+        from ..cliproxy.management_client import device_code_instruction
+
         lines = [f"Log in to {spec.label}: open this URL in a browser."]
         lines.append(pending.auth_url or "(no auth URL; restart the login)")
         hint = self._cliproxy_tunnel_hint(pending.auth_url)
@@ -518,6 +533,9 @@ class CliproxyCommandsMixin:
             lines.append(hint)
         device = (pending.flow or spec.flow) == "device"
         if device:
+            code_line = device_code_instruction(pending.user_code)
+            if code_line:
+                lines.append(code_line)
             lines.append(
                 "Approve the login there, then: /provider cliproxy check"
             )

@@ -40,8 +40,11 @@ class FakeManagementClient:
     auth_files: list[dict[str, Any]] = []
     knobs: dict[str, Any] = {}
     raise_on_probe: Optional[Exception] = None
-    start_result: dict[str, str] = {"url": "https://auth.example/x", "state": "s1"}
-    status_result: str = "wait"
+    start_result: dict[str, Any] = {"url": "https://auth.example/x", "state": "s1"}
+    # A bare status, or a (status, proxy error text) pair.
+    status_result: Any = "wait"
+    # v7.1 semantics (an unknown state answers ok) unless a test says v7.2+.
+    unknown_state_ok: bool = True
 
     def __init__(self, base_url: str, secret: str, **kwargs: Any) -> None:
         self.base_url = base_url.rstrip("/")
@@ -71,8 +74,17 @@ class FakeManagementClient:
         self.calls.append(("oauth_callback", (spec.id, redirect_url, code, state)))
 
     async def auth_status(self, state):
+        status, _error = await self.auth_status_detail(state)
+        return status
+
+    async def auth_status_detail(self, state):
         self.calls.append(("auth_status", state))
-        return FakeManagementClient.status_result
+        result = FakeManagementClient.status_result
+        return result if isinstance(result, tuple) else (result, "")
+
+    async def unknown_state_answers_ok(self):
+        self.calls.append(("unknown_state_answers_ok", None))
+        return FakeManagementClient.unknown_state_ok
 
     async def ensure_tool_prefix_disabled(self, name):
         self.calls.append(("ensure_tool_prefix_disabled", name))
@@ -125,7 +137,9 @@ def _reset_fake_client(monkeypatch):
     FakeManagementClient.auth_files = []
     FakeManagementClient.knobs = {}
     FakeManagementClient.raise_on_probe = None
+    FakeManagementClient.start_result = {"url": "https://auth.example/x", "state": "s1"}
     FakeManagementClient.status_result = "wait"
+    FakeManagementClient.unknown_state_ok = True
     monkeypatch.setattr(
         cliproxy_router_module, "CLIProxyManagementClient", FakeManagementClient
     )
@@ -241,7 +255,52 @@ def test_oauth_start_returns_flow_and_state():
         "flow": "browser",
         "url": "https://auth.example/x",
         "state": "s1",
+        "user_code": "",
+        "expires_in": None,
     }
+
+
+def test_oauth_start_carries_a_device_flows_code_and_lifetime():
+    """S3: a v7.2+ xAI start is a device flow; the code and its lifetime
+    reach the REST client (the desktop decides paste-versus-poll from flow)."""
+    FakeManagementClient.start_result = {
+        "url": "https://accounts.x.ai/device?user_code=WXYZ-1234",
+        "state": "xai-1",
+        "flow": "device",
+        "user_code": "WXYZ-1234",
+        "expires_in": 1800,
+    }
+    client, _, _ = make_app()
+    payload = client.post(
+        "/cliproxy/oauth/start", json={"provider": "grok"}
+    ).json()
+    assert payload == {
+        "provider": "grok",
+        "flow": "device",
+        "url": "https://accounts.x.ai/device?user_code=WXYZ-1234",
+        "state": "xai-1",
+        "user_code": "WXYZ-1234",
+        "expires_in": 1800,
+    }
+
+
+def test_oauth_start_reports_the_proxys_flow_not_the_catalogs():
+    """A v7.1 proxy still serves grok as a browser flow: the start answer
+    (not the catalog's device default) must reach the client, or it would
+    hide the paste box the login needs."""
+    FakeManagementClient.start_result = {
+        "url": "https://auth.x.ai/authorize?state=s1",
+        "state": "s1",
+        "flow": "browser",
+        "user_code": "",
+        "expires_in": None,
+    }
+    client, _, _ = make_app()
+    payload = client.post(
+        "/cliproxy/oauth/start", json={"provider": "grok"}
+    ).json()
+    assert payload["flow"] == "browser"
+    assert payload["user_code"] == ""
 
 
 def test_oauth_start_gates_unsupported_provider():
@@ -360,6 +419,91 @@ def test_oauth_status_refuses_stale_session_ok_via_the_ledger():
             True,
             True,
         )
+        payload = client.get(
+            "/cliproxy/oauth/status", params={"state": "s1", "provider": "claude"}
+        ).json()
+        assert payload == {"status": "ok", "detail": "max@x.io"}
+    finally:
+        management_client._oauth_session_ledger.clear()
+
+
+def test_oauth_status_v72_unknown_state_confirms_a_landed_login():
+    """S2: on v7.2+ a login polled more than a minute after it landed reads
+    as "unknown or expired state". The route must confirm it from the auth
+    files (and run the Claude fixup), not report a failed login."""
+    FakeManagementClient.status_result = ("error", "unknown or expired state")
+    FakeManagementClient.auth_files = [
+        {"name": "claude-a.json", "provider": "claude", "email": "max@x.io"},
+    ]
+    client, _, _ = make_app()
+    payload = client.get(
+        "/cliproxy/oauth/status", params={"state": "s1", "provider": "claude"}
+    ).json()
+    assert payload == {"status": "ok", "detail": "max@x.io"}
+    fixups = [
+        call
+        for instance in FakeManagementClient.instances
+        for call in instance.calls
+        if call[0] == "ensure_tool_prefix_disabled"
+    ]
+    assert fixups == [("ensure_tool_prefix_disabled", "claude-a.json")]
+
+    # Nothing landed: an error that names the proxy's answer, no fixup.
+    FakeManagementClient.auth_files = []
+    payload = client.get(
+        "/cliproxy/oauth/status", params={"state": "s1", "provider": "claude"}
+    ).json()
+    assert payload["status"] == "error"
+    assert "unknown or expired state" in payload["detail"]
+    assert "no active Claude" in payload["detail"]
+
+
+def test_oauth_status_surfaces_the_proxys_failure_text():
+    """A real login failure carries the proxy's own reason, never the
+    auth-file confirm (a pre-existing login must not mask it)."""
+    FakeManagementClient.status_result = (
+        "error",
+        "Authentication failed: device code expired",
+    )
+    FakeManagementClient.auth_files = [
+        {"name": "claude-a.json", "provider": "claude", "email": "max@x.io"},
+    ]
+    client, _, _ = make_app()
+    payload = client.get(
+        "/cliproxy/oauth/status", params={"state": "s1", "provider": "claude"}
+    ).json()
+    assert payload == {
+        "status": "error",
+        "detail": "The proxy reported: Authentication failed: device code expired.",
+    }
+
+    # Without a provider the bare status still carries the proxy's text.
+    payload = client.get("/cliproxy/oauth/status", params={"state": "s1"}).json()
+    assert payload == {
+        "status": "error",
+        "detail": "Authentication failed: device code expired",
+    }
+
+
+def test_oauth_status_old_ok_is_trusted_on_a_proxy_without_the_ok_trap():
+    """The v7.1 ok-guard must not refuse a v7.2+ ok: there an ok is a real
+    completion at any session age (device codes run 30 minutes)."""
+    import time as time_module
+
+    from nymeria.cliproxy import management_client
+
+    FakeManagementClient.status_result = "ok"
+    FakeManagementClient.unknown_state_ok = False
+    FakeManagementClient.auth_files = [
+        {"name": "claude-a.json", "provider": "claude", "email": "max@x.io"},
+    ]
+    client, _, _ = make_app()
+    management_client._oauth_session_ledger["s1"] = (
+        time_module.monotonic() - management_client.SESSION_OK_GUARD_SECONDS - 60,
+        False,
+        True,
+    )
+    try:
         payload = client.get(
             "/cliproxy/oauth/status", params={"state": "s1", "provider": "claude"}
         ).json()

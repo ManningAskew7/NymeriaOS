@@ -10,6 +10,7 @@ tree.
 
 from __future__ import annotations
 
+import re
 import secrets
 import shlex
 import subprocess
@@ -28,13 +29,23 @@ from ..subprocess_env import (
 from .environment import docker_available
 
 # Digest-pinned: floating tags can be reassigned upstream and the cloak gate
-# changed once already (v6.9.0 -> v6.9.36). v7.1.61 is the verified baseline
-# (the cloak smoke test, Nymeria/tools/check_cliproxy_cloak.py, plus a check of
-# the management OAuth endpoints).
+# has moved twice (v6.9.0 -> v6.9.36, then from v7.2 any caller that is not a
+# confirmed native Claude Code client is cloaked). v8.0.29 is the baseline
+# (source-audited 2026-10-15 for the Claude route and every management route
+# Nymeria calls; re-verify with Nymeria/tools/check_cliproxy_cloak.py). Unlike
+# v7.1.61 it forwards Claude 5-family thinking blocks instead of dropping them,
+# but it is only correct for Nymeria with the cloak keys the generated
+# config.yaml writes below.
 CLIPROXY_PINNED_IMAGE = (
-    "eceasy/cli-proxy-api:v7.1.61@sha256:"
-    "bee212f92a6860d58bcbd587047e1b33713282dd0dbb79c43c299651084714f1"
+    "eceasy/cli-proxy-api:v8.0.29@sha256:"
+    "b98590c932e2a372e61d53e175a3abe4e8a22118667b2de3ad71514cbf1e3eb6"
 )
+
+# Matches a gatekeeper entry in config.yaml however the YAML is quoted: the
+# generator writes `- "cpx-..."`, but a config the proxy re-saved (a knob
+# write, or the control panel moving it to the v8 layout under `access:`)
+# may carry it single-quoted or bare.
+_GATEKEEPER_LINE = re.compile(r"""^-\s+(["']?)(cpx-[^"'\s#]+)\1\s*(?:#.*)?$""")
 
 # Host port for a generated deployment (container always listens on 8317).
 CLIPROXY_HOST_PORT = 8318
@@ -78,9 +89,9 @@ def read_existing_secrets(directory: Path) -> tuple[str | None, str | None]:
         pass
     try:
         for line in (directory / "config.yaml").read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped.startswith('- "cpx-'):
-                gatekeeper = stripped[len('- "'):].rstrip('"')
+            match = _GATEKEEPER_LINE.match(line.strip())
+            if match:
+                gatekeeper = match.group(2)
                 break
     except OSError:
         # Same: a missing config.yaml just means nothing to reuse.
@@ -126,6 +137,18 @@ def generate_cliproxy_deployment(
         f'  - "{gatekeeper_key}"',
         "",
         "request-retry: 1",
+        "",
+        "# Keep Nymeria's Claude requests UNCLOAKED. From v7.2 the proxy cloaks",
+        "# every OAuth caller that is not a confirmed native Claude Code client:",
+        "# it rewrites the system prompt and billing block, renames every tool",
+        "# and injects context management. Nymeria sends its own billing",
+        "# fingerprint and must reach Anthropic as sent.",
+        "disable-claude-cloak-mode: true",
+        "",
+        "# Serve real model ids on the Claude-format /v1/models list (v7.2+",
+        "# otherwise disguises every non-Claude id there).",
+        "claude-code:",
+        "  disable-cloaking-model-list: true",
         "",
         "# Management API (/v0/management). The proxy bcrypt-hashes secret-key",
         f"# on first start; the plaintext lives in {MANAGEMENT_SECRET_FILENAME} (0600).",

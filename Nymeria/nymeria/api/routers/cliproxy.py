@@ -284,14 +284,13 @@ async def confirmed_oauth_status(
     Thin wrapper over the ONE confirm-on-ok implementation
     (`management_client.confirm_login_landed`); this layer resolves the
     provider spec and runs the Claude post-login fixup on a confirmed ok.
-    Without a known provider the bare (unconfirmable) status is returned.
+    Without a known provider the bare (unconfirmable) status is returned,
+    with the proxy's own error text as detail.
     """
     spec = get_cliproxy_provider(provider) if provider else None
     if spec is None:
-        status = await client.auth_status(state)
-        if status not in ("wait", "ok", "error"):
-            status = "error"
-        return status, ""
+        status, error = await client.auth_status_detail(state)
+        return status, error if status == "error" else ""
     status, detail = await confirm_login_landed(client, state, spec)
     if status == "ok" and spec.id == "claude":
         await _fixup_claude_auth_files(client)
@@ -583,11 +582,16 @@ def create_cliproxy_router(
             )
         except CLIProxyManagementError as error:
             raise _raise_for(error) from error
+        # The flow the proxy runs (it can differ from the catalog's across
+        # proxy versions; clients choose paste-versus-poll from this) and,
+        # for a v7.2+ device flow, the code the user may have to enter.
         return CLIProxyOAuthStartResponse(
             provider=spec.id,
-            flow=spec.flow,
+            flow=started.get("flow") or spec.flow,
             url=started["url"],
             state=started["state"],
+            user_code=started.get("user_code") or "",
+            expires_in=started.get("expires_in"),
         )
 
     @router.post("/oauth/callback")
@@ -622,9 +626,10 @@ def create_cliproxy_router(
         """Poll a pending login: confirm-on-ok + the Claude post-login fixup.
 
         With a provider, ok means an active auth file was VERIFIED (detail
-        carries the account label); a bare proxy ok with no auth file comes
-        back as error with the explanation (the proxy answers ok for unknown
-        or expired sessions).
+        carries the account label); a proxy answer that cannot prove the
+        login (a v7.1 ok, a v7.2+ "unknown or expired state") with no auth
+        file comes back as error with the explanation, and a real login
+        failure as error with the proxy's own text.
         """
         client = _client_or_400()
         try:

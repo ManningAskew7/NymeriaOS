@@ -6,9 +6,10 @@ complete OAuth, resolve the cpx- gatekeeper key. The pure parts live here so
 the headless path never imports Textual; the step module re-imports them.
 
 The management client never retries 401/403 (the proxy bans an IP after 5 bad
-attempts), and the proxy's `/get-auth-status` answers "ok" for unknown or
-expired sessions, so a completed login must always be confirmed against
-`list_auth_files` before it is trusted.
+attempts), and the proxy's `/get-auth-status` never proves a login on its own
+(v7.1 answers "ok" for unknown or expired sessions; v7.2+ forgets a completed
+one after a minute), so every login is confirmed against `list_auth_files`
+through `confirm_login_landed` before it is trusted.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Optional
 
 from rich.console import Console
 from rich.markup import escape
@@ -33,6 +35,7 @@ from ..cliproxy.management_client import (
     CLIProxyManagementError,
     CLIProxyUnreachable,
     CLIProxyUnsupported,
+    SESSION_EXPIRY_GUARD_SECONDS,
     SESSION_OK_GUARD_SECONDS,
     active_login_entry,
     present_login_entry,
@@ -41,6 +44,7 @@ from ..cliproxy.management_client import (
     import_auth_file,
     login_account_label,
     resolve_or_mint_gatekeeper,
+    device_code_instruction,
 )
 from .environment import browser_launch_blocked_reason
 from .state import WizardState
@@ -48,11 +52,28 @@ from .state import WizardState
 logger = logging.getLogger(__name__)
 
 LOGIN_POLL_INTERVAL_SECONDS = 2.0
-# Poll no longer than the management client trusts a paste-less "ok"
-# (SESSION_OK_GUARD_SECONDS): past that the confirm can only answer a
-# relogin with the stale-session refusal, so the loop ends on the neutral
-# session-expired message instead of an accusatory error.
+# Poll no longer than the management client trusts a paste-less "ok" from a
+# v7.1 proxy (SESSION_OK_GUARD_SECONDS): past that the confirm can only
+# answer a relogin with the stale-session refusal, so the loop ends on the
+# neutral session-expired message instead of an accusatory error.
 LOGIN_TIMEOUT_SECONDS = SESSION_OK_GUARD_SECONDS
+# Ceiling for a start that reports its own lifetime (a v7.2+ device code,
+# up to 30 minutes for xAI): such a start proves a v7.2+ proxy, whose
+# sessions live that long, so polling may follow the code's lifetime, but
+# never past the expiry guard window.
+DEVICE_LOGIN_TIMEOUT_CAP_SECONDS = SESSION_EXPIRY_GUARD_SECONDS
+
+
+def login_timeout_seconds(expires_in: Optional[int]) -> float:
+    """How long to poll a started login (start_oauth's ``expires_in``)
+    before calling it expired.
+
+    The code's own lifetime when the proxy reported one (capped), else
+    LOGIN_TIMEOUT_SECONDS. Read at call time so tests can shrink it.
+    """
+    if expires_in and expires_in > 0:
+        return float(min(expires_in, DEVICE_LOGIN_TIMEOUT_CAP_SECONDS))
+    return LOGIN_TIMEOUT_SECONDS
 
 
 def _browser_launch_blocked() -> bool:
@@ -284,9 +305,10 @@ async def _login_console(
     """Complete the OAuth login from a plain terminal (no TUI).
 
     Prints the login URL; browser flows read an optionally pasted redirect URL
-    from stdin (the headless-host path), device flows only poll. Login state
-    is confirmed against the auth-file list because the proxy's status
-    endpoint answers ok for unknown or expired sessions.
+    from stdin (the headless-host path), device flows print the user code and
+    only poll. Which of the two is the proxy's call (start_oauth's flow), not
+    the catalog's. Login state is confirmed against the auth-file list
+    (confirm_login_landed) because the status endpoint alone proves nothing.
     """
     try:
         files = await client.list_auth_files()
@@ -321,9 +343,11 @@ async def _login_console(
     try:
         started = await client.start_oauth(spec)
     except CLIProxyUnsupported:
+        # No "upgrade the proxy" advice: the one target a current proxy
+        # lacks (gemini-cli) was removed upstream, so newer is not the fix.
         console.print(
-            f"[red]This proxy build does not support {spec.label}; pick "
-            "another subscription or upgrade the proxy.[/red]"
+            f"[red]This proxy build does not offer a {spec.label} login; "
+            "pick another subscription.[/red]"
         )
         return False
     except CLIProxyManagementError as exc:
@@ -333,7 +357,10 @@ async def _login_console(
     console.print("\nOpen this URL to approve the login:")
     console.print(started["url"], markup=False, soft_wrap=True)
     pasted_lines: "queue.Queue[str] | None" = None
-    if spec.flow == "device":
+    if (started.get("flow") or spec.flow) == "device":
+        code_line = device_code_instruction(started.get("user_code"))
+        if code_line:
+            console.print(code_line, markup=False)
         console.print(
             "Open the link above on any device and approve the login; setup "
             "polls until it completes."
@@ -351,7 +378,7 @@ async def _login_console(
         )
         pasted_lines = _start_paste_reader()
 
-    deadline = time.monotonic() + LOGIN_TIMEOUT_SECONDS
+    deadline = time.monotonic() + login_timeout_seconds(started.get("expires_in"))
     while time.monotonic() < deadline:
         if pasted_lines is not None:
             pasted = ""
@@ -584,12 +611,15 @@ def prepare_headless_cliproxy(
 
 
 __all__ = [
+    "DEVICE_LOGIN_TIMEOUT_CAP_SECONDS",
     "LOGIN_POLL_INTERVAL_SECONDS",
     "LOGIN_TIMEOUT_SECONDS",
     "active_login_entry",
+    "device_code_instruction",
     "ensure_claude_tool_prefix_disabled",
     "ensure_gatekeeper_key",
     "login_account_label",
+    "login_timeout_seconds",
     "make_management_client",
     "management_credentials",
     "prepare_headless_cliproxy",

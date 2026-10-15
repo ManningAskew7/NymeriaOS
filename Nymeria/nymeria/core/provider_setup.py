@@ -137,6 +137,8 @@ class PendingCliproxyLogin:
     oauth_state: str = ""
     auth_url: str = ""
     flow: str = "browser"
+    # A v7.2+ device flow's code, re-shown on every render of the login rail.
+    user_code: str = ""
     # Session age and callback delivery are NOT tracked here: the
     # stale-session guard (the relogin trap) lives in the management
     # client's in-process session ledger
@@ -157,11 +159,20 @@ class PendingCliproxyLogin:
     model_custom: bool = False
     model_options: list[dict[str, object]] | None = None
     models_note: str = ""
+    # Monotonic deadline of a device flow's code (start_oauth's
+    # ``expires_in``): the record's sliding expiry never falls before it, so
+    # a user who approves after PENDING_SETUP_TTL_SECONDS idle can still
+    # check. Holds no secret, so the longer life costs nothing.
+    login_deadline: float = 0.0
     expires_at: float = field(default=0.0)
 
     def __post_init__(self) -> None:
         if not self.expires_at:
             self.expires_at = time.monotonic() + PENDING_SETUP_TTL_SECONDS
+
+
+def _cliproxy_expiry(record: "PendingCliproxyLogin", now: float) -> float:
+    return max(now + PENDING_SETUP_TTL_SECONDS, record.login_deadline)
 
 
 _pending_cliproxy: dict[str, PendingCliproxyLogin] = {}
@@ -189,7 +200,7 @@ def get_cliproxy_login(user_id: str) -> PendingCliproxyLogin | None:
         _purge_expired_cliproxy_locked(now)
         record = _pending_cliproxy.get(str(user_id))
         if record is not None:
-            record.expires_at = now + PENDING_SETUP_TTL_SECONDS
+            record.expires_at = _cliproxy_expiry(record, now)
         return record
 
 
@@ -207,7 +218,7 @@ def update_cliproxy_login(
             if not hasattr(record, name):
                 raise AttributeError(f"Unknown pending-login field: {name}")
             setattr(record, name, value)
-        record.expires_at = now + PENDING_SETUP_TTL_SECONDS
+        record.expires_at = _cliproxy_expiry(record, now)
         return record
 
 

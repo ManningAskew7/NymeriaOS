@@ -1698,3 +1698,366 @@ def test_the_credential_check_does_not_load_the_ml_stack():
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --- CLIProxy v8.0.29 pin: deployment, device flows, new status semantics ----
+# S1: the generated deployment pins v8.0.29 and writes the cloak keys in the
+# legacy layout (v8 maps it, internal/config/config_v8.go). S2: v7.2+ answers
+# "unknown or expired state" for a login polled a minute after it landed.
+# S3: xAI is a device flow whose start carries user_code and expires_in.
+# S4: gemini-cli is gone upstream, so its start is unsupported.
+
+_V8_PIN = (
+    "eceasy/cli-proxy-api:v8.0.29@sha256:"
+    "b98590c932e2a372e61d53e175a3abe4e8a22118667b2de3ad71514cbf1e3eb6"
+)
+# Every top-level key the generator may write, each one a legacy spelling
+# v8.0.29 maps (config_v8.go buildV8Paths prefixes / v8Aliases); a key
+# outside this set needs re-checking against that table before it ships.
+_V8_MAPPED_LEGACY_KEYS = {
+    "host", "port", "auth-dir", "api-keys", "request-retry",
+    "remote-management", "disable-claude-cloak-mode", "claude-code",
+}
+
+_GROK_DEVICE_START = {
+    "url": "https://accounts.x.ai/device?user_code=WXYZ-1234",
+    "state": "xai-1700000000",
+    "flow": "device",
+    "user_code": "WXYZ-1234",
+    "expires_in": 1800,
+}
+_GROK_ARGS = [
+    "--auth-method", "cliproxy_oauth", "--cliproxy-provider", "grok",
+    "--cliproxy-management-url", "http://localhost:8318",
+    "--cliproxy-management-key", "cpm-secret",
+    "--cliproxy-gatekeeper-key", "cpx-gate",
+    "--cliproxy-login", "--hosting", "local", "--non-interactive",
+]
+
+
+def test_generated_deployment_pins_v8_and_stays_uncloaked(tmp_path):
+    import yaml
+
+    from nymeria.setup.cliproxy_deploy import (
+        CLIPROXY_PINNED_IMAGE,
+        generate_cliproxy_deployment,
+    )
+
+    assert CLIPROXY_PINNED_IMAGE == _V8_PIN
+    generate_cliproxy_deployment(
+        tmp_path / "cliproxy",
+        management_secret="cpm-test",
+        gatekeeper_key="cpx-test",
+    )
+    compose = yaml.safe_load(
+        (tmp_path / "cliproxy" / "docker-compose.yml").read_text()
+    )
+    assert compose["services"]["cli-proxy-api"]["image"] == _V8_PIN
+    config = yaml.safe_load((tmp_path / "cliproxy" / "config.yaml").read_text())
+    # Uncloaked (v7.2+ cloaks every non-native OAuth caller by default) and
+    # real model ids on the Claude-format list, at the legacy paths v8 maps
+    # to upstream.claude.*; the booleans must be real YAML true.
+    assert config["disable-claude-cloak-mode"] is True
+    assert config["claude-code"] == {"disable-cloaking-model-list": True}
+    assert set(config) <= _V8_MAPPED_LEGACY_KEYS, set(config) - _V8_MAPPED_LEGACY_KEYS
+    # Never the v8 layout: it is what v7.1 cannot read on a rollback.
+    assert "config-version" not in config and "upstream" not in config
+    assert config["api-keys"] == ["cpx-test"]
+    assert config["remote-management"] == {
+        "secret-key": "cpm-test",
+        "allow-remote": True,
+        "disable-control-panel": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '  - "cpx-original"',
+        "  - 'cpx-original'",
+        "  - cpx-original",
+        "    - cpx-original  # re-saved by the proxy",
+    ],
+)
+def test_read_existing_secrets_survives_a_proxy_resave(tmp_path, line):
+    """The proxy re-renders config.yaml on a knob write or a control-panel
+    save (on v8 possibly into the `access:` layout), which can drop the
+    quotes; a re-run must still recover the gatekeeper, or it mints a new
+    one and every other client of the old key breaks."""
+    from nymeria.setup.cliproxy_deploy import read_existing_secrets
+
+    directory = tmp_path / "cliproxy"
+    directory.mkdir()
+    (directory / "MANAGEMENT_SECRET.txt").write_text("# note\ncpm-original\n")
+    (directory / "config.yaml").write_text(
+        "access:\n  api-keys:\n" + line + "\nport: 8317\n"
+    )
+    assert read_existing_secrets(directory) == ("cpm-original", "cpx-original")
+
+
+def test_read_existing_secrets_ignores_non_gatekeeper_entries(tmp_path):
+    from nymeria.setup.cliproxy_deploy import read_existing_secrets
+
+    directory = tmp_path / "cliproxy"
+    directory.mkdir()
+    (directory / "config.yaml").write_text(
+        "api-keys:\n  - sk-real-vendor-key\n  - \"cpx-x\" trailing junk\n"
+        "# - cpx-commented-out\n"
+    )
+    assert read_existing_secrets(directory) == (None, None)
+
+
+def test_login_timeout_follows_a_reported_code_lifetime_with_a_cap():
+    from nymeria.setup import cliproxy_login as login_mod
+
+    assert login_mod.login_timeout_seconds(600) == 600.0
+    # Never past the v7.2+ session window (the expiry guard).
+    assert login_mod.login_timeout_seconds(1800) == (
+        login_mod.DEVICE_LOGIN_TIMEOUT_CAP_SECONDS
+    )
+    assert login_mod.DEVICE_LOGIN_TIMEOUT_CAP_SECONDS < 1800
+    for expires_in in (None, 0, -30):
+        assert login_mod.login_timeout_seconds(expires_in) == (
+            login_mod.LOGIN_TIMEOUT_SECONDS
+        )
+
+
+def test_console_grok_device_login_shows_the_code_and_lands_late(
+    monkeypatch, tmp_path, capsys
+):
+    """S3 + S2 together on the headless path: the code is printed, stdin is
+    never read, and a poll that only sees v7.2+'s unknown-state answer
+    still confirms the login from the auth files."""
+    from nymeria.setup import cliproxy_login as cliproxy_login_mod
+
+    _stub_llm(monkeypatch)
+    fake = _fake_cliproxy_client(
+        monkeypatch,
+        auth_files=[],
+        start_result=_GROK_DEVICE_START,
+        status_script=["wait", ("error", "unknown or expired state")],
+        login_lands=_active_auth("xai", account="grok@example.com"),
+    )
+    monkeypatch.setattr(
+        cliproxy_login_mod, "_start_paste_reader",
+        lambda: pytest.fail("device flows must not read stdin"),
+    )
+    monkeypatch.setattr(cliproxy_login_mod, "LOGIN_POLL_INTERVAL_SECONDS", 0.01)
+
+    rc = setup_main(_GROK_ARGS + ["--root", str(tmp_path / "init")])
+    out = " ".join(capsys.readouterr().out.split())
+    assert rc == 0
+    assert "Code to enter if the page asks for one: WXYZ-1234" in out
+    assert "Logged in to Grok" in out and "grok@example.com" in out
+    assert not any(call[0] == "oauth_callback" for call in fake.calls)
+
+
+def test_console_device_login_polls_for_the_codes_lifetime(
+    monkeypatch, tmp_path, capsys
+):
+    """A start that reports expires_in is a v7.2+ device code: polling
+    follows that lifetime rather than v7.1's nine-minute window (zeroed
+    here, so only the reported lifetime lets the login finish)."""
+    from nymeria.setup import cliproxy_login as cliproxy_login_mod
+
+    _stub_llm(monkeypatch)
+    _fake_cliproxy_client(
+        monkeypatch,
+        auth_files=[],
+        start_result={**_GROK_DEVICE_START, "expires_in": 30},
+        status_script=["wait", "wait", "ok"],
+        login_lands=_active_auth("xai", account="grok@example.com"),
+    )
+    monkeypatch.setattr(cliproxy_login_mod, "LOGIN_POLL_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(cliproxy_login_mod, "LOGIN_TIMEOUT_SECONDS", 0.0)
+
+    rc = setup_main(_GROK_ARGS + ["--root", str(tmp_path / "init")])
+    out = " ".join(capsys.readouterr().out.split())
+    assert rc == 0, out
+    assert "Logged in to Grok" in out
+
+
+def test_console_grok_on_a_v71_proxy_keeps_the_paste_path(
+    monkeypatch, tmp_path, capsys
+):
+    """v7.1 served grok as a browser flow: the start's flow (not the
+    catalog's device default) decides, so the paste reader runs and the
+    pasted redirect reaches the proxy."""
+    import queue as queue_mod
+
+    from nymeria.setup import cliproxy_login as cliproxy_login_mod
+
+    _stub_llm(monkeypatch)
+    fake = _fake_cliproxy_client(
+        monkeypatch,
+        auth_files=[],
+        start_result={
+            "url": "https://auth.x.ai/authorize?state=s1",
+            "state": "s1",
+            "flow": "browser",
+            "user_code": "",
+            "expires_in": None,
+        },
+        status_script=["wait", "ok"],
+        login_lands=_active_auth("xai", account="grok@example.com"),
+    )
+    pasted = queue_mod.Queue()
+    pasted.put("http://127.0.0.1:56121/callback?code=abc&state=s1")
+    monkeypatch.setattr(cliproxy_login_mod, "_start_paste_reader", lambda: pasted)
+    monkeypatch.setattr(cliproxy_login_mod, "_browser_launch_blocked", lambda: True)
+    monkeypatch.setattr(cliproxy_login_mod, "LOGIN_POLL_INTERVAL_SECONDS", 0.01)
+
+    rc = setup_main(_GROK_ARGS + ["--root", str(tmp_path / "init")])
+    assert rc == 0
+    callbacks = [call for call in fake.calls if call[0] == "oauth_callback"]
+    assert callbacks == [
+        ("oauth_callback", ("grok", "http://127.0.0.1:56121/callback?code=abc&state=s1"))
+    ]
+    assert "Code to enter" not in capsys.readouterr().out
+
+
+def test_console_login_reports_the_proxys_failure_text(
+    monkeypatch, tmp_path, capsys
+):
+    from nymeria.setup import cliproxy_login as cliproxy_login_mod
+
+    _stub_llm(monkeypatch)
+    _fake_cliproxy_client(
+        monkeypatch,
+        auth_files=[],
+        start_result=_GROK_DEVICE_START,
+        status_script=[("error", "Authentication failed: expired_token")],
+        # Even a file landing must not turn the reported failure into a
+        # success (the confirm never consults the list for a real failure).
+        login_lands=_active_auth("xai", account="grok@example.com"),
+    )
+    monkeypatch.setattr(cliproxy_login_mod, "LOGIN_POLL_INTERVAL_SECONDS", 0.01)
+
+    rc = setup_main(_GROK_ARGS + ["--root", str(tmp_path / "init")])
+    out = " ".join(capsys.readouterr().out.split())
+    assert rc == 2
+    assert "The proxy reported: Authentication failed: expired_token." in out
+    assert "Logged in" not in out
+
+
+def test_console_login_for_a_removed_target_does_not_advise_upgrading(
+    monkeypatch, tmp_path, capsys
+):
+    """S4: gemini-cli's auth-url 404s on v7.2.20+, so start_oauth raises
+    CLIProxyUnsupported; "upgrade the proxy" would be wrong advice there."""
+    from nymeria.cliproxy.management_client import CLIProxyUnsupported
+
+    from _setup_wizard_helpers import _FakeCLIProxyClient  # type: ignore[import-not-found]
+
+    _stub_llm(monkeypatch)
+    _fake_cliproxy_client(monkeypatch, auth_files=[])
+
+    async def unsupported(self, spec, *, project_id=None):
+        raise CLIProxyUnsupported(f"the pinned CLIProxy binary does not support {spec.id} OAuth")
+
+    monkeypatch.setattr(_FakeCLIProxyClient, "start_oauth", unsupported)
+    args = list(_GROK_ARGS)
+    args[args.index("grok")] = "gemini-cli"
+    rc = setup_main(args + ["--root", str(tmp_path / "init")])
+    out = " ".join(capsys.readouterr().out.split())
+    assert rc == 2
+    assert "does not offer a Gemini CLI" in out
+    assert "upgrade" not in out.lower()
+
+
+def _drive_grok_wizard_login(monkeypatch, *, start_result, status_script, paste=""):
+    """Run the TUI login step for grok; returns (status, url_block,
+    paste_visible, fake class, error line)."""
+    import asyncio
+
+    from textual.widgets import Input, Static
+
+    from nymeria.onboarding import ProviderAuthMethod
+    from nymeria.setup.app import SetupWizardApp
+    from nymeria.setup.state import WizardState
+    from nymeria.setup.steps import cliproxy as cliproxy_steps
+
+    fake = _fake_cliproxy_client(
+        monkeypatch,
+        knobs={"api-keys": ["cpx-existing"]},
+        auth_files=[],
+        start_result=start_result,
+        status_script=status_script,
+        login_lands=_active_auth("xai", account="grok@example.com"),
+    )
+    monkeypatch.setattr(cliproxy_steps, "_browser_launch_blocked", lambda: True)
+    monkeypatch.setattr(cliproxy_steps, "LOGIN_POLL_INTERVAL_SECONDS", 0.05)
+    state = WizardState(
+        auth_method=ProviderAuthMethod.CLIPROXY_OAUTH,
+        cliproxy_provider="grok",
+        cliproxy_management_url="http://localhost:8318",
+        cliproxy_management_key="cpm-secret",
+    )
+
+    async def drive():
+        app = SetupWizardApp(state, steps=[cliproxy_steps.make_cliproxy_login_step()])
+        async with app.run_test() as pilot:
+            error = ""
+            for _ in range(150):
+                await pilot.pause(0.02)
+                url_block = str(app.screen.query_one("#cliproxy-login-url", Static).render())
+                if url_block.strip():
+                    break
+            if paste:
+                app.screen.query_one("#cliproxy-callback", Input).value = paste
+                await pilot.press("enter")
+                await pilot.pause(0.05)
+                error = str(app.screen.query_one("#wizard-error", Static).render())
+            for _ in range(150):
+                await pilot.pause(0.02)
+                status = str(app.screen.query_one("#cliproxy-login-status", Static).render())
+                if "Login complete" in status and "Checking" not in status:
+                    break
+            paste_visible = app.screen.query_one("#cliproxy-callback", Input).display
+            return status, url_block, paste_visible, error
+
+    status, url_block, paste_visible, error = asyncio.run(drive())
+    return status, url_block, paste_visible, fake, error
+
+
+def test_wizard_grok_device_login_shows_the_code_and_hides_the_paste_field(
+    monkeypatch,
+):
+    status, url_block, paste_visible, fake, _error = _drive_grok_wizard_login(
+        monkeypatch,
+        start_result=_GROK_DEVICE_START,
+        status_script=["wait", ("error", "unknown or expired state")],
+    )
+    assert "https://accounts.x.ai/device?user_code=WXYZ-1234" in url_block
+    assert "Code to enter if the page asks for one: WXYZ-1234" in url_block
+    assert paste_visible is False
+    # S2: v7.2+'s unknown-state answer after the login landed is a success.
+    assert status.startswith("Login complete as grok@example.com")
+
+
+def test_wizard_device_login_never_delivers_a_paste(monkeypatch):
+    status, _url, _visible, fake, error = _drive_grok_wizard_login(
+        monkeypatch,
+        start_result=_GROK_DEVICE_START,
+        status_script=["wait"] * 6 + ["ok"],
+        paste="http://localhost:1455/callback?code=junk&state=xai-1700000000",
+    )
+    assert "no paste step" in error
+    assert not any(call[0] == "oauth_callback" for call in fake.calls)
+    assert status.startswith("Login complete as grok@example.com")
+
+
+def test_wizard_grok_on_a_v71_proxy_keeps_the_paste_field(monkeypatch):
+    _status, url_block, paste_visible, _fake, _error = _drive_grok_wizard_login(
+        monkeypatch,
+        start_result={
+            "url": "https://auth.x.ai/authorize?state=s1",
+            "state": "s1",
+            "flow": "browser",
+            "user_code": "",
+            "expires_in": None,
+        },
+        status_script=["ok"],
+    )
+    assert paste_visible is True
+    assert "Code to enter" not in url_block

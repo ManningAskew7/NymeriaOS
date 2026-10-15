@@ -59,12 +59,13 @@ from ..cliproxy_deploy import (
 from ..cliproxy_login import (
     LOGIN_POLL_INTERVAL_SECONDS,
     CLIPROXY_BACKOFF_NOTE,
-    LOGIN_TIMEOUT_SECONDS,
     _browser_launch_blocked,
+    device_code_instruction,
     present_login_entry,
     ensure_claude_tool_prefix_disabled,
     ensure_gatekeeper_key,
     login_account_label,
+    login_timeout_seconds,
     make_management_client,
     management_credentials,
     verify_login_serves,
@@ -415,6 +416,9 @@ class CLIProxyLoginStep(WizardStep):
         self._oauth_state: str | None = None
         self._force_relogin = False
         self._spec: CLIProxyProviderSpec | None = None
+        # The flow the proxy runs for the login in progress (start_oauth's
+        # answer, which can differ from the catalog across proxy versions).
+        self._flow = ""
         # True while the post-login completion runs, so an early Enter cannot
         # carry a login the check is about to reject past this step.
         self._verifying = False
@@ -422,8 +426,19 @@ class CLIProxyLoginStep(WizardStep):
     def compose_body(self) -> ComposeResult:
         yield Static("Starting login...", id="cliproxy-login-status")
         yield Static("", id="cliproxy-login-url")
-        yield Static("If the browser ends on a dead localhost page, paste that page's full URL here:", classes="field-label")
+        yield Static(
+            "If the browser ends on a dead localhost page, paste that page's full URL here:",
+            classes="field-label",
+            id="cliproxy-callback-label",
+        )
         yield Input(placeholder="http://localhost:.../callback?code=...&state=...", id="cliproxy-callback")
+
+    def _show_paste_field(self, visible: bool) -> None:
+        """A device flow has nothing to paste: hide the field so it cannot
+        invite a callback the proxy would never use."""
+        if self.is_mounted:
+            self.query_one("#cliproxy-callback-label", Static).display = visible
+            self.query_one("#cliproxy-callback", Input).display = visible
 
     def on_mount(self) -> None:
         self._spec = get_cliproxy_provider(self.state.cliproxy_provider or "")
@@ -538,9 +553,11 @@ class CLIProxyLoginStep(WizardStep):
         try:
             started = await client.start_oauth(spec)
         except CLIProxyUnsupported:
+            # No "upgrade the proxy" advice: the one target a current proxy
+            # lacks (gemini-cli) was removed upstream, so newer is not the fix.
             self._status(
-                f"This proxy build does not support {spec.label}; press Esc "
-                "and pick another subscription (or upgrade the proxy)."
+                f"This proxy build does not offer a {spec.label} login; press "
+                "Esc and pick another subscription."
             )
             return
         except CLIProxyManagementError as error:
@@ -548,11 +565,19 @@ class CLIProxyLoginStep(WizardStep):
             return
 
         self._oauth_state = started["state"]
+        self._flow = started.get("flow") or spec.flow
         url = started["url"]
+        code_line = (
+            device_code_instruction(started.get("user_code"))
+            if self._flow == "device"
+            else ""
+        )
         if self.is_mounted:
-            # Data, not markup (a `[` in a URL would otherwise parse).
-            self.query_one("#cliproxy-login-url", Static).update(escape(url))
-        if spec.flow == "device":
+            # Data, not markup (a `[` in a URL or code would otherwise parse).
+            shown = escape(url) + (f"\n{escape(code_line)}" if code_line else "")
+            self.query_one("#cliproxy-login-url", Static).update(shown)
+        self._show_paste_field(self._flow != "device")
+        if self._flow == "device":
             self._status(
                 "Open the link above on any device and approve the login; "
                 "this screen advances automatically."
@@ -569,7 +594,8 @@ class CLIProxyLoginStep(WizardStep):
                     # Purely best-effort; the URL is on screen either way.
                     logger.debug("webbrowser.open failed: %s", exc)
 
-        deadline = asyncio.get_event_loop().time() + LOGIN_TIMEOUT_SECONDS
+        timeout = login_timeout_seconds(started.get("expires_in"))
+        deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
             # confirm_login_landed is THE confirm-on-ok implementation (a
             # bare polled ok proves nothing; see management_client).
@@ -593,7 +619,11 @@ class CLIProxyLoginStep(WizardStep):
                 )
                 return
             await asyncio.sleep(LOGIN_POLL_INTERVAL_SECONDS)
-        self._status("The login session expired (10 minutes). Ctrl+R to restart it.")
+        minutes = max(1, round(timeout / 60))
+        self._status(
+            f"The login session expired (after about {minutes} minutes). "
+            "Ctrl+R to restart it."
+        )
 
     async def _post_login(
         self, client: CLIProxyManagementClient, spec: CLIProxyProviderSpec
@@ -622,6 +652,15 @@ class CLIProxyLoginStep(WizardStep):
             self.show_error("Checking the login; one moment.")
             return False
         pasted = self.query_one("#cliproxy-callback", Input).value.strip()
+        if pasted and self._flow == "device" and not self.state.cliproxy_logged_in:
+            # Hidden for device flows, but a value typed before the start
+            # answered could still be here; the proxy has no callback to take.
+            self.query_one("#cliproxy-callback", Input).value = ""
+            self.show_error(
+                "This login has no paste step; approve it on the provider's "
+                "page and this screen advances on its own."
+            )
+            return False
         if pasted and not self.state.cliproxy_logged_in:
             self._deliver_callback(pasted)
             self.show_error("")

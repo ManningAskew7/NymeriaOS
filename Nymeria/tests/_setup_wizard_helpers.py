@@ -145,6 +145,24 @@ class _FakeCLIProxyClient:
             cls.auth_files = [*cls.auth_files, dict(cls.login_lands)]
         return status
 
+    async def auth_status_detail(self, state):
+        """Mirrors CLIProxyManagementClient.auth_status_detail (what
+        confirm_login_landed polls). A script entry is a bare status or a
+        (status, proxy error text) pair. The login lands on "ok" and on
+        v7.2+'s "unknown or expired state" (how a landed login reads to a
+        late poll); script login_lands=None for a session that died unused.
+        """
+        cls = type(self)
+        cls.calls.append(("auth_status", state))
+        entry = cls.status_script.pop(0) if cls.status_script else "wait"
+        status, error = entry if isinstance(entry, tuple) else (entry, "")
+        landed = status == "ok" or (
+            status == "error" and error == "unknown or expired state"
+        )
+        if landed and cls.login_lands is not None:
+            cls.auth_files = [*cls.auth_files, dict(cls.login_lands)]
+        return status, error
+
     async def upload_auth_file(self, name, content):
         cls = type(self)
         cls.calls.append(("upload_auth_file", (name, content)))

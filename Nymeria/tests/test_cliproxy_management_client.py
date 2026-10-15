@@ -16,7 +16,11 @@ import httpx
 import pytest
 
 from nymeria.cliproxy import management_client
-from nymeria.cliproxy.catalog import CLIPROXY_PROVIDERS, get_cliproxy_provider
+from nymeria.cliproxy.catalog import (
+    CLIPROXY_PROVIDERS,
+    CLIProxyProviderSpec,
+    get_cliproxy_provider,
+)
 from nymeria.cliproxy.management_client import (
     CLIProxyAuthError,
     CLIProxyConflict,
@@ -77,7 +81,107 @@ async def test_start_oauth_returns_url_and_state_and_sends_bearer():
     spec = get_cliproxy_provider("claude")
     assert spec is not None
     result = await client.start_oauth(spec)
-    assert result == {"url": "https://claude.ai/x", "state": "s1"}
+    assert result == {
+        "url": "https://claude.ai/x",
+        "state": "s1",
+        "flow": "browser",
+        "user_code": "",
+        "expires_in": None,
+    }
+
+
+def _start_responder(endpoint: str, payload: dict):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v0/management/auth-files":
+            return httpx.Response(200, json=[])
+        assert request.url.path == f"/v0/management/{endpoint}-auth-url"
+        return httpx.Response(200, json=payload)
+
+    return respond
+
+
+@pytest.mark.asyncio
+async def test_start_oauth_reads_a_v72_xai_device_answer():
+    """S3, the wire shape of v8.0.29 RequestXAIToken: flow, user_code and
+    expires_in ride beside url/state and must reach the caller."""
+    client, _ = make_client(
+        _start_responder(
+            "xai",
+            {
+                "status": "ok",
+                "url": "https://accounts.x.ai/device?user_code=WXYZ-1234",
+                "state": "xai-1700000000",
+                "flow": "device",
+                "user_code": " WXYZ-1234 ",
+                "expires_in": 1800,
+            },
+        )
+    )
+    grok = get_cliproxy_provider("grok")
+    assert grok is not None
+    result = await client.start_oauth(grok)
+    assert result == {
+        "url": "https://accounts.x.ai/device?user_code=WXYZ-1234",
+        "state": "xai-1700000000",
+        "flow": "device",
+        "user_code": "WXYZ-1234",
+        "expires_in": 1800,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("spec_id", "endpoint", "announced", "expected"),
+    [
+        # v7.1 served grok as a browser PKCE flow with no announcement; the
+        # catalog's device default must not hide the paste path there.
+        ("grok", "xai", None, "browser"),
+        # v7.1 kimi: a device flow that never announced itself.
+        ("kimi", "kimi", None, "device"),
+        ("claude", "anthropic", None, "browser"),
+        ("kimi", "kimi", "DEVICE", "device"),
+        ("grok", "xai", "device", "device"),
+        ("grok", "xai", "browser", "browser"),
+        # Garbage reads as unannounced, never as a third flow.
+        ("grok", "xai", "carrier-pigeon", "browser"),
+    ],
+)
+async def test_start_oauth_flow_is_the_proxys_answer(
+    spec_id, endpoint, announced, expected
+):
+    payload: dict = {"url": "https://x", "state": "s1"}
+    if announced is not None:
+        payload["flow"] = announced
+    client, _ = make_client(_start_responder(endpoint, payload))
+    spec = get_cliproxy_provider(spec_id)
+    assert spec is not None
+    result = await client.start_oauth(spec)
+    assert result["flow"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (900, 900),
+        (900.0, 900),
+        (0, None),
+        (-5, None),
+        (True, None),
+        ("1800", None),
+        (None, None),
+    ],
+)
+async def test_start_oauth_expires_in_is_a_positive_number_or_none(raw, expected):
+    payload: dict = {"url": "https://x", "state": "s1", "flow": "device"}
+    if raw is not None:
+        payload["expires_in"] = raw
+    client, _ = make_client(_start_responder("kimi", payload))
+    kimi = get_cliproxy_provider("kimi")
+    assert kimi is not None
+    result = await client.start_oauth(kimi)
+    assert result["expires_in"] == expected
+    assert result["user_code"] == ""
 
 
 @pytest.mark.asyncio
@@ -112,6 +216,47 @@ async def test_probe_marks_404_unsupported_and_caches():
     again = await client.probe_providers()
     assert again == probed
     assert len(recorder.requests) == first_count
+
+
+@pytest.mark.asyncio
+async def test_probe_keeps_a_route_that_fails_upstream_supported():
+    """v7.2+ device starts (xai, kimi) call the provider before answering,
+    so a provider outage is a 500 on that one route: it still proves the
+    route exists and must neither hide the target nor sink the probe. A 404
+    (gemini-cli, removed upstream in v7.2.20) stays unsupported."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        endpoint = request.url.path.split("/")[-1].removesuffix("-auth-url")
+        if endpoint == "xai":
+            return httpx.Response(
+                500, json={"error": "failed to start device authorization flow"}
+            )
+        if endpoint == "gemini-cli":
+            return httpx.Response(404, text="404 page not found")
+        return httpx.Response(200, json={"url": "u", "state": "s"})
+
+    client, recorder = make_client(respond)
+    probed = await client.probe_providers()
+    assert probed == {
+        "claude": True,
+        "codex": True,
+        "antigravity": True,
+        "gemini-cli": False,
+        "kimi": True,
+        "grok": True,
+    }
+    assert len(recorder.requests) == len(CLIPROXY_PROVIDERS)
+
+
+@pytest.mark.asyncio
+async def test_probe_still_raises_when_the_proxy_is_unreachable():
+    def respond(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client, recorder = make_client(respond)
+    with pytest.raises(CLIProxyUnreachable):
+        await client.probe_providers()
+    assert len(recorder.requests) == 1
 
 
 @pytest.mark.asyncio
@@ -171,6 +316,26 @@ async def test_auth_status_unwraps_status_field():
         lambda request: httpx.Response(200, json={"status": "wait"})
     )
     assert await client.auth_status("s1") == "wait"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"status": "error", "error": " unknown or expired state "},
+         ("error", "unknown or expired state")),
+        ({"status": "ok"}, ("ok", "")),
+        ({"status": "wait"}, ("wait", "")),
+        # Anything but the three statuses reads as error, never as wait.
+        ({"status": "pending", "error": "x"}, ("error", "x")),
+        ({"status": "error", "error": 42}, ("error", "")),
+        ({}, ("error", "")),
+        (["not", "a", "dict"], ("error", "")),
+    ],
+)
+async def test_auth_status_detail_carries_the_proxys_error_text(body, expected):
+    client, _ = make_client(lambda request: httpx.Response(200, json=body))
+    assert await client.auth_status_detail("s1") == expected
 
 
 @pytest.mark.asyncio
@@ -533,3 +698,278 @@ async def test_ledger_prunes_expired_sessions_on_stamp():
     await client.start_oauth(spec)
     assert "old" not in management_client._oauth_session_ledger
     assert "s1" in management_client._oauth_session_ledger
+
+
+# ── get-auth-status across proxy generations (S2) ───────────────────────────
+#
+# v7.1: 10-minute sessions, a completed session is deleted, an unknown state
+# answers ok. v7.2+ (the v8.0.29 pin): 30-minute sessions, a completed one
+# answers ok for 60 s more, an unknown or expired state answers error
+# "unknown or expired state" (source: oauth_sessions.go + GetAuthStatus in
+# both trees). FakeProxy answers like either generation for any state it is
+# not told about, so the confirm sees exactly the wire each one produces.
+
+
+class FakeProxy:
+    def __init__(self, *, generation: str, preexisting: bool) -> None:
+        assert generation in ("v7.1", "v7.2")
+        self.generation = generation
+        self.files: list[dict] = [dict(CLAUDE_AUTH_FILE)] if preexisting else []
+        self.answers: dict[str, dict] = {}
+        self.requests: list[httpx.Request] = []
+
+    def land(self, account: str = "bob@example.com") -> None:
+        self.files.append(
+            {"name": f"claude-{account}.json", "provider": "claude", "account": account}
+        )
+
+    def status_paths(self) -> list[str]:
+        return [
+            str(request.url.params.get("state"))
+            for request in self.requests
+            if request.url.path == "/v0/management/get-auth-status"
+        ]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if path == "/v0/management/anthropic-auth-url":
+            return httpx.Response(200, json={"url": "https://x", "state": "s1"})
+        if path == "/v0/management/auth-files":
+            return httpx.Response(200, json=[dict(entry) for entry in self.files])
+        if path == "/v0/management/oauth-callback":
+            return httpx.Response(200, json={"status": "ok"})
+        if path == "/v0/management/get-auth-status":
+            state = str(request.url.params.get("state"))
+            if state in self.answers:
+                return httpx.Response(200, json=self.answers[state])
+            if self.generation == "v7.1":
+                return httpx.Response(200, json={"status": "ok"})
+            return httpx.Response(
+                200, json={"status": "error", "error": "unknown or expired state"}
+            )
+        raise AssertionError(f"unexpected path {path}")
+
+
+async def _started(proxy: FakeProxy) -> CLIProxyManagementClient:
+    client = CLIProxyManagementClient(
+        BASE, "cpm-test-secret", transport=httpx.MockTransport(proxy)
+    )
+    await client.start_oauth(CLAUDE_SPEC)
+    return client
+
+
+def _claude_spec() -> CLIProxyProviderSpec:
+    spec = get_cliproxy_provider("claude")
+    assert spec is not None
+    return spec
+
+
+CLAUDE_SPEC = _claude_spec()
+
+
+@pytest.mark.asyncio
+async def test_v72_unknown_state_with_a_landed_file_is_a_completed_login():
+    """The S2 headline: a login polled more than a minute after it landed
+    reads as "unknown or expired state" on v7.2+. That must report the
+    login, not "Login failed"."""
+    proxy = FakeProxy(generation="v7.2", preexisting=False)
+    client = await _started(proxy)
+    proxy.land()
+    assert await confirm_login_landed(client, "s1", CLAUDE_SPEC) == (
+        "ok",
+        "bob@example.com",
+    )
+
+
+@pytest.mark.asyncio
+async def test_v72_unknown_state_without_a_file_names_the_proxys_answer():
+    proxy = FakeProxy(generation="v7.2", preexisting=False)
+    client = await _started(proxy)
+    status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+    assert status == "error"
+    assert "(unknown or expired state)" in detail
+    assert "no active Claude" in detail
+    assert "restart the login" in detail
+
+
+@pytest.mark.asyncio
+async def test_v72_unknown_state_relogin_inside_the_session_ttl_is_trusted():
+    """Inside v7.2+'s 30-minute TTL an unknown state can only be a session
+    that completed (or was cancelled), so the auth files decide even on a
+    relogin. 20 minutes is past the old v7.1 window (540 s): a guard still
+    on that window would refuse a login that landed."""
+    proxy = FakeProxy(generation="v7.2", preexisting=True)
+    client = await _started(proxy)
+    _backdate_session("s1", 1200)
+    assert 1200 > management_client.SESSION_OK_GUARD_SECONDS
+    status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+    assert (status, detail) == ("ok", "alice@example.com")
+
+
+@pytest.mark.asyncio
+async def test_v72_unknown_state_relogin_past_the_ttl_is_refused():
+    """The relogin trap, v7.2+ shape: past the TTL an unknown state may be a
+    session that expired unused, and the pre-existing file must not bless
+    it as a new login."""
+    proxy = FakeProxy(generation="v7.2", preexisting=True)
+    client = await _started(proxy)
+    _backdate_session("s1", management_client.SESSION_EXPIRY_GUARD_SECONDS + 60)
+    status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+    assert status == "error"
+    assert "no longer knows this login session" in detail
+    assert "check the provider's login list" in detail
+
+
+@pytest.mark.asyncio
+async def test_v72_unknown_state_past_the_ttl_is_trusted_when_safe():
+    """The guard keeps its three exemptions on the new path: a first login
+    (nothing to bless), a delivered callback (the session was alive), and a
+    state this process never stamped (fail-open)."""
+    first = FakeProxy(generation="v7.2", preexisting=False)
+    client = await _started(first)
+    first.land()
+    _backdate_session("s1", management_client.SESSION_EXPIRY_GUARD_SECONDS + 60)
+    assert await confirm_login_landed(client, "s1", CLAUDE_SPEC) == (
+        "ok",
+        "bob@example.com",
+    )
+
+    management_client._oauth_session_ledger.clear()
+    delivered = FakeProxy(generation="v7.2", preexisting=True)
+    client = await _started(delivered)
+    await client.oauth_callback(
+        CLAUDE_SPEC, redirect_url="http://127.0.0.1:54545/callback?code=c&state=s1"
+    )
+    _backdate_session("s1", management_client.SESSION_EXPIRY_GUARD_SECONDS + 60)
+    assert (await confirm_login_landed(client, "s1", CLAUDE_SPEC))[0] == "ok"
+
+    unstamped = FakeProxy(generation="v7.2", preexisting=True)
+    client = CLIProxyManagementClient(
+        BASE, "cpm-test-secret", transport=httpx.MockTransport(unstamped)
+    )
+    assert (await confirm_login_landed(client, "never-seen", CLAUDE_SPEC))[0] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_later_start_does_not_prune_a_session_the_expiry_guard_covers():
+    """The ledger must outlive the expiry window: a pruned entry fails open,
+    so with a TTL near 30 minutes another login starting would erase the
+    old session's stamp and reopen the trap for it."""
+    proxy = FakeProxy(generation="v7.2", preexisting=True)
+    client = await _started(proxy)
+    _backdate_session("s1", management_client.SESSION_EXPIRY_GUARD_SECONDS + 120)
+    # Another login starting stamps the ledger, which prunes old entries.
+    management_client._ledger_stamp_start("s2", preexisting_active=True)
+    assert "s1" in management_client._oauth_session_ledger
+    status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+    assert status == "error"
+    assert "no longer knows this login session" in detail
+
+
+@pytest.mark.asyncio
+async def test_a_real_failure_reports_the_proxys_text_and_never_borrows_a_file():
+    """Any error but the unknown-state answer is the proxy saying the login
+    failed: its text is the detail, and the auth-file list is not consulted
+    (a pre-existing login must not turn a failure into a success)."""
+    proxy = FakeProxy(generation="v7.2", preexisting=True)
+    client = await _started(proxy)
+    proxy.answers["s1"] = {
+        "status": "error",
+        "error": "Authentication failed: access_denied\n",
+    }
+    before = len(proxy.requests)
+    status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+    assert (status, detail) == (
+        "error",
+        "The proxy reported: Authentication failed: access_denied.",
+    )
+    after = [request.url.path for request in proxy.requests[before:]]
+    assert after == ["/v0/management/get-auth-status"]
+
+    proxy.answers["s1"] = {"status": "error"}
+    assert await confirm_login_landed(client, "s1", CLAUDE_SPEC) == ("error", "")
+
+    proxy.answers["s1"] = {"status": "error", "error": "x" * 1000}
+    _status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+    assert len(detail) < 400 and detail.endswith("x...")
+
+
+@pytest.mark.asyncio
+async def test_wait_never_touches_the_auth_files():
+    proxy = FakeProxy(generation="v7.2", preexisting=True)
+    client = await _started(proxy)
+    proxy.answers["s1"] = {"status": "wait"}
+    before = len(proxy.requests)
+    assert await confirm_login_landed(client, "s1", CLAUDE_SPEC) == ("wait", "")
+    assert [r.url.path for r in proxy.requests[before:]] == [
+        "/v0/management/get-auth-status"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_old_ok_is_trusted_on_v72_and_refused_on_v71():
+    """The ok-guard exists for v7.1's unknown-state ok. On v7.2+ an ok is a
+    real completion at any age (an xAI device code runs 30 minutes), so the
+    guard first asks the proxy how it answers a state nobody owns."""
+    for generation, expected in (("v7.2", "ok"), ("v7.1", "error")):
+        management_client._oauth_session_ledger.clear()
+        proxy = FakeProxy(generation=generation, preexisting=True)
+        client = await _started(proxy)
+        proxy.answers["s1"] = {"status": "ok"}
+        _backdate_session("s1", management_client.SESSION_OK_GUARD_SECONDS + 60)
+        status, detail = await confirm_login_landed(client, "s1", CLAUDE_SPEC)
+        assert status == expected, generation
+        if expected == "error":
+            assert "stale-session" in detail
+        probed = [state for state in proxy.status_paths() if state != "s1"]
+        assert len(probed) == 1, generation
+        assert probed[0].startswith("nymeria-probe-")
+
+
+@pytest.mark.asyncio
+async def test_a_young_ok_never_runs_the_generation_probe():
+    proxy = FakeProxy(generation="v7.1", preexisting=True)
+    client = await _started(proxy)
+    assert await confirm_login_landed(client, "s1", CLAUDE_SPEC) == (
+        "ok",
+        "alice@example.com",
+    )
+    assert proxy.status_paths() == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_state_probe_caches_definite_answers_only():
+    for generation, expected in (("v7.1", True), ("v7.2", False)):
+        proxy = FakeProxy(generation=generation, preexisting=False)
+        client = CLIProxyManagementClient(
+            BASE, "cpm-test-secret", transport=httpx.MockTransport(proxy)
+        )
+        assert await client.unknown_state_answers_ok() is expected
+        assert await client.unknown_state_answers_ok() is expected
+        assert len(proxy.status_paths()) == 1, generation
+        state = proxy.status_paths()[0]
+        # A state the proxy's validator accepts (ValidateOAuthState: <=128
+        # chars of [A-Za-z0-9._-], no "..").
+        assert len(state) <= 128 and ".." not in state
+        assert all(ch.isalnum() or ch in "-_." for ch in state)
+
+    # A failed or odd probe is the conservative True, and is retried later.
+    calls = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("refused", request=request)
+        if calls["n"] == 2:
+            return httpx.Response(200, json={"status": "wait"})
+        return httpx.Response(
+            200, json={"status": "error", "error": "unknown or expired state"}
+        )
+
+    client, _ = make_client(flaky)
+    assert await client.unknown_state_answers_ok() is True
+    assert await client.unknown_state_answers_ok() is True
+    assert await client.unknown_state_answers_ok() is False
+    assert await client.unknown_state_answers_ok() is False
+    assert calls["n"] == 3
