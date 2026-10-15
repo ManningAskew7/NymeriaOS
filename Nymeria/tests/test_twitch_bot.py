@@ -2567,6 +2567,38 @@ def test_auth_helper_prints_one_chat_only_url_for_the_chatter_role(capsys):
     assert "BROADCASTER TOKEN" in out
 
 
+def test_every_auth_helper_url_forces_the_consent_screen(capsys):
+    """Without force_verify Twitch silently authorises whichever account the
+    browser is logged into, so a bot URL opened in the operator's own session
+    mints a token for the wrong account (happened 2026-10-15). Every printed
+    URL must force the consent screen, which names the authorising account,
+    and must keep its scope set and redirect intact."""
+    from urllib.parse import parse_qs, urlsplit
+
+    auth = _load_twitch_auth()
+    cases = []
+    auth.cmd_url("cid")
+    out = capsys.readouterr().out
+    cases += zip(
+        [line for line in out.splitlines() if line.startswith("https://id.twitch.tv/")],
+        [auth.BOT_SCOPES, auth.BROADCASTER_SCOPES],
+    )
+    auth.cmd_url_chatter("cid")
+    out = capsys.readouterr().out
+    cases += zip(
+        [line for line in out.splitlines() if line.startswith("https://id.twitch.tv/")],
+        [auth.CHATTER_SCOPES],
+    )
+
+    assert len(cases) == 3
+    for url, scopes in cases:
+        query = parse_qs(urlsplit(url).query)
+        assert query["force_verify"] == ["true"], url
+        assert query["scope"] == [" ".join(scopes)], url
+        assert query["redirect_uri"] == ["http://localhost:3000"], url
+        assert query["client_id"] == ["cid"] and query["response_type"] == ["code"], url
+
+
 # --- L5/L6/L9: stream lines in the shared buffer and the trust rule ---------
 
 

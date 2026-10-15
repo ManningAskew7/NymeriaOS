@@ -215,7 +215,13 @@ python tools/twitch_auth.py validate <token>
 ```
 
 Open each URL logged in as the right account, copy the `code` parameter from
-the redirect, and exchange it. With `TWITCH_CLIENT_SECRET` and the refresh
+the redirect, and exchange it. The URLs carry `force_verify=true`, so Twitch
+always shows a consent screen naming the account being authorised: check it
+before clicking Authorize (without the flag Twitch silently authorises
+whichever account the browser is logged into), and confirm the exchanged
+token's login with `validate`. The bot's moderator scopes are granted by the
+bot account alone; the channel owner only authorises the broadcaster token.
+With `TWITCH_CLIENT_SECRET` and the refresh
 tokens configured, both the bot and the tools mint fresh access tokens
 automatically; you never rotate tokens by hand. Refresh tokens for
 confidential apps do not expire, but they die on password change or app

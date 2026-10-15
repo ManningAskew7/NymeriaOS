@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Twitch OAuth helper — generates auth URLs and exchanges codes for tokens.
+"""Twitch OAuth helper: generates auth URLs and exchanges codes for tokens.
+
+Every authorize URL carries force_verify=true, so Twitch always shows its
+consent screen naming the account being authorised. Without it Twitch
+silently authorises whichever account the browser is logged into.
 
 Usage:
     python tools/twitch_auth.py url                    # Print both OAuth URLs (moderator bot)
@@ -8,8 +12,8 @@ Usage:
     python tools/twitch_auth.py validate TOKEN         # Check if a token is valid
 
 Environment variables (or reads from .env.docker):
-    TWITCH_CLIENT_ID       — Twitch application Client ID
-    TWITCH_CLIENT_SECRET   — Twitch application Client Secret
+    TWITCH_CLIENT_ID       Twitch application Client ID
+    TWITCH_CLIENT_SECRET   Twitch application Client Secret
 """
 
 import argparse
@@ -101,11 +105,23 @@ def load_env(key: str) -> str:
 
 
 def _authorize_url(client_id: str, scopes: list[str]) -> str:
+    # force_verify: see the module docstring.
     return (
-        f"https://id.twitch.tv/oauth2/authorize?response_type=code"
+        f"https://id.twitch.tv/oauth2/authorize?response_type=code&force_verify=true"
         f"&client_id={client_id}&redirect_uri={REDIRECT_URI}"
         f"&scope={'+'.join(scopes)}"
     )
+
+
+def _print_next_steps() -> None:
+    print("-" * 60)
+    print("Twitch shows a consent screen naming the account being authorised.")
+    print("Check it is the account named above before clicking Authorize; if not,")
+    print("use 'Not you?' on that screen, or a private window logged in as it.")
+    print("After authorising, the page won't load (nothing on localhost:3000).")
+    print("Copy the 'code' parameter from the browser URL bar, then run:")
+    print("  python tools/twitch_auth.py exchange THE_CODE")
+    print("and confirm the account with: python tools/twitch_auth.py validate TOKEN")
 
 
 def cmd_url_chatter(client_id: str) -> None:
@@ -117,50 +133,31 @@ def cmd_url_chatter(client_id: str) -> None:
     for s in CHATTER_SCOPES:
         print(f"  - {s}")
     print(f"\nURL:\n{_authorize_url(client_id, CHATTER_SCOPES)}\n")
-    print("-" * 60)
     print("No broadcaster token is needed: a chatter bot works in any channel")
     print("without anything from the streamer. Set TWITCH_BOT_ROLE=chatter.")
-    print("After visiting the URL, the page won't load (nothing on localhost:3000).")
-    print("Copy the 'code' parameter from the browser URL bar, then run:")
-    print("  python tools/twitch_auth.py exchange THE_CODE")
+    _print_next_steps()
 
 
 def cmd_url(client_id: str) -> None:
     """Print OAuth URLs for both bot and broadcaster."""
-    bot_scope_str = "+".join(BOT_SCOPES)
-    broadcaster_scope_str = "+".join(BROADCASTER_SCOPES)
-
-    bot_url = (
-        f"https://id.twitch.tv/oauth2/authorize?response_type=code"
-        f"&client_id={client_id}&redirect_uri={REDIRECT_URI}"
-        f"&scope={bot_scope_str}"
-    )
-    broadcaster_url = (
-        f"https://id.twitch.tv/oauth2/authorize?response_type=code"
-        f"&client_id={client_id}&redirect_uri={REDIRECT_URI}"
-        f"&scope={broadcaster_scope_str}"
-    )
-
     print("=" * 60)
-    print("BOT TOKEN — log in as the bot account (e.g. SilkBot7)")
+    print("BOT TOKEN: log in as the bot account (e.g. silkgpt). The bot's")
+    print("moderator scopes need only the bot account, never the channel owner.")
     print("=" * 60)
     print(f"\nScopes ({len(BOT_SCOPES)}):")
     for s in BOT_SCOPES:
         print(f"  - {s}")
-    print(f"\nURL:\n{bot_url}\n")
+    print(f"\nURL:\n{_authorize_url(client_id, BOT_SCOPES)}\n")
 
     print("=" * 60)
-    print("BROADCASTER TOKEN — log in as the channel owner (e.g. silk)")
+    print("BROADCASTER TOKEN: log in as the channel owner (e.g. silk)")
     print("=" * 60)
     print(f"\nScopes ({len(BROADCASTER_SCOPES)}):")
     for s in BROADCASTER_SCOPES:
         print(f"  - {s}")
-    print(f"\nURL:\n{broadcaster_url}\n")
+    print(f"\nURL:\n{_authorize_url(client_id, BROADCASTER_SCOPES)}\n")
 
-    print("-" * 60)
-    print("After visiting a URL, the page won't load (nothing on localhost:3000).")
-    print("Copy the 'code' parameter from the browser URL bar, then run:")
-    print("  python tools/twitch_auth.py exchange THE_CODE")
+    _print_next_steps()
 
 
 def cmd_exchange(client_id: str, client_secret: str, code: str) -> None:
