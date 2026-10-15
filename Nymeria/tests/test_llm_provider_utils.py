@@ -121,3 +121,35 @@ def test_camel_case_token_limits_are_read():
 
     assert metadata["context_length"] == 1048576
     assert metadata["max_completion_tokens"] == 65536
+
+
+# --- cliproxy_failure_hint: v8 cooldown with an upstream tail -----------------
+
+
+_PROXY = "http://cli-proxy-api:8317"
+_COOLDOWN = (
+    "All credentials for model claude-opus-5-5 are cooling down via provider "
+    "claude (last error: authentication_error: OAuth access token: [REDACTED])"
+)
+
+
+def test_cooldown_with_tail_hint_names_the_cause_not_a_usage_window():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    hint = cliproxy_failure_hint(_PROXY, _COOLDOWN, status_code=429)
+    assert "paused every subscription credential" in hint
+    assert "re-login" in hint
+    assert "usage window" not in hint
+
+
+def test_plain_429_keeps_the_usage_window_hint():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    hint = cliproxy_failure_hint(_PROXY, "rate_limit_error: slow down", status_code=429)
+    assert "usage window" in hint
+
+
+def test_cooldown_text_on_a_direct_route_gets_no_hint():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    assert cliproxy_failure_hint("https://api.anthropic.com", _COOLDOWN, status_code=429) == ""

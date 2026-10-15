@@ -317,12 +317,39 @@ def estimate_tokens(text: str) -> int:
     return len(text) // 4
 
 
+# Replayed thinking is billed at roughly the ORIGINAL reasoning length, which
+# only the sealed signature (thinking) or ``data`` (redacted_thinking) carries;
+# the summarized ``thinking`` text Nymeria stores is far shorter. Calibrated
+# through CLIProxy v8 with count_tokens deltas (2026-10-15): opus-5-5 signature
+# 1404 chars -> 225 tokens, 1380 -> 246, 6176 -> 2695; fable-5 1292 -> 287;
+# opus-4-8 2364 -> 938. Fit: half a token per sealed char past ~860 chars of
+# envelope overhead, floored by the visible text. Before the upgrade the proxy
+# stripped these blocks entirely, so no measured context ever included them.
+_THINKING_SEALED_CHARS_PER_TOKEN = 2
+_THINKING_SEALED_OVERHEAD_TOKENS = 430
+
+
+def _estimate_thinking_block_tokens(block: dict) -> int:
+    sealed = (
+        block.get("data") if block.get("type") == "redacted_thinking" else block.get("signature")
+    )
+    sealed_len = len(sealed) if isinstance(sealed, str) else 0
+    text = block.get("thinking")
+    text_tokens = estimate_tokens(text) if isinstance(text, str) else 0
+    sealed_tokens = (
+        sealed_len // _THINKING_SEALED_CHARS_PER_TOKEN - _THINKING_SEALED_OVERHEAD_TOKENS
+    )
+    return max(sealed_tokens, text_tokens, 0)
+
+
 def _estimate_content_tokens(
     content: Any, model: str = "", image_dims: Optional[List[Any]] = None
 ) -> int:
     """Token estimate for one message's content, image-aware.
 
-    Image blocks are counted by their per-provider image-token cost, NOT by the
+    Thinking blocks are counted from their sealed signature (see
+    ``_estimate_thinking_block_tokens``), not ``str(block)``. Image blocks are
+    counted by their per-provider image-token cost, NOT by the
     length of their inline base64 data URL (a 5 MB image is ~1.7M base64 chars,
     which ``str(content)`` would mis-estimate as ~420k tokens). ``image_dims`` is
     the per-block ``(width, height)`` list (k-th tuple pairs with the k-th
@@ -349,6 +376,9 @@ def _estimate_content_tokens(
                 continue
             if btype == "text":
                 total += estimate_tokens(str(block.get("text", "")))
+                continue
+            if btype in ("thinking", "redacted_thinking"):
+                total += _estimate_thinking_block_tokens(block)
                 continue
         total += estimate_tokens(str(block))
     return total

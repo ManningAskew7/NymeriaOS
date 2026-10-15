@@ -444,6 +444,19 @@ def cliproxy_failure_hint(
             " before dispatching upstream): check the api-keys list in the"
             " proxy config against the configured key."
         )
+    lowered = message.casefold()
+    if status_code == 429 and "all credentials for model" in lowered and "last error:" in lowered:
+        # Proxy-generated cooldown (v7.2+) whose tail names the upstream
+        # error that caused it, possibly an auth failure rather than a
+        # usage window: the text is the signal here, so say what it means.
+        return (
+            "The proxy has paused every subscription credential for this"
+            " model after an upstream error, which the '(last error: ...)'"
+            " part names. If that is an authentication error, the"
+            " subscription login has lapsed: re-login with /provider"
+            " cliproxy <target>. Otherwise the pause clears on its own,"
+            " and a fallback model or a different route works immediately."
+        )
     if status_code == 429:
         # Requests through Nymeria carry the OAuth billing fingerprint, so
         # a 429 on this route is not the missing-block artifact.
@@ -454,7 +467,6 @@ def cliproxy_failure_hint(
             " within hours; a fallback model or a different route works"
             " immediately."
         )
-    lowered = message.casefold()
     if "unknown provider for model" in lowered:
         return (
             "This means no logged-in subscription on the proxy has"

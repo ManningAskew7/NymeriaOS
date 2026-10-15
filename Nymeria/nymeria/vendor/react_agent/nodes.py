@@ -44,6 +44,19 @@ from .providers import (
     streaming_call_kwargs,
 )
 from .reasoning_passback import record_passback_observation
+from .thinking_binding import (
+    THINKING_PREFIX_MISMATCH_BEHAVIOR,
+    discard_notice as discard_thinking_notice,
+    forget_binding_retry,
+    mismatch_behavior_for,
+    record_binding_retry,
+    record_signature_strip,
+    review_response as review_thinking_response,
+    strip_ids_for as thinking_strip_ids_for,
+    strip_thinking_blocks,
+    take_notice as take_thinking_notice,
+    with_notice as with_thinking_notice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +147,29 @@ _NON_RETRYABLE_ERROR_MARKERS = (
     "quota exceeded",
     "billing",
 )
+# CLIProxy answers a model its registry does not know with its OWN text,
+# "unknown provider for model X": a 502 on v7.1.61, a 400
+# invalid_request_error/model_not_found from v7.2 on
+# (`sdk/api/handlers/handlers_routing.go`). The proxy and its credential are
+# fine, so the failure is MODEL-scoped: a sibling model on the same route is
+# a valid fallback, unlike an ordinary wire-scoped 400.
+_PROXY_UNKNOWN_MODEL_MARKER = "unknown provider for model"
+# Proxy-local backoff codes: the proxy refused before (or instead of)
+# dispatching upstream. From v7.2 their messages carry the LAST upstream
+# error as a tail ("; last upstream error: ...", "(last error: ...)"), which
+# can contain authentication or invalid-request wording that the marker
+# table would read as a hard failure. For these the proxy's own status
+# (429/5xx) is the verdict, as it was on v7.1.61 before the tail existed.
+_PROXY_LOCAL_BACKOFF_CODES = ("auth_unavailable", "auth_not_found", "model_cooldown")
+# The Claude /v1/messages handler rewrites the cooldown body to
+# rate_limit_error carrying only its message, so the code above never reaches
+# Anthropic-route callers; the message itself is proxy-unique
+# (`sdk/cliproxy/auth/selector.go`: "All credentials for model X are cooling
+# down [via provider P] [(last error: ...)]").
+_PROXY_LOCAL_BACKOFF_PHRASES = ("all credentials for model",)
+# Fallback reasons that switch without consuming the retry ladder
+# (deterministic 4xx); log and note copy must not say "after retries".
+_NO_RETRY_FALLBACK_REASONS = ("auth_error", "invalid_request", "model_unavailable")
 
 # ---------------------------------------------------------------------------
 # Image/document input-unsupported detection (strip-and-retry, Phase 2).
@@ -358,12 +394,30 @@ def _llm_exception_text(exc: BaseException) -> str:
     return " ".join(part for part in parts if part).lower()
 
 
+def _is_proxy_local_backoff(status_code: Optional[int], text: str) -> bool:
+    """A CLIProxy-generated 429/5xx backoff (see ``_PROXY_LOCAL_BACKOFF_CODES``)."""
+    if status_code is None or not (status_code == 429 or status_code >= 500):
+        return False
+    return any(code in text for code in _PROXY_LOCAL_BACKOFF_CODES) or any(
+        phrase in text for phrase in _PROXY_LOCAL_BACKOFF_PHRASES
+    )
+
+
+def _is_proxy_unknown_model_error(exc: BaseException) -> bool:
+    """The proxy's model-scoped "unknown provider for model" 400 (v7.2+)."""
+    if _extract_status_code(exc) != 400:
+        return False
+    return _PROXY_UNKNOWN_MODEL_MARKER in _llm_exception_text(exc)
+
+
 def _is_retryable_llm_error(exc: BaseException) -> bool:
     text = _llm_exception_text(exc)
+    status_code = _extract_status_code(exc)
+    if _is_proxy_local_backoff(status_code, text):
+        return True
     if any(marker in text for marker in _NON_RETRYABLE_ERROR_MARKERS):
         return False
 
-    status_code = _extract_status_code(exc)
     # A status below 400 is no evidence about retryability: providers report
     # a failure that happens after the stream opened as an error event riding
     # the HTTP 200 the stream started with (Anthropic's mid-stream
@@ -441,15 +495,67 @@ def is_image_unsupported_error(exc: BaseException) -> bool:
     return False
 
 
+# Preserved-thinking 400s (recovery and policy: thinking_binding.py). The
+# binding sentence is what separates a stale-history rejection from a
+# corrupted signature; both name the signature.
+_THINKING_BINDING_MARKER = "bound to a different conversation"
+_THINKING_SIGNATURE_MARKERS = (
+    "invalid `signature` in `thinking` block",
+    "invalid signature in thinking block",
+)
+_BLOCK_BINDING_FIELD_MARKER = "block_binding"
+
+
+def is_thinking_binding_error(exc: BaseException) -> bool:
+    """A 400 rejecting a replayed thinking block bound to a different history."""
+    if _extract_status_code(exc) != 400:
+        return False
+    text = _llm_exception_text(exc)
+    return _THINKING_BINDING_MARKER in text and any(
+        marker in text for marker in _THINKING_SIGNATURE_MARKERS
+    )
+
+
+def is_thinking_signature_error(exc: BaseException) -> bool:
+    """A 400 rejecting a thinking block's signature as invalid (not binding)."""
+    if _extract_status_code(exc) != 400:
+        return False
+    text = _llm_exception_text(exc)
+    if _THINKING_BINDING_MARKER in text:
+        return False
+    return any(marker in text for marker in _THINKING_SIGNATURE_MARKERS)
+
+
+def is_block_binding_rejected_error(exc: BaseException) -> bool:
+    """A 400 refusing the ``thinking.block_binding`` field itself.
+
+    Every model measured through CLIProxy v8 accepts the field; this covers
+    an unmeasured endpoint (a gateway, a direct route without the beta) so a
+    learned ``drop_block`` can be un-learned instead of failing every turn.
+    The binding 400's own text names the field too, hence the exclusion.
+    """
+    if _extract_status_code(exc) != 400:
+        return False
+    text = _llm_exception_text(exc)
+    return (
+        _BLOCK_BINDING_FIELD_MARKER in text
+        and not is_thinking_binding_error(exc)
+        and not is_thinking_signature_error(exc)
+    )
+
+
 def _is_model_switchable_llm_error(exc: BaseException) -> bool:
     """True when a non-retryable error still warrants a cross-provider switch.
 
     Status-driven (never marker-driven) so it cannot swallow the neighbours
     that own their own recovery paths: context overflow (agent-level
-    compaction rescue) and image-unsupported (the strip-and-retry) are
-    excluded explicitly, both being 400-shaped, as is an image-payload
-    rejection, which no other provider would accept either. See
-    ``_MODEL_SWITCH_STATUS_CODES`` for the policy rationale.
+    compaction rescue), image-unsupported (the strip-and-retry) and the
+    preserved-thinking 400s (the node's in-place thinking recovery) are
+    excluded explicitly, all being 400-shaped, as is an image-payload
+    rejection, which no other provider would accept either. Without the
+    thinking exclusion the sync helper would switch providers on a thinking
+    400 (an unreclaimable invalid_request hold) before the node could recover
+    in place. See ``_MODEL_SWITCH_STATUS_CODES`` for the policy rationale.
     """
     status = _extract_status_code(exc)
     if status not in _MODEL_SWITCH_STATUS_CODES:
@@ -458,6 +564,9 @@ def _is_model_switchable_llm_error(exc: BaseException) -> bool:
         is_context_overflow_error(exc)
         or is_image_unsupported_error(exc)
         or is_image_payload_error(exc)
+        or is_thinking_binding_error(exc)
+        or is_thinking_signature_error(exc)
+        or is_block_binding_rejected_error(exc)
     ):
         return False
     return True
@@ -631,7 +740,7 @@ def _fallback_failure_phrase(payload: dict[str, Any]) -> str:
     zero-retry deterministic 4xx switch must not read "after retries".
     """
     reason = str(payload.get("reason") or "")
-    if reason in ("auth_error", "invalid_request"):
+    if reason in _NO_RETRY_FALLBACK_REASONS:
         return f"non-retryable {reason}"
     return "transient (after retries)"
 
@@ -646,6 +755,11 @@ def _llm_retry_reason(exc: BaseException) -> str:
         if status_code in (401, 403):
             return "auth_error"
         if status_code == 400:
+            # Model-scoped, not wire-scoped: a distinct reason so a hold
+            # formed on it stays reclaimable (fallback_reclaim excludes
+            # invalid_request, whose history would 400 again).
+            if _is_proxy_unknown_model_error(exc):
+                return "model_unavailable"
             return "invalid_request"
         return "retryable_http_error"
 
@@ -673,6 +787,13 @@ def llm_error_status_code(exc: BaseException) -> Optional[int]:
     """Public alias of the HTTP status extractor over an exception chain
     (SDK status attributes, ``response.status_code``, google ``code``)."""
     return _extract_status_code(exc)
+
+
+def is_proxy_unknown_model_error(exc: BaseException) -> bool:
+    """Public alias of the CLIProxy model-scoped "unknown provider for model"
+    400 (v7.2+). The reclaim probe keeps probing such a hold: the model
+    usually comes back when its login does."""
+    return _is_proxy_unknown_model_error(exc)
 
 
 def llm_error_text(exc: BaseException) -> str:
@@ -1014,12 +1135,10 @@ def fallback_note_text(payload: dict[str, Any], *, kind: str, phase: str = "swap
     reason = str(payload.get("reason") or "provider error")
     status = payload.get("http_status")
     detail = f"{reason}, HTTP {status}" if status else reason
-    # auth_error/invalid_request switch without consuming the retry ladder
-    # (deterministic 4xx), so "after retries" would be untrue for them.
+    # These switch without consuming the retry ladder (deterministic 4xx),
+    # so "after retries" would be untrue for them.
     failed = (
-        "failed"
-        if reason in ("auth_error", "invalid_request")
-        else "failed after retries"
+        "failed" if reason in _NO_RETRY_FALLBACK_REASONS else "failed after retries"
     )
     return (
         f"[System info]: The previous model ({from_model}) {failed} "
@@ -1519,6 +1638,8 @@ _REFUSAL_NOTICE = (
 # retries have already come back empty too; the text says so honestly. First person for the same reason the truncation
 # notice is: the model reads its prior turns as its own words.
 _EMPTY_ROUND_RETRY_LIMIT = 2
+# A binding retry then, at most, one signature strip (thinking_binding).
+_THINKING_RECOVERY_LIMIT = 2
 _EMPTY_ROUND_NOTICE = (
     "That round of work ended without any output or tool call from me, and "
     "automatic retries came back empty as well. Nothing was lost; ask me to "
@@ -1843,7 +1964,9 @@ class _RetryFallbackController:
         retry ladder entirely (a deterministic 4xx is not re-hammered) and
         fall back straight to the next candidate on a DIFFERENT provider,
         skipping same-provider candidates; with no cross-provider candidate
-        left they raise.
+        left they raise. The exception is CLIProxy's model-scoped "unknown
+        provider for model" 400, which may fall back to a different model on
+        the same route (``_cross_provider_switch_target``).
         """
         if not _is_retryable_llm_error(exc):
             next_index = self._cross_provider_switch_target(exc)
@@ -1923,6 +2046,10 @@ class _RetryFallbackController:
             str(getattr(config, "base_url", None) or "").strip().casefold(),
         )
 
+    def _candidate_model(self, index: int) -> str:
+        descriptor = _llm_candidate_descriptor(self.llm_config, index)
+        return str(descriptor.get("model") or "").strip().casefold()
+
     def _cross_provider_switch_target(self, exc: BaseException) -> Optional[int]:
         """Next candidate index on a different route, or None.
 
@@ -1934,6 +2061,18 @@ class _RetryFallbackController:
         if not _is_model_switchable_llm_error(exc):
             return None
         current = self._candidate_route_identity(self.candidate_index)
+        if _is_proxy_unknown_model_error(exc):
+            # Model-scoped: any candidate that is not this same model on this
+            # same route can serve (a sibling model on the proxy, or this
+            # model on a different route).
+            current_model = self._candidate_model(self.candidate_index)
+            for index in range(self.candidate_index + 1, self.candidate_count):
+                identity = self._candidate_route_identity(index)
+                if not identity[0]:
+                    continue
+                if identity != current or self._candidate_model(index) != current_model:
+                    return index
+            return None
         for index in range(self.candidate_index + 1, self.candidate_count):
             identity = self._candidate_route_identity(index)
             if identity[0] and identity != current:
@@ -2431,25 +2570,44 @@ def _message_content_preview(content: Any, max_chars: int = 150) -> str:
 def _sanitize_messages_for_anthropic(
     messages: List[BaseMessage],
     llm_config: Optional[LLMConfig],
+    thread_id: Optional[str] = None,
 ) -> List[BaseMessage]:
-    """Drop invalid signature-only thinking blocks before Anthropic replay."""
+    """Drop thinking blocks that cannot be replayed to Anthropic.
+
+    Two kinds: malformed signature-only blocks (always), and every thinking
+    block of an assistant message whose signatures the API already rejected
+    as invalid on this thread (``thinking_binding.record_signature_strip``),
+    so a corrupted block costs one failed request, not one per round.
+    """
     if not llm_config or llm_config.provider != "anthropic":
         return messages
 
+    strip_ids = thinking_strip_ids_for(thread_id)
     sanitized: List[BaseMessage] = []
     removed_total = 0
+    rejected_total = 0
     for message in messages:
         if isinstance(message, AIMessage):
             content, removed = _strip_malformed_anthropic_thinking_blocks(message.content)
+            if strip_ids and str(message.id or "") in strip_ids:
+                content, rejected = strip_thinking_blocks(content)
+                rejected_total += rejected
+                removed += rejected
             if removed:
                 message = _copy_message_with_content(message, content)
                 removed_total += removed
         sanitized.append(message)
 
-    if removed_total:
+    if removed_total - rejected_total:
         logger.warning(
             "[LLM] Dropped %d malformed Anthropic thinking block(s) before replay",
-            removed_total,
+            removed_total - rejected_total,
+        )
+    if rejected_total:
+        logger.info(
+            "[LLM THINKING] Withheld %d thinking block(s) the API rejected as "
+            "invalid earlier on this thread",
+            rejected_total,
         )
     return sanitized
 
@@ -2537,7 +2695,7 @@ def create_agent_node(
     def _prepare_messages(state: AgentState, config: Any = None) -> List[BaseMessage]:
         thread_id = _thread_id_from_config(config)
         messages = _window_images_for_llm(state["messages"], llm_config, thread_id)
-        messages = _sanitize_messages_for_anthropic(messages, llm_config)
+        messages = _sanitize_messages_for_anthropic(messages, llm_config, thread_id)
 
         # Summary line at INFO (always visible)
         tool_rounds = sum(1 for m in messages if isinstance(m, AIMessage) and m.tool_calls)
@@ -2606,6 +2764,68 @@ def create_agent_node(
             exc,
         )
         return _prepare_messages(state, config)
+
+    def _thinking_recovery_messages(
+        exc: BaseException,
+        state: AgentState,
+        config: Any,
+    ) -> Optional[List[BaseMessage]]:
+        """Recover from a 400 about replayed thinking, or return None.
+
+        Binding 400 (the account rejects a block whose earlier history
+        changed): remember the thread and retry with
+        ``prefix_mismatch_behavior: "drop_block"`` so the API drops only the
+        stale blocks. Corrupted-signature 400: withhold the thinking of every
+        assistant message that existed at the time and retry. Either way a
+        user-visible notice is queued for the turn's final answer (owner
+        policy 2026-10-15: never wedge the thread, say what was lost). An
+        endpoint that refuses the ``block_binding`` field itself makes the
+        thread forget ``drop_block`` and retry without it. See
+        ``thinking_binding``.
+        """
+        thread_id = _thread_id_from_config(config)
+        if (
+            THINKING_PREFIX_MISMATCH_BEHAVIOR.get() == "drop_block"
+            and is_block_binding_rejected_error(exc)
+        ):
+            forget_binding_retry(thread_id)
+            THINKING_PREFIX_MISMATCH_BEHAVIOR.set(None)
+            logger.warning(
+                "[LLM THINKING] thread=%s: the endpoint refused "
+                "thinking.block_binding; retrying without it: %s",
+                thread_id or "?",
+                exc,
+            )
+            return _prepare_messages(state, config)
+        if is_thinking_binding_error(exc):
+            if THINKING_PREFIX_MISMATCH_BEHAVIOR.get() == "drop_block":
+                # Already sent drop_block: a binding 400 now is not ours to fix.
+                return None
+            record_binding_retry(thread_id)
+            # Scoped by the node-entry wrapper, which resets it on exit.
+            THINKING_PREFIX_MISMATCH_BEHAVIOR.set("drop_block")
+            logger.warning(
+                "[LLM THINKING] thread=%s: the API rejected stale replayed "
+                "thinking (history changed since it was written); retrying "
+                "with drop_block: %s",
+                thread_id or "?",
+                exc,
+            )
+            return _prepare_messages(state, config)
+        if is_thinking_signature_error(exc):
+            marked = record_signature_strip(thread_id, state.get("messages") or [])
+            if not marked:
+                return None
+            logger.warning(
+                "[LLM THINKING] thread=%s: the API rejected a thinking "
+                "signature as invalid; withholding thinking from %d earlier "
+                "message(s) and retrying: %s",
+                thread_id or "?",
+                marked,
+                exc,
+            )
+            return _prepare_messages(state, config)
+        return None
 
     # Resolved streaming ceiling per candidate index, for the life of this node
     # (i.e. per graph build, and graphs are cached per thread). Keeps blocking
@@ -2803,7 +3023,55 @@ def create_agent_node(
             )
             response = _with_empty_turn_notice(response, _EMPTY_ROUND_NOTICE)
 
+        # Preserved-thinking review LAST: a notice must never make a silent
+        # stop look non-empty to the checks above.
+        response = _review_preserved_thinking(response, config, has_tools)
+
         return {"messages": [response]}
+
+    def _review_preserved_thinking(response: AIMessage, config: Any, has_tools: bool) -> AIMessage:
+        """Accrue thinking drops; deliver the thread's notice on a final answer.
+
+        Every response is reviewed (telemetry, drop accrual). The notice is
+        attached only to the final answer of a USER turn (``chat``/``astream``
+        stamp ``reasoning_passback``), so sync callers that read the last
+        message see it and the streaming driver can re-emit it as a trailing
+        chunk. Tool-call rounds and refusals keep it pending; compaction's
+        summary calls (no stamp) leave it for the next user turn; dream turns
+        discard it (their parent's thinking is dropped by design there, and
+        no user reads the shadow).
+        """
+        thread_id = _thread_id_from_config(config)
+        metadata = getattr(response, "response_metadata", None) or {}
+        model = (
+            metadata.get("model_name")
+            or metadata.get("model")
+            or getattr(llm_config, "model", "")
+            or ""
+        )
+        review_thinking_response(response, thread_id, model)
+        if not _reasoning_passback_requested(config):
+            return response
+        if _turn_holder_kind(config) == "dream":
+            if discard_thinking_notice(thread_id):
+                logger.info(
+                    "[LLM THINKING] thread=%s: dream turn, thinking notice discarded",
+                    thread_id or "?",
+                )
+            return response
+        if has_tools or response.additional_kwargs.get("empty_turn_refusal"):
+            return response
+        if _is_refused_metadata(metadata):
+            return response
+        notice = take_thinking_notice(thread_id)
+        if not notice:
+            return response
+        _dispatch_provider_event(
+            "thinking_reasoning_dropped",
+            {"model": model, "notice": notice},
+            config,
+        )
+        return with_thinking_notice(response, notice)
 
     def agent_node(state: AgentState, config: Any = None) -> dict:
         """
@@ -2822,6 +3090,7 @@ def create_agent_node(
         # sync path, which the live tokens/s display does not ride.
         call_started_at = time.monotonic()
         image_strip_attempted = False
+        thinking_recovery_attempts = 0
         refusal_swap_attempted = False
         empty_round_retries = 0
         state_messages = state.get("messages") or []
@@ -2954,6 +3223,13 @@ def create_agent_node(
                             config,
                         )
                         continue
+                if thinking_recovery_attempts < _THINKING_RECOVERY_LIMIT:
+                    rebuilt = _thinking_recovery_messages(exc, state, config)
+                    if rebuilt is not None:
+                        messages_with_system = rebuilt
+                        _reapply_fallback_notes(messages_with_system, note_sink)
+                        thinking_recovery_attempts += 1
+                        continue
                 raise
         _accumulate_llm_seconds(config, time.monotonic() - call_started_at)
         return _result_with_fallback_notes(
@@ -2988,6 +3264,7 @@ def create_agent_node(
         controller = _RetryFallbackController(llm_config)
         candidate_cache = {0: llm_with_tools}
         image_strip_attempted = False
+        thinking_recovery_attempts = 0
         refusal_swap_attempted = False
         empty_round_retries = 0
         state_messages = state.get("messages") or []
@@ -3242,6 +3519,18 @@ def create_agent_node(
                         )
                         continue
 
+                # Thinking recovery (chunks_this_attempt == 0): a 400 about a
+                # replayed thinking block is fixable on the SAME candidate, so
+                # it runs before the retry/fallback classification, which
+                # would otherwise treat it as a wire-scoped 400.
+                if thinking_recovery_attempts < _THINKING_RECOVERY_LIMIT:
+                    rebuilt = _thinking_recovery_messages(exc, state, config)
+                    if rebuilt is not None:
+                        messages_with_system = rebuilt
+                        _reapply_fallback_notes(messages_with_system, note_sink)
+                        thinking_recovery_attempts += 1
+                        continue
+
                 decision = controller.classify(exc)
                 if decision.action == "raise":
                     raise
@@ -3319,7 +3608,28 @@ def create_agent_node(
             note_sink,
         )
 
-    return RunnableLambda(agent_node, afunc=async_agent_node, name="agent")
+    # The preserved-thinking behaviour for this thread is scoped to ONE node
+    # call: set on entry from the thread's remembered policy, raised to
+    # drop_block by a recovery retry inside the call, reset on exit.
+    def agent_node_entry(state: AgentState, config: Any = None) -> dict:
+        token = THINKING_PREFIX_MISMATCH_BEHAVIOR.set(
+            mismatch_behavior_for(_thread_id_from_config(config))
+        )
+        try:
+            return agent_node(state, config)
+        finally:
+            THINKING_PREFIX_MISMATCH_BEHAVIOR.reset(token)
+
+    async def async_agent_node_entry(state: AgentState, config: Any = None) -> dict:
+        token = THINKING_PREFIX_MISMATCH_BEHAVIOR.set(
+            mismatch_behavior_for(_thread_id_from_config(config))
+        )
+        try:
+            return await async_agent_node(state, config)
+        finally:
+            THINKING_PREFIX_MISMATCH_BEHAVIOR.reset(token)
+
+    return RunnableLambda(agent_node_entry, afunc=async_agent_node_entry, name="agent")
 
 
 def create_dynamic_agent_node(

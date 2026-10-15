@@ -383,12 +383,21 @@ def classify_probe_failure(exc: BaseException) -> str:
     ``probe_error`` (ours, never the provider's). Everything else is the
     retry ladder's reason mapping: ``rate_limited`` and ``auth_error`` back
     off to the cap, the rest (5xx, 408 to 425, timeouts, transport, unknown)
-    double."""
-    from ..vendor.react_agent.nodes import llm_error_status_code, llm_failure_reason
+    double. One 400 is not a shape rejection: CLIProxy's "unknown provider
+    for model" (v7.2+, a 502 before) means the model is not registered right
+    now, typically until its login is restored, so it keeps the retry
+    ladder's ``model_unavailable`` verdict and doubles like the 502 did."""
+    from ..vendor.react_agent.nodes import (
+        is_proxy_unknown_model_error,
+        llm_error_status_code,
+        llm_failure_reason,
+    )
 
     status = llm_error_status_code(exc)
     if (status is None or status < 400) and output_budget_exhausted(exc):
         return HEALTHY
+    if is_proxy_unknown_model_error(exc):
+        return llm_failure_reason(exc)
     if status in (400, 422):
         return PROBE_INVALID
     if status is None and isinstance(exc, _PROGRAMMING_ERROR_TYPES):

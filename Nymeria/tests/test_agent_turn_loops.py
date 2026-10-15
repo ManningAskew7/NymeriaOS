@@ -553,6 +553,40 @@ def test_astream_indexes_after_stream_end_and_lock_release():
     }
 
 
+def test_astream_re_emits_the_thinking_notice_as_a_trailing_chunk():
+    # nodes._review_preserved_thinking attaches the notice to the final
+    # answer AFTER its tokens streamed; without the trailing chunk, streaming
+    # GUIs and bots never show it (only a history reload would).
+    thread_id = "thinking-notice"
+    agent = _stream_agent(thread_id)
+    notice = "_Note: 1 earlier reasoning block could not be reused._"
+
+    async def events():
+        yield {"event": "on_chat_model_end", "data": {"output": AIMessage(content="final answer")}}
+        yield {
+            "event": "on_custom_event",
+            "name": "thinking_reasoning_dropped",
+            "data": {"model": "claude-opus-5-5", "notice": notice},
+        }
+
+    agent._get_async_graph_for_user = lambda *args, **kwargs: _FakeAsyncGraph(events)
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        async def collect():
+            return [
+                chunk
+                async for chunk in agent.astream(
+                    "hello", thread_id=thread_id, user_id="user-a", _is_self_invoke=True
+                )
+            ]
+
+        chunks = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+    responses = [c["content"] for c in chunks if c.get("type") == "response"]
+    assert responses == ["final answer", f"\n\n{notice}"]
+
+
 @pytest.mark.parametrize("rewound", [True, False])
 def test_astream_background_index_preserves_refusal_rewind_gate(rewound):
     from nymeria.core.embedding_jobs import wait_for_pending_embedding_jobs

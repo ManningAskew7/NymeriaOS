@@ -384,6 +384,42 @@ because the API process is the only agent runtime.
   seeded for `anthropic` and `openai`; the active mechanism is always computed
   at runtime, never a static per-spec value).
 
+### Preserved-thinking binding (Claude)
+
+Some Claude models bind each replayed `thinking` block to the exact request
+prefix it was written after: the top-level `system`, the `tools` array, and
+every earlier message (measured 2026-10-15: Opus 5.5, Fable 5.1 and Haiku 5.5
+bind; Opus 4.8, Opus 5, Fable 5, Sonnet 5 and Haiku 4.5 do not). If that
+prefix changes under a live thread (a deploy that re-renders a tool
+description or `soul.md`, a mid-turn tool rebind, `/prune`), the API either
+silently drops the stale blocks, reporting each in the response's
+`input_transformations` (on a stream: `message_start.message`), or rejects
+the request with a 400 "... bound to a different conversation ...". The model
+then continues without that earlier reasoning, so a stable prefix is what
+keeps passback effective.
+
+Nymeria's handling (`vendor/react_agent/thinking_binding.py`, wired in
+`nodes.py`):
+
+- A binding 400 is retried in place with
+  `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`, which the
+  thread keeps sending for the life of the process (an endpoint that rejects
+  the field makes it forget again). A 400 for a damaged signature is retried
+  with the earlier thinking withheld. Neither switches providers.
+- The user is told, once, on the final answer of the turn: a short italic
+  note says earlier reasoning could not be reused. It comes from the
+  recovery retries above or from newly dropped blocks in
+  `input_transformations`, is attached to the persisted message, and is
+  re-emitted live as a trailing `response` chunk alongside the
+  `thinking_reasoning_dropped` SSE event. Dream turns and compaction calls
+  never carry it.
+- The compaction token estimate sizes a replayed block from its signature
+  length (billed input tracks the original reasoning, not the stored
+  summary).
+
+Through CLIProxy, Claude 5-family thinking replay needs v7.2.158 or later
+(v7.1.61 strips those blocks before forwarding).
+
 ## Related docs
 
 - [architecture.md](../getting-started/architecture.md)  -  overall SSE event protocol and streaming model.

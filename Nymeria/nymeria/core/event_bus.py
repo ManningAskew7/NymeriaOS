@@ -375,6 +375,10 @@ AGENT_STREAM_AUTONOMOUS_EVENT_TYPES = frozenset({
     # A model rejected image/PDF input; the backend stripped the attachment and
     # retried once. Mirrored so autonomous/relayed turns surface the drop too.
     "image_input_unsupported",
+    # Replayed thinking could not be reused (history changed under it, or a
+    # signature was rejected); the reply carries a visible note. Mirrored so
+    # autonomous/relayed turns surface it too (thinking_binding).
+    "thinking_reasoning_dropped",
     # A turn hit its output cap. Mirrored because the autonomous turns are
     # exactly the ones nobody is watching: a briefing that dies inside its
     # thinking block delivers silence, and dropping this event here is what

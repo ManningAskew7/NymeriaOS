@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import cast
 
+import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
@@ -463,3 +464,177 @@ def test_controller_401_switches_same_provider_different_base_url():
     assert decision.action == "fallback"
     assert decision.next_index == 2
     assert decision.payload["to_model"] == "direct-rescue"
+
+
+# --- CLIProxy v7.2+/v8 error shapes (upgrade from v7.1.61, 2026-10-15) ------
+#
+# Fixture texts mirror the proxy's real bodies as the anthropic SDK renders
+# them ("Error code: N - {body}"):
+#   - unknown model: v8 `sdk/api/handlers/handlers_routing.go:211-216`
+#     (was a 502 "unknown provider for model X" on v7.1.61);
+#   - auth_unavailable 503: `handlers_errors.go:75-90` plus `coreauth.Error`
+#     "code: message" rendering, wrapped by `BuildErrorResponseBody`;
+#   - model_cooldown 429: `sdk/cliproxy/auth/selector.go:122-162` (the
+#     OpenAI-format routes keep that JSON); the Claude /v1/messages handler
+#     re-emits it as rate_limit_error with the message only
+#     (`sdk/api/handlers/claude/code_handlers.go:399-424, 502-533`), so the
+#     `model_cooldown` code never reaches an Anthropic-route caller.
+
+
+class _ProxyError(RuntimeError):
+    def __init__(self, status_code: int, text: str) -> None:
+        super().__init__(text)
+        self.status_code = status_code
+
+
+_V8_UNKNOWN_MODEL_400 = (
+    "Error code: 400 - {'error': {'message': 'unknown provider for model "
+    "claude-opus-9', 'type': 'invalid_request_error', 'code': "
+    "'model_not_found', 'param': 'model'}}"
+)
+_V71_UNKNOWN_MODEL_502 = "Error code: 502 - unknown provider for model claude-opus-9"
+_V8_AUTH_UNAVAILABLE_503 = (
+    "Error code: 503 - {'error': {'message': 'auth_unavailable: no auth "
+    "available (providers=claude, model=claude-opus-5-5; last upstream error: "
+    "authentication_error: Invalid bearer token); check Claude auth/key "
+    "session and cooldown state via /v0/management/auth-files', 'type': "
+    "'server_error', 'code': 'internal_server_error'}}"
+)
+_V8_COOLDOWN_429 = (
+    "Error code: 429 - {'error': {'code': 'model_cooldown', 'message': 'All "
+    "credentials for model claude-opus-5-5 are cooling down via provider "
+    "claude (last error: invalid_request_error: bad request)', 'model': "
+    "'claude-opus-5-5', 'reset_time': '30s', 'reset_seconds': 30, "
+    "'last_upstream_error': 'invalid_request_error: bad request'}}"
+)
+
+_V8_CLAUDE_ROUTE_COOLDOWN_429 = (
+    "Error code: 429 - {'type': 'error', 'error': {'type': "
+    "'rate_limit_error', 'message': 'All credentials for model "
+    "claude-opus-5-5 are cooling down via provider claude (last error: "
+    "authentication_error: OAuth access token: [REDACTED])'}}"
+)
+
+
+def _same_proxy_config(**kwargs) -> LLMConfig:
+    """The deployed shape: primary and fallback share one CLIProxy route."""
+    base = dict(
+        provider="anthropic",
+        model="claude-opus-9",
+        base_url="http://cli-proxy-api:8317",
+        stream_max_retries=2,
+        fallbacks=[LLMFallbackConfig(model="claude-opus-4-8")],
+    )
+    base.update(kwargs)
+    return _config(**base)
+
+
+def test_proxy_unknown_model_400_falls_back_on_same_route():
+    """R1: a proxy-local unknown-model 400 is MODEL-scoped, so a sibling model
+    on the same proxy is a valid fallback (the route itself is healthy)."""
+    controller = _RetryFallbackController(_same_proxy_config())
+    decision = controller.classify(_ProxyError(400, _V8_UNKNOWN_MODEL_400))
+    assert decision.action == "fallback"
+    assert decision.next_index == 1
+    assert decision.payload["to_model"] == "claude-opus-4-8"
+    assert decision.payload["reason"] == "model_unavailable"
+    # No retry burn: a model the proxy has not registered will not appear in
+    # seconds.
+    assert controller.retry_attempt == 0
+
+
+def test_proxy_unknown_model_400_skips_candidates_with_the_same_model():
+    cfg = _same_proxy_config(
+        fallbacks=[
+            LLMFallbackConfig(model="claude-opus-9"),
+            LLMFallbackConfig(model="claude-sonnet-5"),
+        ]
+    )
+    controller = _RetryFallbackController(cfg)
+    decision = controller.classify(_ProxyError(400, _V8_UNKNOWN_MODEL_400))
+    assert decision.action == "fallback"
+    assert decision.next_index == 2
+    assert decision.payload["to_model"] == "claude-sonnet-5"
+
+
+def test_proxy_unknown_model_400_raises_with_no_other_model():
+    controller = _RetryFallbackController(_same_proxy_config(fallbacks=[]))
+    assert controller.classify(_ProxyError(400, _V8_UNKNOWN_MODEL_400)).action == (
+        "raise"
+    )
+
+
+def test_v71_unknown_model_502_keeps_the_retry_ladder():
+    """R2: the old 502 shape is unchanged (retryable, then same-route
+    fallback after the ladder)."""
+    controller = _RetryFallbackController(_same_proxy_config(stream_max_retries=1))
+    first = controller.classify(_ProxyError(502, _V71_UNKNOWN_MODEL_502))
+    assert first.action == "retry"
+    second = controller.classify(_ProxyError(502, _V71_UNKNOWN_MODEL_502))
+    assert second.action == "fallback"
+    assert second.payload["reason"] == "provider_server_error"
+
+
+def test_genuine_upstream_400_still_skips_same_route_candidates():
+    """R4: only the proxy's unknown-model text is model-scoped; an ordinary
+    invalid_request 400 stays route-scoped."""
+    controller = _RetryFallbackController(_same_proxy_config())
+    decision = controller.classify(
+        _ProxyError(
+            400,
+            "Error code: 400 - {'type': 'error', 'error': {'type': "
+            "'invalid_request_error', 'message': 'messages.3: tool_use ids "
+            "must be unique'}}",
+        )
+    )
+    assert decision.action == "raise"
+
+
+def test_proxy_auth_unavailable_503_with_upstream_tail_stays_retryable():
+    """R3: the v8 tail names the LAST upstream error, which can carry an
+    authentication/invalid-request marker; the proxy-local 503 itself is a
+    backoff and was retryable on v7.1.61."""
+    exc = _ProxyError(503, _V8_AUTH_UNAVAILABLE_503)
+    assert nodes_module._is_retryable_llm_error(exc) is True
+    controller = _RetryFallbackController(_same_proxy_config())
+    assert controller.classify(exc).action == "retry"
+
+
+@pytest.mark.parametrize("text", [_V8_COOLDOWN_429, _V8_CLAUDE_ROUTE_COOLDOWN_429])
+def test_proxy_model_cooldown_429_with_upstream_tail_stays_retryable(text):
+    # Both wire shapes: the raw selector JSON and the Claude-route rewrite
+    # (the one Nymeria's Anthropic routes actually receive).
+    exc = _ProxyError(429, text)
+    assert nodes_module._is_retryable_llm_error(exc) is True
+    controller = _RetryFallbackController(_same_proxy_config())
+    assert controller.classify(exc).action == "retry"
+
+
+def test_genuine_quota_429_stays_non_retryable():
+    """R4: a provider 429 that IS a quota/billing stop keeps its marker
+    verdict (only proxy-local backoff codes are status-decided)."""
+    exc = _ProxyError(
+        429,
+        "Error code: 429 - {'error': {'message': 'You exceeded your current "
+        "quota', 'type': 'insufficient_quota', 'code': 'insufficient_quota'}}",
+    )
+    assert nodes_module._is_retryable_llm_error(exc) is False
+
+
+def test_proxy_model_unavailable_reason_and_note_copy():
+    """R5: the hold reason is distinct from invalid_request (which reclaim
+    excludes) and the note does not claim retries happened."""
+    from nymeria.core import fallback_reclaim
+
+    exc = _ProxyError(400, _V8_UNKNOWN_MODEL_400)
+    reason = nodes_module._llm_retry_reason(exc)
+    assert reason == "model_unavailable"
+    assert reason not in fallback_reclaim.EXCLUDED_REASONS
+    controller = _RetryFallbackController(_same_proxy_config())
+    decision = controller.classify(exc)
+    note = nodes_module.fallback_note_text(decision.payload, kind="transport")
+    assert "failed (model_unavailable, HTTP 400)" in note
+    assert "after retries" not in note
+    # The reclaim probe hits the same 400 while the model is unregistered:
+    # it must keep probing (doubling backoff), not stop as probe_invalid.
+    assert fallback_reclaim.classify_probe_failure(exc) == "model_unavailable"

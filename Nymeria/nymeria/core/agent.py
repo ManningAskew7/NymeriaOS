@@ -146,6 +146,14 @@ def _create_human_message(
     return HumanMessage(content=content, additional_kwargs=kwargs)
 
 
+def _collect_thinking_notice(evt: Any, sink: List[str]) -> None:
+    """Keep the text of a ``thinking_reasoning_dropped`` event (deduped)."""
+    if isinstance(evt, dict) and evt.get("type") == "thinking_reasoning_dropped":
+        notice = evt.get("notice")
+        if isinstance(notice, str) and notice and notice not in sink:
+            sink.append(notice)
+
+
 class NymeriaAgent:
     """
     Nymeria Agent - wraps the vendored LangGraph runtime with additional features.
@@ -3685,9 +3693,13 @@ class NymeriaAgent:
                 # stream ended, so a trailing chunk below is the only way
                 # streaming surfaces ever see it).
                 empty_turn_annotated = False
+                # Same reason for the preserved-thinking notice: it is
+                # attached to the final answer after its tokens streamed.
+                thinking_notices: List[str] = []
                 async for evt in stream_processor.drive(graph, input_state):
                     if isinstance(evt, dict) and evt.get("type") == "empty_turn":
                         empty_turn_annotated = True
+                    _collect_thinking_notice(evt, thinking_notices)
                     yield evt
 
                 # In-turn tool reload: if tool_manage(action="enable") added a
@@ -3709,6 +3721,7 @@ class NymeriaAgent:
                 ):
                     if isinstance(evt, dict) and evt.get("type") == "empty_turn":
                         empty_turn_annotated = True
+                    _collect_thinking_notice(evt, thinking_notices)
                     yield evt
                 if _reload_graphs:
                     # Reassign for the rest of astream (token tracking,
@@ -4003,6 +4016,11 @@ class NymeriaAgent:
                     # refusal-notice trailing chunk below (live-probe
                     # finding, 2026-08-07).
                     yield {"type": "response", "content": _EMPTY_ROUND_NOTICE}
+                for notice in thinking_notices:
+                    # Preserved-thinking notice (nodes._review_preserved_thinking):
+                    # in history it is its own text block on the final answer;
+                    # live, a paragraph break keeps it off the last sentence.
+                    yield {"type": "response", "content": f"\n\n{notice}"}
 
                 refusal_rewind: Optional[Dict[str, Any]] = None
                 try:

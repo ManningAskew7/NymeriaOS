@@ -3345,10 +3345,50 @@ def _strip_cache_control_from_payload(payload: dict) -> None:
         payload["tools"] = [_without(tool) for tool in tools]
 
 
+def _apply_thinking_binding_override(payload: dict, *, direct: bool) -> None:
+    """Add ``thinking.block_binding`` when the agent node asked for it.
+
+    The agent node sets ``THINKING_PREFIX_MISMATCH_BEHAVIOR`` for a thread whose
+    account rejected a stale replayed thinking block with a 400 (see
+    ``thinking_binding``). The beta is added only on direct Anthropic routes:
+    CLIProxy v8 computes the beta list itself and adds
+    ``thinking-binding-controls`` whenever ``block_binding`` is present
+    (measured 2026-10-15), while a caller beta there would ride the
+    ``Anthropic-Beta`` default header Nymeria already sets.
+    """
+    from .thinking_binding import (
+        THINKING_BINDING_BETA,
+        THINKING_PREFIX_MISMATCH_BEHAVIOR,
+    )
+
+    behavior = THINKING_PREFIX_MISMATCH_BEHAVIOR.get()
+    if not behavior:
+        return
+    thinking = payload.get("thinking")
+    if not isinstance(thinking, dict) or thinking.get("type") not in (
+        "adaptive",
+        "enabled",
+    ):
+        return
+    payload["thinking"] = {
+        **thinking,
+        "block_binding": {"prefix_mismatch_behavior": behavior},
+    }
+    if direct:
+        betas = list(payload.get("betas") or [])
+        if THINKING_BINDING_BETA not in betas:
+            betas.append(THINKING_BINDING_BETA)
+        payload["betas"] = betas
+
+
 def _anthropic_chat_model_class_for_config(
     chat_model_cls: type[Any],
     config: LLMConfig,
 ) -> type[Any]:
+    routes_via_cliproxy = bool(
+        config.base_url and looks_like_cliproxy_url(config.base_url)
+    )
+
     class NymeriaChatAnthropic(chat_model_cls):
         """Anthropic chat model with loop-local async HTTP clients.
 
@@ -3360,6 +3400,43 @@ def _anthropic_chat_model_class_for_config(
         """
 
         _nymeria_uses_instance_async_client = True
+
+        def _get_request_payload(self, *args: Any, **kwargs: Any) -> dict:
+            payload = super()._get_request_payload(*args, **kwargs)
+            _apply_thinking_binding_override(payload, direct=not routes_via_cliproxy)
+            return payload
+
+        # Preserved-thinking telemetry: the API reports what it did with each
+        # replayed thinking block in ``input_transformations`` (stream:
+        # ``message_start.message``; non-stream: the top-level response).
+        # langchain-anthropic keeps neither, so lift it into
+        # response_metadata where the agent node's ``thinking_binding``
+        # review reads it.
+        def _make_message_chunk_from_anthropic_event(
+            self, event: Any, *args: Any, **kwargs: Any
+        ) -> Any:
+            result = super()._make_message_chunk_from_anthropic_event(
+                event, *args, **kwargs
+            )
+            if getattr(event, "type", None) == "message_start":
+                from .thinking_binding import input_transformations_of
+
+                entries = input_transformations_of(getattr(event, "message", None))
+                chunk = result[0] if isinstance(result, tuple) else result
+                if entries and chunk is not None:
+                    chunk.response_metadata["input_transformations"] = entries
+            return result
+
+        def _format_output(self, data: Any, **kwargs: Any) -> Any:
+            result = super()._format_output(data, **kwargs)
+            from .thinking_binding import input_transformations_of
+
+            entries = input_transformations_of(data)
+            if entries and result.generations:
+                result.generations[0].message.response_metadata[
+                    "input_transformations"
+                ] = entries
+            return result
 
         # No empty-assistant padding here, unlike the OpenAI funnel: a quiet
         # completion (nodes._turn_did_tool_work) checkpoints an EMPTY
@@ -3411,7 +3488,7 @@ def _anthropic_chat_model_class_for_config(
                 wrapper_cache[loop_id] = async_client
                 return async_client
 
-    if not config.base_url or not looks_like_cliproxy_url(config.base_url):
+    if not routes_via_cliproxy:
         # Direct Anthropic: inject cache_control on the last tool definition
         # so the full tool schema prefix is cached across turns, and (bare
         # API host only, #240) the top-level auto-caching key so the
@@ -3492,10 +3569,13 @@ def _create_anthropic_llm(config: LLMConfig) -> BaseChatModel:
     if config.base_url:
         kwargs["anthropic_api_url"] = config.base_url
         if is_cliproxy_base_url:
-            # CLIProxy v6.9.36+ gates full cloaking on the client's incoming
-            # User-Agent, and its own Anthropic-Beta default can redact visible
-            # thinking. Override both only on CLIProxy routes so direct Anthropic
-            # calls keep SDK defaults.
+            # CLIProxy v6.9.36 to v7.1.61 skipped cloaking for a claude-cli
+            # User-Agent and honoured this Anthropic-Beta list (it omits the
+            # redact-thinking beta). v7.2+ ignores both: cloaking is off only
+            # via the proxy's config keys, and it rebuilds the beta list,
+            # keeping redact-thinking out only when the body sets
+            # thinking.display. Kept for older proxies; CLIProxy routes only,
+            # so direct Anthropic calls keep SDK defaults.
             # The maintainer's CLIProxy notes carry the full constraints.
             kwargs["default_headers"] = {
                 "User-Agent": CLIPROXY_CLAUDE_USER_AGENT,

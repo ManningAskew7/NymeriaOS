@@ -1887,6 +1887,17 @@ def test_the_event_is_mirrored_for_autonomous_turns():
     )
 
 
+class _ProxyUnknownModel(_StatusError):
+    """CLIProxy v7.2+: an unregistered model is a 400 (a 502 on v7.1.61)."""
+
+    def __init__(self) -> None:
+        super().__init__(400)
+        self.args = (
+            "Error code: 400 - {'error': {'message': 'unknown provider for model "
+            "claude-opus-9', 'type': 'invalid_request_error', 'code': 'model_not_found'}}",
+        )
+
+
 def _caused_by(exc: BaseException, cause: BaseException) -> BaseException:
     exc.__cause__ = cause
     return exc
@@ -1897,6 +1908,9 @@ def _caused_by(exc: BaseException, cause: BaseException) -> BaseException:
     [
         (_StatusError(400), "probe_invalid"),
         (_StatusError(422), "probe_invalid"),
+        # Not a shape rejection: the model comes back with its login, so the
+        # hold keeps probing (doubling) instead of stopping.
+        (_ProxyUnknownModel(), "model_unavailable"),
         (_StatusError(429), "rate_limited"),
         (_StatusError(401), "auth_error"),
         (_StatusError(403), "auth_error"),
