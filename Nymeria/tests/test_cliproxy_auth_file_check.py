@@ -58,9 +58,7 @@ def test_safe_beta_header_does_not_redact_visible_thinking():
         check_cliproxy_cloak.REDACT_THINKING_BETA
         not in check_cliproxy_cloak.SAFE_CLAUDE_OAUTH_BETA_HEADER
     )
-    assert "interleaved-thinking-2025-05-14" in (
-        check_cliproxy_cloak.SAFE_CLAUDE_OAUTH_BETA_HEADER
-    )
+    assert "interleaved-thinking-2025-05-14" in (check_cliproxy_cloak.SAFE_CLAUDE_OAUTH_BETA_HEADER)
 
 
 def test_disabled_and_non_claude_auth_files_are_ignored(tmp_path: Path):
@@ -138,6 +136,8 @@ def test_cloak_state_report_warns_for_unhonored_auth_file_attributes(
 
 
 def test_cloak_state_report_fails_auth_file_forced_cloak(tmp_path: Path):
+    # v7.2+ reads a file credential's top-level cloak_mode from its metadata,
+    # so "always" is a live Nymeria-breaking setting, whatever the global key.
     auth_dir = tmp_path / "auths"
     auth_dir.mkdir()
     auth_path = auth_dir / "claude.json"
@@ -156,11 +156,26 @@ def test_cloak_state_report_fails_auth_file_forced_cloak(tmp_path: Path):
     )
 
     assert any("tool_prefix_disabled=true" in line for line in info)
-    assert any("top-level 'cloak_mode'" in line for line in warnings)
     assert failures == [
-        f"{auth_path} declares cloak_mode=always; if a future binary honors "
-        "that for file-backed OAuth, it would force Claude Code identity"
+        f"{auth_path} declares cloak_mode=always: v7.2+ forces Claude Code cloaking "
+        "on every Nymeria request through this credential"
     ]
+
+
+def test_cloak_state_report_passes_auth_file_never_without_a_global_key(tmp_path: Path):
+    auth_dir = tmp_path / "auths"
+    auth_dir.mkdir()
+    write_auth(
+        auth_dir / "claude.json",
+        {"type": "claude", "tool_prefix_disabled": True, "cloak_mode": " Never "},
+    )
+
+    inspection = check_cliproxy_cloak.inspect_cloak_state([auth_dir], [], (8, 0, 29))
+
+    assert inspection.failures == []
+    assert inspection.override_in_force
+    # A re-login rewrites the file, so the per-credential override is fragile.
+    assert any("re-login" in line for line in inspection.warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -191,9 +206,7 @@ def test_thinking_probe_body_matches_the_production_wire_on_opus_5_5():
     assert "thinking" not in body["messages"][0]["content"].lower()
 
 
-def test_identity_probe_refusal_is_reported_inconclusive_not_a_cloak_failure(
-    monkeypatch, capsys
-):
+def test_identity_probe_refusal_is_reported_inconclusive_not_a_cloak_failure(monkeypatch, capsys):
     refusal = {
         "content": [],
         "stop_reason": "refusal",

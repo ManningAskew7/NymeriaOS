@@ -228,9 +228,9 @@ class TestBillingBlock:
         assert tuple(int(p) for p in match.groups()) >= (2, 1, 280)
 
     def test_cloak_smoke_tool_sends_the_same_billing_block(self):
-        # tools/check_cliproxy_cloak.py keeps its own literal (it runs without
-        # the package); a stale copy would pass the smoke test on a
-        # fingerprint production no longer sends.
+        # tools/check_cliproxy_cloak.py imports the constant (since the v8
+        # upgrade pass); a private copy creeping back would let the smoke test
+        # pass on a fingerprint production no longer sends.
         import importlib.util
         from pathlib import Path
 
@@ -239,7 +239,7 @@ class TestBillingBlock:
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        assert module.CLIPROXY_BILLING_SYSTEM_BLOCK == CLIPROXY_BILLING_SYSTEM_BLOCK
+        assert module.CLIPROXY_BILLING_SYSTEM_BLOCK is CLIPROXY_BILLING_SYSTEM_BLOCK
 
     def test_ports_frozen(self):
         assert isinstance(CLIPROXY_PORTS, frozenset)
