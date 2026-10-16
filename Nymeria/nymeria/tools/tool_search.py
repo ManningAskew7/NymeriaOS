@@ -366,8 +366,8 @@ def _search(
             "\n[Deferred vs bind]: run any result once via "
             "tool_invoke(name, arguments) without binding it (cache-safe); "
             "bind repeat-use tools first-class with tool_manage(action=\"enable\") "
-            "(a bind misses the prompt cache and can discard your earlier "
-            "reasoning in this thread)."
+            "(a bind misses the prompt cache and, depending on the LLM "
+            "provider, may strip your earlier reasoning in this thread)."
         )
 
     return "\n".join(lines)
@@ -1590,11 +1590,11 @@ def tool_manage(
     Manage current-thread tool bindings: enable, disable, prune, list_categories, status.
 
     Enabling or disabling changes your tool list, which sits at the front of
-    the prompt: the next request misses the prompt cache, and on models that
-    bind reasoning to the prompt (some recent Claude models) all of your
-    earlier private reasoning in this thread is discarded for good (new
-    reasoning is kept). A TTL lapse changes the list again. For a tool you
-    need once or twice, run it via tool_invoke instead, which changes nothing.
+    the prompt: the next request misses the prompt cache and, depending on
+    the LLM provider, may strip all of your earlier private reasoning in this
+    thread for good (new reasoning is kept). A TTL lapse changes the list
+    again. For a tool you need once or twice, run it via tool_invoke instead,
+    which changes nothing.
 
     Args:
         action: One of: enable, disable, prune, list_categories, status.

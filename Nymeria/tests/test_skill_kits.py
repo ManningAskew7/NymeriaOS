@@ -760,12 +760,13 @@ def test_every_bind_decision_point_tells_the_model_a_bind_costs_its_reasoning(
     tmp_path: Path,
 ):
     """A mid-thread bind changes the tool list at the front of the prompt, so
-    on models that bind replayed thinking to the prompt it discards every
+    on providers that bind replayed thinking to the prompt it strips every
     earlier reasoning block in the thread, not just the cache (measured
     2026-10-16, reasoning-streaming.md). The model chooses bind vs defer from
-    what it reads at the decision point, so each of them must say so: the
-    tool_manage schema, the Skill tool's description and its defer argument,
-    and the tool-management kit's Defer vs bind section."""
+    what it reads at the decision point, so each of them must say so, framed
+    as provider-dependent: the tool_manage schema, the Skill tool's
+    description and its defer argument, and the tool-management kit's Defer
+    vs bind section."""
     import re
 
     import nymeria
@@ -786,15 +787,11 @@ def test_every_bind_decision_point_tells_the_model_a_bind_costs_its_reasoning(
         "Skill defer arg": defer_doc,
         "tool-management Defer vs bind": defer_vs_bind,
     }
-    # Either word order, within one sentence: "discards ... your earlier
-    # reasoning" or "your earlier reasoning ... is discarded".
-    loss = re.compile(
-        r"discard\w*[^.]{0,60}earlier (?:private )?reasoning"
-        r"|earlier (?:private )?reasoning[^.]{0,40}discard"
-    )
+    loss = re.compile(r"may (?:also )?strip[^.]{0,30}your earlier (?:private )?reasoning")
     for where, text in texts.items():
         flat = " ".join(text.split())
-        assert loss.search(flat), f"{where}: does not say a bind discards earlier reasoning"
+        assert loss.search(flat), f"{where}: does not say a bind may strip earlier reasoning"
+        assert "depending on the LLM provider" in flat, f"{where}: not framed as provider-dependent"
         assert "cache" in flat, f"{where}: dropped the prompt-cache cost"
 
 
