@@ -197,7 +197,7 @@ All under `Nymeria/`:
 | `nymeria/api/routers/chat.py`, `/chat` SSE handler | Serialises `{"type": "thinking", "content": ...}` into the on-the-wire SSE line the frontend consumes. No special-casing per provider. |
 | `nymeria-desktop/src/lib/services/api.svelte.ts` | Parses SSE, dispatches `thinking` events to the chat store. |
 | `nymeria-desktop/src/lib/components/chat/ThinkingBlock.svelte` (or equivalent) | Renders the live-collapsing dropdown. Provider-agnostic. |
-| `CLIProxyAPI-main/internal/translator/codex/openai/chat-completions/codex_openai_response.go` (upstream, not our code) | The CLIProxy-side translation. Line 105 maps `response.reasoning_summary_text.delta` → `choices[0].delta.reasoning_content`. Line 112 emits `\n\n` as a section separator on `reasoning_summary_text.done`. |
+| `CLIProxyAPI-main/internal/translator/codex/openai/chat-completions/codex_openai_response.go` (upstream, not our code) | The CLIProxy-side translation (line numbers as vendored at v8.0.29). Line 146 maps `response.reasoning_summary_text.delta` (and `response.reasoning_text.delta`) → `choices[0].delta.reasoning_content`. Line 151 emits `\n\n` as a section separator on the matching `.done` events. |
 
 ## Provider compatibility matrix
 
@@ -229,7 +229,7 @@ The CLIProxy sidecar does not trigger langchain-openai's built-in Responses auto
 
 If the GPT-5.5 proxy sidecar gets wiped and you're rebuilding from scratch, the **reasoning-translation** behaviour requires the following to line up. All of them are already satisfied by the standard sidecar setup procedure, but it's worth stating them explicitly because they're the failure points:
 
-1. **Image version ≥ v6.9.36.** The Codex→chat-completions reasoning translator at `internal/translator/codex/openai/chat-completions/codex_openai_response.go:105` was added in that release. Older images (including the pinned `v6.9.0` Claude proxy) do not have it and will strip reasoning before it reaches Nymeria. Use `eceasy/cli-proxy-api:latest` for the sidecar  -  it bumps as new Codex models land.
+1. **Image version ≥ v6.9.36.** The Codex→chat-completions reasoning translator at `internal/translator/codex/openai/chat-completions/codex_openai_response.go` (line 146 as vendored at v8.0.29) was added in that release. Older images (including the pinned `v6.9.0` Claude proxy) do not have it and will strip reasoning before it reaches Nymeria. Use `eceasy/cli-proxy-api:latest` for the sidecar  -  it bumps as new Codex models land.
 2. **`config.yaml` has a non-empty `api-keys:` list.** CLIProxy's local gatekeeper. The value isn't upstream auth  -  it's what you paste into the thread's "API Key" field. See `CLIProxyAPI-main/config.nymeria.example.yaml` for the expected shape.
 3. **A valid Codex OAuth token in `auths/`.** Generated via the `-codex-device-login -no-browser` flow. This is the subscription-side auth. Upstream reasoning visibility depends on this account's model access  -  Plus-tier gives `gpt-5.5` with reasoning summaries; free tier currently does not.
 4. **The sidecar container is attached to the `nymeria_nymeria-network` Docker network.** `docker network connect nymeria_nymeria-network cli-proxy-api-latest`. Without this, the Nymeria API container resolves `http://cli-proxy-api-latest:8317` → no route. Per-thread `base_url` would have to switch to a host-routable address (`http://host.docker.internal:8318/v1`) as a fallback.
