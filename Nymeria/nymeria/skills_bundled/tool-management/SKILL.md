@@ -71,6 +71,13 @@ Two ways to execute a tool that is not already on the thread:
   once; a bound schema sits in that prefix and is read as your tool grammar,
   while a deferred schema is prose in history, which is why binding calls
   more reliably.
+- What a bind costs: the tool list sits at the very front of the prompt, so
+  every bind, unbind and TTL lapse is a full prompt-cache miss, and on models
+  that bind reasoning to the prompt (some recent Claude models) it also
+  discards ALL of your earlier private reasoning in this thread, permanently
+  (reasoning written after the change is kept). Deferring changes nothing.
+  So bind once, early, for everything a task needs, with a TTL that outlasts
+  the task, rather than binding piecemeal mid-task.
 
 When unsure: one call now -> defer; several calls over a real task -> bind.
 

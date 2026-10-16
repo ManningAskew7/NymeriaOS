@@ -756,6 +756,48 @@ def test_bundled_kit_descriptions_carry_a_load_cue_and_stay_concise():
         assert len(desc) <= 600, f"{kit.name}: description is {len(desc)} chars"
 
 
+def test_every_bind_decision_point_tells_the_model_a_bind_costs_its_reasoning(
+    tmp_path: Path,
+):
+    """A mid-thread bind changes the tool list at the front of the prompt, so
+    on models that bind replayed thinking to the prompt it discards every
+    earlier reasoning block in the thread, not just the cache (measured
+    2026-10-16, reasoning-streaming.md). The model chooses bind vs defer from
+    what it reads at the decision point, so each of them must say so: the
+    tool_manage schema, the Skill tool's description and its defer argument,
+    and the tool-management kit's Defer vs bind section."""
+    import re
+
+    import nymeria
+
+    kit = load_skill_directory(_write_skill(tmp_path, "hello-kit", KIT_MD), scope="bundled")
+    assert kit is not None
+    skill_tool = create_skill_meta_tool([kit])
+    defer_doc = skill_tool.args_schema.model_json_schema()["properties"]["defer"]["description"]  # type: ignore[union-attr]
+    bundled = load_skill_directory(
+        Path(nymeria.__file__).parent / "skills_bundled" / "tool-management", scope="bundled"
+    )
+    assert bundled is not None
+    defer_vs_bind = bundled.body.split("### Defer vs bind", 1)[1].split("\n### ", 1)[0]
+
+    texts = {
+        "tool_manage": tool_manage.description,
+        "Skill description": skill_tool.description,
+        "Skill defer arg": defer_doc,
+        "tool-management Defer vs bind": defer_vs_bind,
+    }
+    # Either word order, within one sentence: "discards ... your earlier
+    # reasoning" or "your earlier reasoning ... is discarded".
+    loss = re.compile(
+        r"discard\w*[^.]{0,60}earlier (?:private )?reasoning"
+        r"|earlier (?:private )?reasoning[^.]{0,40}discard"
+    )
+    for where, text in texts.items():
+        flat = " ".join(text.split())
+        assert loss.search(flat), f"{where}: does not say a bind discards earlier reasoning"
+        assert "cache" in flat, f"{where}: dropped the prompt-cache cost"
+
+
 def test_skill_meta_tool_required_tools_already_bound_returns_body(tmp_path: Path):
     skill_dir = _write_skill(tmp_path, "bash-kit", BASH_KIT_MD)
     skill = load_skill_directory(skill_dir, scope="bundled")

@@ -63,9 +63,14 @@ even when LangGraph also sees a regular post-tools edge.
 
 Binding a tool (`tool_manage(action="enable")` or a Skill Kit) mutates the
 thread's tool list, which lives in the cached tools/system prefix, so the next
-request re-pays the whole input as a cache miss. That is the right trade for a
-tool used repeatedly over a long conversation and the wrong trade for a tool
-needed once.
+request re-pays the whole input as a cache miss. On models that bind replayed
+reasoning to the prompt prefix (Opus 5.5, Fable 5.1, Haiku 5.5), the same
+change also discards every earlier thinking block in the thread for good
+(`reasoning-streaming.md`, "Preserved-thinking binding"); a TTL lapse does too.
+That is the right trade for a tool used repeatedly over a long conversation
+and the wrong trade for a tool needed once. The model is told both costs at
+the bind points (`tool_manage`, the `Skill` tool's `defer` guidance, the
+tool-management kit).
 
 `tool_invoke(name, arguments)` is a single resident seed tool that runs any
 discoverable catalog / MCP / custom / workflow tool by name WITHOUT writing

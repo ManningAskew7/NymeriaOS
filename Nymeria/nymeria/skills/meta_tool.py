@@ -73,7 +73,9 @@ instructions and the tools' argument schemas load without binding, and you
 run them by name via tool_invoke (cache-safe; protected management tools
 cannot run this way). For a multi-step task or future use, bind instead
 (defer=false), so the schemas sit in your tool list and your arguments are
-grammar-constrained. With defer=true, ttl is ignored.
+grammar-constrained. Binding changes your tool list: a prompt-cache miss,
+and on some recent Claude models all of your earlier reasoning in this thread
+is discarded. With defer=true, ttl is ignored.
 """
 
 
@@ -1262,8 +1264,10 @@ def create_skill_meta_tool(
             "schemas WITHOUT binding the kit's tools; call them by name via "
             "tool_invoke (cache-safe). A bound schema sits in your tool list "
             "and is called more reliably (grammar-constrained); a deferred "
-            "one is prose in history. ttl is still required by the schema "
-            "and is ignored when defer=true.",
+            "one is prose in history. Binding changes your tool list, which "
+            "misses the prompt cache and can discard your earlier reasoning "
+            "in this thread. ttl is still required by the schema and is "
+            "ignored when defer=true.",
         ] = False,
         *,
         tool_call_id: Annotated[str, InjectedToolCallId],
