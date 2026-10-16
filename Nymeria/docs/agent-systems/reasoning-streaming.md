@@ -398,6 +398,17 @@ the request with a 400 "... bound to a different conversation ...". The model
 then continues without that earlier reasoning, so a stable prefix is what
 keeps passback effective.
 
+Only blocks written AFTER the change point go stale (measured 2026-10-16,
+Opus 5.5 through CLIProxy v8.0.29, three thinking turns replayed with one
+edit each): editing the newest message, or an assistant's text after its own
+thinking, drops nothing; editing a middle user message drops only the blocks
+after it; editing the first message or one word of `system` drops all of them.
+`tools` and `system` precede every message, so a tool bind, unbind or TTL
+expiry stales every block in the thread, while an image-window slide or
+`/prune` stales only the blocks after the rewritten message. A dropped block
+never comes back; passback resumes with the next block written after the
+change.
+
 Nymeria's handling (`vendor/react_agent/thinking_binding.py`, wired in
 `nodes.py`):
 
