@@ -115,24 +115,146 @@ def _drop(path: str, reason: str = tb.PREFIX_DROP_REASON) -> dict:
     return {"type": "thinking_dropped", "path": path, "reason": reason}
 
 
-def _response(entries):
-    return AIMessage(content="ok", response_metadata={"input_transformations": entries})
+_OPUS = "claude-opus-5-5"
 
 
-def test_review_accrues_only_growth_in_prefix_drops():
-    two = [_drop("messages.1.content.0"), _drop("messages.3.content.0")]
-    assert tb.review_response(_response(two), "t1") == 2
+def _response(entries, model=_OPUS):
+    return AIMessage(
+        content="ok", response_metadata={"input_transformations": entries, "model_name": model}
+    )
+
+
+def _ai(entries=(), *, model=_OPUS, reported=True, id="p", cls=AIMessage):
+    """A stored assistant message: the API's report for its request rides in
+    its response_metadata (``reported=False``: none, a pre-v8 message)."""
+    metadata = {"model_name": model} if model else {}
+    if reported:
+        metadata["input_transformations"] = list(entries)
+    return cls(content="a", id=id, response_metadata=metadata)
+
+
+def _prior(entries=(), *, reported=True, model=_OPUS):
+    return [HumanMessage(content="q", id="h"), _ai(entries, reported=reported, model=model)]
+
+
+_ONE = [_drop("messages.1.content.0")]
+_TWO = [_drop("messages.1.content.0"), _drop("messages.3.content.0")]
+
+
+def test_review_accrues_only_new_paths_over_the_replayed_report():
+    assert tb.review_response(_response(_TWO), "t1", history=_prior()) == 2
     # The same stale blocks are re-dropped on every later round: not news.
-    assert tb.review_response(_response(two), "t1") == 0
-    assert tb.review_response(_response([*two, _drop("messages.9.content.0")]), "t1") == 1
+    assert tb.review_response(_response(_TWO), "t1", history=_prior(_TWO)) == 0
+    three = [*_TWO, _drop("messages.9.content.0")]
+    assert tb.review_response(_response(three), "t1", history=_prior(_TWO)) == 1
     notice = tb.take_notice("t1")
     assert notice is not None and "3 earlier reasoning blocks" in notice
     assert tb.take_notice("t1") is None
     # Compaction removed them; a later single drop is a new incident again.
-    assert tb.review_response(_response([]), "t1") == 0
-    assert tb.review_response(_response([_drop("messages.1.content.0")]), "t1") == 1
+    assert tb.review_response(_response([]), "t1", history=_prior(three)) == 0
+    assert tb.review_response(_response(_ONE), "t1", history=_prior()) == 1
     notice = tb.take_notice("t1")
     assert notice is not None and "1 earlier reasoning block " in notice
+
+
+def test_a_restart_does_not_re_announce_old_drops():
+    # The baseline is persisted history, not process memory: after a deploy the
+    # thread's next response re-drops the same stale blocks and that is not news.
+    assert tb.review_response(_response(_TWO), "t-restart", history=_prior(_TWO)) == 0
+    assert tb.take_notice("t-restart") is None
+
+
+def test_an_unreported_baseline_accepts_current_drops_silently():
+    # History written before the proxy forwarded thinking carries no report; the
+    # CLIProxy v8 cutover must not announce reasoning v7.1.61 already stripped.
+    five = [_drop(f"messages.{i}.content.0") for i in (1, 3, 5, 7, 9)]
+    assert tb.review_response(_response(five), "t-cut", history=_prior(reported=False)) == 0
+    assert tb.take_notice("t-cut") is None
+    # From then on the stored report is the baseline and new paths are news.
+    six = [*five, _drop("messages.11.content.0")]
+    assert tb.review_response(_response(six), "t-cut", history=_prior(five)) == 1
+
+
+def test_no_assistant_message_yet_is_an_empty_baseline():
+    history = [HumanMessage(content="q", id="h")]
+    assert tb.review_response(_response(_ONE), "t-new", history=history) == 1
+
+
+def test_the_newest_assistant_message_by_the_model_sets_the_baseline():
+    history = [
+        HumanMessage(content="q", id="h"),
+        _ai(_ONE, id="older"),
+        HumanMessage(content="q2", id="h2"),
+        _ai([], id="newer"),
+        ToolMessage(content="r", tool_call_id="c", id="tm"),
+    ]
+    assert tb.review_response(_response(_ONE), "t-newest", history=history) == 1
+
+
+def test_a_stored_stream_chunk_also_sets_the_baseline():
+    history = [HumanMessage(content="q", id="h"), _ai(_ONE, id="c", cls=AIMessageChunk)]
+    assert tb.review_response(_response(_ONE), "t-chunk", history=history) == 0
+
+
+def test_a_fallback_interlude_does_not_reset_the_baseline():
+    # A non-binding fallback (opus-4-8) reports [] while the stale blocks are
+    # still there; back on opus-5-5 the same drops are old news.
+    history = [
+        HumanMessage(content="q", id="h"),
+        _ai(_TWO, id="primary"),
+        HumanMessage(content="q2", id="h2"),
+        _ai([], model="claude-opus-4-8", id="fallback"),
+    ]
+    assert tb.review_response(_response(_TWO), "t-fb", history=history) == 0
+    assert tb.take_notice("t-fb") is None
+
+
+def test_an_unreported_interlude_does_not_hide_new_drops():
+    # The converse: another provider's message carries no report; the primary's
+    # own last report is still the baseline, so a deploy's drops are announced.
+    history = [
+        HumanMessage(content="q", id="h"),
+        _ai([], id="primary"),
+        HumanMessage(content="q2", id="h2"),
+        _ai(model="gpt-5.5", reported=False, id="other"),
+    ]
+    assert tb.review_response(_response(_TWO), "t-other", history=history) == 2
+
+
+def test_a_synthetic_newest_message_is_skipped():
+    # /code deliveries and memory seeds are AIMessages with no model or report.
+    history = [
+        HumanMessage(content="q", id="h"),
+        _ai([], id="real"),
+        _ai(model="", reported=False, id="synthetic"),
+    ]
+    assert tb.review_response(_response(_ONE), "t-syn", history=history) == 1
+
+
+def test_no_message_by_this_model_is_an_unknown_baseline():
+    history = [HumanMessage(content="q", id="h"), _ai([], model="claude-opus-4-8")]
+    assert tb.review_response(_response(_ONE), "t-switch", history=history) == 0
+
+
+def test_a_rewind_before_delivery_does_not_count_twice():
+    # A refusal rewind or /retry re-runs from the older baseline: the same
+    # blocks are re-dropped while their first accrual is still pending.
+    assert tb.review_response(_response(_TWO), "t-rw", history=_prior()) == 2
+    assert tb.review_response(_response(_TWO), "t-rw", history=_prior()) == 0
+    notice = tb.take_notice("t-rw")
+    assert notice is not None and "2 earlier reasoning blocks" in notice
+
+
+def test_a_set_that_shrinks_and_grows_counts_the_new_block():
+    # A re-enabled tool revalidates one block while another goes stale: the
+    # count stays at 2, the news is the one new path.
+    now = [_drop("messages.3.content.0"), _drop("messages.5.content.0")]
+    assert tb.review_response(_response(now), "t-sg", history=_prior(_TWO)) == 1
+
+
+def test_paths_are_counted_once_and_tuples_are_read():
+    doubled = (*_ONE, *_ONE)
+    assert tb.review_response(_response(doubled), "t-dup", history=_prior()) == 1
 
 
 def test_review_ignores_entries_other_than_prefix_drops():
@@ -141,35 +263,83 @@ def test_review_ignores_entries_other_than_prefix_drops():
         _drop("messages.1.content.0", reason="some_other_reason"),
         {"type": "thinking_mismatch_allowed", "path": "messages.3.content.0"},
     ]
-    assert tb.review_response(_response(entries), "t2") == 0
+    assert tb.review_response(_response(entries), "t2", history=_prior()) == 0
     assert tb.take_notice("t2") is None
 
 
-def test_review_counts_are_per_thread():
-    assert tb.review_response(_response([_drop("messages.1.content.0")]), "a") == 1
-    assert tb.review_response(_response([_drop("messages.1.content.0")]), "b") == 1
+def test_pending_drops_are_per_thread():
+    assert tb.review_response(_response(_ONE), "a", history=_prior()) == 1
+    assert tb.review_response(_response(_ONE), "b", history=_prior()) == 1
+    assert "1 earlier reasoning block " in (tb.take_notice("a") or "")
+    assert "1 earlier reasoning block " in (tb.take_notice("b") or "")
 
 
-def test_binding_retry_notice_absorbs_the_drop_count():
+def test_a_binding_retry_announces_through_its_report():
     tb.record_binding_retry("t3")
-    tb.review_response(_response([_drop("messages.1.content.0")]), "t3")
+    assert tb.review_response(_response(_ONE), "t3", history=_prior()) == 1
     notice = tb.take_notice("t3")
-    assert notice is not None and "could not be reused" in notice
-    assert "1 earlier reasoning block" not in notice
+    assert notice is not None and "1 earlier reasoning block " in notice
+    assert "some of my earlier reasoning" not in notice
     assert tb.take_notice("t3") is None
+
+
+def test_a_binding_retry_after_a_restart_announces_nothing_old():
+    # An enforcing account: the restarted process 400s, retries drop_block and
+    # the retry reports the blocks the stored history already reported.
+    tb.record_binding_retry("t3r")
+    assert tb.review_response(_response(_TWO), "t3r", history=_prior(_TWO)) == 0
+    assert tb.take_notice("t3r") is None
+
+
+def test_a_binding_retry_without_a_report_falls_back_to_the_generic_notice():
+    tb.record_binding_retry("t3g")
+    tb.review_response(AIMessage(content="ok"), "t3g", history=_prior())
+    notice = tb.take_notice("t3g")
+    assert notice is not None and "some of my earlier reasoning" in notice
+
+
+def test_a_binding_retry_on_an_unreporting_route_announces_against_empty():
+    # Direct API (or Haiku 5.5 via CLIProxy): no report until drop_block is
+    # sent, so the stored history has none; the 400 itself proves the drops
+    # are new.
+    tb.record_binding_retry("t3u")
+    assert tb.review_response(_response(_TWO), "t3u", history=_prior(reported=False)) == 2
+    notice = tb.take_notice("t3u")
+    assert notice is not None and "2 earlier reasoning blocks" in notice
+
+
+def test_a_failed_retry_does_not_leak_its_flag_into_a_later_response():
+    # The retry flag is scoped to the node call that set it: a retry that
+    # raised must not make a later response that reports nothing (a
+    # compaction summary, another provider) print the generic note.
+    import contextvars
+
+    contextvars.copy_context().run(tb.record_binding_retry, "t3l")
+    tb.review_response(AIMessage(content="summary"), "t3l", history=_prior())
+    assert tb.take_notice("t3l") is None
+
+
+def test_pending_paths_from_an_older_history_do_not_hide_new_drops():
+    # Compaction replaces the history (new first message), so a low index can
+    # name a different block than the undelivered one with the same path.
+    assert tb.review_response(_response(_TWO), "t-cmp", history=_prior()) == 2
+    compacted = [HumanMessage(content="summary", id="summary"), _ai([], id="p2")]
+    assert tb.review_response(_response(_ONE), "t-cmp", history=compacted) == 1
+    notice = tb.take_notice("t-cmp")
+    assert notice is not None and "3 earlier reasoning blocks" in notice
 
 
 def test_signature_and_drop_notices_combine():
     tb.record_signature_strip(
         "t4", [AIMessage(content=[_OLD_THINKING, {"type": "text", "text": "x"}], id="m1")]
     )
-    tb.review_response(_response([_drop("messages.1.content.0")]), "t4")
+    tb.review_response(_response(_ONE), "t4", history=_prior())
     notice = tb.take_notice("t4")
     assert notice is not None and "set aside" in notice and "1 earlier reasoning block" in notice
 
 
 def test_discard_clears_the_pending_notice():
-    tb.record_binding_retry("t5")
+    tb.review_response(_response(_ONE), "t5", history=_prior())
     assert tb.discard_notice("t5") is True
     assert tb.take_notice("t5") is None
     assert tb.discard_notice("t5") is False
@@ -315,16 +485,63 @@ def test_non_stream_output_lifts_input_transformations():
     assert result.generations[0].message.response_metadata["input_transformations"] == _ENTRIES
 
 
+def _sdk_message(**extra):
+    from anthropic.types import Message
+
+    return Message.model_validate(
+        {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            **extra,
+        }
+    )
+
+
+@pytest.mark.parametrize("extra, expected", [({"input_transformations": []}, []), ({}, None)])
+def test_an_empty_report_is_kept_and_no_report_stays_absent(extra, expected):
+    # "Nothing dropped" ([]) is the next response's growth baseline; no field
+    # at all means unknown. Both paths must keep the two apart.
+    from anthropic.types import RawMessageStartEvent
+
+    model = _model()
+    message = _sdk_message(**extra)
+    chunk, _ = model._make_message_chunk_from_anthropic_event(
+        RawMessageStartEvent(type="message_start", message=message),
+        stream_usage=True,
+        coerce_content_to_string=False,
+    )
+    stored = model._format_output(message).generations[0].message.response_metadata
+    for metadata in (chunk.response_metadata, stored):
+        if expected is None:
+            assert "input_transformations" not in metadata
+        else:
+            assert metadata["input_transformations"] == expected
+
+
 # --- node-level recovery ----------------------------------------------------
 
 
-def _history():
+def _history(report=()):
+    """One replayed tool round. ``report`` is what the API reported for that
+    assistant message (stored in its response_metadata): ``()`` = nothing
+    dropped (a v8-era thread), a list = those drops, None = no report at all
+    (written before the proxy forwarded thinking)."""
+    metadata = {"model_name": "claude-opus-5-5"}
+    if report is not None:
+        metadata["input_transformations"] = list(report)
     return [
         HumanMessage(content="do the task", id="h1"),
         AIMessage(
             content=[_OLD_THINKING, {"type": "tool_use", "id": "call1", "name": "x", "input": {}}],
             tool_calls=[{"id": "call1", "name": "x", "args": {}}],
             id="a1",
+            response_metadata=metadata,
         ),
         ToolMessage(content="result", tool_call_id="call1", id="t1"),
     ]
@@ -411,10 +628,10 @@ def events(monkeypatch):
     return captured
 
 
-def _run(node, thread_id, mode, **configurable):
+def _run(node, thread_id, mode, history=None, **configurable):
     # ``reasoning_passback`` is what NymeriaAgent.chat/astream stamp on a USER
     # turn; notices are delivered only there.
-    state = {"messages": _history()}
+    state = {"messages": _history() if history is None else history}
     config = {"configurable": {"thread_id": thread_id, "reasoning_passback": True, **configurable}}
     if mode == "sync":
         return node.invoke(state, config)
@@ -605,6 +822,111 @@ def test_silent_api_drops_reach_the_final_answer(mode, events):
     assert "2 earlier reasoning blocks" in str(message.content)
     payloads = [p for n, p in events if n == "thinking_reasoning_dropped"]
     assert len(payloads) == 1 and "2 earlier reasoning blocks" in payloads[0]["notice"]
+
+
+_ONE_DROP = [
+    {
+        "type": "thinking_dropped",
+        "path": "messages.1.content.0",
+        "reason": "prefix_binding_mismatch",
+    }
+]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_returned_messages_carry_their_report_into_the_next_turn(mode, events):
+    # The mechanism the baseline rests on: the node's returned message keeps
+    # the API's report, so the next user turn re-dropping the same block
+    # (pending already delivered) stays quiet.
+    meta = {"input_transformations": _ONE_DROP, "model_name": "claude-opus-5-5"}
+    llm = _RecordingLLM(
+        [],
+        responses=[
+            AIMessage(content="first answer", response_metadata=dict(meta)),
+            AIMessage(content="second answer", response_metadata=dict(meta)),
+        ],
+    )
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    history = _history(report=[])
+    first = _run(node, f"carry-{mode}", mode, history=history)["messages"][0]
+    assert "1 earlier reasoning block " in str(first.content)
+    assert first.response_metadata.get("input_transformations") == _ONE_DROP
+    history = [*history, first, HumanMessage(content="and next?", id="h2")]
+    second = _run(node, f"carry-{mode}", mode, history=history)["messages"][0]
+    assert "earlier reasoning" not in str(second.content)
+    assert [n for n, _ in events if n == "thinking_reasoning_dropped"] == [
+        "thinking_reasoning_dropped"
+    ]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_tool_round_and_its_final_answer_announce_a_drop_once(mode, events):
+    meta = {"input_transformations": _ONE_DROP, "model_name": "claude-opus-5-5"}
+    llm = _RecordingLLM(
+        [],
+        responses=[
+            AIMessage(
+                content="checking",
+                tool_calls=[{"id": "c2", "name": "x", "args": {}}],
+                response_metadata=dict(meta),
+            ),
+            AIMessage(content="answer", response_metadata=dict(meta)),
+        ],
+    )
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    history = _history(report=[])
+    tool_round = _run(node, f"once-{mode}", mode, history=history)["messages"][0]
+    assert "earlier reasoning" not in str(tool_round.content)
+    history = [*history, tool_round, ToolMessage(content="r2", tool_call_id="c2", id="t2")]
+    final = _run(node, f"once-{mode}", mode, history=history)["messages"][0]
+    assert "1 earlier reasoning block " in str(final.content)
+
+
+def test_the_empty_report_survives_the_stream_merge():
+    # Only message_start carries the report; the merged, converted message the
+    # node stores must still hold [] (the next response's baseline).
+    from langchain_core.messages.utils import message_chunk_to_message
+
+    merged = (
+        AIMessageChunk(
+            content="", response_metadata={"input_transformations": [], "model_name": "m"}
+        )
+        + AIMessageChunk(content="partial ")
+        + AIMessageChunk(content="answer", response_metadata={"stop_reason": "end_turn"})
+    )
+    stored = message_chunk_to_message(merged).response_metadata
+    assert stored["input_transformations"] == [] and stored["model_name"] == "m"
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_restarted_process_does_not_re_announce_old_drops(mode, events):
+    # The replayed assistant message already reported these two drops; a fresh
+    # process (deploy-sync restarts several times a day) must stay quiet.
+    two = [
+        {
+            "type": "thinking_dropped",
+            "path": f"messages.{i}.content.0",
+            "reason": "prefix_binding_mismatch",
+        }
+        for i in (1, 2)
+    ]
+    tb._reset_for_tests()
+    llm = _RecordingLLM([], responses=[_dropping(2)])
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    message = _run(node, f"restart-{mode}", mode, history=_history(report=two))["messages"][0]
+    assert "earlier reasoning" not in str(message.content)
+    assert not any(name == "thinking_reasoning_dropped" for name, _ in events)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_the_proxy_cutover_announces_nothing(mode, events):
+    # History from before CLIProxy forwarded thinking has no report: the first
+    # v8 response's drops are accepted silently as the baseline.
+    llm = _RecordingLLM([], responses=[_dropping(3)])
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    message = _run(node, f"cutover-{mode}", mode, history=_history(report=None))["messages"][0]
+    assert "earlier reasoning" not in str(message.content)
+    assert not any(name == "thinking_reasoning_dropped" for name, _ in events)
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])

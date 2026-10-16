@@ -2834,7 +2834,11 @@ def create_agent_node(
     streaming_ceiling_cache: dict[int, int] = {}
 
     def _finish_response(
-        response: AIMessage, config: Any = None, *, quiet_completion_ok: bool = False
+        response: AIMessage,
+        config: Any = None,
+        *,
+        quiet_completion_ok: bool = False,
+        history: Any = (),
     ) -> dict:
         # Sanitize tool call names — some models emit leading/trailing whitespace
         # (e.g. ' CalendarAgent' instead of 'CalendarAgent') which breaks routing.
@@ -3025,11 +3029,13 @@ def create_agent_node(
 
         # Preserved-thinking review LAST: a notice must never make a silent
         # stop look non-empty to the checks above.
-        response = _review_preserved_thinking(response, config, has_tools)
+        response = _review_preserved_thinking(response, config, has_tools, history)
 
         return {"messages": [response]}
 
-    def _review_preserved_thinking(response: AIMessage, config: Any, has_tools: bool) -> AIMessage:
+    def _review_preserved_thinking(
+        response: AIMessage, config: Any, has_tools: bool, history: Any = ()
+    ) -> AIMessage:
         """Accrue thinking drops; deliver the thread's notice on a final answer.
 
         Every response is reviewed (telemetry, drop accrual). The notice is
@@ -3049,7 +3055,7 @@ def create_agent_node(
             or getattr(llm_config, "model", "")
             or ""
         )
-        review_thinking_response(response, thread_id, model)
+        review_thinking_response(response, thread_id, model, history=history or ())
         if not _reasoning_passback_requested(config):
             return response
         if _turn_holder_kind(config) == "dream":
@@ -3234,7 +3240,10 @@ def create_agent_node(
         _accumulate_llm_seconds(config, time.monotonic() - call_started_at)
         return _result_with_fallback_notes(
             _finish_response(
-                response, config, quiet_completion_ok=turn_did_tool_work
+                response,
+                config,
+                quiet_completion_ok=turn_did_tool_work,
+                history=state_messages,
             ),
             note_sink,
         )
@@ -3603,7 +3612,10 @@ def create_agent_node(
         )
         return _result_with_fallback_notes(
             _finish_response(
-                response, config, quiet_completion_ok=turn_did_tool_work
+                response,
+                config,
+                quiet_completion_ok=turn_did_tool_work,
+                history=state_messages,
             ),
             note_sink,
         )

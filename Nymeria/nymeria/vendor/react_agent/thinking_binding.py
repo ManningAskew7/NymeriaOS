@@ -32,10 +32,28 @@ user when earlier reasoning could not be reused. The agent node therefore:
   assistant message that existed at the time (remembered per thread, so later
   rounds do not 400 again), keeping new thinking intact;
 - after each successful response, reads ``input_transformations`` (captured
-  by the Anthropic model wrapper in ``providers.py``) and accrues the number
-  of prefix-binding drops that are NEW for the thread (a stale block is
-  re-dropped on every later round until compaction removes it, so only
-  growth is news).
+  by the Anthropic model wrapper in ``providers.py``) and accrues the
+  prefix-binding drops that are NEW for the thread, by block ``path``. A stale
+  block is re-dropped on every later round until compaction removes it, so
+  only new paths are news, judged against the paths the API reported for the
+  newest assistant message BY THE SAME MODEL in the replayed history
+  (persisted in its ``response_metadata``; an empty report is stored as
+  ``[]``). Messages from other models (a fallback, a ``/model`` switch) and
+  synthetic ones are skipped: a non-binding model reports ``[]`` while stale
+  blocks are present. Paths already pending but not yet delivered never
+  count twice (a rewind re-drops them against an older baseline). A restart
+  or deploy therefore never re-announces old drops on this path. When the
+  matched message carries no report at all (written before the proxy
+  forwarded thinking), or the thread has assistant messages but none by this
+  model, the baseline is unknown and the current drops are accepted
+  silently: the CLIProxy v8 cutover must not announce reasoning that v7.1.61
+  had already stripped.
+
+Paths are only comparable within one history, so pending entries are keyed
+by the id of the history's first message as well (compaction replaces it, a
+rewind keeps it). Stored and current model names both come from the API's
+echo of the model (CLIProxy rewrites only the request); were they ever to
+diverge, the result is silence, never a repeat.
 
 Notices accrue per thread and are delivered once, on the final answer of a
 user turn (``take_notice``), so sync callers that read only the final message
@@ -43,8 +61,17 @@ see them too; the streaming driver re-emits the attached text as a trailing
 chunk. Internal turns never carry one: dream turns discard theirs, and
 compaction's summary calls leave them pending for the next user turn.
 
-Process-local memory is deliberate: after a restart a thread pays at most one
-extra failed request before re-learning, and nothing here is persisted state.
+The recovery policies (``drop_block`` threads, stripped message ids) and the
+pending notices are process-local on purpose: after a restart a thread pays at
+most one extra failed request before re-learning. The drop baseline is read
+from persisted history instead, because re-announcing on every restart would
+be wrong rather than merely slower; so the binding retry announces through the
+retried response's own report, judged against an empty baseline when the
+stored history has none (routes that report only under ``drop_block``: the
+direct API, Haiku 5.5 through CLIProxy). The generic retry text is only a
+fallback for a retried response that reports nothing. One residual: a corrupted-signature strip
+is re-learned, and re-announced, after a restart (backlog #499; no such
+signature has been observed through CLIProxy v8).
 """
 
 from __future__ import annotations
@@ -75,13 +102,18 @@ _drop_block_threads: set[str] = set()
 # thread_id -> ids of assistant messages whose thinking must not be replayed
 # (their signatures were rejected as invalid).
 _strip_ids: dict[str, set[str]] = {}
-# thread_id -> prefix-binding drop count on the last response (growth check).
-# Only non-zero counts are stored.
-_last_prefix_drops: dict[str, int] = {}
 # thread_id -> recovery notices queued for the next delivered final answer.
 _pending_notices: dict[str, list[str]] = {}
-# thread_id -> newly dropped blocks accrued since the last delivered notice.
-_pending_drops: dict[str, int] = {}
+# thread_id -> (history anchor, path) of newly dropped blocks accrued since the
+# last delivered notice (a set, so a rewind's re-drop of the same blocks is not
+# counted twice; the anchor keeps paths from different histories apart).
+_pending_drop_paths: dict[str, set[tuple[Optional[str], str]]] = {}
+# The thread whose binding retry, in THIS node call, has not yet seen its
+# response's report. A ContextVar so a retry that raises cannot leak the flag
+# into a later, unrelated response.
+_RETRY_AWAITING_REPORT: ContextVar[Optional[str]] = ContextVar(
+    "nymeria_thinking_retry_awaiting_report", default=None
+)
 
 
 def mismatch_behavior_for(thread_id: Optional[str]) -> Optional[str]:
@@ -99,11 +131,17 @@ def _queue_notice(thread_id: str, notice: str) -> None:
 
 
 def record_binding_retry(thread_id: Optional[str]) -> None:
-    """Remember that this thread's account rejects stale blocks with a 400."""
+    """Remember that this thread's account rejects stale blocks with a 400.
+
+    No notice is queued here: the ``drop_block`` retry's response reports the
+    dropped paths and ``review_response`` announces only new ones (after a
+    restart, none). It falls back to the generic text when that response
+    reports no prefix drops at all.
+    """
     if thread_id:
         with _lock:
             _drop_block_threads.add(thread_id)
-            _queue_notice(thread_id, _BINDING_RETRY_NOTICE)
+        _RETRY_AWAITING_REPORT.set(thread_id)
 
 
 def forget_binding_retry(thread_id: Optional[str]) -> None:
@@ -111,6 +149,8 @@ def forget_binding_retry(thread_id: Optional[str]) -> None:
     if thread_id:
         with _lock:
             _drop_block_threads.discard(thread_id)
+        if _RETRY_AWAITING_REPORT.get() == thread_id:
+            _RETRY_AWAITING_REPORT.set(None)
 
 
 def _message_has_thinking(message: Any) -> bool:
@@ -177,8 +217,9 @@ def input_transformations_of(message: Any) -> Optional[list[dict[str, Any]]]:
     """Read ``input_transformations`` off an Anthropic SDK message object.
 
     The SDK keeps unknown response fields as model extras, so the attribute may
-    exist directly or only in ``model_extra``. Returns plain dicts, or None
-    when absent or empty.
+    exist directly or only in ``model_extra``. Returns plain dicts; an EMPTY
+    report comes back as ``[]`` (the API said "nothing dropped", which the
+    growth baseline needs to tell apart from no report), None when absent.
     """
     if message is None:
         return None
@@ -189,7 +230,7 @@ def input_transformations_of(message: Any) -> Optional[list[dict[str, Any]]]:
             raw = extra.get("input_transformations")
     if isinstance(message, dict) and raw is None:
         raw = message.get("input_transformations")
-    if not raw or not isinstance(raw, (list, tuple)):
+    if not isinstance(raw, (list, tuple)):
         return None
     out: list[dict[str, Any]] = []
     for item in raw:
@@ -197,7 +238,48 @@ def input_transformations_of(message: Any) -> Optional[list[dict[str, Any]]]:
             item = item.model_dump()
         if isinstance(item, dict):
             out.append(dict(item))
-    return out or None
+    return out
+
+
+def _prefix_drop_paths(entries: Any) -> set[str]:
+    """Distinct ``path`` values of the prefix-binding drops in one report."""
+    if not isinstance(entries, (list, tuple)):
+        return set()
+    return {
+        str(entry.get("path") or f"#{index}")
+        for index, entry in enumerate(entries)
+        if isinstance(entry, dict)
+        and entry.get("type") == "thinking_dropped"
+        and entry.get("reason") == PREFIX_DROP_REASON
+    }
+
+
+def _model_of(metadata: dict) -> str:
+    return str(metadata.get("model_name") or metadata.get("model") or "")
+
+
+def _baseline_paths(history: Iterable[Any], model: str) -> Optional[set[str]]:
+    """Prefix-drop paths the API reported for the newest assistant message by
+    ``model`` in ``history`` (any model when ``model`` is empty).
+
+    Empty for a thread with no assistant message yet; None (unknown) when the
+    matched message carries no report, or when assistant messages exist but
+    none is by this model.
+    """
+    saw_assistant = False
+    for message in reversed(list(history)):
+        # AIMessageChunk too: a merged stream response is normally converted
+        # before it is stored, but a chunk is still an assistant message.
+        if getattr(message, "type", None) not in ("ai", "AIMessageChunk"):
+            continue
+        saw_assistant = True
+        metadata = getattr(message, "response_metadata", None) or {}
+        if model and _model_of(metadata) != model:
+            continue
+        if "input_transformations" not in metadata:
+            return None
+        return _prefix_drop_paths(metadata.get("input_transformations"))
+    return None if saw_assistant else set()
 
 
 _BINDING_RETRY_NOTICE = (
@@ -223,47 +305,65 @@ def _prefix_drop_notice(count: int) -> str:
     )
 
 
-def review_response(response: Any, thread_id: Optional[str], model: str = "") -> int:
+def review_response(
+    response: Any,
+    thread_id: Optional[str],
+    model: str = "",
+    history: Iterable[Any] = (),
+) -> int:
     """Log what the API did with replayed thinking; accrue new drops.
 
-    Returns how many prefix-binding drops are NEW for this thread (the count
-    grew since its last response). The growth accrues toward the thread's
-    next delivered notice. Other transformation kinds are logged only: no
-    other reason has been observed, and a model switch is not a loss the
-    user caused or can act on.
+    ``history`` is the message list the request replayed (the thread state
+    before this response). Returns how many prefix-binding drops are NEW: paths
+    in this report that are neither in the baseline report (the newest
+    assistant message by the same model, module docstring) nor already pending.
+    They accrue toward the thread's next delivered notice. Other transformation
+    kinds are logged only: no other reason has been observed, and a model
+    switch is not a loss the user caused or can act on.
     """
     metadata = getattr(response, "response_metadata", None) or {}
     entries = metadata.get("input_transformations") or []
-    if not isinstance(entries, list):
+    if not isinstance(entries, (list, tuple)):
         entries = []
-    prefix_drops = 0
+    current_model = _model_of(metadata) or model
     by_kind: dict[str, int] = {}
     for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        key = f"{entry.get('type')}:{entry.get('reason')}"
-        by_kind[key] = by_kind.get(key, 0) + 1
-        if entry.get("type") == "thinking_dropped" and entry.get("reason") == PREFIX_DROP_REASON:
-            prefix_drops += 1
+        if isinstance(entry, dict):
+            key = f"{entry.get('type')}:{entry.get('reason')}"
+            by_kind[key] = by_kind.get(key, 0) + 1
     if by_kind:
         logger.info(
             "[LLM THINKING] thread=%s model=%s input_transformations=%s",
             thread_id or "?",
-            model or "?",
+            current_model or "?",
             ", ".join(f"{k} x{v}" for k, v in sorted(by_kind.items())),
         )
     if not thread_id:
         return 0
+    history = list(history)
+    current = _prefix_drop_paths(entries)
+    baseline = _baseline_paths(history, current_model)
+    retried = _RETRY_AWAITING_REPORT.get() == thread_id
+    if retried:
+        _RETRY_AWAITING_REPORT.set(None)
+        if baseline is None:
+            # The 400 proves these blocks went stale now; a route that reports
+            # only under drop_block has no stored report to compare against.
+            baseline = set()
+    anchor = getattr(history[0], "id", None) if history else None
     with _lock:
-        previous = _last_prefix_drops.get(thread_id, 0)
-        if prefix_drops:
-            _last_prefix_drops[thread_id] = prefix_drops
-        else:
-            _last_prefix_drops.pop(thread_id, None)
-        grown = max(prefix_drops - previous, 0)
-        if grown:
-            _pending_drops[thread_id] = _pending_drops.get(thread_id, 0) + grown
-    return grown
+        if retried and not current:
+            # A binding retry whose response reports nothing: say it anyway.
+            _queue_notice(thread_id, _BINDING_RETRY_NOTICE)
+        pending = _pending_drop_paths.get(thread_id, set())
+        new = (
+            set()
+            if baseline is None
+            else {(anchor, path) for path in current - baseline} - pending
+        )
+        if new:
+            _pending_drop_paths[thread_id] = pending | new
+    return len(new)
 
 
 def take_notice(thread_id: Optional[str]) -> Optional[str]:
@@ -276,7 +376,7 @@ def take_notice(thread_id: Optional[str]) -> Optional[str]:
         return None
     with _lock:
         notices = _pending_notices.pop(thread_id, [])
-        drops = _pending_drops.pop(thread_id, 0)
+        drops = len(_pending_drop_paths.pop(thread_id, set()))
     parts = list(notices)
     if drops and _BINDING_RETRY_NOTICE not in parts:
         parts.append(_prefix_drop_notice(drops))
@@ -289,7 +389,7 @@ def discard_notice(thread_id: Optional[str]) -> bool:
         return False
     with _lock:
         had_notices = bool(_pending_notices.pop(thread_id, None))
-        had_drops = bool(_pending_drops.pop(thread_id, 0))
+        had_drops = bool(_pending_drop_paths.pop(thread_id, None))
     return had_notices or had_drops
 
 
@@ -324,6 +424,6 @@ def _reset_for_tests() -> None:
     with _lock:
         _drop_block_threads.clear()
         _strip_ids.clear()
-        _last_prefix_drops.clear()
         _pending_notices.clear()
-        _pending_drops.clear()
+        _pending_drop_paths.clear()
+    _RETRY_AWAITING_REPORT.set(None)

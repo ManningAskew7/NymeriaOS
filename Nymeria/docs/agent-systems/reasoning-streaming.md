@@ -407,12 +407,19 @@ Nymeria's handling (`vendor/react_agent/thinking_binding.py`, wired in
   the field makes it forget again). A 400 for a damaged signature is retried
   with the earlier thinking withheld. Neither switches providers.
 - The user is told, once, on the final answer of the turn: a short italic
-  note says earlier reasoning could not be reused. It comes from the
-  recovery retries above or from newly dropped blocks in
-  `input_transformations`, is attached to the persisted message, and is
-  re-emitted live as a trailing `response` chunk alongside the
-  `thinking_reasoning_dropped` SSE event. Dream turns and compaction calls
-  never carry it.
+  note says earlier reasoning could not be reused. It comes from newly
+  dropped blocks in `input_transformations` (or, when a recovery retry's
+  response reports nothing, from the retry itself), is attached to the
+  persisted message, and is re-emitted live as a trailing `response` chunk
+  alongside the `thinking_reasoning_dropped` SSE event. Dream turns and
+  compaction calls never carry it.
+- "Newly dropped" is judged by block path against the report stored on the
+  newest assistant message by the same model, so a restart or a fallback
+  round trip does not repeat the note, and a rewind before it is shown does
+  not double it (regenerating the answer that carried it shows it again).
+  History with no stored report (written before the proxy forwarded
+  thinking) is accepted silently, so upgrading the proxy announces nothing;
+  after a binding 400 the retried response's drops are announced even then.
 - The compaction token estimate sizes a replayed block from its signature
   length (billed input tracks the original reasoning, not the stored
   summary).

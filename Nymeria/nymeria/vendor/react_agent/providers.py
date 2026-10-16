@@ -3423,7 +3423,9 @@ def _anthropic_chat_model_class_for_config(
 
                 entries = input_transformations_of(getattr(event, "message", None))
                 chunk = result[0] if isinstance(result, tuple) else result
-                if entries and chunk is not None:
+                # [] is stored too: "nothing dropped" is the next response's
+                # growth baseline, distinct from no report (thinking_binding).
+                if entries is not None and chunk is not None:
                     chunk.response_metadata["input_transformations"] = entries
             return result
 
@@ -3432,7 +3434,7 @@ def _anthropic_chat_model_class_for_config(
             from .thinking_binding import input_transformations_of
 
             entries = input_transformations_of(data)
-            if entries and result.generations:
+            if entries is not None and result.generations:
                 result.generations[0].message.response_metadata[
                     "input_transformations"
                 ] = entries
