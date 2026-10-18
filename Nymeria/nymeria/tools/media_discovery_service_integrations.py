@@ -77,6 +77,9 @@ _YOUTUBE = register_provider_spec(
         hint_fields=("api_key", "key", "value"),
         env_var="YOUTUBE_API_KEY",
         display_name="YouTube Data API",
+        # The youtube_seo_* service key carries no spec (its check and suggest
+        # tools are keyless), so the two that DO read this key claim it here.
+        tools=("youtube_seo_search_results", "youtube_seo_videos"),
     )
 )
 

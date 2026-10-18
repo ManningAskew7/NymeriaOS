@@ -70,6 +70,31 @@ def test_the_tools_never_take_the_youtube_api_key_credential():
     assert key_spec is not None and key_spec.provider == "youtube"
 
 
+def test_the_youtube_live_security_levels_are_pinned():
+    """Pins the security levels: a stray rename in metadata.py once
+    downgraded youtube_chat_status to MODERATE with the suite still green.
+    A ban is SENSITIVE (the twitch_ban precedent); the other moderation
+    tools are MODERATE."""
+    from nymeria.tools.metadata import SecurityLevel, ToolCategory, get_tool_metadata
+
+    levels = {}
+    for t in tools.YOUTUBE_LIVE_TOOLS:
+        meta = get_tool_metadata(t.name)
+        assert meta is not None and meta.category == ToolCategory.YOUTUBE_LIVE, t.name
+        levels[t.name] = meta.security_level
+    assert {n for n, lvl in levels.items() if lvl == SecurityLevel.SAFE} == {
+        "youtube_chat_get_chatter_log",
+        "youtube_chat_status",
+    }
+    assert {n for n, lvl in levels.items() if lvl == SecurityLevel.MODERATE} == {
+        "youtube_chat_send",
+        "youtube_chat_timeout",
+        "youtube_chat_unban",
+        "youtube_chat_delete_message",
+    }
+    assert levels["youtube_chat_ban"] == SecurityLevel.SENSITIVE
+
+
 # ---------------------------------------------------------------------------
 # Behavior 16: send splits at 200, at most 2 parts, refuses longer
 # ---------------------------------------------------------------------------

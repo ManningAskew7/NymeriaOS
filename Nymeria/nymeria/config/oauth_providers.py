@@ -159,6 +159,21 @@ GOOGLE_YOUTUBE_READONLY_SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/userinfo.profile",
 )
 
+# YouTube SEO and Studio tools (``core/youtube_studio.py``): the CREATOR's
+# own channel. ``youtube.force-ssl`` covers reading private and scheduled
+# uploads, caption download (which needs edit permission on the video), and
+# the one metadata write the tools make; ``yt-analytics.readonly`` covers the
+# search-terms and traffic reports. Each tool call checks only the scope it
+# needs, so a grant where the creator unticked one scope on Google's consent
+# screen still serves the other half. Both are "sensitive": the consent screen
+# must be In production, as for the grants above.
+GOOGLE_YOUTUBE_CREATOR_SCOPES: tuple[str, ...] = (
+    "https://www.googleapis.com/auth/youtube.force-ssl",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+)
+
 OUTLOOK_SCOPES: tuple[str, ...] = (
     "offline_access",
     "User.Read",
@@ -331,6 +346,27 @@ OAUTH_PROVIDERS: dict[str, OAuthProviderDescriptor] = {
             "the streamer, who signs in with the channel they stream on."
         ),
     ),
+    "google_youtube_creator": OAuthProviderDescriptor(
+        provider_id="google_youtube_creator",
+        display_name="YouTube (creator: SEO and Studio)",
+        auth_uri=_GOOGLE_AUTH_URI,
+        token_uri=GOOGLE_TOKEN_URI,
+        userinfo_uri=_GOOGLE_USERINFO_URI,
+        scopes=GOOGLE_YOUTUBE_CREATOR_SCOPES,
+        supported_flows=_AUTH_CODE_ONLY,
+        default_flow="auth_code",
+        client_config_file_env="GOOGLE_OAUTH_CREDENTIALS",
+        uses_pkce=True,
+        extra_authorize_params=_GOOGLE_AUTH_CODE_EXTRA,
+        notes=(
+            "The creator's own channel, for the youtube_studio_* tools: private "
+            "and scheduled uploads, caption transcripts, YouTube Analytics "
+            "search terms, and title/description/tag edits (previewed, "
+            "snapshotted, revertible; nothing else is ever written). Send the "
+            "link to the creator, who signs in and picks their channel on "
+            "Google's channel picker."
+        ),
+    ),
     "outlook": OAuthProviderDescriptor(
         provider_id="outlook",
         display_name="Microsoft Outlook",
@@ -440,6 +476,7 @@ __all__ = [
     "GOOGLE_BUSINESS_PROFILE_SCOPES",
     "GOOGLE_YOUTUBE_SCOPES",
     "GOOGLE_YOUTUBE_READONLY_SCOPES",
+    "GOOGLE_YOUTUBE_CREATOR_SCOPES",
     "OUTLOOK_SCOPES",
     # The token endpoints are exported because they are a SECURITY boundary,
     # not a convenience: a token endpoint receives whatever proves the grant,

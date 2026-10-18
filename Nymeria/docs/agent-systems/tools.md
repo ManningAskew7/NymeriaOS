@@ -3144,6 +3144,55 @@ These optional tools reuse the Google Business Profile OAuth connection:
 - `google_business_profile_reply_to_review(review_name, comment, account_name?, location_name?, account_id?)` and `google_business_profile_delete_review_reply(review_name, account_name?, location_name?, account_id?)` manage business replies.
 - `google_business_profile_list_posts(account_name, location_name, page_size?, page_token?, account_id?)`, `google_business_profile_get_post(post_name, account_name?, location_name?, account_id?)`, `google_business_profile_create_post(...)`, `google_business_profile_update_post(...)`, and `google_business_profile_delete_post(...)` manage local posts.
 
+### YouTube SEO and Studio Tools (9)
+
+Two families for writing and checking a creator's YouTube titles,
+descriptions, tags, hashtags, and chapters. Category `youtube_creator` (all nine; the
+taxonomy service keys `youtube_seo` and `youtube_studio` name each family). Code:
+`tools/youtube_seo.py` + `core/youtube_seo.py` (public data),
+`tools/youtube_studio.py` + `core/youtube_studio.py` (the creator's own
+channel), and the shared pure checker `core/youtube_metadata_rules.py`.
+
+Public data, any channel (`youtube_seo_*`):
+- `youtube_seo_check(title, description?, tags?, duration?, focus_keywords?, is_short?)`: deterministic checker, no network, no credential. Hard limits (title 100 characters, description 5000 UTF-8 bytes, no `<` or `>`), YouTube's own tag count (a multi-word tag costs 2 extra for its quotes, plus 1 per comma, against 500), hashtag rules (more than 60 and YouTube ignores all; `#1` is not a hashtag), chapter rules (0:00 first, at least 3, ascending, 10 s each), focus-keyword placement, and truncation previews (estimates: YouTube truncates by pixel width).
+- `youtube_seo_suggest(seeds, expand_alphabet?, language?, region?)`: YouTube search autocomplete, keyless, cached 24 h, request budget per call. Unofficial endpoint; it gives rank and presence only, never search volumes, and the output says so.
+- `youtube_seo_search_results(query, limit?, order?, region?, language?, published_within_days?)`: top results for a phrase with channel size, age, raw stats, and tags. `search.list` has its own 100 calls/day allowance (since 2026-06-01).
+- `youtube_seo_videos(channel?, video_ids?, limit?, sort?, include_descriptions?)`: a channel's uploads (handle, `UC...` id, or URL) or named videos, with stats and tags.
+
+Both key-based tools read the YouTube Data API key (provider `youtube`, env
+fallback `YOUTUBE_API_KEY`; claimed by name in that spec's `tools`). The
+keyless pair has its own taxonomy service key so tool search never reports
+it as needing that key.
+
+The creator's own channel (`youtube_studio_*`), on ONE OAuth grant the creator
+signs: `request_credential(provider="google_youtube_creator", kind="oauth")`
+(scopes `youtube.force-ssl` + `yt-analytics.readonly`; each call checks only
+the scope it needs, so a grant with one scope unticked still serves the other
+half). Needs `GOOGLE_OAUTH_CREDENTIALS`, the YouTube Data API v3 and YouTube
+Analytics API enabled in that Google Cloud project, a consent screen In
+production (Testing grants die after 7 days), and `NYMERIA_PUBLIC_URL` when
+the creator signs in from another machine.
+- `youtube_studio_videos(video_ids?, limit?, include_descriptions?)`: uploads including private, unlisted, and scheduled, with the editable metadata and saved snapshot counts.
+- `youtube_studio_analytics(report?, video_id?, days?, limit?)`: reports `search_terms` (the YouTube searches that brought viewers, top 25), `traffic_sources`, `suggested_from`, `top_videos`, `video_summary`. No impressions or CTR: the Analytics API does not expose them.
+- `youtube_studio_transcript(video_id, start?, end?, max_chars?, refresh?)`: timestamped transcript from the video's caption track (uploaded first, else automatic); 250 units per fetch, then cached 30 days.
+- `youtube_studio_update(video_id, title?, description?, tags?, clear_tags?, confirm_token?)`: the only write. Without a token it writes nothing and returns a diff, the check, and a token; with the token it re-reads, refuses on any change since the preview, refuses metadata YouTube would reject, snapshots the old values, then sends `videos.update` `part=snippet` carrying all five updatable snippet fields from the fresh read (the API deletes an omitted one). Blank arguments keep their value.
+- `youtube_studio_revert(video_id, snapshot_id?, confirm_token?)`: lists, previews, and restores snapshots through the same guarded write (which snapshots first, so a revert is revertible).
+
+Invariants (pinned in `tests/test_youtube_studio.py`, including a structural
+test over every request site): nothing can delete a video or change privacy,
+schedule, thumbnail, category, language, localisations, playlists, or
+comments; the confirm token (`yt-<issued unix>-<hash>`) hashes the video id,
+the current editable fields, the new ones, and its issue time, and expires 2
+hours after the preview. Stores: `data/users/<user>/youtube_studio/snapshots/<video>.json`
+(last 20; unreadable files are quarantined, never reset) and
+`.../transcripts/<video>.json` (a caption body that parses to nothing is an
+error and never cached). Text written by others (public titles, tags,
+descriptions, autocomplete phrases, viewers' search terms, caption text) is
+returned inside an untrusted-data fence (`<youtube_public_data>` or
+`<youtube_creator_data>`). Computed figures (views per day over whole days,
+median multiples, traffic shares) are labelled "computed by Nymeria", per the
+YouTube API developer policy's disclosure rule.
+
 ---
 
 ### SelfModify Tools (8)

@@ -159,7 +159,7 @@ def authorize_hint(provider: str = BOT_PROVIDER) -> str:
     )
 
 
-def _error_reason(resp: Any) -> tuple[str, str]:
+def error_reason(resp: Any) -> tuple[str, str]:
     """``(reason, message)`` from a Google error body; blanks when absent."""
     try:
         body = resp.json()
@@ -194,7 +194,7 @@ _DEAD_CHAT_STATES = frozenset({"ended", "forbidden", "not_found", "invalid"})
 
 def _classify(resp: Any) -> YouTubeLiveError:
     """Map a non-2xx response to a readable, classified error."""
-    reason, message = _error_reason(resp)
+    reason, message = error_reason(resp)
     status = getattr(resp, "status_code", 0)
     short = (message or f"HTTP {status}")[:200]
     if reason in {"quotaExceeded", "dailyLimitExceeded"}:
@@ -688,11 +688,14 @@ def normalize_message(item: dict[str, Any], own_channel_id: str) -> Optional[dic
     return {**base, "kind": "event", "tag": tag, "text": text, "is_self": False}
 
 
-def _parse_ts(value: str) -> Optional[datetime]:
-    if not value:
+def parse_timestamp(value: Any) -> Optional[datetime]:
+    """An RFC 3339 / ISO timestamp from the API as an aware datetime (UTC if
+    it carries no zone), or None. Shared by the youtube_seo/studio modules."""
+    text = str(value or "")
+    if not text:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
@@ -789,7 +792,7 @@ def poll(
     messages = fetched
     if cutoff is not None:
         messages = [
-            m for m in fetched if (when := _parse_ts(m["published_at"])) is not None and when >= cutoff
+            m for m in fetched if (when := parse_timestamp(m["published_at"])) is not None and when >= cutoff
         ]
     if ended:
         clear_attachment(user_id, video_id=attachment.video_id)
@@ -1045,7 +1048,7 @@ def _ledger_write(path: Path, data: dict[str, dict[str, Any]]) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(days=BAN_LEDGER_RETENTION_DAYS)
     kept = {}
     for channel_id, record in data.items():
-        when = _parse_ts(str(record.get("at") or ""))
+        when = parse_timestamp(str(record.get("at") or ""))
         if when is not None and when >= cutoff:
             kept[channel_id] = record
     path.parent.mkdir(parents=True, exist_ok=True)

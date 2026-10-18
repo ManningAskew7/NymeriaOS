@@ -361,6 +361,31 @@ def test_no_tool_module_calls_a_policy_client_directly():
     assert stale == set(), f"declared carve-outs that no longer apply: {stale}"
 
 
+_CORE_TOOL_TRANSPORTS = ("youtube_live.py", "youtube_seo.py", "youtube_studio.py")
+
+
+def test_the_youtube_core_transports_pay_the_same_toll():
+    """The gates above scan ``nymeria/tools/`` only, but the ``youtube_*``
+    tools keep their HTTP in ``core/`` (one transport per module), so a
+    gate that cannot see them would report success over them. Each must
+    build its client with the policy factory, never reach httpx directly,
+    and send only through ``request_with_policy``."""
+    core = TOOLS_PACKAGE.parent / "core"
+    for name in _CORE_TOOL_TRANSPORTS:
+        tree = ast.parse((core / name).read_text())
+        assert _factory_aliases(tree), f"{name}: no policy_http_client client"
+        assert not _httpx_module_aliases(tree) and not _direct_httpx_names(tree), (
+            f"{name}: reaches httpx without the policy factory"
+        )
+        assert _direct_client_calls(tree) == [], f"{name}: calls a policy client directly"
+        senders = {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "request_with_policy" in senders, f"{name}: never sends through request_with_policy"
+
+
 def test_the_wrapper_covers_the_corpus_it_claims_to():
     """Pins the counts the docstrings and SECURITY.md quote.
 

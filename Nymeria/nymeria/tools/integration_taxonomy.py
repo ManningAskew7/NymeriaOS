@@ -207,6 +207,14 @@ SERVICE_REGISTRY: Dict[str, Dict[str, str]] = {
     # service key keeps credential_registry.spec_for_tool from handing them
     # the "youtube" API-key spec (a wrong "needs setup" and wrong auth hints).
     "youtube_chat": {"label": "YouTube Live chat", "group": "media_entertainment"},
+    # The YouTube SEO and Studio tools (tools/youtube_seo.py,
+    # tools/youtube_studio.py) get their own service keys for the same reason:
+    # youtube_seo_check and youtube_seo_suggest need no credential, and the
+    # youtube_studio_* tools run on the google_youtube_creator OAuth grant. The
+    # two key-based youtube_seo_* tools are claimed by name in the "youtube"
+    # spec's tools tuple (media_discovery_service_integrations.py) instead.
+    "youtube_seo": {"label": "YouTube SEO", "group": "media_entertainment"},
+    "youtube_studio": {"label": "YouTube Studio (creator)", "group": "media_entertainment"},
     "affinity": {"label": "Affinity", "group": "crm_sales"},
     "agilecrm": {"label": "Agile CRM", "group": "crm_sales"},
     "clearbit": {"label": "Clearbit", "group": "crm_sales"},

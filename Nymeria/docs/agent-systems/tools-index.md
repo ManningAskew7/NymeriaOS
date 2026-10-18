@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1291 tools found.**
+**1300 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -1282,6 +1282,15 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `youtube_get_videos` | `nymeria/tools/media_discovery_service_integrations.py` | Get YouTube video metadata for one or more video IDs. |
 | `youtube_list_playlist_items` | `nymeria/tools/media_discovery_service_integrations.py` | List items in a YouTube playlist. |
 | `youtube_search` | `nymeria/tools/media_discovery_service_integrations.py` | Search YouTube videos, channels, or playlists with the Data API. |
+| `youtube_seo_check` | `nymeria/tools/youtube_seo.py` | Check a YouTube title, description, tags, hashtags and chapters against YouTube's rules. |
+| `youtube_seo_search_results` | `nymeria/tools/youtube_seo.py` | Snapshot of YouTube's top search results for a phrase, with raw figures per video and channel. |
+| `youtube_seo_suggest` | `nymeria/tools/youtube_seo.py` | YouTube search autocomplete for seed phrases: "autocomplete evidence" of what people search. |
+| `youtube_seo_videos` | `nymeria/tools/youtube_seo.py` | List a YouTube channel's recent uploads, or read specific videos in full, with raw statistics. |
+| `youtube_studio_analytics` | `nymeria/tools/youtube_studio.py` | YouTube Analytics for the creator's own channel or one of its videos. |
+| `youtube_studio_revert` | `nymeria/tools/youtube_studio.py` | Undo a youtube_studio_update change by restoring a saved metadata snapshot. |
+| `youtube_studio_transcript` | `nymeria/tools/youtube_studio.py` | Timestamped transcript of one of the creator's OWN videos, from its captions. |
+| `youtube_studio_update` | `nymeria/tools/youtube_studio.py` | Change the title, description, and/or tags of one of the creator's OWN videos. |
+| `youtube_studio_videos` | `nymeria/tools/youtube_studio.py` | List the creator's OWN YouTube uploads, private and scheduled ones included. |
 | `zammad_create_record` | `nymeria/tools/support_service_integrations.py` | Create a Zammad record. |
 | `zammad_get_record` | `nymeria/tools/support_service_integrations.py` | Get a Zammad record by ID. |
 | `zammad_list_records` | `nymeria/tools/support_service_integrations.py` | List or search Zammad records. |

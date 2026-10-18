@@ -39,7 +39,7 @@ def test_catalog_name_set_matches_baseline():
 
 
 def test_catalog_count_matches_baseline():
-    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1286
+    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1295
 
 
 def test_catalog_key_equals_tool_name():
@@ -53,7 +53,7 @@ def test_static_tool_catalog_name_set_matches_baseline():
 
 
 def test_static_tool_catalog_count_matches_baseline():
-    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1305
+    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1314
 
 
 def test_static_tool_catalog_is_seed_union_catalog():
@@ -1632,6 +1632,15 @@ BASELINE_CATALOG_NAMES = [
     "youtube_get_videos",
     "youtube_list_playlist_items",
     "youtube_search",
+    "youtube_seo_check",
+    "youtube_seo_search_results",
+    "youtube_seo_suggest",
+    "youtube_seo_videos",
+    "youtube_studio_analytics",
+    "youtube_studio_revert",
+    "youtube_studio_transcript",
+    "youtube_studio_update",
+    "youtube_studio_videos",
     "zammad_create_record",
     "zammad_get_record",
     "zammad_list_records",
@@ -2940,6 +2949,15 @@ BASELINE_STATIC_NAMES = [
     "youtube_get_videos",
     "youtube_list_playlist_items",
     "youtube_search",
+    "youtube_seo_check",
+    "youtube_seo_search_results",
+    "youtube_seo_suggest",
+    "youtube_seo_videos",
+    "youtube_studio_analytics",
+    "youtube_studio_revert",
+    "youtube_studio_transcript",
+    "youtube_studio_update",
+    "youtube_studio_videos",
     "zammad_create_record",
     "zammad_get_record",
     "zammad_list_records",

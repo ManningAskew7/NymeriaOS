@@ -35,6 +35,9 @@ class ToolCategory(str, Enum):
     GOOGLE_DOCS = "google_docs"
     TWITCH = "twitch"
     YOUTUBE_LIVE = "youtube_live"
+    # Not "youtube_seo": that is a taxonomy service key, and the key spaces
+    # must stay disjoint (tests/test_tool_listing.py).
+    YOUTUBE_CREATOR = "youtube_creator"
     SKILLS = "skills"
     INTEGRATIONS = "integrations"
     CUSTOM = "custom"
@@ -140,6 +143,7 @@ _CATEGORY_GROUPS: tuple[tuple[ToolCategory, tuple[str, ...]], ...] = (
     ),
     (ToolCategory.TWITCH, ("TWITCH_TOOLS",)),
     (ToolCategory.YOUTUBE_LIVE, ("YOUTUBE_LIVE_TOOLS",)),
+    (ToolCategory.YOUTUBE_CREATOR, ("YOUTUBE_SEO_TOOLS", "YOUTUBE_STUDIO_TOOLS")),
     (ToolCategory.SKILLS, ("SEARCH_SKILLS_TOOLS",)),
     (
         ToolCategory.INTEGRATIONS,
@@ -1052,6 +1056,11 @@ def _infer_security_level(
     if category == ToolCategory.YOUTUBE_LIVE:
         read_only = tool_name in {"youtube_chat_get_chatter_log", "youtube_chat_status"}
         return SecurityLevel.SAFE if read_only else SecurityLevel.MODERATE
+    if category == ToolCategory.YOUTUBE_CREATOR:
+        # Only these two write (title, description, tags on the creator's
+        # own video, previewed and snapshotted); everything else reads.
+        writes = tool_name in {"youtube_studio_update", "youtube_studio_revert"}
+        return SecurityLevel.MODERATE if writes else SecurityLevel.SAFE
     if category == ToolCategory.SKILLS:
         return SecurityLevel.MODERATE if tool_name in {"install_skill", "skill_manage"} else SecurityLevel.SAFE
     if category == ToolCategory.INTEGRATIONS:
