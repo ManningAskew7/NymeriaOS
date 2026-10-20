@@ -155,6 +155,11 @@ class PendingCliproxyLogin:
     # error-backoff flag when last probed; rides the record so the Apply
     # review can restate it without a per-render auth-file round trip.
     backing_off: bool = False
+    # Whether the login had LAPSED when last probed (cliproxy/login_health:
+    # an auth-family error or a Claude token past expiry). Unlike a backoff
+    # it never clears on its own, so the Target tab preselects "Log in
+    # again" and the Apply review says nothing will serve until then.
+    login_lapsed: bool = False
     model: str | None = None
     model_custom: bool = False
     model_options: list[dict[str, object]] | None = None

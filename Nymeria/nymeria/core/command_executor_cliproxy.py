@@ -165,6 +165,11 @@ class CliproxyCommandsMixin:
     async def _cliproxy_overview(self) -> str:
         """The catalog overview with logged-in badges from the auth files."""
         from ..cliproxy.catalog import list_cliproxy_providers
+        from ..cliproxy.login_health import (
+            LAPSED,
+            REFRESH_FAILING,
+            classify_login_health,
+        )
         from ..cliproxy.management_client import (
             login_account_label,
             present_login_entry,
@@ -189,14 +194,22 @@ class CliproxyCommandsMixin:
                 entry = present_login_entry(files, spec)
                 if entry is not None:
                     account = login_account_label(entry)
-                    qualifier = (
-                        ", backing off" if entry.get("unavailable") else ""
-                    )
-                    badge = (
-                        f"  [logged in: {account}{qualifier}]"
-                        if account
-                        else f"  [logged in{qualifier}]"
-                    )
+                    phase = classify_login_health(entry).phase
+                    if phase == LAPSED:
+                        who = f": {account}" if account else ""
+                        badge = f"  [login lapsed{who}, re-login needed]"
+                    else:
+                        if phase == REFRESH_FAILING:
+                            qualifier = ", refresh failing"
+                        elif entry.get("unavailable"):
+                            qualifier = ", backing off"
+                        else:
+                            qualifier = ""
+                        badge = (
+                            f"  [logged in: {account}{qualifier}]"
+                            if account
+                            else f"  [logged in{qualifier}]"
+                        )
             lines.append(f"  {spec.id:<12} {spec.label}{badge}")
         lines.append(
             "Management API: "
@@ -255,9 +268,18 @@ class CliproxyCommandsMixin:
         )
         from . import provider_setup as setup_store
 
+        from ..cliproxy.login_health import (
+            HEALTHY,
+            LAPSED,
+            LoginHealth,
+            classify_login_health,
+            hours_left_text,
+        )
+
         account = ""
         logged_in = False
         backing_off = False
+        health = LoginHealth(HEALTHY)
         unconfigured = False
         state_note = ""
         try:
@@ -278,11 +300,15 @@ class CliproxyCommandsMixin:
             # Presence, not availability: an error-backoff entry is still a
             # login (a re-login would not clear a model suspension anyway),
             # so it keeps use/relogin on the table and gets an honest note.
+            # A LAPSED login is the exception that a re-login DOES fix, so
+            # the login watch's classifier picks the note and the default.
             entry = present_login_entry(files, spec)
             if entry is not None:
                 logged_in = True
                 backing_off = bool(entry.get("unavailable"))
                 account = login_account_label(entry)
+                health = classify_login_health(entry)
+        lapsed = health.phase == LAPSED
 
         shape = self._CLIPROXY_URL_SHAPES.get(spec.url_shape, spec.url_shape)
         rows = [
@@ -298,7 +324,21 @@ class CliproxyCommandsMixin:
         lines = [f"CLIProxy: {spec.label}", f"  {spec.description}"]
         for label, value in rows:
             lines.append(f"  {label:<{width}}  {value}")
-        if backing_off:
+        if lapsed:
+            detail = f" ({health.detail})" if health.detail else ""
+            lines.append(
+                f"  Note: this login has lapsed at the proxy{detail}. Every"
+                " request on it fails until you log in again; waiting will"
+                " not clear it."
+            )
+        elif health.phase > HEALTHY:
+            lines.append(
+                "  Note: the proxy's last scheduled token refresh for this"
+                " login failed. Requests on it stop"
+                f" {hours_left_text(health.hours_left)} unless you log in"
+                " again."
+            )
+        elif backing_off:
             lines.append(
                 "  Note: the proxy reports this login temporarily"
                 " unavailable (error backoff after upstream failures). It"
@@ -326,6 +366,7 @@ class CliproxyCommandsMixin:
             logged_in=logged_in,
             account=account,
             backing_off=backing_off,
+            login_lapsed=lapsed,
         )
         if updated is not None:
             pending = updated
@@ -353,12 +394,21 @@ class CliproxyCommandsMixin:
         carries the action while this tab is active)."""
         options: list[dict[str, Any]] = []
         if pending.logged_in:
+            # A lapsed login cannot serve, so "Log in again" is the default.
             options.append(
                 form_option(
-                    "use", label="Use the existing login", current=True
+                    "use",
+                    label="Use the existing login",
+                    current=not pending.login_lapsed,
                 )
             )
-            options.append(form_option("relogin", label="Log in again"))
+            options.append(
+                form_option(
+                    "relogin",
+                    label="Log in again",
+                    current=pending.login_lapsed,
+                )
+            )
         else:
             options.append(
                 form_option("login", label="Log in with OAuth", current=True)
@@ -420,11 +470,17 @@ class CliproxyCommandsMixin:
                         f"Not logged in to {spec.label}."
                         " Use /provider cliproxy login first."
                     )
+                from ..cliproxy.login_health import (
+                    LAPSED,
+                    classify_login_health,
+                )
+
                 setup_store.update_cliproxy_login(
                     self.user_id,
                     account=login_account_label(entry),
                     logged_in=True,
                     backing_off=bool(entry.get("unavailable")),
+                    login_lapsed=classify_login_health(entry).phase == LAPSED,
                 )
             return await self._cliproxy_model_chain(pending, spec)
         if token == "paste":
@@ -819,8 +875,15 @@ class CliproxyCommandsMixin:
         """A confirmed login: record the account, move to the model step."""
         from . import provider_setup as setup_store
 
+        # A login that just landed is new: whatever the target step probed
+        # about the OLD one (backoff, lapse) no longer describes it, and the
+        # Apply review must not tell the user nothing will serve.
         updated = setup_store.update_cliproxy_login(
-            self.user_id, account=account or pending.account, logged_in=True
+            self.user_id,
+            account=account or pending.account,
+            logged_in=True,
+            backing_off=False,
+            login_lapsed=False,
         )
         if updated is None:
             return self._CLIPROXY_GONE
@@ -1080,7 +1143,13 @@ class CliproxyCommandsMixin:
             and model.casefold().startswith("claude")
         ):
             lines.append(f"  Warning: {CLAUDE_VIA_OPENAI_ROUTE_WARNING}")
-        if pending.backing_off:
+        if pending.login_lapsed:
+            lines.append(
+                "  Note: this login has lapsed at the proxy; the route"
+                " applies now but nothing serves until you log in again"
+                " (/provider cliproxy relogin)."
+            )
+        elif pending.backing_off:
             # Carry the target step's honesty to the point of commitment:
             # the route can apply now, but it may not serve until the
             # proxy's error backoff on this login clears.

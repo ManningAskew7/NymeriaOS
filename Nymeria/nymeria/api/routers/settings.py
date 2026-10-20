@@ -229,6 +229,7 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "llm_fallback_prompt_timeout_seconds",
         "llm_refusal_swap_mode",
         "cliproxy_management_url",
+        "cliproxy_login_check_minutes",
     ),
     "API Keys": (
         "cliproxy_management_key",

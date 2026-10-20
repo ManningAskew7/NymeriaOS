@@ -1021,6 +1021,86 @@ def test_overview_badge_marks_backoff() -> None:
     assert "[logged in: alice@example.com, backing off]" in result.markdown
 
 
+# A LAPSED login (2026-10-19: refresh token expired) is the one unavailable
+# state a re-login DOES fix; "backing off ... re-login does not speed it up"
+# was actively wrong advice for it.
+LAPSED_CLAUDE = {
+    "provider": "claude",
+    "account": "alice@example.com",
+    "disabled": False,
+    "unavailable": True,
+    "status": "error",
+    "status_message": "invalid grant (retrying)",
+}
+
+
+def _stale_claude(hours_ago: float) -> dict[str, Any]:
+    from datetime import datetime, timedelta, timezone
+
+    stamp = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+    return dict(LOGGED_IN_CLAUDE) | {
+        "status": "active",
+        "last_refresh": stamp.isoformat(),
+    }
+
+
+def test_overview_badge_marks_a_lapsed_login() -> None:
+    api = FakeCliproxyApi()
+    api.auth_files = [dict(LAPSED_CLAUDE)]
+
+    result = _run(api, "/provider cliproxy")
+
+    assert "[login lapsed: alice@example.com, re-login needed]" in result.markdown
+    assert "backing off" not in result.markdown
+
+
+def test_overview_badge_marks_a_failing_claude_refresh() -> None:
+    api = FakeCliproxyApi()
+    api.auth_files = [_stale_claude(5)]
+
+    result = _run(api, "/provider cliproxy")
+
+    assert "[logged in: alice@example.com, refresh failing]" in result.markdown
+
+
+def test_target_step_for_a_lapsed_login_says_relogin_and_preselects_it() -> None:
+    api = FakeCliproxyApi()
+    api.auth_files = [dict(LAPSED_CLAUDE)]
+
+    result = _run(api, "/provider cliproxy claude")
+
+    assert "has lapsed at the proxy (invalid grant (retrying))" in result.markdown
+    assert "waiting will not clear it" in result.markdown
+    assert "temporarily unavailable" not in result.markdown
+    options = _active_tab(_form(result))["fields"][0]["options"]
+    assert [o["id"] for o in options] == ["use", "relogin", "cancel"]
+    assert [o["id"] for o in options if o.get("current")] == ["relogin"]
+
+
+def test_target_step_for_a_failing_claude_refresh_gives_the_time_left() -> None:
+    api = FakeCliproxyApi()
+    # 4 h 50 min since the last good refresh: about 3 h of token left.
+    api.auth_files = [_stale_claude(4 + 50 / 60)]
+
+    result = _run(api, "/provider cliproxy claude")
+
+    assert "last scheduled token refresh" in result.markdown
+    assert "stop in about 3 hours" in result.markdown
+    options = _active_tab(_form(result))["fields"][0]["options"]
+    assert [o["id"] for o in options if o.get("current")] == ["use"]
+
+
+def test_target_step_for_a_backoff_keeps_use_preselected() -> None:
+    api = FakeCliproxyApi()
+    api.auth_files = [dict(LOGGED_IN_CLAUDE) | {"unavailable": True}]
+
+    result = _run(api, "/provider cliproxy claude")
+
+    assert "temporarily unavailable" in result.markdown
+    options = _active_tab(_form(result))["fields"][0]["options"]
+    assert [o["id"] for o in options if o.get("current")] == ["use"]
+
+
 # ── model step ──────────────────────────────────────────────────────────────
 
 
@@ -1257,6 +1337,47 @@ def test_apply_review_restates_a_backoff_login() -> None:
     _run(api2, "/provider cliproxy use")
     clean = _run(api2, "/provider cliproxy model gemini-3-pro-preview")
     assert "error backoff" not in clean.markdown
+
+
+def test_apply_review_restates_a_lapsed_login() -> None:
+    api = FakeCliproxyApi()
+    api.auth_files = [dict(LAPSED_CLAUDE)]
+    api.models = [dict(entry) for entry in MIXED_POOL_MODELS]
+    _run(api, "/provider cliproxy claude")
+    _run(api, "/provider cliproxy use")
+
+    result = _run(api, "/provider cliproxy model claude-opus-4-7")
+
+    assert "lapsed at the proxy" in result.markdown
+    assert "/provider cliproxy relogin" in result.markdown
+    assert "error backoff" not in result.markdown
+
+
+def test_relogin_of_a_lapsed_login_clears_the_lapse_for_the_new_login() -> None:
+    """The flags describe the login the target step probed; a login that
+    lands afterwards is a new one, so neither the Target tab nor the Apply
+    review may keep calling it lapsed."""
+    api = FakeCliproxyApi()
+    api.auth_files = [dict(LAPSED_CLAUDE)]
+    api.models = [dict(entry) for entry in MIXED_POOL_MODELS]
+    api.status_results = [{"status": "ok", "detail": "alice@example.com"}]
+    _run(api, "/provider cliproxy claude")
+    _run(api, "/provider cliproxy relogin")
+    # v8 writes the fresh login beside the dead file until the first request.
+    api.auth_files = [dict(LAPSED_CLAUDE), dict(LOGGED_IN_CLAUDE)]
+
+    landed = _run(
+        api,
+        "/provider cliproxy paste http://localhost:1455/callback?code=abc&state=st-1",
+    )
+
+    assert "Logged in to" in landed.markdown
+    target = [t for t in _form(landed)["tabs"] if t["label"] == "Target"][0]
+    current = [o["id"] for o in target["fields"][0]["options"] if o.get("current")]
+    assert current == ["use"]
+    review = _run(api, "/provider cliproxy model claude-opus-4-7")
+    assert "lapsed" not in review.markdown
+    assert "error backoff" not in review.markdown
 
 
 def test_apply_review_degraded_list_has_no_warning() -> None:

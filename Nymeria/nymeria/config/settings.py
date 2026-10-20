@@ -1927,6 +1927,18 @@ class Settings(BaseSettings):
             "bcrypt hash at rest). Sent as a Bearer token to /v0/management."
         ),
     )
+    cliproxy_login_check_minutes: int = Field(
+        default=15,
+        ge=0,
+        le=1440,
+        description=(
+            "How often the API process reads the CLIProxy auth-file list and "
+            "notifies admins when a subscription login lapses, when a Claude "
+            "login starts failing its token refresh (a few hours before "
+            "requests fail), and when it recovers. Needs the management URL "
+            "and key; 0 disables. Interval changes apply on restart"
+        ),
+    )
 
     # API Keys
     openai_api_key: Optional[str] = Field(

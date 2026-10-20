@@ -13,6 +13,7 @@ the same question, and a copy in either one would drift from the other.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlparse
@@ -421,7 +422,10 @@ def cliproxy_failure_hint(
     verify endpoint): the auth/quota branches key on ``status_code``
     (callers pass the response's status field or the extracted exception
     status), and only the proxy-generated shapes whose TEXT is the signal
-    match on message. Taxonomy: that doc's "Interpreting proxy auth errors".
+    match on message. The one exception to "usually a backoff": when the
+    refusal's error tail names a refresh-token failure the login has lapsed
+    for good, and the copy says re-login (2026-10-19). Taxonomy: that doc's
+    "Interpreting proxy auth errors".
     """
     if not base_url:
         return ""
@@ -445,7 +449,31 @@ def cliproxy_failure_hint(
             " proxy config against the configured key."
         )
     lowered = message.casefold()
-    if status_code == 429 and "all credentials for model" in lowered and "last error:" in lowered:
+    is_cooldown = (
+        status_code == 429
+        and "all credentials for model" in lowered
+        and "last error:" in lowered
+    )
+    is_auth_unavailable = (
+        "auth_unavailable" in lowered or "no auth available" in lowered
+    )
+    if (is_cooldown or is_auth_unavailable) and _tail_names_refresh_failure(
+        lowered
+    ):
+        # The proxy-local refusal's tail says WHY every credential is out:
+        # the login's refresh token was rejected upstream. That never clears
+        # on its own (observed 2026-10-19: ~37 h of "usually temporary"), so
+        # the copy must not offer waiting as an option.
+        target = _proxy_provider_from_message(lowered)
+        return (
+            "The proxy's subscription login for this provider has lapsed:"
+            " its token refresh was rejected upstream (the 'last error'"
+            " part above), so every request on it fails until you re-login"
+            f" with /provider cliproxy {target or '<target>'}. Waiting will"
+            " not clear this; a model on a different subscription or route"
+            " works meanwhile."
+        )
+    if is_cooldown:
         # Proxy-generated cooldown (v7.2+) whose tail names the upstream
         # error that caused it, possibly an auth failure rather than a
         # usage window: the text is the signal here, so say what it means.
@@ -481,7 +509,7 @@ def cliproxy_failure_hint(
             " Pick a different model: /provider cliproxy <target>, or"
             " /model."
         )
-    if "auth_unavailable" in lowered or "no auth available" in lowered:
+    if is_auth_unavailable:
         # Two causes share this wire shape (taxonomy): the usual TEMPORARY
         # error backoff, and a revoked/disabled login (upstream 401 also
         # marks unavailable with a retry timer). The copy must not send the
@@ -495,6 +523,55 @@ def cliproxy_failure_hint(
             " re-login IS the fix. Check /provider status, or switch model:"
             " /model."
         )
+    return ""
+
+
+# Markers of a refresh-token failure in the proxy's "last (upstream) error"
+# tail. The proxy's own sanitizer rewrites that tail before Nymeria sees it
+# (v8.0.29 `SanitizeUpstreamErrorSummary`: the observed
+# `invalid_grant ... "Refresh token expired"` arrived as
+# `token: [REDACTED] "error_description": "Refresh token: [REDACTED]`), so
+# "refresh token" is the marker that survives; the others cover tails it
+# leaves intact. Not "authentication_error": a rejected ACCESS token
+# usually recovers through a refresh, so that tail keeps the hedged copy.
+_REFRESH_FAILURE_MARKERS = ("refresh token", "invalid_grant", "invalid grant")
+_TAIL_PREFIXES = ("last upstream error:", "last error:")
+# The 503 joins its providers with bare commas ("providers=claude,codex,
+# model=..."), so the capture takes the whole list and a list is refused.
+_PROXY_PROVIDER_PATTERNS = (
+    re.compile(r"providers=([a-z0-9._,-]+)"),
+    re.compile(r"via provider ([a-z0-9._-]+)"),
+)
+
+
+def _tail_names_refresh_failure(lowered: str) -> bool:
+    """Whether a casefolded proxy message's error TAIL names a refresh-token
+    failure (the head is the proxy's own wording and never counts)."""
+    for prefix in _TAIL_PREFIXES:
+        index = lowered.find(prefix)
+        if index != -1:
+            tail = lowered[index + len(prefix):]
+            return any(marker in tail for marker in _REFRESH_FAILURE_MARKERS)
+    return False
+
+
+def _proxy_provider_from_message(lowered: str) -> str:
+    """The single CLIProxy target a proxy-local refusal names, else "".
+
+    Matches the 503 `(providers=claude, model=...)` and the 429 `via
+    provider claude` shapes; a multi-provider list or a name outside the
+    catalog yields "" so the copy falls back to a placeholder.
+    """
+    from ..cliproxy.catalog import get_cliproxy_provider
+
+    for pattern in _PROXY_PROVIDER_PATTERNS:
+        match = pattern.search(lowered)
+        if match:
+            name = match.group(1).strip(",")
+            if "," in name:
+                return ""
+            spec = get_cliproxy_provider(name)
+            return spec.id if spec is not None else ""
     return ""
 
 

@@ -1253,6 +1253,12 @@ def create_api_app(
     # the accounts repo lives in the API process in both shapes.
     _register_service_token_warning_lifecycle(app, agent_getter=get_agent)
 
+    # Warn admins when a CLIProxy subscription login lapses or (Claude)
+    # starts failing its refresh. Unconditional: the management settings
+    # and the accounts repo live in the API process in both shapes; the
+    # pass itself no-ops without a management URL and key.
+    _register_cliproxy_login_watch_lifecycle(app, agent_getter=get_agent)
+
     # Report identity ids that share a store file (pre-existing, grandfathered
     # ids; creation refuses new ones). Same unconditional reasoning.
     _register_identity_collision_audit(app, agent_getter=get_agent)
@@ -1737,6 +1743,46 @@ def _register_service_token_warning_lifecycle(
         startup_delay_seconds=240,
         start_log="Service-token expiry warning task started",
         error_label="Service-token expiry warning",
+    )
+
+
+def _register_cliproxy_login_watch_lifecycle(
+    app: FastAPI, *, agent_getter: Callable[[], NymeriaAgent]
+) -> None:
+    """Notify admins about a CLIProxy login before (and when) it fails.
+
+    A lapsed subscription login otherwise surfaces only as every request on
+    it failing with a "usually temporary" 503 (2026-10-19). The pass reads
+    the proxy's auth-file list and lets `cliproxy/login_health.py` classify,
+    dedupe and notify. ``cliproxy_login_check_minutes=0`` disables it at the
+    next pass; the interval itself is fixed at startup.
+    """
+    from ..cliproxy.login_health import CLIProxyLoginWatch
+
+    watch = CLIProxyLoginWatch()
+
+    async def _run_pass() -> None:
+        from ..api.routers.cliproxy import management_client_from_settings
+        from ..core.service_bootstrap import active_human_admin_ids
+
+        repo = getattr(agent_getter(), "accounts_repo", None)
+        notified = await watch.run_pass(
+            get_settings(),
+            client_factory=management_client_from_settings,
+            admin_ids_getter=lambda: active_human_admin_ids(repo),
+        )
+        if notified:
+            logger.info("CLIProxy login watch notified for %d login(s)", notified)
+
+    minutes = int(getattr(get_settings(), "cliproxy_login_check_minutes", 15) or 0)
+    _register_periodic_task(
+        app,
+        state_prefix="cliproxy_login_watch",
+        run_pass=_run_pass,
+        interval_seconds=(minutes if minutes > 0 else 15) * 60,
+        startup_delay_seconds=150,
+        start_log="CLIProxy login watch task started",
+        error_label="CLIProxy login watch",
     )
 
 

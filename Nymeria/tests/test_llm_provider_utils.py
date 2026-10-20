@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from nymeria.core.llm_provider_utils import (
     ANTHROPIC_API_VERSION,
     OPENROUTER_ATTRIBUTION_HEADERS,
@@ -153,3 +155,113 @@ def test_cooldown_text_on_a_direct_route_gets_no_hint():
     from nymeria.core.llm_provider_utils import cliproxy_failure_hint
 
     assert cliproxy_failure_hint("https://api.anthropic.com", _COOLDOWN, status_code=429) == ""
+
+
+# --- cliproxy_failure_hint: a lapsed login (refresh token rejected) -----------
+#
+# 2026-10-19: the shared Claude login's refresh token expired and every turn
+# on every instance surfaced this 503 with "usually a temporary backoff"
+# copy for ~37 h. The proxy's sanitizer scrubbed `invalid_grant` and
+# `expired` from the tail; "Refresh token" survived. Verbatim from the
+# mates' Discord channel:
+_LAPSED_503 = (
+    "Error code: 503 - {'type': 'error', 'error': {'type': 'api_error', "
+    "'message': 'auth_unavailable: no auth available (providers=claude, "
+    "model=claude-opus-4-8; last upstream error: token: [REDACTED] "
+    "\"error_description\": \"Refresh token: [REDACTED]); check Claude "
+    "auth/key session and cooldown state via /v0/management/auth-files'}}"
+)
+
+
+def test_lapsed_login_503_says_relogin_with_the_exact_command():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    hint = cliproxy_failure_hint(_PROXY, _LAPSED_503, status_code=503)
+
+    assert "lapsed" in hint
+    assert "/provider cliproxy claude" in hint
+    assert "Waiting will not clear this" in hint
+    assert "usually" not in hint.casefold()
+    assert "temporary" not in hint.casefold()
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # Unsanitized spellings a future proxy might pass through intact.
+        "auth_unavailable: no auth available (providers=claude, model=x; "
+        "last upstream error: invalid_grant)",
+        "auth_unavailable: no auth available (providers=claude, model=x; "
+        "last upstream error: invalid grant)",
+    ],
+)
+def test_lapsed_login_503_other_refresh_spellings(message):
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    assert "lapsed" in cliproxy_failure_hint(_PROXY, message, status_code=503)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "auth_unavailable: no auth available (providers=claude, model=claude-fable-5)",
+        "auth_unavailable: no auth available (providers=claude, model=x; "
+        "last upstream error: authentication_error: OAuth access token: [REDACTED])",
+        "auth_unavailable: no auth available (providers=claude, model=x; "
+        "last upstream error: transient upstream error)",
+    ],
+)
+def test_auth_unavailable_without_a_refresh_failure_keeps_the_backoff_copy(message):
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    hint = cliproxy_failure_hint(_PROXY, message, status_code=503)
+
+    assert "temporary error backoff" in hint
+    assert "lapsed" not in hint
+
+
+def test_refresh_words_in_the_proxy_head_alone_do_not_count():
+    """Only the error TAIL names the upstream cause; text before it is the
+    proxy's own wording."""
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    message = (
+        "auth_unavailable: no auth available (refresh token providers=claude,"
+        " model=x; last upstream error: transient upstream error)"
+    )
+
+    assert "lapsed" not in cliproxy_failure_hint(_PROXY, message, status_code=503)
+
+
+def test_cooldown_429_with_a_refresh_failure_tail_says_lapsed():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    message = (
+        "All credentials for model claude-opus-5-5 are cooling down via "
+        "provider claude (last error: token: [REDACTED] \"error_description\": "
+        "\"Refresh token: [REDACTED])"
+    )
+
+    hint = cliproxy_failure_hint(_PROXY, message, status_code=429)
+
+    assert "lapsed" in hint
+    assert "/provider cliproxy claude" in hint
+    assert "usage window" not in hint
+
+
+def test_lapse_copy_without_a_known_target_uses_a_placeholder():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    for providers in ("claude,codex", "mystery"):
+        message = (
+            f"auth_unavailable: no auth available (providers={providers}, "
+            "model=x; last upstream error: invalid_grant)"
+        )
+        hint = cliproxy_failure_hint(_PROXY, message, status_code=503)
+        assert "/provider cliproxy <target>" in hint
+
+
+def test_lapsed_503_on_a_direct_route_gets_no_hint():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    assert cliproxy_failure_hint("https://api.anthropic.com", _LAPSED_503, status_code=503) == ""

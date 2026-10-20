@@ -46,6 +46,22 @@ SLIM_SERVICE_TOKEN_LABEL = "slim-service"
 SLIM_SERVICE_TOKEN_FILENAME = "SLIM_SERVICE_TOKEN.txt"
 
 
+def active_human_admin_ids(repo: object = None) -> list[str]:
+    """Enabled admin ids minus the internal bot-service identity.
+
+    The audience of every operator warning (service-token expiry, the
+    CLIProxy login watch): ``bot-service`` is an admin account but nobody
+    reads its notifications. Best-effort like the enumeration it wraps.
+    """
+    from .notifications import active_admin_user_ids
+
+    return [
+        admin_id
+        for admin_id in active_admin_user_ids(repo)
+        if admin_id != SLIM_SERVICE_USER_ID
+    ]
+
+
 def _slim_token_path(data_dir: Path) -> Path:
     return Path(data_dir) / SLIM_SERVICE_TOKEN_FILENAME
 
@@ -355,7 +371,7 @@ def sweep_expiring_service_tokens(
     if warn_days <= 0:
         return 0
     from .accounts import _parse_timestamp
-    from .notifications import active_admin_user_ids, notify_user_best_effort
+    from .notifications import notify_user_best_effort
     from .storage_paths import write_text_atomic
 
     current = now or datetime.now(timezone.utc)
@@ -372,11 +388,7 @@ def sweep_expiring_service_tokens(
     new_state: dict = {}
     warned = 0
 
-    admin_ids = [
-        admin_id
-        for admin_id in active_admin_user_ids(repo)
-        if admin_id != SLIM_SERVICE_USER_ID
-    ]
+    admin_ids = active_human_admin_ids(repo)
     if candidates and not admin_ids:
         logger.warning(
             "Service-token expiry warning has no enabled human admin to notify"

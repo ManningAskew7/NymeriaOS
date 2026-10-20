@@ -461,6 +461,23 @@ _STORE_ROWS: tuple[_StoreRow, ...] = (
         ),
     ),
     _StoreRow(
+        "cliproxy_login_health.json",
+        "CLIProxy login watch dedupe state (per login: last phase notified)",
+        "global",
+        "n/a",
+        "generated; safe to delete (worst case: one repeated notification)",
+        drives_execution=False,
+        secret_at_rest=False,
+        control_note=(
+            "Dedupe bookkeeping for the login watch, keyed by target and "
+            "account label, never a token. A planted LAPSED phase suppresses "
+            "that login's notifications until it next reads healthy (one "
+            "episode, not forever: a healthy pass drops the key). Exempt "
+            "because it cannot change a login and the per-pass log warning "
+            "for an unhealthy login is unconditional."
+        ),
+    ),
+    _StoreRow(
         "README.md, schema/",
         "This map (generated at startup, write-if-changed)",
         "global",
