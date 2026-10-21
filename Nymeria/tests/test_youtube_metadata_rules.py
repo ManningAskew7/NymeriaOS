@@ -1,5 +1,5 @@
-"""YouTube metadata checker (core/youtube_metadata_rules.py): plan behaviours
-1 to 10 of tmp/keep/youtube-seo-plan.md. Pure functions, so every assert is
+"""YouTube metadata checker (core/youtube_metadata_rules.py): the YouTube SEO
+pass's checker behaviours (shipped/02, 2026-10-18). Pure functions, so every assert is
 on the report a caller reads back.
 
 Edges skipped on purpose: how YouTube counts emoji toward the 100-character

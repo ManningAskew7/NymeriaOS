@@ -13,7 +13,7 @@ Credentials: ``youtube_seo_check`` and ``youtube_seo_suggest`` need none
 the key is read from the vault: the API host is a module constant in core,
 never a vault-supplied base URL.
 
-Every description stands alone (``nymeria/CLAUDE.md``): what the tool does,
+Every description stands alone (the package's tools co-design rule): what the tool does,
 its arguments, output shape, cost, credential, failure modes, and the honesty
 rules (no search volumes; computed columns labelled as Nymeria's).
 """

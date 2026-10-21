@@ -1,5 +1,5 @@
-"""YouTube Studio (core/youtube_studio.py + tools/youtube_studio.py): plan
-behaviours 20 to 28 of tmp/keep/youtube-seo-plan.md.
+"""YouTube Studio (core/youtube_studio.py + tools/youtube_studio.py): the YouTube
+SEO pass's write-path behaviours (shipped/02, 2026-10-18).
 
 Google is faked at the HTTP layer (``request_with_policy``), so the module's
 transport, error classification, read-merge-write, confirm tokens, and
