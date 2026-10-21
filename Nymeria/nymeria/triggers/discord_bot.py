@@ -20,7 +20,8 @@ import json as _json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional
 
 import httpx
 
@@ -75,6 +76,29 @@ def make_thread_id(guild_id: Optional[int], channel_id: int) -> str:
     if guild_id:
         return f"discord_{guild_id}_{channel_id}"
     return f"discord_dm_{channel_id}"
+
+
+# How often the channel <-> thread binding cache is re-read from the API
+# (the Telegram bot's interval). /bind and /unbind in THIS process update the
+# cache at once; the refresh catches bindings changed anywhere else.
+BINDING_REFRESH_INTERVAL_SECONDS = 60
+# Until the first read succeeds the cache is empty and bound channels run on
+# their native threads, so retry that first read sooner.
+BINDING_RETRY_SECONDS = 10
+
+BOUND_CHANNEL_REFUSAL = (
+    "This channel is connected to a thread that belongs to a different "
+    "Nymeria account, so I can't reply to you here."
+)
+
+
+class ChannelBinding(NamedTuple):
+    """A Discord channel bound to an existing Nymeria thread."""
+
+    thread_id: str
+    # The account that made the binding (and owns the thread): the only
+    # account allowed to use the channel while it is bound.
+    user_id: str
 
 
 CONTEXT_MESSAGE_COUNT = 10
@@ -233,6 +257,19 @@ _BotBase: Any = commands.Bot if commands is not None else object
 class NymeriaDiscordBot(_BotBase):
     """Discord bot client — thin API client for Nymeria."""
 
+    # Channel <-> thread bindings (the Discord half of the chat-app bindings
+    # Telegram has: a bound channel IS an existing thread). Read-only empty
+    # defaults here; every change REPLACES both maps (copy-on-write, never an
+    # in-place mutation), so a lookup racing a refresh or a /bind always sees
+    # one consistent pair.
+    _channel_bindings: Mapping[int, ChannelBinding] = MappingProxyType({})
+    _thread_channels: Mapping[str, int] = MappingProxyType({})
+    # Bumped by every local /bind or /unbind, so a refresh whose read began
+    # before one does not overwrite it with the older server view.
+    _bindings_generation: int = 0
+    # True once any refresh has succeeded (the cache reflects the server).
+    _bindings_loaded: bool = False
+
     def __init__(
         self,
         api: NymeriaAPIClient,
@@ -302,6 +339,8 @@ class NymeriaDiscordBot(_BotBase):
         self._health_task: Optional[asyncio.Task] = None
         # The ONE autonomous firehose listener (see _start_sse_listener).
         self._sse_task: Optional[asyncio.Task] = None
+        # The ONE binding-cache refresh loop (see _start_bindings_refresh).
+        self._bindings_task: Optional[asyncio.Task] = None
 
     async def _request_self_restart(self) -> None:
         """Gracefully stop this bot process so the supervisor restarts it."""
@@ -351,6 +390,151 @@ class NymeriaDiscordBot(_BotBase):
             logger.info("Slash commands synced to newly joined guild: %s", guild.name)
         except Exception as e:  # noqa: BLE001
             logger.warning("Could not sync commands to joined guild %s: %s", guild, e)
+
+    # =========================================================================
+    # Channel <-> thread bindings
+    # =========================================================================
+
+    def thread_id_for_channel(self, guild_id: Optional[int], channel_id: int) -> str:
+        """The thread a channel's messages and commands act on.
+
+        A bound channel uses its bound thread; anything else keeps the native
+        ``discord_<guild>_<channel>`` / ``discord_dm_<channel>`` id, so an
+        unbound channel behaves exactly as before bindings existed.
+        """
+        binding = self._channel_bindings.get(int(channel_id))
+        if binding is not None:
+            return binding.thread_id
+        return make_thread_id(guild_id, channel_id)
+
+    def channel_for_thread(self, thread_id: str) -> Optional[int]:
+        """Outbound: the channel an event for ``thread_id`` belongs in, or None.
+
+        Native Discord ids carry their channel; any other thread reaches
+        Discord only through a binding. Everything else belongs to another
+        integration (or none) and is not ours to deliver.
+        """
+        if thread_id.startswith("discord_"):
+            channel_id = parse_thread_id(thread_id).get("channel_id")
+            try:
+                return int(channel_id) if channel_id else None
+            except ValueError:
+                return None
+        return self._thread_channels.get(thread_id)
+
+    def bound_channel_refusal(
+        self, channel_id: Optional[int], user_id: str
+    ) -> Optional[str]:
+        """Refusal copy when ``user_id`` may not use a bound channel, else None.
+
+        A bound channel acts on one account's thread, so a sender resolved to
+        any OTHER account (admins included: an admin's backend access would
+        otherwise bypass the thread's ownership) is turned away rather than
+        allowed to read or drive that thread.
+        """
+        if channel_id is None:
+            return None
+        binding = self._channel_bindings.get(int(channel_id))
+        if binding is None or binding.user_id == user_id:
+            return None
+        return BOUND_CHANNEL_REFUSAL
+
+    async def _interaction_thread_id(
+        self, interaction: "discord.Interaction", user_id: str
+    ) -> Optional[str]:
+        """The thread an interaction acts on, or None after an ephemeral refusal."""
+        if interaction.channel_id is None:
+            return None
+        refusal = self.bound_channel_refusal(interaction.channel_id, user_id)
+        if refusal is not None:
+            try:
+                await self._send_interaction_text(interaction, refusal)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Could not send bound-channel refusal: %s", e)
+            return None
+        return self.thread_id_for_channel(interaction.guild_id, interaction.channel_id)
+
+    def set_channel_binding(
+        self, channel_id: int, binding: Optional[ChannelBinding]
+    ) -> None:
+        """Bind (or with None, unbind) a channel in the local cache, at once.
+
+        Copy-on-write so readers never see a half-updated pair. A thread binds
+        to at most one Discord channel (the API's unique constraint), so any
+        other channel still mapped to the same thread is dropped too.
+        """
+        channel_id = int(channel_id)
+        bindings = {
+            cid: b
+            for cid, b in self._channel_bindings.items()
+            if cid != channel_id
+            and (binding is None or b.thread_id != binding.thread_id)
+        }
+        if binding is not None:
+            bindings[channel_id] = binding
+        self._channel_bindings = MappingProxyType(bindings)
+        self._thread_channels = MappingProxyType(
+            {b.thread_id: cid for cid, b in bindings.items()}
+        )
+        self._bindings_generation += 1
+
+    async def _refresh_bindings(self) -> bool:
+        """Re-read every Discord binding from the API into the local cache.
+
+        Returns True when the cache was replaced. A failed read keeps the
+        current cache: losing every binding on a backend blip would silently
+        re-route bound channels to fresh threads. A read that a local /bind or
+        /unbind overtook is discarded (the next tick re-reads), so it cannot
+        revert that change for a whole interval.
+        """
+        generation = self._bindings_generation
+        try:
+            entries = await self.api.list_chatapp_bindings(provider="discord")
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to refresh Discord channel bindings; keeping cache")
+            return False
+        if self._bindings_generation != generation:
+            logger.debug("Discord binding refresh overtaken by a local change; skipped")
+            return False
+        bindings: Dict[int, ChannelBinding] = {}
+        for entry in entries or []:
+            thread_id = str(entry.get("thread_id") or "")
+            user_id = str(entry.get("user_id") or "")
+            try:
+                channel_id = int(str(entry.get("platform_chat_id") or ""))
+            except ValueError:
+                continue
+            if thread_id and user_id:
+                bindings[channel_id] = ChannelBinding(thread_id, user_id)
+        self._channel_bindings = MappingProxyType(bindings)
+        self._thread_channels = MappingProxyType(
+            {b.thread_id: cid for cid, b in bindings.items()}
+        )
+        self._bindings_loaded = True
+        logger.debug("Discord channel bindings refreshed: %d", len(bindings))
+        return True
+
+    async def _bindings_refresh_loop(self) -> None:
+        """Background task: re-read the binding cache every minute (sooner
+        until the first read has succeeded)."""
+        while not self.is_closed():
+            try:
+                await asyncio.sleep(
+                    BINDING_REFRESH_INTERVAL_SECONDS
+                    if self._bindings_loaded
+                    else BINDING_RETRY_SECONDS
+                )
+                await self._refresh_bindings()
+            except asyncio.CancelledError:
+                return
+            except Exception:  # noqa: BLE001
+                logger.exception("Discord binding refresh tick failed")
+
+    def _start_bindings_refresh(self) -> None:
+        """Start the refresh loop unless one is already live (on_ready re-fires)."""
+        if self._bindings_task is not None and not self._bindings_task.done():
+            return
+        self._bindings_task = self.loop.create_task(self._bindings_refresh_loop())
 
     # =========================================================================
     # Platform identity resolution
@@ -468,6 +652,35 @@ class NymeriaDiscordBot(_BotBase):
 
         return user_id
 
+    async def _button_user_id(
+        self, interaction: "discord.Interaction"
+    ) -> Optional[str]:
+        """Resolve a button clicker, or answer them ephemerally and return None.
+
+        Shared by the approval, fallback-consent and revert views: unlinked
+        clickers get the button notice, and in a bound channel a clicker on
+        another account is refused like any other input there, so they cannot
+        approve a tool call or swap the model on someone else's thread.
+        """
+        try:
+            user_id = await self.resolve_user_id(
+                interaction.user.id, guild_id=interaction.guild_id
+            )
+        except PlatformResolveUnavailableError:
+            await self._send_resolver_unavailable(interaction)
+            return None
+        if user_id is None:
+            await interaction.response.send_message(
+                UNLINKED_BUTTON_NOTICE,
+                ephemeral=True,
+            )
+            return None
+        refusal = self.bound_channel_refusal(interaction.channel_id, user_id)
+        if refusal is not None:
+            await interaction.response.send_message(refusal, ephemeral=True)
+            return None
+        return user_id
+
     async def _send_interaction_text(
         self,
         interaction: "discord.Interaction",
@@ -501,9 +714,9 @@ class NymeriaDiscordBot(_BotBase):
         command_text = command if command.startswith("/") else f"/{command}"
         if args.strip():
             command_text = f"{command_text} {args.strip()}"
-        if interaction.channel_id is None:
+        thread_id = await self._interaction_thread_id(interaction, user_id)
+        if thread_id is None:
             return None
-        thread_id = make_thread_id(interaction.guild_id, interaction.channel_id)
 
         try:
             result = await self.api.execute_command(
@@ -986,6 +1199,11 @@ class NymeriaDiscordBot(_BotBase):
             print(f"  - {guild.name} (ID: {guild.id})")
 
         self._start_health_heartbeat()
+        # Bindings before the listener and the command sync: a bound channel's
+        # first message or event must not land on its native thread, and a
+        # Discord error in the sync aborts on_ready.
+        await self._refresh_bindings()
+        self._start_bindings_refresh()
         # Before the command sync: a Discord error there aborts on_ready, and
         # autonomous delivery must not depend on slash-command registration.
         self._start_sse_listener()
@@ -1085,7 +1303,6 @@ class NymeriaDiscordBot(_BotBase):
             content = "[attachment]" if len(attachments) == 1 else "[attachments]"
 
         guild_id = message.guild.id if message.guild else None
-        thread_id = make_thread_id(guild_id, message.channel.id)
         try:
             user_id = await self.resolve_user_id(message.author.id, guild_id=guild_id)
         except PlatformResolveUnavailableError:
@@ -1097,6 +1314,14 @@ class NymeriaDiscordBot(_BotBase):
         if user_id is None:
             await self._reject_unlinked(message)
             return
+        refusal = self.bound_channel_refusal(message.channel.id, user_id)
+        if refusal is not None:
+            try:
+                await message.channel.send(refusal)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Could not send bound-channel refusal: %s", e)
+            return
+        thread_id = self.thread_id_for_channel(guild_id, message.channel.id)
 
         # Fetch recent channel messages as context (if enabled). Skipped for
         # backend commands: the composer discards it there, so fetching is
@@ -1226,6 +1451,13 @@ class NymeriaDiscordBot(_BotBase):
                 "Reaction trigger: unlinked Discord user %s ignored", payload.user_id
             )
             return
+        if self.bound_channel_refusal(payload.channel_id, user_id) is not None:
+            # Same one-tap reasoning: no refusal reply, just no turn.
+            logger.debug(
+                "Reaction trigger: Discord user %s is not the bound thread's account",
+                payload.user_id,
+            )
+            return
 
         try:
             channel = self.get_channel(payload.channel_id)
@@ -1258,7 +1490,7 @@ class NymeriaDiscordBot(_BotBase):
                 "your messages."
             )
 
-        thread_id = make_thread_id(payload.guild_id, payload.channel_id)
+        thread_id = self.thread_id_for_channel(payload.guild_id, payload.channel_id)
         logger.info(
             "Reaction trigger: %s on message %s -> thread %s",
             emoji_text,
@@ -1641,18 +1873,8 @@ class NymeriaDiscordBot(_BotBase):
                         "Already resolved.", ephemeral=True
                     )
                     return
-                try:
-                    user_id = await bot.resolve_user_id(
-                        interaction.user.id, guild_id=interaction.guild_id
-                    )
-                except PlatformResolveUnavailableError:
-                    await bot._send_resolver_unavailable(interaction)
-                    return
+                user_id = await bot._button_user_id(interaction)
                 if user_id is None:
-                    await interaction.response.send_message(
-                        UNLINKED_BUTTON_NOTICE,
-                        ephemeral=True,
-                    )
                     return
                 try:
                     await bot.api.resolve_hook_approval(
@@ -1839,18 +2061,8 @@ class NymeriaDiscordBot(_BotBase):
                         "Already resolved.", ephemeral=True
                     )
                     return
-                try:
-                    user_id = await bot.resolve_user_id(
-                        interaction.user.id, guild_id=interaction.guild_id
-                    )
-                except PlatformResolveUnavailableError:
-                    await bot._send_resolver_unavailable(interaction)
-                    return
+                user_id = await bot._button_user_id(interaction)
                 if user_id is None:
-                    await interaction.response.send_message(
-                        UNLINKED_BUTTON_NOTICE,
-                        ephemeral=True,
-                    )
                     return
                 try:
                     await bot.api.resolve_fallback_approval(
@@ -1947,18 +2159,8 @@ class NymeriaDiscordBot(_BotBase):
             async def revert(
                 self, interaction: "discord.Interaction", button: "discord.ui.Button"
             ) -> None:
-                try:
-                    user_id = await bot.resolve_user_id(
-                        interaction.user.id, guild_id=interaction.guild_id
-                    )
-                except PlatformResolveUnavailableError:
-                    await bot._send_resolver_unavailable(interaction)
-                    return
+                user_id = await bot._button_user_id(interaction)
                 if user_id is None:
-                    await interaction.response.send_message(
-                        UNLINKED_BUTTON_NOTICE,
-                        ephemeral=True,
-                    )
                     return
                 try:
                     await bot.api.update_thread_config(
@@ -2211,7 +2413,10 @@ class NymeriaDiscordBot(_BotBase):
                 await self._on_reaction_request_event(event)
             return
 
-        if not thread_id.startswith("discord_"):
+        # Native discord_* ids carry their channel; any other thread reaches
+        # Discord only through a channel binding (the Telegram precedent).
+        channel_id = self.channel_for_thread(thread_id)
+        if channel_id is None:
             return
 
         # Fanout-mirror events (stream_bridge fanout marker) replay a holder
@@ -2222,13 +2427,7 @@ class NymeriaDiscordBot(_BotBase):
         if event.get("fanout"):
             return
 
-        parsed = parse_thread_id(thread_id)
-        channel_id_str = parsed.get("channel_id")
-        if not channel_id_str:
-            return
-
         try:
-            channel_id = int(channel_id_str)
             channel = self.get_channel(channel_id)
             if not channel:
                 channel = await self.fetch_channel(channel_id)

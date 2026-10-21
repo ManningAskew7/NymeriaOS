@@ -12,7 +12,6 @@ from ..discord_bot import (
     compose_incoming_prompt,
     fetch_channel_context,
     is_backend_command,
-    make_thread_id,
     sender_display_name,
 )
 
@@ -29,9 +28,11 @@ class ChatCog(commands.Cog):
         await interaction.response.defer()
         if interaction.channel_id is None:
             return
-        thread_id = make_thread_id(interaction.guild_id, interaction.channel_id)
         user_id = await self.bot._resolve_or_reject_interaction(interaction)
         if user_id is None:
+            return
+        thread_id = await self.bot._interaction_thread_id(interaction, user_id)
+        if thread_id is None:
             return
         context = ""
         if not is_backend_command(message) and self.bot._context_enabled.get(
@@ -78,9 +79,11 @@ class ChatCog(commands.Cog):
         await interaction.response.defer()
         if interaction.channel_id is None or interaction.channel is None:
             return
-        thread_id = make_thread_id(interaction.guild_id, interaction.channel_id)
         user_id = await self.bot._resolve_or_reject_interaction(interaction)
         if user_id is None:
+            return
+        thread_id = await self.bot._interaction_thread_id(interaction, user_id)
+        if thread_id is None:
             return
 
         async def _first(content: str) -> discord.Message:

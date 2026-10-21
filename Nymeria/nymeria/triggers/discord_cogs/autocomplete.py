@@ -29,7 +29,6 @@ import discord
 from discord import app_commands
 
 from ...core.command_option_resolvers import OPTION_RESOLVERS
-from ..discord_bot import make_thread_id
 
 if TYPE_CHECKING:
     from ..discord_bot import NymeriaDiscordBot
@@ -82,7 +81,7 @@ def endpoint_resolver(ref: str) -> AutocompleteResolver:
                 return []
             thread_id = None
             if interaction.channel_id is not None:
-                thread_id = make_thread_id(
+                thread_id = bot.thread_id_for_channel(
                     interaction.guild_id, interaction.channel_id
                 )
             options = await bot.api.list_command_options(

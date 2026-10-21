@@ -551,6 +551,7 @@ def _fake_interaction(user_id: int = 42, message: Any = None) -> Any:
     return SimpleNamespace(
         user=SimpleNamespace(id=user_id),
         guild_id=None,
+        channel_id=456,
         response=_FakeInteractionResponse(),
         message=message,
     )

@@ -509,12 +509,12 @@ admin/service-token routes, which are rate-limited per admin token and endpoint.
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| `GET` | `/admin/chatapp/bindings` |  -  | List all bindings, optionally filtered by `?provider=telegram`, `slack`, `whatsapp`, or `teams`. |
+| `GET` | `/admin/chatapp/bindings` |  -  | List all bindings, optionally filtered by `?provider=telegram`, `slack`, `whatsapp`, `teams`, or `discord` (the Discord bot's channel `/bind` cache). |
 | `GET` | `/admin/chatapp/bindings/lookup` |  -  | Resolve by exactly one of `platform_chat_id` or `thread_id`. |
 | `POST` | `/admin/chatapp/bindings/claim` | `{code, provider, platform_chat_id, expected_provider_user_id}` | Shared-bot bind-code claim; verifies the platform user is linked to the issuing Nymeria user before consuming the code. |
 | `POST` | `/admin/chatapp/bindings/claim-via-bot` | `{code, provider, platform_chat_id, via_user_telegram_bot_id}` | User-owned bot bind-code claim; authorizes by bot owner instead of platform identity. |
 | `DELETE` | `/admin/chatapp/bindings/by-chat` |  -  | Remove a binding by `provider` and `platform_chat_id`; optional `user_id` and `user_telegram_bot_id` query params scope bot-initiated deletes to the expected owner/bot. |
-| `POST` | `/admin/chatapp/bindings/switch` | `{provider, platform_chat_id, thread_id, user_id, user_telegram_bot_id?}` | Move a chat-app binding to another existing user-owned non-native thread. |
+| `POST` | `/admin/chatapp/bindings/switch` | `{provider, platform_chat_id, thread_id, user_id, user_telegram_bot_id?}` | Move a chat-app binding to another existing user-owned non-native thread (Telegram `/switch`, Discord `/bind`). |
 | `POST` | `/admin/platform/link-codes/claim` | `{code, provider, platform_user_id}` | Consume a self-link code and create the platform identity row. |
 | `GET` | `/admin/telegram-bots` |  -  | Supervisor-only list of enabled user-owned bots with decrypted tokens. |
 | `POST` | `/admin/telegram-bots/{bot_id}/seen` |  -  | Supervisor heartbeat update for `last_seen_at`. |

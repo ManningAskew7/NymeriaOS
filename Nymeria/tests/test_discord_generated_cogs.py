@@ -521,6 +521,12 @@ class _ResolverBot:
     ) -> str | None:
         return self._user_id
 
+    def thread_id_for_channel(self, guild_id: int | None, channel_id: int) -> str:
+        # An unbound channel: the bot's resolver falls back to the native id.
+        from nymeria.triggers.discord_bot import make_thread_id
+
+        return make_thread_id(guild_id, channel_id)
+
 
 def _interaction(channel_id: int | None = 42) -> SimpleNamespace:
     return SimpleNamespace(

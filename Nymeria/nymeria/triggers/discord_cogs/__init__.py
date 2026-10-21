@@ -1,5 +1,6 @@
 """Discord bot Cog modules for slash command organization."""
 
+from .binding import BindingCog
 from .chat import ChatCog
 from .config import ConfigCog
 from .tools import ToolsCog
@@ -17,6 +18,7 @@ ALL_COGS = [
     InfoCog,
     HooksCog,
     FallbackCog,
+    BindingCog,
     # Registry-derived commands (scripts/generate_discord_cogs.py). Loaded
     # alongside the hand cogs; the generator's exclusion sets are what keep
     # the two halves from claiming the same Discord name.

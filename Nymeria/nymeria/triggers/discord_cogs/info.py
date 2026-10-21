@@ -20,7 +20,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from ..discord_bot import make_thread_id
 from .generated_cogs import COMMAND_CATEGORIES
 
 if TYPE_CHECKING:
@@ -98,9 +97,15 @@ class InfoCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         if interaction.channel_id is None:
             return
-        thread_id = make_thread_id(
-            interaction.guild_id, interaction.channel_id
-        )
+        # Resolve the caller first: export used to hand any channel's history
+        # to anyone in it, linked or not, and a bound channel's thread also
+        # carries turns that never appeared in Discord.
+        user_id = await self.bot._resolve_or_reject_interaction(interaction)
+        if user_id is None:
+            return
+        thread_id = await self.bot._interaction_thread_id(interaction, user_id)
+        if thread_id is None:
+            return
         fmt = format.value if format else "markdown"
         try:
             data = await self.bot.api.get_history(thread_id)

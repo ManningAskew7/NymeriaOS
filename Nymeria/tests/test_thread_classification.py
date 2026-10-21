@@ -252,15 +252,16 @@ class TestPlatformSets:
             "slack",
             "whatsapp",
             "teams",
+            "discord",
         )
 
     def test_binding_platforms_are_native(self):
-        # Proper subset: discord/twitch/trigger are native but not bindable.
+        # Proper subset: twitch/trigger are native but not bindable.
         assert set(CHATAPP_BINDING_PLATFORMS) < NATIVE_THREAD_PLATFORMS
 
     def test_binding_platforms_exclude_non_bindable_natives(self):
-        # discord/twitch/trigger are native but have no chat-app binding flow.
-        for excluded in ("discord", "twitch", "trigger"):
+        # twitch/trigger are native but have no chat-app binding flow.
+        for excluded in ("twitch", "trigger"):
             assert excluded not in CHATAPP_BINDING_PLATFORMS
 
 

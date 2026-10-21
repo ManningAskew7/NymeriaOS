@@ -291,8 +291,9 @@ def create_chat_apps_router(
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "Native platform threads cannot be switch targets; use "
-                    "/unbind to return a Telegram chat to its default thread"
+                    "A chat platform's own thread (a Telegram chat, Discord "
+                    "channel and so on) cannot be a switch target; use /unbind "
+                    "to return a chat to its default thread"
                 ),
             )
         user = repo.get_user_by_id(body.user_id)

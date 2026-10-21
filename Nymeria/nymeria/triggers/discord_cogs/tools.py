@@ -24,7 +24,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from ..discord_bot import make_thread_id
 from .autocomplete import AUTOCOMPLETE_RESOLVERS
 from .autocomplete import mapping_sequence as _mapping_sequence
 from .autocomplete import tool_name as _tool_name
@@ -111,12 +110,10 @@ class ToolsCog(commands.Cog):
         user_id = await self.bot._resolve_or_reject_interaction(interaction)
         if user_id is None:
             return
-        if interaction.channel_id is None:
+        thread_id = await self.bot._interaction_thread_id(interaction, user_id)
+        if thread_id is None:
             return
         try:
-            thread_id = make_thread_id(
-                interaction.guild_id, interaction.channel_id
-            )
             data = await self.bot.api.search_tools(
                 query,
                 user_id=user_id,

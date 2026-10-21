@@ -22,12 +22,13 @@ The Discord bot communicates exclusively via the REST API. Chat responses are st
 
 ### Thread & User ID Scheme
 
-| Context | Thread ID | User ID |
+| Context | Thread ID | Account |
 |---------|-----------|---------|
-| Guild channel | `discord_<guild_id>_<channel_id>` | `discord_<user_id>` |
-| DM | `discord_dm_<channel_id>` | `discord_<user_id>` |
+| Guild channel | `discord_<guild_id>_<channel_id>` | the sender's linked account (or the default-account fallback, below) |
+| DM | `discord_dm_<channel_id>` | the sender's linked account |
+| Bound channel (`/bind`) | the bound thread's own id (e.g. a desktop thread) | the binding's account only |
 
-Each Discord channel maps to one Nymeria thread. Per-thread config (model, tools, instructions) applies per-channel.
+Each Discord channel maps to one Nymeria thread. Per-thread config (model, tools, instructions) applies per-channel. A channel bound with `/bind` uses an existing thread instead of its own (see [Channel Binding](#channel-binding)).
 
 ## Setup
 
@@ -450,6 +451,42 @@ Per-channel persistent notes that survive conversation compaction.
 |---------|-------------|
 | `/show-tools` | Toggle whether tool calls are shown as embeds in chat. Defaults to hidden  -  only response text is shown, with horizontal rule separators at tool boundaries. When enabled, tool calls appear as blue embeds with arguments and results. |
 | `/channel-context` | Toggle whether Nymeria includes recent channel messages as context in `/ask` and @mentions. Defaults to enabled. |
+| `/bind <thread>` | Admin only. Connect this channel to one of your existing threads (autocomplete lists them; an exact title also works). |
+| `/unbind` | Admin only, and only the account that made the binding (the API refuses anyone else). Give this channel its own `discord_<guild>_<channel>` thread again. The owner can also remove it from the thread's Connections tab in the app. |
+
+### Channel Binding
+
+`/bind` makes a channel BE an existing thread, the Discord half of the
+chat-app bindings Telegram has (`/switch`). Typical use: a thread set up and
+authorised in the desktop or web app (prompt, tools, credentials, history)
+that should also be reachable from a Discord channel, as one conversation.
+
+- Everything the channel does acts on the bound thread: messages, `/ask`,
+  generated slash commands, `/export`, reactions, and autocomplete.
+- Autonomous output for the bound thread (TODOs, triggers, notifications,
+  approval and fallback prompts) is delivered to the channel, exactly as for a
+  Telegram-bound thread. Turns started in the app itself are not mirrored
+  into Discord.
+- Only the binding's account may use a bound channel. A sender linked to any
+  other account (admins included) gets a refusal instead of a turn, a slash
+  command or approval/consent button gets a refusal (ephemeral, except after
+  `/ask` and `/compact`, which answer in the channel), and a reaction is
+  ignored. Unlinked senders keep the usual link notice, unless the
+  `DISCORD_DEFAULT_ACCOUNT` fallback covers the guild: they then resolve to
+  that account first, so they drive the bound thread if it is the binding's
+  account and are refused otherwise. Hence admin only: a guild channel is
+  shared, so binding it hands it to one account.
+- The API enforces the target: a non-platform thread the binder owns (not a
+  `discord_*`, `telegram_*`, `twitch_*` and so on), bound to at most one
+  Discord channel. A thread can still also be bound to a Telegram chat.
+- The binding lives in `thread_platform_bindings` (provider `discord`). The
+  bot caches it: `/bind` and `/unbind` apply at once, and the cache is re-read
+  from `GET /admin/chatapp/bindings?provider=discord` every 60 seconds (and on
+  startup, retrying every 10 seconds until a first read succeeds) to catch
+  bindings changed elsewhere. A failed re-read keeps the current cache, and a
+  re-read overtaken by a local `/bind` or `/unbind` is discarded rather than
+  reverting it.
+- A bound thread shows as a Discord thread in the app's sidebar.
 
 ## Streaming Responses
 
@@ -484,7 +521,7 @@ The bot maintains one background SSE connection to `GET /autonomous/stream` per 
 - `workspace_artifact` events are uploaded as Discord attachments, with legacy `[attach:/path]` tags still supported as a fallback.
 - `task_completed` ends the stream and only falls back to the aggregate `content` field if no live response chunks were received.
 
-This means TODOs created via `/todos add` in a Discord channel will have their results delivered back to that channel automatically.
+This means TODOs created via `/todos add` in a Discord channel will have their results delivered back to that channel automatically. Events for a thread bound to a channel (`/bind`) are routed to that channel through the binding cache; events for any other non-`discord_*` thread are ignored.
 
 Send failures are counted, not just warned about (backlog #247): the
 completion log says delivered / partially delivered / FAILED with the first
@@ -664,7 +701,7 @@ buffered text, stops sending chunks, and skips the sync-fallback and
 | What | Where |
 |------|-------|
 | Bot implementation | `nymeria/triggers/discord_bot.py` |
-| Slash command Cogs | `nymeria/triggers/discord_cogs/` (`generated_cogs.py` plus the hand cogs: chat, config, tools, memory, info, hooks, fallback) |
+| Slash command Cogs | `nymeria/triggers/discord_cogs/` (`generated_cogs.py` plus the hand cogs: chat, config, tools, memory, info, hooks, fallback, binding) |
 | Cog generator | `scripts/generate_discord_cogs.py` (writes `generated_cogs.py`; freshness-gated by `tests/test_discord_generated_cogs.py`) |
 | Autocomplete resolvers | `nymeria/triggers/discord_cogs/autocomplete.py` (`choices_ref` -> live values) |
 | API client | `nymeria/triggers/api_client.py` |

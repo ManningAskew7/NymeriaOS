@@ -107,13 +107,15 @@ NATIVE_THREAD_PLATFORMS: frozenset[str] = frozenset(
 )
 
 # Platforms that support an explicit chat-app binding lookup. Curated subset of
-# the native platforms (excludes discord, twitch, and trigger, which have no
-# binding flow); iteration order is the resolution order (first bound wins).
+# the native platforms (excludes twitch and trigger, which have no binding
+# flow); iteration order is the resolution order (first bound wins). Discord
+# joined 2026-10-21 (channel /bind).
 CHATAPP_BINDING_PLATFORMS: tuple[str, ...] = (
     "telegram",
     "slack",
     "whatsapp",
     "teams",
+    "discord",
 )
 
 # Prefix -> (platform, type) table for parse_thread_metadata, evaluated in

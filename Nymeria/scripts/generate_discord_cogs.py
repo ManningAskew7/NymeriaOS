@@ -64,7 +64,7 @@ MAX_NAME_LENGTH = 32
 MAX_DESCRIPTION_LENGTH = 100
 
 # Top-level slots left for the hand-written cogs (chat, config's /restart,
-# info, tools, notepad, hook, fallback). Subtracted from the global cap
+# info, tools, notepad, hook, fallback, binding's /bind and /unbind). Subtracted from the global cap
 # so the generated tree cannot quietly eat the budget the hand cogs need.
 RESERVED_TOP_LEVEL_SLOTS = 25
 

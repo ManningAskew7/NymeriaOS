@@ -17,3 +17,4 @@ wrapper cannot express.
 - `info.py`  -  `/thread`, `/export`, `/channel-context`, `/show-tools`, `/help`
 - `hooks.py`  -  `/hook` group
 - `fallback.py`  -  `/fallback` group (model-swap consent)
+- `binding.py`  -  `/bind`, `/unbind` (admin: connect this channel to an existing thread)

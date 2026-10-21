@@ -48,9 +48,9 @@ BIND_CODE_LENGTH = 8
 class ThreadPlatformBinding:
     """A binding between a Nymeria thread and a chat on a chat-app provider.
 
-    Today only ``provider='telegram'`` is wired end-to-end, but the table is
-    provider-agnostic so future providers (Discord, WhatsApp, ...) plug in
-    without a schema change.
+    Provider-agnostic: Telegram (desktop wizard, /bind, /switch), the
+    webhook bots (Slack, WhatsApp, Teams) and Discord (channel /bind, since
+    2026-10-21) all route through it with no per-provider schema.
 
     ``user_telegram_bot_id`` is None for bindings served by the shared bot
     (``@NymeriaaaaaBot`` etc.), and the row id of a ``user_telegram_bots``
@@ -348,7 +348,7 @@ class ChatBindingsRepo:
                     or current.user_telegram_bot_id != user_telegram_bot_id
                 ):
                     raise BindingAlreadyExists(
-                        "Chat is already bound to another Nymeria user or Telegram bot"
+                        "This chat is already bound to a thread of another Nymeria user or bot"
                     )
 
             if target is not None:
@@ -359,7 +359,7 @@ class ChatBindingsRepo:
                 )
                 if not same_chat:
                     raise BindingAlreadyExists(
-                        "Thread is already bound to another Telegram chat"
+                        f"That thread is already bound to another {provider.capitalize()} chat; unbind it there first"
                     )
                 previous = (
                     current.thread_id
