@@ -15,6 +15,7 @@ from ..core.accounts import AuthenticatedUser
 from ..core.time_utils import ensure_aware_utc, utc_now
 from ..core.trigger_manager import (
     TriggerAction,
+    create_todo_config_error,
     TriggerCondition,
     TriggerDefinition,
     TriggerExecution,
@@ -423,6 +424,12 @@ def create_trigger_router(
             binding_error = _run_workflow_binding_error(body.action_config)
             if binding_error:
                 raise HTTPException(status_code=400, detail=binding_error)
+        if body.action_type == "create_todo":
+            # Same bind-time check as the agent tool (#411): without it the
+            # fire files a placeholder "Triggered: <name>" task.
+            todo_error = create_todo_config_error(body.action_config)
+            if todo_error:
+                raise HTTPException(status_code=400, detail=todo_error)
         action = TriggerAction(type=body.action_type, config=body.action_config)
 
         try:
@@ -599,6 +606,10 @@ def create_trigger_router(
                 binding_error = _run_workflow_binding_error(new_config)
                 if binding_error:
                     raise HTTPException(status_code=400, detail=binding_error)
+            if new_type == "create_todo":
+                todo_error = create_todo_config_error(new_config)
+                if todo_error:
+                    raise HTTPException(status_code=400, detail=todo_error)
             kwargs["action"] = TriggerAction(type=new_type, config=new_config)
 
         if not kwargs:
@@ -741,6 +752,10 @@ def create_trigger_router(
             rendered = _safe_format(action.config.get("message_template", ""), template_vars)
         elif action.type == "create_todo":
             rendered = _safe_format(action.config.get("task_template", ""), template_vars)
+            if action.config.get("notes_template"):
+                rendered += "\nNotes: " + _safe_format(
+                    str(action.config["notes_template"]), template_vars
+                )
         elif action.type == "run_workflow":
             rendered = (
                 f"run workflow '{action.config.get('workflow_id', '?')}' "

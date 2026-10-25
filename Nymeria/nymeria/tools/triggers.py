@@ -15,6 +15,7 @@ from langchain_core.tools import InjectedToolArg, tool
 from ..core.time_utils import utc_now
 from ..core.trigger_manager import (
     TriggerAction,
+    create_todo_config_error,
     TriggerCondition,
     TriggerManager,
     _safe_format,
@@ -90,16 +91,23 @@ def _trigger_create(
         source_type: Event source type.  Use "webhook" for HTTP push triggers.
             Call trigger_info(action="sources") to see all available sources.
         action_type: What to do when the trigger fires.
-            "agent_prompt" -- send a prompt to yourself (most powerful).
-            "notify" -- send a notification to the user (no LLM call).
-            "create_todo" -- create a TODO item (no LLM call).
-            "run_workflow" -- run a published workflow tool (no LLM call).
+            "agent_prompt": send a prompt to yourself (most powerful).
+            "notify": send a notification to the user (no LLM call).
+            "create_todo": create a TODO item (no LLM call).
+            "run_workflow": run a published workflow tool (no LLM call).
         action_config: Action-specific configuration dict.
             agent_prompt: {"prompt_template": "..."}
             notify: {"message_template": "...", "platform": "auto"}
-            create_todo: {"task_template": "...", "scheduled_for": "..."}.
-            scheduled_for is optional (e.g. "1h" or "2026-09-02 09:00");
-            omitting it creates a plain unscheduled reference TODO.
+            create_todo: {"task_template": "...", "scheduled_for": "...",
+            "notes_template": "..."}. The TODO is filed on the trigger's
+            bound thread (this thread when created here), so nym_todo_list
+            shows it there. scheduled_for is optional (a relative "1h" is
+            counted from each fire; an absolute "2026-09-02 09:00" gives
+            every fire the same wake); omitting it creates a plain
+            unscheduled reference TODO there, which goes stale for the
+            watchdog like any TODO (a busy source should schedule or close
+            them). notes_template is optional and renders with the same
+            {placeholders} as task_template.
             run_workflow: {"workflow_id": "...", "params": {...}}. The raw
             event dict is passed as the workflow's 'event' parameter when
             its signature declares one; the workflow must be approved and
@@ -157,8 +165,10 @@ def _trigger_create(
         return "[Error]: agent_prompt requires 'prompt_template' in action_config."
     if action_type == "notify" and not action_config.get("message_template"):
         return "[Error]: notify requires 'message_template' in action_config."
-    if action_type == "create_todo" and not action_config.get("task_template"):
-        return "[Error]: create_todo requires 'task_template' in action_config."
+    if action_type == "create_todo":
+        todo_error = create_todo_config_error(action_config)
+        if todo_error:
+            return f"[Error]: {todo_error}."
     if action_type == "run_workflow":
         binding_error = _run_workflow_action_error(action_config)
         if binding_error:
@@ -354,6 +364,12 @@ def _trigger_update(
             binding_error = _run_workflow_action_error(new_config)
             if binding_error:
                 return f"[Error]: {binding_error}"
+        if new_type == "create_todo":
+            # The create path checks this; an update swapping the action in
+            # must too, or the fire falls back to a placeholder task (#411).
+            todo_error = create_todo_config_error(new_config)
+            if todo_error:
+                return f"[Error]: {todo_error}."
         kwargs["action"] = TriggerAction(
             type=cast(
                 Literal["agent_prompt", "notify", "create_todo", "run_workflow"],
@@ -634,6 +650,10 @@ def _inspect_test(manager: TriggerManager, user_id: str, trigger_id: str) -> str
         rendered = _safe_format(action_cfg.config.get("message_template", ""), template_vars)
     elif action_cfg.type == "create_todo":
         rendered = _safe_format(action_cfg.config.get("task_template", ""), template_vars)
+        if action_cfg.config.get("notes_template"):
+            rendered += "\n  Notes: " + _safe_format(
+                str(action_cfg.config["notes_template"]), template_vars
+            )
     elif action_cfg.type == "run_workflow":
         wf_id = action_cfg.config.get("workflow_id", "?")
         wf_params = action_cfg.config.get("params") or {}
@@ -657,6 +677,10 @@ def _inspect_test(manager: TriggerManager, user_id: str, trigger_id: str) -> str
         f"  Available variables: {', '.join(f'{{{k}}}' for k in template_vars.keys())}",
         f"  Conditions pass: {'YES' if conditions_pass else 'NO'}",
     ]
+    if action_cfg.type == "create_todo":
+        # The one fact #411 changed: where the TODO lands.
+        target = trigger.thread_id or f"trigger-{trigger.id}"
+        lines.insert(4, f"  Target thread: {target}")
     if not conditions_pass and trigger.conditions:
         lines.append("  (Conditions would BLOCK this sample event from firing)")
     return "\n".join(lines)
@@ -676,10 +700,13 @@ def _inspect_history(manager: TriggerManager, user_id: str, trigger_id: str, lim
         action_type = ex.get("action_type", "?")
         error = ex.get("error_message")
         summary = ex.get("events_summary", "")[:80]
+        response = ex.get("response_summary") or ""
 
         line = f"  [{ts}] {status} | {action_type} | {events} event(s) | {duration}s"
         if summary:
             line += f"\n    Summary: {summary}"
+        if response:
+            line += f"\n    Response: {response[:200]}"
         if error:
             line += f"\n    Error: {error}"
         lines.append(line)
@@ -745,14 +772,14 @@ def trigger_config(
     action="delete" to remove one, and action="resume" to restart one that
     was auto-paused after repeated failures. Events whose action failed are
     kept and retried; action="discard_failed" drops them. Triggers auto-bind
-    to the current thread. Use trigger_info(action="sources") before creating when
-    you need source config fields or template variables.
+    to the current thread. trigger_info(action="sources") lists each source's
+    config fields and template variables.
 
     A trigger whose action keeps failing is auto-paused: it stops polling
     and stops firing, while its enabled flag stays as the user left it. So
     "enabled" alone does not mean a trigger is running; check the paused
-    state in trigger_info(action="list"). Fix whatever it was failing on
-    BEFORE resuming, or it will simply pause again.
+    state in trigger_info(action="list"). Fix the failure BEFORE resuming,
+    or it pauses again.
 
     Args:
         action: "create", "update", "delete", "resume", or "discard_failed".
@@ -762,13 +789,15 @@ def trigger_config(
         action_type: "agent_prompt", "notify", or "create_todo".
         action_config: Action config dict. agent_prompt: {"prompt_template":
             "..."}. notify: {"message_template": "...", "platform": "auto"}.
-            create_todo: {"task_template": "...", "scheduled_for": "..."} --
-            scheduled_for is optional (e.g. "1h" or "2026-09-02 09:00");
-            omitting it creates a plain unscheduled reference TODO.
+            create_todo: {"task_template": "...", "scheduled_for": "...",
+            "notes_template": "..."}, last two optional; filed on the
+            trigger's bound thread. scheduled_for "1h" counts from each
+            fire, an absolute time is one wake for all; omit it for a
+            plain unscheduled TODO.
         source_config: Source-specific config dict.
         cooldown_seconds: Minimum seconds between firings.
-        conditions: Optional filter conditions; [] clears conditions on update.
-        enabled: Enable or disable an existing trigger on update.
+        conditions: Filter conditions; [] clears them on update.
+        enabled: Enable or disable on update.
     """
     action_key = (action or "").strip().lower()
 

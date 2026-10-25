@@ -2019,7 +2019,7 @@ trigger_config(
 - `action_config` (`dict`): Action-specific configuration:
   - `agent_prompt`: `{"prompt_template": "...", "thread_id": "optional"}`
   - `notify`: `{"message_template": "...", "platform": "auto"}`
-  - `create_todo`: `{"task_template": "...", "scheduled_for": "optional"}` -  `scheduled_for` accepts a relative duration or absolute time; omit it to create a plain unscheduled reference TODO. See [`triggers.md`](triggers.md#create_todo).
+  - `create_todo`: `{"task_template": "...", "scheduled_for": "optional", "notes_template": "optional"}` -  filed on the trigger's bound thread; `scheduled_for` accepts a relative duration or absolute time; omit it to create a plain unscheduled reference TODO there. See [`triggers.md`](triggers.md#create_todo).
   - Templates support `{variable}` interpolation from event data.
 - `source_config` (`Optional[dict]`, default `None`): Source-specific config (e.g., `{"secret": "mykey"}` for webhooks)
 - `cooldown_seconds` (`int`, default `0`): Minimum seconds between trigger firings

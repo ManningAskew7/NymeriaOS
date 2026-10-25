@@ -200,3 +200,56 @@ def test_trigger_config_rejects_resume_without_an_id(manager):
 
     assert out.startswith("[Error]")
     assert "trigger_id" in out
+
+
+# --- #411: create_todo on the tool surface ---------------------------------
+
+
+def test_update_refuses_swapping_in_create_todo_without_a_task_template(manager):
+    """The create path already demanded a task_template; an update that swaps
+    the action in slipped past it, and the fire then filed a placeholder
+    "Triggered: <name>" TODO."""
+    trigger_id = _add(manager, paused=False)
+
+    out = trigger_tools.trigger_config.func(  # type: ignore[attr-defined]
+        action="update",
+        trigger_id=trigger_id,
+        action_type="create_todo",
+        action_config={"scheduled_for": "2026-11-01T09:00:00+00:00"},
+        config=CONFIG,
+    )
+
+    assert out.startswith("[Error]")
+    assert "task_template" in out
+    stored = manager.get_trigger("owner", trigger_id)
+    assert stored is not None
+    assert stored.action.type == "agent_prompt"
+
+
+def test_dry_run_renders_the_notes_template_alongside_the_task(manager):
+    trigger = TriggerDefinition(
+        id="trig2",
+        name="Mail sweep",
+        source_type="webhook",
+        source_config={},
+        action=TriggerAction(
+            type="create_todo",
+            config={
+                "task_template": "Review {trigger_name}",
+                "notes_template": "Filed by trigger {trigger_id}",
+            },
+        ),
+        thread_id="thread-1",
+        created_by="user",
+        state={"trigger_id": "trig2"},
+    )
+    with manager.atomic_update("owner") as store:
+        store.triggers.append(trigger)
+
+    out = trigger_tools.trigger_info.func(  # type: ignore[attr-defined]
+        action="test", trigger_id="trig2", config=CONFIG
+    )
+
+    assert "Review Mail sweep" in out
+    assert "Notes: Filed by trigger trig2" in out
+    assert "Target thread: thread-1" in out

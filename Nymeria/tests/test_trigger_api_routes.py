@@ -424,3 +424,135 @@ def test_resume_route_keeps_parked_events_for_the_next_poll(
 
     assert response.status_code == 200, response.text
     assert response.json()["failed_events"] == 1
+
+
+# --- #411: create_todo binds only with a task_template ---------------------
+
+
+def test_create_refuses_a_create_todo_trigger_without_a_task_template(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """Without the bind-time check the fire filed a placeholder
+    "Triggered: <name>" TODO and reported success."""
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    body = {
+        "name": "Mail sweep",
+        "source_type": "webhook",
+        "source_config": {"secret": "s"},
+        "action_type": "create_todo",
+        "action_config": {"scheduled_for": "2026-11-01T09:00:00+00:00"},
+    }
+
+    refused = client.post(
+        "/triggers", json=body, headers=api_client_builder.auth(token)
+    )
+    accepted = client.post(
+        "/triggers",
+        json={**body, "action_config": {"task_template": "Handle {message}"}},
+        headers=api_client_builder.auth(token),
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert "task_template" in refused.json()["detail"]
+    assert accepted.status_code == 201, accepted.text
+    stored = TriggerManager(tmp_path).get_triggers("owner")
+    assert [t.action.config for t in stored] == [{"task_template": "Handle {message}"}]
+
+
+def test_patch_refuses_swapping_in_create_todo_without_a_task_template(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    _insert_trigger(tmp_path)
+
+    refused = client.patch(
+        "/triggers/trig1",
+        json={"action_type": "create_todo", "action_config": {}},
+        headers=api_client_builder.auth(token),
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert "task_template" in refused.json()["detail"]
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None
+    assert stored.action.type == "agent_prompt"
+
+    accepted = client.patch(
+        "/triggers/trig1",
+        json={
+            "action_type": "create_todo",
+            "action_config": {"task_template": "Handle {message}"},
+        },
+        headers=api_client_builder.auth(token),
+    )
+
+    assert accepted.status_code == 200, accepted.text
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None
+    assert stored.action.type == "create_todo"
+
+
+def test_create_refuses_non_string_create_todo_values(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """A non-string value passed the old truthiness check and poisoned every
+    fire (an int task_template reaches ``add_item``'s slice; an int
+    scheduled_for reaches ``str.strip``), so the trigger failed, parked,
+    alerted and paused on config alone."""
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    body = {
+        "name": "Mail sweep",
+        "source_type": "webhook",
+        "source_config": {"secret": "s"},
+        "action_type": "create_todo",
+    }
+
+    int_task = client.post(
+        "/triggers",
+        json={**body, "action_config": {"task_template": 123}},
+        headers=api_client_builder.auth(token),
+    )
+    int_schedule = client.post(
+        "/triggers",
+        json={**body, "action_config": {"task_template": "Handle it", "scheduled_for": 3600}},
+        headers=api_client_builder.auth(token),
+    )
+
+    assert int_task.status_code == 400, int_task.text
+    assert "task_template" in int_task.json()["detail"]
+    assert int_schedule.status_code == 400, int_schedule.text
+    assert "scheduled_for" in int_schedule.json()["detail"]
+    assert TriggerManager(tmp_path).get_triggers("owner") == []
+
+
+def test_patch_that_leaves_the_action_alone_keeps_working_on_a_legacy_create_todo_config(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """The task_template check is scoped to action edits: a pre-#411 trigger
+    stored without one can still be renamed, toggled or re-pointed."""
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    manager = TriggerManager(tmp_path)
+    legacy = TriggerDefinition(
+        id="trig1",
+        name="Mail sweep",
+        source_type="webhook",
+        source_config={"secret": "s"},
+        action=TriggerAction(type="create_todo", config={}),
+        thread_id="thread-old",
+        created_by="user",
+        state={"trigger_id": "trig1"},
+    )
+    with manager.atomic_update("owner") as store:
+        store.triggers.append(legacy)
+
+    response = client.patch(
+        "/triggers/trig1",
+        json={"name": "Renamed sweep"},
+        headers=api_client_builder.auth(token),
+    )
+
+    assert response.status_code == 200, response.text
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None
+    assert stored.name == "Renamed sweep"
+    assert stored.action.config == {}

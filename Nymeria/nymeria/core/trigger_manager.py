@@ -51,6 +51,26 @@ MAX_EXECUTION_LOG = 200
 # Models
 # ---------------------------------------------------------------------------
 
+def create_todo_config_error(config: Optional[dict]) -> Optional[str]:
+    """Bind-time check shared by every surface that can set a ``create_todo``
+    action (tool create and update, REST create and update; #411).
+
+    Without it a fire files the placeholder ``Triggered: <name>`` task, and a
+    non-string value poisons every fire (``safe_format`` hands an int back
+    untouched and ``add_item`` slices it; the lenient time parser strips a
+    str). Returns the refusal text, or None when the config is usable.
+    """
+    cfg = config or {}
+    task_template = cfg.get("task_template")
+    if not isinstance(task_template, str) or not task_template.strip():
+        return "create_todo requires a non-empty string 'task_template' in action_config"
+    for key in ("scheduled_for", "notes_template"):
+        value = cfg.get(key)
+        if value is not None and not isinstance(value, str):
+            return f"create_todo '{key}' must be a string when given"
+    return None
+
+
 class TriggerAction(BaseModel):
     """What to do when a trigger fires."""
 
@@ -63,7 +83,8 @@ class TriggerAction(BaseModel):
             "Action-specific config. "
             "agent_prompt: {prompt_template (or prompt), thread_id?}. "
             "notify: {message_template, platform?}. "
-            "create_todo: {task_template, scheduled_for?}. "
+            "create_todo: {task_template, scheduled_for?, notes_template?} "
+            "(filed on the trigger's bound thread). "
             "run_workflow: {workflow_id, params?} (the raw event dict is "
             "passed as the workflow's 'event' parameter when it declares one)."
         ),
@@ -1335,7 +1356,9 @@ class TriggerManager:
             elif action.type == "notify":
                 self._fire_notify(action.config, template_vars, user_id, trigger)
             elif action.type == "create_todo":
-                self._fire_create_todo(action.config, template_vars, user_id)
+                execution.response_summary = self._fire_create_todo(
+                    action.config, template_vars, user_id, trigger
+                )
             elif action.type == "run_workflow":
                 self._fire_run_workflow(action.config, event, agent, user_id, trigger)
             else:
@@ -2243,8 +2266,28 @@ class TriggerManager:
             # counted by the #264 policy and never kept for a retry (#265).
             raise RuntimeError(result)
 
-    def _fire_create_todo(self, config: dict, template_vars: dict, user_id: str) -> None:
-        """Create a TODO item (no LLM call)."""
+    def _fire_create_todo(
+        self,
+        config: dict,
+        template_vars: dict,
+        user_id: str,
+        trigger: TriggerDefinition,
+    ) -> str:
+        """Create a TODO item on the trigger's bound thread (no LLM call).
+
+        The TODO is filed under ``trigger.thread_id`` (else the same
+        ``trigger-<id>`` fallback every other action uses), so the agent on
+        that thread lists, works and closes it with its own ``nym_todo``
+        tools and a scheduled one runs there. Before #411 it went under a
+        ``trigger_<id>`` pseudo thread no thread resolved: invisible to
+        ``nym_todo_list`` and ``nym_todo_delete`` (both thread-scoped),
+        counted toward ``MAX_TODOS``, and nudged by the watchdog where nobody
+        read. ``notes_template`` renders with the same namespace as
+        ``task_template``. A refused ``add_item`` (the active-TODO limit)
+        RAISES so ``fire_action`` records the error, parks the event (#265)
+        and counts action health (#264) instead of a success row for a TODO
+        that does not exist. Returns a one-line summary for the history row.
+        """
         # Reuse the canonical lazy TodoManager singleton (over
         # ``get_settings().data_dir``) instead of constructing a fresh manager
         # (with its mkdir + log) on every trigger fire.
@@ -2252,6 +2295,9 @@ class TriggerManager:
 
         template = config.get("task_template", "Triggered: {trigger_name}")
         task = _safe_format(template, template_vars)
+        notes_template = config.get("notes_template")
+        notes = _safe_format(str(notes_template), template_vars) if notes_template else None
+        thread_id = trigger.thread_id or f"trigger-{trigger.id}"
 
         todo_manager = _get_todo_manager()
 
@@ -2259,7 +2305,8 @@ class TriggerManager:
         # the same ``add_item`` call. Keep the lenient parser: it returns None
         # on bad input (an invalid value logs a warning and creates the TODO
         # unscheduled) rather than raising, which in this fire path would abort
-        # the whole trigger.
+        # the whole trigger. The value is not templated: a relative duration
+        # is per fire, an absolute time gives every fire the same wake.
         scheduled_for = None
         scheduled_for_str = config.get("scheduled_for")
         if scheduled_for_str:
@@ -2272,19 +2319,26 @@ class TriggerManager:
                     scheduled_for_str,
                 )
 
-        created_item_id = None
         with todo_manager.atomic_update(user_id) as todo_list:
             item = todo_list.add_item(
                 task=task,
                 scheduled_for=scheduled_for,
                 created_by="trigger",
-                thread_id=f"trigger_{template_vars.get('trigger_id', 'auto')}",
+                thread_id=thread_id,
+                notes=notes,
             )
-            if item:
-                created_item_id = item.id
-                logger.info(f"[TRIGGER] Created TODO {item.id}: {task[:80]}")
-            else:
-                logger.warning("[TRIGGER] Failed to create TODO (at limit?)")
+            if item is None:
+                raise RuntimeError(
+                    f"create_todo created nothing: the user already has "
+                    f"{todo_list.MAX_TODOS} active TODOs across all threads (the "
+                    f"limit); close or delete some (the GUI's unfiltered TODO list "
+                    f"or GET /todos shows every thread's) and the parked event "
+                    f"retries on the next poll"
+                )
+            created_item_id = item.id
+            logger.info(
+                f"[TRIGGER] Created TODO {item.id} on thread {thread_id}: {task[:80]}"
+            )
 
         # Register the schedule in the ticker's index AFTER the JSON is
         # persisted (``sync_schedule_to_db`` reads the item back from disk, and
@@ -2292,12 +2346,26 @@ class TriggerManager:
         # which polls only the index, would never fire the scheduled TODO until
         # a restart rebuilt the index from disk. Mirrors the REST/slash create
         # paths (api/routers/todos.py, command_service.py).
-        if created_item_id and scheduled_for is not None:
+        summary = f"TODO {created_item_id} on thread {thread_id}"
+        if scheduled_for is not None:
             from ..api.routers.todos import _get_todo_schedule_db
             from ..config import get_settings
 
-            schedule_db = _get_todo_schedule_db(get_settings())
-            todo_manager.sync_schedule_to_db(user_id, created_item_id, schedule_db)
+            try:
+                schedule_db = _get_todo_schedule_db(get_settings())
+                todo_manager.sync_schedule_to_db(user_id, created_item_id, schedule_db)
+            except Exception as exc:
+                # The TODO is already saved and listed on the thread. Raising
+                # here would park the event (#265) and the retry would file a
+                # duplicate; the index is rebuilt from disk on restart.
+                logger.warning(
+                    "[TRIGGER] TODO %s saved but its schedule-index write failed (%s); "
+                    "it fires once the index is rebuilt",
+                    created_item_id,
+                    exc,
+                )
+                summary += " (schedule index write failed: fires after the index is rebuilt)"
+        return summary
 
     def _fire_run_workflow(
         self,

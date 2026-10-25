@@ -187,17 +187,43 @@ backward compatibility. See [`notifications.md`](notifications.md).
 
 ### create_todo
 
-Creates a TODO item for the user. Add an optional `scheduled_for` to schedule
-it: a relative duration (`30m`, `1h`, `1d`), an ISO timestamp, or an absolute
-`YYYY-MM-DD HH:MM` (interpreted in the user's timezone). A scheduled TODO is
-registered in the ticker's schedule index and fires at that time like any other
-scheduled TODO; without `scheduled_for` it is a plain unscheduled item.
+Creates a TODO item on the trigger's bound thread (the thread the trigger
+was created from, the `thread_id` given at creation or set by a later
+re-point, or the trigger's own `trigger-<uuid>` thread when neither), so
+the agent there sees it in `nym_todo_list`, can work and close it with
+`nym_todo`, and a scheduled one runs in that thread. `task_template` is
+required (a non-empty string, checked at bind time on every surface: tool
+create and update, REST create and update) and `notes_template` is
+optional; both render with the same `{placeholders}` as `agent_prompt`
+templates. Add an optional `scheduled_for` to schedule it: a relative
+duration (`30m`, `1h`, `1d`, counted from each fire), an ISO timestamp, or
+an absolute `YYYY-MM-DD HH:MM` (interpreted in the user's timezone; the
+value is not templated, so an absolute time gives every fire the same wake,
+and once it has passed each later fire's TODO is due at once). A scheduled
+TODO is registered in the ticker's schedule index and fires at that time
+like any other scheduled TODO (if that index write fails the TODO is still
+saved, the fire stays a success, its summary says so, and the index is
+rebuilt on restart); without `scheduled_for` it is a plain unscheduled item
+on that thread, and goes stale for the watchdog like any other, so a
+high-volume source should schedule or close them. When the user is at the
+active-TODO limit the fire FAILS: history records the error, the event is
+parked for the next poll (#265) and the action's failure streak counts
+toward the alert and pause (#264), so a trigger never reports success for
+a TODO it did not create. History's response summary names the created
+TODO and its thread (the GUI history panel's Response box and
+`trigger_info(action="history")`), and the dry run shows the target
+thread. Before 2026-10-25 (#411) the TODO went under a `trigger_<id>`
+pseudo thread no thread resolves: invisible to the thread-scoped TODO
+tools and nudged by the watchdog where nobody read; those orphans are not
+migrated and still hold active-TODO slots, so close them from the GUI's
+unfiltered list or `GET /todos`.
 
 ```json
 {
   "type": "create_todo",
   "config": {
     "task_template": "Review Slack message from {author}: {content}",
+    "notes_template": "Posted in #{channel_name}: {message_url} (fired {fired_at})",
     "scheduled_for": "1h"
   }
 }
