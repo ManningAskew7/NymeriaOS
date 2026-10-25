@@ -166,7 +166,19 @@ class ActivityLog:
                 should_compact = count >= self.COMPACTION_APPEND_INTERVAL
                 _append_counters[user_id] = 0 if should_compact else count
             if should_compact:
-                self._compact_locked(user_id)
+                # Housekeeping: the row is already on disk, so a compaction
+                # failure (a settings object without the retention field was
+                # #474; anything else the rewrite raises) must not fail the
+                # caller's append. The counter was reset above, so a failing
+                # compaction is retried after the next interval, not on every
+                # append.
+                try:
+                    self._compact_locked(user_id)
+                except Exception as e:  # noqa: BLE001 - degraded housekeeping is intentional
+                    logger.warning(
+                        f"Activity compaction skipped for {user_id}: "
+                        f"{type(e).__name__}: {e}"
+                    )
 
         logger.debug(f"Activity logged for {user_id}: {activity_type.value} - {message[:50]}")
         return entry
@@ -283,7 +295,11 @@ class ActivityLog:
 
     def _compact_locked(self, user_id: str) -> None:
         """Prune by retention + hard cap and rewrite the file. Caller holds the lock."""
-        entries = self._load_entries(user_id)
+        entries = self._read_entries(user_id)
+        if entries is None:
+            # A rewrite from a failed read would replace the log with nothing.
+            logger.warning(f"Activity compaction skipped for {user_id}: log unreadable")
+            return
 
         # Time-based retention: prune entries older than retention_hours.
         from ..config import get_settings
@@ -298,11 +314,24 @@ class ActivityLog:
         self._save_entries(user_id, entries)
 
     def _load_entries(self, user_id: str) -> List[ActivityEntry]:
-        """Load activity entries from the JSONL file, oldest first.
+        """Load activity entries, oldest first; an unreadable file reads as empty.
 
-        Tolerates a torn/partial final line (e.g. from a crash mid-append) by
-        skipping any line that fails to parse, rather than discarding the whole
-        file.
+        Read-only callers (``get_entries``) want the degraded answer. The two
+        REWRITERS (compaction, ``delete_for_thread``) must use ``_read_entries``
+        and skip on ``None``: saving the degraded ``[]`` back is how a transient
+        read failure used to erase a user's whole log.
+        """
+        entries = self._read_entries(user_id)
+        return [] if entries is None else entries
+
+    def _read_entries(self, user_id: str) -> Optional[List[ActivityEntry]]:
+        """Read the JSONL file; ``None`` when the file exists but cannot be read.
+
+        Tolerates a torn/partial final line (a crash mid-append) and a stray
+        undecodable byte by skipping the one line that fails to parse
+        (``errors="replace"`` keeps a bad byte from aborting the iterator),
+        rather than discarding the whole file. Only an OS-level failure to open
+        or iterate the file reports ``None``.
         """
         activity_path = self._get_activity_path(user_id)
 
@@ -311,7 +340,7 @@ class ActivityLog:
 
         entries: List[ActivityEntry] = []
         try:
-            with open(activity_path, "r", encoding="utf-8") as f:
+            with open(activity_path, "r", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
@@ -324,7 +353,7 @@ class ActivityLog:
                         )
         except Exception as e:  # noqa: BLE001 - degraded read is intentional
             logger.error(f"Failed to load activity for {user_id}: {e}")
-            return []
+            return None
         return entries
 
     def _save_entries(self, user_id: str, entries: List[ActivityEntry]) -> bool:
@@ -377,7 +406,12 @@ class ActivityLog:
         lock = self._get_lock(user_id)
         with lock:
             self._migrate_legacy_locked(user_id)
-            entries = self._load_entries(user_id)
+            entries = self._read_entries(user_id)
+            if entries is None:
+                logger.warning(
+                    f"Activity delete for thread {thread_id} skipped: log for {user_id} unreadable"
+                )
+                return 0
             kept = [entry for entry in entries if entry.thread_id != thread_id]
             deleted = len(entries) - len(kept)
             if deleted:

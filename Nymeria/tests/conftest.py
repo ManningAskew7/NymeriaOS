@@ -454,6 +454,50 @@ def _fresh_activity_compaction_counters(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(activity_log, "_append_counters", {})
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _hermetic_activity_log_base(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Session floor under ``_hermetic_activity_log``: never ``None``.
+
+    The per-test pin restores whatever value it found when it is torn down.
+    With the module's own ``None`` there, a writer that outlives its test (a
+    background thread, a module-scoped teardown) would rebuild the singleton
+    from ``get_settings().data_dir``, the checkout. Set once per session, the
+    restored value is this throwaway directory instead.
+    """
+    from nymeria.core import activity_log
+
+    activity_log._activity_log = activity_log.ActivityLog(
+        tmp_path_factory.mktemp("activity-base")
+    )
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_activity_log(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Point the activity-log singleton at a per-test directory (#402, #474).
+
+    ``get_activity_log()`` builds its singleton from ``get_settings().data_dir``,
+    which under the suite is the checkout's own ``Nymeria/data/``, and the
+    managers under test (custom tools, MCP registry, triggers, skills, teams,
+    thread config) log ``external_edit`` rows through that singleton however
+    hermetic their own paths are. Measured 2026-10-25: 13 tests in
+    ``test_resource_layout.py`` appended 21 rows to the developer's real
+    ``data/activity/{default,u1}.jsonl``, and whichever test first built the
+    singleton on a worker froze its directory for every later test there
+    (a stale tmp dir when that test had faked settings). Eager, unlike the
+    retirements pin: the constructor only mkdirs, in a SIBLING of the test's
+    ``tmp_path`` (same basetemp, same rotation), so a test that
+    creates ``tmp_path / "data"`` itself or asserts ``tmp_path`` is empty
+    sees nothing of it. A test that wants a rebuild from its own settings
+    still sets the module global to ``None``.
+    """
+    from nymeria.core import activity_log
+
+    activity_root = tmp_path.parent / f"{tmp_path.name}-activity"
+    monkeypatch.setattr(
+        activity_log, "_activity_log", activity_log.ActivityLog(activity_root),
+    )
+
+
 @pytest.fixture
 def api_client_builder(
     monkeypatch: pytest.MonkeyPatch,

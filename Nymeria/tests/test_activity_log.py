@@ -435,3 +435,67 @@ def test_separate_instances_share_disk_truth(tmp_path: Path):
     assert [e.message for e in other.get_entries("u")] == ["from-writer"]
     assert other.delete_for_thread("u", "t") == 1
     assert writer.get_entries("u") == []
+
+
+def test_a_failing_compaction_never_fails_the_append(tmp_path, monkeypatch, caplog):
+    """Compaction is housekeeping: the row is already on disk when it runs, so
+    an exception inside it must not raise into the caller, and the counter
+    stays reset so the retry waits for the next interval. Drives the real
+    #474 shape (a settings fake without ``activity_retention_hours`` live at
+    the crossing append) rather than a stubbed compaction, so moving the
+    settings read out of the guarded call would show up here."""
+    log = ActivityLog(tmp_path)
+    activity_module._append_counters["u"] = ActivityLog.COMPACTION_APPEND_INTERVAL - 1
+    monkeypatch.setattr(config_module, "get_settings", lambda: SimpleNamespace())
+
+    with caplog.at_level("WARNING", logger="nymeria.core.activity_log"):
+        entry = log.log(ActivityType.TODO_ADDED, "still appended", user_id="u")
+
+    assert entry.message == "still appended"
+    lines = _read_lines(tmp_path / "activity" / "u.jsonl")
+    assert len(lines) == 1 and "still appended" in lines[0]
+    assert activity_module._append_counters["u"] == 0
+    assert "compaction skipped for u: AttributeError" in caplog.text
+
+
+def test_an_unreadable_log_is_never_rewritten_as_empty(tmp_path, monkeypatch, caplog):
+    """A failed whole-file read used to degrade to ``[]``, and compaction and
+    ``delete_for_thread`` then saved that emptiness over the user's log. Now a
+    stray undecodable byte costs its own line only, and an OS-level read
+    failure skips both rewrites."""
+    log = ActivityLog(tmp_path)
+    _patch_retention(monkeypatch, hours=24)
+    for i in range(3):
+        log.log(ActivityType.TODO_ADDED, f"row {i}", user_id="u", thread_id="t")
+    path = tmp_path / "activity" / "u.jsonl"
+    with open(path, "ab") as f:
+        f.write(b"\xff\n")  # one undecodable byte, as an external edit might leave
+
+    # A bad byte is one skipped line, not an empty log: the next crossing
+    # append compacts and keeps all four real rows.
+    activity_module._append_counters["u"] = ActivityLog.COMPACTION_APPEND_INTERVAL - 1
+    log.log(ActivityType.TODO_ADDED, "row 3", user_id="u", thread_id="t")
+    assert [e.message for e in log.get_entries("u")] == ["row 3", "row 2", "row 1", "row 0"]
+
+    # An OS-level read failure skips the rewrite outright, on both rewriters.
+    real_open = open
+
+    def _unreadable(file, *args, **kwargs):
+        if Path(file) == path and "r" in (args[0] if args else kwargs.get("mode", "r")):
+            raise OSError("EIO: simulated read failure")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", _unreadable)
+    with caplog.at_level("WARNING", logger="nymeria.core.activity_log"):
+        activity_module._append_counters["u"] = ActivityLog.COMPACTION_APPEND_INTERVAL - 1
+        log.log(ActivityType.TODO_ADDED, "row 4", user_id="u", thread_id="t")
+        assert log.delete_for_thread("u", "t") == 0
+    monkeypatch.undo()
+
+    assert "compaction skipped for u: log unreadable" in caplog.text
+    assert "delete for thread t skipped" in caplog.text
+    # The first compaction dropped the bad line (by design); the five real
+    # rows survived both skipped rewrites.
+    assert [json.loads(ln)["message"] for ln in _read_lines(path)] == [
+        "row 0", "row 1", "row 2", "row 3", "row 4",
+    ]
