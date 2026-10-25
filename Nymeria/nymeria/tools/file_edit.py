@@ -40,7 +40,16 @@ class FileEditOperation(BaseModel):
         "insert_before",
         "insert_after",
         "replace_range",
-    ] = Field(description="Edit operation to apply.")
+    ] = Field(
+        description=(
+            "Edit operation to apply. insert_before and insert_after splice at "
+            "the exact match boundary and never add a newline, so a whole-line "
+            "insert carries its own: after an anchor that ends a line, start "
+            'new_text with a newline ("\\nline B2"); before an anchor that '
+            'starts a line, end new_text with one ("line A2\\n"). Otherwise '
+            "the new text shares the anchor's line."
+        )
+    )
     old_text: Optional[str] = Field(
         default=None,
         description=(
@@ -52,7 +61,11 @@ class FileEditOperation(BaseModel):
     )
     new_text: str = Field(
         default="",
-        description="Replacement or inserted text. Ignored for delete.",
+        description=(
+            "Replacement or inserted text, spliced in character-exactly: no "
+            "newline is added for you (on a CRLF or CR file, newlines in "
+            "new_text are converted to the file's ending). Ignored for delete."
+        ),
     )
     occurrence: Optional[int] = Field(
         default=None,
@@ -294,42 +307,102 @@ def _replace_line_range(
     return prefix + _normalize_newlines(op.new_text, newline) + suffix, None
 
 
+_NEWLINE_CHARS = ("\n", "\r")
+
+
+def _fused_line_note(
+    content: str,
+    operation: str,
+    insertion: str,
+    position: int,
+) -> Optional[dict[str, Any]]:
+    """The #114 insurance: a non-fatal note when a whole-line insert lands on
+    an existing line because the newline sits at the wrong end of new_text.
+
+    Inserts splice character-exactly (the documented contract), so the signal
+    comes from new_text's own shape: it carries a newline at exactly one end,
+    the splice sits at a line boundary beyond that end, and the other seam
+    joins two non-newline characters. ``"line B2\\n"`` after an anchor that
+    ends a line, or ``"\\nline A2"`` before one that starts a line, are the
+    shapes. Interior-only newlines (``",\\n  \"b\": 2"`` after the last JSON
+    member, a block opener) are the normal append-then-continue edit and stay
+    silent, as does an insert with no newline at all (indistinguishable from
+    an intra-line append such as ``" four"``).
+    """
+    starts_nl = insertion.startswith(_NEWLINE_CHARS)
+    ends_nl = insertion.endswith(_NEWLINE_CHARS)
+    if starts_nl == ends_nl:
+        return None
+    left_open = position > 0 and content[position - 1] not in _NEWLINE_CHARS
+    right_open = position < len(content) and content[position] not in _NEWLINE_CHARS
+    if ends_nl and left_open and not right_open:
+        side = "the end of the line before the splice point"
+        shape = (
+            "ends with a newline but does not start with one, so its first "
+            "line continues that line"
+        )
+        recipe = "start new_text with a newline"
+    elif starts_nl and right_open and not left_open:
+        side = "the start of the line after the splice point"
+        shape = (
+            "starts with a newline but does not end with one, so its last "
+            "line runs into that line"
+        )
+        recipe = "end new_text with a newline"
+    else:
+        return None
+    return {
+        "type": "fused_line",
+        "message": (
+            f"{operation} spliced new_text onto {side}: new_text {shape}. "
+            "Inserts are character-exact and add no newline. For a whole-line "
+            f"insert here, {recipe}. Check the diff."
+        ),
+    }
+
+
 def _apply_operation(
     content: str,
     op: FileEditOperation,
     newline: str,
-) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+) -> tuple[Optional[str], Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    """Apply one edit: ``(new_content, error, note)``. Exactly one of
+    ``new_content`` and ``error`` is set; ``note`` is a non-fatal advisory
+    (today only ``fused_line``, #114) that rides a successful edit."""
     if op.operation == "replace_range":
-        return _replace_line_range(content, op, newline)
+        ranged, error = _replace_line_range(content, op, newline)
+        return ranged, error, None
 
     if op.old_text is None or op.old_text == "":
         return None, {
             "type": "missing_old_text",
             "message": f"{op.operation} requires non-empty old_text",
-        }
+        }, None
 
     span, error = _find_occurrence(content, op.old_text, op.occurrence)
     if error is not None:
-        return None, error
+        return None, error, None
     assert span is not None
     start, end = span
 
     if op.operation == "replace":
         replacement = _normalize_newlines(op.new_text, newline)
-        return content[:start] + replacement + content[end:], None
+        return content[:start] + replacement + content[end:], None, None
     if op.operation == "delete":
-        return content[:start] + content[end:], None
+        return content[:start] + content[end:], None, None
     if op.operation == "insert_before":
         insertion = _normalize_newlines(op.new_text, newline)
-        return content[:start] + insertion + content[start:], None
+        note = _fused_line_note(content, op.operation, insertion, start)
+        return content[:start] + insertion + content[start:], None, note
     if op.operation == "insert_after":
         insertion = _normalize_newlines(op.new_text, newline)
-        return content[:end] + insertion + content[end:], None
+        note = _fused_line_note(content, op.operation, insertion, end)
+        return content[:end] + insertion + content[end:], None, note
 
     return None, {
         "type": "invalid_operation",
         "message": f"Unsupported operation: {op.operation}",
-    }
+    }, None
 
 
 def _diff_text(
@@ -418,7 +491,11 @@ def file_edit(
         file_path: Absolute or relative path to an existing file. Relative
             paths resolve from Nymeria's detected default tool cwd.
         edits: Ordered edit objects. operation is replace, delete,
-            insert_before, insert_after, or replace_range.
+            insert_before, insert_after, or replace_range. Inserts splice
+            at the exact match boundary and add no newline, so a whole-line
+            insert carries its own (insert_after: start new_text with a newline;
+            insert_before: end new_text with one). A newline at the wrong end
+            of new_text that lands on an existing line returns a fused_line note.
         encoding: File encoding (default utf-8)
         dry_run: If true, return the diff without writing
         expected_sha256: Optional SHA-256 of the current file bytes. If set,
@@ -546,8 +623,11 @@ def file_edit(
 
         newline = _detect_newline(original_content)
         current_content = original_content
+        notes: list[dict[str, Any]] = []
         for index, op in enumerate(parsed_edits):
-            current_content, edit_error = _apply_operation(current_content, op, newline)
+            current_content, edit_error, note = _apply_operation(current_content, op, newline)
+            if note is not None:
+                notes.append({"edit_index": index, **note})
             if edit_error is not None:
                 return _error_result(
                     edit_error.get("type", "edit_failed"),
@@ -588,6 +668,8 @@ def file_edit(
             changed=original_sha256 != new_sha256,
             diff=diff,
             diff_truncated=diff_truncated,
+            # Additive: present only when an edit raised an advisory (#114).
+            **({"notes": notes} if notes else {}),
         )
 
     except PermissionError:

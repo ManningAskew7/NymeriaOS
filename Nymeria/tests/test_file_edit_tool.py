@@ -93,6 +93,8 @@ def test_file_edit_delete_and_insert_operations(tmp_path):
 
     assert result["ok"] is True
     assert path.read_text(encoding="utf-8") == "one TWO three four\n"
+    # Intra-line inserts are the documented contract: no advisory (#114).
+    assert "notes" not in result
 
 
 def test_file_edit_replace_range_requires_matching_context(tmp_path):
@@ -545,3 +547,218 @@ def test_file_read_window_to_replace_range_round_trip_on_crlf(tmp_path):
 
     assert result["ok"] is True
     assert path.read_bytes() == b"line 1\r\nline 2\r\nREPLACED\r\nline 5\r\n"
+
+
+
+# --- #114: a whole-line insert that lands on an existing line says so -------
+
+
+def test_line_shaped_insert_after_without_the_newline_fuses_and_notes(tmp_path):
+    """The splice is character-exact (unchanged), but the silent `ok: true`
+    was the bug: the result now carries a fused_line note naming the recipe."""
+    path = tmp_path / "lines.txt"
+    path.write_text("line A\nline B\nline C\n", encoding="utf-8")
+
+    result = _call(
+        path, [{"operation": "insert_after", "old_text": "line B", "new_text": "line B2\n"}]
+    )
+
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == "line A\nline Bline B2\n\nline C\n"
+    assert [n["edit_index"] for n in result["notes"]] == [0]
+    note = result["notes"][0]
+    assert note["type"] == "fused_line"
+    assert note["message"].startswith("insert_after spliced new_text onto the end of the line before")
+    assert "start new_text with a newline" in note["message"]
+
+
+def test_insert_before_with_the_newline_at_the_wrong_end_fuses_and_notes(tmp_path):
+    path = tmp_path / "lines.txt"
+    path.write_text("line A\nline B\nline C\n", encoding="utf-8")
+
+    result = _call(
+        path, [{"operation": "insert_before", "old_text": "line B", "new_text": "\nline A2"}]
+    )
+
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == "line A\n\nline A2line B\nline C\n"
+    note = result["notes"][0]
+    assert note["type"] == "fused_line"
+    assert note["message"].startswith("insert_before spliced new_text onto the start of the line after")
+    assert "end new_text with a newline" in note["message"]
+
+
+def test_the_recipe_forms_insert_whole_lines_silently(tmp_path):
+    """Every documented whole-line form, including both file edges."""
+    path = tmp_path / "lines.txt"
+    path.write_text("line A\nline B\nline C\n", encoding="utf-8")
+
+    result = _call(
+        path,
+        [
+            {"operation": "insert_after", "old_text": "line B", "new_text": "\nline B2"},
+            {"operation": "insert_before", "old_text": "line B\n", "new_text": "line A2\n"},
+            {"operation": "insert_after", "old_text": "line C\n", "new_text": "line D\n"},
+            {"operation": "insert_before", "old_text": "line A\n", "new_text": "line Z\n"},
+            {"operation": "insert_after", "old_text": "line D", "new_text": "\nline E\n"},
+        ],
+    )
+
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == (
+        "line Z\nline A\nline A2\nline B\nline B2\nline C\nline D\nline E\n\n"
+    )
+    assert "notes" not in result
+
+
+def test_inserts_that_continue_a_line_on_purpose_stay_silent(tmp_path):
+    """Interior newlines are the normal append-then-continue shape (a JSON
+    member, a block opener, a trailing comma or a comment marker against a
+    multi-line anchor): correct edits, so no note that would invite a repair."""
+    json_path = tmp_path / "data.json"
+    json_path.write_text('{\n  "a": 1\n}\n', encoding="utf-8")
+    code_path = tmp_path / "code.txt"
+    code_path.write_text('if (x)\nnext\nxs = [\n    "a"\n]\nfoo()\nbar()\n', encoding="utf-8")
+
+    json_result = _call(
+        json_path, [{"operation": "insert_after", "old_text": '"a": 1', "new_text": ',\n  "b": 2'}]
+    )
+    code_result = _call(
+        code_path,
+        [
+            {"operation": "insert_after", "old_text": "if (x)", "new_text": " {\n  go();\n}"},
+            {"operation": "insert_after", "old_text": 'xs = [\n    "a"', "new_text": ","},
+            {"operation": "insert_before", "old_text": "foo()\nbar()", "new_text": "# "},
+        ],
+    )
+
+    assert json_result["ok"] is True and "notes" not in json_result
+    assert json_path.read_text(encoding="utf-8") == '{\n  "a": 1,\n  "b": 2\n}\n'
+    assert code_result["ok"] is True and "notes" not in code_result
+    assert code_path.read_text(encoding="utf-8") == (
+        'if (x) {\n  go();\n}\nnext\nxs = [\n    "a",\n]\n# foo()\nbar()\n'
+    )
+
+
+def test_mid_line_insert_that_splits_a_line_stays_silent(tmp_path):
+    """A newline in new_text spliced MID-line is a deliberate line split, not
+    a fused line: the note keys on the splice sitting at a line boundary."""
+    path = tmp_path / "lines.txt"
+    path.write_text("line A\nline B end\nline C more\nline D\n", encoding="utf-8")
+
+    result = _call(
+        path,
+        [
+            {"operation": "insert_after", "old_text": "line B", "new_text": ", split\n"},
+            {"operation": "insert_before", "old_text": " more", "new_text": "\nnext"},
+        ],
+    )
+
+    assert result["ok"] is True
+    assert path.read_text(encoding="utf-8") == (
+        "line A\nline B, split\n end\nline C\nnext more\nline D\n"
+    )
+    assert "notes" not in result
+
+
+def test_insert_at_end_of_a_file_without_a_trailing_newline(tmp_path):
+    """EOF counts as a line boundary: the recipe form appends a line silently
+    and the wrong-end form fuses with a note (and neither indexes past the end)."""
+    path = tmp_path / "lines.txt"
+    path.write_text("line A\nline B", encoding="utf-8")
+
+    silent = _call(
+        path, [{"operation": "insert_after", "old_text": "line B", "new_text": "\nline C"}]
+    )
+    assert silent["ok"] is True and "notes" not in silent
+    assert path.read_text(encoding="utf-8") == "line A\nline B\nline C"
+
+    path.write_text("line A\nline B", encoding="utf-8")
+    fused = _call(
+        path, [{"operation": "insert_after", "old_text": "line B", "new_text": "line C\n"}]
+    )
+    assert fused["ok"] is True
+    assert fused["notes"][0]["type"] == "fused_line"
+    assert path.read_text(encoding="utf-8") == "line A\nline Bline C\n"
+
+    # A blank line before an appended line is not a fuse (the left seam is a
+    # newline, the right seam is EOF): silent.
+    path.write_text("line A\nline B\n", encoding="utf-8")
+    blank = _call(
+        path, [{"operation": "insert_after", "old_text": "line B\n", "new_text": "\nline C"}]
+    )
+    assert blank["ok"] is True and "notes" not in blank
+    assert path.read_text(encoding="utf-8") == "line A\nline B\n\nline C"
+
+    # BOF is a line boundary too, even when the file's LAST character is not a
+    # newline (a wrapped index must not read it as the left neighbour).
+    path.write_text("line A\nline B", encoding="utf-8")
+    bof = _call(
+        path, [{"operation": "insert_before", "old_text": "line A", "new_text": "\nline Z"}]
+    )
+    assert bof["ok"] is True and bof["notes"][0]["type"] == "fused_line"
+    assert path.read_text(encoding="utf-8") == "\nline Zline A\nline B"
+
+
+def test_fused_line_note_follows_the_file_line_ending(tmp_path):
+    """new_text newlines are normalized to the file's ending (CRLF, CR), so the
+    recipe needs no knowledge of it, and the note fires on those files too."""
+    path = tmp_path / "lines.txt"
+    path.write_bytes(b"line A\r\nline B\r\nline C\r\n")
+
+    fused = _call(
+        path, [{"operation": "insert_after", "old_text": "line B", "new_text": "line B2\n"}]
+    )
+    assert fused["ok"] is True and fused["notes"][0]["type"] == "fused_line"
+    assert path.read_bytes() == b"line A\r\nline Bline B2\r\n\r\nline C\r\n"
+
+    path.write_bytes(b"line A\r\nline B\r\nline C\r\n")
+    silent = _call(
+        path, [{"operation": "insert_after", "old_text": "line B", "new_text": "\nline B2"}]
+    )
+    assert silent["ok"] is True and "notes" not in silent
+    assert path.read_bytes() == b"line A\r\nline B\r\nline B2\r\nline C\r\n"
+
+    cr_path = tmp_path / "classic_mac.txt"
+    cr_path.write_bytes(b"a\rb\rc\r")
+    cr_fused = _call(
+        cr_path, [{"operation": "insert_after", "old_text": "b", "new_text": "b2\n"}]
+    )
+    assert cr_fused["ok"] is True and cr_fused["notes"][0]["type"] == "fused_line"
+    assert cr_path.read_bytes() == b"a\rbb2\r\rc\r"
+
+
+def test_dry_run_reports_the_fused_line_note_with_its_edit_index(tmp_path):
+    path = tmp_path / "lines.txt"
+    original = "line A\nline B\nline C\n"
+    path.write_text(original, encoding="utf-8")
+
+    result = _call(
+        path,
+        [
+            {"operation": "replace", "old_text": "line A", "new_text": "line a"},
+            {"operation": "insert_after", "old_text": "line C", "new_text": "line D\n"},
+        ],
+        dry_run=True,
+    )
+
+    assert result["ok"] is True and result["dry_run"] is True
+    assert path.read_text(encoding="utf-8") == original
+    assert [n["edit_index"] for n in result["notes"]] == [1]
+
+
+def test_insert_descriptions_state_the_character_exact_splice():
+    """The model-facing surfaces are the dev-chosen fix (option 1): every
+    thread that binds file_edit reads them, kit or not. The recipe is per
+    operation because the two splice at opposite ends of the match."""
+    from nymeria.tools.file_edit import FileEditOperation
+
+    fields = FileEditOperation.model_fields
+    operation_desc = fields["operation"].description or ""
+    new_text_desc = fields["new_text"].description or ""
+    assert "exact match boundary" in operation_desc
+    assert "start new_text with a newline" in operation_desc
+    assert "end new_text with one" in operation_desc
+    assert "no newline is added" in new_text_desc
+    assert "fused_line" in file_edit.description
+    assert "start new_text with a newline" in file_edit.description
