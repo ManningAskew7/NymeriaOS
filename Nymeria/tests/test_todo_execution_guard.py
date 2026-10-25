@@ -216,72 +216,119 @@ def test_oneshot_todo_clears_schedule_on_retry_giveup(
 
 
 def test_handle_recurrence_adopts_and_keeps_month_origin_anchor(
-    tmp_path: Path, api_client_builder
+    tmp_path: Path, api_client_builder, monkeypatch
 ):
-    """A monthly TODO adopts its first slot as a stable origin and keeps it
-    across cycles, so later slots derive from the origin (drift-free) rather
-    than the previous clamped slot."""
+    """A monthly TODO keeps its stored origin across cycles, so later slots
+    derive from the origin (drift-free) rather than the previous clamped
+    slot. The clock is frozen just after each fired slot: since #295 a re-arm
+    lands the first origin slot after NOW, so a fire simulated in the future
+    needs the clock to have got there."""
     agent = _agent(tmp_path, api_client_builder)
     ticker = _make_ticker(agent)
     origin_slot = datetime(2026, 1, 31, 11, 0, tzinfo=timezone.utc)
     todo = _add_recurring_todo(
         agent, task="Month-end report", scheduled_for=origin_slot, recurrence="1mo"
     )
+    clock = {"now": origin_slot + timedelta(minutes=1)}
+    monkeypatch.setattr("nymeria.core.todo_constants.utc_now", lambda: clock["now"])
 
     ticker._handle_recurrence(_entry_for(todo, origin_slot), todo)
     after_first = agent.todo_manager.get_todo_by_id("owner", todo.id)
     assert after_first is not None
-    assert after_first.recurrence_anchor == origin_slot  # origin adopted
-    assert after_first.scheduled_for is not None
-    assert after_first.scheduled_for.day >= 28  # a valid month-end clamp
+    assert after_first.recurrence_anchor == origin_slot
+    assert after_first.scheduled_for == datetime(2026, 2, 28, 11, 0, tzinfo=timezone.utc)
 
     # Advance again from the (clamped) new slot: the origin must NOT be
-    # re-adopted to the clamped slot; it stays pinned to Jan 31.
+    # re-adopted to the clamped slot; it stays pinned to Jan 31, so the next
+    # slot is Mar 31, not Mar 28.
     second_slot = after_first.scheduled_for
+    clock["now"] = second_slot + timedelta(minutes=1)
     ticker._handle_recurrence(_entry_for(after_first, second_slot), after_first)
     after_second = agent.todo_manager.get_todo_by_id("owner", todo.id)
     assert after_second is not None
     assert after_second.recurrence_anchor == origin_slot
-    assert after_second.scheduled_for != second_slot
+    assert after_second.scheduled_for == datetime(2026, 3, 31, 11, 0, tzinfo=timezone.utc)
 
 
-def test_handle_recurrence_leaves_no_origin_for_fixed_duration(
-    tmp_path: Path, api_client_builder
+def test_handle_recurrence_rearms_a_snoozed_daily_on_its_set_time(
+    tmp_path: Path, api_client_builder, monkeypatch
 ):
-    """A fixed-duration (daily) recurrence never adopts a month-origin anchor."""
+    """#295: the follow-up chain no longer re-anchors the series. A daily set
+    at 11:00 and snoozed to 11:38 fires at 11:38 and re-arms on tomorrow's
+    11:00 (not 11:38 + 1d); the set time is untouched and ``last_execution``
+    names the wake that actually ran."""
+    agent = _agent(tmp_path, api_client_builder)
+    ticker = _make_ticker(agent)
+    set_time = datetime(2026, 1, 31, 11, 0, tzinfo=timezone.utc)
+    todo = _add_recurring_todo(
+        agent, task="Daily", scheduled_for=set_time, recurrence="1d"
+    )
+    snooze = set_time + timedelta(minutes=38)
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        assert todo_list.update_item(todo.id, scheduled_for=snooze)
+    monkeypatch.setattr(
+        "nymeria.core.todo_constants.utc_now", lambda: snooze + timedelta(minutes=2)
+    )
+    snapshot = agent.todo_manager.get_todo_by_id("owner", todo.id)
+    assert snapshot is not None
+
+    ticker._handle_recurrence(_entry_for(snapshot, snooze), snapshot)
+
+    refreshed = agent.todo_manager.get_todo_by_id("owner", todo.id)
+    assert refreshed is not None
+    assert refreshed.scheduled_for == set_time + timedelta(days=1)
+    assert refreshed.recurrence_anchor == set_time
+    assert refreshed.last_execution == snooze
+
+
+def test_handle_recurrence_adopts_the_fired_slot_as_a_legacy_rows_set_time(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """A daily row written before #295 (recurrence, no set time) adopts the
+    slot it fired on as its set time at the first re-arm, then keeps it."""
     agent = _agent(tmp_path, api_client_builder)
     ticker = _make_ticker(agent)
     fire_time = datetime(2026, 1, 31, 11, 0, tzinfo=timezone.utc)
     todo = _add_recurring_todo(
         agent, task="Daily", scheduled_for=fire_time, recurrence="1d"
     )
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        todo_list.get_item(todo.id).recurrence_anchor = None
+    monkeypatch.setattr(
+        "nymeria.core.todo_constants.utc_now", lambda: fire_time + timedelta(minutes=1)
+    )
 
     ticker._handle_recurrence(_entry_for(todo, fire_time), todo)
 
     refreshed = agent.todo_manager.get_todo_by_id("owner", todo.id)
     assert refreshed is not None
-    assert refreshed.recurrence_anchor is None
+    assert refreshed.recurrence_anchor == fire_time
+    assert refreshed.scheduled_for == fire_time + timedelta(days=1)
 
 
-def test_update_item_resets_recurrence_anchor_on_change(tmp_path: Path, api_client_builder):
-    """Changing or clearing the recurrence drops a stale month origin so the
-    next fire re-adopts a fresh anchor."""
+def test_update_item_recurrence_change_re_anchors_on_the_armed_wake(
+    tmp_path: Path, api_client_builder
+):
+    """#295: a lone schedule write is a snooze (set time kept); changing the
+    interval alone counts the new series from the armed wake; clearing the
+    recurrence drops the set time with it."""
     agent = _agent(tmp_path, api_client_builder)
     fire_time = datetime(2026, 1, 31, 11, 0, tzinfo=timezone.utc)
     todo = _add_recurring_todo(
         agent, task="Month-end", scheduled_for=fire_time, recurrence="1mo"
     )
+    assert todo.recurrence_anchor == fire_time  # set at creation
+
     with agent.todo_manager.atomic_update("owner") as todo_list:
-        item = todo_list.get_item(todo.id)
-        item.recurrence_anchor = fire_time
+        assert todo_list.update_item(todo.id, scheduled_for=fire_time + timedelta(hours=2))
+    assert agent.todo_manager.get_todo_by_id("owner", todo.id).recurrence_anchor == fire_time
 
     with agent.todo_manager.atomic_update("owner") as todo_list:
         assert todo_list.update_item(todo.id, recurrence="2mo")
-    assert agent.todo_manager.get_todo_by_id("owner", todo.id).recurrence_anchor is None
+    assert agent.todo_manager.get_todo_by_id(
+        "owner", todo.id
+    ).recurrence_anchor == fire_time + timedelta(hours=2)
 
-    # Re-stamp, then clear the recurrence entirely.
-    with agent.todo_manager.atomic_update("owner") as todo_list:
-        todo_list.get_item(todo.id).recurrence_anchor = fire_time
     with agent.todo_manager.atomic_update("owner") as todo_list:
         assert todo_list.update_item(todo.id, clear_recurrence=True)
     assert agent.todo_manager.get_todo_by_id("owner", todo.id).recurrence_anchor is None
@@ -1635,6 +1682,37 @@ def test_backoff_honors_mid_run_reschedule(tmp_path: Path, api_client_builder):
     assert refreshed is not None
     assert refreshed.scheduled_for == rearm
     assert refreshed.notes == "user instructions here"
+
+
+def test_backoff_wake_leaves_the_series_set_time_alone(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """#295: the +10 min backoff is a plain wake (a snooze). The set time stays,
+    and when that wake fires the re-arm lands on the set time, not wake + 1d,
+    so a backoff no longer re-anchors the series."""
+    agent = _agent(tmp_path, api_client_builder)
+    ticker = _make_ticker(agent)
+    set_time = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=1)
+    todo = _add_recurring_todo(agent, task="Daily", scheduled_for=set_time, recurrence="1d")
+    agent.todo_manager.sync_schedule_to_db("owner", todo.id, agent._schedule_db)
+
+    ticker._backoff_after_double_limit(_entry_for(todo, set_time), todo, "thread-1")
+
+    backed_off = agent.todo_manager.get_todo_by_id("owner", todo.id)
+    assert backed_off is not None
+    assert backed_off.recurrence_anchor == set_time
+    wake = backed_off.scheduled_for
+    assert wake is not None and wake > set_time + timedelta(minutes=9)
+
+    monkeypatch.setattr(
+        "nymeria.core.todo_constants.utc_now", lambda: wake + timedelta(minutes=1)
+    )
+    ticker._handle_recurrence(_entry_for(backed_off, wake), backed_off)
+
+    refreshed = agent.todo_manager.get_todo_by_id("owner", todo.id)
+    assert refreshed is not None
+    assert refreshed.scheduled_for == set_time + timedelta(days=1)
+    assert refreshed.recurrence_anchor == set_time
 
 
 def test_backoff_prepends_banner_and_replaces_it_on_repeat(

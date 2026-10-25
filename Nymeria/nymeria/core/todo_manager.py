@@ -22,6 +22,21 @@ from .storage_paths import (
 )
 from .time_utils import ensure_aware_utc, utc_now
 
+# A rewritten wake this close to the stored one is "the same wake" for the
+# series set-time decision in ``TodoList.update_item`` (#295): the desktop and
+# mobile edit forms resend the armed time at datetime-local (minute)
+# resolution on every save, so a notes-only edit of a TODO armed at
+# 09:00:17 arrives as 09:00:00 and must not re-anchor the series.
+SERIES_TIME_TOLERANCE = timedelta(seconds=60)
+
+
+def _same_wake(previous: Optional[datetime], written: Optional[datetime]) -> bool:
+    """True when ``written`` is the stored wake resent (within tolerance)."""
+    if previous is None or written is None:
+        return previous is written
+    delta = ensure_aware_utc(written) - ensure_aware_utc(previous)
+    return abs(delta) < SERIES_TIME_TOLERANCE
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -145,7 +160,7 @@ class TodoItem(BaseModel):
     # User management & recurrence fields
     created_by: str = Field(default="agent", description="Who created this TODO: 'agent' or 'user'")
     recurrence: Optional[str] = Field(default=None, description="Recurrence interval as a duration string (e.g. '5m', '2h', '1d', '1w', '1mo'). Calendar months (Nmo) use calendar arithmetic; everything else is a fixed duration. Legacy preset names (hourly/daily/weekly/monthly, 5min/10min/15min/30min) are still accepted on input and resolved by todo_constants.")
-    recurrence_anchor: Optional[datetime] = Field(default=None, description="Stable origin fire time for calendar-month (Nmo) recurrence. Next slots are derived as origin + N months so a month-end day (29-31) clamps to short months without drifting downward. Adopted lazily from the first fired slot and reset when the recurrence changes; unused for fixed-duration intervals.")
+    recurrence_anchor: Optional[datetime] = Field(default=None, description="The series' set time (its origin, backlog #295). Every slot is origin + k * recurrence, so the next wake after any done or re-arm is the first such slot after now, and a month-end origin (day 29-31) clamps to short months without drifting downward. Set when scheduled_for and recurrence are written together (create, or an edit that changes either); a lone scheduled_for is a snooze that leaves it alone; a recurrence change alone re-anchors on the armed wake. Legacy rows (None) adopt the first fired or completed slot lazily.")
 
     # Scheduled-workflow integration: when workflow_id is set, the ticker
     # runs that published workflow tool headlessly (no agent turn) instead
@@ -333,6 +348,11 @@ class TodoList(BaseModel):
             thread_id=thread_id,
             created_by=created_by,
             recurrence=recurrence,
+            # scheduled_for with recurrence defines the series: its first
+            # slot is the set time every later re-arm derives from (#295).
+            recurrence_anchor=(
+                scheduled_for if (scheduled_for is not None and recurrence) else None
+            ),
             notes=notes[:1000] if notes else None,
             workflow_id=workflow_id,
             workflow_params=workflow_params,
@@ -361,13 +381,26 @@ class TodoList(BaseModel):
             status: New status
             notes: Add or update notes
             task: Update task description
-            scheduled_for: Set/update scheduled execution time
+            scheduled_for: Set/update scheduled execution time. ALONE on a
+                recurring item this is a snooze: it moves only the next wake
+                and leaves the series' set time (``recurrence_anchor``)
+                untouched, so the following re-arm returns to the cadence.
             clear_schedule: If True, removes the schedule
             thread_id: Update thread context for scheduled execution
             recurrence: Recurrence interval as a canonical duration string
                 (e.g. '5m', '2h', '1d'). Callers should pass values already
-                validated by todo_constants.validate_recurrence.
-            clear_recurrence: If True, removes the recurrence
+                validated by todo_constants.validate_recurrence. Passed
+                TOGETHER with ``scheduled_for`` the pair defines the series
+                (#295): when either differs from the stored value the set
+                time becomes the written wake. Changed ALONE it re-anchors
+                the series on the currently armed wake (None when
+                unscheduled, adopted lazily at the next fire). Resending
+                both unchanged is a no-op on the set time: the GUI forms
+                send the armed time on every save, at minute resolution,
+                so a wake within ``SERIES_TIME_TOLERANCE`` of the stored one
+                counts as unchanged for this decision (the value itself is
+                still written).
+            clear_recurrence: If True, removes the recurrence and the set time
 
         Returns:
             True if successful, False if not found.
@@ -385,9 +418,12 @@ class TodoList(BaseModel):
         if task is not None:
             item.task = task[:500]
 
+        previous_wake = item.scheduled_for
+        wake_written = False
         if clear_schedule:
             item.scheduled_for = None
         elif scheduled_for is not None:
+            wake_written = True
             if item.schedule_paused_at is not None:
                 # Resuming an auto-paused schedule (#154): the explicit
                 # reschedule is the operator saying "try again", so the
@@ -426,11 +462,24 @@ class TodoList(BaseModel):
             item.recurrence = None
             item.recurrence_anchor = None
         elif recurrence is not None:
-            if recurrence != item.recurrence:
-                # Recurrence changed: drop the stale month-end origin so the
-                # next scheduled fire re-adopts a fresh anchor.
-                item.recurrence_anchor = None
+            wake_changed = wake_written and not _same_wake(previous_wake, scheduled_for)
+            if wake_changed or recurrence != item.recurrence:
+                # The pair defines the series (#295): a changed wake written
+                # with the recurrence IS the new set time; a changed interval
+                # with the wake resent (or absent) counts from the armed wake.
+                # Both unchanged leaves the set time alone (GUI resend).
+                item.recurrence_anchor = item.scheduled_for
             item.recurrence = recurrence
+        elif (
+            wake_written
+            and item.recurrence
+            and item.recurrence_anchor is None
+            and previous_wake is not None
+        ):
+            # A lone scheduled_for is a snooze. A legacy series (no stored set
+            # time yet) adopts the wake it was armed on BEFORE the snooze, so
+            # the snooze itself does not become the set time at the next fire.
+            item.recurrence_anchor = previous_wake
 
         item.updated_at = utc_now()
         self.updated_at = utc_now()

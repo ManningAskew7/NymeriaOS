@@ -2187,10 +2187,10 @@ class CommandBackendClient:
             _todo_to_response,
         )
         from .todo_constants import (
-            compute_recurrence_reschedule,
+            advance_recurring_done,
             resolve_done_recurrence_anchor,
         )
-        from .todo_manager import TodoManager, TodoStatus
+        from .todo_manager import TodoManager
 
         target_user_id = self._checked_user_id(user_id)
         settings = self._settings()
@@ -2211,34 +2211,16 @@ class CommandBackendClient:
             item = todo_list.get_item(todo_id)
             if not item:
                 _raise_http_status(404, f"TODO '{todo_id}' not found")
-            # A paused schedule (#154) must not be silently resumed by
-            # "done": mirror _reschedule_recurring_done's guard.
-            has_recurrence = (
-                item.recurrence if item.schedule_paused_at is None else None
-            )
+            # The one shared done-advance (#295): paused series (#154) stay
+            # done with the pause intact, every other series lands on the
+            # first set-time slot after now. The pre-write anchor is only
+            # consulted by a legacy row without a stored set time.
+            done_anchor = resolve_done_recurrence_anchor(item)
             if not todo_list.complete_item(todo_id):
                 _raise_http_status(404, f"TODO '{todo_id}' not found")
-            if has_recurrence:
-                # The occurrence being completed, not this row's current
-                # scheduled_for: the ticker's re-arm may already have moved
-                # that past it (see resolve_done_recurrence_anchor).
-                recurrence_anchor = resolve_done_recurrence_anchor(item)
-                next_execution, origin_to_persist = compute_recurrence_reschedule(
-                    has_recurrence,
-                    recurrence_anchor,
-                    item.recurrence_anchor,
-                )
-                if next_execution:
-                    todo_list.update_item(
-                        todo_id,
-                        scheduled_for=next_execution,
-                        status=TodoStatus.PENDING,
-                    )
-                    refreshed = todo_list.get_item(todo_id)
-                    if refreshed:
-                        refreshed.last_execution = recurrence_anchor
-                        if origin_to_persist is not None:
-                            refreshed.recurrence_anchor = origin_to_persist
+            has_recurrence = (
+                advance_recurring_done(todo_list, item, anchor=done_anchor) is not None
+            )
             item = todo_list.get_item(todo_id)
             if has_recurrence and item and item.scheduled_for:
                 todo_manager.sync_schedule_to_db(target_user_id, todo_id, schedule_db)
@@ -2287,10 +2269,13 @@ class CommandBackendClient:
             _get_todo_schedule_db,
             _parse_scheduled_for,
             _raise_if_todo_executing,
-            _reschedule_recurring_done,
             _todo_to_response,
         )
-        from .todo_constants import resolve_done_recurrence_anchor, validate_recurrence
+        from .todo_constants import (
+            advance_recurring_done,
+            resolve_done_recurrence_anchor,
+            validate_recurrence,
+        )
         from .todo_manager import TodoManager, TodoStatus
 
         target_user_id = self._checked_user_id(user_id)
@@ -2339,9 +2324,18 @@ class CommandBackendClient:
             item = todo_list.get_item(todo_id)
             if not item:
                 _raise_http_status(404, f"TODO '{todo_id}' not found")
-            # Read before this edit's own scheduled_for lands (see
-            # _reschedule_recurring_done).
+            # The origin a legacy row adopts on its first done, read before
+            # this edit's own scheduled_for lands.
             done_anchor = resolve_done_recurrence_anchor(item)
+            if (
+                status == TodoStatus.DONE
+                and item.recurrence is not None
+                and scheduled_for is not None
+                and not clear_recurrence
+            ):
+                # Mirrors the REST PATCH: a done on a series takes no
+                # scheduled_for (#295), paused series included.
+                scheduled_for = None
             success = todo_list.update_item(
                 todo_id=todo_id,
                 task=patch.get("task"),
@@ -2358,9 +2352,7 @@ class CommandBackendClient:
             if status == TodoStatus.DONE:
                 updated = todo_list.get_item(todo_id)
                 if updated:
-                    _reschedule_recurring_done(
-                        todo_list, updated, todo_id, anchor=done_anchor
-                    )
+                    advance_recurring_done(todo_list, updated, anchor=done_anchor)
             updated_item = todo_list.get_item(todo_id)
         if updated_item is None:
             _raise_http_status(404, f"TODO '{todo_id}' not found after update")
@@ -8098,6 +8090,11 @@ class _CommandExecutor(
             out.append(f"Fires: {format_user_time_compact(scheduled)}")
         if repeat:
             out.append(f"Repeats: {repeat}")
+            # The set time is now-derived when the schedule was the "1d"
+            # default, so naming it matters most here (#295).
+            series = self._todo_series_line(result)
+            if series:
+                out.append(series)
         return command_success("\n".join(out))
 
     # Patch keys -> the words the edit confirmation speaks (raw field names
@@ -8160,10 +8157,26 @@ class _CommandExecutor(
         changed = ", ".join(
             sorted({self._TODO_PATCH_WORDS.get(key, key) for key in patch})
         )
-        return command_success(
+        lines = [
             f"Updated TODO {updated.get('id', '')[:8]} ({changed}): "
             f"{updated.get('task', '')[:80]}"
-        )
+        ]
+        series = self._todo_series_line(updated)
+        if series and ("scheduled_for" in patch or "recurrence" in patch):
+            lines.append(series)
+        return command_success("\n".join(lines))
+
+    @staticmethod
+    def _todo_series_line(item: dict[str, Any]) -> str:
+        """``"Series: every 1d at 09:00 AEDT"`` for a recurring TODO row, else ``""``."""
+        from .time_utils import parse_usage_timestamp
+        from .todo_constants import describe_series
+
+        recurrence = item.get("recurrence")
+        if not recurrence:
+            return ""
+        anchor = parse_usage_timestamp(item.get("recurrence_anchor"))
+        return f"Series: {describe_series(str(recurrence), anchor)}"
 
     async def _cmd_todos_schedule(self, bound: BoundArgs) -> str | CommandOutput:
         items = await self.api.list_todos(self.user_id, filter_status="all")
@@ -8183,9 +8196,17 @@ class _CommandExecutor(
             self.user_id, match["id"], scheduled_for=when
         )
         fires = format_user_time_compact(updated.get("scheduled_for"))
-        return command_success(
-            f"Schedule updated: {updated.get('id', '')[:8]} {task} fires {fires}"
-        )
+        lines = [f"Schedule updated: {updated.get('id', '')[:8]} {task} fires {fires}"]
+        series = self._todo_series_line(updated)
+        if series:
+            # A lone schedule on a series moves only the next wake (#295);
+            # name the series and the verb that moves it.
+            lines.append(
+                f"Next wake only. {series} (unchanged). To move the series: "
+                f"/todos edit {updated.get('id', '')[:8]} --schedule <when> "
+                f"--repeat {updated.get('recurrence')}"
+            )
+        return command_success("\n".join(lines))
 
     async def _cmd_todos_repeat(self, bound: BoundArgs) -> str | CommandOutput:
         from .todo_constants import validate_recurrence
@@ -8210,10 +8231,14 @@ class _CommandExecutor(
         updated = await self.api.update_todo(
             self.user_id, match["id"], recurrence=canonical
         )
-        return command_success(
+        lines = [
             f"Recurrence updated: {updated.get('id', '')[:8]} {task} "
             f"repeats {updated.get('recurrence') or canonical}"
-        )
+        ]
+        series = self._todo_series_line(updated)
+        if series:
+            lines.append(series)
+        return command_success("\n".join(lines))
 
     async def _cmd_todos_complete(self, bound: BoundArgs) -> str | CommandOutput:
         items = await self.api.list_todos(self.user_id, filter_status="all")
@@ -8225,10 +8250,14 @@ class _CommandExecutor(
         recurrence = result.get("recurrence")
         if recurrence and result.get("status") == "pending":
             next_fire = format_user_time_compact(result.get("scheduled_for"))
-            return command_success(
+            lines = [
                 f"Completed '{task}'. Rescheduled ({recurrence}): "
                 f"next fire {next_fire}."
-            )
+            ]
+            series = self._todo_series_line(result)
+            if series:
+                lines.append(series)
+            return command_success("\n".join(lines))
         return command_success(f"Completed '{task}'.")
 
     async def _cmd_todos_delete(self, bound: BoundArgs) -> str | CommandOutput:

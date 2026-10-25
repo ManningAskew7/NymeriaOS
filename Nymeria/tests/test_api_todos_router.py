@@ -5,8 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
-from nymeria.api.routers.todos import _reschedule_recurring_done
-from nymeria.core.todo_constants import resolve_done_recurrence_anchor
+from nymeria.core.todo_constants import advance_recurring_done, resolve_done_recurrence_anchor
 from nymeria.core.accounts import AccountsRepo
 from nymeria.core.todo_manager import TodoList, TodoManager, TodoStatus
 
@@ -56,7 +55,7 @@ def _scheduled_row_time(data_dir: Path, todo_id: str) -> datetime:
     return datetime.fromtimestamp(row[0], timezone.utc)
 
 
-def test_reschedule_recurring_done_adopts_and_pins_month_origin(
+def test_advance_recurring_done_adopts_and_pins_month_origin(
     tmp_path: Path,
     api_client_builder,
     monkeypatch,
@@ -89,39 +88,43 @@ def test_reschedule_recurring_done_adopts_and_pins_month_origin(
 
     with tm.atomic_update("owner") as todo_list:
         item = todo_list.get_item(todo_id)
-        _reschedule_recurring_done(
-            todo_list, item, todo_id, anchor=resolve_done_recurrence_anchor(item)
+        advance_recurring_done(
+            todo_list, item, anchor=resolve_done_recurrence_anchor(item)
         )
         first_slot = item.scheduled_for
         # Deterministic under the frozen clock: the first future slot in the
         # jan31 monthly series is Sep 30 (origin day 31 clamped to 30).
         assert first_slot == datetime(2026, 9, 30, 11, 0, tzinfo=timezone.utc)
-        # Origin adopted from the first slot (the ship-blocker fix): before, the
-        # REST path never set recurrence_anchor.
+        # The set time was stored at creation (#295) and the done keeps it.
         assert item.recurrence_anchor == jan31
 
-    # Completing again with no intervening run recomputes the SAME slot: the
-    # anchor is the occurrence just completed (last_execution), so a second
-    # "done" for one occurrence no longer consumes a second slot. Before the
-    # 2026-08-26 anchor fix this advanced again, which is the same arithmetic
-    # that ate a day whenever the ticker's re-arm got there first.
+    # Completing again at the same clock recomputes the SAME slot: the slot
+    # is a function of the stored origin and now, so a second "done" for one
+    # occurrence never consumes a second slot. Before the 2026-08-26 anchor
+    # fix this advanced again, which is the same arithmetic that ate a day
+    # whenever the ticker's re-arm got there first.
     with tm.atomic_update("owner") as todo_list:
         item = todo_list.get_item(todo_id)
-        _reschedule_recurring_done(
-            todo_list, item, todo_id, anchor=resolve_done_recurrence_anchor(item)
+        advance_recurring_done(
+            todo_list, item, anchor=resolve_done_recurrence_anchor(item)
         )
         assert item.recurrence_anchor == jan31
         assert item.scheduled_for == first_slot
 
-    # A real second occurrence (the ticker fired first_slot and stamped it as
-    # last_execution) does advance, by exactly one calendar month, and must NOT
-    # re-adopt the origin to the clamped slot: the series stays pinned to the
-    # Jan-31 origin so month-end slots cannot creep downward.
+    # A real second occurrence (the ticker fired first_slot, stamped it as
+    # last_execution, and the clock has moved past it) does advance, by
+    # exactly one calendar month, and must NOT re-adopt the origin to the
+    # clamped slot: the series stays pinned to the Jan-31 origin so
+    # month-end slots cannot creep downward.
+    monkeypatch.setattr(
+        "nymeria.core.todo_constants.utc_now",
+        lambda: datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc),
+    )
     with tm.atomic_update("owner") as todo_list:
         item = todo_list.get_item(todo_id)
         item.last_execution = first_slot
-        _reschedule_recurring_done(
-            todo_list, item, todo_id, anchor=resolve_done_recurrence_anchor(item)
+        advance_recurring_done(
+            todo_list, item, anchor=resolve_done_recurrence_anchor(item)
         )
         assert item.recurrence_anchor == jan31
         # Origin-pinned: the slot after Sep 30 is Oct 31 (origin day 31).
@@ -236,8 +239,11 @@ def test_todo_crud_routes_filter_reschedule_and_sync_schedule_db(
     assert completed_body["id"] == todo_id
     assert completed_body["status"] == "pending"
     assert completed_body["recurrence"] == "1d"
-    assert completed_body["scheduled_for"] is not None
-    assert completed_body["last_execution"] is not None
+    # #396: the first slot (30m out) had not fired, so the early done keeps
+    # it; the set time rides the wire (#295) and no fire-start stamp does.
+    assert completed_body["scheduled_for"] == body["scheduled_for"]
+    assert completed_body["recurrence_anchor"] == body["scheduled_for"]
+    assert completed_body["last_execution"] is None
     assert _scheduled_row_count(tmp_path, todo_id) == 1
 
     deleted = client.delete(f"/todos/{todo_id}", headers=headers)
@@ -360,8 +366,12 @@ def test_patch_to_done_reschedules_recurring_todo(
     body = patched.json()
     assert body["status"] == "pending"
     assert body["recurrence"] == "1d"
-    assert body["scheduled_for"] is not None
-    assert body["last_execution"] is not None
+    # #396: the series had never fired and its first slot (30m out) is still
+    # ahead, so the early done keeps that slot rather than consuming it; the
+    # wire carries the set time (#295) and no fire-start stamp.
+    assert body["scheduled_for"] == created.json()["scheduled_for"]
+    assert body["recurrence_anchor"] == created.json()["scheduled_for"]
+    assert body["last_execution"] is None
     # Still scheduled after the rollover.
     assert _scheduled_row_count(tmp_path, todo_id) == 1
 
@@ -444,7 +454,7 @@ def test_patch_to_done_after_ticker_rearm_does_not_consume_the_armed_slot(
     ``done`` anchored on ``scheduled_for`` advanced to day N+2 and silently ate
     day N+1. The anchor is the occurrence being completed, so the armed slot
     must survive untouched. Covers ``POST /todos/{id}/complete`` too: both call
-    ``_reschedule_recurring_done``.
+    ``advance_recurring_done``.
     """
     client, agent = _client(tmp_path, api_client_builder)
     token = _create_user(agent, "owner")
@@ -486,12 +496,14 @@ def test_patch_to_done_with_scheduled_for_advances_from_the_pre_request_slot(
     api_client_builder,
 ):
     """A PATCH carrying ``status=done`` AND ``scheduled_for`` lands where a
-    plain done does. The series has never run, so the occurrence being
-    completed is the slot it held before the request. The anchor used to be
-    resolved after ``update_item`` applied the request's own "1d" (now + 1
-    day), then advanced a further day: one occurrence skipped, the series
-    moved to a now-derived time, and ``last_execution`` stamped in the
-    future. Reachable from the MCP todo-update tool."""
+    plain done does. The series has never run and its slot is due, so the
+    next set-time slot is one day on from the slot it held before the
+    request. The anchor used to be resolved after ``update_item`` applied
+    the request's own "1d" (now + 1 day), then advanced a further day: one
+    occurrence skipped, the series moved to a now-derived time, and
+    ``last_execution`` stamped in the future. Since #295 the request's
+    ``scheduled_for`` is ignored on a series. Reachable from the MCP
+    todo-update tool."""
     client, agent = _client(tmp_path, api_client_builder)
     token = _create_user(agent, "owner")
     headers = api_client_builder.auth(token)
@@ -519,11 +531,121 @@ def test_patch_to_done_with_scheduled_for_advances_from_the_pre_request_slot(
     assert stored is not None
     assert stored.status == TodoStatus.PENDING
     assert stored.scheduled_for == slot + timedelta(days=1)
-    assert stored.last_execution == slot
+    assert stored.recurrence_anchor == slot
+    assert stored.last_execution is None
     assert _scheduled_row_time(tmp_path, todo_id) == slot + timedelta(days=1)
 
 
-def test_reschedule_recurring_done_rolls_forward_and_records_anchor():
+def test_patch_done_with_scheduled_for_never_resumes_a_paused_series(
+    tmp_path: Path,
+    api_client_builder,
+):
+    """#154 x #295: a done on an auto-paused series takes no scheduled_for,
+    so it cannot be a disguised resume. The TODO completes, stays paused,
+    and the wake the request carried is not written. Resume remains a
+    scheduled_for ALONE, which clears the pause and keeps the set time."""
+    client, agent = _client(tmp_path, api_client_builder)
+    token = _create_user(agent, "owner")
+    headers = api_client_builder.auth(token)
+    tm = TodoManager(tmp_path)
+    set_time = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=3)
+    with tm.atomic_update("owner") as todo_list:
+        created = todo_list.add_item(
+            "Flaky series", scheduled_for=set_time, thread_id="thread-1", recurrence="1d"
+        )
+        assert created is not None
+        created.schedule_paused_at = datetime.now(timezone.utc)
+        created.consecutive_failures = 3
+        created.scheduled_for = None
+    todo_id = created.id
+
+    done = client.patch(
+        f"/todos/{todo_id}", headers=headers, json={"status": "done", "scheduled_for": "1d"}
+    )
+    assert done.status_code == 200
+    body = done.json()
+    assert body["status"] == "done"
+    assert body["scheduled_for"] is None
+    assert body["schedule_paused_at"] is not None
+    assert body["recurrence_anchor"] is not None
+
+    resumed = client.patch(f"/todos/{todo_id}", headers=headers, json={"scheduled_for": "2h"})
+    assert resumed.status_code == 200
+    assert resumed.json()["schedule_paused_at"] is None
+    assert resumed.json()["scheduled_for"] is not None
+    stored = tm.get_todos("owner").get_item(todo_id)
+    assert stored is not None and stored.recurrence_anchor == set_time
+
+
+def test_patch_done_with_clear_recurrence_keeps_its_scheduled_for(
+    tmp_path: Path,
+    api_client_builder,
+):
+    """With clear_recurrence in the same request the item stops being a
+    series, so the request's scheduled_for is written like a one-shot's."""
+    client, agent = _client(tmp_path, api_client_builder)
+    token = _create_user(agent, "owner")
+    headers = api_client_builder.auth(token)
+    tm = TodoManager(tmp_path)
+    slot = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=3)
+    with tm.atomic_update("owner") as todo_list:
+        created = todo_list.add_item(
+            "Last one", scheduled_for=slot, thread_id="thread-1", recurrence="1d"
+        )
+        assert created is not None
+    todo_id = created.id
+
+    patched = client.patch(
+        f"/todos/{todo_id}",
+        headers=headers,
+        json={"status": "done", "scheduled_for": "1d", "clear_recurrence": True},
+    )
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["status"] == "done"
+    assert body["recurrence"] is None
+    assert body["recurrence_anchor"] is None
+    stored = tm.get_todos("owner").get_item(todo_id)
+    assert stored is not None
+    assert stored.scheduled_for is not None
+    assert stored.scheduled_for > slot + timedelta(hours=23)
+
+
+def test_patch_scheduled_for_alone_snoozes_and_with_recurrence_moves_the_series(
+    tmp_path: Path,
+    api_client_builder,
+):
+    """#295/#399 on the wire: a PATCH with ``scheduled_for`` alone moves only
+    the next wake (the response's ``recurrence_anchor`` still names the set
+    time); a PATCH carrying ``recurrence`` too re-anchors the series."""
+    client, agent = _client(tmp_path, api_client_builder)
+    token = _create_user(agent, "owner")
+    headers = api_client_builder.auth(token)
+
+    created = client.post(
+        "/todos",
+        headers=headers,
+        json={"task": "Series", "scheduled_for": "2h", "recurrence": "1d", "thread_id": "thread-1"},
+    )
+    assert created.status_code == 200
+    todo_id = created.json()["id"]
+    set_time = created.json()["scheduled_for"]
+    assert created.json()["recurrence_anchor"] == set_time
+
+    snoozed = client.patch(f"/todos/{todo_id}", headers=headers, json={"scheduled_for": "4h"})
+    assert snoozed.status_code == 200
+    assert snoozed.json()["scheduled_for"] != set_time
+    assert snoozed.json()["recurrence_anchor"] == set_time
+
+    moved = client.patch(
+        f"/todos/{todo_id}", headers=headers, json={"scheduled_for": "6h", "recurrence": "1d"}
+    )
+    assert moved.status_code == 200
+    assert moved.json()["recurrence_anchor"] == moved.json()["scheduled_for"]
+    assert moved.json()["recurrence_anchor"] != set_time
+
+
+def test_advance_recurring_done_rolls_forward_and_records_the_set_time():
     todo_list = TodoList(user_id="owner")
     past_anchor = datetime.now(timezone.utc) - timedelta(hours=2)
     item = todo_list.add_item(task="ping", scheduled_for=past_anchor, recurrence="1h")
@@ -531,30 +653,28 @@ def test_reschedule_recurring_done_rolls_forward_and_records_anchor():
     original_schedule = item.scheduled_for
     item.status = TodoStatus.DONE
 
-    _reschedule_recurring_done(
-        todo_list, item, item.id, anchor=resolve_done_recurrence_anchor(item)
-    )
+    advance_recurring_done(todo_list, item, anchor=resolve_done_recurrence_anchor(item))
 
-    # Live in-list item is rolled forward to a future PENDING slot, with the
-    # prior fire time recorded as the completion anchor.
+    # Live in-list item is rolled forward to a future PENDING slot; the set
+    # time stays the original schedule and the ticker's fire-start stamp is
+    # not the done's to write (#295).
     assert item.status == TodoStatus.PENDING
-    assert item.last_execution == original_schedule
+    assert item.recurrence_anchor == original_schedule
+    assert item.last_execution is None
     assert item.scheduled_for is not None
     assert item.scheduled_for > original_schedule
     # The caller's reference and the stored item are the same object.
     assert todo_list.get_item(item.id) is item
 
 
-def test_reschedule_recurring_done_is_noop_without_recurrence():
+def test_advance_recurring_done_is_noop_without_recurrence():
     todo_list = TodoList(user_id="owner")
     anchor = datetime.now(timezone.utc) - timedelta(hours=2)
     item = todo_list.add_item(task="ping", scheduled_for=anchor)
     assert item is not None
     item.status = TodoStatus.DONE
 
-    _reschedule_recurring_done(
-        todo_list, item, item.id, anchor=resolve_done_recurrence_anchor(item)
-    )
+    advance_recurring_done(todo_list, item, anchor=resolve_done_recurrence_anchor(item))
 
     assert item.status == TodoStatus.DONE
     assert item.last_execution is None

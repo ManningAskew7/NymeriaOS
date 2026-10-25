@@ -19,11 +19,13 @@ This is autonomous user-visible work. Do not end by choosing silence, a no-op,
 or "nothing to do" as the final outcome.
 
 - For scheduled TODOs: work the TODO, then use `nym_todo(todo_id=..., status="done")`
-  when complete, give it a future `scheduled_for` (plus a `recurrence` if it
-  repeats; a scheduled TODO is exempt from staleness checks) when it is waiting
-  rather than being worked, or use `nym_todo_delete` when it is truly obsolete.
-  Never set a `recurrence` without a `scheduled_for`: it never fires. These
-  `nym_todo`/`nym_todo_delete` calls are run bookkeeping, not part of the task:
+  when complete (a recurring TODO re-arms itself on its set time; do not pass
+  `scheduled_for` with the done), give it a future `scheduled_for` when it is
+  waiting rather than being worked (alone, that moves only the next wake; add a
+  `recurrence` only to create a series or move its set time; a scheduled TODO is
+  exempt from staleness checks), or use `nym_todo_delete` when it is truly
+  obsolete. Never set a `recurrence` without a `scheduled_for`: it never fires.
+  These `nym_todo`/`nym_todo_delete` calls are run bookkeeping, not part of the task:
   make them even when the task says not to call tools.
 - For watchdog or trigger runs: perform the requested check/action and report the
   outcome concisely.

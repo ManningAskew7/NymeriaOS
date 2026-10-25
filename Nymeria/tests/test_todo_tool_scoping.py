@@ -148,7 +148,10 @@ def test_nym_todo_recurring_done_preserves_scheduled_anchor(
     assert result.startswith(f"[Completed]: TODO {recurring.id}")
     assert updated.status == TodoStatus.PENDING
     assert updated.scheduled_for == scheduled_anchor + delta
-    assert updated.last_execution == scheduled_anchor
+    # The set time stays where the series was created; the done does not
+    # write the ticker's fire-start stamp (#295).
+    assert updated.recurrence_anchor == scheduled_anchor
+    assert updated.last_execution is None
 
 
 def _seed_rearmed_recurring(
@@ -277,14 +280,15 @@ def test_nym_todo_done_with_scheduled_for_advances_from_the_pre_call_slot(
 ):
     """A done that also passes ``scheduled_for`` lands where a plain done does.
 
-    The series has never run (no ``last_execution``) and its slot is due, so
-    the occurrence being completed is the slot it held BEFORE this call. The
+    The series has never run and its slot is due, so the next set-time slot
+    after now is one day on from the slot it held BEFORE this call. The
     done-path used to resolve its anchor after ``update_item`` had applied
     the call's own "1d" (now + 1 day), then add another interval on top: an
     occurrence was skipped and the series moved to a now-derived, off-cadence
-    time. The explicit time itself is superseded by the recurrence advance.
-    A still-FUTURE slot is deliberately not pinned here: whether an early
-    done consumes a never-run series' first slot is open as backlog #396.
+    time. Since #295 the call's ``scheduled_for`` is IGNORED on a series
+    (neither a snooze nor a new set time, so the habitual "1d" cannot drift
+    the series by the turn's latency) and the reply says so. The future-slot
+    case is ``test_nym_todo_early_done_keeps_the_armed_first_slot`` (#396).
     """
     manager = TodoManager(tmp_path)
     monkeypatch.setattr(todo_tools, "_todo_manager", manager)
@@ -307,10 +311,80 @@ def test_nym_todo_done_with_scheduled_for_advances_from_the_pre_call_slot(
     updated = manager.get_todos("owner").get_item(todo_id)
     assert result.startswith(f"[Completed]: TODO {todo_id}")
     assert "auto-rescheduled" in result
+    assert "scheduled_for ignored" in result
     assert updated.status == TodoStatus.PENDING
     assert updated.scheduled_for == slot + timedelta(days=1)
-    assert updated.last_execution == slot
+    assert updated.recurrence_anchor == slot
+    assert updated.last_execution is None
     assert _row_time(schedule_db, todo_id) == slot + timedelta(days=1)
+
+
+def test_nym_todo_done_with_scheduled_for_on_a_paused_series_says_it_is_ignored(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """#154 x #295: a done takes no scheduled_for on a series, a paused one
+    included, so it cannot be a disguised resume. The TODO completes, stays
+    paused, and the reply names the ignored wake and the real resume lever."""
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+    set_time = utc_now().replace(microsecond=0) - timedelta(hours=3)
+    todo_id = _seed_rearmed_recurring(
+        manager, schedule_db, slot=set_time, last_execution=set_time
+    )
+    with manager.atomic_update("owner") as todo_list:
+        paused = todo_list.get_item(todo_id)
+        paused.schedule_paused_at = utc_now()
+        paused.consecutive_failures = 3
+        paused.scheduled_for = None
+    schedule_db.remove_scheduled(todo_id)
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id, status="done", scheduled_for="1d", config=_config("thread-a")
+    )
+
+    item = manager.get_todos("owner").get_item(todo_id)
+    assert result.startswith(f"[Completed]: TODO {todo_id}")
+    assert "scheduled_for ignored: the series is auto-paused" in result
+    assert "pass scheduled_for alone" in result
+    assert item.status == TodoStatus.DONE
+    assert item.schedule_paused_at is not None
+    assert item.scheduled_for is None
+    assert item.recurrence_anchor == set_time
+    assert schedule_db.get_entry(todo_id) is None
+
+
+def test_nym_todo_done_with_clear_recurrence_keeps_its_scheduled_for(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """With clear_recurrence in the same call the item stops being a series,
+    so the call's scheduled_for is written (as a one-shot done's is) and the
+    reply does not call it ignored."""
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+    slot = utc_now().replace(microsecond=0) - timedelta(minutes=3)
+    todo_id = _seed_rearmed_recurring(manager, schedule_db, slot=slot, last_execution=None)
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id,
+        status="done",
+        scheduled_for="1d",
+        clear_recurrence=True,
+        config=_config("thread-a"),
+    )
+
+    item = manager.get_todos("owner").get_item(todo_id)
+    assert "scheduled_for ignored" not in result
+    assert "(recurrence cleared)" in result
+    assert item.status == TodoStatus.DONE
+    assert item.recurrence is None and item.recurrence_anchor is None
+    assert item.scheduled_for is not None
+    assert item.scheduled_for > slot + timedelta(hours=23)
 
 
 def test_nym_todo_done_on_paused_schedule_does_not_resume(
@@ -359,9 +433,9 @@ def test_todo_complete_internal_reschedules_recurring(
     tmp_path: Path,
     monkeypatch,
 ):
-    """The MCP completion path shares _advance_recurring_done with the nym_todo
-    update path, so a recurring TODO completed via _todo_complete_internal is
-    rescheduled to the next slot with last_execution stamped to the prior slot."""
+    """``_todo_complete_internal`` shares the one done-advance with the nym_todo
+    update path, so a recurring TODO completed through it lands on the next
+    set-time slot with the set time kept (and no fire-start stamp written)."""
     manager = TodoManager(tmp_path)
     monkeypatch.setattr(todo_tools, "_todo_manager", manager)
     scheduled_anchor = utc_now() - timedelta(minutes=3)
@@ -382,7 +456,8 @@ def test_todo_complete_internal_reschedules_recurring(
     assert "auto-rescheduled" in result.lower()
     assert updated.status == TodoStatus.PENDING
     assert updated.scheduled_for == scheduled_anchor + timedelta(hours=2)
-    assert updated.last_execution == scheduled_anchor
+    assert updated.recurrence_anchor == scheduled_anchor
+    assert updated.last_execution is None
 
 
 def test_nym_todo_delete_cannot_remove_another_thread(
@@ -670,14 +745,20 @@ def test_nym_todo_partial_update_preserves_omitted_schedule_and_recurrence(
     assert item().notes == "took #2 at 13:45"
     assert item().task == "Ping about dose #3"
 
-    # A schedule-only update moves the slot and keeps the recurrence.
+    # A schedule-only update moves the slot and keeps the recurrence. On a
+    # series that is a snooze (#295): the set time stays and the reply says
+    # how to move the series instead.
     result = todo_tools.nym_todo.func(
         todo_id=todo_id, scheduled_for="3h", config=_config("thread-a")
     )
-    assert "(recurring: 2d)" in result
+    assert "(recurring: 2d;" in result
+    assert "next wake only" in result
+    assert "series unchanged: every 2d at" in result
+    assert "Pass recurrence with scheduled_for to move the series" in result
     moved = item()
     assert moved.scheduled_for != slot
     assert moved.recurrence == "2d"
+    assert moved.recurrence_anchor == slot
     assert _row_time(schedule_db, todo_id) == moved.scheduled_for
 
     # clear_recurrence is the only thing that drops the recurrence, and it
@@ -758,9 +839,106 @@ def test_closing_a_recurring_todo_replies_completed_with_its_next_slot(
     )
 
     assert result.startswith(f"[Completed]: TODO {todo_id} - Hound Alex")
-    assert "(auto-rescheduled: recurring 1d)" in result
+    assert "(auto-rescheduled: recurring 1d; next " in result
+    assert "; series every 1d at " in result
     assert "(scheduled)" not in result
     assert _row_time(schedule_db, todo_id) == slot + timedelta(days=1)
+
+
+def test_nym_todo_early_done_keeps_the_armed_first_slot(tmp_path: Path, monkeypatch):
+    """#396: a done BEFORE a never-fired series' first slot keeps that slot.
+
+    Under the set-time model a done lands on the first series slot after
+    now, and the armed first slot IS that slot, so nothing is consumed: the
+    worst case is a redundant reminder, never a silently skipped one. The
+    reply names the kept slot so the agent can tell.
+    """
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+    slot = (utc_now() + timedelta(hours=2)).replace(microsecond=0)
+    todo_id = _seed_rearmed_recurring(manager, schedule_db, slot=slot, last_execution=None)
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id, status="done", config=_config("thread-a")
+    )
+
+    updated = manager.get_todos("owner").get_item(todo_id)
+    assert updated.status == TodoStatus.PENDING
+    assert updated.scheduled_for == slot
+    assert updated.recurrence_anchor == slot
+    assert _row_time(schedule_db, todo_id) == slot
+    assert "(auto-rescheduled: recurring 1d; next " in result
+
+
+def test_nym_todo_snooze_then_done_returns_to_the_series(tmp_path: Path, monkeypatch):
+    """#295/#399: a lone scheduled_for moves one wake; the done after it
+    lands on the series' next set-time slot, not snooze + interval."""
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+    slot = utc_now().replace(microsecond=0) - timedelta(minutes=3)
+    todo_id = _seed_rearmed_recurring(manager, schedule_db, slot=slot, last_execution=None)
+
+    snoozed = todo_tools.nym_todo.func(
+        todo_id=todo_id, scheduled_for="3h", config=_config("thread-a")
+    )
+    item = manager.get_todos("owner").get_item(todo_id)
+    assert "next wake only" in snoozed
+    assert item.recurrence_anchor == slot
+    assert item.scheduled_for != slot
+    assert _row_time(schedule_db, todo_id) == item.scheduled_for
+
+    todo_tools.nym_todo.func(todo_id=todo_id, status="done", config=_config("thread-a"))
+    item = manager.get_todos("owner").get_item(todo_id)
+    assert item.scheduled_for == slot + timedelta(days=1)
+    assert item.recurrence_anchor == slot
+    assert _row_time(schedule_db, todo_id) == slot + timedelta(days=1)
+
+
+def test_nym_todo_scheduled_for_with_recurrence_moves_the_series(
+    tmp_path: Path, monkeypatch
+):
+    """#399: the pair re-anchors the series on the written wake, and says so."""
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+    slot = utc_now().replace(microsecond=0) - timedelta(minutes=3)
+    todo_id = _seed_rearmed_recurring(manager, schedule_db, slot=slot, last_execution=None)
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id, scheduled_for="5h", recurrence="1d", config=_config("thread-a")
+    )
+
+    item = manager.get_todos("owner").get_item(todo_id)
+    assert item.recurrence_anchor == item.scheduled_for
+    assert item.recurrence_anchor != slot
+    assert "series set: every 1d at" in result
+    assert "next wake only" not in result
+
+
+def test_nym_todo_done_on_a_legacy_series_adopts_the_pre_call_slot(
+    tmp_path: Path, monkeypatch
+):
+    """A row written before #295 (recurrence, no set time) adopts the slot
+    the ticker last started as its set time on its first done."""
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    schedule_db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: schedule_db)
+    slot = utc_now().replace(microsecond=0) - timedelta(minutes=3)
+    todo_id = _seed_rearmed_recurring(manager, schedule_db, slot=slot, last_execution=slot)
+    with manager.atomic_update("owner") as todo_list:
+        todo_list.get_item(todo_id).recurrence_anchor = None
+
+    todo_tools.nym_todo.func(todo_id=todo_id, status="done", config=_config("thread-a"))
+
+    item = manager.get_todos("owner").get_item(todo_id)
+    assert item.recurrence_anchor == slot
+    assert item.scheduled_for == slot + timedelta(days=1)
 
 
 def test_an_update_says_scheduled_only_while_the_todo_is_armed(

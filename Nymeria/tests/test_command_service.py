@@ -4252,7 +4252,8 @@ def test_update_todo_done_with_a_schedule_advances_from_the_pre_edit_slot(
     assert stored is not None
     assert stored.status.value == "pending"
     assert stored.scheduled_for == slot + timedelta(days=1)
-    assert stored.last_execution == slot
+    assert stored.recurrence_anchor == slot
+    assert stored.last_execution is None
 
 
 def test_update_todo_rejects_a_bad_status_with_a_clean_400(
@@ -8744,6 +8745,59 @@ def test_todos_schedule_and_repeat_clear_arms_patch_the_clear_flags() -> None:
     assert cleared.success is True, cleared.markdown
     _, _, repeat_patch = _todos_call(repeat_api, "update_todo")
     assert repeat_patch == {"clear_recurrence": True}
+
+
+def test_todos_schedule_on_a_series_says_next_wake_only_and_names_the_series() -> None:
+    """#295: `/todos schedule` is a lone scheduled_for, a snooze. On a
+    recurring TODO the confirmation says so, names the set time, and names
+    the verb that moves the series."""
+    api = FakeCommandApi()
+    api.todos = [
+        {
+            "id": "abc12345",
+            "task": "Meds",
+            "status": "pending",
+            "recurrence": "1d",
+            "recurrence_anchor": "2026-03-01T09:00:00+00:00",
+        }
+    ]
+    result = run(
+        CommandService().execute(_ctx(), "/todos schedule abc1 2026-03-01T13:38:00Z", api=api)
+    )
+    assert result.success is True, result.markdown
+    _, _, patch = _todos_call(api, "update_todo")
+    assert patch == {"scheduled_for": "2026-03-01T13:38:00Z"}
+    assert "Next wake only." in result.markdown
+    assert "Series: every 1d at 09:00" in result.markdown
+    assert "/todos edit abc12345 --schedule <when> --repeat 1d" in result.markdown
+
+    # A one-shot gets no series line.
+    plain = FakeCommandApi()
+    plain.todos = [{"id": "abc12345", "task": "Once", "status": "pending"}]
+    result = run(CommandService().execute(_ctx(), "/todos schedule abc1 2h", api=plain))
+    assert result.success is True, result.markdown
+    assert "Next wake only" not in result.markdown
+
+
+def test_todos_edit_with_schedule_and_repeat_names_the_series() -> None:
+    api = FakeCommandApi()
+    api.todos = [
+        {
+            "id": "abc12345",
+            "task": "Meds",
+            "status": "pending",
+            "recurrence": "1d",
+            "recurrence_anchor": "2026-03-02T14:00:00+00:00",
+        }
+    ]
+    result = run(
+        CommandService().execute(
+            _ctx(), "/todos edit abc1 --schedule 2026-03-02T14:00:00Z --repeat 1d", api=api
+        )
+    )
+    assert result.success is True, result.markdown
+    assert "Series: every 1d at 14:00" in result.markdown
+    assert "Next wake only" not in result.markdown
 
 
 def test_todos_repeat_rejects_a_bad_interval_before_the_api_call() -> None:

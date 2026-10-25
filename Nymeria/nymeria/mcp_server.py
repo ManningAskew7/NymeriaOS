@@ -1585,7 +1585,13 @@ async def nymeria_todo_update(
     clear_schedule: bool = False,
     clear_recurrence: bool = False,
 ) -> Dict[str, Any]:
-    """Patch TODO fields."""
+    """Patch TODO fields.
+
+    On a recurring TODO, ``scheduled_for`` alone moves only the next wake (a
+    snooze); ``scheduled_for`` with ``recurrence`` moves the series' set time
+    (``recurrence_anchor`` in the response). A ``status`` of ``done`` re-arms
+    the series on its set time and ignores a ``scheduled_for`` sent with it.
+    """
     body = _clean(
         {
             "task": task,

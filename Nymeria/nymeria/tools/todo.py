@@ -18,13 +18,15 @@ from langchain_core.tools import InjectedToolArg, tool
 
 from ..core.activity_log import ActivityType, log_activity
 from ..core.time_utils import (
+    format_user_time_compact,
     get_user_tz,
     parse_future_scheduled_time,
 )
 from ..core.todo_constants import (
     STATUS_ICONS,
     STATUS_ORDER,
-    compute_recurrence_reschedule,
+    advance_recurring_done,
+    describe_series,
     resolve_done_recurrence_anchor,
     validate_recurrence,
 )
@@ -92,6 +94,9 @@ def _format_todo_item(item, show_notes: bool = False) -> str:
 
     if item.recurrence:
         line += f" [recurring: {item.recurrence}]"
+        if item.recurrence_anchor is not None:
+            # The set time tells a snoozed wake apart from the series (#295).
+            line += f" [series: {describe_series(item.recurrence, item.recurrence_anchor)}]"
 
     if getattr(item, "schedule_paused_at", None) is not None:
         # Auto-paused by the recurring-failure policy: without this segment
@@ -128,63 +133,6 @@ def _schedule_format_error(exc: ValueError) -> str:
     return f"[Error]: {exc}"
 
 
-def _advance_recurring_done(
-    todo_list,
-    anchor_item,
-    todo_id: str,
-    recurrence: str,
-    *,
-    anchor: datetime,
-) -> Optional[datetime]:
-    """Reschedule a recurring TODO after a done transition.
-
-    Advances from ``anchor``, the occurrence being completed, to the next
-    recurrence time, flips the item back to PENDING at that time, and stamps
-    ``last_execution``. Returns the new scheduled datetime, or ``None`` when
-    the recurrence has no further slot. The schedule-db sync stays
-    caller-side: the nym_todo update path and the MCP completion path branch
-    differently around this reschedule, so only the shared state mutation
-    lives here.
-
-    ``anchor`` is required, and callers resolve it with the shared
-    ``resolve_done_recurrence_anchor`` from the item as it stood BEFORE their
-    own writes. nym_todo can write ``scheduled_for`` in the same call that
-    marks done; resolving afterwards anchored a never-run TODO on the time the
-    call had just written ("1d" from now) and added another interval on top,
-    skipping an occurrence and leaving the series off its cadence (Oct 2026).
-
-    This used to read the schedule row and treat that as the anchor, which is
-    exactly the row the ticker's own re-arm had already advanced; see
-    ``resolve_done_recurrence_anchor`` for the skipped-occurrence incident that
-    cost. The schedule db is deliberately not a parameter any more.
-    """
-    if anchor_item is not None and anchor_item.schedule_paused_at is not None:
-        # Auto-paused by the recurring-failure policy (#154): "done" must not
-        # silently resume the schedule. The reschedule below would write
-        # scheduled_for, and update_item's resume-clear would then erase the
-        # pause marker and the failure streak. The TODO completes as done with
-        # the pause intact; resume stays an explicit reschedule. Mirrors the
-        # REST complete and /todos complete guards.
-        return None
-    existing_origin = anchor_item.recurrence_anchor if anchor_item else None
-    rescheduled_time, origin_to_persist = compute_recurrence_reschedule(
-        recurrence, anchor, existing_origin
-    )
-    if rescheduled_time:
-        todo_list.update_item(
-            todo_id,
-            scheduled_for=rescheduled_time,
-            status=TodoStatus.PENDING,
-        )
-        refreshed = todo_list.get_item(todo_id)
-        if refreshed:
-            refreshed.last_execution = anchor
-            if origin_to_persist is not None:
-                refreshed.recurrence_anchor = origin_to_persist
-        logger.info(f"Auto-rescheduled recurring TODO {todo_id} for {rescheduled_time}")
-    return rescheduled_time
-
-
 @tool
 def nym_todo(
     todo_id: Optional[str] = None,
@@ -209,10 +157,15 @@ def nym_todo(
     These are YOUR tasks. Scheduled TODOs auto-wake you to execute them.
     Use scheduled_for to prompt yourself at a specific time.
 
-    Recurring TODOs auto-reschedule when marked done, to one interval after
-    the occurrence being completed; a scheduled_for passed in the same done
-    call is superseded by that advance, so leave it out. Use nym_todo_delete
-    or clear_recurrence to stop them permanently.
+    A recurring TODO has a SET TIME: the series fires at scheduled_for plus
+    whole multiples of recurrence. Pass scheduled_for WITH recurrence to
+    create a series or to move its set time or interval. Pass scheduled_for
+    ALONE on a recurring TODO to move only the next wake (a snooze or
+    follow-up); the series then returns to its set time. Marking a recurring
+    TODO done re-arms it on the next set-time slot after now (an early done
+    keeps the armed slot); a scheduled_for passed in the same done call is
+    ignored, so leave it out. The reply names the series' set time each time.
+    Use nym_todo_delete or clear_recurrence to stop a series permanently.
 
     A future scheduled_for, optionally with a recurrence, exempts a TODO from
     the staleness watchdog: use that to park a waiting TODO, and model a
@@ -249,12 +202,15 @@ def nym_todo(
         workflow_params: Parameters for the scheduled workflow run.
 
     Returns:
-        Create: "[Added]: TODO <id>: <task> (scheduled for <time>)".
+        Create: "[Added]: TODO <id>: <task> (scheduled for <time>)", plus
+        "(recurring: <interval>; series every ... at <set time>)".
         Update: "[Updated]: TODO <id> - <task> (status: <status>)", with
-        "(scheduled)" only while the TODO is armed to fire again.
+        "(scheduled)" only while the TODO is armed to fire again; on a
+        recurring TODO a lone scheduled_for says "next wake only ... series
+        unchanged", a scheduled_for with recurrence says "series set".
         Done status: "[Completed]: TODO <id> - <task>", plus
-        "(auto-rescheduled: recurring <interval>)" when a recurring TODO
-        re-arms. Errors: "[Error]: <reason>".
+        "(auto-rescheduled: recurring <interval>; next <time>; series ...)"
+        when a recurring TODO re-arms. Errors: "[Error]: <reason>".
     """
     user_id = get_user_id(config)
     thread_id = get_effective_thread_id(config)
@@ -339,7 +295,10 @@ def nym_todo(
                 if todo_scheduled:
                     result += f" (scheduled for {scheduled_for})"
                 if todo_recurrence:
-                    result += f" (recurring: {todo_recurrence})"
+                    result += (
+                        f" (recurring: {todo_recurrence}; series "
+                        f"{describe_series(todo_recurrence, item.recurrence_anchor)})"
+                    )
                 if workflow_binding:
                     result += f" (runs workflow '{workflow_binding}', no agent turn)"
                 return result
@@ -384,9 +343,27 @@ def nym_todo(
         if not item:
             return _todo_not_found_for_thread(todo_id)
 
-        # The occurrence a done completes, read before update_item applies
-        # this call's own scheduled_for (see _advance_recurring_done).
+        # The origin a legacy row adopts on its first done, read before
+        # update_item applies this call's own scheduled_for
+        # (advance_recurring_done ignores it once a set time is stored).
         done_anchor = resolve_done_recurrence_anchor(item)
+        origin_before = item.recurrence_anchor
+        series_paused = item.schedule_paused_at is not None
+        # A done on a series takes no scheduled_for: it is neither a snooze
+        # nor a new set time (#295: an agent's habitual "1d" would otherwise
+        # drift the series by the turn's latency), and on a #154-paused
+        # series it is not a resume either (a done never resumes; resume is
+        # a scheduled_for ALONE). The reply says so in both cases. With
+        # clear_recurrence the item stops being a series, so the wake is
+        # written as a one-shot's would be.
+        superseded_schedule = (
+            todo_status == TodoStatus.DONE
+            and item.recurrence is not None
+            and todo_scheduled is not None
+            and not clear_recurrence
+        )
+        if superseded_schedule:
+            todo_scheduled = None
 
         success = todo_list.update_item(
             todo_id,
@@ -406,8 +383,8 @@ def nym_todo(
 
             # Auto-reschedule recurring TODOs marked as done
             if todo_status == TodoStatus.DONE and item.recurrence:
-                rescheduled_time = _advance_recurring_done(
-                    todo_list, item, todo_id, item.recurrence, anchor=done_anchor
+                rescheduled_time = advance_recurring_done(
+                    todo_list, item, anchor=done_anchor
                 )
                 if rescheduled_time:
                     item = todo_list.get_item(todo_id)
@@ -438,6 +415,8 @@ def nym_todo(
             metadata: dict[str, Any] = {"todo_id": todo_id, "status": item.status.value}
             if scheduled_for:
                 metadata["scheduled_for"] = scheduled_for
+            if superseded_schedule:
+                metadata["scheduled_for_ignored"] = True
             if clear_schedule:
                 metadata["schedule_cleared"] = True
             if todo_recurrence:
@@ -464,14 +443,44 @@ def nym_todo(
                     f"[Updated]: TODO {todo_id} - {item.task[:100]} "
                     f"(status: {item.status.value})"
                 )
+            series = describe_series(item.recurrence, item.recurrence_anchor)
             if rescheduled_time:
-                result += f" (auto-rescheduled: recurring {item.recurrence})"
+                result += (
+                    f" (auto-rescheduled: recurring {item.recurrence}; next "
+                    f"{format_user_time_compact(rescheduled_time)}; series {series})"
+                )
             elif _on_schedule(schedule_db, item):
                 result += " (scheduled)"
             elif clear_schedule:
                 result += " (schedule cleared)"
+            if superseded_schedule and series_paused:
+                result += (
+                    " (scheduled_for ignored: the series is auto-paused after "
+                    "repeated failures and a done never resumes it; to resume, "
+                    "pass scheduled_for alone, without status)"
+                )
+            elif superseded_schedule:
+                result += (
+                    " (scheduled_for ignored: a done re-arms on the series' "
+                    "set time; to move the series pass scheduled_for with "
+                    "recurrence in its own call)"
+                )
             if item.recurrence and not rescheduled_time:
-                result += f" (recurring: {item.recurrence})"
+                if todo_scheduled is not None and todo_recurrence is None:
+                    # A lone scheduled_for on a series is a snooze (#295):
+                    # say so, and name the lever that moves the series, so an
+                    # agent that meant to move a daily time learns it got a
+                    # one-off move.
+                    result += (
+                        f" (recurring: {item.recurrence}; next wake only, moved to "
+                        f"{format_user_time_compact(item.scheduled_for)}; series "
+                        f"unchanged: {series}. Pass recurrence with scheduled_for "
+                        "to move the series)"
+                    )
+                elif item.recurrence_anchor != origin_before:
+                    result += f" (recurring: {item.recurrence}; series set: {series})"
+                else:
+                    result += f" (recurring: {item.recurrence}; series {series})"
             elif clear_recurrence:
                 result += " (recurrence cleared)"
             return result
@@ -512,8 +521,8 @@ def _todo_complete_internal(
 
             # Auto-reschedule recurring TODOs
             if has_recurrence:
-                rescheduled_time = _advance_recurring_done(
-                    todo_list, item, todo_id, has_recurrence, anchor=done_anchor
+                rescheduled_time = advance_recurring_done(
+                    todo_list, item, anchor=done_anchor
                 )
 
             # Sync schedule database

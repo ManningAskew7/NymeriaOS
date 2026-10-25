@@ -13,11 +13,11 @@ from ...core.accounts import AuthenticatedUser
 from ...core.time_utils import parse_future_scheduled_time
 from ...core.todo_constants import (
     STATUS_ORDER,
-    compute_recurrence_reschedule,
+    advance_recurring_done,
     resolve_done_recurrence_anchor,
     validate_recurrence,
 )
-from ...core.todo_manager import TodoItem, TodoList, TodoManager, TodoStatus
+from ...core.todo_manager import TodoItem, TodoManager, TodoStatus
 from ...core.todo_schedule_db import TodoScheduleDB
 from ..schemas.todos import (
     TodoCreateRequest,
@@ -54,59 +54,6 @@ def _parse_scheduled_for(scheduled_for: Optional[str]) -> Optional[datetime]:
     return result
 
 
-def _reschedule_recurring_done(
-    todo_list: TodoList,
-    item: TodoItem,
-    todo_id: str,
-    *,
-    anchor: datetime,
-) -> None:
-    """Roll a just-completed recurring TODO forward to its next occurrence.
-
-    ``item`` is the live (in-list) TODO that was marked done; when it carries a
-    recurrence and a future slot exists, it is rescheduled to that slot as a
-    PENDING item and the occurrence anchor is recorded in ``last_execution``.
-    No-op when there is no recurrence or no future slot. ``update_item`` mutates
-    the same object ``item`` references, so the caller's reference is updated in
-    place.
-
-    ``anchor`` is the occurrence being completed, resolved by the caller with
-    the shared ``resolve_done_recurrence_anchor`` from the item as it stood
-    BEFORE the request's own writes: a PATCH that sets ``scheduled_for`` and
-    ``status=done`` together would otherwise anchor a never-run series on the
-    time it just wrote and skip an occurrence. It is NOT this row's current
-    ``scheduled_for``, which the ticker's own re-arm may already have moved
-    past it.
-    """
-    if not item.recurrence:
-        return
-    if item.schedule_paused_at is not None:
-        # Auto-paused by the recurring-failure policy (#154): "done" must
-        # not silently resume the schedule (the reschedule below would set
-        # scheduled_for, and update_item's resume-clear would erase the
-        # pause marker and the failure streak). The TODO completes as done
-        # with the pause intact; resume stays an explicit reschedule.
-        return
-    recurrence_anchor = anchor
-    next_execution, origin_to_persist = compute_recurrence_reschedule(
-        item.recurrence, recurrence_anchor, item.recurrence_anchor
-    )
-    if next_execution is None:
-        return
-    todo_list.update_item(
-        todo_id,
-        scheduled_for=next_execution,
-        status=TodoStatus.PENDING,
-    )
-    item.last_execution = recurrence_anchor
-    if origin_to_persist is not None:
-        item.recurrence_anchor = origin_to_persist
-    logger.debug(
-        f"[API] Auto-rescheduled recurring TODO {todo_id} "
-        f"from anchor {recurrence_anchor} for {next_execution}"
-    )
-
-
 def _todo_to_response(item: TodoItem) -> TodoItemResponse:
     """Convert a TodoItem to TodoItemResponse."""
     return TodoItemResponse(
@@ -121,6 +68,7 @@ def _todo_to_response(item: TodoItem) -> TodoItemResponse:
         last_execution=item.last_execution,
         created_by=item.created_by,
         recurrence=item.recurrence,
+        recurrence_anchor=item.recurrence_anchor,
         workflow_id=item.workflow_id,
         workflow_params=item.workflow_params,
         consecutive_failures=item.consecutive_failures,
@@ -381,9 +329,20 @@ def create_todos_router(
 
             _raise_if_todo_executing(schedule_db, todo_id, user_id, settings)
 
-            # The occurrence a done completes, read before this request's own
-            # scheduled_for lands (see _reschedule_recurring_done).
+            # The origin a legacy row adopts on its first done, read before
+            # this request's own scheduled_for lands.
             done_anchor = resolve_done_recurrence_anchor(item)
+            if (
+                status == TodoStatus.DONE
+                and item.recurrence is not None
+                and scheduled_for is not None
+                and not request.clear_recurrence
+            ):
+                # A done on a series takes no scheduled_for: neither a snooze
+                # nor a new set time, nor a resume of a #154-paused series
+                # (#295; the nym_todo reply spells this out, the wire shows
+                # the row). With clear_recurrence the item is a one-shot.
+                scheduled_for = None
             success = todo_list.update_item(
                 todo_id=todo_id,
                 task=request.task,
@@ -406,9 +365,7 @@ def create_todos_router(
             if status == TodoStatus.DONE:
                 updated = todo_list.get_item(todo_id)
                 if updated:
-                    _reschedule_recurring_done(
-                        todo_list, updated, todo_id, anchor=done_anchor
-                    )
+                    advance_recurring_done(todo_list, updated, anchor=done_anchor)
 
             # Re-fetch the updated item (still in memory)
             updated_item = todo_list.get_item(todo_id)
@@ -506,9 +463,7 @@ def create_todos_router(
 
             # Auto-reschedule recurring TODOs
             if has_recurrence:
-                _reschedule_recurring_done(
-                    todo_list, item, todo_id, anchor=done_anchor
-                )
+                advance_recurring_done(todo_list, item, anchor=done_anchor)
 
             # Re-fetch the updated item
             item = todo_list.get_item(todo_id)

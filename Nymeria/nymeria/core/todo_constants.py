@@ -4,14 +4,17 @@ This module provides a single source of truth for TODO status icons,
 recurrence parsing, and sorting orders used across the codebase.
 """
 
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Union
 
 from dateutil.relativedelta import relativedelta
 
-from .time_utils import parse_duration, utc_now
+from .time_utils import get_user_tz, parse_duration, utc_now
 from .todo_manager import TodoItem, TodoStatus
+
+logger = logging.getLogger(__name__)
 
 
 # Status icons for display
@@ -94,18 +97,6 @@ def parse_recurrence_interval(value: Optional[str]) -> Optional[RecurrenceDelta]
     return timedelta(seconds=seconds)
 
 
-def is_calendar_month_recurrence(value: Optional[str]) -> bool:
-    """Return True for calendar-month intervals ("Nmo" / legacy "monthly").
-
-    These are the only intervals whose next slot must be derived from a stable
-    origin (see ``calculate_next_recurrence_time``'s ``origin`` argument) so a
-    month-end day (29-31) clamps to short months without drifting downward.
-    """
-    if not value:
-        return False
-    return _parse_month_interval(_canonicalize_recurrence(value)) is not None
-
-
 def validate_recurrence(value: str) -> str:
     """Validate and return the canonical duration string.
 
@@ -171,31 +162,45 @@ def _months_between(start: datetime, end: datetime) -> int:
     return (end.year - start.year) * 12 + (end.month - start.month)
 
 
-def _next_month_slot_from_origin(
+def _next_slot_from_origin(
     origin: datetime,
-    delta: relativedelta,
-    anchor: datetime,
+    delta: RecurrenceDelta,
     baseline: datetime,
 ) -> datetime | None:
-    """Next calendar-month slot derived from a stable ``origin``.
+    """First slot of the series ``origin + k * delta`` (k >= 0) after ``baseline``.
 
-    Each slot is ``origin + relativedelta(months=k)`` for an increasing
-    multiple ``k`` of the interval. Deriving from the origin (rather than from
-    the previous, possibly clamped, slot) is what keeps a month-end anchor from
-    drifting: Jan 31 -> Feb 28 -> Mar 31 -> Apr 30, never Feb 28 -> Mar 28.
+    This is the set-time rule every re-arm and done share (backlog #295): the
+    series is defined by its stored origin, and the next wake is the first
+    slot of that series strictly after now. ``k`` may be 0, so an origin that
+    is still in the future (a series that has never fired, marked done early)
+    is returned as is: the armed first slot is kept, never consumed (#396).
+
+    Fixed intervals use integer arithmetic (no loop, however long the gap).
+    Month intervals derive each slot from the origin rather than from the
+    previous, possibly clamped, slot, which is what keeps a month-end origin
+    from drifting: Jan 31 -> Feb 28 -> Mar 31 -> Apr 30, never Feb 28 -> Mar 28.
     """
+    if baseline < origin:
+        return origin
+    if isinstance(delta, timedelta):
+        if delta <= timedelta(0):
+            return None
+        k = (baseline - origin) // delta + 1
+        return origin + delta * k
     interval = delta.years * 12 + delta.months
     if interval <= 0:
         return None
-    # Slot index of the current anchor measured from the origin, advanced by
-    # one interval to land on the next slot, then skipped forward past any
-    # missed intervals so the result is always in the future.
-    k = _months_between(origin, anchor) + interval
-    next_time = origin + relativedelta(months=k)
-    while next_time <= baseline:
+    # Start at the whole-month distance, rounded down to the cadence, then
+    # step until the slot is strictly after the baseline. The previous
+    # cadence slot lands in an earlier calendar month, so it cannot also be
+    # after the baseline: the first candidate found is the smallest.
+    k = _months_between(origin, baseline)
+    k -= k % interval
+    candidate = origin + relativedelta(months=k)
+    while candidate <= baseline:
         k += interval
-        next_time = origin + relativedelta(months=k)
-    return next_time
+        candidate = origin + relativedelta(months=k)
+    return candidate
 
 
 def calculate_next_recurrence_time(
@@ -205,49 +210,26 @@ def calculate_next_recurrence_time(
     now: datetime | None = None,
     origin: datetime | None = None,
 ) -> datetime | None:
-    """Return the next future recurrence time from the scheduled anchor.
+    """Return the first slot of a recurring series strictly after ``now``.
 
-    The anchor is the intended fire time, not the later completion time. If the
-    system missed one or more intervals, this skips forward to the next future
-    slot while preserving the cadence. Month-based intervals use calendar
-    arithmetic via ``relativedelta``, so a TODO anchored on the 31st clamps to
-    the last day of shorter months (Feb 28/29) the same way Google Calendar
-    handles "monthly on the 31st".
-
-    ``origin`` is the stable first-fire time of a calendar-month series. When
-    provided for a month interval, each slot is derived from the origin
-    (``origin + N months``) rather than from the previous (possibly clamped)
-    anchor, so a month-end day does not drift downward over successive fires.
-    It is ignored for fixed-duration intervals and when ``None`` (which
-    preserves the pre-origin anchor-relative behavior).
+    The series is ``origin + k * interval`` (k >= 0, backlog #295): ``origin``
+    is the stored set time (``TodoItem.recurrence_anchor``) and, when a row
+    has none yet (written before every series stored one), ``anchor_time``
+    stands in for it, the lazy adoption every reschedule path makes from the
+    slot it is completing or re-arming. Month intervals (``Nmo``) derive each
+    slot from the origin with calendar arithmetic, so a series anchored on
+    the 31st clamps to the last day of shorter months (Feb 28/29) the way
+    Google Calendar handles "monthly on the 31st" and never drifts downward.
+    A set time still ahead is returned as is (#396). Missed intervals are
+    skipped in one step; the cadence is preserved. ``None`` for an
+    unparseable recurrence.
     """
     delta = parse_recurrence_interval(recurrence)
     if delta is None:
         return None
-
-    anchor = _ensure_aware_utc(anchor_time)
     baseline = _ensure_aware_utc(now) if now is not None else utc_now()
-
-    if isinstance(delta, relativedelta) and origin is not None:
-        return _next_month_slot_from_origin(
-            _ensure_aware_utc(origin), delta, anchor, baseline
-        )
-
-    next_time = anchor + delta
-    if next_time <= baseline:
-        if isinstance(delta, timedelta):
-            delta_seconds = delta.total_seconds()
-            if delta_seconds <= 0:
-                return None
-            missed_intervals = int((baseline - next_time).total_seconds() // delta_seconds) + 1
-            next_time = next_time + (delta * missed_intervals)
-        else:
-            # relativedelta has no fixed length; step forward calendar by
-            # calendar. Bounded by missed-month count, so at most a few dozen
-            # iterations for realistic downtime.
-            while next_time <= baseline:
-                next_time = next_time + delta
-    return next_time
+    series_origin = _ensure_aware_utc(origin if origin is not None else anchor_time)
+    return _next_slot_from_origin(series_origin, delta, baseline)
 
 
 def count_skipped_occurrences(
@@ -259,21 +241,24 @@ def count_skipped_occurrences(
 ) -> int:
     """Count the cadence slots strictly between ``fired_slot`` and ``next_slot``.
 
-    The skip-forward in ``calculate_next_recurrence_time`` (shared by the
-    ticker's re-arm and every done path) jumps over every slot that has
-    already passed when a late occurrence re-arms (downtime catch-up, a run
-    longer than its interval, a late release), and nothing dispatched those
-    slots. This recounts them so the ticker can report the skip (#262)
-    instead of swallowing it.
+    The set-time re-arm (``calculate_next_recurrence_time`` with an origin,
+    shared by the ticker and every done path) lands on the first series slot
+    after now, jumping over every slot that has already passed when a late
+    occurrence re-arms (downtime catch-up, a run longer than its interval, a
+    late release), and nothing dispatched those slots. This recounts them so
+    the ticker can report the skip (#262) instead of swallowing it.
 
-    Mirrors the slot arithmetic of the re-arm it audits: fixed intervals step
-    from the fired slot; calendar months step from ``origin`` (the series'
-    stored ``recurrence_anchor``, else the fired slot, the same lazy
-    adoption as ``compute_recurrence_reschedule``) so month-end clamping
-    lands on the same days. ``next_slot`` need not lie on the cadence (the
-    ticker caps it at whatever slot is actually armed): a slot equal to it
-    is not counted, one before it is. Returns 0 for an unparseable
-    recurrence or a ``next_slot`` not after ``fired_slot``.
+    Mirrors the slot arithmetic of the re-arm it audits. With ``origin`` (the
+    series' stored ``recurrence_anchor``) the slots are ``origin + k *
+    interval`` for every interval, so a fire on an off-cadence snooze wake
+    counts the real series slots it passed and a slot the user deliberately
+    deferred past (before the fired wake) is intent, not a skip. Without an
+    origin (a legacy row before its lazy adoption) slots step from the fired
+    slot, the same adoption ``compute_recurrence_reschedule`` makes.
+    ``next_slot`` need not lie on the cadence (the ticker caps it at whatever
+    slot is actually armed): a slot equal to it is not counted, one before it
+    is. Returns 0 for an unparseable recurrence or a ``next_slot`` not after
+    ``fired_slot``.
     """
     delta = parse_recurrence_interval(recurrence)
     if delta is None:
@@ -282,20 +267,27 @@ def count_skipped_occurrences(
     upcoming = _ensure_aware_utc(next_slot)
     if upcoming <= fired:
         return 0
+    series_origin = _ensure_aware_utc(origin) if origin is not None else fired
     if isinstance(delta, timedelta):
-        # Integer microseconds: slots fired + k*step for k >= 1 that are
-        # strictly before ``upcoming`` number ceil(span / step) - 1, exact
-        # for on-cadence and off-cadence upper bounds alike.
         step_us = delta // timedelta(microseconds=1)
         if step_us <= 0:
             return 0
-        span_us = (upcoming - fired) // timedelta(microseconds=1)
-        return max(0, -(-span_us // step_us) - 1)
+        # Slot indices k with origin + k*step strictly inside (fired, upcoming):
+        # the first index past ``fired`` up to (excluding) the first index at
+        # or past ``upcoming``. Integer microseconds keep both ends exact for
+        # on-cadence and off-cadence bounds alike.
+        fired_us = (fired - series_origin) // timedelta(microseconds=1)
+        upcoming_us = (upcoming - series_origin) // timedelta(microseconds=1)
+        k_start = fired_us // step_us + 1 if fired_us >= 0 else 0
+        k_end = -(-upcoming_us // step_us) if upcoming_us > 0 else 0
+        return max(0, k_end - k_start)
     interval = delta.years * 12 + delta.months
     if interval <= 0:
         return 0
-    series_origin = _ensure_aware_utc(origin) if origin is not None else fired
-    k = _months_between(series_origin, fired) + interval
+    k = max(0, _months_between(series_origin, fired))
+    k -= k % interval
+    while series_origin + relativedelta(months=k) <= fired:
+        k += interval
     skipped = 0
     # Bounded by the months between two slots of one re-arm: a few dozen
     # iterations for realistic downtime.
@@ -306,58 +298,33 @@ def count_skipped_occurrences(
 
 
 def resolve_done_recurrence_anchor(item: Optional[TodoItem]) -> datetime:
-    """Return the OCCURRENCE a "done" transition should advance the series from.
+    """Return the occurrence a "done" should treat as the series' origin when
+    the item has not stored one yet.
 
-    Every done-path (the ``nym_todo`` tool and the MCP completion, the REST
-    complete / PATCH-to-done endpoints, and the ``/todos complete`` command)
-    resolves its anchor here so the four cannot drift apart. Order:
-    ``last_execution``, then ``scheduled_for``, then now.
+    Since the set-time model (backlog #295) every recurring TODO written with
+    ``scheduled_for`` and ``recurrence`` together carries its origin in
+    ``recurrence_anchor``, and ``compute_recurrence_reschedule`` derives the
+    next slot from that origin alone: this anchor is then not consulted. It
+    still matters for LEGACY rows (recurrence set, origin None), which adopt
+    it as their origin on their first done, the same lazy adoption the
+    ticker's re-arm makes from its fired slot. Order: ``last_execution``
+    (the slot the ticker last STARTED, stamped at fire start), then
+    ``scheduled_for``, then now.
 
     ``last_execution`` comes first because the schedule row and
-    ``scheduled_for`` have TWO writers for one occurrence. The ticker re-arms at
-    the end of every successful run (``Ticker._handle_recurrence``, anchored on
-    its own poll-time snapshot), and the human confirming late makes the agent
-    mark the same occurrence done afterwards. Anchoring on the row the ticker
-    just advanced turned day N+1 into day N+2 and consumed day N+1 without
-    dispatching it: five medication reminders were silently skipped in
-    production before 2026-08-26. ``last_execution`` names the slot that
-    actually ran, so it does not move under the second writer.
-
-    Both orderings then land the same slot, which is what a double-writer
-    design needs, because the ticker stamps ``last_execution`` with the
-    firing slot at FIRE START (``Ticker._execute_scheduled_todo``), not only
-    at finalize. Post-finalize: ``last_execution`` is day N, one interval is
-    day N+1, already the armed slot, so a late done is a no-op. Mid-turn:
-    ``last_execution`` is ALSO day N, so the done lands day N+1 directly.
-
-    Before Oct 2026 the mid-turn case still held day N-1 and leaned on
-    ``calculate_next_recurrence_time``'s skip-forward ("day N is already
-    past"). That only holds while day N-1 sits exactly on today's cadence.
-    When it sat later in the day than the firing slot (a DST re-anchor, a
-    manually moved time, a now-relative seed), one interval landed later the
-    SAME day, still in the future: a second fire minutes or hours after the
-    first, which finalize then stamped as ``last_execution``, so it repeated
-    every day. A done on a due slot the ticker has not fired (scheduler down)
-    still takes the old shape and is only safe on-cadence.
+    ``scheduled_for`` have TWO writers for one occurrence (the ticker's
+    re-arm and the agent's done), and the armed row may already sit one
+    interval ahead of the slot being completed: adopting it as the origin
+    would shift a legacy series by an interval. Anchoring on the current row
+    instead consumed day N+1 without dispatching it; five medication
+    reminders were silently skipped in production before 2026-08-26, and a
+    mid-run done anchored on the PREVIOUS slot double-fired every day before
+    2026-10-07 (``shipped/06``). With a stored origin neither can happen:
+    the slot is a function of the origin and now.
 
     Callers resolve the anchor from the item as it stood BEFORE their own
-    writes: ``nym_todo`` can set ``scheduled_for`` in the same call that marks
-    done, and a never-run TODO would otherwise anchor on that just-written
-    time.
-
-    Two anchor sources it deliberately tolerates:
-
-    - ``todo_manager.clear_todo_schedule`` writes ``last_execution=utc_now()``
-      (a completion time, not a slot), but no recurring TODO with a usable
-      recurrence can reach it. See the proof comment at that writer.
-    - A resumed TODO (#154 / #247 auto-pause, or any explicit reschedule)
-      carries a ``last_execution`` older than its new ``scheduled_for`` until
-      that slot fires, because the resume writes only the schedule. A done
-      BEFORE then advances from the stale slot and skip-forward lands the
-      next future slot of the OLD cadence; once the new slot fires, the
-      fire-start stamp makes it the anchor and the series continues from
-      the operator's time (the ticker's own re-arm always did). Interim
-      until backlog #295's stored set time.
+    writes: a done call that also carries ``scheduled_for`` would otherwise
+    adopt the time it had just written.
     """
     if item is not None:
         if item.last_execution is not None:
@@ -376,27 +343,103 @@ def compute_recurrence_reschedule(
 ) -> tuple[datetime | None, datetime | None]:
     """Resolve a recurring TODO's next slot plus the origin to persist.
 
-    Single source of truth for the stable-origin handling shared by every
-    reschedule path (ticker success + retry give-up, the ``/done`` tool, the
-    REST complete / PATCH-to-done endpoints, and the slash-command completion)
-    so they cannot drift apart.
+    Single source of truth for the set-time rule shared by every reschedule
+    path (ticker re-arm + recurring retry give-up, the ``nym_todo`` done, the
+    REST complete / PATCH-to-done endpoints, the in-process command backend)
+    so they cannot drift apart: the next wake is the first slot of the series
+    ``origin + k * interval`` strictly after ``now`` (backlog #295).
 
-    For calendar-month intervals the next slot is derived from a stable origin
-    (``existing_origin`` when already stored, otherwise the current ``anchor``,
-    adopted lazily) so a month-end day (29-31) clamps to short months without
-    creeping downward over successive fires. Fixed-duration intervals ignore
-    the origin entirely.
+    ``existing_origin`` is the stored ``TodoItem.recurrence_anchor``. When it
+    is None (a legacy row written before every series stored its set time)
+    the ``anchor`` the caller passes (the fired slot, or the done anchor from
+    ``resolve_done_recurrence_anchor``) is adopted as the origin, once.
 
     Returns ``(next_time, origin_to_persist)``: ``next_time`` is None when the
-    recurrence has no further slot; ``origin_to_persist`` is the value the
-    caller should write to ``TodoItem.recurrence_anchor`` (set only the first
-    time a month series adopts its origin, None otherwise so a stored origin is
-    never overwritten).
+    recurrence is unparseable (then nothing is persisted either);
+    ``origin_to_persist`` is the value the caller should write to
+    ``TodoItem.recurrence_anchor``, set only on that first lazy adoption and
+    None otherwise so a stored origin is never overwritten by a re-arm.
     """
-    is_monthly = is_calendar_month_recurrence(recurrence)
-    origin = (existing_origin or anchor) if is_monthly else None
+    origin = existing_origin if existing_origin is not None else anchor
     next_time = calculate_next_recurrence_time(
         recurrence, anchor, now=now, origin=origin
     )
-    origin_to_persist = origin if (is_monthly and existing_origin is None) else None
+    if next_time is None:
+        return None, None
+    origin_to_persist = origin if existing_origin is None else None
     return next_time, origin_to_persist
+
+
+def advance_recurring_done(
+    todo_list,
+    item: TodoItem,
+    *,
+    anchor: datetime,
+    now: datetime | None = None,
+) -> datetime | None:
+    """Re-arm a recurring TODO that was just marked done.
+
+    The ONE done-advance shared by ``nym_todo``, the REST PATCH-to-done and
+    complete routes, and the in-process command backend (which carried three
+    copies before #295). Lands the item, PENDING, on the first set-time slot
+    after now (``compute_recurrence_reschedule``), persisting the origin a
+    legacy row adopts on the way. Returns the new wake, or None when the item
+    has no recurrence, is auto-paused (#154: "done" must not silently resume
+    a paused schedule; the reschedule would write ``scheduled_for`` and
+    ``update_item``'s resume-clear would erase the pause marker and the
+    failure streak, so the TODO completes as done with the pause intact and
+    resume stays an explicit reschedule), or has no further slot.
+
+    ``anchor`` is the caller's pre-write ``resolve_done_recurrence_anchor``;
+    it is only consulted when the item has no stored origin. The done does
+    NOT write ``last_execution``: that is the ticker's fire-start stamp of
+    the slot it last started, and an early done would otherwise mark a
+    future slot as started. The schedule-db sync stays caller-side (the
+    callers branch differently around it).
+    """
+    if not item.recurrence:
+        return None
+    if item.schedule_paused_at is not None:
+        return None
+    next_time, origin_to_persist = compute_recurrence_reschedule(
+        item.recurrence, anchor, item.recurrence_anchor, now=now
+    )
+    if next_time is None:
+        return None
+    # A lone scheduled_for is a snooze write in update_item and leaves the
+    # origin alone, which is exactly right here: the series is unchanged.
+    todo_list.update_item(
+        item.id, scheduled_for=next_time, status=TodoStatus.PENDING
+    )
+    refreshed = todo_list.get_item(item.id) or item
+    if origin_to_persist is not None:
+        refreshed.recurrence_anchor = origin_to_persist
+    logger.info(f"Auto-rescheduled recurring TODO {item.id} for {next_time}")
+    return next_time
+
+
+def describe_series(recurrence: Optional[str], origin: Optional[datetime]) -> str:
+    """One phrase naming a series' cadence and set time, in the user's zone.
+
+    ``"every 1d at 09:00 AEDT"``, ``"every 1w on Monday at 09:00 AEDT"``,
+    ``"every 1mo on day 31 at 11:00 AEDT"`` (clamped in short months), or for
+    sub-day intervals ``"every 30m from 2026-10-16 12:28 AEDT"``. Without an
+    origin (a legacy row before its lazy adoption) just ``"every 1d"``. The
+    local clock time is the user's today; a fixed interval is UTC arithmetic,
+    so it moves by an hour across a DST change (backlog #487).
+    """
+    canonical = _canonicalize_recurrence(recurrence) if recurrence else ""
+    if not canonical:
+        return ""
+    if origin is None:
+        return f"every {canonical}"
+    local = _ensure_aware_utc(origin).astimezone(get_user_tz())
+    clock = local.strftime("%H:%M %Z")
+    delta = parse_recurrence_interval(canonical)
+    if isinstance(delta, relativedelta):
+        return f"every {canonical} on day {local.day} at {clock}"
+    if isinstance(delta, timedelta) and delta.total_seconds() % 86400 == 0:
+        if delta.total_seconds() % (7 * 86400) == 0:
+            return f"every {canonical} on {local.strftime('%A')} at {clock}"
+        return f"every {canonical} at {clock}"
+    return f"every {canonical} from {local.strftime('%Y-%m-%d %H:%M %Z')}"

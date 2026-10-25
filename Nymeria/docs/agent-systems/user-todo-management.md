@@ -291,47 +291,68 @@ production), and the non-recurring post-run clear killed the
 self-rescheduling-watcher pattern the `nym_todo` docstring recommends.
 
 A recurring schedule has TWO writers for one occurrence: that ticker re-arm,
-and the completion itself (the `nym_todo` tool, the MCP completion, the REST
-complete / PATCH-to-done endpoints, `/todos complete`). The ticker re-arm
-anchors on its own poll-time snapshot of the slot it just ran; every done-path
-anchors on the OCCURRENCE being completed via the shared
-`core/todo_constants.resolve_done_recurrence_anchor` (`last_execution`, else
-`scheduled_for`, else now), read from the item as it stood BEFORE the call's
-own writes. The ticker stamps `last_execution` with the firing slot at FIRE
-START, so a "done" during the scheduled turn advances from the same slot as
-the ticker's own re-arm (the guard above then makes finalize honor it), and a
-"done" minutes after the ticker already re-armed is a no-op. A
-`scheduled_for` passed in the same done call is superseded by the advance.
-Anchoring on the current row instead advanced twice and silently dropped the
-following occurrence, which is what skipped five daily reminders in production
-before 2026-08-26. Before 2026-10-07 the stamp happened only at finalize, so a
-mid-run done advanced from the PREVIOUS slot; when that sat later in the day
-than the firing one (a DST re-anchor, a moved time, a now-relative seed) it
-re-armed later the SAME day, finalize stamped that phantom slot, and the TODO
-fired twice every day. Reading the anchor after the call's own write also let
-a series' first done (`scheduled_for="1d"` plus `done`) skip a day.
+and the completion itself (the `nym_todo` tool, the REST complete /
+PATCH-to-done endpoints, `/todos complete`, the in-process command backend).
+Since 2026-10-25 (backlog #295) both derive the next wake from the series'
+SET TIME: `TodoItem.recurrence_anchor` stores the origin for every interval,
+every slot is origin plus a whole number of intervals, and a done or a re-arm
+lands on the first such slot strictly after now
+(`core/todo_constants.compute_recurrence_reschedule`, shared by all of them
+through the one `advance_recurring_done`). Both writers therefore land the
+same slot by construction, in any order: a done during the fire turn, a done
+minutes after finalize already re-armed (a no-op), and a done on a slot the
+scheduler has not fired yet all agree. `last_execution` is the ticker's
+fire-start stamp of the slot it last started; the done paths no longer write
+it, and only a legacy row (recurrence set, no stored origin) still consults
+`resolve_done_recurrence_anchor` (`last_execution`, else `scheduled_for`,
+else now) to adopt its origin once, the same lazy adoption the ticker's
+re-arm makes from its fired slot. A `scheduled_for` passed in the same done
+call is ignored on a series (the reply says so): an agent's habitual "1d"
+would otherwise drift the series by the turn's latency. That holds on a
+#154-paused series too (a done is never a resume, paused or not; the reply
+names the real lever, a `scheduled_for` alone), and stops holding only when
+the same call clears the recurrence, since the item is then a one-shot.
 
-One cadence consequence of honoring mid-run re-arms: fixed-duration
-recurrence advances from the last FIRED slot, so a chain of re-arms
-(13:00 fires, re-arms 13:38, 13:38 fires, ...) re-anchors the daily slot on
-wherever the chain ends, a "done" included (the follow-up wake is the
-firing slot), unless the agent re-arms to the original time explicitly.
-Before 2026-10-07 a done restored 13:00 for one day and then seeded the
-daily double fire above. The agreed fix is a stored set time for every
-interval (backlog #295): `scheduled_for` with `recurrence` sets the series,
-`scheduled_for` alone moves only the next wake.
+How the set time is written, one rule in `TodoList.update_item` for every
+surface: `scheduled_for` and `recurrence` written TOGETHER define the series
+(create, or an edit where either differs from the stored value), so the
+written wake becomes the set time; `scheduled_for` ALONE is a snooze that
+moves only the next wake (the follow-up chain "13:00 fires, re-arm 13:38"
+no longer re-anchors a daily series, the ticker's own +10 minute
+double-iteration-limit backoff is a snooze too, and a #154 resume at an
+arbitrary time keeps the cadence); `recurrence` changed alone counts the new
+interval from the currently armed wake; `clear_recurrence` drops the set time
+with the interval. Resending both fields unchanged (the desktop and mobile
+edit forms do, at minute resolution, on every save) leaves the set time
+alone: a wake within 60 seconds of the stored one counts as unchanged. The
+`nym_todo` reply names the series each time ("series every 1d at 09:00
+AEDT") and, on a snooze, how to move the series instead; `/todos schedule`
+says the same, and the REST `TodoItemResponse` carries `recurrence_anchor`.
+The #262 skip count steps from the same origin, so a snooze wake neither
+fakes nor hides a skip and a slot deliberately deferred past is intent.
+Consequences worth knowing: an interval change counts from whatever wake is
+armed, a snooze wake included (so `/todos repeat` or a GUI interval edit
+after a snooze makes the snooze time the set time); "make the armed snooze
+wake the set time" needs a time at least a minute away, because the resend
+tolerance cannot tell it from a GUI save; resuming a paused series from the
+GUI re-anchors (the form sends both fields) while `/todos schedule` resumes
+as a snooze and the following re-arm returns to the old set time; and a done
+after a snooze that deferred PAST the next slot reinstates that slot ("I did
+today's" discards "skip tomorrow's").
 
-Two consequences of the occurrence anchor. Deliberate: marking a recurring
-TODO done EARLY (before the armed slot fires) does not consume that
-occurrence: the item returns to pending at the already-armed slot, so the
-worst case is a redundant reminder, never a silently skipped one (a series
-that has never fired is the exception, backlog #396). Interim: a
-`scheduled_for` edit currently MOVES the series once that slot fires (the
-ticker's re-arm and a done both advance from the fired slot), and so does a
-#154 resume at an arbitrary time; #295's set-time model makes a lone
-`scheduled_for` edit a one-off deferral again. Completing a
-#154-paused TODO never re-arms it on any path: resume stays an explicit
-reschedule.
+Two consequences of the set-time rule are deliberate. Marking a recurring
+TODO done EARLY (before the armed slot fires, a series that has never fired
+included, #396) does not consume that occurrence: the item returns to pending
+at the already-armed slot, so the worst case is a redundant reminder, never a
+silently skipped one. Completing a #154-paused TODO never re-arms it on any
+path: resume stays an explicit reschedule. History: anchoring on the current
+row instead of the occurrence advanced twice and silently dropped the
+following occurrence (five daily reminders skipped before 2026-08-26); a
+mid-run done anchored on the PREVIOUS slot re-armed later the same day when
+that slot sat later in the day than the firing one (a DST re-anchor, a moved
+time, a now-relative seed) and the TODO fired twice every day before
+2026-10-07; and until #295 any chain of follow-up wakes re-anchored a
+fixed-interval series on wherever it ended.
 
 A non-recurring agent TODO only has its schedule cleared: its status is the
 agent's to set. The autonomous run rules on every wake-up tell the agent to
@@ -656,8 +677,10 @@ anchoring. The legacy `monthly` alias resolves to `1mo` and
 `calculate_next_recurrence_time` advances via `dateutil.relativedelta`, so a
 TODO anchored at 11:00 on the 15th fires at 11:00 on the 15th of every
 subsequent month. For month-end anchors each slot is derived from a stable
-origin (`TodoItem.recurrence_anchor`, adopted lazily from the first fired slot)
-rather than the previous clamped slot, so a TODO on the 31st runs Jan 31 ->
+origin (`TodoItem.recurrence_anchor`, the set time written with the
+recurrence; since #295 every interval stores one, and a row from before adopts
+its first fired or completed slot) rather than the previous clamped slot, so
+a TODO on the 31st runs Jan 31 ->
 Feb 28 -> Mar 31 -> Apr 30 -> May 31 and recovers the 31st in longer months,
 instead of drifting down to the 28th permanently. Anchors clamp to the last
 day of shorter months (Feb 28/29), matching Google Calendar's "monthly on the
@@ -672,8 +695,8 @@ behaviour until edited or recreated.
 recurrence is exact UTC arithmetic (`1d` is 24 hours), so a daily TODO keeps
 its UTC time and its LOCAL time shifts by an hour across a DST change
 (backlog #487). Moving a series back to its local time is a `scheduled_for`
-edit; the same-day double fire that edit used to cause was fixed 2026-10-07
-(the fire-start stamp above).
+edit passed WITH its `recurrence` (alone it moves one wake, #295); the
+same-day double fire that edit used to cause was fixed 2026-10-07.
 
 **Mitigation:** Using UTC internally avoids most DST issues, but display in `USER_TIMEZONE` may show unexpected values during transitions.
 

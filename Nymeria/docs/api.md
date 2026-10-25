@@ -3090,7 +3090,9 @@ Authorization: Bearer <token>
       "updated_at": "2026-02-02T10:00:00Z",
       "scheduled_for": "2026-02-02T14:00:00Z",
       "thread_id": "thread-xyz",
+      "last_execution": null,
       "recurrence": "1d",
+      "recurrence_anchor": "2026-02-02T14:00:00Z",
       "created_by": "user",
       "consecutive_failures": 0,
       "last_failure": null,
@@ -3104,6 +3106,15 @@ Authorization: Bearer <token>
   "total": 1
 }
 ```
+
+`recurrence_anchor` is a recurring TODO's SET TIME: every slot of the
+series is `recurrence_anchor` plus a whole number of `recurrence` intervals
+(calendar months clamp to short months), and a completion or the
+scheduler's re-arm lands on the first such slot after now. A `scheduled_for`
+that is not on that cadence is a one-off snooze. `null` on a series created
+before the set time existed until its first re-arm or completion adopts
+one. `last_execution` is the slot the scheduler last STARTED (stamped at
+fire start), not a completion time.
 
 `consecutive_failures` / `last_failure` / `last_failure_at` /
 `schedule_paused_at` carry the recurring-failure policy state: consecutive
@@ -3145,8 +3156,8 @@ Authorization: Bearer <token>
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `task` | string | Yes | Task description |
-| `scheduled_for` | string | No | Relative (`45s`, `17m`, `2h`, `1w`) or absolute/ISO datetime |
-| `recurrence` | string | No | Interval as a canonical duration string (`Nm`, `Nh`, `Nd`, `Nw`; or `Ns` with a 60s minimum). Examples: `"5m"`, `"2h"`, `"1d"`. Legacy preset names (`hourly`, `daily`, `weekly`, `monthly`, `5min` … `30min`) are accepted on input and normalised to canonical form on storage. |
+| `scheduled_for` | string | No | Relative (`45s`, `17m`, `2h`, `1w`) or absolute/ISO datetime. With `recurrence`, also the series' set time (`recurrence_anchor`) |
+| `recurrence` | string | No | Interval as a canonical duration string (`Nm`, `Nh`, `Nd`, `Nw`, `Nmo`; or `Ns` with a 60s minimum). Examples: `"5m"`, `"2h"`, `"1d"`. Legacy preset names (`hourly`, `daily`, `weekly`, `monthly`, `5min` … `30min`) are accepted on input and normalised to canonical form on storage. |
 | `thread_id` | string | No | Thread for autonomous output (the TODO's turn runs there), defaults to a user-scoped default thread. Must be a thread the caller can open: another user's thread is a `404`, on `PATCH` too |
 | `notes` | string | No | Additional context |
 | `workflow_id` | string | No | Create-only: run this published workflow tool headlessly at the scheduled time instead of an agent turn. The binding is validated at create time (400 on a missing tool, unapproved revision, or uncovered required parameters). The run never delivers output by itself; the workflow must deliver explicitly. To change a binding, delete and recreate the TODO. |
@@ -3182,8 +3193,8 @@ Authorization: Bearer <token>
 | `task` | string | Updated task text |
 | `status` | string | `pending`, `in_progress`, `done` |
 | `notes` | string | Set or update notes |
-| `scheduled_for` | string | Set or update next scheduled execution |
-| `recurrence` | string | Interval as a canonical duration string (e.g. `"5m"`, `"2h"`, `"1d"`, `"1w"`); minimum 60s. Legacy preset names accepted as on create. |
+| `scheduled_for` | string | Set or update the next scheduled execution. ALONE on a recurring TODO this is a snooze: only the next wake moves and the series keeps its set time. TOGETHER with `recurrence` (either differing from the stored value) it moves the series' set time. Ignored on a recurring TODO when the same request sets `status: done` (the completion re-arms on the set time; a paused series stays paused), unless `clear_recurrence` is set too |
+| `recurrence` | string | Interval as a canonical duration string (e.g. `"5m"`, `"2h"`, `"1d"`, `"1w"`, `"1mo"`); minimum 60s. Legacy preset names accepted as on create. Changed alone, the new interval counts from the currently armed wake. |
 | `thread_id` | string | Thread for autonomous output |
 | `clear_schedule` | bool | Remove schedule if `true` |
 | `clear_recurrence` | bool | Remove recurrence if `true` |
@@ -3201,7 +3212,7 @@ POST /todos/{todo_id}/complete
 Authorization: Bearer <token>
 ```
 
-Marks the TODO as done. Recurring TODOs are rescheduled by the backend rather than simply being unscheduled. Non-recurring completed TODOs remain listable with `filter_status=done` until the configured ticker cleanup window expires.
+Marks the TODO as done. Recurring TODOs are rescheduled by the backend onto the first set-time slot after now rather than simply being unscheduled (a completion before the armed slot fires keeps that slot; an auto-paused series completes without resuming). Non-recurring completed TODOs remain listable with `filter_status=done` until the configured ticker cleanup window expires.
 
 **Response:** Updated TODO object
 

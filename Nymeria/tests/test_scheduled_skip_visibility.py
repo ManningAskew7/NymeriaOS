@@ -68,6 +68,51 @@ def test_no_skip_for_a_non_advancing_or_unparseable_recurrence():
     assert count_skipped_occurrences("sometimes", fired, fired + timedelta(days=9)) == 0
 
 
+def test_fixed_interval_with_an_origin_counts_the_series_slots():
+    # #295: slots are origin + k*interval. A daily series set at 09:00 whose
+    # run fired on a 13:38 snooze wake and re-armed on tomorrow's 09:00 let
+    # no series slot pass...
+    origin = _utc(2026, 9, 1, 9, 0)
+    assert (
+        count_skipped_occurrences(
+            "1d", _utc(2026, 9, 1, 13, 38), _utc(2026, 9, 2, 9, 0), origin=origin
+        )
+        == 0
+    )
+    # ...while the same wake re-armed on Sep 4 after downtime missed Sep 2
+    # and Sep 3.
+    assert (
+        count_skipped_occurrences(
+            "1d", _utc(2026, 9, 1, 13, 38), _utc(2026, 9, 4, 9, 0), origin=origin
+        )
+        == 2
+    )
+    # The slot a snooze deliberately deferred past (Sep 2 09:00, the wake
+    # fired Sep 2 10:00) is intent, not a skip.
+    assert (
+        count_skipped_occurrences(
+            "1d", _utc(2026, 9, 2, 10, 0), _utc(2026, 9, 3, 9, 0), origin=origin
+        )
+        == 0
+    )
+    # Hourly from 09:00, fired on a 13:38 wake, armed 16:00: 14:00 and 15:00
+    # (stepping from the wake would count 14:38 and 15:38 phantoms instead).
+    assert (
+        count_skipped_occurrences(
+            "1h", _utc(2026, 9, 1, 13, 38), _utc(2026, 9, 1, 16, 0), origin=origin
+        )
+        == 2
+    )
+    # A wake before the origin counts from the origin itself; an exact
+    # upper bound is not counted.
+    assert (
+        count_skipped_occurrences(
+            "1h", _utc(2026, 9, 1, 7, 30), _utc(2026, 9, 1, 11, 0), origin=origin
+        )
+        == 2
+    )
+
+
 def test_calendar_months_follow_the_origin_clamp():
     # Month-end series: Jan 31 -> Feb 28 -> Mar 31 -> Apr 30. A re-arm that
     # lands Apr 30 from the Jan 31 run jumped over Feb 28 and Mar 31.
@@ -502,6 +547,30 @@ def test_late_fire_whose_turn_rearms_itself_still_reports(tmp_path, signals):
     # ... and the three slots the late fire let pass are still reported.
     rows = _skip_rows(signals, "occurrences_collapsed")
     assert [r["metadata"]["skipped_occurrences"] for r in rows] == [3]
+
+
+def test_a_late_fire_on_a_snooze_wake_counts_the_series_slots_not_the_wakes(
+    tmp_path, signals
+):
+    """#295 end to end: an hourly series set at S, snoozed to S+2h30 and fired
+    an hour late, re-arms on the series' next slot (S+4h, the first after
+    now) and reports the ONE series slot it let pass (S+3h). Stepping from
+    the wake instead re-armed S+4h30 and counted two phantom wake-cadence
+    slots (S+3h30, S+4h30 would never have been real occurrences)."""
+    ticker, agent = _make_ticker(tmp_path)
+    set_time = (_now() - timedelta(hours=3, minutes=30)).replace(microsecond=0)
+    todo = _add_todo(agent, slot=set_time)
+    snooze = set_time + timedelta(hours=2, minutes=30)
+    _move_slot(agent, todo.id, snooze)
+    assert _current(agent, todo.id).recurrence_anchor == set_time
+
+    ticker._execute_scheduled_todo(_entry_for(agent, todo.id))
+
+    rearmed = _current(agent, todo.id)
+    assert rearmed.scheduled_for == set_time + timedelta(hours=4)
+    assert rearmed.recurrence_anchor == set_time
+    rows = _skip_rows(signals, "occurrences_collapsed")
+    assert [r["metadata"]["skipped_occurrences"] for r in rows] == [1]
 
 
 def test_on_time_fire_with_a_mid_run_rearm_is_not_a_skip(tmp_path, signals):

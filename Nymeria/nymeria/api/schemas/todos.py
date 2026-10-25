@@ -20,6 +20,10 @@ class TodoItemResponse(BaseModel):
     last_execution: Optional[datetime] = None
     created_by: str = "agent"
     recurrence: Optional[str] = None
+    # The series' set time (#295): every slot is recurrence_anchor + k *
+    # recurrence, so a scheduled_for that differs from the next such slot is
+    # a one-off snooze. None on a legacy series until its first re-arm.
+    recurrence_anchor: Optional[datetime] = None
     workflow_id: Optional[str] = None
     workflow_params: Optional[dict] = None
     # Recurring-failure policy state (#154): consecutive failed occurrences
