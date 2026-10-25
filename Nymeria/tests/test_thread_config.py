@@ -298,3 +298,26 @@ def test_validation_does_not_mutate_cached_dict(tmp_path: Path):
     # A second call still resolves correctly off the unmutated cached dict.
     assert mgr.get_callable_thread_by_name("LegacyBot") is not None
     assert mgr.list_callable_threads()[0].thread_id == "legacy"
+
+
+# --- #442: bookkeeping is not a customization ------------------------------
+
+
+def test_a_note_only_row_reads_as_no_override_but_still_persists():
+    """A once-only model-facing note and the refused-destination memo are
+    platform bookkeeping: the GUI marker, the overview and `/thread` must not
+    call the thread customized for them, yet the row has to stay on disk
+    until the note is consumed."""
+    note_only = ThreadConfig(thread_id="t", pending_fallback_note={"text": "x", "phase": "end"})
+    memo_only = ThreadConfig(thread_id="t", rejected_llm_base_url="http://refused")
+    empty = ThreadConfig(thread_id="t")
+
+    assert note_only.has_customizations() is False
+    assert memo_only.has_customizations() is False
+    assert note_only.has_persistable_state() is True
+    assert memo_only.has_persistable_state() is True
+    assert empty.has_persistable_state() is False
+    # A real customization still counts on both.
+    customized = ThreadConfig(thread_id="t", instructions="Be brief.")
+    assert customized.has_customizations() is True
+    assert customized.has_persistable_state() is True

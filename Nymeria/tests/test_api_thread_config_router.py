@@ -389,7 +389,7 @@ def test_thread_config_delete_removes_callable_config_and_syncs_tools(
     )
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "thread_id": thread_id}
+    assert response.json() == {"status": "ok", "thread_id": thread_id, "fallback_hold_ended": False}
     assert agent.thread_config_manager.get_config(thread_id) is None
     assert agent.invalidated == [thread_id]
     assert agent.synced_tools == 1
@@ -1080,3 +1080,257 @@ def test_config_write_completes_when_the_thread_list_is_unavailable(
     saved = agent.thread_config_manager.get_config(thread_id)
     assert saved is not None and saved.callable_name == "list_helper"
     assert agent.synced_tools == 1
+
+
+# --- #442: a reset keeps the model-facing notes ----------------------------
+
+
+def _live_hold(*, expired: bool = False):
+    from datetime import timedelta
+
+    from nymeria.core.agent_llm_config import ActiveLLMFallback
+    from nymeria.core.time_utils import utc_now
+
+    now = utc_now()
+    return ActiveLLMFallback(
+        provider="anthropic",
+        model="held-model",
+        source_provider="openai",
+        source_model="thread-model",
+        hold_seconds=3600,
+        activated_at=now,
+        expires_at=now + (timedelta(seconds=-5) if expired else timedelta(hours=1)),
+        reason="provider_server_error",
+        http_status=502,
+    )
+
+
+def _destination_note():
+    from nymeria.core.agent_llm_config import rejected_destination_note_stamp
+
+    return rejected_destination_note_stamp("http://refused.example")
+
+
+def _end_note():
+    from nymeria.vendor.react_agent.nodes import fallback_note_stamp
+
+    return fallback_note_stamp(
+        {"from_model": "old-fallback", "to_model": "thread-model", "reason": "expired"},
+        kind="transport",
+        phase="end",
+    )
+
+
+def _reset_client(tmp_path: Path, api_client_builder, thread_id: str):
+    from types import SimpleNamespace
+
+    client, agent, token = _client(tmp_path, api_client_builder)
+    agent.settings = SimpleNamespace(llm_provider="openai", llm_model="gpt-global")
+    agent.accounts_repo.claim_thread(thread_id, "owner")
+    return client, agent, token
+
+
+def test_reset_with_a_live_hold_and_an_override_latches_a_changed_note_naming_the_global_model(
+    tmp_path: Path, api_client_builder
+):
+    """Reset deleted the file, hold and all, so the next turn's model was never
+    told it left the fallback. The row that survives holds only the note, and
+    the note follows the #236 release rule: the reset also removed this
+    thread's route override, so the reason is `changed` (a `reverted` note
+    would have called the global model this thread's primary)."""
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "held-thread")
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="held-thread",
+            instructions="Be brief.",
+            llm_config=ThreadLLMConfig(provider="openai", model="thread-model"),
+            active_llm_fallback=_live_hold(),
+        )
+    )
+
+    response = client.delete("/threads/held-thread/config", headers=api_client_builder.auth(token))
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "thread_id": "held-thread", "fallback_hold_ended": True}
+    row = agent.thread_config_manager.get_config("held-thread")
+    assert row is not None
+    assert row.active_llm_fallback is None
+    assert row.llm_config is None and not row.instructions
+    note = row.pending_fallback_note
+    assert note is not None and note["phase"] == "end" and note["reason"] == "changed"
+    assert (note["from_model"], note["to_model"]) == ("held-model", "gpt-global")
+    assert row.has_customizations() is False
+    assert agent.invalidated == ["held-thread"]
+
+    # The GUI reads the thread as unconfigured...
+    shown = client.get("/threads/held-thread/config", headers=api_client_builder.auth(token))
+    assert shown.status_code == 200
+    assert shown.json()["has_customizations"] is False
+
+    # ...and the next turn consumes the note, after which the row is gone.
+    from nymeria.core.agent_llm_config import consume_pending_fallback_note
+
+    assert consume_pending_fallback_note(agent, "held-thread") == note
+    assert agent.thread_config_manager.get_config("held-thread") is None
+
+
+def test_reset_of_a_held_thread_without_an_override_is_a_plain_revert(
+    tmp_path: Path, api_client_builder
+):
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "plain-held")
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="plain-held", instructions="x", active_llm_fallback=_live_hold())
+    )
+
+    client.delete("/threads/plain-held/config", headers=api_client_builder.auth(token))
+
+    row = agent.thread_config_manager.get_config("plain-held")
+    assert row is not None and row.pending_fallback_note is not None
+    assert row.pending_fallback_note["reason"] == "reverted"
+    assert row.pending_fallback_note["to_model"] == "gpt-global"
+
+
+def test_reset_of_an_expired_unevicted_hold_reports_expiry(tmp_path: Path, api_client_builder):
+    """Eviction is lazy; the expiry is the truer account of why the hold is gone."""
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "expired-held")
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="expired-held", active_llm_fallback=_live_hold(expired=True))
+    )
+
+    response = client.delete("/threads/expired-held/config", headers=api_client_builder.auth(token))
+
+    assert response.json()["fallback_hold_ended"] is True
+    row = agent.thread_config_manager.get_config("expired-held")
+    assert row is not None and row.pending_fallback_note["reason"] == "expired"
+
+
+def test_reset_carries_an_end_note_that_was_already_waiting(tmp_path: Path, api_client_builder):
+    """A hold that ended a minute earlier left its note for the next turn;
+    the reset must not eat it (the filing only named a LIVE hold)."""
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "noted-thread")
+    waiting = _end_note()
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="noted-thread",
+            llm_config=ThreadLLMConfig(provider="openai", model="thread-model"),
+            pending_fallback_note=waiting,
+        )
+    )
+
+    response = client.delete("/threads/noted-thread/config", headers=api_client_builder.auth(token))
+
+    assert response.json()["fallback_hold_ended"] is False
+    row = agent.thread_config_manager.get_config("noted-thread")
+    assert row is not None
+    assert row.pending_fallback_note == waiting
+    assert row.llm_config is None
+    assert row.has_customizations() is False
+
+
+def test_reset_drops_a_destination_notice_whose_endpoint_it_removed(
+    tmp_path: Path, api_client_builder
+):
+    """The notice says "this thread is configured with a custom model endpoint";
+    once the reset removes that override the sentence is false, so the note
+    goes with the memo."""
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "refused-thread")
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="refused-thread",
+            llm_config=ThreadLLMConfig(provider="openai", base_url="http://refused.example"),
+            rejected_llm_base_url="http://refused.example",
+            pending_fallback_note=_destination_note(),
+        )
+    )
+
+    client.delete("/threads/refused-thread/config", headers=api_client_builder.auth(token))
+
+    assert agent.thread_config_manager.get_config("refused-thread") is None
+
+
+def test_reset_carries_a_destination_notice_the_override_did_not_cause(
+    tmp_path: Path, api_client_builder
+):
+    """A refusal that came from a user-owned credential (no base_url on the
+    thread) is still true after the reset, so the notice is carried and the
+    memo (a per-thread fact) is not."""
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "cred-thread")
+    destination = _destination_note()
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="cred-thread",
+            instructions="x",
+            rejected_llm_base_url="http://refused.example",
+            pending_fallback_note=destination,
+        )
+    )
+
+    client.delete("/threads/cred-thread/config", headers=api_client_builder.auth(token))
+
+    row = agent.thread_config_manager.get_config("cred-thread")
+    assert row is not None
+    assert row.pending_fallback_note == destination
+    assert row.rejected_llm_base_url is None
+    assert row.has_customizations() is False
+
+
+def test_reset_with_a_hold_and_a_waiting_destination_note_keeps_both_facts(
+    tmp_path: Path, api_client_builder
+):
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "both-thread")
+    destination = _destination_note()
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="both-thread",
+            rejected_llm_base_url="http://refused.example",
+            pending_fallback_note=destination,
+            active_llm_fallback=_live_hold(),
+        )
+    )
+
+    client.delete("/threads/both-thread/config", headers=api_client_builder.auth(token))
+
+    row = agent.thread_config_manager.get_config("both-thread")
+    assert row is not None
+    note = row.pending_fallback_note
+    assert note is not None
+    assert note["phase"] == "end" and note["reason"] == "reverted" and note["to_model"] == "gpt-global"
+    assert note["text"].startswith(destination["text"] + "\n\n")
+    assert "gpt-global" in note["text"].split("\n\n", 1)[1]
+    assert note["merged_from"] == [destination]
+
+
+def test_reset_without_notes_still_deletes_outright(tmp_path: Path, api_client_builder):
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "plain-thread")
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="plain-thread", llm_config=ThreadLLMConfig(provider="openai"))
+    )
+
+    response = client.delete("/threads/plain-thread/config", headers=api_client_builder.auth(token))
+
+    assert response.json() == {"status": "ok", "thread_id": "plain-thread", "fallback_hold_ended": False}
+    assert agent.thread_config_manager.get_config("plain-thread") is None
+
+    # A reset of a thread with no config at all (the desktop's cleanup call
+    # after a thread deletion) writes nothing.
+    again = client.delete("/threads/plain-thread/config", headers=api_client_builder.auth(token))
+    assert again.status_code == 200
+    assert agent.thread_config_manager.get_config("plain-thread") is None
+
+
+def test_reset_writes_no_row_for_a_thread_mid_deletion(tmp_path: Path, api_client_builder):
+    """The desktop fires this route right after DELETE /threads/{id}; a note
+    row saved after the cascade's own config delete would resurrect the
+    thread. Under the admission guard a deleting thread gets a plain delete."""
+    from nymeria.core.thread_lock_manager import begin_thread_deletion
+
+    client, agent, token = _reset_client(tmp_path, api_client_builder, "dying-thread")
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="dying-thread", active_llm_fallback=_live_hold())
+    )
+    begin_thread_deletion("dying-thread")
+
+    response = client.delete("/threads/dying-thread/config", headers=api_client_builder.auth(token))
+
+    assert response.status_code == 200
+    assert agent.thread_config_manager.get_config("dying-thread") is None

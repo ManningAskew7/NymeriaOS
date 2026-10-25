@@ -424,7 +424,15 @@ class ThreadConfig(BaseModel):
         return data
 
     def has_customizations(self) -> bool:
-        """Check if this config has any non-default values."""
+        """Whether the USER configured anything on this thread (the GUI's
+        "customized" marker, the overview, `/thread`).
+
+        Bookkeeping the platform latches on its own, a once-only model-facing
+        note (``pending_fallback_note``) and the refused-destination memo
+        (``rejected_llm_base_url``), is not a customization: a row holding only
+        those reads as "no override" (#442). Persistence decisions ask
+        :meth:`has_persistable_state`, which counts them.
+        """
         if self.instructions:
             return True
         if self.disabled_tools:
@@ -444,10 +452,6 @@ class ThreadConfig(BaseModel):
             if d:
                 return True
         if self.active_llm_fallback:
-            return True
-        if self.pending_fallback_note:
-            return True
-        if self.rejected_llm_base_url:
             return True
         if self.system_prompt:
             return True
@@ -492,6 +496,20 @@ class ThreadConfig(BaseModel):
         ):
             return True
         if self.shadow_parent_id:
+            return True
+        return False
+
+    def has_persistable_state(self) -> bool:
+        """Whether this row must stay on disk: a user customization OR latched
+        bookkeeping (a pending model-facing note, the refused-destination memo).
+        The save-or-delete choice after a note is consumed asks this, not
+        :meth:`has_customizations`, so a note-only row survives until read and
+        then disappears."""
+        if self.has_customizations():
+            return True
+        if self.pending_fallback_note:
+            return True
+        if self.rejected_llm_base_url:
             return True
         return False
 

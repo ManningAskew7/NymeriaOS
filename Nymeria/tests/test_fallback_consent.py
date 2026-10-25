@@ -1493,3 +1493,153 @@ def test_refused_turn_tail_prompt_excludes_note():
     info = refused_turn_tail([human, refused])
     assert info is not None and info["rewindable"] is True
     assert info["prompt"] == "do it"
+
+
+def test_activate_keeps_a_pending_destination_note():
+    """Activation clears a STALE end note (the test above). A pending
+    rejected-destination note is still true once the new hold is live, so
+    dropping it with the same stroke lost that fact for good (#458): the
+    refusal memo then blocked any re-notice."""
+    from nymeria.core.agent_llm_config import (
+        activate_temporary_llm_fallback,
+        rejected_destination_note_stamp,
+    )
+    from nymeria.core.thread_config import ThreadConfig
+
+    destination = rejected_destination_note_stamp("http://refused.example")
+    agent = _make_agent()
+    agent.thread_config_manager = _StatefulManager(
+        ThreadConfig(
+            thread_id="t1",
+            rejected_llm_base_url="http://refused.example",
+            pending_fallback_note=destination,
+        )
+    )
+    agent.invalidate_thread_config_cache = MagicMock()
+
+    activate_temporary_llm_fallback(
+        agent,
+        "t1",
+        {
+            "to_provider": "backup",
+            "to_model": "secondary",
+            "from_provider": "anthropic",
+            "from_model": "primary-model",
+            "hold_seconds": 60,
+        },
+    )
+
+    config = agent.thread_config_manager.config
+    assert config.active_llm_fallback is not None
+    assert config.pending_fallback_note == destination
+
+
+def test_activate_restores_a_destination_note_folded_into_a_stale_end_note():
+    """A composed END note is still an end note: activation drops it, but the
+    destination fact it carried must come back as the pending note, or the
+    refusal memo blocks any re-notice and the fact is gone for good."""
+    from nymeria.core.agent_llm_config import (
+        activate_temporary_llm_fallback,
+        compose_pending_note,
+        rejected_destination_note_stamp,
+    )
+    from nymeria.core.thread_config import ThreadConfig
+
+    destination = rejected_destination_note_stamp("http://refused.example")
+    stale_end = nodes_module.fallback_note_stamp(
+        {"from_model": "fb-model", "to_model": "primary-model", "reason": "expired"},
+        kind="transport",
+        phase="end",
+    )
+    agent = _make_agent()
+    agent.thread_config_manager = _StatefulManager(
+        ThreadConfig(
+            thread_id="t1",
+            rejected_llm_base_url="http://refused.example",
+            pending_fallback_note=compose_pending_note(destination, stale_end),
+        )
+    )
+    agent.invalidate_thread_config_cache = MagicMock()
+
+    activate_temporary_llm_fallback(
+        agent,
+        "t1",
+        {
+            "to_provider": "backup",
+            "to_model": "secondary",
+            "from_provider": "anthropic",
+            "from_model": "primary-model",
+            "hold_seconds": 60,
+        },
+    )
+
+    assert agent.thread_config_manager.config.pending_fallback_note == destination
+
+
+def test_consume_keeps_a_row_whose_only_remaining_state_is_the_refusal_memo():
+    """The memo is bookkeeping, not a customization, but it must outlive the
+    note it was latched with (it is what keeps the notice once-only)."""
+    from nymeria.core.agent_llm_config import (
+        consume_pending_fallback_note,
+        rejected_destination_note_stamp,
+    )
+    from nymeria.core.thread_config import ThreadConfig
+
+    agent = _make_agent()
+    agent.thread_config_manager = _StatefulManager(
+        ThreadConfig(
+            thread_id="t1",
+            rejected_llm_base_url="http://refused.example",
+            pending_fallback_note=rejected_destination_note_stamp("http://refused.example"),
+        )
+    )
+    agent.invalidate_thread_config_cache = MagicMock()
+
+    note = consume_pending_fallback_note(agent, "t1")
+
+    assert note is not None and note["kind"] == "destination"
+    config = agent.thread_config_manager.config
+    assert config is not None  # saved, not deleted
+    assert config.rejected_llm_base_url == "http://refused.example"
+    assert config.pending_fallback_note is None
+    assert config.has_customizations() is False
+
+
+def test_prepare_astream_input_delivers_a_composed_note_and_history_shows_both_facts():
+    from nymeria.core.agent_history import format_conversation_history
+    from nymeria.core.agent_llm_config import (
+        clear_active_llm_fallback,
+        rejected_destination_note_stamp,
+    )
+    from nymeria.core.agent_streaming_input import prepare_astream_input
+
+    destination = rejected_destination_note_stamp("http://refused.example")
+    agent = _agent_with_active_fallback(reason="transport")
+    agent.thread_config_manager.config.rejected_llm_base_url = "http://refused.example"
+    agent.thread_config_manager.config.pending_fallback_note = destination
+    clear_active_llm_fallback(agent, "t1", reason="expired")
+
+    input_state, _summary, err = prepare_astream_input(
+        agent,
+        message_with_context="hello",
+        thread_id="t1",
+        image_attachments=None,
+        sandbox_records=None,
+        force_unsupported_attachments=False,
+        is_self_invoke=False,
+    )
+
+    assert err is None
+    msg = input_state["messages"][0]
+    note = msg.additional_kwargs["fallback_note"]
+    assert note["phase"] == "end" and note["merged_from"] == [destination]
+    assert msg.content == f"hello\n\n{destination['text']}\n\n{note['text'].split(chr(10) * 2, 1)[1]}"
+
+    msg.id = "h1"
+    history = format_conversation_history([msg, AIMessage(content="done", id="a1")], thread_id="t1")
+    assert history[0]["role"] == "user" and history[0]["content"] == "hello"
+    notices = [e for e in history if e.get("kind") == "fallback_notice"]
+    assert [n["note_kind"] for n in notices] == ["destination", "transport"]
+    assert [n["phase"] for n in notices] == ["rejected", "end"]
+    assert "custom model endpoint was not used" in notices[0]["content"]
+    assert "expired" in notices[1]["content"]

@@ -321,17 +321,133 @@ def end_active_fallback_in_place(
     thread is configured to run AFTER the caller's write (F5).
     Returns the cleared hold, or None when there was none: an earlier,
     still-unconsumed end note is then left untouched.
+
+    A pending note of another kind (the rejected-destination notice) is not
+    dropped: it is composed INTO the end note (#458), see
+    :func:`compose_pending_note`. A stale pending END note is replaced.
     """
     active = getattr(tc, "active_llm_fallback", None)
     if active is None:
         return None
-    tc.pending_fallback_note = fallback_end_note_stamp(
+    end_note = fallback_end_note_stamp(
         active,
         reason=reason,
         now_on=configured_provider_model(getattr(tc, "llm_config", None), settings),
     )
+    tc.pending_fallback_note = compose_pending_note(
+        getattr(tc, "pending_fallback_note", None), end_note
+    )
     tc.active_llm_fallback = None
     return active
+
+
+def _folded_notes(note: Any) -> list[dict[str, Any]]:
+    """The full stamps a composed note carries in ``merged_from``."""
+    if not isinstance(note, dict):
+        return []
+    return [
+        dict(f)
+        for f in (note.get("merged_from") or [])
+        if isinstance(f, dict) and f.get("text")
+    ]
+
+
+def compose_pending_note(
+    pending: dict[str, Any] | None, new: dict[str, Any]
+) -> dict[str, Any]:
+    """One latch slot, two facts: fold a pending note's facts into ``new``.
+
+    The slot is a single stamp whose ``text`` is the exact-suffix strip
+    contract, so two notes become ONE stamp: ``text`` grows to cover both
+    blocks, oldest first (the in-turn ``nodes._attach_fallback_note`` merge
+    rule), ``new`` keeps the switch facts, and ``merged_from`` carries each
+    folded stamp IN FULL (text included) so history can render it as its own
+    notice and :func:`restore_folded_notes` can put it back when the end
+    note it rode on is superseded. A pending END note is not kept as such
+    (a second hold-end supersedes it) but whatever it had folded in is.
+    """
+    if not isinstance(pending, dict) or not pending.get("text"):
+        return new
+    carried = _folded_notes(pending) if pending.get("phase") == "end" else [dict(pending)]
+    if not carried:
+        return new
+    merged = {k: v for k, v in new.items() if k != "merged_from"}
+    merged["text"] = "\n\n".join([*(f["text"] for f in carried), new["text"]])
+    merged["merged_from"] = [
+        {k: v for k, v in f.items() if k != "merged_from"} for f in carried
+    ]
+    return merged
+
+
+def restore_folded_notes(note: Any) -> dict[str, Any] | None:
+    """The pending note that remains when a composed END note is dropped: its
+    folded stamps, re-composed oldest first, or None when it carried none."""
+    carried = _folded_notes(note)
+    if not carried:
+        return None
+    result = carried[0]
+    for extra in carried[1:]:
+        result = compose_pending_note(result, extra)
+    return result
+
+
+def drop_destination_note(note: Any) -> dict[str, Any] | None:
+    """``note`` without any rejected-destination fact: None for a bare
+    destination note; a composed end note keeps its own text and the other
+    folded stamps."""
+    if not isinstance(note, dict):
+        return None
+    if note.get("kind") == "destination":
+        return None
+    carried = _folded_notes(note)
+    if not any(f.get("kind") == "destination" for f in carried):
+        return note
+    own_text = str(note.get("text") or "")
+    prefix = "\n\n".join(f["text"] for f in carried) + "\n\n"
+    if own_text.startswith(prefix):
+        own_text = own_text[len(prefix):]
+    own = {k: v for k, v in note.items() if k != "merged_from"}
+    own["text"] = own_text
+    remaining = restore_folded_notes(
+        {"merged_from": [f for f in carried if f.get("kind") != "destination"]}
+    )
+    return compose_pending_note(remaining, own)
+
+
+def note_row_after_reset(tc: Any, *, thread_id: str, settings: Any = None) -> Any:
+    """What a thread-config RESET must keep: the model-facing notes (#442).
+
+    Reset deletes the whole config row, and with it a live hold and any
+    still-unconsumed note, so the next turn's model was never told it left
+    the fallback. Returns a fresh ``ThreadConfig`` carrying only
+    ``pending_fallback_note``: the old pending note, with a live hold ended on
+    top of it through the #236 release rule as a user revert (so the reason is
+    "changed" when the reset also removed a route override, "expired" for an
+    unevicted expired hold, else "reverted"; the note names the GLOBAL model,
+    since no override survives a reset). None when nothing is worth keeping.
+
+    Not carried: the ``rejected_llm_base_url`` memo, and, when the reset
+    removes the thread's own ``base_url`` override, a pending destination
+    notice (its "this thread is configured with" premise is gone with the
+    override); a refusal that came from a user-owned credential rather than
+    the thread's config is still true and still carried. ``thread_id`` is the
+    route's, not the file body's: the store is agent-writable.
+    """
+    if tc is None:
+        return None
+    from .thread_config import ThreadConfig
+
+    pending = getattr(tc, "pending_fallback_note", None)
+    before_llm = getattr(tc, "llm_config", None)
+    if getattr(before_llm, "base_url", None):
+        pending = drop_destination_note(pending)
+    row = ThreadConfig(thread_id=thread_id)
+    row.pending_fallback_note = pending
+    row.active_llm_fallback = getattr(tc, "active_llm_fallback", None)
+    release_fallback_for_config_write(
+        row, before_llm=before_llm, settings=settings, revert=True
+    )
+    return row if row.pending_fallback_note else None
 
 
 def release_fallback_for_config_write(
@@ -483,7 +599,7 @@ def _clear_rejected_destination(
     """Forget a past refusal once the thread names an accepted destination.
 
     Without this the field means "ever refused" and never stops meaning it: it
-    would pin ``has_customizations()`` true forever, so the config file could
+    would pin ``has_persistable_state()`` true forever, so the config file could
     never be deleted again, and a bad-then-fixed-then-same-bad sequence would
     be silent, because the latch guard above would still match. Clearing here
     makes it mean "currently refused", which is the only reading either of
@@ -626,7 +742,7 @@ def consume_pending_fallback_note(
     tc.pending_fallback_note = None
     saved = (
         host.thread_config_manager.save_config(tc)
-        if tc.has_customizations()
+        if tc.has_persistable_state()
         else host.thread_config_manager.delete_config(thread_id)
     )
     if not saved:
@@ -692,8 +808,12 @@ def activate_temporary_llm_fallback(
     # A hold-end note latched by a previous hold's expiry/revert is obsolete
     # the moment a new hold activates: delivering "back on the primary" while
     # a different fallback is live would misinform the model. The swap note
-    # for THIS activation supersedes it.
-    tc.pending_fallback_note = None
+    # for THIS activation supersedes it. A pending note of another kind (the
+    # rejected-destination notice) is still true and stays, including one the
+    # dropped end note had folded in (#458).
+    pending = tc.pending_fallback_note
+    if isinstance(pending, dict) and pending.get("phase") == "end":
+        tc.pending_fallback_note = restore_folded_notes(pending)
     tc.active_llm_fallback = ActiveLLMFallback(
         provider=provider,
         model=model,

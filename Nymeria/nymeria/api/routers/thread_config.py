@@ -1,5 +1,6 @@
 """Thread configuration and callable-team routes."""
 
+import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -29,6 +30,9 @@ from ..thread_config_helpers import (
 )
 
 _SubmodelT = TypeVar("_SubmodelT", bound=BaseModel)
+
+
+logger = logging.getLogger(__name__)
 
 
 def _merge_optional_submodel(
@@ -493,12 +497,43 @@ def create_thread_config_router(
         thread_id: str,
         user: AuthenticatedUser = Depends(verify_api_key),
     ):
-        """Reset thread to global defaults (delete custom config)."""
+        """Reset thread to global defaults (delete custom config).
+
+        The model-facing notes survive the reset (#442): a live fallback hold
+        ends with an end note naming the global model, and a note already
+        waiting for the next turn is carried over, on a row holding nothing
+        else (it reads as "no override" and disappears once consumed).
+        """
         require_thread_access_fn(user, thread_id)
         agent = get_agent_fn()
-        tc = agent.thread_config_manager.get_config(thread_id)
-        was_agent = tc.callable if tc else False
-        agent.thread_config_manager.delete_config(thread_id)
+        from ...core.agent_llm_config import note_row_after_reset
+        from ...core.thread_lock_manager import thread_admission_guard
+
+        # Held across the read and the write: the desktop fires this route
+        # right after DELETE /threads/{id}, and a note row saved after the
+        # deletion cascade's own config delete would resurrect a dead thread.
+        with thread_admission_guard(thread_id) as epoch:
+            tc = agent.thread_config_manager.get_config(thread_id)
+            was_agent = tc.callable if tc else False
+            hold_ended = bool(tc and tc.active_llm_fallback)
+            note_row = (
+                None
+                if epoch < 0
+                else note_row_after_reset(
+                    tc, thread_id=thread_id, settings=getattr(agent, "settings", None)
+                )
+            )
+            if note_row is not None:
+                # One atomic rewrite, never a delete-then-save window in which
+                # a concurrent reader (the worker process) sees no config.
+                if not agent.thread_config_manager.save_config(note_row):
+                    logger.warning(
+                        "Thread %s reset: could not save the note-only row; the "
+                        "pending fallback note is lost", thread_id,
+                    )
+                    agent.thread_config_manager.delete_config(thread_id)
+            else:
+                agent.thread_config_manager.delete_config(thread_id)
         agent.invalidate_thread_config_cache(thread_id)
         if was_agent:
             agent.sync_agent_tools()
@@ -506,7 +541,7 @@ def create_thread_config_router(
             from ...core.tool_search_index import mark_tool_search_dirty
 
             mark_tool_search_dirty()
-        return {"status": "ok", "thread_id": thread_id}
+        return {"status": "ok", "thread_id": thread_id, "fallback_hold_ended": hold_ended}
 
     @router.get("/threads/{thread_id}/notepad")
     async def get_thread_notepad(

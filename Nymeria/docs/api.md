@@ -4254,7 +4254,15 @@ DELETE /threads/{thread_id}/config
 Authorization: Bearer <token>
 ```
 
-Resets thread config to defaults.
+Resets thread config to defaults. Response: `{"status": "ok", "thread_id":
+..., "fallback_hold_ended": bool}`. The model-facing notes survive the reset:
+a fallback hold ends through the same release rule as a user revert (reason
+`changed` when the reset also removed a route override, `expired` for an
+expired hold, else `reverted`), naming the global model, and a note already
+waiting for the next turn is carried (a refused-endpoint notice is dropped
+when the reset removes the thread's own `base_url`), on a row that holds
+nothing else (it reports `has_customizations: false` and is deleted once the
+next turn consumes it).
 
 ---
 
@@ -5492,9 +5500,13 @@ human-only, the agent cannot resolve its own parked switch).
 Every applied swap also leaves a model-facing note IN the conversation
 (persisted, never repeated): mid-turn it is appended to the last tool result,
 on a first-call switch to the prompt message itself, and when a hold ends
-(expiry, any revert surface, or a route change) the next turn carries a note
-naming the model the thread runs now (reason `expired`, `reverted`,
-`changed`, or `recovered`).
+(expiry, any revert surface, a route change, or a config reset) the next turn
+carries a note naming the model the thread runs now (reason `expired`,
+`reverted`, `changed`, or `recovered`). One note slot per thread: a note of
+another kind already waiting (the refused-endpoint notice) is folded into the
+end note, oldest first, so both facts reach the model once, and history still
+emits each folded note as its own `fallback_notice` entry (the refused-endpoint
+one with `note_kind: "destination"`) ahead of the end note's.
 History renders these as `fallback_notice` system entries (see Conversation
 History).
 

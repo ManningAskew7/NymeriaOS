@@ -594,20 +594,30 @@ def _handle_human_history_message(
     ctx.history.append(entry)
 
     if isinstance(fallback_note, dict) and note_text:
-        notice: Dict[str, Any] = {
-            "id": ctx.next_entry_id(),
-            "role": "system",
-            "kind": "fallback_notice",
-            "content": _fallback_notice_summary(fallback_note),
-            "phase": str(fallback_note.get("phase") or "swap"),
-            "note_kind": str(fallback_note.get("kind") or "transport"),
-            "from_model": str(fallback_note.get("from_model") or ""),
-            "to_model": str(fallback_note.get("to_model") or ""),
-            "reason": str(fallback_note.get("reason") or ""),
-        }
-        if timestamp_iso:
-            notice["timestamp"] = timestamp_iso
-        ctx.history.append(notice)
+        # A composed stamp (#458) carries the notes it folded in under
+        # ``merged_from``, oldest first; each is the user's only sight of that
+        # fact (a refused endpoint is not a model switch), so each gets its
+        # own typed entry ahead of the stamp's own.
+        folded = [
+            f
+            for f in (fallback_note.get("merged_from") or [])
+            if isinstance(f, dict) and f.get("text")
+        ]
+        for stamp in [*folded, fallback_note]:
+            notice: Dict[str, Any] = {
+                "id": ctx.next_entry_id(),
+                "role": "system",
+                "kind": "fallback_notice",
+                "content": _fallback_notice_summary(stamp),
+                "phase": str(stamp.get("phase") or "swap"),
+                "note_kind": str(stamp.get("kind") or "transport"),
+                "from_model": str(stamp.get("from_model") or ""),
+                "to_model": str(stamp.get("to_model") or ""),
+                "reason": str(stamp.get("reason") or ""),
+            }
+            if timestamp_iso:
+                notice["timestamp"] = timestamp_iso
+            ctx.history.append(notice)
 
 
 def _tool_expiry_notice_entry(

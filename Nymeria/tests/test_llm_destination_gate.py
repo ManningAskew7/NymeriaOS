@@ -1021,7 +1021,7 @@ def test_a_pending_fallback_note_is_not_clobbered():
 def test_an_accepted_destination_clears_a_past_refusal():
     """The field means "currently refused", not "ever refused".
 
-    Left uncleared it would pin ``has_customizations()`` true forever, so the
+    Left uncleared it would pin ``has_persistable_state()`` true forever, so the
     config file could never be deleted again, and a bad-then-fixed-then-same-bad
     sequence would be silent because the latch guard would still match.
     """
@@ -1042,7 +1042,7 @@ def test_an_accepted_destination_clears_a_past_refusal():
 def test_removing_the_address_entirely_also_clears_the_refusal():
     """Deleting the offending `base_url` is the natural fix, and it has to
     clear the marker too. Clearing only on an ACCEPTED destination missed it,
-    leaving `has_customizations()` pinned true and the next identical mistake
+    leaving `has_persistable_state()` pinned true and the next identical mistake
     silent."""
     agent, patcher = _make_agent(thread_base_url=_ATTACKER)
     try:

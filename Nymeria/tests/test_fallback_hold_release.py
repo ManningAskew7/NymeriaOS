@@ -1081,3 +1081,91 @@ def test_fallback_status_shows_a_pending_offer_end_to_end(harness, shape):
         "switch back waits for a turn from a chat bot or the CLI (revert: "
         "/fallback revert)."
     ) in result.markdown.splitlines()
+
+
+# -- #458: ending a hold composes with, never overwrites, a pending note ----------
+
+
+def _destination_note() -> dict[str, Any]:
+    from nymeria.core.agent_llm_config import rejected_destination_note_stamp
+
+    return rejected_destination_note_stamp("http://refused.example")
+
+
+def test_ending_a_hold_folds_a_pending_destination_note_into_the_end_note():
+    """The end note used to replace whatever was waiting, so the model was told
+    it left the fallback but never that its endpoint had been refused (and the
+    refusal memo then blocked a re-notice). One slot, both facts, oldest first."""
+    from nymeria.core.agent_llm_config import end_active_fallback_in_place
+
+    destination = _destination_note()
+    tc = ThreadConfig(
+        thread_id=THREAD,
+        rejected_llm_base_url="http://refused.example",
+        pending_fallback_note=destination,
+        active_llm_fallback=_hold(),
+    )
+    settings = SimpleNamespace(llm_provider=GLOBAL_PROVIDER, llm_model=GLOBAL_MODEL)
+
+    ended = end_active_fallback_in_place(tc, reason="expired", settings=settings)
+
+    assert ended is not None and tc.active_llm_fallback is None
+    note = _end_note(tc)
+    assert note["reason"] == "expired"
+    assert note["kind"] == "transport"
+    assert note["text"].startswith(destination["text"] + "\n\n")
+    assert HELD_MODEL in note["text"].split("\n\n", 1)[1]
+    assert note["merged_from"] == [destination]  # kept in full: history and restore need it
+    assert tc.rejected_llm_base_url == "http://refused.example"  # the memo stays truthful
+
+
+def test_ending_a_hold_replaces_a_stale_end_note_but_carries_what_it_folded():
+    from nymeria.core.agent_llm_config import compose_pending_note, end_active_fallback_in_place
+
+    stale = nodes_module.fallback_note_stamp(
+        {"from_model": "x", "to_model": "y", "reason": "expired"}, kind="transport", phase="end"
+    )
+    tc = ThreadConfig(thread_id=THREAD, pending_fallback_note=stale, active_llm_fallback=_hold())
+    settings = SimpleNamespace(llm_provider=GLOBAL_PROVIDER, llm_model=GLOBAL_MODEL)
+
+    end_active_fallback_in_place(tc, reason="reverted", settings=settings)
+
+    note = _end_note(tc)
+    assert note["reason"] == "reverted"
+    assert "merged_from" not in note
+    assert stale["text"] not in note["text"]
+
+    # A stale end note that had itself folded a destination notice: the end
+    # part goes, the destination fact rides on.
+    destination = _destination_note()
+    tc = ThreadConfig(
+        thread_id=THREAD,
+        pending_fallback_note=compose_pending_note(destination, stale),
+        active_llm_fallback=_hold(),
+    )
+    end_active_fallback_in_place(tc, reason="reverted", settings=settings)
+    note = _end_note(tc)
+    assert note["merged_from"] == [destination]
+    assert note["text"].startswith(destination["text"] + "\n\n")
+    assert stale["text"] not in note["text"]
+
+
+def test_a_composed_note_is_one_suffix_that_history_strips_whole():
+    """History strips ONE suffix per message: the merged text must be that
+    suffix in full, or the destination half would leak into the bubble."""
+    from nymeria.core.agent_history import strip_fallback_note
+    from nymeria.core.agent_llm_config import end_active_fallback_in_place
+
+    destination = _destination_note()
+    tc = ThreadConfig(thread_id=THREAD, pending_fallback_note=destination, active_llm_fallback=_hold())
+    end_active_fallback_in_place(
+        tc, reason="expired", settings=SimpleNamespace(llm_provider=GLOBAL_PROVIDER, llm_model=GLOBAL_MODEL)
+    )
+    note = _end_note(tc)
+
+    msg = nodes_module.append_fallback_note(HumanMessage(content="hello there"), note)
+
+    # Both facts are in the appended text, and the strip removes all of it.
+    assert destination["text"] in msg.content
+    assert HELD_MODEL in msg.content
+    assert strip_fallback_note(msg, msg.content) == "hello there"
