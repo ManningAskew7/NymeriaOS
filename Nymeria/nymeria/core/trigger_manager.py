@@ -11,6 +11,7 @@ in ``data_dir/triggers/``.
 import inspect
 import json
 import logging
+import re
 import threading
 import time as _time
 import uuid
@@ -40,6 +41,20 @@ if TYPE_CHECKING:
     from .turn_executor import TurnExecutor
 
 logger = logging.getLogger(__name__)
+
+# The thread a trigger mints for itself when created without one (add_trigger
+# and the _load backfill both write ``f"trigger-{uuid.uuid4()}"``). Deleting
+# such a trigger deletes this thread (#504), so the match is the exact minted
+# shape, never a bare ``trigger-`` prefix: a user is free to name a thread
+# ``trigger-testing`` and bind a trigger to it, and that thread is theirs.
+OWNED_TRIGGER_THREAD_RE = re.compile(
+    r"^trigger-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+
+
+def is_owned_trigger_thread(thread_id: Optional[str]) -> bool:
+    """True when ``thread_id`` has the shape a trigger mints for itself."""
+    return bool(thread_id) and OWNED_TRIGGER_THREAD_RE.match(thread_id or "") is not None
 
 # Thread-safe locks keyed by user_id
 _trigger_locks = KeyedRLockMap()

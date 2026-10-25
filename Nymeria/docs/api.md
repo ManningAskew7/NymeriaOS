@@ -5184,6 +5184,24 @@ DELETE /triggers/{trigger_id}
 Authorization: Bearer <token>
 ```
 
+Returns 200 with what was removed (404 for an unknown trigger):
+
+```json
+{
+  "status": "ok",
+  "trigger_id": "a1b2c3d4",
+  "deleted": true,
+  "thread_id": "trigger-7f3e...",
+  "owned_thread": true,
+  "thread_deleted": true,
+  "thread_note": null,
+  "executions_deleted": 12,
+  "thread_deletion": {"status": "ok", "thread_id": "trigger-7f3e...", "deleted": {"todos_deleted": 2, "...": 0}, "warnings": []}
+}
+```
+
+The trigger row and its execution history always go. A trigger created without a `thread_id` owns the throwaway thread the server minted for it (exactly `trigger-<uuid4>`; a thread a user named `trigger-something` is theirs, not owned), and that thread goes with it through the same cascade as `DELETE /threads/{id}` (TODOs its `create_todo` fires filed there, schedule rows, checkpoints, metadata, config; a running turn on it is stopped) and a `thread_deleted` sync event is published (#504). A trigger BOUND to a real thread (given at create time or by a later re-point) leaves that thread alone: `owned_thread` is false. A minted thread that another trigger still runs on (a re-point can share one) is likewise reported as not owned by this trigger, with `thread_note` naming the other trigger ids; the last one out takes the thread. When the thread is owned but kept, `thread_deleted` is false and `thread_note` says why: the delete was issued from inside that thread's own turn (an agent deleting the trigger of the thread it runs in), or the thread could not be locked in time (run the delete again, or `DELETE /threads/{id}`; the thread shows as a recovered thread in the default `GET /threads` listing meanwhile). The route returned 204 with no body before 2026-10-25.
+
 ### Test Trigger (Dry Run)
 
 ```http

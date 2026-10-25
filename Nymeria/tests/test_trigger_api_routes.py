@@ -190,7 +190,7 @@ def test_patch_repoint_is_gated_by_the_same_thread_access_check_as_create(
     assert stored.thread_id == "thread-mine"  # unmoved
 
 
-def test_deleting_a_repointed_trigger_keeps_the_bound_thread_metadata(
+def test_deleting_a_repointed_trigger_keeps_the_bound_thread(
     tmp_path: Path, api_client_builder, monkeypatch
 ):
     """#266 made re-pointing the RECOMMENDED repair, which walked into a
@@ -198,31 +198,35 @@ def test_deleting_a_repointed_trigger_keeps_the_bound_thread_metadata(
     unconditionally, so deleting a trigger you had re-pointed onto a real
     chat thread stripped that thread's title/platform/pin row.
 
-    Cleanup now applies only to the throwaway `trigger-<uuid>` thread the
-    trigger made for itself.
+    Thread cleanup applies only to the throwaway `trigger-<uuid>` thread the
+    trigger made for itself (the owned half, now the full cascade, is pinned
+    in test_trigger_deletion.py); a bound thread is never touched, and the
+    200 body says so.
     """
-    deleted: list[str] = []
+    touched: list[str] = []
 
     client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
-    # The app's agent is the FakeAgent built in _client; swap its metadata
-    # manager for one that records deletions.
     _agent.thread_metadata_manager = SimpleNamespace(
         upsert_thread=lambda *a, **kw: None,
-        delete_thread=lambda user_id, thread_id: deleted.append(thread_id),
+        delete_thread=lambda user_id, thread_id: touched.append(thread_id),
+        delete_thread_globally=lambda thread_id: touched.append(thread_id),
     )
 
     _insert_trigger(tmp_path, trigger_id="bound", thread_id="telegram_12345")
-    _insert_trigger(tmp_path, trigger_id="own", thread_id="trigger-abc-123")
 
+    response = client.delete("/triggers/bound", headers=api_client_builder.auth(token))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["trigger_id"] == "bound" and body["deleted"] is True
+    assert body["thread_id"] == "telegram_12345"
+    assert body["owned_thread"] is False and body["thread_deleted"] is False
+    assert body["thread_note"] is None
+    assert touched == []  # a thread the trigger did not own is left alone
+    assert TriggerManager(tmp_path).get_trigger("owner", "bound") is None
     assert client.delete(
         "/triggers/bound", headers=api_client_builder.auth(token)
-    ).status_code == 204
-    assert deleted == []  # a thread the trigger did not own is left alone
-
-    assert client.delete(
-        "/triggers/own", headers=api_client_builder.auth(token)
-    ).status_code == 204
-    assert deleted == ["trigger-abc-123"]  # its own throwaway thread still goes
+    ).status_code == 404
 
 
 def test_patch_rejects_an_empty_thread_id(

@@ -5338,11 +5338,34 @@ class _CommandExecutor(
         return command_success(f"{action} trigger `{trigger_id}`.")
 
     async def _cmd_triggers_delete(self, bound: BoundArgs) -> str | CommandOutput:
+        from .trigger_deletion import delete_trigger_with_owned_thread
+
         trigger_id = str(bound.get("trigger_id") or "")
         manager = self._trigger_manager()
-        if not manager.delete_trigger(self.user_id, trigger_id):
+        # The cascade behind an owned thread takes the thread lock: off-loop.
+        result = await asyncio.to_thread(
+            delete_trigger_with_owned_thread,
+            self._agent(),
+            get_settings(),
+            manager,
+            self.user_id,
+            trigger_id,
+            # A user's client thread is a viewing context, not a running turn;
+            # only an agent-run command executes inside the thread's turn.
+            calling_thread_ids=(
+                {self.thread_id} if self.actor == "agent" and self.thread_id else None
+            ),
+        )
+        if result is None:
             return command_error(f"Trigger '{trigger_id}' not found.")
-        manager.delete_executions_for_triggers(self.user_id, [trigger_id])
+        if result.thread_deleted:
+            todos = result.todos_deleted
+            return command_success(
+                f"Deleted trigger `{trigger_id}` with its own thread "
+                f"`{result.thread_id}` ({todos} TODO{'s' if todos != 1 else ''} removed)."
+            )
+        if result.thread_note:
+            return command_success(f"Deleted trigger `{trigger_id}`. {result.thread_note}")
         return command_success(f"Deleted trigger `{trigger_id}`.")
 
     async def _cmd_triggers_history(self, bound: BoundArgs) -> str:

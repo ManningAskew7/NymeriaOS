@@ -677,34 +677,38 @@ def create_trigger_router(
             raise HTTPException(status_code=404, detail="Trigger not found")
         return TriggerResponse.from_definition(trigger)
 
-    @router.delete("/{trigger_id}", status_code=204)
+    @router.delete("/{trigger_id}")
     async def delete_trigger(
         trigger_id: str,
+        http_request: Request,
         user_id: str = Query(default="default"),
         user: AuthenticatedUser = Depends(verify_api_key_fn),
     ):
-        """Delete a trigger and clean up its thread metadata."""
-        user_id = user.id  # Override any client-claimed ?user_id=
-        manager = _get_manager()
-        trigger = manager.get_trigger(user_id, trigger_id)
-        ok = manager.delete_trigger(user_id, trigger_id)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Trigger not found")
+        """Delete a trigger; a thread it made for itself goes with it.
 
-        # Clean up orphaned thread metadata, but ONLY for the throwaway
-        # thread this trigger created for itself. A trigger can be BOUND to
-        # a thread it does not own, at create time and (since #266) by
-        # re-pointing, and #266's own guidance is to re-point before
-        # deleting the old thread: deleting the trigger afterwards would
-        # then strip the title/platform/pin row off a real chat thread that
-        # outlives it.
-        owns_thread = bool(trigger and trigger.thread_id.startswith("trigger-"))
-        if trigger and trigger.thread_id and owns_thread:
-            try:
-                agent = get_agent_fn()
-                agent.thread_metadata_manager.delete_thread(user_id, trigger.thread_id)
-            except Exception:
-                logger.warning("Failed to clean up orphaned trigger thread metadata", exc_info=True)
+        A trigger BOUND to a thread it does not own (at create time, or by
+        a #266 re-point) leaves that thread alone. The throwaway
+        ``trigger-<uuid>`` thread goes through the full thread-deletion
+        cascade (TODOs and schedule rows included, #504); the body says
+        what happened. Synchronous cascade, so it runs off the event loop.
+        """
+        from starlette.concurrency import run_in_threadpool
+
+        from ..core.trigger_deletion import delete_trigger_with_owned_thread
+
+        user_id = user.id  # Override any client-claimed ?user_id=
+        result = await run_in_threadpool(
+            delete_trigger_with_owned_thread,
+            get_agent_fn(),
+            get_settings(),
+            _get_manager(),
+            user_id,
+            trigger_id,
+            origin_client_id=http_request.headers.get("x-nymeria-client-id", ""),
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="Trigger not found")
+        return result.model_dump()
 
     @router.get("/{trigger_id}/executions")
     async def get_trigger_executions(

@@ -58,6 +58,9 @@ class _FakeTriggerManager:
     def get_triggers(self, user_id: str) -> list[SimpleNamespace]:
         return list(self.store.get(user_id, {}).values())
 
+    def get_trigger(self, user_id: str, trigger_id: str) -> SimpleNamespace | None:
+        return self.store.get(user_id, {}).get(trigger_id)
+
     def update_trigger(self, user_id: str, trigger_id: str, **kwargs) -> bool:
         triggers = self.store.get(user_id, {})
         trigger = triggers.get(trigger_id)

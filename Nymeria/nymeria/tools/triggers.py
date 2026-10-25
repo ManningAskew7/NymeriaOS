@@ -22,7 +22,7 @@ from ..core.trigger_manager import (
     describe_resume,
     summarize_event,
 )
-from .utils import get_effective_thread_id, get_user_id
+from .utils import get_effective_thread_id, get_thread_id_or_none, get_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -462,21 +462,40 @@ def _trigger_delete(
     *,
     config: Annotated[RunnableConfig, InjectedToolArg],
 ) -> str:
-    """Delete a trigger permanently.
+    """Delete a trigger permanently, with the thread it made for itself.
 
     Args:
         trigger_id: The 8-char trigger ID to delete.
 
     Returns:
-        Success or error message.
+        Success or error message. A trigger that owns its ``trigger-<uuid>``
+        thread takes that thread with it (TODOs included, #504); a bound
+        thread is left alone. The message says which.
     """
+    from ..config import get_settings
+    from ..core.agent import get_current_agent
+    from ..core.trigger_deletion import delete_trigger_with_owned_thread
+
     user_id = get_user_id(config)
     manager = _get_trigger_manager()
+    agent = get_current_agent()
+    # The turn making this call: its own thread, plus the parent a dream
+    # shadow turn acts for (the thread-scoped tools' retarget), so a dream
+    # cannot cascade its parent out from under its own running shadow.
+    calling = {get_thread_id_or_none(config), get_effective_thread_id(config, agent)}
+    calling.discard(None)
 
-    ok = manager.delete_trigger(user_id, trigger_id)
-    if ok:
-        return f"[Success]: Trigger {trigger_id} deleted."
-    return f"[Error]: Trigger '{trigger_id}' not found."
+    result = delete_trigger_with_owned_thread(
+        agent,
+        get_settings(),
+        manager,
+        user_id,
+        trigger_id,
+        calling_thread_ids={t for t in calling if t},
+    )
+    if result is None:
+        return f"[Error]: Trigger '{trigger_id}' not found."
+    return f"[Success]: {result.summary()}"
 
 
 def _trigger_inspect(
@@ -769,9 +788,10 @@ def trigger_config(
     """Create, update, delete, or resume event triggers.
 
     Use action="create" for a new trigger, action="update" to change one,
-    action="delete" to remove one, and action="resume" to restart one that
-    was auto-paused after repeated failures. Events whose action failed are
-    kept and retried; action="discard_failed" drops them. Triggers auto-bind
+    action="delete" to remove one (a thread it made for itself goes with it),
+    and action="resume" to restart one that was auto-paused after repeated
+    failures. Failed events are kept and retried; action="discard_failed"
+    drops them. Triggers auto-bind
     to the current thread. trigger_info(action="sources") lists each source's
     config fields and template variables.
 

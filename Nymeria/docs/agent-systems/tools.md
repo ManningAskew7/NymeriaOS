@@ -2006,7 +2006,7 @@ trigger_config(
 **Actions:**
 - `create`  -  Create a new trigger, bound to the current thread.
 - `update`  -  Patch an existing trigger's display name, enabled state, source/action config, cooldown, or conditions.
-- `delete`  -  Delete a trigger permanently.
+- `delete`  -  Delete a trigger permanently. A trigger that owns the `trigger-<uuid4>` thread minted for it takes that thread with it (TODOs included, the full thread cascade); a bound thread is left alone, as is the thread the calling turn runs in; the result line says which (#504).
 
 **Parameters:**
 - `action` (`str`): `"create"`, `"update"`, or `"delete"`
