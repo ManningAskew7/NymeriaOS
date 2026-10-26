@@ -2597,6 +2597,12 @@ def test_skill_kit_reload_notice_dynamic_when_no_legacy_reload(monkeypatch):
     )
     assert emit_command is False
     assert "callable on the next model step" in notice
+    # #415: the kit notice no longer repeats the bind's batch-wide claim that
+    # earlier turns never had the tools; the per-tool history lives in the
+    # binding block it points at.
+    assert "NOT bound before" not in notice and "did not have access" not in notice
+    assert "re-bound after a TTL lapse" in notice
+    assert "binding-result block above" in notice
 
 
 # ----- _bind_skill_kit_tools -----

@@ -6,9 +6,11 @@ because the agent parses the reload sentinels, and the ``ToolBindingResult``
 fields gate downstream callers.
 
 NOTE: several expected strings below are VERBATIM captures of the live function
-output, including a pre-existing em dash and a Unicode arrow (``→``) in the
-dynamic-binding notice that originate in ``tool_search.py``. Do not "clean them
-up" -- the whole point of this file is to detect any change to that output.
+output, including a Unicode arrow (``→``) in the dynamic-binding notice that
+originates in ``tool_search.py``. Do not "clean it up": the whole point of this
+file is to detect any change to that output. (#415 replaced the notice's
+batch-wide "earlier turns never had these" claim with per-tool history lines;
+``_dynamic_notice`` builds the new text group by group.)
 """
 
 from __future__ import annotations
@@ -21,12 +23,14 @@ from types import SimpleNamespace
 import pytest
 
 from nymeria.core.agent import NymeriaAgent, set_current_agent
+from nymeria.core.agent_tools import expiry_clock
 from nymeria.core.thread_config import (
+    ExpiredToolEntry,
     TemporaryToolEntry,
     ThreadConfig,
     ThreadConfigManager,
 )
-from nymeria.tools import SEED_TOOLS
+from nymeria.tools import CATALOG_TOOLS, SEED_TOOLS
 from nymeria.tools.tool_search import bind_tools_for_thread, thread_tool_reachability
 
 # The package re-exports a ``tool_search`` StructuredTool that shadows the
@@ -94,20 +98,53 @@ def _agent(tmp_path: Path, **kw) -> _FakeAgent:
     return agent
 
 
-def _dynamic_notice(prior: int, new: int) -> str:
-    """Verbatim dynamic-binding notice (em dash + arrow are from the source)."""
+def _dynamic_notice(
+    prior: int,
+    new: int,
+    *,
+    fresh: tuple[str, ...] = (),
+    re_enabled: tuple[str, ...] = (),
+    relapsed: tuple[str, ...] = (),
+    disabled_then_lapsed: tuple[str, ...] = (),
+) -> str:
+    """Verbatim dynamic-binding notice (the arrow is from the source). The
+    history lines come in a fixed order: re-bound after a lapse (each entry
+    pre-rendered as ``name (detail)``), re-enabled, new to the thread."""
     delta = new - prior
     suffix = f" (+{delta} new binding)." if delta > 0 else "."
+
+    def _it(names: tuple[str, ...]) -> str:
+        return "it" if len(names) == 1 else "them"
+
+    history = ""
+    if relapsed:
+        history += (
+            f"Re-bound after a TTL lapse: {', '.join(relapsed)}; earlier turns had "
+            f"{_it(relapsed)} until then.\n"
+        )
+    if disabled_then_lapsed:
+        history += (
+            f"Re-enabled and re-bound after a TTL lapse: {', '.join(disabled_then_lapsed)}; "
+            f"{_it(disabled_then_lapsed)} sat in this thread's disabled list before the "
+            f"lapse, so earlier turns had {_it(disabled_then_lapsed)} only until the disable.\n"
+        )
+    if re_enabled:
+        history += (
+            f"Re-enabled: {', '.join(re_enabled)} (was in this thread's disabled "
+            f"list, so recent turns could not call {_it(re_enabled)}).\n"
+        )
+    if fresh:
+        history += (
+            f"New to this thread: {', '.join(fresh)} (not in its tool list before "
+            f"this call; earlier turns did not have {_it(fresh)}).\n"
+        )
     return (
         "[Tools bound; callable on the next model step]\n"
-        "These tool(s) were NOT in your bound list before this call — "
-        "earlier turns of this conversation did not have access to them. "
-        "They become callable immediately after this tool result without "
-        "a graph rebuild or resume.\n"
-        f"Your bound list: {prior} → {new} tool(s)"
+        + history
+        + f"Your bound list: {prior} → {new} tool(s)"
         + suffix
-        + " Trust this result over any assumption about earlier-turn "
-        "availability; do not second-guess this as a redundant enable."
+        + " Callable immediately after this tool result, without a graph "
+        "rebuild or resume; no further enable is needed."
     )
 
 
@@ -223,7 +260,7 @@ def test_newly_added_dynamic_bound_message(tmp_path):
         _header(requested=1, newly=1, refreshed=0, promoted=0, undisabled=0,
                 noop=0, ttl_desc="2h")
         + "\n  Newly loaded: memory_clear_all\n\n"
-        + _dynamic_notice(_SEED_COUNT, _SEED_COUNT + 1)
+        + _dynamic_notice(_SEED_COUNT, _SEED_COUNT + 1, fresh=("memory_clear_all",))
     )
     assert r.text == expected
     # dynamic mode does NOT queue a legacy reload
@@ -340,7 +377,7 @@ def test_un_disabled_bucket(tmp_path):
         _header(requested=1, newly=0, refreshed=0, promoted=0, undisabled=1,
                 noop=0, ttl_desc="2h")
         + "\n  Un-disabled (removed from disabled list): memory_clear_all\n\n"
-        + _dynamic_notice(_SEED_COUNT, _SEED_COUNT + 1)
+        + _dynamic_notice(_SEED_COUNT, _SEED_COUNT + 1, re_enabled=("memory_clear_all",))
     )
     assert r.text == expected
     tc = agent.thread_config_manager.get_config("thread-a")
@@ -374,7 +411,7 @@ def test_mixed_valid_and_invalid_dynamic(tmp_path):
                 noop=0, ttl_desc="2h")
         + "\n  Newly loaded: memory_clear_all"
         + "\n[Not found]: definitely_not_a_real_tool_xyz\n\n"
-        + _dynamic_notice(_SEED_COUNT, _SEED_COUNT + 1)
+        + _dynamic_notice(_SEED_COUNT, _SEED_COUNT + 1, fresh=("memory_clear_all",))
     )
     assert r.text == expected
 
@@ -569,3 +606,149 @@ def test_reachability_disabled_wins_over_preserved_entries(tmp_path):
     }
     agent.thread_config_manager.save_config(tc)
     assert thread_tool_reachability("tool_invoke", "thread-a", "u") == "disabled"
+
+
+# ---------------------------------------------------------------------------
+# #415: the dynamic notice tells the truth about a tool's history
+# ---------------------------------------------------------------------------
+
+
+def _lapse_record(*, kit: str | None, ttl_seconds: int = 3600, expired_ago: int = 600) -> ExpiredToolEntry:
+    expired_at = datetime.now(timezone.utc) - timedelta(seconds=expired_ago)
+    return ExpiredToolEntry(
+        expired_at=expired_at,
+        enabled_at=expired_at - timedelta(seconds=ttl_seconds),
+        source="skill_kit" if kit else "tool_manage",
+        kit=kit,
+    )
+
+
+def test_rebind_after_a_lapse_names_the_lapse_not_a_missing_history(tmp_path):
+    """The old notice said earlier turns never had the tool and told the model
+    to trust that over its own memory. A lapsed tool WAS there until it lapsed:
+    the bind now says so, with the clock and the kit window the expiry notice
+    itself uses, and still clears the record."""
+    agent = _agent(tmp_path, dynamic=True)
+    record = _lapse_record(kit="tool-management", ttl_seconds=3600)
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="thread-a", expired_tools={"memory_clear_all": record})
+    )
+
+    r = bind_tools_for_thread(["memory_clear_all"], "", "thread-a", "u", ttl="2h")
+
+    assert r.ok is True and r.reload_tools == ["memory_clear_all"]
+    detail = f"lapsed at {expiry_clock(record.expired_at)}, Skill Kit tool-management's 1h window"
+    expected = (
+        _header(requested=1, newly=1, refreshed=0, promoted=0, undisabled=0,
+                noop=0, ttl_desc="2h")
+        + "\n  Newly loaded: memory_clear_all\n\n"
+        + _dynamic_notice(
+            _SEED_COUNT, _SEED_COUNT + 1, relapsed=(f"memory_clear_all ({detail})",)
+        )
+    )
+    assert r.text == expected
+    assert "did not have" not in r.text and "Trust this result" not in r.text
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert tc is not None and tc.expired_tools == {}  # the record still goes with the bind
+
+
+def test_disabled_then_lapsed_tool_is_not_told_earlier_turns_had_it_until_the_lapse(tmp_path):
+    """A tool disabled in this thread and later evicted by its TTL was callable
+    only until the disable, not "until then" (the lapse): the bind names both
+    facts in one line and never the bare lapse line or the bare re-enable line."""
+    agent = _agent(tmp_path, dynamic=True)
+    record = _lapse_record(kit="tool-management", ttl_seconds=3600)
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="thread-a",
+            disabled_tools=["memory_clear_all"],
+            expired_tools={"memory_clear_all": record},
+        )
+    )
+
+    r = bind_tools_for_thread(["memory_clear_all"], "", "thread-a", "u", ttl="2h")
+
+    assert r.ok is True and r.reload_tools == ["memory_clear_all"]
+    detail = f"lapsed at {expiry_clock(record.expired_at)}, Skill Kit tool-management's 1h window"
+    assert (
+        f"Re-enabled and re-bound after a TTL lapse: memory_clear_all ({detail}); it sat "
+        "in this thread's disabled list before the lapse, so earlier turns had it only "
+        "until the disable."
+    ) in r.text
+    assert "earlier turns had it until then" not in r.text
+    assert "Re-enabled: memory_clear_all" not in r.text
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert tc is not None and tc.expired_tools == {} and tc.disabled_tools == []
+
+
+def test_direct_bind_lapse_names_the_window_without_a_kit(tmp_path):
+    agent = _agent(tmp_path, dynamic=True)
+    record = _lapse_record(kit=None, ttl_seconds=1800)
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="thread-a", expired_tools={"memory_clear_all": record})
+    )
+
+    r = bind_tools_for_thread(["memory_clear_all"], "", "thread-a", "u", ttl="2h")
+
+    assert (
+        f"Re-bound after a TTL lapse: memory_clear_all (lapsed at "
+        f"{expiry_clock(record.expired_at)}, 30m window); earlier turns had it until then."
+    ) in r.text
+
+
+def test_mixed_batch_reports_each_tool_in_its_own_history_group(tmp_path):
+    """One lapsed, one disabled, one genuinely new: three lines, in that order,
+    and only the new one may be said to have been absent from earlier turns."""
+    # Three optional catalog tools (none in the fake agent's default set).
+    seed_names = {t.name for t in SEED_TOOLS}
+    lapsed_tool, disabled_tool, fresh_tool = "memory_clear_all", "web_search_ddgs", "calculator"
+    assert {lapsed_tool, disabled_tool, fresh_tool} <= set(CATALOG_TOOLS) - seed_names
+    agent = _agent(tmp_path, dynamic=True)
+    record = _lapse_record(kit="memory-kit", ttl_seconds=7200)
+    agent.thread_config_manager.save_config(
+        ThreadConfig(
+            thread_id="thread-a",
+            disabled_tools=[disabled_tool],
+            expired_tools={lapsed_tool: record},
+        )
+    )
+
+    r = bind_tools_for_thread([fresh_tool, disabled_tool, lapsed_tool], "", "thread-a", "u", ttl="2h")
+
+    assert r.ok is True
+    detail = f"lapsed at {expiry_clock(record.expired_at)}, Skill Kit memory-kit's 2h window"
+    notice = _dynamic_notice(
+        _SEED_COUNT, _SEED_COUNT + 3,
+        relapsed=(f"{lapsed_tool} ({detail})",),
+        re_enabled=(disabled_tool,),
+        fresh=(fresh_tool,),
+    )
+    assert r.text.endswith(notice)
+    assert r.text.count("earlier turns") == 2  # the lapse line and the new line, never the re-enable
+
+
+def test_search_marks_a_default_bound_tool_as_enabled(monkeypatch):
+    """Adjacent #415 gap: default-bound tools carried no marker, so next to an
+    [ENABLED permanent] neighbour they read as unbound."""
+    from nymeria.core.tool_search_index import ToolSearchResponse, ToolSearchResult
+
+    def _result(name: str, status: str) -> ToolSearchResult:
+        return ToolSearchResult(
+            name=name, description="d", category="memory", security_level="safe",
+            tool_type="catalog", is_default=status == "default_enabled", status=status,
+            score=1.0, enable_hint="hint",
+        )
+
+    response = ToolSearchResponse(
+        query="q", mode="keyword", warning=None,
+        results=[_result("memory_a", "default_enabled"), _result("memory_b", "enabled_permanent"), _result("memory_c", "available")],
+    )
+    # `_search` imports search_tools function-locally from the index module.
+    monkeypatch.setattr("nymeria.core.tool_search_index.search_tools", lambda *a, **kw: response)
+
+    text = tool_search_module._search("q", "", "thread-a", include_status=True)
+
+    assert "  memory_a (memory, safe) [ENABLED default]\n" in text
+    assert "  memory_b (memory, safe) [ENABLED permanent]\n" in text
+    assert "  memory_c (memory, safe)\n" in text
+

@@ -44,7 +44,7 @@ from ..core.tool_reload import should_emit_reload_command, tool_reload_command
 from .utils import caller_role, get_thread_id, get_user_id
 
 if TYPE_CHECKING:
-    from ..core.thread_config import TemporaryToolEntry, ThreadConfig
+    from ..core.thread_config import ExpiredToolEntry, TemporaryToolEntry, ThreadConfig
 
 logger = logging.getLogger(__name__)
 
@@ -352,6 +352,10 @@ def _search(
                 status = " [ENABLED permanent]"
             elif c.status.startswith("enabled_ttl:"):
                 status = f" [ENABLED {c.status.split(':', 1)[1]}]"
+            elif c.status == "default_enabled":
+                # A default-bound tool is bound; without a marker it read as
+                # unbound next to its [ENABLED] neighbours (#415, adjacent).
+                status = " [ENABLED default]"
         lines.append(
             f"  {c.name} ({c.category}, {c.security_level}){status}"
             f"\n    {c.description}"
@@ -674,8 +678,14 @@ def _format_binding_result(
     ttl_key: str,
     ttl_seconds: Optional[int],
     credential_nudges: Optional[List[str]] = None,
+    lapsed: Optional[Dict[str, "ExpiredToolEntry"]] = None,
 ) -> str:
-    """Render the agent-facing success text for a completed binding."""
+    """Render the agent-facing success text for a completed binding.
+
+    ``lapsed`` maps a requested name to the ``ExpiredToolEntry`` the bind
+    found (and cleared) for it: the dynamic notice uses it to say a tool was
+    RE-BOUND after a TTL lapse rather than new to the thread (#415).
+    """
     newly_added = binding.newly_added
     refreshed = binding.refreshed
     promoted = binding.promoted
@@ -740,18 +750,19 @@ def _format_binding_result(
         )
     elif reload_tools and not cap_hit:
         # Dynamic-binding mode: the model node will rebind on its next step,
-        # and SafeToolNode can resolve post-build tools before dispatch.
+        # and SafeToolNode can resolve post-build tools before dispatch. The
+        # history is per tool (#415): a tool re-bound after a TTL lapse or a
+        # disable WAS available in earlier turns, and the old batch-wide
+        # "earlier turns never had these, trust this over your memory" copy
+        # made the model disown work it had done with them.
         delta = new_count - prior_count
         lines.append(
             "[Tools bound; callable on the next model step]\n"
-            "These tool(s) were NOT in your bound list before this call — "
-            "earlier turns of this conversation did not have access to them. "
-            "They become callable immediately after this tool result without "
-            "a graph rebuild or resume.\n"
-            f"Your bound list: {prior_count} → {new_count} tool(s)"
+            + _binding_history_lines(reload_tools, un_disabled, lapsed or {})
+            + f"Your bound list: {prior_count} → {new_count} tool(s)"
             + (f" (+{delta} new binding)." if delta > 0 else ".")
-            + " Trust this result over any assumption about earlier-turn "
-            "availability; do not second-guess this as a redundant enable."
+            + " Callable immediately after this tool result, without a graph "
+            "rebuild or resume; no further enable is needed."
         )
     elif reload_tools and cap_hit:
         lines.append(
@@ -765,6 +776,68 @@ def _format_binding_result(
     else:
         lines.append("No binding changes; nothing to reload.")
     return "\n".join(lines)
+
+
+def _lapse_detail(record: "ExpiredToolEntry") -> str:
+    """``"lapsed at 05:00 PM, Skill Kit web's 2h window"`` for one expiry record
+    (the clock and window helpers are the expiry notice's, so the two agree)."""
+    from ..core.agent_tools import expiry_clock, expiry_ttl_text
+
+    detail = f"lapsed at {expiry_clock(record.expired_at)}"
+    ttl = expiry_ttl_text(record)
+    kit = record.kit
+    if kit:
+        detail += f", Skill Kit {kit}'s {ttl + ' ' if ttl else ''}window"
+    elif ttl:
+        detail += f", {ttl} window"
+    return detail
+
+
+def _binding_history_lines(
+    reload_tools: List[str], un_disabled: List[str], lapsed: Dict[str, "ExpiredToolEntry"]
+) -> str:
+    """One line per history group for the tools a dynamic bind just added:
+    re-bound after a TTL lapse (earlier turns had them), re-enabled AND
+    re-bound (disabled here, then lapsed: earlier turns had them only until
+    the disable), re-enabled (they sat in this thread's disabled list), new
+    to the thread (never bound here). Only the last group may say earlier
+    turns did not have the tool."""
+    disabled_then_lapsed = sorted(n for n in un_disabled if n in lapsed)
+    relapsed = sorted(n for n in reload_tools if n in lapsed and n not in un_disabled)
+    re_enabled = sorted(n for n in un_disabled if n not in lapsed)
+    fresh = sorted(n for n in reload_tools if n not in lapsed and n not in un_disabled)
+
+    def _it(names: List[str]) -> str:
+        return "it" if len(names) == 1 else "them"
+
+    out = ""
+    if relapsed:
+        named = ", ".join(f"{n} ({_lapse_detail(lapsed[n])})" for n in relapsed)
+        out += (
+            f"Re-bound after a TTL lapse: {named}; earlier turns had "
+            f"{_it(relapsed)} until then.\n"
+        )
+    if disabled_then_lapsed:
+        named = ", ".join(
+            f"{n} ({_lapse_detail(lapsed[n])})" for n in disabled_then_lapsed
+        )
+        out += (
+            f"Re-enabled and re-bound after a TTL lapse: {named}; "
+            f"{_it(disabled_then_lapsed)} sat in this thread's disabled list "
+            f"before the lapse, so earlier turns had {_it(disabled_then_lapsed)} "
+            "only until the disable.\n"
+        )
+    if re_enabled:
+        out += (
+            f"Re-enabled: {', '.join(re_enabled)} (was in this thread's disabled "
+            f"list, so recent turns could not call {_it(re_enabled)}).\n"
+        )
+    if fresh:
+        out += (
+            f"New to this thread: {', '.join(fresh)} (not in its tool list before "
+            f"this call; earlier turns did not have {_it(fresh)}).\n"
+        )
+    return out
 
 
 def _credential_nudges(tool_names: List[str], user_id: str) -> List[str]:
@@ -993,8 +1066,12 @@ def bind_tools_for_thread(
     tc.disabled_tools = sorted(delta.new_disabled)
     tc.temporary_tools = delta.new_temporary
     # A bound tool has no lapse to report: its expiry record (the notice and
-    # refusal source) goes with the bind, whatever path bound it.
+    # refusal source) goes with the bind, whatever path bound it. Read first:
+    # the result text says "re-bound after a lapse" from it (#415), and in
+    # dynamic mode an eviction in this same step leaves the mid-turn notice
+    # nothing, so the bind result may be the only place the lapse is named.
     original_expired = dict(getattr(tc, "expired_tools", None) or {})
+    lapsed = {name: rec for name, rec in original_expired.items() if name in valid}
     tc.expired_tools = {
         name: rec for name, rec in original_expired.items() if name not in valid
     }
@@ -1057,6 +1134,7 @@ def bind_tools_for_thread(
         warnings=warnings,
         ttl_key=ttl_key,
         ttl_seconds=ttl_seconds,
+        lapsed=lapsed,
         credential_nudges=_credential_nudges(
             sorted(set(delta.newly_added) | set(delta.un_disabled)), user_id
         ),

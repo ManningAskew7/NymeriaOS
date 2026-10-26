@@ -1196,13 +1196,11 @@ def _skill_kit_reload_notice(
     return (
         "\n\n---\n"
         "[Skill Kit tools bound; callable on the next model step]\n"
-        "These tools were NOT bound before this Skill Kit activation: "
-        "earlier turns of this conversation did not have access to them. "
-        "They become callable immediately after this tool result without "
-        "a graph rebuild or resume. "
-        "See the binding-result block above for the exact bound-list "
-        "delta; trust those counts over any assumption that the tools "
-        "were already available.",
+        "This activation bound the kit's tools; the binding-result block "
+        "above says for each whether it is new to this thread, re-enabled, "
+        "or re-bound after a TTL lapse (earlier turns had it until then), "
+        "and gives the bound-list delta. They become callable immediately "
+        "after this tool result without a graph rebuild or resume.",
         False,
     )
 
