@@ -434,6 +434,14 @@ A **Stop** button (inline keyboard) appears on the first message during streamin
 Stop buttons are backed by short-lived opaque tokens and can only be used from
 the same Telegram chat by the linked Nymeria user who started that stream.
 
+Buttons and commands work while a turn is streaming: the bot handles every
+Telegram update as its own task (since 2026-10-26), so the Stop button,
+`/stop`, `/fallback`, `/hook` and any backend-answered command are processed
+mid-turn, and a model-swap consent prompt parked on your own turn can be
+answered before its window expires. Messages in one chat still run one turn
+at a time, in the order sent (a message sent during a turn waits for it to
+finish); other chats on the same bot are not held up.
+
 If streaming fails, the bot falls back to the sync `POST /chat/sync` endpoint automatically.
 
 ## Message Handling

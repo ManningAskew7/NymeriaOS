@@ -510,6 +510,10 @@ class NymeriaTelegramBot:
         # events edit the original prompt message.
         self._fallback_tokens: Dict[str, _FallbackToken] = {}
         self._fallback_by_record: Dict[str, str] = {}
+        # Per-chat turn locks: handlers run as tasks (``_register_handlers``),
+        # so this is what keeps one chat's interactive turns from overlapping
+        # while buttons and commands stay answerable mid-turn.
+        self._chat_turn_locks: Dict[int, asyncio.Lock] = {}
         # Shared-bot only: subordinate user-owned bots, keyed by row id.
         # Always empty on user-owned bot instances.
         self._user_bots: Dict[int, "NymeriaTelegramBot"] = {}
@@ -751,6 +755,13 @@ class NymeriaTelegramBot:
             if app.updater is not None:
                 await app.updater.stop()
             if app.running:
+                # Updates already fetched must spawn their handler tasks
+                # while the app still counts as running: PTB's stop() flips
+                # running=False before it drains the queue, and a task
+                # spawned after that is untracked, so shutdown() would close
+                # the API client under a turn. Safe here because every
+                # handler is block=False (the fetcher never waits on one).
+                await app.update_queue.join()
                 await app.stop()
             await app.shutdown()
         finally:
@@ -804,6 +815,9 @@ class NymeriaTelegramBot:
         if app is None:
             await self._cleanup_after_shutdown(close_api=self._owns_api_client)
             raise SystemExit(0)
+        # Same drain as stop_async: let already-fetched updates spawn tracked
+        # handler tasks before PTB's own stop() runs (see there).
+        await app.update_queue.join()
         app.stop_running()
 
     async def _resolve_or_reject_update(
@@ -891,6 +905,22 @@ class NymeriaTelegramBot:
                 await handler(update, context)
 
         return guarded
+
+    def _chat_turn_lock(self, chat_id: int) -> asyncio.Lock:
+        """The lock that serializes interactive turns within one chat.
+
+        Handlers run as tasks (``_register_handlers``), so without this a
+        chat's second message would start a second turn mid-stream. One
+        lock per chat, never per bot: a long turn in one chat must not stall
+        another chat, and control updates (buttons, ``/stop``, ``/fallback``,
+        passthrough commands) never take it, which is the whole point.
+        """
+        key = int(chat_id)
+        lock = self._chat_turn_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._chat_turn_locks[key] = lock
+        return lock
 
     def _prune_stop_button_tokens(self) -> None:
         now = time.monotonic()
@@ -1059,9 +1089,20 @@ class NymeriaTelegramBot:
         registered even after its menu entry folded away (`tasks`, the four
         `tools_*` filters): dropping it would quietly change group behavior
         for a command that still works.
+
+        Every handler is registered ``block=False``: python-telegram-bot's
+        update fetcher otherwise awaits a handler before dequeuing the next
+        update, and a chat turn runs INSIDE its handler, so a parked consent
+        prompt, the Stop button, ``/stop`` and every other chat on this bot
+        waited for the turn to end (2026-10-26: a ``/fallback deny`` could
+        never beat the 180s auto-swap). Per-chat ordering comes from
+        ``_chat_turn_lock`` on the turn-running paths, not from the fetcher.
+        ``tests/test_telegram_update_concurrency.py`` gates both.
         """
         def command(name: str, handler) -> None:
-            app.add_handler(CommandHandler(name, self._guarded_command(name, handler)))
+            app.add_handler(
+                CommandHandler(name, self._guarded_command(name, handler), block=False)
+            )
 
         # Chat commands
         command("ask", self._cmd_ask)
@@ -1144,15 +1185,23 @@ class NymeriaTelegramBot:
 
         # Callback query handlers (stop button, hook-approval buttons,
         # fallback-consent Swap/Don't-swap and Revert buttons)
-        app.add_handler(CallbackQueryHandler(self._on_stop_button, pattern=r"^stop:"))
         app.add_handler(
-            CallbackQueryHandler(self._on_hook_approval_button, pattern=r"^hkap:")
+            CallbackQueryHandler(self._on_stop_button, pattern=r"^stop:", block=False)
         )
         app.add_handler(
-            CallbackQueryHandler(self._on_fallback_prompt_button, pattern=r"^fbap:")
+            CallbackQueryHandler(
+                self._on_hook_approval_button, pattern=r"^hkap:", block=False
+            )
         )
         app.add_handler(
-            CallbackQueryHandler(self._on_fallback_revert_button, pattern=r"^fbrv:")
+            CallbackQueryHandler(
+                self._on_fallback_prompt_button, pattern=r"^fbap:", block=False
+            )
+        )
+        app.add_handler(
+            CallbackQueryHandler(
+                self._on_fallback_revert_button, pattern=r"^fbrv:", block=False
+            )
         )
 
         # Plain text messages, photos, document uploads, voice notes, and
@@ -1163,6 +1212,7 @@ class NymeriaTelegramBot:
             (filters.TEXT | filters.PHOTO | filters.Document.ALL
              | filters.VOICE | filters.AUDIO) & ~filters.COMMAND,
             self._on_message,
+            block=False,
         ))
 
         # Catch-all backend passthrough for every command WITHOUT a native
@@ -1171,7 +1221,9 @@ class NymeriaTelegramBot:
         # their behavior and only unclaimed commands land here. Without
         # this, Telegram silently drops unregistered slash commands while
         # the "/" menu advertises the full backend catalog.
-        app.add_handler(MessageHandler(filters.COMMAND, self._on_unregistered_command))
+        app.add_handler(
+            MessageHandler(filters.COMMAND, self._on_unregistered_command, block=False)
+        )
 
         # Emoji reactions (message_reaction updates already arrive because
         # polling requests Update.ALL_TYPES). Registered unconditionally; the
@@ -1179,6 +1231,7 @@ class NymeriaTelegramBot:
         app.add_handler(MessageReactionHandler(
             self._on_message_reaction,
             message_reaction_types=MessageReactionHandler.MESSAGE_REACTION_UPDATED,
+            block=False,
         ))
 
         # Error handler
@@ -1438,20 +1491,24 @@ class NymeriaTelegramBot:
         # per-thread origin registry (chat.py::_apply_platform_origin) and
         # would kill the emoji-reaction path for exactly these turns.
         message_id = getattr(update.message, "message_id", None)
-        await self._stream_to_chat(
-            chat_id=chat_id,
-            message=raw_command,
-            thread_id=thread_id,
-            user_id=user_id,
-            context=context,
-            telegram_user_id=update.effective_user.id if update.effective_user else None,
-            platform_origin={
-                "platform": "telegram",
-                "channel_id": str(chat_id),
-                "message_id": str(message_id),
-                "kind": "message",
-            } if message_id is not None else None,
-        )
+        # Only the chat-stream fall-through takes the chat's turn lock: the
+        # passthrough above must answer while a turn is in flight.
+        async with self._chat_turn_lock(chat_id):
+            thread_id = self.resolve_thread_id_for_chat(chat_id)
+            await self._stream_to_chat(
+                chat_id=chat_id,
+                message=raw_command,
+                thread_id=thread_id,
+                user_id=user_id,
+                context=context,
+                telegram_user_id=update.effective_user.id if update.effective_user else None,
+                platform_origin={
+                    "platform": "telegram",
+                    "channel_id": str(chat_id),
+                    "message_id": str(message_id),
+                    "kind": "message",
+                } if message_id is not None else None,
+            )
 
     def _set_local_binding(self, chat_id: int, thread_id: str) -> None:
         """Update this bot's in-memory chat<->thread maps after an API move."""
@@ -2391,16 +2448,16 @@ class NymeriaTelegramBot:
             return
 
         chat_id = update.effective_chat.id
-        thread_id = self.resolve_thread_id_for_chat(chat_id)
-
-        await self._stream_to_chat(
-            chat_id=chat_id,
-            message=message_text,
-            thread_id=thread_id,
-            user_id=user_id,
-            context=context,
-            telegram_user_id=update.effective_user.id if update.effective_user else None,
-        )
+        async with self._chat_turn_lock(chat_id):
+            thread_id = self.resolve_thread_id_for_chat(chat_id)
+            await self._stream_to_chat(
+                chat_id=chat_id,
+                message=message_text,
+                thread_id=thread_id,
+                user_id=user_id,
+                context=context,
+                telegram_user_id=update.effective_user.id if update.effective_user else None,
+            )
 
     async def _cmd_stop(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /stop."""
@@ -2418,17 +2475,18 @@ class NymeriaTelegramBot:
         user_id = await self._resolve_or_reject_update(update)
         if user_id is None:
             return
-        thread_id = self.resolve_thread_id_for_chat(chat_id)
         focus = " ".join(context.args) if context.args else ""
         compact_message = f"/compact {focus}".strip()
-        await self._stream_to_chat(
-            chat_id=chat_id,
-            message=compact_message,
-            thread_id=thread_id,
-            user_id=user_id,
-            context=context,
-            telegram_user_id=update.effective_user.id if update.effective_user else None,
-        )
+        async with self._chat_turn_lock(chat_id):
+            thread_id = self.resolve_thread_id_for_chat(chat_id)
+            await self._stream_to_chat(
+                chat_id=chat_id,
+                message=compact_message,
+                thread_id=thread_id,
+                user_id=user_id,
+                context=context,
+                telegram_user_id=update.effective_user.id if update.effective_user else None,
+            )
 
     async def _cmd_thread(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /thread."""
@@ -2546,7 +2604,10 @@ class NymeriaTelegramBot:
             except Exception as e:
                 await update.message.reply_text(f"Error: {e}")
         else:
-            await update.message.reply_text("Restarting bot... (back in a few seconds)")
+            await update.message.reply_text(
+                "Restarting bot: any turn still streaming finishes first, "
+                "then it is back in a few seconds."
+            )
             logger.info("Bot restart requested via /restart command")
             await self._request_self_restart()
 
@@ -3010,15 +3071,42 @@ class NymeriaTelegramBot:
             if reply.from_user.id != context.bot.id:
                 return
 
-        chat_id = chat.id
-        telegram_user_id = update.effective_user.id
-        thread_id = self.resolve_thread_id_for_chat(chat_id)
+        # One turn per chat at a time, in arrival order: handlers run as
+        # tasks (``_register_handlers``), so this lock is what keeps a chat's
+        # messages from overlapping. Taken before the first await so two
+        # quick messages start in the order they arrived.
+        async with self._chat_turn_lock(chat.id):
+            await self._handle_chat_message(
+                update,
+                context,
+                message=update.message,
+                chat_id=chat.id,
+                telegram_user_id=update.effective_user.id,
+            )
 
+    async def _handle_chat_message(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        *,
+        message: Message,
+        chat_id: int,
+        telegram_user_id: int,
+    ) -> None:
+        """Resolve the sender, collect attachments and audio, run the turn.
+
+        The body of ``_on_message`` after its gates (which narrowed the
+        three keyword arguments); runs under the chat's turn lock, so a
+        chat never has two interactive turns in flight. The thread is
+        resolved right before the turn, as on the other turn paths, so a
+        ``/switch`` processed while this message waited or downloaded
+        applies to it.
+        """
         try:
             nymeria_user_id = await self.resolve_user_id(telegram_user_id)
         except PlatformResolveUnavailableError:
             try:
-                await update.message.reply_text(RESOLVER_UNAVAILABLE_MESSAGE)
+                await message.reply_text(RESOLVER_UNAVAILABLE_MESSAGE)
             except Exception:
                 logger.warning(
                     "Failed to send backend-unavailable message to Telegram", exc_info=True
@@ -3026,14 +3114,14 @@ class NymeriaTelegramBot:
             return
         if nymeria_user_id is None:
             try:
-                await update.message.reply_text(
+                await message.reply_text(
                     unlinked_sender_notice("telegram", telegram_user_id, logger=logger)
                 )
             except Exception:
                 logger.warning("Failed to send account-not-linked message to Telegram", exc_info=True)
             return
 
-        text = (update.message.text or update.message.caption or "").strip()
+        text = (message.text or message.caption or "").strip()
         attachments, errors = await self._collect_attachments(update, context)
 
         # Voice notes / audio files: transcribe via the backend STT and feed
@@ -3062,7 +3150,8 @@ class NymeriaTelegramBot:
             # that the user sent only attachment(s).
             text = "[attachment]" if len(attachments) == 1 else "[attachments]"
 
-        message_id = getattr(update.message, "message_id", None)
+        message_id = getattr(message, "message_id", None)
+        thread_id = self.resolve_thread_id_for_chat(chat_id)
         await self._stream_to_chat(
             chat_id=chat_id,
             message=text,
@@ -3184,25 +3273,26 @@ class NymeriaTelegramBot:
             mr.message_id,
             thread_id,
         )
-        await self._stream_to_chat(
-            chat_id=chat_id,
-            message=prompt,
-            thread_id=thread_id,
-            user_id=nymeria_user_id,
-            context=context,
-            telegram_user_id=user.id,
-            platform_origin={
-                "platform": "telegram",
-                "channel_id": str(chat_id),
-                "message_id": str(mr.message_id),
-                "kind": "reaction",
-            },
-            is_self_invoke=True,
-            trigger_override="reaction",
-            source="trigger",
-            source_label=f"reaction {emoji_text}",
-            publish_autonomous_events=False,
-        )
+        async with self._chat_turn_lock(chat_id):
+            await self._stream_to_chat(
+                chat_id=chat_id,
+                message=prompt,
+                thread_id=thread_id,
+                user_id=nymeria_user_id,
+                context=context,
+                telegram_user_id=user.id,
+                platform_origin={
+                    "platform": "telegram",
+                    "channel_id": str(chat_id),
+                    "message_id": str(mr.message_id),
+                    "kind": "reaction",
+                },
+                is_self_invoke=True,
+                trigger_override="reaction",
+                source="trigger",
+                source_label=f"reaction {emoji_text}",
+                publish_autonomous_events=False,
+            )
 
     async def _collect_attachments(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE

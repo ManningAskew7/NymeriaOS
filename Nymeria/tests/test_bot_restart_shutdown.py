@@ -19,11 +19,26 @@ class _FakeAPI:
         self.close_count += 1
 
 
+class _FakeUpdateQueue:
+    """Records the drain python-telegram-bot's own ``stop()`` would skip."""
+
+    def __init__(self) -> None:
+        self.join_count = 0
+
+    async def join(self) -> None:
+        self.join_count += 1
+
+
 class _FakeTelegramApplication:
     def __init__(self) -> None:
         self.stop_running_count = 0
+        self.update_queue = _FakeUpdateQueue()
+        self.joined_before_stop: bool | None = None
 
     def stop_running(self) -> None:
+        # Fetched updates must have spawned their (tracked) handler tasks
+        # before PTB flips running=False; record the order, not just the call.
+        self.joined_before_stop = self.update_queue.join_count == 1
         self.stop_running_count += 1
 
 
@@ -54,6 +69,7 @@ def test_telegram_restart_asks_application_to_stop_polling():
         bot._application = app
 
         await bot._request_self_restart()
+        assert app.joined_before_stop is True
         return app.stop_running_count, api.close_count
 
     assert asyncio.run(run()) == (1, 0)

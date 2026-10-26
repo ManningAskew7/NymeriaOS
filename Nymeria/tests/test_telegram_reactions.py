@@ -28,6 +28,7 @@ def _reaction_bot(
 ) -> tuple[NymeriaTelegramBot, List[Dict[str, Any]]]:
     bot = NymeriaTelegramBot.__new__(NymeriaTelegramBot)
     bot._bindings = {}
+    bot._chat_turn_locks = {}  # the per-chat turn lock store __init__ would create
 
     async def _resolve_user_id(telegram_user_id: int) -> Optional[str]:
         return linked_user
