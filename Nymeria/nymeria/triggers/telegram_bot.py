@@ -177,6 +177,10 @@ HOOK_APPROVAL_TOKEN_TTL_SECONDS = 30 * 60
 # the whole hold (hours, or permanent), so the TTL is a day, not the approval
 # window; a click after the hold lapsed is an idempotent no-op PATCH.
 FALLBACK_TOKEN_TTL_SECONDS = 24 * 60 * 60
+# Reaction set on a message that arrives while its chat's turn is in flight
+# (it waits on the chat turn lock): "seen, queued". One of Telegram's
+# standard bot reactions (ReactionEmoji.EYES).
+QUEUED_MESSAGE_REACTION = "👀"
 
 COMMAND_ACCESS_PUBLIC = "public"
 COMMAND_ACCESS_LINKED = "linked"
@@ -922,6 +926,38 @@ class NymeriaTelegramBot:
             self._chat_turn_locks[key] = lock
         return lock
 
+    def _ack_if_turn_in_flight(
+        self, chat_id: int, message: Any, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """React to a message that is about to wait on the chat's turn lock.
+
+        Fire-and-forget on purpose: the caller must still take the lock
+        before its first await so arrival order holds, so the reaction
+        rides a background task. Nothing is sent when the chat is idle (the
+        turn itself is the acknowledgement), and a failed reaction is
+        logged and dropped, like every reaction.
+        """
+        if not self._chat_turn_lock(chat_id).locked():
+            return
+        message_id = getattr(message, "message_id", None)
+        if message_id is None:
+            return
+        self._spawn_background_task(
+            self._react_queued(context.bot, int(chat_id), int(message_id))
+        )
+
+    async def _react_queued(self, bot: Any, chat_id: int, message_id: int) -> None:
+        try:
+            await bot.set_message_reaction(
+                chat_id=chat_id,
+                message_id=message_id,
+                reaction=QUEUED_MESSAGE_REACTION,
+            )
+        except Exception as e:  # noqa: BLE001 - reaction delivery is best-effort
+            logger.debug(
+                "Queued-message reaction on %s/%s not set: %s", chat_id, message_id, e
+            )
+
     def _prune_stop_button_tokens(self) -> None:
         now = time.monotonic()
         expired = [
@@ -1493,6 +1529,7 @@ class NymeriaTelegramBot:
         message_id = getattr(update.message, "message_id", None)
         # Only the chat-stream fall-through takes the chat's turn lock: the
         # passthrough above must answer while a turn is in flight.
+        self._ack_if_turn_in_flight(chat_id, update.message, context)
         async with self._chat_turn_lock(chat_id):
             thread_id = self.resolve_thread_id_for_chat(chat_id)
             await self._stream_to_chat(
@@ -2448,6 +2485,7 @@ class NymeriaTelegramBot:
             return
 
         chat_id = update.effective_chat.id
+        self._ack_if_turn_in_flight(chat_id, update.message, context)
         async with self._chat_turn_lock(chat_id):
             thread_id = self.resolve_thread_id_for_chat(chat_id)
             await self._stream_to_chat(
@@ -2477,6 +2515,7 @@ class NymeriaTelegramBot:
             return
         focus = " ".join(context.args) if context.args else ""
         compact_message = f"/compact {focus}".strip()
+        self._ack_if_turn_in_flight(chat_id, update.message, context)
         async with self._chat_turn_lock(chat_id):
             thread_id = self.resolve_thread_id_for_chat(chat_id)
             await self._stream_to_chat(
@@ -3075,6 +3114,7 @@ class NymeriaTelegramBot:
         # tasks (``_register_handlers``), so this lock is what keeps a chat's
         # messages from overlapping. Taken before the first await so two
         # quick messages start in the order they arrived.
+        self._ack_if_turn_in_flight(chat.id, update.message, context)
         async with self._chat_turn_lock(chat.id):
             await self._handle_chat_message(
                 update,

@@ -52,8 +52,10 @@ class _FakeContextBot:
     id = 999
     username = "nymeria_test_bot"
 
-    def __init__(self) -> None:
+    def __init__(self, *, reactions_fail: bool = False) -> None:
         self.sent: list[tuple[int, str]] = []
+        self.reactions: list[tuple[int, int, str]] = []
+        self.reactions_fail = reactions_fail
 
     async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> Any:
         self.sent.append((chat_id, text))
@@ -61,6 +63,13 @@ class _FakeContextBot:
 
     async def send_chat_action(self, chat_id: int, action: str) -> None:
         return None
+
+    async def set_message_reaction(
+        self, chat_id: int, message_id: int, reaction: str, **kwargs: Any
+    ) -> None:
+        if self.reactions_fail:
+            raise RuntimeError("REACTION_INVALID")
+        self.reactions.append((chat_id, message_id, reaction))
 
 
 class _FakeMessage:
@@ -76,11 +85,13 @@ class _FakeMessage:
         self.replies.append(text)
 
 
-def _update(*, chat_id: int = 1, text: str = "hello", user_id: int = 42) -> Any:
+def _update(
+    *, chat_id: int = 1, text: str = "hello", user_id: int = 42, message_id: int = 1
+) -> Any:
     return SimpleNamespace(
         effective_user=SimpleNamespace(id=user_id, first_name="Tester"),
         effective_chat=SimpleNamespace(id=chat_id, type="private"),
-        message=_FakeMessage(text, chat_id),
+        message=_FakeMessage(text, chat_id, message_id),
         callback_query=None,
     )
 
@@ -253,6 +264,113 @@ def test_passthrough_commands_bypass_the_lock_but_chat_stream_commands_queue():
         assert turns.started == [(1, "first"), (1, "/skill research")]
         turns.finish(1, "/skill research")
         await skill
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# Queued-message acknowledgement
+# ---------------------------------------------------------------------------
+
+
+def test_a_message_that_waits_on_the_chat_lock_gets_an_eyes_reaction_at_once():
+    async def scenario() -> None:
+        bot, turns = _make_bot()
+        ctx_bot = _FakeContextBot()
+        ctx = SimpleNamespace(bot=ctx_bot, args=[])
+        first = asyncio.create_task(
+            bot._on_message(_update(chat_id=1, text="first", message_id=10), ctx)
+        )
+        await _settle()
+        assert ctx_bot.reactions == []  # an idle chat: the turn is the ack
+
+        second = asyncio.create_task(
+            bot._on_message(_update(chat_id=1, text="second", message_id=11), ctx)
+        )
+        await _settle()
+        assert ctx_bot.reactions == [(1, 11, "👀")]  # before the turn ends
+        assert turns.started == [(1, "first")]
+
+        turns.finish(1, "first")
+        await first
+        await _settle()
+        assert turns.started == [(1, "first"), (1, "second")]
+        turns.finish(1, "second")
+        await second
+        assert ctx_bot.reactions == [(1, 11, "👀")]  # exactly once
+
+    asyncio.run(scenario())
+
+
+def test_commands_that_queue_get_the_reaction_but_a_passthrough_does_not():
+    async def scenario() -> None:
+        api = _FakeAPI()
+        bot, turns = _make_bot(api)
+        ctx_bot = _FakeContextBot()
+        inflight = asyncio.create_task(
+            bot._on_message(
+                _update(chat_id=1, text="first", message_id=10),
+                SimpleNamespace(bot=ctx_bot, args=[]),
+            )
+        )
+        await _settle()
+
+        asked = asyncio.create_task(
+            bot._cmd_ask(
+                _update(chat_id=1, text="/ask x", message_id=20),
+                SimpleNamespace(bot=ctx_bot, args=["x"]),
+            )
+        )
+        compacted = asyncio.create_task(
+            bot._cmd_compact(
+                _update(chat_id=1, text="/compact", message_id=21),
+                SimpleNamespace(bot=ctx_bot, args=[]),
+            )
+        )
+        skill = asyncio.create_task(
+            bot._on_unregistered_command(
+                _update(chat_id=1, text="/skill research", message_id=22),
+                SimpleNamespace(bot=ctx_bot, args=[]),
+            )
+        )
+        await bot._on_unregistered_command(
+            _update(chat_id=1, text="/model", message_id=23),
+            SimpleNamespace(bot=ctx_bot, args=[]),
+        )
+        await _settle()
+        assert sorted(ctx_bot.reactions) == [
+            (1, 20, "👀"),
+            (1, 21, "👀"),
+            (1, 22, "👀"),
+        ]  # the passthrough answered instead of queueing: no reaction on 23
+        assert ctx_bot.sent == [(1, "ran /model")]
+        assert turns.started == [(1, "first")]
+
+        turns.finish(1, "first")
+        await inflight
+        for _ in range(3):
+            await _settle()
+            for key in list(turns.release):
+                turns.release[key].set()
+        await asyncio.gather(asked, compacted, skill)
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_reaction_neither_delays_nor_breaks_the_queued_message():
+    async def scenario() -> None:
+        bot, turns = _make_bot()
+        ctx = SimpleNamespace(bot=_FakeContextBot(reactions_fail=True), args=[])
+        first = asyncio.create_task(bot._on_message(_update(chat_id=1, text="first"), ctx))
+        await _settle()
+        second = asyncio.create_task(bot._on_message(_update(chat_id=1, text="second"), ctx))
+        await _settle()
+        turns.finish(1, "first")
+        await first
+        await _settle()
+        assert turns.started == [(1, "first"), (1, "second")]
+        turns.finish(1, "second")
+        await second
 
     asyncio.run(scenario())
 

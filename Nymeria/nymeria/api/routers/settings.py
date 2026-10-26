@@ -1593,6 +1593,19 @@ async def _test_llm_provider_config(
     )
 
 
+def _anthropic_destination_is_gateway(base_url: Optional[str]) -> bool:
+    """True when an Anthropic-format destination is a gateway, not Anthropic.
+
+    Mirrors ``Settings.get_api_key_for_provider``: any base URL is a gateway
+    unless it is Anthropic's own endpoint (named explicitly, with or
+    without the ``/v1`` suffix).
+    """
+    clean = (base_url or "").strip().rstrip("/")
+    if not clean:
+        return False
+    return clean.removesuffix("/v1") != "https://api.anthropic.com"
+
+
 async def _available_models(
     *,
     provider: Optional[str],
@@ -1682,8 +1695,16 @@ async def _available_models(
 
     if effective_provider == "anthropic":
         if use_stored_credentials:
+            # Same rule as Settings.get_api_key_for_provider: a base URL
+            # other than Anthropic's own means a gateway (CLIProxy), whose
+            # key is ANTHROPIC_API_KEY; the direct pay-per-token key is for
+            # api.anthropic.com only. Preferring the direct key here sent
+            # it to CLIProxy, which answered 401, so every deployment that
+            # holds both keys listed no Anthropic models at all.
             api_key = api_key or (
-                settings.anthropic_direct_api_key or settings.anthropic_api_key
+                settings.anthropic_api_key
+                if _anthropic_destination_is_gateway(effective_base_url)
+                else (settings.anthropic_direct_api_key or settings.anthropic_api_key)
             )
         effective_base_url = effective_base_url or "https://api.anthropic.com"
         clean_base = effective_base_url.rstrip("/")

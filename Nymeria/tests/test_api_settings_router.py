@@ -16,6 +16,7 @@ from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
+from nymeria.api.routers import settings as settings_router
 from nymeria.config.model_capabilities import get_context_limit, get_model_defaults
 from nymeria.config.settings import DEFAULT_LLM_FALLBACK_MODELS
 from nymeria.api.schemas.settings import server_settings_env_mapping
@@ -904,6 +905,75 @@ def test_available_models_returns_empty_on_provider_http_error(
         # Reset the shared class attribute so later tests see a clean 200.
         FakeAsyncClient.response_status = 200
         FakeAsyncClient.response_body = None
+
+
+def test_available_models_sends_the_gateway_key_to_a_cliproxy_anthropic_destination(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # The reference deployment's shape: ANTHROPIC_API_KEY is CLIProxy's own
+    # key and ANTHROPIC_DIRECT_API_KEY a real pay-per-token key. The probe
+    # used to prefer the direct key for every destination, CLIProxy answered
+    # 401, and a deployment holding both keys listed no Anthropic models.
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": [{"id": "claude-opus-5-5"}]}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    settings = FakeSettings(
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api:8317",
+        anthropic_api_key="cpx-gateway-key",
+        anthropic_direct_api_key="sk-ant-direct-key",
+    )
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path, settings=settings)
+
+    response = client.get("/models/available?provider=anthropic", headers=_auth(token))
+
+    assert response.status_code == 200
+    assert [m["id"] for m in response.json()] == ["claude-opus-5-5"]
+    call = FakeAsyncClient.calls[0]
+    assert call["url"] == "http://cli-proxy-api:8317/v1/models"
+    assert call["headers"]["x-api-key"] == "cpx-gateway-key"
+
+
+def test_available_models_sends_the_direct_key_to_anthropic_itself(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # No base URL means Anthropic's own endpoint, where the direct key is the
+    # right one (falling back to the gateway slot when there is no direct key).
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": [{"id": "claude-opus-5-5"}]}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    settings = FakeSettings(
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        llm_provider="anthropic",
+        llm_base_url="",
+        anthropic_api_key="cpx-gateway-key",
+        anthropic_direct_api_key="sk-ant-direct-key",
+    )
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path, settings=settings)
+
+    response = client.get("/models/available?provider=anthropic", headers=_auth(token))
+
+    assert response.status_code == 200
+    call = FakeAsyncClient.calls[0]
+    assert call["url"] == "https://api.anthropic.com/v1/models"
+    assert call["headers"]["x-api-key"] == "sk-ant-direct-key"
+
+
+def test_anthropic_destination_is_gateway_treats_only_anthropic_itself_as_direct():
+    is_gateway = settings_router._anthropic_destination_is_gateway
+    assert is_gateway(None) is False
+    assert is_gateway("") is False
+    assert is_gateway("https://api.anthropic.com") is False
+    assert is_gateway("https://api.anthropic.com/v1/") is False
+    assert is_gateway("http://cli-proxy-api:8317") is True
+    assert is_gateway("http://localhost:8318/v1") is True
 
 
 def test_available_models_post_uses_ephemeral_key_and_never_echoes_it(

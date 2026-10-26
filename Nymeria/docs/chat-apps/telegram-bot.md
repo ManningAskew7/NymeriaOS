@@ -439,8 +439,9 @@ Telegram update as its own task (since 2026-10-26), so the Stop button,
 `/stop`, `/fallback`, `/hook` and any backend-answered command are processed
 mid-turn, and a model-swap consent prompt parked on your own turn can be
 answered before its window expires. Messages in one chat still run one turn
-at a time, in the order sent (a message sent during a turn waits for it to
-finish); other chats on the same bot are not held up.
+at a time, in the order sent: a message sent during a turn gets a 👀
+reaction and waits for the turn to finish; other chats on the same bot are
+not held up.
 
 If streaming fails, the bot falls back to the sync `POST /chat/sync` endpoint automatically.
 
