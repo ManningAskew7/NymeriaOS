@@ -16,6 +16,7 @@ from .registry import ToolGroup, register_tool_group
 
 import logging
 import re
+import time
 from html import unescape
 from typing import Annotated, Any, Optional, List
 
@@ -29,6 +30,7 @@ from .outlook_graph import (  # noqa: F401  (re-exports, see module docstring)
     INTERESTING_HEADERS,
     OUTLOOK_CACHE_FILENAME as _OUTLOOK_CACHE_FILENAME,
     OutlookTokenError,
+    SCOPE_SHARED_READ,
     SCOPE_SHARED_SEND,
     TOKEN_URL,
     _resolve_folder_alias,
@@ -36,6 +38,7 @@ from .outlook_graph import (  # noqa: F401  (re-exports, see module docstring)
     acquire_access_token,
     batch_patch_messages,
     batch_post_messages,
+    folder_display_name,
     get_access_token,
     get_account,
     graph_batch,
@@ -193,10 +196,16 @@ LIST_SELECT = (
 )
 
 
-def _days_back_cutoff(days_back: int) -> str:
+def _days_back_date(days_back: int) -> str:
+    """The UTC calendar date ``days_back`` days ago (``YYYY-MM-DD``)."""
     from datetime import datetime, timedelta, timezone
 
-    return (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime("%Y-%m-%dT00:00:00Z")
+    return (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime("%Y-%m-%d")
+
+
+def _days_back_cutoff(days_back: int) -> str:
+    """That date as the OData ``$filter`` instant (midnight UTC)."""
+    return f"{_days_back_date(days_back)}T00:00:00Z"
 
 
 def _list_filter_clauses(
@@ -429,6 +438,8 @@ def _format_single_email(result: dict, *, include_headers: bool = False) -> str:
     lines.extend(_state_lines(result))
     if result.get("id"):
         lines.append(f"**ID:** {result['id']}")
+    if result.get("internetMessageId"):
+        lines.append(f"**Message-ID:** {result['internetMessageId']}")
     if include_headers:
         lines.extend(_header_lines(result))
     lines.extend([
@@ -477,7 +488,7 @@ def _format_single_email(result: dict, *, include_headers: bool = False) -> str:
 # rarely needed, so ``include_headers`` adds ``internetMessageHeaders``.
 _GET_SELECT = (
     "id,subject,from,replyTo,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments,isRead,"
-    "categories,flag,importance,inferenceClassification,conversationId,webLink,isDraft"
+    "categories,flag,importance,inferenceClassification,conversationId,webLink,isDraft,internetMessageId"
 )
 # Expand attachments to get metadata (name, size, contentType, isInline) without content bytes
 _GET_EXPAND = "attachments($select=id,name,contentType,size,isInline)"
@@ -564,6 +575,34 @@ def outlook_get_email(
     return "\n\n".join(sections)
 
 
+def _search_literal(query: str) -> str:
+    """Quote ``query`` for Graph ``$search``.
+
+    The parameter value is one double-quoted string, so a quote or backslash
+    inside the KQL (a phrase such as ``subject:"purchase order"``) has to be
+    backslash-escaped or Graph answers 400 "character '"' is not valid".
+    """
+    return '"' + query.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+_KQL_BARE_TOKEN_RE = re.compile(r'^[^\s"():]+$')
+
+
+def _kql_value(value: str) -> str:
+    """A KQL property value: a bare token as-is, anything else as a quoted phrase.
+
+    Unquoted, ``subject:_PRV_A morning briefing`` restricts the subject to
+    ``_PRV_A`` and matches the other words anywhere (measured: every daily
+    briefing matched a filter naming one day). Quote characters inside the
+    value are dropped: KQL has no escape for them inside a phrase, and search
+    tokenization ignores punctuation anyway.
+    """
+    value = value.strip()
+    if _KQL_BARE_TOKEN_RE.match(value):
+        return value
+    return '"' + value.replace('"', "") + '"'
+
+
 def _build_kql_suffix(
     sender: str = "",
     recipient: str = "",
@@ -577,11 +616,11 @@ def _build_kql_suffix(
     """
     parts = []
     if sender.strip():
-        parts.append(f"from:{sender.strip()}")
+        parts.append(f"from:{_kql_value(sender)}")
     if recipient.strip():
-        parts.append(f"to:{recipient.strip()}")
+        parts.append(f"to:{_kql_value(recipient)}")
     if subject.strip():
-        parts.append(f"subject:{subject.strip()}")
+        parts.append(f"subject:{_kql_value(subject)}")
     if has_attachments:
         parts.append("hasattachment:true")
     return " ".join(parts)
@@ -597,7 +636,14 @@ def _search_single_query(
     category: str = "",
     mailbox: Optional[str] = None,
 ) -> str:
-    """Execute a single email search and return formatted results."""
+    """Execute a single email search and return formatted results.
+
+    Graph refuses ``$filter`` and ``$orderby`` alongside ``$search``
+    (``SearchWithFilter`` / ``SearchWithOrderBy``, measured 2026-10-31), so when
+    there is search text the date and category restrictions ride INSIDE the
+    KQL (``received>=``, ``category:``); search results already come back
+    newest first. Only a filters-only call (no search text) uses ``$filter``.
+    """
     params: dict = {
         "$top": limit,
         "$select": LIST_SELECT,
@@ -611,26 +657,25 @@ def _search_single_query(
     else:
         endpoint = "/me/messages"
 
-    # Build $filter clauses
-    filter_parts = []
-    if days_back > 0:
-        from datetime import datetime, timedelta, timezone
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime("%Y-%m-%dT00:00:00Z")
-        filter_parts.append(f"receivedDateTime ge {cutoff}")
-    if category.strip():
-        cat = odata_quote(category.strip())
-        filter_parts.append(f"categories/any(c:c eq '{cat}')")
-
-    if filter_parts:
+    query = query.strip()
+    if query:
+        clauses = [f"({query})"]
+        if days_back > 0:
+            clauses.append(f"received>={_days_back_date(days_back)}")
+        if category.strip():
+            clauses.append(f"category:{_kql_value(category)}")
+        params["$search"] = _search_literal(" AND ".join(clauses))
+    else:
+        filter_parts = []
+        if days_back > 0:
+            filter_parts.append(f"receivedDateTime ge {_days_back_cutoff(days_back)}")
+        if category.strip():
+            filter_parts.append(f"categories/any(c:c eq '{odata_quote(category.strip())}')")
+        if not filter_parts:
+            return "[Error]: No search criteria provided."
         params["$filter"] = " and ".join(filter_parts)
         if not category.strip():
             params["$orderby"] = "receivedDateTime desc"
-
-    # Set search query if provided
-    if query.strip():
-        params["$search"] = f'"{query}"'
-    elif "$filter" not in params:
-        return "[Error]: No search criteria provided."
 
     success, result = graph_request(user_id, "GET",
         endpoint,
@@ -638,38 +683,68 @@ def _search_single_query(
         params=params,
         mailbox=mailbox,
     )
-
     if not success:
-        # If $filter + $search fails, retry with category-only filter or no filter
-        if "$filter" in params and "$search" in params:
-            if category.strip():
-                # Keep category filter, drop date filter
-                cat = odata_quote(category.strip())
-                params["$filter"] = f"categories/any(c:c eq '{cat}')"
-                if "$orderby" in params:
-                    del params["$orderby"]
-            else:
-                del params["$filter"]
-                if "$orderby" in params:
-                    del params["$orderby"]
-            success, result = graph_request(user_id, "GET",
-                endpoint,
-                account_id=account_id,
-                params=params,
-                mailbox=mailbox,
-            )
-            if not success:
-                return f"[Error]: {result}"
-        else:
-            return f"[Error]: {result}"
+        return f"[Error]: {result}"
 
     messages = result.get("value", [])
+    label = f" matching '{query}'" if query else " (filters only)"
     if not messages:
-        return f"[Info]: No emails found matching '{query}'."
+        return f"[Info]: No emails found{label}."
 
-    return _render_message_list(
-        f"[Success]: Found {len(messages)} email(s) matching '{query}':\n", messages
-    )
+    return _render_message_list(f"[Success]: Found {len(messages)} email(s){label}:\n", messages)
+
+
+def _lookup_by_message_id(
+    user_id: str,
+    message_id: str,
+    account_id: Optional[str],
+    folder: str = "",
+    mailbox: Optional[str] = None,
+) -> str:
+    """Find every copy of a message by its RFC 2822 Message-ID and say which folder each is in.
+
+    A ``$filter`` on ``internetMessageId``, not a ``$search``: folder queries
+    see a message the moment it exists, with no search-index lag, which is
+    what makes this the reliable way to confirm a send landed.
+    """
+    # Graph stores the RFC 2822 form, angle brackets included; a caller that
+    # dropped them must not be told the message was never here.
+    mid = "<" + message_id.strip().strip("<>") + ">"
+    if folder.strip():
+        valid_folder, folder_name = resolve_folder(user_id, folder, account_id, mailbox=mailbox)
+        if not valid_folder:
+            return f"[Error]: {folder_name}"
+        endpoint = f"/me/mailFolders/{folder_name}/messages"
+        scope = f"in folder '{folder.strip()}'"
+    else:
+        endpoint = "/me/messages"
+        scope = "anywhere in the mailbox"
+    params = {
+        "$top": 5,
+        "$select": f"{LIST_SELECT},parentFolderId",
+        "$filter": f"internetMessageId eq '{odata_quote(mid)}'",
+    }
+    success, result = graph_request(user_id, "GET", endpoint, account_id=account_id, params=params, mailbox=mailbox)
+    if not success:
+        return f"[Error]: {result}"
+    messages = result.get("value", [])
+    if not messages:
+        return (
+            f"[Info]: No message with Message-ID {mid} {scope}. A just-sent message appears in "
+            "Sent Items only once Exchange has delivered it (usually seconds, occasionally longer): "
+            "if the send receipt is recent, check again shortly. A Message-ID this mailbox has never "
+            "held was not sent from it."
+        )
+    names: dict[str, str] = {}
+    lines = [f"[Success]: {len(messages)} copy(ies) of Message-ID {mid}:\n"]
+    for msg in messages:
+        folder_id = str(msg.get("parentFolderId") or "")
+        if folder_id and folder_id not in names:
+            names[folder_id] = folder_display_name(user_id, folder_id, account_id, mailbox=mailbox)
+        lines.append(format_email_summary(msg))
+        lines.append(f"   Folder: {names.get(folder_id, 'unknown')}")
+        lines.append("")
+    return "\n".join(lines)
 
 
 def _search_thread(
@@ -721,6 +796,7 @@ def outlook_search_emails(
     has_attachments: bool = False,
     thread_id: str = "",
     kql: str = "",
+    internet_message_id: str = "",
     account_id: Optional[str] = None,
     limit: int = 10,
     mailbox: Optional[str] = None,
@@ -730,11 +806,14 @@ def outlook_search_emails(
     Search emails in Outlook with optional filters.
 
     All filter parameters are combined to narrow results. Use just `query` for
-    a simple keyword search, or add filters to be more precise.
+    a simple keyword search, or add filters to be more precise. Results come
+    back newest first; `days_back` bounds them to recent mail.
 
-    IMPORTANT: Without `days_back`, results are ranked by relevance (not date),
-    so old emails may appear first. Always set `days_back` when you want recent
-    emails (e.g. days_back=30 for the last month).
+    Search runs on Exchange's search index, which can lag a few seconds behind
+    a message that was just sent or received. To confirm a specific message
+    exists (for example one you just sent), pass its Message-ID as
+    `internet_message_id`: that lookup is an exact folder query with no index
+    lag, and it tells you which folder each copy is in.
 
     Results include a body preview (120 chars) and thread ID for conversation
     grouping. Use thread_id to pull all messages in an email chain.
@@ -750,7 +829,9 @@ def outlook_search_emails(
         sender: Filter by sender email or name. e.g. "j.smith" or "acme"
         to: Filter by recipient email or name. Useful for finding sent emails
             to a specific supplier/customer. e.g. "supplier@email.com"
-        subject: Filter by subject line keywords. e.g. "RFQ" or "quote"
+        subject: Filter by subject line. A single word matches that word in the
+                 subject; several words match as an exact phrase
+                 ("morning briefing, Wed 28 Oct"). e.g. "RFQ" or "quote"
         folder: Search within a specific folder instead of all mail. A well-known
                 name (inbox, sent, drafts, deleted, junk, archive), a custom folder's
                 display name, a slash path ("Clients/Acme"), or a folder ID.
@@ -760,7 +841,6 @@ def outlook_search_emails(
                   add or remove categories from emails.
         days_back: Only return emails from the last N days. e.g. 7 for past week,
                    30 for past month. 0 means no date filter (default).
-                   Strongly recommended to avoid old irrelevant results.
         has_attachments: If True, only return emails that have attachments.
         thread_id: Get all emails in a conversation thread. Pass a thread ID
                    from a previous search result to reconstruct the full email
@@ -768,11 +848,19 @@ def outlook_search_emails(
         kql: Raw KQL (Keyword Query Language) query for advanced searches.
              Bypasses query, sender, to, subject, and has_attachments filters.
              Still respects folder, category, and days_back.
-             Syntax: from:name to:name subject:keyword hasattachment:true
+             Syntax: from:name to:name subject:keyword hasattachment:true,
+             phrases in double quotes, AND / OR / NOT, parentheses.
              e.g. "from:j.smith subject:RFQ hasattachment:true"
-             e.g. "from:acme OR from:globex"
+             e.g. 'subject:(PO OR "purchase order") AND from:acme'
+             Exchange matches a bare term as a WORD PREFIX (subject:PO also
+             matches "PowerPoint"); quote a phrase for whole words.
              Only use this if the structured parameters above can't express
              what you need (e.g. OR logic, body-only search).
+        internet_message_id: The RFC 2822 Message-ID of one message (the
+             `Message-ID:` in a send receipt or outlook_get_email, angle
+             brackets included). Exact lookup, bypasses every other filter
+             except `folder`; the result names the folder each copy is in
+             (Sent Items, Drafts, Inbox).
         account_id: Microsoft account ID (optional)
         limit: Maximum results per query (default 10, max 25)
         mailbox: Address of a SHARED mailbox to search instead of the signed-in
@@ -788,6 +876,10 @@ def outlook_search_emails(
     # Thread lookup mode: get all messages in a conversation
     if thread_id.strip():
         return _search_thread(user_id, thread_id.strip(), account_id, limit, mailbox=mailbox)
+
+    # Message-ID lookup mode: exact, index-free, folder-aware
+    if internet_message_id.strip():
+        return _lookup_by_message_id(user_id, internet_message_id, account_id, folder=folder, mailbox=mailbox)
 
     # Raw KQL mode: bypass structured filters
     if kql.strip():
@@ -852,46 +944,115 @@ def _attach_files(
     return attach_files_to_message(user_id, message_id, files, account_id, mailbox=mailbox)
 
 
+# The Sent Items copy of a sent message lands asynchronously, once Exchange has
+# delivered it. A send receipt looks for it a few times over about three
+# seconds, then reports honestly that it has not landed yet.
+_SENT_CHECK_ATTEMPTS = 3
+_SENT_CHECK_DELAY = 1.0
+
+
+def _confirm_in_sent_items(
+    user_id: str, internet_message_id: str, account_id: Optional[str], mailbox: Optional[str],
+) -> tuple[Optional[dict], str]:
+    """Look for the Sent Items copy of ``internet_message_id``.
+
+    ``(copy, "")`` when Sent Items has it, ``(None, "")`` when it has not
+    landed within the bounded wait, ``(None, error)`` when Graph refused the
+    check (a refusal is not a miss, so it is reported, not retried). A
+    ``$filter`` on the folder, never a ``$search``: a folder query sees the
+    copy the moment it exists, with no search-index lag.
+    """
+    params = {
+        "$top": 1,
+        "$select": "id,internetMessageId",
+        "$filter": f"internetMessageId eq '{odata_quote(internet_message_id)}'",
+    }
+    for attempt in range(_SENT_CHECK_ATTEMPTS):
+        if attempt:
+            time.sleep(_SENT_CHECK_DELAY)
+        ok, result = graph_request(
+            user_id, "GET", "/me/mailFolders/sentitems/messages", account_id=account_id,
+            params=params, mailbox=mailbox,
+        )
+        if not ok:
+            return None, str(result)
+        if result.get("value"):
+            return result["value"][0], ""
+    return None, ""
+
+
+def _send_receipt(
+    what: str, user_id: str, draft: dict, account_id: Optional[str], mailbox: Optional[str],
+) -> str:
+    """The ``[Success]`` line for a send: what went out, its Message-ID, and whether Sent Items has it yet.
+
+    The Message-ID is minted when the draft is created and survives into Sent
+    Items, so it is the one stable handle a caller can verify a send by;
+    ``outlook_search_emails(internet_message_id=...)`` is the re-check.
+    """
+    mid = str(draft.get("internetMessageId") or "").strip()
+    if not mid:
+        return f"[Success]: {what}."
+    sent, err = _confirm_in_sent_items(user_id, mid, account_id, mailbox)
+    if sent:
+        return f"[Success]: {what}. Confirmed in Sent Items (ID: {sent.get('id', '')}, Message-ID: {mid})."
+    recheck = f'outlook_search_emails(internet_message_id="{mid}")'
+    if err:
+        return (
+            f"[Success]: {what} (Message-ID: {mid}). The send went through but the Sent Items check "
+            f"failed: {err}. Re-check with {recheck}."
+        )
+    return (
+        f"[Success]: {what} (Message-ID: {mid}). Not yet in Sent Items after the send: the copy "
+        "lands once Exchange has delivered the message, usually within seconds. Re-check with "
+        f"{recheck} before treating the send as unverified."
+    )
+
+
 def _send_message_object(
     user_id: str,
     message: dict,
     files: list[dict],
     account_id: Optional[str],
     mailbox: Optional[str],
-) -> tuple[bool, str]:
-    """Send ``message``: directly via sendMail, or draft, attach, send when files ride along.
+) -> tuple[bool, str, dict]:
+    """Send ``message`` as draft, attach, send. Returns ``(ok, note_or_error, draft)``.
 
-    Graph's one-shot sendMail cannot carry attachments over 3 MB, so every send
-    with attachments takes the same three-step path; a failure to attach leaves
+    Always the draft path, never one-shot ``sendMail``: ``sendMail`` returns no
+    body, so the caller would have no Message-ID to verify the send by, while a
+    created draft carries one from the start. The draft path is also the only
+    one that takes attachments over 3 MB. A failure to attach or to send leaves
     the draft in Drafts (named in the error) rather than sending a partial mail.
     """
-    if not files:
-        ok, result = graph_request(
-            user_id, "POST", "/me/sendMail", account_id=account_id,
-            json_data={"message": message}, mailbox=mailbox,
-        )
-        return (True, "") if ok else (False, str(result))
-
     ok, draft = graph_request(user_id, "POST", "/me/messages", account_id=account_id, json_data=message, mailbox=mailbox)
     if not ok or not isinstance(draft, dict) or not draft.get("id"):
-        return False, f"Could not create the message: {draft}"
+        return False, f"Could not create the message: {draft}", {}
     draft_id = str(draft["id"])
-    ok, note = _attach_files(user_id, draft_id, files, account_id, mailbox)
-    if not ok:
-        return False, f"{note}. The unsent draft (ID: {draft_id}) is in Drafts."
+    note = ""
+    if files:
+        ok, note = _attach_files(user_id, draft_id, files, account_id, mailbox)
+        if not ok:
+            return False, f"{note}. The unsent draft (ID: {draft_id}) is in Drafts.", draft
     ok, result = graph_request(user_id, "POST", f"/me/messages/{draft_id}/send", account_id=account_id, mailbox=mailbox)
     if not ok:
-        return False, f"Attached {note} but sending failed: {result}. The draft (ID: {draft_id}) is in Drafts."
-    return True, note
+        attached = f"Attached {note} but sending" if note else "Sending"
+        return False, f"{attached} failed: {result}. The draft (ID: {draft_id}) is in Drafts.", draft
+    return True, note, draft
 
 
 
 def _shared_send_gate(user_id: str, account_id: Optional[str], mailbox: Optional[str]) -> Optional[str]:
-    """Sending from a shared mailbox needs Mail.Send.Shared; say so before composing."""
+    """Sending from a shared mailbox needs Mail.Send.Shared AND Mail.ReadWrite.Shared; say so before composing.
+
+    Every send composes a draft in the shared mailbox first (that is where the
+    Message-ID comes from), so the read-write scope is needed as well as the
+    send scope.
+    """
     if not mailbox or not mailbox.strip():
         return None
     return require_scopes(
-        user_id, [SCOPE_SHARED_SEND], account_id, mailbox=mailbox, purpose="sending from a shared mailbox"
+        user_id, [SCOPE_SHARED_SEND, SCOPE_SHARED_READ], account_id, mailbox=mailbox,
+        purpose="sending from a shared mailbox",
     )
 
 @tool
@@ -931,7 +1092,11 @@ def outlook_send_email(
                  Mail.Send.Shared permission.
 
     Returns:
-        Success (naming any attachments) or error message.
+        A receipt naming any attachments and the message's Message-ID, plus
+        whether the Sent Items copy was already found ("Confirmed in Sent
+        Items" with its ID) or not yet (re-check with
+        outlook_search_emails(internet_message_id=...)). Or an error; a failed
+        send leaves the composed draft in Drafts and names it.
     """
     user_id = get_user_id(config)
     gate = _shared_send_gate(user_id, account_id, mailbox)
@@ -963,11 +1128,11 @@ def outlook_send_email(
     if imp and imp != "normal":
         message["importance"] = imp
 
-    ok, note = _send_message_object(user_id, message, files or [], account_id, mailbox)
+    ok, note, draft = _send_message_object(user_id, message, files or [], account_id, mailbox)
     if not ok:
         return f"[Error]: {note}"
     suffix = f" with attachments: {note}" if note else ""
-    return f"[Success]: Email sent to {to}{suffix}"
+    return _send_receipt(f"Email sent to {to}{suffix}", user_id, draft, account_id, mailbox)
 
 
 def _compose_over_draft(new_body: str, is_html: bool, draft: dict, quote_original: bool) -> dict:
@@ -1018,12 +1183,17 @@ def _reply_or_forward_via_draft(
         return False, f"Failed to create the {create_action} draft: {draft}", {}
     draft_id = str(draft["id"])
 
-    patch: dict[str, Any] = {"body": _compose_over_draft(body, is_html, draft, quote_original)}
+    patch: dict[str, Any] = {}
+    if body.strip() or not quote_original:
+        patch["body"] = _compose_over_draft(body, is_html, draft, quote_original)
+    # else: nothing to add above Graph's quoted original (a forward with no
+    # comment), so its body is left exactly as Graph composed it.
     if to is not None:
         patch["toRecipients"] = _parse_recipients(to)
-    ok, result = graph_request(user_id, "PATCH", f"/me/messages/{draft_id}", account_id=account_id, json_data=patch, mailbox=mailbox)
-    if not ok:
-        return False, f"Draft created (ID: {draft_id}) but setting its content failed: {result}", draft
+    if patch:
+        ok, result = graph_request(user_id, "PATCH", f"/me/messages/{draft_id}", account_id=account_id, json_data=patch, mailbox=mailbox)
+        if not ok:
+            return False, f"Draft created (ID: {draft_id}) but setting its content failed: {result}", draft
 
     note = ""
     if files:
@@ -1067,7 +1237,11 @@ def outlook_reply_email(
                  signed-in account's own mailbox (default).
 
     Returns:
-        Success (naming any attachments) or error message.
+        A receipt naming any attachments and the reply's Message-ID, plus
+        whether the Sent Items copy was already found ("Confirmed in Sent
+        Items" with its ID) or not yet (re-check with
+        outlook_search_emails(internet_message_id=...)). Or an error naming
+        the draft left in Drafts.
     """
     user_id = get_user_id(config)
     gate = _shared_send_gate(user_id, account_id, mailbox)
@@ -1078,22 +1252,16 @@ def outlook_reply_email(
         return f"[Error]: {err}"
     reply_type = "all recipients" if reply_all else "sender"
 
-    if not files and not is_html and quote_original:
-        # The one-shot action: Graph prepends the comment to the quoted original.
-        endpoint = f"/me/messages/{email_id}/replyAll" if reply_all else f"/me/messages/{email_id}/reply"
-        success, result = graph_request(user_id, "POST", endpoint, account_id=account_id, json_data={"comment": body}, mailbox=mailbox)
-        if not success:
-            return f"[Error]: {result}"
-        return f"[Success]: Reply sent to {reply_type}"
-
+    # Always the draft path (never the one-shot reply action, which returns no
+    # body): the draft carries the Message-ID the receipt is verified by.
     action = "createReplyAll" if reply_all else "createReply"
-    ok, note, _ = _reply_or_forward_via_draft(
+    ok, note, draft = _reply_or_forward_via_draft(
         user_id, email_id, action, body, is_html, files or [], account_id, mailbox, quote_original=quote_original,
     )
     if not ok:
         return f"[Error]: {note}"
     suffix = f" with attachments: {note}" if note else ""
-    return f"[Success]: Reply sent to {reply_type}{suffix}"
+    return _send_receipt(f"Reply sent to {reply_type}{suffix}", user_id, draft, account_id, mailbox)
 
 
 @tool
@@ -1134,7 +1302,7 @@ def outlook_draft_reply(
                  signed-in account's own mailbox (default).
 
     Returns:
-        Draft ID, subject, recipients and attachments for confirmation.
+        Draft ID, Message-ID, subject, recipients and attachments for confirmation.
     """
     user_id = get_user_id(config)
     files, err = _resolve_attachments_or_error(attachments)
@@ -1158,6 +1326,8 @@ def outlook_draft_reply(
         f"  To: {', '.join(to_list)}",
         f"  Draft ID: {draft_id}",
     ]
+    if draft.get("internetMessageId"):
+        lines.append(f"  Message-ID: {draft['internetMessageId']}")
     if note:
         lines.append(f"  Attachments: {note}")
     lines.append("  Status: In Drafts folder, ready for review and send (outlook_send_draft sends it).")
@@ -1197,7 +1367,7 @@ def outlook_create_draft(
                  signed-in account's own mailbox (default).
 
     Returns:
-        Success message with draft ID, recipient counts and attachments.
+        Success message with draft ID, Message-ID, recipient counts and attachments.
     """
     user_id = get_user_id(config)
     files, err = _resolve_attachments_or_error(attachments)
@@ -1240,7 +1410,8 @@ def outlook_create_draft(
         if not ok:
             return f"[Warning]: Draft created (ID: {draft_id}) but {note}"
         att_note = f", attachments: {note}"
-    return f"[Success]: Draft created{bcc_note} (ID: {draft_id}{att_note})"
+    mid_note = f", Message-ID: {result['internetMessageId']}" if result.get("internetMessageId") else ""
+    return f"[Success]: Draft created{bcc_note} (ID: {draft_id}{att_note}{mid_note})"
 
 
 @tool
@@ -1515,7 +1686,11 @@ def outlook_forward_email(
                  signed-in account's own mailbox (default).
 
     Returns:
-        Success (naming any added attachments) or error message.
+        A receipt naming any added attachments and the forward's Message-ID,
+        plus whether the Sent Items copy was already found ("Confirmed in
+        Sent Items" with its ID) or not yet (re-check with
+        outlook_search_emails(internet_message_id=...)). Or an error naming
+        the draft left in Drafts.
     """
     user_id = get_user_id(config)
     gate = _shared_send_gate(user_id, account_id, mailbox)
@@ -1525,28 +1700,16 @@ def outlook_forward_email(
     if err:
         return f"[Error]: {err}"
 
-    if not files and not is_html:
-        data: dict[str, Any] = {"toRecipients": _parse_recipients(to)}
-        if comment:
-            data["comment"] = comment
-        success, result = graph_request(user_id, "POST",
-            f"/me/messages/{email_id}/forward",
-            account_id=account_id,
-            json_data=data,
-            mailbox=mailbox,
-        )
-        if not success:
-            return f"[Error]: {result}"
-        return f"[Success]: Email forwarded to {to}"
-
-    ok, note, _ = _reply_or_forward_via_draft(
+    # Always the draft path (never the one-shot forward action, which returns
+    # no body): the draft carries the Message-ID the receipt is verified by.
+    ok, note, draft = _reply_or_forward_via_draft(
         user_id, email_id, "createForward", comment or "", is_html, files or [], account_id, mailbox,
         to=to, quote_original=True,
     )
     if not ok:
         return f"[Error]: {note}"
     suffix = f" with attachments: {note}" if note else ""
-    return f"[Success]: Email forwarded to {to}{suffix}"
+    return _send_receipt(f"Email forwarded to {to}{suffix}", user_id, draft, account_id, mailbox)
 
 
 @tool
@@ -1571,7 +1734,10 @@ def outlook_send_draft(
                  signed-in account's own mailbox (default).
 
     Returns:
-        Subject and recipients of the sent message, or an error.
+        Subject, recipients and Message-ID of the sent message, plus whether
+        the Sent Items copy was already found ("Confirmed in Sent Items" with
+        its ID) or not yet (re-check with
+        outlook_search_emails(internet_message_id=...)). Or an error.
     """
     user_id = get_user_id(config)
     gate = _shared_send_gate(user_id, account_id, mailbox)
@@ -1580,7 +1746,7 @@ def outlook_send_draft(
     if not draft_id.strip():
         return "[Error]: draft_id is required."
     ok, draft = graph_request(user_id, "GET", f"/me/messages/{draft_id.strip()}", account_id=account_id,
-                              params={"$select": "id,subject,isDraft,toRecipients,ccRecipients,hasAttachments"}, mailbox=mailbox)
+                              params={"$select": "id,subject,isDraft,toRecipients,ccRecipients,hasAttachments,internetMessageId"}, mailbox=mailbox)
     if not ok or not isinstance(draft, dict):
         return f"[Error]: {draft}"
     if not draft.get("isDraft"):
@@ -1592,7 +1758,9 @@ def outlook_send_draft(
     if not ok:
         return f"[Error]: {result}"
     att = " (with attachments)" if draft.get("hasAttachments") else ""
-    return f"[Success]: Sent '{draft.get('subject', '(no subject)')}' to {', '.join(to_list)}{att}."
+    return _send_receipt(
+        f"Sent '{draft.get('subject', '(no subject)')}' to {', '.join(to_list)}{att}", user_id, draft, account_id, mailbox,
+    )
 
 
 def _split_categories(category: str, categories: str) -> list[str]:

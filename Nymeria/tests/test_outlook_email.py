@@ -52,6 +52,20 @@ def test_build_kql_suffix_combines_structured_filters():
     assert suffix == "from:a@x.com to:b@y.com subject:Hello hasattachment:true"
 
 
+def test_build_kql_suffix_quotes_multiword_values_as_phrases():
+    # Unquoted, KQL would restrict the subject to the first word and match the
+    # rest anywhere (every daily briefing matched a filter naming one day).
+    assert oe._build_kql_suffix(subject="_PRV_A sales desk morning briefing, Wed 28 Oct") == (
+        'subject:"_PRV_A sales desk morning briefing, Wed 28 Oct"'
+    )
+    assert oe._build_kql_suffix(subject="RFQ-123") == "subject:RFQ-123"
+    assert oe._build_kql_suffix(sender="John Smith", recipient="Acme Pty") == 'from:"John Smith" to:"Acme Pty"'
+    # KQL has no escape for a quote inside a phrase: the quote characters go.
+    assert oe._build_kql_suffix(subject='say "hi" there') == 'subject:"say hi there"'
+    # A KQL-significant character in a one-word value still needs the phrase.
+    assert oe._build_kql_suffix(subject="re:quote") == 'subject:"re:quote"'
+
+
 def test_build_kql_suffix_empty_when_no_filters():
     assert oe._build_kql_suffix() == ""
 
@@ -207,7 +221,7 @@ def test_search_single_query_renders_match_header(monkeypatch):
     out = oe.outlook_search_emails.invoke({"query": "foo"}, config=_CFG)
 
     assert out == "[Success]: Found 2 email(s) matching 'foo':\n\nS:m1\n\nS:m2\n"
-    assert calls[0]["params"]["$search"] == '"foo"'
+    assert calls[0]["params"]["$search"] == '"(foo)"'
 
 
 def test_search_filters_only_uses_kql_suffix_as_query(monkeypatch):
@@ -219,7 +233,7 @@ def test_search_filters_only_uses_kql_suffix_as_query(monkeypatch):
     out = oe.outlook_search_emails.invoke({"sender": "acme"}, config=_CFG)
 
     assert out == "[Success]: Found 1 email(s) matching 'from:acme':\n\nS:m1\n"
-    assert calls[0]["params"]["$search"] == '"from:acme"'
+    assert calls[0]["params"]["$search"] == '"(from:acme)"'
 
 
 def test_search_kql_mode_passes_raw_query(monkeypatch):
@@ -230,7 +244,21 @@ def test_search_kql_mode_passes_raw_query(monkeypatch):
     out = oe.outlook_search_emails.invoke({"kql": "from:x OR from:y"}, config=_CFG)
 
     assert out == "[Success]: Found 1 email(s) matching 'from:x OR from:y':\n\nS:m1\n"
-    assert calls[0]["params"]["$search"] == '"from:x OR from:y"'
+    assert calls[0]["params"]["$search"] == '"(from:x OR from:y)"'
+
+
+def test_search_kql_phrase_quotes_are_escaped_for_graph(monkeypatch):
+    # The $search value is one double-quoted string: an inner quote (a KQL
+    # phrase) must be backslash-escaped or Graph answers 400 "character '"'
+    # is not valid at position N".
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1"}]})], calls)
+
+    oe.outlook_search_emails.invoke({"kql": 'subject:(PO OR "purchase order" OR order)'}, config=_CFG)
+
+    assert calls[0]["params"]["$search"] == '"(subject:(PO OR \\"purchase order\\" OR order))"'
+    assert "$filter" not in calls[0]["params"]
 
 
 def test_search_batch_mode_groups_with_delimiters(monkeypatch):
@@ -251,7 +279,7 @@ def test_search_batch_mode_groups_with_delimiters(monkeypatch):
         "=== Search 2/2: beta ===\n"
         "[Success]: Found 1 email(s) matching 'beta':\n\nS:b1\n"
     )
-    assert [c["params"]["$search"] for c in calls] == ['"alpha"', '"beta"']
+    assert [c["params"]["$search"] for c in calls] == ['"(alpha)"', '"(beta)"']
 
 
 def test_search_no_criteria_error(monkeypatch):
@@ -272,27 +300,142 @@ def test_list_emails_render_header_and_spacing(monkeypatch):
     assert calls[0]["endpoint"] == "/me/mailFolders/inbox/messages"
 
 
-def test_search_retries_dropping_filter_on_failure(monkeypatch):
-    # _search_single_query (left untouched by F11) retries with the date $filter
-    # dropped when a combined $filter + $search request fails. Lock that path so
-    # the extraction's "don't touch the retry logic" promise stays guarded.
+def test_search_with_days_back_rides_the_date_in_kql_in_one_call(monkeypatch):
+    # Graph refuses $filter and $orderby alongside $search (SearchWithFilter,
+    # SearchWithOrderBy). The old code sent them anyway, ate a guaranteed 400,
+    # then retried with the date dropped, so days_back never applied to a
+    # keyword search. The date now rides inside the KQL, one call.
     _stub_summary(monkeypatch)
     calls = []
-    _bind_graph(
-        monkeypatch,
-        [(False, "filter rejected"), (True, {"value": [{"id": "m1"}]})],
-        calls,
-    )
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1"}]})], calls)
+    monkeypatch.setattr(oe, "_days_back_date", lambda days: "2026-10-24")
 
     out = oe.outlook_search_emails.invoke({"query": "foo", "days_back": 7}, config=_CFG)
 
     assert out == "[Success]: Found 1 email(s) matching 'foo':\n\nS:m1\n"
-    # First attempt carries both $search and the date $filter; the retry drops
-    # the filter (and its $orderby) but keeps the search.
-    assert "$filter" in calls[0]["params"] and calls[0]["params"]["$search"] == '"foo"'
-    assert "$filter" not in calls[1]["params"]
-    assert "$orderby" not in calls[1]["params"]
-    assert calls[1]["params"]["$search"] == '"foo"'
+    assert len(calls) == 1
+    assert calls[0]["params"]["$search"] == '"(foo) AND received>=2026-10-24"'
+    assert "$filter" not in calls[0]["params"]
+    assert "$orderby" not in calls[0]["params"]
+
+
+def test_search_with_category_rides_in_kql_as_a_phrase(monkeypatch):
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1"}]}), (True, {"value": [{"id": "m1"}]})], calls)
+
+    oe.outlook_search_emails.invoke({"query": "foo", "category": "Nymeria Read"}, config=_CFG)
+
+    assert len(calls) == 1
+    assert calls[0]["params"]["$search"] == '"(foo) AND category:\\"Nymeria Read\\""'
+    assert "$filter" not in calls[0]["params"]
+
+    # A one-word category is a bare KQL token (measured: category:Nymeria works).
+    oe.outlook_search_emails.invoke({"query": "foo", "category": "Nymeria"}, config=_CFG)
+    assert calls[1]["params"]["$search"] == '"(foo) AND category:Nymeria"'
+
+
+def test_search_filters_only_without_text_keeps_the_filter_listing(monkeypatch):
+    # No search text at all: a plain $filter listing is valid Graph and keeps
+    # its $orderby.
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1"}]})], calls)
+    monkeypatch.setattr(oe, "_days_back_cutoff", lambda days: "2026-10-24T00:00:00Z")
+
+    oe.outlook_search_emails.invoke({"days_back": 7}, config=_CFG)
+
+    assert len(calls) == 1
+    assert calls[0]["params"]["$filter"] == "receivedDateTime ge 2026-10-24T00:00:00Z"
+    assert calls[0]["params"]["$orderby"] == "receivedDateTime desc"
+    assert "$search" not in calls[0]["params"]
+
+
+def test_search_error_is_returned_once_without_retry(monkeypatch):
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(False, "API Error (400): boom")], calls)
+
+    out = oe.outlook_search_emails.invoke({"query": "foo", "days_back": 7}, config=_CFG)
+
+    assert out == "[Error]: API Error (400): boom"
+    assert len(calls) == 1
+
+
+def test_search_message_id_lookup_is_a_filter_and_names_the_folder(monkeypatch):
+    # An exact folder query (no search index, so no lag), reporting where each
+    # copy sits: that is what tells "not yet in Sent Items" from "never sent".
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1", "parentFolderId": "F1"}]})], calls)
+    monkeypatch.setattr(oe, "folder_display_name", lambda uid, seg, acct, **kw: {"F1": "Sent Items"}[seg])
+
+    out = oe.outlook_search_emails.invoke(
+        {"internet_message_id": "<a'b@x>", "query": "ignored", "days_back": 3}, config=_CFG,
+    )
+
+    assert out == "[Success]: 1 copy(ies) of Message-ID <a'b@x>:\n\nS:m1\n   Folder: Sent Items\n"
+    assert len(calls) == 1
+    assert calls[0]["endpoint"] == "/me/messages"
+    assert calls[0]["params"]["$filter"] == "internetMessageId eq '<a''b@x>'"
+    assert "$search" not in calls[0]["params"]
+
+
+def test_search_literal_escapes_backslashes_and_quotes():
+    assert oe._search_literal('a "b" c\\d') == '"a \\"b\\" c\\\\d"'
+    assert oe._search_literal("plain") == '"plain"'
+
+
+def test_search_message_id_lookup_lists_every_copy_with_its_folder(monkeypatch):
+    # A self-sent message exists twice; each copy names its own folder, and a
+    # bare Message-ID (angle brackets dropped) is normalised before the filter.
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": [
+        {"id": "m1", "parentFolderId": "F-sent"}, {"id": "m2", "parentFolderId": "F-inbox"},
+    ]})], calls)
+    looked_up = []
+
+    def _name(uid, seg, acct, **kw):
+        looked_up.append(seg)
+        return {"F-sent": "Sent Items", "F-inbox": "Inbox"}[seg]
+
+    monkeypatch.setattr(oe, "folder_display_name", _name)
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": "x@y"}, config=_CFG)
+
+    assert calls[0]["params"]["$filter"] == "internetMessageId eq '<x@y>'"
+    assert out == (
+        "[Success]: 2 copy(ies) of Message-ID <x@y>:\n\n"
+        "S:m1\n   Folder: Sent Items\n\n"
+        "S:m2\n   Folder: Inbox\n"
+    )
+    assert looked_up == ["F-sent", "F-inbox"]
+
+
+def test_search_message_id_lookup_honours_a_folder(monkeypatch):
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []})], calls)
+    monkeypatch.setattr(oe, "resolve_folder", lambda uid, folder, acct, **kw: (True, "sentitems"))
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": "<x@y>", "folder": "sent"}, config=_CFG)
+
+    assert calls[0]["endpoint"] == "/me/mailFolders/sentitems/messages"
+    assert calls[0]["params"]["$filter"] == "internetMessageId eq '<x@y>'"
+    assert out.startswith("[Info]: No message with Message-ID <x@y> in folder 'sent'.")
+
+
+def test_search_message_id_lookup_miss_explains_the_sent_items_lag(monkeypatch):
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []})], calls)
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": "<x@y>"}, config=_CFG)
+
+    assert out.startswith("[Info]: No message with Message-ID <x@y> anywhere in the mailbox.")
+    assert "Sent Items" in out
+    assert "No emails found matching" not in out
 
 
 def test_render_message_list_spacing_contract(monkeypatch):

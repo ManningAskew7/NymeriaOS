@@ -145,6 +145,14 @@ _FULL = {
 }
 
 
+def test_get_renders_the_message_id_for_send_verification(monkeypatch):
+    calls = _fake_graph(monkeypatch, [(True, dict(_FULL, internetMessageId="<mid@x>"))])
+    out = oe.outlook_get_email.invoke({"email_id": "M1"}, config=_CFG)
+    assert "internetMessageId" in calls[0]["params"]["$select"].split(",")
+    assert "**Message-ID:** <mid@x>" in out
+    assert out.index("**ID:** M1") < out.index("**Message-ID:**") < out.index("**Body:**")
+
+
 def test_get_renders_state_lines_and_only_curated_headers(monkeypatch):
     calls = _fake_graph(monkeypatch, [(True, dict(_FULL))])
     out = oe.outlook_get_email.invoke({"email_id": "M1", "include_headers": True}, config=_CFG)

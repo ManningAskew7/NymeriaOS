@@ -693,13 +693,16 @@ def create_system_router(
         subject = f"Nymeria Error Report - {date_str}"
 
         try:
-            result = outlook_send_email.invoke(
+            # Off the event loop: the send is blocking HTTP plus a bounded
+            # Sent Items check (up to a few seconds).
+            result = await asyncio.to_thread(
+                outlook_send_email.invoke,
                 {
                     "to": recipient,
                     "subject": subject,
                     "body": body,
                     "is_html": True,
-                }
+                },
             )
             if "[Error]" in str(result):
                 raise HTTPException(status_code=502, detail=str(result))
