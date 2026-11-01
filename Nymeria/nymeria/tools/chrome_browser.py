@@ -402,7 +402,9 @@ def _failure_line(command_type: str) -> str:
 # The extension's MV3 service worker is idle-killed by Chrome ~30s after its
 # last activity, taking the SSE stream with it; a heartbeat alarm (Chrome's
 # 60s floor) re-establishes the stream within a minute, no user action needed
-# (measured 2026-08-14: drop 18:43:40, self-reconnect 18:44:08). So the grace
+# (measured 2026-08-14: drop 18:43:40, self-reconnect 18:44:08; before
+# extension v0.30.0 this happened 30s after EVERY connect on an idle stream,
+# since then only when the stream itself drops: shipped/02, 2026-11-01). So the grace
 # window is anchored on the DISCONNECT, not on command arrival: once the drop
 # is ~75s old a self-reconnect is not imminent (a live worker retrying a
 # longer outage can also sit in a backoff, so "gone" is likely, not proven)

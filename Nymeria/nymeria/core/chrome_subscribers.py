@@ -79,7 +79,9 @@ _user_by_subscriber: dict[str, str] = {}
 # stream refcount rather than a boolean.
 _browser_by_subscriber: dict[str, str] = {}
 # When a user's LAST extension stream dropped (monotonic clock). Chrome
-# idle-kills the extension's service worker ~30s after its last activity and
+# idle-kills the extension's service worker ~30s after its last activity
+# (before extension v0.30.0 that was every connect on an idle stream; since
+# then the stream's own chunks keep it alive, so a drop means a real one) and
 # a heartbeat alarm re-establishes the stream within a minute, so a recent
 # entry here means "probably recycling, seconds from back" rather than
 # "gone". The chrome_* dispatch path reads it to ride that window out

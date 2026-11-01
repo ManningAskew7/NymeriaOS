@@ -159,7 +159,7 @@ re-identifies the browser to the backend. Useful flags: `--base-url`,
 `--adopt-home` (below).
 
 **The release is pinned.** Two constants in `nymeria/server_browser.py`
-carry the pin: the release TAG (`v0.29.0`) and the sha256 of that release's
+carry the pin: the release TAG (`v0.30.0`) and the sha256 of that release's
 zip as published by the extension repo's tag-driven workflow. A download that
 does not match the digest is deleted and refused with both digests named, so
 a tampered or partial asset never reaches `ext/`. `--source <dir-or-zip>`
@@ -170,7 +170,10 @@ means a new tag, then updating both constants from the PUBLISHED asset.
 
 **`configure` stops a running rig and starts it again.** The extension
 adopts a changed `config.json` only when its service worker bootstraps, and
-the SSE connection keeps that worker alive indefinitely, so re-baking under
+the SSE connection keeps that worker alive indefinitely (since extension
+v0.30.0; before it the worker idle-stopped 30 s after every connect and the
+heartbeat alarm re-woke it a minute later, which the roster showed as a
+browser "disconnected" half the time), so re-baking under
 a running browser would otherwise be a silent no-op (and rewriting the files
 it is running from strands it outright). So `configure` stops the browser
 first, and afterwards either restarts its service or, if the rig was running

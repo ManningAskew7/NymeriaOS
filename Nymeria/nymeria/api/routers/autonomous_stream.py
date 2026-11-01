@@ -47,7 +47,12 @@ _QUEUE_POLL_INTERVAL_SECONDS = 1.0
 # value sits well under the desktop/mobile autonomous-store idle-reconnect timer
 # (30s) and far under the proxy idle floor (Cloudflare closes at ~100s). It is
 # intentionally not the chat stream's 25s constant, which would leave too thin a
-# margin under that 30s client timer.
+# margin under that 30s client timer. It is also what keeps the browser
+# extension's MV3 service worker alive on an idle stream: since extension
+# v0.30.0 the worker touches an extension API on every chunk it receives,
+# keepalive comments included, and Chrome stops the worker 30s after the last
+# such call, so this interval must stay well under 30s or the server browser
+# goes back to idle-stopping 30s after every connect (shipped/02, 2026-11-01).
 _KEEPALIVE_INTERVAL_SECONDS = 10.0
 
 # Emit one keepalive every Nth consecutive idle poll (always at least one).
