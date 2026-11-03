@@ -591,8 +591,8 @@ _KQL_BARE_TOKEN_RE = re.compile(r'^[^\s"():]+$')
 def _kql_value(value: str) -> str:
     """A KQL property value: a bare token as-is, anything else as a quoted phrase.
 
-    Unquoted, ``subject:_PRV_A morning briefing`` restricts the subject to
-    ``_PRV_A`` and matches the other words anywhere (measured: every daily
+    Unquoted, ``subject:Acme morning briefing`` restricts the subject to
+    ``Acme`` and matches the other words anywhere (measured: every daily
     briefing matched a filter naming one day). Quote characters inside the
     value are dropped: KQL has no escape for them inside a phrase, and search
     tokenization ignores punctuation anyway.

@@ -55,8 +55,8 @@ def test_build_kql_suffix_combines_structured_filters():
 def test_build_kql_suffix_quotes_multiword_values_as_phrases():
     # Unquoted, KQL would restrict the subject to the first word and match the
     # rest anywhere (every daily briefing matched a filter naming one day).
-    assert oe._build_kql_suffix(subject="_PRV_A sales desk morning briefing, Wed 28 Oct") == (
-        'subject:"_PRV_A sales desk morning briefing, Wed 28 Oct"'
+    assert oe._build_kql_suffix(subject="Acme sales desk morning briefing, Wed 28 Oct") == (
+        'subject:"Acme sales desk morning briefing, Wed 28 Oct"'
     )
     assert oe._build_kql_suffix(subject="RFQ-123") == "subject:RFQ-123"
     assert oe._build_kql_suffix(sender="John Smith", recipient="Acme Pty") == 'from:"John Smith" to:"Acme Pty"'
