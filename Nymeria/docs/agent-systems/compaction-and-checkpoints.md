@@ -180,12 +180,12 @@ GET /threads/{id}/history
  └── api.py: get_thread_history()
      └── agent.get_conversation_history(thread_id, ...)
          ├── _default_graph.get_state(config)          -  loads the latest state (1 blob hydration)
-         ├── _build_message_timestamp_map(graph, ...)  -  walks get_state_history(limit=200)
-         │                                             for per-message ISO timestamps
+         ├── build_message_timestamp_map(graph, ...)   -  per-message ISO timestamps from the
+         │                                             writes table + uuid6 checkpoint ids
          └── filter + turn consolidation               -  see "Display filter"
 ```
 
-`_build_message_timestamp_map` is the expensive part: every item yielded by `get_state_history` hydrates `state.values`, which pulls that checkpoint's message blob from `checkpoint_blobs` via msgpack. Without pruning, a thread with thousands of pre-compact checkpoints deserialised tens of MB per `/history` call; with pruning, it walks ~10 rows.
+`build_message_timestamp_map` (`core/agent_history.py`) used to be the expensive part: it walked `get_state_history(limit=200)`, and LangGraph materialises every checkpoint in that window in RAM before yielding the first (it wraps the saver iterator in `list(...)`), each checkpoint being a full copy of the conversation. On an image-heavy thread that is gigabytes: one long-running thread (156 checkpoints x 14.5 MB, three pasted images stored twice each) OOM-killed its 1280m container on every `/history` fetch (2026-11-03). Since then `core/checkpoint_history.py::message_first_seen_timestamps` answers from the per-step writes rows (only the messages ADDED at each step, 23 MB for that thread) plus the uuid6 time embedded in every checkpoint id, reading no checkpoint blob: 0.24 s and +24 MB for the same thread. The semantics are the walk's: a message's time is the time of the first checkpoint whose state holds it (the oldest child of the checkpoint its write was stored under); ids whose writes a compaction pruned get the oldest surviving checkpoint. The chain walk remains only as the fallback for stores the raw path cannot read (in-memory savers, test fakes), bounded by `TIMESTAMP_SCAN_LIMIT` (a count, not bytes).
 
 Frontend calls `/history` on: thread switch, sync-poll every 5 s while a thread is active + not streaming, and after an autonomous task completes (`stores/autonomous.svelte.ts`).
 
@@ -346,7 +346,7 @@ Only `core/` files should show activity/notification constructor calls. If you s
 
 ## Known edge cases
 
-- **Threads that have never been compacted**  -  they still pay the full `get_state_history` walk cost on `/history`, because there are no pre-compact checkpoints to prune. The default trigger is 80% of the model context window. A thread with very low volume over a long period can still accumulate many checkpoints without ever hitting the token threshold; if this becomes a problem, the next lever is caching `_build_message_timestamp_map` output keyed on `(thread_id, latest_checkpoint_id)` and invalidating on write.
+- **Threads that have never been compacted**  -  `/history` no longer walks their chain (timestamps come from the writes table, see the `/history` path above), but every other `get_state_history` caller still materialises the whole scanned window, and the chain itself keeps growing on disk by a full conversation copy per step until compaction prunes it. A thread with very low volume over a long period can accumulate hundreds of checkpoints without ever hitting the token threshold. If the writes scan itself becomes slow on a very chatty thread (one long-running thread's 18k writes rows resolve in about 1 s), the next lever is caching `build_message_timestamp_map` output keyed on `(thread_id, latest_checkpoint_id)` and invalidating on write.
 
 - **Time travel and state forking are NOT supported.** The pruning relies on this: it deletes `checkpoint_id < boundary` outright, so LangGraph's `update_state(config, ..., as_node=...)` with an older `checkpoint_id` would fail to find the parent. Nymeria doesn't use this feature.
 
@@ -436,7 +436,7 @@ On failure (state read or write error): `{"success": false, "reason": "..."}`.
 | `core/agent_prune.py` | `PruneManager`  -  owns `/prune` execution (deterministic tool-result compression) |
 | `core/checkpoint_cleanup.py` | `CheckpointCleaner`, `prune_checkpoints_before`, and `delete_thread_checkpoints`  -  raw SQL cleanup, per-backend (SQLite + Postgres) |
 | `core/agent.py` | `NymeriaAgent` delegates to `self._compaction` (CompactionManager) and `self._prune` (PruneManager) |
-| `core/agent.py` | `_build_message_timestamp_map`  -  checkpoint walker for timestamps |
+| `core/agent_history.py` | `build_message_timestamp_map`  -  timestamps via `core/checkpoint_history.py` (writes table + uuid6 ids), chain walk only as fallback |
 | `core/agent.py` | display filter in `get_conversation_history`  -  internal_type branches |
 | `core/command_service.py` | `/compact` (chat_stream) and `/prune` (command) registration; `_CommandExecutor._cmd_prune`; `CommandBackendClient.prune_thread` |
 | `api/routers/thread_operations.py` | `POST /threads/{id}/compact` and `POST /threads/{id}/prune` endpoints |

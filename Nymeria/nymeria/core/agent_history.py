@@ -25,6 +25,7 @@ from .agent_text_extract import (  # noqa: F401  (re-export surface; several als
     strip_inline_thinking_text,
     trailing_marker_prefix_length,
 )
+from .checkpoint_history import message_first_seen_timestamps
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +130,14 @@ def strip_fallback_note(msg: Any, content: str) -> str:
     return content
 
 
-#: Hard cap on how many checkpoints we'll deserialize when computing
-#: message timestamps. Threads without compaction can accumulate
-#: thousands of checkpoints; walking all of them to find the creation
-#: of messages that live in every checkpoint wastes tens of seconds of
-#: CPU on each /history poll and pegs the event loop.
+#: Hard cap on how many checkpoints the FALLBACK chain walk in
+#: ``build_message_timestamp_map`` deserializes. It bounds a count, not
+#: bytes: ``graph.get_state_history`` materializes every scanned checkpoint
+#: in RAM before yielding the first (LangGraph wraps the saver iterator in
+#: ``list(...)``), and each checkpoint is a full copy of the conversation,
+#: so on an image-heavy thread 200 checkpoints is gigabytes. The primary
+#: path (``checkpoint_history.message_first_seen_timestamps``) reads no
+#: checkpoint blob at all; this cap only matters for stores it cannot read.
 TIMESTAMP_SCAN_LIMIT = 200
 
 
@@ -164,17 +168,39 @@ def build_message_timestamp_map(
     thread_id: str,
     target_ids: Optional[set] = None,
 ) -> Dict[str, str]:
-    """Build a message_id -> ISO timestamp map from LangGraph checkpoint history.
+    """Build a message_id -> ISO timestamp map for a thread's messages.
 
-    Each checkpoint records a ``created_at`` timestamp. Messages are append-only
-    within a compaction window, so a message's earliest appearance in the
-    checkpoint stream gives its creation time.
+    Primary source: the per-step writes rows plus the uuid6 time embedded in
+    each checkpoint id (``checkpoint_history.message_first_seen_timestamps``),
+    which reads no checkpoint blob and costs O(messages added), not
+    O(checkpoints x conversation size). Its answer is final whenever it finds
+    any messages write for the thread.
 
-    The history stream is newest-first. When target IDs are provided, this stops
-    once every target has aged out of older checkpoints. It also caps the total
-    walk at ``TIMESTAMP_SCAN_LIMIT`` so long-running un-compacted threads do not
-    deserialize every checkpoint on each /history poll.
+    Fallback, for stores that path cannot read (no listable checkpointer,
+    in-memory savers, test fakes) and for threads it finds nothing for: walk
+    the checkpoint history. Each checkpoint records a ``created_at``
+    timestamp; messages are append-only within a compaction window, so a
+    message's earliest appearance in the newest-first stream gives its
+    creation time. The walk stops once every target id has aged out of older
+    checkpoints and is capped at ``TIMESTAMP_SCAN_LIMIT`` checkpoints, but
+    ``get_state_history`` materializes the whole scanned window in RAM before
+    yielding (see the cap's note), so the fallback is only safe on short
+    chains.
     """
+    checkpointer = getattr(graph, "checkpointer", None)
+    if checkpointer is not None:
+        try:
+            from_writes = message_first_seen_timestamps(checkpointer, thread_id, target_ids)
+        except Exception as e:  # noqa: BLE001 - a broken store must not break /history
+            logger.warning(
+                "[Timestamps] Writes lookup failed for thread %s, walking checkpoints: %s",
+                thread_id,
+                e,
+            )
+            from_writes = None
+        if from_writes:
+            return from_writes
+
     config = {"configurable": {"thread_id": thread_id}}
     timestamp_map: Dict[str, str] = {}
 
