@@ -145,9 +145,11 @@ raw status.
 persists its raw token at `data/SLIM_SERVICE_TOKEN.txt` (mode `0600`). This
 token authenticates same-process trigger-fire and command-service calls
 (MCP tool calls carry the MCP caller's own token instead); it is verified against the accounts repo on every
-boot and rotated automatically if invalid. It is an **internal service
-credential**, not a human bootstrap token - do not paste it into the Setup
-Wizard. See [deployment-slim.md](../deployment/deployment-slim.md) for the full launcher
+boot and rotated automatically if invalid. Bots and other thin clients that
+leave `NYMERIA_SERVICE_TOKEN` unset read this file and pick up a re-mint on
+their next 401, event stream included; pinning the env var turns that off. It
+is an **internal service credential**, not a human bootstrap token - do not
+paste it into the Setup Wizard. See [deployment-slim.md](../deployment/deployment-slim.md) for the full launcher
 reference.
 
 ## CLI

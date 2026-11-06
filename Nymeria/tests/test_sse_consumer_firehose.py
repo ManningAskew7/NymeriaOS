@@ -13,11 +13,25 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from nymeria.triggers import sse_consumer
+from nymeria.triggers.api_client import NymeriaAPIClient
+from nymeria.triggers.discord_bot import NymeriaDiscordBot
 from nymeria.triggers.sse_consumer import consume_autonomous_firehose
+from nymeria.triggers.telegram_bot import NymeriaTelegramBot
+
+
+def _client(api_key: str = "key", *, on_disk: str | None = None) -> NymeriaAPIClient:
+    """The real thin client the bots hold; ``on_disk`` is what its refresher finds."""
+    return NymeriaAPIClient(
+        base_url="http://api.test",
+        api_key=api_key,
+        token_refresher=(lambda: on_disk) if on_disk is not None else None,
+    )
 
 
 class _FakeResponse:
@@ -132,8 +146,7 @@ def test_firehose_dispatches_events_and_skips_noise(monkeypatch, caplog):
     with caplog.at_level(logging.INFO):
         asyncio.run(
             consume_autonomous_firehose(
-                base_url="http://api.test",
-                api_key="key",
+                api=_client("key"),
                 on_event=on_event,
                 log_label="API",
                 logger=logging.getLogger("test.firehose.api"),
@@ -158,8 +171,7 @@ def test_firehose_uses_admin_firehose_request(monkeypatch):
 
     asyncio.run(
         consume_autonomous_firehose(
-            base_url="http://api.test",
-            api_key="secret-key",
+            api=_client("secret-key"),
             on_event=on_event,
             log_label="API",
             logger=logging.getLogger("test.firehose.req"),
@@ -185,8 +197,7 @@ def test_firehose_backs_off_on_non_200(monkeypatch, caplog):
     with caplog.at_level(logging.ERROR):
         asyncio.run(
             consume_autonomous_firehose(
-                base_url="http://api.test",
-                api_key="key",
+                api=_client("key"),
                 on_event=on_event,
                 log_label="API",
                 logger=logging.getLogger("test.firehose.status"),
@@ -213,8 +224,7 @@ def test_firehose_stop_mid_stream_skips_remaining_events(monkeypatch):
     # mid-stream check returns before the second event.
     asyncio.run(
         consume_autonomous_firehose(
-            base_url="http://api.test",
-            api_key="key",
+            api=_client("key"),
             on_event=on_event,
             log_label="API",
             logger=logging.getLogger("test.firehose.mid"),
@@ -253,8 +263,7 @@ def test_firehose_connect_error_backs_off_then_reconnects(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         asyncio.run(
             consume_autonomous_firehose(
-                base_url="http://api.test",
-                api_key="key",
+                api=_client("key"),
                 on_event=on_event,
                 log_label="API",
                 logger=logging.getLogger("test.firehose.connect"),
@@ -296,8 +305,7 @@ def test_firehose_without_should_stop_loops_until_cancelled(monkeypatch, caplog)
     with caplog.at_level(logging.INFO):
         asyncio.run(
             consume_autonomous_firehose(
-                base_url="http://api.test",
-                api_key="key",
+                api=_client("key"),
                 on_event=on_event,
                 log_label="Telegram",
                 logger=logging.getLogger("test.firehose.tg"),
@@ -354,8 +362,7 @@ def test_firehose_abandons_a_silent_stream_and_reconnects(monkeypatch, caplog):
         try:
             await asyncio.wait_for(
                 consume_autonomous_firehose(
-                    base_url=f"http://127.0.0.1:{port}",
-                    api_key="key",
+                    api=NymeriaAPIClient(base_url=f"http://127.0.0.1:{port}", api_key="key"),
                     on_event=on_event,
                     log_label="API",
                     logger=logging.getLogger("test.firehose.silent"),
@@ -376,3 +383,225 @@ def test_firehose_abandons_a_silent_stream_and_reconnects(monkeypatch, caplog):
     assert accepted == [1, 2]
     assert seen == [{"type": "after_reconnect"}]
     assert "API SSE stream silent for 0.3s" in caplog.text
+
+
+# Service-token rotation. The firehose is how autonomous results (TODOs,
+# triggers) reach chat, and it is the one bot connection that outlives a
+# rotation: a captured token keeps the bot looking healthy while it polls fine
+# and delivers nothing, retrying a 401 forever.
+
+
+def _auth(client: _FakeAsyncClient) -> str:
+    return client.requests[0][2]["Authorization"]
+
+
+def _run_until(monkeypatch, api, connections, *, stop_after_events=1, sleep_stops=True):
+    """Replay ``connections``; stop once ``stop_after_events`` arrived, or at a sleep if ``sleep_stops``."""
+    events: list = []
+    done = {"flag": False}
+
+    async def on_event(event):
+        events.append(event)
+        if len(events) >= stop_after_events:
+            done["flag"] = True
+
+    captured = _install_fake_httpx(monkeypatch, connections)
+    sleeps: list = []
+
+    async def _sleep(delay):
+        sleeps.append(delay)
+        done["flag"] = done["flag"] or sleep_stops
+
+    monkeypatch.setattr(sse_consumer.asyncio, "sleep", _sleep)
+    asyncio.run(
+        consume_autonomous_firehose(
+            api=api,
+            on_event=on_event,
+            log_label="API",
+            logger=logging.getLogger("test.firehose.rotation"),
+            should_stop=lambda: done["flag"],
+        )
+    )
+    return events, sleeps, captured
+
+
+def test_firehose_reconnect_recovers_from_a_rotated_token_with_no_restart(monkeypatch):
+    # The bot booted on the old token, the app re-minted, and the stream
+    # dropped. The reconnect answers 401; the file holds the new token.
+    api = _client("nym_old", on_disk="nym_new")
+    events, sleeps, captured = _run_until(
+        monkeypatch,
+        api,
+        [_FakeResponse(401, []), _FakeResponse(200, [_data({"type": "task_completed"})])],
+    )
+
+    assert events == [{"type": "task_completed"}], "delivery must resume on the same process"
+    assert [_auth(c) for c in captured["clients"]] == ["Bearer nym_old", "Bearer nym_new"]
+    assert sleeps == [], "a token that just rotated is retried at once, not after a backoff"
+    assert api.api_key == "nym_new"
+
+
+def test_firehose_reconnect_uses_a_token_another_call_already_refreshed(monkeypatch):
+    # The usual order in a bot: the 60 s bindings poll hits the 401 first and
+    # refreshes the shared client, so the firehose's next connect must simply
+    # read the client, with no 401 at all.
+    api = _client("nym_old")
+
+    async def on_event(event):
+        api.api_key = "nym_new"
+        api._headers = {"Authorization": "Bearer nym_new"}
+
+    captured = _install_fake_httpx(
+        monkeypatch,
+        [_FakeResponse(200, [_data({"type": "first"})]), _FakeResponse(200, [])],
+    )
+    sleep_count = {"n": 0}
+
+    async def _sleep(delay):
+        sleep_count["n"] += 1
+
+    monkeypatch.setattr(sse_consumer.asyncio, "sleep", _sleep)
+    asyncio.run(
+        consume_autonomous_firehose(
+            api=api,
+            on_event=on_event,
+            log_label="API",
+            logger=logging.getLogger("test.firehose.rotation"),
+            should_stop=lambda: sleep_count["n"] >= 2,
+        )
+    )
+
+    assert [_auth(c) for c in captured["clients"]] == ["Bearer nym_old", "Bearer nym_new"]
+
+
+def test_firehose_backs_off_when_the_401_token_is_also_what_is_on_disk(monkeypatch, caplog):
+    # Nothing newer to try: reconnecting at once would hammer the API's
+    # auth-failure rate limiter, so this stays an ordinary failed connect.
+    api = _client("nym_old", on_disk="nym_old")
+    with caplog.at_level(logging.ERROR):
+        events, sleeps, captured = _run_until(monkeypatch, api, [_FakeResponse(401, [])])
+
+    assert events == []
+    assert sleeps == [3]
+    assert len(captured["clients"]) == 1
+    assert "SSE connection failed: 401" in caplog.text
+
+
+def test_firehose_backs_off_on_a_401_with_no_refresher(monkeypatch):
+    # An operator-pinned token: the client has nothing to refresh from.
+    events, sleeps, captured = _run_until(monkeypatch, _client("nym_old"), [_FakeResponse(401, [])])
+
+    assert events == []
+    assert sleeps == [3]
+    assert len(captured["clients"]) == 1
+
+
+def test_firehose_only_a_401_touches_the_token(monkeypatch):
+    # A 503 says nothing about credentials, even with a newer token on disk.
+    api = _client("nym_current", on_disk="nym_newer")
+    events, sleeps, captured = _run_until(monkeypatch, api, [_FakeResponse(503, [])])
+
+    assert events == []
+    assert sleeps == [3]
+    assert len(captured["clients"]) == 1
+    assert api.api_key == "nym_current"
+
+
+def test_firehose_keeps_the_rotated_token_for_later_reconnects(monkeypatch):
+    api = _client("nym_old", on_disk="nym_new")
+    events, _, captured = _run_until(
+        monkeypatch,
+        api,
+        [
+            _FakeResponse(401, []),
+            _FakeResponse(200, [_data({"type": "one"})]),
+            _FakeResponse(200, [_data({"type": "two"})]),
+        ],
+        stop_after_events=2,
+        sleep_stops=False,
+    )
+
+    assert [e["type"] for e in events] == ["one", "two"]
+    assert [_auth(c) for c in captured["clients"]] == ["Bearer nym_old", "Bearer nym_new", "Bearer nym_new"]
+
+
+def test_firehose_retries_when_the_client_refreshed_while_the_connect_was_in_flight(monkeypatch):
+    # The 401 belongs to the token the request SENT. If another call swapped
+    # the client's token during the connect, that token is the answer, not a
+    # reason to back off.
+    api = _client("nym_old", on_disk="nym_new")
+
+    class _RefreshedMeanwhile(_FakeResponse):
+        async def __aenter__(self):
+            return self
+
+        @property
+        def status_code(self):
+            api.api_key = "nym_new"
+            api._headers = {"Authorization": "Bearer nym_new"}
+            return 401
+
+        @status_code.setter
+        def status_code(self, _value):
+            pass
+
+    events, sleeps, captured = _run_until(
+        monkeypatch,
+        api,
+        [_RefreshedMeanwhile(401, []), _FakeResponse(200, [_data({"type": "delivered"})])],
+    )
+
+    assert events == [{"type": "delivered"}]
+    assert sleeps == []
+    assert [_auth(c) for c in captured["clients"]] == ["Bearer nym_old", "Bearer nym_new"]
+
+
+# The bots' real listeners against the real consumer: a call the consumer
+# rejects kills the listener task, and the bot then looks healthy while
+# delivering nothing, which is exactly what a source-text guard cannot see.
+
+
+def test_discord_listener_delivers_through_the_real_consumer(monkeypatch):
+    received: list = []
+
+    async def on_event(event):
+        received.append(event)
+        state["closed"] = True
+
+    state = {"closed": False}
+    fake_bot = SimpleNamespace(
+        api=_client("nym_old", on_disk="nym_new"),
+        _handle_sse_event=on_event,
+        is_closed=lambda: state["closed"],
+    )
+    captured = _install_fake_httpx(
+        monkeypatch, [_FakeResponse(401, []), _FakeResponse(200, [_data({"type": "task_completed"})])]
+    )
+
+    asyncio.run(NymeriaDiscordBot._api_sse_listener(fake_bot))
+
+    assert received == [{"type": "task_completed"}]
+    assert [_auth(c) for c in captured["clients"]] == ["Bearer nym_old", "Bearer nym_new"]
+
+
+def test_telegram_listener_delivers_through_the_real_consumer(monkeypatch):
+    received: list = []
+
+    async def on_event(event):
+        received.append(event)
+
+    fake_bot = SimpleNamespace(api=_client("nym_old", on_disk="nym_new"), _handle_firehose_event=on_event)
+    captured = _install_fake_httpx(
+        monkeypatch, [_FakeResponse(401, []), _FakeResponse(200, [_data({"type": "task_completed"})])]
+    )
+
+    async def _cancel_at_the_backoff(_delay):
+        # Telegram passes no should_stop: its listener ends by cancellation.
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(sse_consumer.asyncio, "sleep", _cancel_at_the_backoff)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(NymeriaTelegramBot._api_sse_listener(fake_bot))
+
+    assert received == [{"type": "task_completed"}]
+    assert [_auth(c) for c in captured["clients"]] == ["Bearer nym_old", "Bearer nym_new"]

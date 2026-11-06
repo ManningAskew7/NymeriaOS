@@ -774,7 +774,7 @@ def test_chat_stream_no_refresher_propagates_401(monkeypatch):
     assert ScriptedAsyncClient.auth_headers == ["Bearer nym_old"]
 
 
-def test_maybe_refresh_token_retries_when_another_call_already_refreshed():
+def test_refresh_after_unauthorized_retries_when_another_call_already_refreshed():
     # Two turns share one client. Turn A 401s and refreshes api_key old->new;
     # turn B, whose stream opened with the OLD token, then 401s too. The guard
     # must compare against the token B actually sent, not the already-updated
@@ -784,18 +784,18 @@ def test_maybe_refresh_token_retries_when_another_call_already_refreshed():
         base_url="http://api", api_key="nym_new", token_refresher=refresher
     )
 
-    assert client._maybe_refresh_token("nym_old") is True
+    assert client.refresh_after_unauthorized("nym_old") is True
     assert client.api_key == "nym_new"
     assert client._headers == {"Authorization": "Bearer nym_new"}
 
 
-def test_maybe_refresh_token_declines_when_disk_matches_failed_token():
+def test_refresh_after_unauthorized_declines_when_disk_matches_failed_token():
     refresher = RecordingRefresher(token="nym_old")
     client = NymeriaAPIClient(
         base_url="http://api", api_key="nym_old", token_refresher=refresher
     )
 
-    assert client._maybe_refresh_token("nym_old") is False
+    assert client.refresh_after_unauthorized("nym_old") is False
     assert client.api_key == "nym_old"
 
 

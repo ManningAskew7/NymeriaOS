@@ -1565,8 +1565,7 @@ class NymeriaDiscordBot(_BotBase):
         # shared with the other bots via consume_autonomous_firehose; passing
         # self.is_closed preserves the close-aware exit and trailing-sleep guard.
         await consume_autonomous_firehose(
-            base_url=self.api.base_url,
-            api_key=self.api.api_key,
+            api=self.api,
             on_event=self._handle_sse_event,
             log_label="API",
             logger=logger,

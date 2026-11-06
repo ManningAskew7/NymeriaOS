@@ -301,3 +301,10 @@ def test_autonomous_tool_count_synced_through_dispatch():
 
     asyncio.run(run())
     assert "Tool calls: 2" in channel.messages[0].content
+
+
+def test_discord_firehose_gets_the_client_not_a_captured_token():
+    """A string captured at startup outlives a rotation; the client is the source of truth."""
+    src = inspect.getsource(NymeriaDiscordBot._api_sse_listener)
+    assert "api=self.api" in src
+    assert "api_key=" not in src

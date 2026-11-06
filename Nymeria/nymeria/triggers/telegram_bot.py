@@ -3504,8 +3504,7 @@ class NymeriaTelegramBot:
         # bots via consume_autonomous_firehose; omitting should_stop preserves
         # this listener's `while True` / cancellation-only exit.
         await consume_autonomous_firehose(
-            base_url=self.api.base_url,
-            api_key=self.api.api_key,
+            api=self.api,
             on_event=self._handle_firehose_event,
             log_label="Telegram",
             logger=logger,

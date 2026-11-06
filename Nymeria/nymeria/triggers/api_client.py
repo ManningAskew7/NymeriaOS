@@ -121,7 +121,7 @@ class NymeriaAPIClient:
             return self._headers
         return {**self._headers, "X-Nymeria-Act-As": act_as}
 
-    def _maybe_refresh_token(self, failed_token: str) -> bool:
+    def refresh_after_unauthorized(self, failed_token: str) -> bool:
         """Re-resolve the service token via the injected refresher.
 
         ``failed_token`` is the token the 401'd attempt actually sent. Returns
@@ -186,7 +186,7 @@ class NymeriaAPIClient:
                 if (
                     not retried
                     and exc.response.status_code == 401
-                    and self._maybe_refresh_token(attempt_token)
+                    and self.refresh_after_unauthorized(attempt_token)
                 ):
                     retried = True
                     continue
@@ -487,7 +487,7 @@ class NymeriaAPIClient:
                     not retried
                     and not yielded
                     and exc.response.status_code == 401
-                    and self._maybe_refresh_token(attempt_token)
+                    and self.refresh_after_unauthorized(attempt_token)
                 ):
                     retried = True
                     continue

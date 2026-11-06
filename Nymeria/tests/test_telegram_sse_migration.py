@@ -343,3 +343,10 @@ def test_autonomous_foreign_thread_is_dropped():
 
     assert fake.sent == []
     assert bot._autonomous_state == {}
+
+
+def test_telegram_firehose_gets_the_client_not_a_captured_token():
+    """A string captured at startup outlives a rotation; the client is the source of truth."""
+    src = inspect.getsource(NymeriaTelegramBot._api_sse_listener)
+    assert "api=self.api" in src
+    assert "api_key=" not in src

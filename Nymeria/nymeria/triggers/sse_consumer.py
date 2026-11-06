@@ -30,6 +30,7 @@ import json
 import logging
 import re
 from typing import (
+    TYPE_CHECKING,
     Any,
     AsyncIterable,
     Awaitable,
@@ -44,6 +45,9 @@ from typing import (
 import httpx
 
 from ..core.agent_compaction import COMPACTING_MESSAGE
+
+if TYPE_CHECKING:
+    from .api_client import NymeriaAPIClient
 
 logger = logging.getLogger(__name__)
 
@@ -1119,8 +1123,7 @@ FIREHOSE_READ_TIMEOUT_SECONDS = 60.0
 
 async def consume_autonomous_firehose(
     *,
-    base_url: str,
-    api_key: str,
+    api: "NymeriaAPIClient",
     on_event: Callable[[Any], Awaitable[None]],
     log_label: str,
     logger: logging.Logger,
@@ -1130,11 +1133,19 @@ async def consume_autonomous_firehose(
 ) -> None:
     """Stream the autonomous-event firehose, dispatching each event to ``on_event``.
 
-    Connects to ``GET {base_url}/autonomous/stream`` with the admin service token
-    and ``X-Nymeria-Act-As: *`` (the wildcard firehose), parses each ``data:`` line
-    via :func:`parse_sse_data_line`, and reconnects with a ``initial_delay`` ->
-    ``max_delay`` exponential backoff. This is the shared body of the per-bot
-    ``_api_sse_listener`` loops.
+    Connects to ``GET {api.base_url}/autonomous/stream`` with the admin service
+    token and ``X-Nymeria-Act-As: *`` (the wildcard firehose), parses each
+    ``data:`` line via :func:`parse_sse_data_line`, and reconnects with a
+    ``initial_delay`` -> ``max_delay`` exponential backoff. This is the shared
+    body of the per-bot ``_api_sse_listener`` loops.
+
+    This is the one bot connection that outlives a service-token rotation, and
+    it is how autonomous results reach chat, so the token is read from ``api``
+    on every connect and never captured: a bot holding a stale copy polls
+    normally through its client while delivering nothing, retrying a 401
+    forever. A 401 asks the client to refresh, as its other requests do; a
+    token that just rotated is retried at once, and with nothing newer the 401
+    backs off like any failed connect.
 
     Injected per caller:
 
@@ -1149,11 +1160,7 @@ async def consume_autonomous_firehose(
     - ``logger``: the caller's module logger, passed in so log records keep each
       bot's provenance rather than this module's name.
     """
-    url = f"{base_url}/autonomous/stream"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "X-Nymeria-Act-As": "*",
-    }
+    url = f"{api.base_url}/autonomous/stream"
 
     def stopped() -> bool:
         return should_stop is not None and should_stop()
@@ -1163,10 +1170,14 @@ async def consume_autonomous_firehose(
     reconnect_delay = initial_delay
 
     while not stopped():
+        token = api.api_key
+        headers = {"Authorization": f"Bearer {token}", "X-Nymeria-Act-As": "*"}
         try:
             timeout = httpx.Timeout(None, read=FIREHOSE_READ_TIMEOUT_SECONDS)
             async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream("GET", url, headers=headers) as resp:
+                    if resp.status_code == 401 and api.refresh_after_unauthorized(token):
+                        continue
                     if resp.status_code != 200:
                         logger.error(f"SSE connection failed: {resp.status_code}")
                         await asyncio.sleep(reconnect_delay)
@@ -1192,7 +1203,7 @@ async def consume_autonomous_firehose(
             )
         except httpx.ConnectError:
             logger.warning(
-                f"Cannot reach API at {base_url}, retrying in {reconnect_delay}s"
+                f"Cannot reach API at {api.base_url}, retrying in {reconnect_delay}s"
             )
         except asyncio.CancelledError:
             return
