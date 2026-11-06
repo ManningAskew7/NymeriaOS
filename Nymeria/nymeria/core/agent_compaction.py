@@ -8,6 +8,7 @@ delegates all compaction work here via self._compaction.
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing, closing
 import concurrent.futures
 import inspect
 import logging
@@ -28,6 +29,7 @@ from ..config.model_capabilities import (
     usable_context_ceiling,
 )
 from .checkpoint_cleanup import prune_checkpoints_before
+from .checkpoint_history import aiter_thread_states, config_thread_id, iter_thread_states
 from .embedding_jobs import run_embedding_job, run_embedding_job_sync
 from .time_utils import utc_now
 
@@ -1675,19 +1677,24 @@ class CompactionManager:
         fallback_state: Optional[Any] = None
 
         try:
-            async for state in graph.aget_state_history(config, limit=50):
-                messages = self._state_messages(state)
-                checkpoint_id = self._state_checkpoint_id(state)
-                if not checkpoint_id or not messages:
-                    continue
-                if len(messages) >= len(current_messages):
-                    continue
-                if len(messages) < min_messages:
-                    continue
-                if fallback_state is None:
-                    fallback_state = state
-                if self._count_user_turns(messages) <= target_turns:
-                    return state
+            # Streamed one checkpoint at a time (checkpoint_history): the eager
+            # graph.aget_state_history materializes the whole window first.
+            async with aclosing(
+                aiter_thread_states(graph, config_thread_id(config), limit=50)
+            ) as states:
+                async for state in states:
+                    messages = self._state_messages(state)
+                    checkpoint_id = self._state_checkpoint_id(state)
+                    if not checkpoint_id or not messages:
+                        continue
+                    if len(messages) >= len(current_messages):
+                        continue
+                    if len(messages) < min_messages:
+                        continue
+                    if fallback_state is None:
+                        fallback_state = state
+                    if self._count_user_turns(messages) <= target_turns:
+                        return state
         except Exception as e:
             logger.warning("Failed to scan async checkpoint history: %s", e)
 
@@ -1705,19 +1712,22 @@ class CompactionManager:
         fallback_state: Optional[Any] = None
 
         try:
-            for state in graph.get_state_history(config, limit=50):
-                messages = self._state_messages(state)
-                checkpoint_id = self._state_checkpoint_id(state)
-                if not checkpoint_id or not messages:
-                    continue
-                if len(messages) >= len(current_messages):
-                    continue
-                if len(messages) < min_messages:
-                    continue
-                if fallback_state is None:
-                    fallback_state = state
-                if self._count_user_turns(messages) <= target_turns:
-                    return state
+            # Streamed one checkpoint at a time (checkpoint_history): the eager
+            # graph.get_state_history materializes the whole window first.
+            with closing(iter_thread_states(graph, config_thread_id(config), limit=50)) as states:
+                for state in states:
+                    messages = self._state_messages(state)
+                    checkpoint_id = self._state_checkpoint_id(state)
+                    if not checkpoint_id or not messages:
+                        continue
+                    if len(messages) >= len(current_messages):
+                        continue
+                    if len(messages) < min_messages:
+                        continue
+                    if fallback_state is None:
+                        fallback_state = state
+                    if self._count_user_turns(messages) <= target_turns:
+                        return state
         except Exception as e:
             logger.warning("Failed to scan sync checkpoint history: %s", e)
 

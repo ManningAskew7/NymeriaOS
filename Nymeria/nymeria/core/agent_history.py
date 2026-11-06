@@ -25,7 +25,7 @@ from .agent_text_extract import (  # noqa: F401  (re-export surface; several als
     strip_inline_thinking_text,
     trailing_marker_prefix_length,
 )
-from .checkpoint_history import message_first_seen_timestamps
+from .checkpoint_history import iter_thread_states, message_first_seen_timestamps
 
 logger = logging.getLogger(__name__)
 
@@ -131,13 +131,12 @@ def strip_fallback_note(msg: Any, content: str) -> str:
 
 
 #: Hard cap on how many checkpoints the FALLBACK chain walk in
-#: ``build_message_timestamp_map`` deserializes. It bounds a count, not
-#: bytes: ``graph.get_state_history`` materializes every scanned checkpoint
-#: in RAM before yielding the first (LangGraph wraps the saver iterator in
-#: ``list(...)``), and each checkpoint is a full copy of the conversation,
-#: so on an image-heavy thread 200 checkpoints is gigabytes. The primary
-#: path (``checkpoint_history.message_first_seen_timestamps``) reads no
-#: checkpoint blob at all; this cap only matters for stores it cannot read.
+#: ``build_message_timestamp_map`` decodes (one at a time, through
+#: ``checkpoint_history.iter_thread_states``; never ``get_state_history``,
+#: which materializes the whole window in RAM first). It bounds a count,
+#: not bytes: each checkpoint is a full copy of the conversation. The
+#: primary path (``checkpoint_history.message_first_seen_timestamps``) does
+#: not walk the chain at all; this cap only matters for stores it cannot read.
 TIMESTAMP_SCAN_LIMIT = 200
 
 
@@ -172,20 +171,24 @@ def build_message_timestamp_map(
 
     Primary source: the per-step writes rows plus the uuid6 time embedded in
     each checkpoint id (``checkpoint_history.message_first_seen_timestamps``),
-    which reads no checkpoint blob and costs O(messages added), not
-    O(checkpoints x conversation size). Its answer is final whenever it finds
-    any messages write for the thread.
+    which reads no checkpoint blob unless a write lost its message id, and
+    costs O(messages added), not O(checkpoints x conversation size). Any
+    non-empty answer is final.
 
     Fallback, for stores that path cannot read (no listable checkpointer,
     in-memory savers, test fakes) and for threads it finds nothing for: walk
-    the checkpoint history. Each checkpoint records a ``created_at``
-    timestamp; messages are append-only within a compaction window, so a
-    message's earliest appearance in the newest-first stream gives its
-    creation time. The walk stops once every target id has aged out of older
-    checkpoints and is capped at ``TIMESTAMP_SCAN_LIMIT`` checkpoints, but
-    ``get_state_history`` materializes the whole scanned window in RAM before
-    yielding (see the cap's note), so the fallback is only safe on short
-    chains.
+    the checkpoint history through ``checkpoint_history.iter_thread_states``
+    (one checkpoint in memory at a time). Each checkpoint records a
+    ``created_at`` timestamp; messages are append-only within a compaction
+    window, so a message's earliest appearance in the newest-first stream
+    gives its creation time. The walk stops once every target id has aged
+    out of older checkpoints and is capped at ``TIMESTAMP_SCAN_LIMIT``
+    checkpoints (a count: on an image-heavy chain every decoded checkpoint
+    is tens of MB of CPU work, which is why the primary path exists).
+
+    A store that errors on the primary path gets NO timestamps for this
+    call (the client renders a missing time as "now") rather than the walk:
+    on the kind of thread that errors, the walk is the expensive part.
     """
     checkpointer = getattr(graph, "checkpointer", None)
     if checkpointer is not None:
@@ -193,22 +196,16 @@ def build_message_timestamp_map(
             from_writes = message_first_seen_timestamps(checkpointer, thread_id, target_ids)
         except Exception as e:  # noqa: BLE001 - a broken store must not break /history
             logger.warning(
-                "[Timestamps] Writes lookup failed for thread %s, walking checkpoints: %s",
+                "[Timestamps] Writes lookup failed for thread %s, no timestamps this call: %s",
                 thread_id,
                 e,
             )
-            from_writes = None
+            return {}
         if from_writes:
             return from_writes
 
-    config = {"configurable": {"thread_id": thread_id}}
     timestamp_map: Dict[str, str] = {}
-
-    try:
-        state_iter = graph.get_state_history(config, limit=TIMESTAMP_SCAN_LIMIT)
-    except Exception as e:
-        logger.warning("[Timestamps] Failed to open state history for thread %s: %s", thread_id, e)
-        return timestamp_map
+    state_iter = iter_thread_states(graph, thread_id, limit=TIMESTAMP_SCAN_LIMIT)
 
     if not target_ids:
         try:

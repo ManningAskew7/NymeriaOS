@@ -19,6 +19,7 @@ from typing import Any
 from .callable_names import dedupe_callable_name, safe_callable_base
 from .checkpoint_cleanup import delete_thread_checkpoints
 from .checkpoint_sql import postgres_table_exists, sqlite_table_exists
+from .checkpoint_history import iter_thread_states
 from .thread_config import ThreadConfig
 from .time_utils import utc_now
 
@@ -459,16 +460,19 @@ def _checkpoint_id_for_message_index(
 
     selected_checkpoint_id = None
     selected_count = -1
-    for state in graph.get_state_history(config):
-        count = _message_count(getattr(state, "values", {}))
-        checkpoint_id = _state_checkpoint_id(state)
-        if checkpoint_id is None:
-            continue
-        if count <= from_message_index and count > selected_count:
-            selected_checkpoint_id = checkpoint_id
-            selected_count = count
-            if count == from_message_index:
-                break
+    # Streamed one checkpoint at a time (checkpoint_history): the eager
+    # graph.get_state_history materializes the whole chain first.
+    with closing(iter_thread_states(graph, source_thread_id)) as states:
+        for state in states:
+            count = _message_count(getattr(state, "values", {}))
+            checkpoint_id = _state_checkpoint_id(state)
+            if checkpoint_id is None:
+                continue
+            if count <= from_message_index and count > selected_count:
+                selected_checkpoint_id = checkpoint_id
+                selected_count = count
+                if count == from_message_index:
+                    break
 
     if selected_checkpoint_id is None:
         raise ThreadBranchError(
