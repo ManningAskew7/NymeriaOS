@@ -179,13 +179,18 @@ def _send_via_profile(**kwargs: Any) -> Any:
     "notify",
     side_effect=True,
     positional=("message",),
-    description="Notify the calling user via a delivery profile.",
+    description=(
+        "Notify the calling user via a delivery profile. Args: message, "
+        "optional profile, optional subject (email subject line; the first "
+        "line on other channels)."
+    ),
 )
 async def _notify_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
     message = str(args.get("message") or "").strip()
     if not message:
         raise VerbError("nym.notify requires a non-empty message")
     profile = args.get("profile")
+    subject = args.get("subject")
     result = await asyncio.to_thread(
         lambda: _send_via_profile(
             message=message,
@@ -193,6 +198,7 @@ async def _notify_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
             thread_id=ctx.thread_id,
             task_id=ctx.run_id,
             profile_name=str(profile) if profile else None,
+            subject=str(subject) if subject else None,
         )
     )
     return {

@@ -86,12 +86,20 @@ class SendContext:
     ``settings`` is the global :class:`~nymeria.config.Settings` so legacy
     channel-type implementations can read shared config like
     ``telegram_bot_token`` during the auto-seed transition.
+
+    ``subject`` is a CALLER-SUPPLIED subject line (the ``notify`` tool's
+    ``subject`` argument), already normalized by :func:`clean_subject`, or
+    ``""`` when the caller gave none. A channel that declares
+    ``handles_subject = True`` (email) reads it here; for every other
+    channel :func:`dispatch_to_profile` puts it on the message's first line
+    instead, so the channel ``send`` signature never changes.
     """
 
     user_id: str
     thread_id: str
     settings: Any
     task_id: str = ""
+    subject: str = ""
 
 
 @dataclass
@@ -100,11 +108,15 @@ class SendResult:
 
     ``ok=True`` means the message reached the channel (or was reliably queued
     for it, e.g. Telegram-bound thread event). ``detail`` is a short human
-    string suitable for the in-app audit-log row.
+    string suitable for the in-app audit-log row. ``all_devices`` is set by a
+    push channel whose send went to EVERY device the user registered (not to
+    one pinned device), so a caller that would otherwise broadcast a push of
+    its own can tell the broadcast already happened.
     """
 
     ok: bool
     detail: str = ""
+    all_devices: bool = False
 
     @classmethod
     def success(cls, detail: str = "") -> "SendResult":
@@ -113,6 +125,111 @@ class SendResult:
     @classmethod
     def error(cls, detail: str) -> "SendResult":
         return cls(ok=False, detail=detail)
+
+
+# ---------------------------------------------------------------------------
+# Subject lines
+# ---------------------------------------------------------------------------
+
+#: Target length of a subject derived from the message (email channel).
+DERIVED_SUBJECT_MAX_CHARS = 80
+
+#: Cap on a caller-supplied subject after it is flattened to one line.
+EXPLICIT_SUBJECT_MAX_CHARS = 150
+
+#: Used when the message has no non-blank line to derive a subject from.
+DEFAULT_SUBJECT = "Nymeria notification"
+
+_SENTENCE_ENDS = ".!?"
+
+
+def _one_line(text: object) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _clip_subject(flat: str, limit: int) -> str:
+    """Cut a one-line ``flat`` to at most ``limit`` characters.
+
+    A string within the limit is returned unchanged. Otherwise the cut lands
+    on the last sentence end (``.``, ``!`` or ``?`` followed by a space) in
+    the back half of the limit, else on the last word boundary there with
+    "..." appended, else (one very long word) on a plain character cut that
+    never splits a combining-mark cluster.
+    """
+    if len(flat) <= limit:
+        return flat
+    floor = limit // 2
+    for end in range(limit, floor - 1, -1):
+        # ``end`` is the subject length; flat[end] exists because len > limit.
+        if flat[end - 1] in _SENTENCE_ENDS and flat[end].isspace():
+            return flat[:end]
+    space = flat.rfind(" ", floor, limit - 2)
+    if space > 0:
+        return flat[:space].rstrip(" ,;:") + "..."
+    from .notifications import clip_alert_subject
+
+    return clip_alert_subject(flat, limit)
+
+
+def clean_subject(subject: object) -> str:
+    """Normalize a caller-supplied subject: one line, at most
+    :data:`EXPLICIT_SUBJECT_MAX_CHARS`. ``""`` means "no subject"."""
+    return _clip_subject(_one_line(subject), EXPLICIT_SUBJECT_MAX_CHARS)
+
+
+def derive_subject(message: str) -> str:
+    """A short subject from the message itself: its first non-blank line,
+    cut to about :data:`DERIVED_SUBJECT_MAX_CHARS` at a sentence end or a
+    word boundary. A first line already within the limit is used as is."""
+    for line in str(message or "").splitlines():
+        flat = _one_line(line)
+        if flat:
+            return _clip_subject(flat, DERIVED_SUBJECT_MAX_CHARS)
+    return DEFAULT_SUBJECT
+
+
+def email_subject(message: str, *, subject: str = "", prefix: str = "") -> str:
+    """The email subject: ``prefix`` plus the caller's subject (cleaned) or
+    one derived from ``message``. A subject that already starts with the
+    prefix (an agent often writes the tag into its own text) is not
+    prefixed a second time."""
+    chosen = clean_subject(subject) or derive_subject(message)
+    prefix = (prefix or "").strip()
+    if not prefix or _already_prefixed(chosen, prefix):
+        return chosen
+    return f"{prefix} {chosen}"
+
+
+def _already_prefixed(subject: str, prefix: str) -> bool:
+    """Whether ``subject`` already opens with the destination's ``prefix``.
+
+    Two shapes count. The prefix itself, ending on a word boundary (prefix
+    ``Nym`` does not claim ``Nymph ...``). And, for a bracket-tag prefix, a
+    leading tag of the same family: with prefix ``[Nymeria Ops]`` a subject an
+    agent opened with ``[Nymeria Ops / EmailManager]`` is already tagged, and
+    prefixing it again produced the doubled subject of the 2026-11-10 report.
+    Case-insensitive.
+    """
+    subject, prefix = subject.casefold(), prefix.casefold()
+
+    def _opens_with(lead: str) -> bool:
+        if not subject.startswith(lead):
+            return False
+        return len(subject) == len(lead) or not subject[len(lead)].isalnum()
+
+    if _opens_with(prefix):
+        return True
+    if prefix.startswith("[") and prefix.endswith("]") and len(prefix) > 2:
+        return _opens_with(prefix[:-1])
+    return False
+
+
+def with_subject_line(message: str, subject: str) -> str:
+    """The text a subject-less surface carries: the subject as its first
+    line, then the message. No subject: the message, byte-identical."""
+    if not subject:
+        return message
+    return f"{subject}\n\n{message}"
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +262,11 @@ class _BaseChannel:
     name: str = ""
     description: str = ""
     config_fields: List[Dict[str, Any]] = []
+    #: True when the channel has its own subject field and reads
+    #: ``SendContext.subject`` itself. Otherwise (the default, and for any
+    #: registered channel without the attribute) dispatch puts a caller
+    #: subject on the message's first line.
+    handles_subject: bool = False
 
     def auto_seed(self, settings: Any) -> Optional[Dict[str, Any]]:
         """Return ``{"config": {...}, "secret_fields": {...}}`` to bootstrap a
@@ -484,7 +606,9 @@ class FCMChannel(_BaseChannel):
                 summary=message[:200],
                 user_id=ctx.user_id,
             )
-            return SendResult.success("Sent FCM push to all user devices")
+            return SendResult(
+                ok=True, detail="Sent FCM push to all user devices", all_devices=True
+            )
         except Exception as exc:
             logger.error("FCM notification failed: %s", exc)
             return SendResult.error(f"FCM error: {exc}")
@@ -500,6 +624,9 @@ class EmailOutlookChannel(_BaseChannel):
 
     name = "email_outlook"
     description = "Send email via your authenticated Outlook account"
+    # Subject: destination prefix + the caller's subject, or one derived
+    # from the message (email_subject). The body is always the full message.
+    handles_subject = True
     config_fields = [
         {"key": "to", "label": "Recipient email", "secret": False, "required": True},
         {"key": "subject_prefix", "label": "Subject prefix", "secret": False, "required": False,
@@ -529,10 +656,11 @@ class EmailOutlookChannel(_BaseChannel):
         if not token:
             return SendResult.error("No authenticated Outlook account")
 
-        prefix = (destination.config.get("subject_prefix") or "").strip()
-        first_line = message.split("\n", 1)[0].strip() or "Nymeria notification"
-        subject = f"{prefix} {first_line}".strip() if prefix else first_line
-        subject = subject[:200]
+        subject = email_subject(
+            message,
+            subject=ctx.subject,
+            prefix=destination.config.get("subject_prefix") or "",
+        )
 
         payload = {
             "message": {
@@ -645,11 +773,11 @@ def ensure_seeded_destinations(
 
     created: List[str] = []
     seeded_names: List[str] = []
-    candidates = []
+    candidates: List[tuple[ChannelType, Dict[str, Any], str]] = []
     for channel in list_channel_types():
         seed = channel.auto_seed(settings)
-        default_name = _AUTO_SEED_DEFAULT_NAMES.get(channel.name) if seed else None
-        if default_name:
+        default_name = _AUTO_SEED_DEFAULT_NAMES.get(channel.name)
+        if seed and default_name:
             candidates.append((channel, seed, default_name))
     if not candidates:
         return created
@@ -735,6 +863,10 @@ class DispatchResult:
     attempted: List[str] = field(default_factory=list)
     delivered_to: List[str] = field(default_factory=list)
     errors: Dict[str, str] = field(default_factory=dict)
+    #: True when a delivered destination pushed to every device the user
+    #: registered (``SendResult.all_devices``). A push pinned to one device
+    #: does not set it: the user's other devices have not been reached.
+    pushed_all_devices: bool = False
 
     def any_success(self) -> bool:
         return bool(self.delivered_to)
@@ -778,11 +910,17 @@ def dispatch_to_profile(
     Disabled destinations are skipped (no error recorded). Missing
     destination names (referenced by the profile but deleted) ARE recorded
     as errors so the user can clean up stale references.
+
+    A caller subject (``ctx.subject``) reaches a ``handles_subject`` channel
+    through ``ctx``; every other channel gets it as the message's first
+    line (:func:`with_subject_line`). With no subject every channel gets
+    ``message`` unchanged.
     """
     result = DispatchResult(profile_name=profile_name)
     profile = repo.get_profile_by_name(user_id=ctx.user_id, name=profile_name)
     if profile is None:
         return result
+    lined = with_subject_line(message, ctx.subject)
 
     for dest_name in profile.destination_names:
         destination = repo.get_destination_by_name(
@@ -799,8 +937,9 @@ def dispatch_to_profile(
         if channel is None:
             result.errors[dest_name] = f"unknown channel type '{destination.type}'"
             continue
+        text = message if getattr(channel, "handles_subject", False) else lined
         try:
-            send_result = channel.send(message, destination, ctx, repo)
+            send_result = channel.send(text, destination, ctx, repo)
         except Exception as exc:
             logger.exception(
                 "Channel %s raised while sending to destination %s",
@@ -811,6 +950,8 @@ def dispatch_to_profile(
             continue
         if send_result.ok:
             result.delivered_to.append(dest_name)
+            if getattr(send_result, "all_devices", False):
+                result.pushed_all_devices = True
         else:
             result.errors[dest_name] = send_result.detail or "send failed"
     return result

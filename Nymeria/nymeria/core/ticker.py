@@ -263,6 +263,14 @@ def _stream_error_message(chunk: dict) -> str:
     return error_content or f"Agent stream error (code={error_code})"
 
 
+def _occurrence_key(scheduled_for: float) -> str:
+    """The due time of one scheduled occurrence, as the ISO instant the
+    missed-run record keys on and displays (``source_occurrence``). Stable
+    across this occurrence's retries: the schedule row is untouched until
+    the attempt budget is spent."""
+    return datetime.fromtimestamp(float(scheduled_for), tz=timezone.utc).isoformat()
+
+
 def _should_continue_after_limit(chunk: dict) -> bool:
     return (
         chunk.get("scope", "unknown") == "main_agent"
@@ -1993,6 +2001,12 @@ class Ticker:
                 "source": "ticker",
                 "source_id": todo.id,
                 "source_label": (todo.task or "scheduled task")[:80],
+                # Names the occurrence this turn stands for, so an attempt
+                # that fails before any output leaves ONE missed-run record
+                # per occurrence across its retries, not a full prompt per
+                # attempt (core/missed_run.py). The continuation pass below
+                # deliberately omits it: its prompt is not this one.
+                "source_occurrence": _occurrence_key(entry.scheduled_for),
             },
             on_chunk=on_chunk,
             error_message_factory=_stream_error_message,

@@ -182,6 +182,21 @@ def _agent_prompt_source(request: ChatRequest) -> tuple[str, str | None, str | N
     return source, request.source_id, request.source_label
 
 
+def _agent_prompt_occurrence(request: ChatRequest, source: str) -> str | None:
+    """The run key a trusted autonomous caller attached to this turn.
+
+    Same trust rule as ``_agent_prompt_source``: only an ``is_self_invoke``
+    request may say what run it stands for, and only the two sources whose
+    prompts are recoverable elsewhere (a scheduled TODO, a parked trigger
+    fire). It decides whether a failed turn's prompt may be compacted to a
+    missed-run record (``core/missed_run.py``), so an ordinary interactive
+    prompt, which exists nowhere else, never carries it.
+    """
+    if not request.is_self_invoke or source not in {"ticker", "trigger"}:
+        return None
+    return request.source_occurrence or None
+
+
 def _privileged_platform_caller(user: Any) -> bool:
     """Whether the authenticated caller may assert ``platform_origin``.
 
@@ -1059,6 +1074,7 @@ def create_chat_router(
                     data={"role": "user", "content": display_message}, origin_client_id=client_id,
                 )
             source, source_id, source_label = _agent_prompt_source(request)
+            source_occurrence = _agent_prompt_occurrence(request, source)
             origin = _effective_platform_origin(request, _privileged_platform_caller(user))
             dispatch_fields = _dispatch_stream_fields(dispatched_target, original_thread_id)
             trigger_fields = {
@@ -1094,11 +1110,18 @@ def create_chat_router(
                 should_notify_autonomous=should_notify_autonomous_fn,
                 # Only a declaring client may spend a fallback hold's one
                 # reclaim offer (#439); the bots qualify by turn origin.
-                astream_overrides=(
-                    {"_reclaim_offer_surface": True}
-                    if request.supports_reclaim_offers
-                    else {}
-                ),
+                astream_overrides={
+                    **(
+                        {"_reclaim_offer_surface": True}
+                        if request.supports_reclaim_offers
+                        else {}
+                    ),
+                    **(
+                        {"source_occurrence": source_occurrence}
+                        if source_occurrence
+                        else {}
+                    ),
+                },
             )
             sink = AsyncTurnSink()
             start_turn(agent, spec, sink, turn_slot)

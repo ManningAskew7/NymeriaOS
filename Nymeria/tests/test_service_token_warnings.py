@@ -50,12 +50,14 @@ def _service_setup(tmp_path: Path, *, token_ttl_days: int = 10):
 def captured_notifications(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
-    def _capture(user_id: str, summary: str, thread_id=None, *, push=False, log_label=""):
-        sent.append((user_id, summary))
+    # The sweep sends an owner alert per admin and imports the sender
+    # function-locally, so the dispatch module attribute is the patch point.
+    def _capture(message: str, settings=None, *, user_id: str, **kwargs):
+        sent.append((user_id, message))
 
-    from nymeria.core import notifications
+    from nymeria.core import notification_dispatch
 
-    monkeypatch.setattr(notifications, "notify_user_best_effort", _capture)
+    monkeypatch.setattr(notification_dispatch, "send_owner_alert_with_push", _capture)
     return sent
 
 
@@ -238,3 +240,61 @@ def test_sweep_survives_corrupt_state_file(
     assert warned == 1
     # The corrupt file was replaced with valid state.
     assert isinstance(json.loads(state_path.read_text(encoding="utf-8")), dict)
+
+
+def test_expiry_alert_reaches_the_admins_profile_destinations_and_in_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#514 companion: the warning is an owner alert, so an admin's email
+    destination receives it (it used to be in-app plus push only), alongside
+    the in-app row and, with FCM on, the device push it always had."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from cryptography.fernet import Fernet
+
+    import nymeria.config as config_mod
+    import nymeria.core.notification_channels as nc
+    import nymeria.core.notification_destinations as nd
+    import nymeria.core.notifications as notifications_mod
+    from nymeria.core.notification_destinations import NotificationDestinationsRepo
+
+    monkeypatch.setenv("NYMERIA_SECRETS_KEY", Fernet.generate_key().decode())
+    nd.reset_destinations_repo_for_tests()
+    dest_repo = NotificationDestinationsRepo(tmp_path / "destinations.db")
+    monkeypatch.setattr(nd, "_repo", dest_repo)
+    store = notifications_mod.NotificationStore(tmp_path)
+    monkeypatch.setattr(notifications_mod, "_notification_store", store)
+    settings = SimpleNamespace(data_dir=tmp_path, fcm_enabled=True)
+    monkeypatch.setattr(config_mod, "get_settings", lambda: settings)
+    mails: list = []
+
+    def _send(method, url, headers=None, json=None, timeout=None):
+        mails.append(json["message"])
+        return MagicMock(status_code=202)
+
+    monkeypatch.setattr(nc, "_send_with_egress_policy", _send)
+    monkeypatch.setattr(
+        "nymeria.tools.outlook_email.get_access_token",
+        lambda user_id, account_id=None, *, thread_id=None: "tok",
+    )
+    pushes: list = []
+    monkeypatch.setattr("nymeria.core.fcm.send_to_all_devices", lambda **kw: pushes.append(kw))
+    dest_repo.create_destination(
+        user_id="alice", name="mail", type="email_outlook",
+        config={"to": "alice@example.com"},
+    )
+    dest_repo.create_profile(user_id="alice", name="default", destination_names=["mail"])
+
+    repo = _service_setup(tmp_path, token_ttl_days=10)
+    assert sb.sweep_expiring_service_tokens(
+        repo, tmp_path, warn_days=14, now=datetime.now(timezone.utc)
+    ) == 1
+
+    assert len(mails) == 1
+    assert mails[0]["subject"].startswith("[SERVICE TOKEN EXPIRING] Service token")
+    assert "expires in 9 days" in mails[0]["body"]["content"]
+    rows = store.get_all("alice")
+    assert len(rows) == 1
+    assert rows[0].summary.startswith("[SERVICE TOKEN EXPIRING] ")
+    assert [p["user_id"] for p in pushes] == ["alice"]

@@ -78,15 +78,22 @@ def _codex(**overrides: Any) -> dict[str, Any]:
 
 
 @pytest.fixture()
-def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, bool]]:
-    captured: list[tuple[str, str, bool]] = []
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict]]:
+    """Each owner alert the watch sends: ``(admin_id, message, extra kwargs)``.
 
-    def _capture(user_id: str, summary: str, thread_id=None, *, push=False, log_label=""):
-        captured.append((user_id, summary, push))
+    The sweep imports the sender function-locally at call time, so patching
+    the dispatch module attribute intercepts it. What that sender delivers
+    (in-app row, profile destinations, push) is covered end to end in the
+    "#514" section below, against the real dispatch.
+    """
+    captured: list[tuple[str, str, dict]] = []
 
-    from nymeria.core import notifications
+    def _capture(message: str, settings=None, *, user_id: str, **kwargs):
+        captured.append((user_id, message, kwargs))
 
-    monkeypatch.setattr(notifications, "notify_user_best_effort", _capture)
+    from nymeria.core import notification_dispatch
+
+    monkeypatch.setattr(notification_dispatch, "send_owner_alert_with_push", _capture)
     return captured
 
 
@@ -122,7 +129,8 @@ def test_lapsed_login_notifies_every_admin_with_the_relogin_command(
     assert "/provider cliproxy claude" in head
     assert CLAUDE_ACCOUNT in head
     assert message in summary
-    assert all(push for _, _, push in sent)
+    # #406 owner-alert convention: the note leads with its [TAG].
+    assert summary.startswith("[LOGIN LAPSED] ")
 
 
 def test_lapsed_login_is_notified_once_across_passes_and_restarts(
@@ -544,3 +552,227 @@ def test_admin_lookup_runs_off_the_event_loop(tmp_path: Path, sent: list) -> Non
 def test_short_fraction_stamps_parse(raw: str, micros: int) -> None:
     parsed = lh.parse_proxy_timestamp(raw)
     assert parsed is not None and parsed.microsecond == micros
+
+
+# ── #514: the notes are owner alerts (in-app row + profile + push) ─────────
+#
+# These run the REAL dispatch: destinations repo, in-app store, the email
+# channel and the FCM fan-out, faking only the wire (Graph sendMail, the
+# token lookup, Firebase). Alice has an email destination in her default
+# profile; Bob has none.
+
+
+@pytest.fixture()
+def routed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    from unittest.mock import MagicMock
+
+    from cryptography.fernet import Fernet
+
+    import nymeria.config as config_mod
+    import nymeria.core.notification_channels as nc
+    import nymeria.core.notification_destinations as nd
+    import nymeria.core.notifications as notifications_mod
+    from nymeria.core.notification_destinations import NotificationDestinationsRepo
+
+    monkeypatch.setenv("NYMERIA_SECRETS_KEY", Fernet.generate_key().decode())
+    nd.reset_destinations_repo_for_tests()
+    repo = NotificationDestinationsRepo(tmp_path / "accounts.db")
+    monkeypatch.setattr(nd, "_repo", repo)
+    store = notifications_mod.NotificationStore(tmp_path)
+    monkeypatch.setattr(notifications_mod, "_notification_store", store)
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        fcm_enabled=False,
+        telegram_bot_token=None,
+        telegram_default_chat_id=None,
+        discord_webhook_url=None,
+        slack_webhook_url=None,
+        teams_team_id=None,
+        teams_channel_id=None,
+        teams_account_id=None,
+    )
+    monkeypatch.setattr(config_mod, "get_settings", lambda: settings)
+
+    mails: list[dict[str, Any]] = []
+
+    def _send(method, url, headers=None, json=None, timeout=None):
+        if url.endswith("/me/sendMail"):
+            mails.append(json["message"])
+        return MagicMock(status_code=202)
+
+    monkeypatch.setattr(nc, "_send_with_egress_policy", _send)
+    monkeypatch.setattr(
+        "nymeria.tools.outlook_email.get_access_token",
+        lambda user_id, account_id=None, *, thread_id=None: "tok",
+    )
+    pushes: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "nymeria.core.fcm.send_to_all_devices", lambda **kw: pushes.append(kw)
+    )
+
+    repo.create_destination(
+        user_id="alice", name="mail", type="email_outlook",
+        config={"to": "alice@example.com", "subject_prefix": "[Nymeria]"},
+    )
+    repo.create_profile(user_id="alice", name="default", destination_names=["mail"])
+    return SimpleNamespace(
+        repo=repo, store=store, settings=settings, mails=mails, pushes=pushes
+    )
+
+
+def _rows(routed: SimpleNamespace, user: str) -> list[str]:
+    return [row.summary for row in routed.store.get_all(user)]
+
+
+def test_lapse_reaches_the_admins_email_and_in_app_once_per_rise(
+    tmp_path: Path, routed: SimpleNamespace
+) -> None:
+    assert _sweep([_lapsed_claude()], tmp_path) == 1
+
+    assert len(routed.mails) == 1
+    mail = routed.mails[0]
+    assert mail["toRecipients"] == [{"emailAddress": {"address": "alice@example.com"}}]
+    assert mail["subject"].startswith("[Nymeria] [LOGIN LAPSED] CLIProxy claude login")
+    assert "has lapsed" in mail["body"]["content"]
+    assert "/provider cliproxy claude" in mail["body"]["content"]
+    # One in-app row per admin; Bob (no destinations) still gets his.
+    assert len(_rows(routed, "alice")) == 1
+    assert _rows(routed, "alice")[0].startswith("[LOGIN LAPSED] ")
+    assert len(_rows(routed, "bob")) == 1
+
+    # Later passes and a restart (state re-read from disk): nothing more.
+    _sweep([_lapsed_claude()], tmp_path, now=NOW + timedelta(minutes=15))
+    _sweep([_lapsed_claude()], tmp_path, now=NOW + timedelta(hours=6))
+    assert len(routed.mails) == 1
+    assert len(_rows(routed, "alice")) == 1
+    assert len(_rows(routed, "bob")) == 1
+
+
+def test_recovery_reaches_the_admins_email_and_in_app_once(
+    tmp_path: Path, routed: SimpleNamespace
+) -> None:
+    _sweep([_lapsed_claude()], tmp_path)
+    later = NOW + timedelta(hours=2)
+    healthy = _claude(last_refresh=_stamp(later - timedelta(minutes=1)))
+
+    assert _sweep([healthy], tmp_path, now=later) == 1
+    _sweep([healthy], tmp_path, now=later + timedelta(minutes=15))
+
+    assert len(routed.mails) == 2
+    assert routed.mails[1]["subject"].startswith("[Nymeria] [LOGIN RECOVERED] ")
+    assert "healthy again" in routed.mails[1]["body"]["content"]
+    assert len(_rows(routed, "alice")) == 2
+    bob = _rows(routed, "bob")
+    assert len(bob) == 2
+    assert sum("healthy again" in row for row in bob) == 1
+
+
+def test_no_admin_sends_nothing_anywhere_and_keeps_the_alert(
+    tmp_path: Path, routed: SimpleNamespace
+) -> None:
+    assert _sweep([_lapsed_claude()], tmp_path, admins=()) == 0
+
+    assert routed.mails == []
+    assert routed.pushes == []
+    assert _rows(routed, "alice") == []
+    state_path = tmp_path / lh.LOGIN_HEALTH_STATE_FILENAME
+    assert not state_path.exists() or json.loads(state_path.read_text()) == {}
+
+
+def test_admin_with_push_enabled_still_gets_exactly_one_push(
+    tmp_path: Path, routed: SimpleNamespace
+) -> None:
+    # Before #514 the watch pushed to every registered device of each admin
+    # whenever FCM was enabled, with no destination needed. FCM never
+    # auto-seeds a destination, so the owner-alert route alone would drop it.
+    routed.settings.fcm_enabled = True
+
+    _sweep([_lapsed_claude()], tmp_path, admins=("alice",))
+
+    assert len(routed.pushes) == 1
+    push = routed.pushes[0]
+    assert push["user_id"] == "alice"
+    assert push["text"].startswith("[LOGIN LAPSED] ")
+    assert len(routed.mails) == 1
+    assert len(_rows(routed, "alice")) == 1
+
+
+def test_admin_whose_profile_already_pushes_gets_no_second_push(
+    tmp_path: Path, routed: SimpleNamespace
+) -> None:
+    routed.settings.fcm_enabled = True
+    routed.repo.create_destination(user_id="alice", name="phone", type="fcm", config={})
+    profile = routed.repo.get_profile_by_name(user_id="alice", name="default")
+    routed.repo.update_profile(
+        user_id="alice", profile_id=profile.id, destination_names=["mail", "phone"]
+    )
+
+    _sweep([_lapsed_claude()], tmp_path, admins=("alice",))
+
+    assert len(routed.pushes) == 1
+    assert routed.pushes[0]["user_id"] == "alice"
+    assert len(_rows(routed, "alice")) == 1
+
+
+def test_admin_with_push_disabled_gets_no_push(
+    tmp_path: Path, routed: SimpleNamespace
+) -> None:
+    # fcm_enabled is the one switch for the watch's push, as it was before.
+    assert routed.settings.fcm_enabled is False
+
+    _sweep([_lapsed_claude()], tmp_path, admins=("alice",))
+
+    assert routed.pushes == []
+    assert len(routed.mails) == 1
+    assert len(_rows(routed, "alice")) == 1
+
+
+def test_a_profile_push_pinned_to_one_device_does_not_silence_the_others(
+    tmp_path: Path, routed: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A hand-added fcm destination may pin ONE device. Counting that as "the
+    # push already went out" would leave the admin's other devices silent,
+    # which the pre-#514 broadcast never did.
+    routed.settings.fcm_enabled = True
+    pinned: list[str] = []
+    monkeypatch.setattr(
+        "nymeria.core.fcm.send_push",
+        lambda token, text, **kw: pinned.append(token) or True,
+    )
+    routed.repo.create_destination(
+        user_id="alice", name="phone", type="fcm", config={},
+        secret_fields={"device_token": "device-1"},
+    )
+    profile = routed.repo.get_profile_by_name(user_id="alice", name="default")
+    routed.repo.update_profile(
+        user_id="alice", profile_id=profile.id, destination_names=["mail", "phone"]
+    )
+
+    _sweep([_lapsed_claude()], tmp_path, admins=("alice",))
+
+    assert pinned == ["device-1"]
+    assert len(routed.pushes) == 1 and routed.pushes[0]["user_id"] == "alice"
+    assert len(_rows(routed, "alice")) == 1
+
+
+def test_a_broken_destinations_store_still_leaves_the_row_and_the_push(
+    tmp_path: Path, routed: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The old path wrote the in-app row before anything else could fail. A
+    # fault in the profile machinery must not turn an outage alert into
+    # nothing at all.
+    import nymeria.core.notification_channels as nc
+
+    routed.settings.fcm_enabled = True
+
+    def _boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("destinations store unreadable")
+
+    monkeypatch.setattr(nc, "ensure_seeded_destinations", _boom)
+
+    assert _sweep([_lapsed_claude()], tmp_path, admins=("alice",)) == 1
+
+    assert routed.mails == []
+    rows = _rows(routed, "alice")
+    assert len(rows) == 1 and rows[0].startswith("[LOGIN LAPSED] ")
+    assert len(routed.pushes) == 1

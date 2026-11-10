@@ -268,6 +268,10 @@ def build_message_timestamp_map(
 _AUTONOMOUS_SOURCE_MARKERS = (
     ("Work on TODO ", "scheduler"),
     ("[WATCHDOG ALERT]", "watchdog"),
+    # A failed scheduled run compacted to its record (core/missed_run.py,
+    # which owns the wording; a test pins the two together). Trigger records
+    # need no row: "trigger" is the default badge.
+    ("[Missed run] Scheduled TODO ", "scheduler"),
 )
 _AUTONOMOUS_RULES_HEADING = "## Autonomous Run Rules"
 

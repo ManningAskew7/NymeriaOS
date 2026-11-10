@@ -25,6 +25,7 @@ from .agent_history import (
     strip_prompt_context,
 )
 from .agent_text_extract import extract_content_parts
+from .missed_run import missed_run_stamp
 
 if TYPE_CHECKING:
     from .agent import NymeriaAgent  # noqa: F401
@@ -530,7 +531,11 @@ def refused_turn_tail(messages: list) -> Optional[Dict[str, Any]]:
     notice = _ai_visible_text(last)
     run: list = []
     for msg in reversed(messages[:-1]):
-        if isinstance(msg, HumanMessage):
+        # A missed-run record is finished history (an earlier scheduled run
+        # that failed outright), not part of this exchange: the run of
+        # prompts stops there, so rewinding a refused recovery turn never
+        # takes the records of the outage with it.
+        if isinstance(msg, HumanMessage) and missed_run_stamp(msg) is None:
             run.append(msg)
         else:
             break

@@ -209,6 +209,7 @@ def send_via_profile(
     user_default_profile: Optional[str] = None,
     in_app_level: Optional[str] = None,
     settings=None,
+    subject: Optional[str] = None,
 ) -> "DispatchResult":
     """Resolve a notification profile and dispatch to every destination it
     references, then write a single in-app audit-log row capturing the
@@ -217,13 +218,21 @@ def send_via_profile(
     Resolution order: explicit ``profile_name`` arg > per-thread default >
     per-user default > built-in ``"default"`` profile (auto-seeded from env
     config on first use).
+
+    ``subject`` is an optional caller-supplied subject line, flattened to one
+    line and clipped. Email uses it (behind the destination's prefix) as the
+    mail subject over the full message body; every other channel, and the
+    in-app row, carries it as the message's first line. Without one, email
+    derives a short subject from the message and nothing else changes.
     """
     from ..config import get_settings
     from .notification_channels import (
         SendContext,
+        clean_subject,
         dispatch_to_profile,
         ensure_seeded_destinations,
         resolve_profile_name,
+        with_subject_line,
     )
     from .notification_destinations import get_destinations_repo
 
@@ -239,11 +248,13 @@ def send_via_profile(
         user_default=user_default_profile,
     )
 
+    cleaned_subject = clean_subject(subject)
     ctx = SendContext(
         user_id=user_id,
         thread_id=thread_id or "",
         settings=settings,
         task_id=task_id or "",
+        subject=cleaned_subject,
     )
     result = dispatch_to_profile(
         message=message,
@@ -254,7 +265,7 @@ def send_via_profile(
 
     if in_app_level != "off":
         create_in_app_notification(
-            message,
+            with_subject_line(message, cleaned_subject),
             user_id=user_id,
             thread_id=thread_id,
             task_id=task_id,
@@ -341,8 +352,29 @@ def send_owner_alert(
     subject at the end), the verdict and the remedy with its exact command;
     put the variable detail (task text, full names, errors, paths) last.
     """
+    _dispatch_owner_alert(
+        message, settings, user_id=user_id, thread_id=thread_id, task_id=task_id
+    )
+
+
+def _dispatch_owner_alert(
+    message: str,
+    settings,
+    *,
+    user_id: str,
+    thread_id: str,
+    task_id: Optional[str],
+) -> Optional["DispatchResult"]:
+    """The one owner-alert send: profile destinations plus the in-app row.
+
+    Returns the dispatch result, or ``None`` when the profile machinery
+    itself failed (the destinations store unreadable, a seeding fault). In
+    that case the in-app row is still written here: an escalation the
+    operator can find nowhere is the failure this path exists to prevent,
+    and the row needs nothing the dispatch needs. Never raises.
+    """
     try:
-        send_via_profile(
+        return send_via_profile(
             message=message,
             user_id=user_id,
             thread_id=thread_id,
@@ -351,6 +383,57 @@ def send_owner_alert(
         )
     except Exception as e:
         logger.error("Owner-alert dispatch failed: %s", e)
+    try:
+        create_in_app_notification(message, user_id, thread_id, task_id=task_id)
+    except Exception as e:
+        logger.error("Owner-alert in-app fallback failed: %s", e)
+    return None
+
+
+def send_owner_alert_with_push(
+    message: str,
+    settings=None,
+    *,
+    user_id: str,
+    thread_id: str = "",
+    task_id: Optional[str] = None,
+) -> None:
+    """:func:`send_owner_alert`, plus the FCM push the admin watches always sent.
+
+    For the admin watches that used to call
+    ``notifications.notify_user_best_effort(push=True)`` (the CLIProxy login
+    watch, the service-token expiry sweep): the profile dispatch and in-app
+    row of an owner alert, AND a push to every device the user registered
+    when ``settings.fcm_enabled``. The push is needed because FCM never
+    auto-seeds a destination, so a profile reaches a phone only if the user
+    added an ``fcm`` destination by hand. It is skipped only when the profile
+    already pushed to ALL the user's devices; a profile push pinned to one
+    device leaves the others unreached, so the broadcast still goes (that
+    one device then hears about an outage twice, the cheaper mistake).
+    Exactly one in-app row is written. Never raises.
+    """
+    from ..config import get_settings
+
+    settings = settings or get_settings()
+    result = _dispatch_owner_alert(
+        message, settings, user_id=user_id, thread_id=thread_id, task_id=task_id
+    )
+    if result is not None and result.pushed_all_devices:
+        return
+    if not getattr(settings, "fcm_enabled", False):
+        return
+    try:
+        from .fcm import send_to_all_devices
+
+        send_to_all_devices(
+            data_dir=str(settings.data_dir),
+            text=message,
+            thread_id=thread_id or "",
+            task_id=task_id or "",
+            user_id=user_id,
+        )
+    except Exception as e:
+        logger.warning("Owner-alert push failed: %s", e)
 
 
 def send_external_notifications(

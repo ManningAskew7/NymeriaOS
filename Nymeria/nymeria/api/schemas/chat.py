@@ -133,6 +133,19 @@ class ChatRequest(BaseModel):
             "(e.g. trigger.name, todo task excerpt, caller_thread title)."
         ),
     )
+    source_occurrence: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Trusted self-invoke callers only: an opaque key for the one run "
+            "this turn stands for (a scheduled TODO's due time as an ISO "
+            "instant). When the turn fails before the model returns a "
+            "response, its prompt is replaced in history by one compact "
+            "missed-run record, and consecutive repeat attempts with the "
+            "same key update that record. Ignored unless is_self_invoke is "
+            "true with source 'ticker' or 'trigger' and a source_id."
+        ),
+    )
     platform_origin: ChatPlatformOrigin | None = Field(
         default=None,
         description=(

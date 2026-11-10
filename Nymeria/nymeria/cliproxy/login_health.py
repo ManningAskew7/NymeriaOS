@@ -199,25 +199,26 @@ def _target_name(entry: Mapping[str, Any], spec: Optional[CLIProxyProviderSpec])
 
 
 def _summary(phase: int, health: LoginHealth, target: str, account: str) -> str:
-    """Notification copy. The notification centre keeps 200 characters, so
+    """Owner-alert copy (#406): the notification centre keeps 200 characters
+    and an email's subject is derived from the opening, so the ``[TAG]``,
     the state and the command come first and the proxy's words last."""
     who = f"CLIProxy {target} login" + (f" ({account})" if account else "")
     command = f"/provider cliproxy {target}"
     if phase == LAPSED:
         text = (
-            f"{who} has lapsed: requests on it fail until you re-login with"
-            f" {command}."
+            f"[LOGIN LAPSED] {who} has lapsed: requests on it fail until you"
+            f" re-login with {command}."
         )
         if health.detail:
             text += f" Proxy status: {health.detail}."
         return text
     if phase == REFRESH_FAILING:
         return (
-            f"{who} is failing its token refresh: requests on it stop"
-            f" {hours_left_text(health.hours_left)} unless you re-login with"
-            f" {command}."
+            f"[LOGIN FAILING] {who} is failing its token refresh: requests on"
+            f" it stop {hours_left_text(health.hours_left)} unless you"
+            f" re-login with {command}."
         )
-    return f"{who} is healthy again; no action needed."
+    return f"[LOGIN RECOVERED] {who} is healthy again; no action needed."
 
 
 @dataclass(frozen=True)
@@ -294,8 +295,14 @@ def sweep_login_health(
     WARNING on every pass (the log survives a broken notification store).
     Logins that vanish from the listing, or are disabled, drop out of the
     state silently. Returns the number of logins a notification went out for.
+
+    Each note is an owner alert per admin (#514):
+    ``notification_dispatch.send_owner_alert_with_push`` writes the in-app
+    row, fans out to that admin's resolved notification profile (email
+    needs no model, so it works while the login is dead) and keeps the
+    device push this watch always sent.
     """
-    from ..core.notifications import notify_user_best_effort
+    from ..core.notification_dispatch import send_owner_alert_with_push
     from ..core.storage_paths import write_text_atomic
 
     current = now or datetime.now(timezone.utc)
@@ -323,9 +330,7 @@ def sweep_login_health(
             news = bool(prior)
         if news and admin_ids:
             for admin_id in admin_ids:
-                notify_user_best_effort(
-                    admin_id, summary, push=True, log_label="cliproxy login watch"
-                )
+                send_owner_alert_with_push(summary, user_id=admin_id)
             notified += 1
             following = phase if phase > HEALTHY else None
         else:

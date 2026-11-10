@@ -999,14 +999,17 @@ nym_todo_list(filter_status: Optional[str] = None)
 Send a notification to the user through their configured channels.
 
 ```python
-notify(message: str, profile: Optional[str] = None)
+notify(message: str, profile: Optional[str] = None, platform: Optional[str] = None, subject: Optional[str] = None)
 ```
 
 **Parameters:**
-- `message` (`str`): The message text to send.
+- `message` (`str`): The message text to send. Always delivered in full (on email it is the body).
 - `profile` (`Optional[str]`): Name of a destination profile to route through. Omit to use the per-thread or per-user default profile.
+- `subject` (`Optional[str]`): Optional one-line headline, flattened to one line and shortened to at most 150 characters. See "Subject" below.
 
-**Returns:** A status string summarising which destinations succeeded or failed.
+**Returns:** A status string summarising which destinations succeeded or failed. `[Logged]` means the profile has no destinations, so only the in-app feed got it; the hint names where the user can add one (desktop Settings, Notifications tab; `POST /notifications/destinations`; the MCP `nymeria_notification_destination_add` tool). No slash command or agent tool adds destinations.
+
+**Subject:** On an `email_outlook` destination the mail subject is the destination's `subject_prefix` plus the caller's `subject`, or, without one, a subject derived from the message: its first non-blank line, used unchanged when it fits in 80 characters, otherwise cut at a sentence end in the back half of that budget, else at a word boundary with `...`. A subject that already opens with the prefix (or, for a bracket-tag prefix like `[Nymeria Ops]`, with a tag of the same family such as `[Nymeria Ops / Manager]`) is not prefixed twice, so do not write the destination's tag into the message yourself. Every other channel (Telegram, Discord, Slack, Teams, webhook, push) and the in-app row carry a caller-supplied subject as the first line, then a blank line, then the message; with no subject they carry the message unchanged. The `nym.notify` workflow verb takes the same optional `subject`. Owner alerts pass no subject, so their email subject is the derived opening (their `[TAG]` first).
 
 **Resolution order for the profile:**
 1. `profile` arg on the call (per-call override).

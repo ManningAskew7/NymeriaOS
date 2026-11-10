@@ -401,6 +401,65 @@ an explicit reschedule clears the episode. The two streaks are separate
 fields because a successful execution resets `consecutive_failures`
 before the bot has finished delivering.
 
+### Missed-run records in thread history
+
+A scheduled run that fails before the model returns a response (a lapsed
+provider login, an outage) does not leave its prompt in the thread. The
+prompt is replaced, in place, by ONE compact record per missed occurrence
+(`core/missed_run.py`):
+
+```
+[Missed run] Scheduled TODO 98ceb835 ("_PRV_A sales@ hourly observation") due
+2026-11-07 11:20 AEDT did not run: 3 attempts failed before the model
+returned a response, the last at 2026-11-07 11:20 AEDT. Error as reported:
+"503 auth_unavailable". No tool ran and nothing was saved for this run. Look
+the TODO up by id for its full text.
+```
+
+Consecutive retry attempts of one occurrence update the same record
+(attempt count, last attempt time, last error) instead of adding a message
+each, so
+when the thread next runs the agent reads what was missed, when and why,
+without three full copies of every prompt. Before this (2026-11-10) a
+three-day login lapse left one recovering thread with 27 dead prompts.
+
+Rules:
+
+- Only runs that left NOTHING in the thread are compacted. If a reply or a
+  tool call was saved before the failure, the prompt and everything after
+  it stay exactly as they were. ("Nothing saved" is what the checkpoint
+  proves: no tool can have run, though a viewer may have seen partial
+  tokens that were rolled back.)
+- Folding is consecutive. If anything but other records sits between two
+  failed attempts (the user chatted mid-outage), the later attempt starts a
+  fresh record, so history a model has already answered is never rewritten
+  behind it.
+- A prompt carrying attachments or images is never compacted: it is the one
+  thing in the thread still pointing at the files in the sandbox.
+- The error text is a provider's words inside a harness message, so it is
+  flattened to one line, capped at 300 characters, quoted and labelled as
+  reported. Trigger records carry the error's class and HTTP status only.
+- The record keeps the turn's `[Time:]/[Trigger:]` header and any system
+  note that rode on the failed prompt (a fallback-switch note, a tool-expiry
+  notice): each of those is delivered to the model exactly once, so it must
+  not vanish with the prompt.
+- A record is a hidden autonomous wake-up, like the prompt it replaces:
+  absent from default history, one entry per record when the thread shows
+  autonomous prompts. The structured facts sit on the message as
+  `additional_kwargs["missed_run"]` (`source`, `source_id`, `label`,
+  `occurrence`, `attempts`, `first_attempt_at`, `last_attempt_at`, `error`,
+  `code`, `http_status`, and `extra_notes` when later attempts carried
+  further system notes, newest three kept).
+- The record is written by the API when the turn fails, so a run whose
+  request never reached the API (the API itself down) leaves no record. The
+  failure streak and its alerts above cover that case.
+- The iteration-limit continuation pass is never compacted, and neither is
+  any other autonomous source (watchdog, callable, dream) or any interactive
+  turn. Polled trigger fires get the same treatment (see `triggers.md`).
+- The retry budget, the failure streak, the alert and the auto-pause are
+  unchanged: the record changes what history keeps, not what the scheduler
+  does.
+
 ### Occurrences that never run
 
 An occurrence that will not run is reported, not swallowed (#262; before

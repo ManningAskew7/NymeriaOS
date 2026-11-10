@@ -66,7 +66,31 @@ Built-in types:
 | `teams` | Microsoft Teams Graph API. Uses the user's authenticated Outlook OAuth token. | (none -- uses OAuth token cache) |
 | `webhook` | Generic JSON POST. Payload: `{message, summary, user_id, thread_id, task_id}`. Use for ntfy.sh, Home Assistant, IFTTT, custom backends. | `bearer_token`, `extra_headers_json` |
 | `fcm` | Firebase Cloud Messaging push. Either to a specific device or broadcast to all the user's registered devices. | `device_token` |
-| `email_outlook` | Email via the user's authenticated Outlook (Microsoft Graph) account. Reuses the same OAuth token cache as the `outlook_*` tools. | (none -- uses OAuth token cache) |
+| `email_outlook` | Email via the user's authenticated Outlook (Microsoft Graph) account. Reuses the same OAuth token cache as the `outlook_*` tools. Config: `to`, optional `subject_prefix` (for example `[Nymeria]`), optional `account_id`. The body is always the full message; the subject is described under "Subjects" below. | (none: uses OAuth token cache) |
+
+### Subjects
+
+`notify(message, subject=...)` (and `nym.notify`) may carry an optional
+caller subject, flattened to one line and shortened to at most 150
+characters (at a sentence end or a word boundary with `...`; one very long
+word is cut outright) by `clean_subject` in `core/notification_channels.py`. It travels as
+`SendContext.subject`; the channel `send(message, destination, ctx, repo)`
+signature is unchanged.
+
+- Email (the only channel with `handles_subject = True`): subject =
+  `subject_prefix` + the caller subject, or, without one, a subject derived
+  from the message's first non-blank line: unchanged when it fits in 80
+  characters, otherwise cut at a sentence end in the back half of that
+  budget, else at a word boundary with `...`. A subject that already opens
+  with the prefix is not prefixed twice: the prefix itself on a word
+  boundary, or, for a bracket-tag prefix such as `[Nymeria Ops]`, a leading
+  tag of the same family (`[Nymeria Ops / EmailManager] ...`), compared
+  without case.
+- Every other channel, including any registered without the attribute, and
+  the in-app row: a caller subject becomes the first line, then a blank
+  line, then the message. No subject: the message is passed unchanged.
+- Owner alerts pass no subject, so their email subject is the derived
+  opening of the message, which starts with the alert's `[TAG]`.
 
 ### Adding a new channel type
 
@@ -125,6 +149,22 @@ and the variable detail (full names, task text, the last error) comes last.
 A user with no external destinations therefore still reads what happened
 and what to type, such as `/triggers resume <id>`; the full text reaches
 every external destination unchanged.
+
+The admin watches (the CLIProxy login watch in `cliproxy/login_health.py`
+and the service-token expiry sweep in `core/service_bootstrap.py`) send
+owner alerts too, one per enabled human admin, through
+`send_owner_alert_with_push`: the in-app row, that admin's `default`
+profile (so an email destination there hears about a lapsed login, #514;
+like every owner alert it does not follow a user-chosen default profile,
+#522), and the device push those watches always sent when `FCM_ENABLED` is
+on. That push is kept because `fcm` never auto-seeds a destination. It is
+skipped only when the profile already pushed to ALL the admin's devices; a
+profile push pinned to one device leaves the others unreached, so the
+broadcast still goes. If the profile machinery itself fails, the in-app
+row is still written. Their notes are tagged `[LOGIN LAPSED]`,
+`[LOGIN FAILING]`, `[LOGIN RECOVERED]`, `[SERVICE TOKEN EXPIRING]` and
+`[SERVICE TOKEN EXPIRED]`; dedupe is unchanged (one note per phase rise,
+kept across restarts, nothing marked when there is no admin to tell).
 
 The `in_app_notification_level` per-thread setting still gates whether
 **autonomous task completions** create rows (`notify_only` = explicit

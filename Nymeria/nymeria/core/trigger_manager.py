@@ -1743,6 +1743,13 @@ class TriggerManager:
             "_is_self_invoke": True,
             "attachments": attachments,
             "source": "trigger",
+            # Both callers park this fire's events for retry when the turn
+            # fails (#265), so the prompt is recoverable: a fire that dies
+            # before any output may leave a compact missed-run record in
+            # place of its prompt (core/missed_run.py). The REST and webhook
+            # door (triggers/trigger_api.py) parks nothing and must NOT pass
+            # this: its prompt is the only copy of the event.
+            "source_occurrence": utc_now().isoformat(),
         }
         if source_id is not None:
             astream_kwargs["source_id"] = source_id

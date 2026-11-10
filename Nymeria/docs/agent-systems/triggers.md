@@ -522,6 +522,28 @@ same store write that records the failure:
   trigger's next poll cycle.
 - The list is capped at 200, dropping the oldest with a WARNING. The pause
   normally stops a failing trigger long before that.
+- A polled `agent_prompt` fire whose turn fails before the model produces
+  anything does not leave its prompt in the thread: since the events are
+  parked, the prompt is replaced by one compact missed-run record per failed
+  fire (`core/missed_run.py`; the TODO scheduler's version is described in
+  `user-todo-management.md`, "Missed-run records in thread history"):
+
+  ```
+  [Missed run] Trigger trig-1 ("Mail sweep") fired at 2026-11-07 11:20 AEDT,
+  but the turn failed before the model returned a response. Error class:
+  agent_runtime_error (HTTP 503). No tool ran and nothing was saved. The
+  events this fire carried are parked on the trigger for redelivery on a
+  later fire; trigger_info shows what is parked and the last error.
+  ```
+
+  A trigger record names the error's class and HTTP status only, never its
+  text, for the same reason the retry prompt above omits it: it can quote
+  external content. The record says "parked for redelivery", not "will be
+  redelivered": parking happens after the record is written and has the
+  limits listed below, so `trigger_info` is the truth. A fire whose prompt
+  carries attachments keeps its whole prompt (the parked event keeps their
+  names only). The webhook `agent_prompt` path parks nothing, so its failed
+  prompt is the only copy of the event and is left in place.
 
 `trigger_info` list and `/triggers list` show how many are waiting, the
 detail view lists the first few (attempts plus a subject or sender line),

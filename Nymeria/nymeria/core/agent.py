@@ -3055,6 +3055,7 @@ class NymeriaAgent:
         _thread_epoch: Optional[int] = None,
         _turn_user_message_id: Optional[str] = None,
         _reclaim_offer_surface: bool = False,
+        source_occurrence: Optional[str] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         Async version of stream for use with FastAPI.
@@ -3106,6 +3107,14 @@ class NymeriaAgent:
                 (``ChatRequest.supports_reclaim_offers``; the CLI's
                 transports set it). With the chat-bot turn origin, the only
                 way a turn may spend a hold's one revert offer (#439).
+            source_occurrence: Opaque key of the one run this autonomous
+                turn stands for (a scheduled TODO's due time, a parked
+                trigger fire's time). Passing it asserts the prompt is
+                recoverable elsewhere, so a turn that fails before any
+                output leaves one compact missed-run record instead of its
+                whole prompt (``core/missed_run.py``); repeat attempts with
+                the same key update that record. Honoured only on
+                ``_is_self_invoke`` turns.
 
         Yields:
             Same event types as stream(), plus the queue-related
@@ -4166,7 +4175,29 @@ class NymeriaAgent:
                         thread_id,
                         (compact_result or {}).get("reason", compact_result),
                     )
-                yield self._classify_stream_exception(e, thread_id=thread_id)
+                error_chunk = self._classify_stream_exception(e, thread_id=thread_id)
+                # A scheduled run that died before the model produced
+                # anything leaves one compact missed-run record in place of
+                # its prompt (three retries per occurrence used to leave
+                # three full copies). BEFORE the yield on purpose: a
+                # stop-on-error consumer closes this generator at the error
+                # chunk, and nothing after that yield would run. Still under
+                # the thread lock (released in the finally). Never raises.
+                if _is_self_invoke and source_occurrence and not _resume_halted_turn:
+                    from .missed_run import arecord_missed_run
+
+                    await arecord_missed_run(
+                        graph,
+                        config,
+                        thread_id=thread_id,
+                        turn_message_id=_turn_user_message_id,
+                        source=source,
+                        source_id=source_id,
+                        source_label=source_label,
+                        source_occurrence=source_occurrence,
+                        error_chunk=error_chunk,
+                    )
+                yield error_chunk
 
                 # Try to track tokens + cost even after error so status bar
                 # stays alive; skipped when the success path already recorded

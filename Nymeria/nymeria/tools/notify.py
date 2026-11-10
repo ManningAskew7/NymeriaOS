@@ -115,10 +115,17 @@ def _format_result(result, profile_name: str) -> str:
     if result.errors:
         err = "; ".join(f"{k}: {v}" for k, v in result.errors.items())
         return f"[Error]: profile '{profile_name}' delivered nothing - {err}"
+    # There is no slash command or agent tool that adds a destination: the
+    # user does it in the desktop app (Settings, Notifications tab), over
+    # REST (POST /notifications/destinations, then a profile listing it), or
+    # from an MCP client (nymeria_notification_destination_add).
     return (
-        f"[Logged]: notification recorded in the in-app feed; profile "
-        f"'{profile_name}' has no destinations configured. Use "
-        "/notifications settings or notification_destination_add to add one."
+        f"[Logged]: notification recorded in the in-app feed only; profile "
+        f"'{profile_name}' has no destinations configured, so nothing left "
+        "the app. The user can add one in the desktop app (Settings, "
+        "Notifications tab), over REST (POST /notifications/destinations, "
+        "then add it to a profile), or from an MCP client "
+        "(nymeria_notification_destination_add)."
     )
 
 
@@ -127,6 +134,7 @@ def notify(
     message: str,
     profile: Optional[str] = None,
     platform: Optional[str] = None,
+    subject: Optional[str] = None,
     *,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
@@ -144,13 +152,28 @@ def notify(
     used.
 
     Args:
-        message: The message text to send.
+        message: The message text to send. Always delivered in full (it is
+            the email body on email destinations).
         profile: Optional profile name to override the default. Ask the user
             which profiles they have configured (or list them via the
             notification setup tools) if you're unsure.
+        subject: Optional short headline, one line (newlines are flattened,
+            anything past 150 characters is cut). On email destinations it
+            is the mail's subject line, after the destination's own subject
+            prefix (do not repeat that prefix yourself; a subject already
+            starting with it is not prefixed twice). On every other channel
+            and in the in-app feed it is shown as the first line, followed
+            by the message. Omit it and email derives a subject from the
+            message's first line (cut to about 80 characters), while other
+            channels show the message alone. Pass one when the message is
+            long or its first line is not a good headline.
+        platform: Deprecated, ignored. Kept so old trigger configs still
+            validate; use ``profile``.
 
     Returns:
         Status string describing which destinations succeeded or failed.
+        "[Logged]" means only the in-app feed got it: the profile has no
+        destinations.
     """
     user_id = get_user_id(config)
     thread_id = get_thread_id(config)
@@ -183,6 +206,7 @@ def notify(
         user_default_profile=user_default,
         in_app_level=in_app_level,
         settings=settings,
+        subject=subject,
     )
 
     if result.delivered_to:

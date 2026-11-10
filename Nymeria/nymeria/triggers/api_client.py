@@ -392,6 +392,7 @@ class NymeriaAPIClient:
         trigger_name: Optional[str] = None,
         platform_origin: Optional[Dict[str, Any]] = None,
         supports_reclaim_offers: bool = False,
+        source_occurrence: Optional[str] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream chat events via SSE (POST /chat).
 
@@ -449,6 +450,8 @@ class NymeriaAPIClient:
             body["source_id"] = source_id
         if source_label:
             body["source_label"] = source_label
+        if source_occurrence:
+            body["source_occurrence"] = source_occurrence
         if trigger_id:
             body["trigger_id"] = trigger_id
         if trigger_name:

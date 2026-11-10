@@ -51,7 +51,8 @@ First decide the artifact:
   memory store.
 - `nym.approve(prompt, state, resume=)`: suspend for human approval (below).
 - `nym.emit`, `nym.todo.add`, `nym.notify`, `nym.memory.add/read`: events,
-  TODOs, delivery-profile notifications, real user memory.
+  TODOs, delivery-profile notifications, real user memory. `nym.notify`
+  takes an optional `subject=` (the email subject; first line elsewhere).
 
 Budget per run (overridable per workflow, admin-clamped): 50 verb calls, 10
 AI calls, nesting depth 2, 600s wall clock (up to 3600s), 30KB per result.

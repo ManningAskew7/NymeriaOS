@@ -371,7 +371,7 @@ def sweep_expiring_service_tokens(
     if warn_days <= 0:
         return 0
     from .accounts import _parse_timestamp
-    from .notifications import notify_user_best_effort
+    from .notification_dispatch import send_owner_alert_with_push
     from .storage_paths import write_text_atomic
 
     current = now or datetime.now(timezone.utc)
@@ -419,13 +419,10 @@ def sweep_expiring_service_tokens(
         if already_notified:
             new_state[key] = prior_phase
         else:
+            # An owner alert per admin: in-app row, the admin's resolved
+            # notification profile (email and so on) and the device push.
             for admin_id in admin_ids:
-                notify_user_best_effort(
-                    admin_id,
-                    summary,
-                    push=True,
-                    log_label="service token expiry warning",
-                )
+                send_owner_alert_with_push(summary, user_id=admin_id)
             warned += 1
             new_state[key] = phase
 
@@ -443,6 +440,7 @@ def _expiry_warning_summary(record: "TokenRecord", *, phase: int, days_left: flo
     date = (record.expires_at or "")[:10] or "unknown date"
     if phase <= 0:
         return (
+            "[SERVICE TOKEN EXPIRED] "
             f"Service token '{label}' (user {record.user_id}) has EXPIRED "
             f"({date}). Internal calls (worker relays, bots, MCP) will 401 "
             "until it is replaced."
@@ -451,6 +449,7 @@ def _expiry_warning_summary(record: "TokenRecord", *, phase: int, days_left: flo
     days = max(1, math.floor(days_left))
     unit = "day" if days == 1 else "days"
     return (
+        "[SERVICE TOKEN EXPIRING] "
         f"Service token '{label}' (user {record.user_id}) expires in {days} "
         f"{unit} ({date}). Mint a replacement and update the deployment "
         "before internal calls start failing."
