@@ -1,5 +1,15 @@
 # Dreaming: shadow self-reflection threads
 
+> **Status: experimental and untested.** Dreaming has not been proven in real
+> use: a dream may not fire when expected, and its unattended edits to memory,
+> instructions, skills and triggers have not been validated. Do not rely on it.
+> For dependable self-improvement, use a **recurring TODO** on the thread
+> instead (`nym_todo` with a `scheduled_for` and a `recurrence`, for example a
+> daily "review this thread's recent work, consolidate the notepad, and fix
+> what went wrong"). A TODO runs as an ordinary, visible turn in the thread
+> itself, with its normal tools, and the scheduler's delivery accounting and
+> failure policy apply ([`user-todo-management.md`](./user-todo-management.md)).
+
 Dreaming is Nymeria's opt-in self-reflection loop. A dream is one short, focused agent turn that runs in a disposable "shadow" thread on behalf of a parent thread. The dream agent reads the parent's recent conversation, memory, instructions, skills, and triggers, then consolidates, prunes, and tunes those surfaces. It never talks to the user; its final message is an audit summary.
 
 ## Enabling dreaming

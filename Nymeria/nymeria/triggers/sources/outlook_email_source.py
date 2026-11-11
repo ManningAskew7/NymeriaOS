@@ -13,8 +13,18 @@ for each new message.  Uses three layers of deduplication:
 3. **seen_ids dedup** (tertiary): A rolling window of recent message IDs
    catches any edge-case duplicates.
 
-Events contain lightweight metadata (bodyPreview, not full body). The LLM
-can call outlook_get_email() for the full content when it decides to act.
+Events carry the message metadata plus two views of the body:
+``body_preview`` is Graph's ``bodyPreview`` (capped by Graph at 255 chars)
+exactly as Graph returned it, and ``body`` is the full plain-text body under
+the same 8000-char cap and ``[truncated N chars]`` marker as
+``outlook_get_email``. A template opts into the full body with ``{body}``.
+
+Where an event renders into an AGENT PROMPT (``prompt_view``), a preview the
+body runs past is followed by a marker: an unmarked cut once severed a
+recipient address mid-string ("pat@example.co") inside an instruction
+that read as complete (harness report 2026-11-06). The marker is never
+written into the event, which conditions match on and the other actions
+consume as the sender's text.
 """
 
 import logging
@@ -31,6 +41,61 @@ MAX_SEEN_IDS = 200
 
 # If last_check_time is older than this, reset it to avoid backlog floods
 MAX_STALENESS = timedelta(days=7)
+
+# Graph's bodyPreview stops at 255 chars; a preview this long may be cut.
+GRAPH_PREVIEW_CHARS = 255
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _utf16_len(text: str) -> int:
+    """Length in UTF-16 units (an emoji is two), on the assumption that
+    Graph's 255 is counted the way .NET strings are. Unmeasured; if Graph
+    counts code points instead, this only flags a few more previews as
+    possibly cut, the safe side."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _preview_cut_note(preview: str, body: str, email_id: str) -> str:
+    """The marker a reading agent needs after ``preview``, or "" when the
+    preview is the whole email.
+
+    Graph cuts only at its 255-char cap, so a shorter preview is the whole
+    body as Graph renders it. Length alone is not the test: Exchange's text
+    conversion spells links out as ``text<url>``, which ``bodyPreview`` omits,
+    so a short email's text body routinely runs longer than its complete
+    preview. At the cap, the event's ``body`` gives the real length; without
+    one (a message the listing returned no body for, or an event parked
+    before events carried it) the preview is reported as possibly cut, never
+    as complete.
+    """
+    if _utf16_len(preview) < GRAPH_PREVIEW_CHARS - 5:
+        return ""
+    fetch = f'outlook_get_email(email_id="{email_id}")'
+    if not body:
+        return (
+            f" [preview may be cut: Outlook previews stop at "
+            f"{GRAPH_PREVIEW_CHARS} chars; read the body whole with {fetch} "
+            f"before acting on it]"
+        )
+    full = _one_line(body)
+    if len(full) <= len(_one_line(preview)):
+        return ""
+    from nymeria.tools.outlook_email import _BODY_PREVIEW_CHARS
+
+    # A body over the read cap is stored cut (with its own marker), so its
+    # stored length is not the email's.
+    size = (
+        f"more than {_BODY_PREVIEW_CHARS}"
+        if len(body) > _BODY_PREVIEW_CHARS
+        else str(len(full))
+    )
+    return (
+        f" [preview cut by Outlook: the full body is {size} chars, so read it "
+        f"whole ({{body}} in a trigger template, or {fetch}) before acting on it]"
+    )
 
 
 class OutlookEmailSource(BaseTriggerSource):
@@ -54,13 +119,17 @@ class OutlookEmailSource(BaseTriggerSource):
         "- Polls your mailbox every ~30 seconds for new messages\n"
         "- Automatically tags processed emails to prevent duplicates\n"
         "- Supports filtering by sender, folder, and read status\n"
-        "- Attachments are downloaded and passed to the agent\n\n"
+        "- Attachments are downloaded and passed to the agent\n"
+        "- `{body_preview}` is Outlook's 255-char preview (an agent prompt "
+        "marks it when the email runs longer); use `{body}` in a prompt that "
+        "must act on the full email text (plain text, up to 8000 chars, "
+        "untrusted sender content)\n\n"
         "**Tip:** Use the `from_filter` to only trigger on emails from "
         "specific senders (e.g., your boss, a client, or a service)."
     )
     template_variables = [
         "subject", "from_name", "from_address", "to_addresses",
-        "body_preview", "received_time", "is_read", "has_attachments",
+        "body_preview", "body", "received_time", "is_read", "has_attachments",
         "is_flagged", "email_id", "conversation_id", "web_link",
     ]
     example_config = {
@@ -261,8 +330,8 @@ class OutlookEmailSource(BaseTriggerSource):
             "$top": max_emails,
             "$orderby": "receivedDateTime asc",
             "$select": "id,subject,from,receivedDateTime,isRead,hasAttachments,"
-                       "bodyPreview,conversationId,webLink,toRecipients,flag,"
-                       "categories",
+                       "bodyPreview,body,conversationId,webLink,toRecipients,"
+                       "flag,categories",
         }
         if filters:
             params["$filter"] = " and ".join(filters)
@@ -271,7 +340,12 @@ class OutlookEmailSource(BaseTriggerSource):
         import httpx
 
         url = f"{GRAPH_BASE}/me/mailFolders/{folder_name}/messages"
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {
+            "Authorization": f"Bearer {token}",
+            # Plain-text bodies: Exchange converts HTML server-side, so
+            # {body} and the preview marker see the text a reader sees.
+            "Prefer": 'outlook.body-content-type="text"',
+        }
 
         try:
             response = httpx.get(url, headers=headers, params=params, timeout=30)
@@ -311,6 +385,8 @@ class OutlookEmailSource(BaseTriggerSource):
             self._tag_emails(new_messages, processed_category, account_id, user_id)
 
         # Build events
+        from nymeria.tools.outlook_email import _html_to_text, _truncate_body
+
         events = []
         for msg in new_messages:
             sender = msg.get("from", {}).get("emailAddress", {})
@@ -319,6 +395,10 @@ class OutlookEmailSource(BaseTriggerSource):
                 for r in msg.get("toRecipients", [])
             ]
             flag_status = msg.get("flag", {}).get("flagStatus", "notFlagged")
+            body = msg.get("body")
+            body_text = body.get("content") if isinstance(body, dict) else None
+            if body_text is not None and str(body.get("contentType", "")).lower() == "html":
+                body_text = _html_to_text(body_text)
 
             event: Dict[str, Any] = {
                 "email_id": msg.get("id", ""),
@@ -328,7 +408,10 @@ class OutlookEmailSource(BaseTriggerSource):
                 "from_address": sender.get("address", ""),
                 "to_addresses": ", ".join(to_addrs),
                 "received_time": msg.get("receivedDateTime", ""),
-                "body_preview": msg.get("bodyPreview", ""),
+                # As Graph sent it: conditions match on this field, so the
+                # cut marker belongs to prompt_view, not here.
+                "body_preview": msg.get("bodyPreview") or "",
+                "body": _truncate_body(body_text.strip()) if body_text else "",
                 "is_read": msg.get("isRead", False),
                 "has_attachments": msg.get("hasAttachments", False),
                 "is_flagged": flag_status == "flagged",
@@ -518,6 +601,17 @@ class OutlookEmailSource(BaseTriggerSource):
 
         return attachments
 
+    def prompt_view(self, event: dict) -> dict:
+        """The event with a cut ``body_preview`` marked, for an agent prompt."""
+        preview = event.get("body_preview")
+        if not isinstance(preview, str):
+            return event
+        body = event.get("body")
+        note = _preview_cut_note(
+            preview, body if isinstance(body, str) else "", str(event.get("email_id") or "")
+        )
+        return {**event, "body_preview": preview + note} if note else event
+
     def get_sample_event(self, config: dict) -> dict:
         return {
             "email_id": "AAMkAGVmMDEz-sample",
@@ -528,6 +622,7 @@ class OutlookEmailSource(BaseTriggerSource):
             "to_addresses": "you@company.com",
             "received_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "body_preview": "Hi, please review the attached Q3 budget spreadsheet and let me know your thoughts by Friday.",
+            "body": "Hi, please review the attached Q3 budget spreadsheet and let me know your thoughts by Friday.\n\nThanks,\nJane",
             "is_read": False,
             "has_attachments": True,
             "is_flagged": False,

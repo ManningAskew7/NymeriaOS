@@ -79,13 +79,19 @@ was given against stored secrets.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `account_id` | string | yes | Microsoft account identifier. Must be visible to the trigger's thread: an account bound (`auth_bindings`, `thread:<id>`) to a different thread raises a selection error recorded as a source failure rather than being polled |
-| `folder` | string | no | Folder to monitor (default: `Inbox`) |
+| `folder` | string | no | Folder to monitor: `inbox` (default), `sent`, `drafts`, `junk`, `archive` |
+| `unread_only` | boolean | no | Only fire on unread mail (default: true) |
 | `from_filter` | string | no | Only match emails from this address |
-| `subject_filter` | string | no | Regex match on subject line |
-| `body_contains` | string | no | Search term in body preview |
+| `subject_filter` | string | no | Only match when the subject contains this text (case-insensitive) |
 | `importance_filter` | string | no | Filter by importance: `high`, `normal`, `low` |
+| `max_emails` | integer | no | Max emails per poll cycle, 1 to 50 (default: 5) |
+| `processed_category` | string | no | Outlook category tagged on processed mail and used to skip it (default: `Nymeria-Read`; empty disables) |
 
-Template variables: `{subject}`, `{from_address}`, `{from_name}`, `{preview}`, `{received_at}`, `{importance}`, `{has_attachments}`.
+There is no body filter in the source config: filter on the body with a trigger condition on `body_preview` or `body`.
+
+Template variables: `{subject}`, `{from_name}`, `{from_address}`, `{to_addresses}`, `{body_preview}`, `{body}`, `{received_time}`, `{is_read}`, `{has_attachments}`, `{is_flagged}`, `{email_id}`, `{conversation_id}`, `{web_link}`.
+
+`{body_preview}` is Outlook's own preview, which Graph caps at 255 characters. In an `agent_prompt` action, a preview the body runs past is followed by a `[preview cut by Outlook: the full body is N chars ...]` marker naming `outlook_get_email(email_id=...)`. The marker is added only where the event renders into an agent prompt: the event field itself stays exactly what Graph sent, so conditions match the sender's words only, and `notify`, `create_todo` and `run_workflow` receive the plain preview. `{body}` is the full plain-text body (HTML converted by Exchange), fetched in the same listing call and capped at 8000 characters with the same `[truncated N chars]` marker as `outlook_get_email`. Use `{body}` when the action must act on the email's content: a bare preview once cut a recipient address mid-string inside an instruction that read as complete. Both are the sender's text, untrusted: `{body}` puts up to 8000 characters of it into an autonomous prompt where the preview put 255, and an event parked for retry keeps it (bounded by the parked-event cap).
 
 Requires Microsoft OAuth (shares Microsoft Graph infrastructure).
 
@@ -782,7 +788,7 @@ Which file does what, for quick navigation:
 | `nymeria/core/ticker.py` | 30s loop that calls `TriggerManager.check_triggers()` and iterates sources |
 | `nymeria/triggers/trigger_api.py` | REST router mounted at `/triggers`: CRUD, `/fire/{id}` webhook endpoint (public, routes internal POST to `/chat`), `/test`, `/executions/recent`, `/sources/list` |
 | `nymeria/triggers/api.py` | Main API app. `/chat` endpoint publishes autonomous events when `is_self_invoke=True`. `/autonomous/stream` SSE endpoint consumes the event bus queue |
-| `nymeria/triggers/sources/` | Individual source implementations (webhook, outlook_email, rss, http_poll, slack, teams). Each exposes `check()`, `validate_config()`, `get_sample_event()` |
+| `nymeria/triggers/sources/` | Individual source implementations (webhook, outlook_email, rss, http_poll, slack, teams). Each exposes `check()`, `validate_config()`, `get_sample_event()`, and optionally `prompt_view(event)`, which returns the event as an agent prompt should render it (reader-only decoration, such as the Outlook preview's cut marker; the stored event, which conditions and the other actions read, stays plain) |
 | `nymeria/tools/triggers.py` | Agent-callable trigger tools: `trigger_config` for configuration mutations and `trigger_info` for read-only inspection. Auto-binds created triggers to the current thread via `get_thread_id(config)` |
 | `nymeria/core/event_bus.py` | `EventBus`, `AutonomousEvent`, `publish_autonomous_event`, `publish_sync_event`, factory `create_event_bus()` |
 | `nymeria/core/event_bus_redis.py` | `RedisEventBus`  -  pub/sub across containers |

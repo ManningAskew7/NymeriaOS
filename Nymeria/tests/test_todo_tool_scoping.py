@@ -987,3 +987,136 @@ def test_without_a_schedule_index_a_done_todo_is_not_reported_scheduled(
 
     assert "(scheduled)" in pending
     assert done == f"[Completed]: TODO {item.id} - Offline task"
+
+
+# --- over-cap task/notes are refused, never cut (harness report 2026-11-06) ---
+#
+# The store used to slice notes to 1000 and task to 500 chars on WRITE without
+# saying so; the agent then read the cut notes back as a display truncation and
+# could not tell the stored text was incomplete.
+
+
+def _seed_with_notes(manager: TodoManager, notes: str) -> str:
+    with manager.atomic_update("owner") as todo_list:
+        item = todo_list.add_item(
+            "Seeded task",
+            scheduled_for=utc_now() + timedelta(hours=1),
+            thread_id="thread-a",
+            notes=notes,
+        )
+        assert item is not None
+    return item.id
+
+
+def test_nym_todo_update_refuses_over_cap_notes_and_keeps_the_stored_notes(
+    tmp_path: Path, monkeypatch
+):
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: None)
+    todo_id = _seed_with_notes(manager, "original notes")
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id, notes="x" * 1001, config=_config("thread-a")
+    )
+
+    assert result.startswith("[Error]: notes is 1001 chars; the limit is 1000.")
+    assert "Nothing was saved" in result
+    assert manager.get_todos("owner").get_item(todo_id).notes == "original notes"
+
+
+def test_nym_todo_update_refuses_over_cap_task_and_changes_nothing_else(
+    tmp_path: Path, monkeypatch
+):
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: None)
+    todo_id = _seed_with_notes(manager, "original notes")
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id,
+        task="t" * 501,
+        status="in_progress",
+        notes="short",
+        config=_config("thread-a"),
+    )
+
+    assert result.startswith("[Error]: task is 501 chars; the limit is 500.")
+    item = manager.get_todos("owner").get_item(todo_id)
+    # All-or-nothing: the in-range fields of the refused call did not land.
+    assert (item.task, item.status, item.notes) == (
+        "Seeded task",
+        TodoStatus.PENDING,
+        "original notes",
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs, field",
+    [
+        ({"task": "t" * 501}, "task is 501 chars"),
+        ({"task": "ok", "notes": "n" * 1001}, "notes is 1001 chars"),
+    ],
+)
+def test_nym_todo_create_refuses_over_cap_text_and_creates_nothing(
+    tmp_path: Path, monkeypatch, kwargs, field
+):
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: None)
+
+    result = todo_tools.nym_todo.func(
+        scheduled_for="1h", config=_config("thread-a"), **kwargs
+    )
+
+    assert result.startswith(f"[Error]: {field}")
+    assert manager.get_todos("owner").items == []
+
+
+def test_notes_at_the_cap_are_stored_whole_and_listed_whole(
+    tmp_path: Path, monkeypatch
+):
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: None)
+    todo_id = _seed_with_notes(manager, "seed")
+    notes = "a" * 990 + "TAIL-MARK!"  # exactly 1000 chars, distinctive ending
+    assert len(notes) == 1000
+
+    result = todo_tools.nym_todo.func(
+        todo_id=todo_id, notes=notes, config=_config("thread-a")
+    )
+    listing = todo_tools.nym_todo_list.func(config=_config("thread-a"))
+
+    assert result.startswith(f"[Updated]: TODO {todo_id}")
+    assert manager.get_todos("owner").get_item(todo_id).notes == notes
+    assert f"Notes: {notes}" in listing
+
+
+def test_nym_todo_docstring_states_the_enforced_caps():
+    from nymeria.core.todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS
+
+    doc = todo_tools.nym_todo.description
+    assert f"At most {TODO_TASK_MAX_CHARS} chars" in doc
+    assert f"at most {TODO_NOTES_MAX_CHARS} chars" in doc
+    assert "REPLACES the" in doc
+
+
+def test_nym_todo_create_stores_the_notes_it_was_given(tmp_path: Path, monkeypatch):
+    """Create used to drop ``notes`` entirely (never passed to the store)."""
+    manager = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", manager)
+    monkeypatch.setattr(todo_tools, "_get_schedule_db", lambda: None)
+
+    result = todo_tools.nym_todo.func(
+        task="Call the supplier",
+        scheduled_for="1h",
+        notes="ask about the lift; quote ref Q-17",
+        config=_config("thread-a"),
+    )
+
+    assert result.startswith("[Added]: TODO ")
+    (item,) = manager.get_todos("owner").items
+    assert item.notes == "ask about the lift; quote ref Q-17"
+    listing = todo_tools.nym_todo_list.func(config=_config("thread-a"))
+    assert "Notes: ask about the lift; quote ref Q-17" in listing

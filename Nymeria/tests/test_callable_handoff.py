@@ -90,6 +90,7 @@ def test_scheduled_request_creates_a_todo_on_the_target_carrying_the_request_blo
 
     assert receipt.startswith("[Requested]:")
     assert "todo_id=" in receipt and "request_id=req-" in receipt
+    assert "NOTE:" not in receipt  # the task fits: nothing to warn about
     assert req is None  # nothing dispatched now; the TODO fires it
 
     todos = agent.todo_manager.get_todos("owner").items
@@ -120,6 +121,143 @@ def test_scheduled_request_creates_a_todo_on_the_target_carrying_the_request_blo
     assert tr.requests_owed_by("user-agent-thread") == []
     assert tr.unreplied_request_reminder("user-agent-thread") is None
     assert tr.requests_owed_by("user-agent-thread", now=awaited[0].opened_at + 1) == [awaited[0]]
+
+
+def test_a_scheduled_request_with_a_long_task_marks_the_cut_in_the_todo(tmp_path: Path):
+    agent = FakeAgent(tmp_path, target_thread_id="user-agent-thread")
+    set_current_agent(agent)
+    receipt, _ = request(
+        "user-agent-thread",
+        "Summarise this: " + "word " * 200,
+        "owner",
+        "UserAgent",
+        caller_thread_id="outlook-agent-thread",
+        caller_name="OutlookAgent",
+        scheduled_for="30s",
+    )
+
+    (todo,) = agent.todo_manager.get_todos("owner").items
+    assert len(todo.task) <= 500
+    assert todo.task.startswith("Request req-")
+    assert "more chars did not fit the 500-char limit]" in todo.task
+    # The caller is told, so it can send the rest another way: the callee
+    # cannot ask for text it never saw.
+    assert receipt.startswith("[Requested]:")
+    assert "NOTE: the task did not fit a scheduled TODO's 500-char limit" in receipt
+    assert "UserAgent will see it cut, with a marker" in receipt
+    # It must not invite a duplicate: this request still runs.
+    assert "a second, shorter one would run as well, not instead" in receipt
+
+
+def test_a_scheduled_workflow_handoff_with_a_long_task_marks_the_cut_too(tmp_path: Path):
+    agent = FakeAgent(tmp_path, target_thread_id="user-agent-thread")
+    set_current_agent(agent)
+
+    receipt = handoff(
+        "user-agent-thread",
+        "Digest these rows: " + "row " * 200,
+        "owner",
+        "UserAgent",
+        caller_thread_id=None,
+        scheduled_for="30s",
+    )
+
+    (todo,) = agent.todo_manager.get_todos("owner").items
+    assert len(todo.task) <= 500
+    assert todo.task.startswith("Handoff from a workflow: Digest these rows: row row")
+    assert todo.task.endswith("more chars did not fit the 500-char limit]")
+    assert receipt.startswith("[Dispatched]:")
+    assert "NOTE: the task did not fit a scheduled TODO's 500-char limit" in receipt
+
+
+def test_a_long_caller_name_is_shortened_so_the_request_block_stays_whole(tmp_path: Path, monkeypatch):
+    # With the cannot-reply note the block is near the note's 1000-char cap;
+    # a long display name used to push the closing tag (and, before that, the
+    # tail of the reply instruction) off the end.
+    agent = FakeAgent(tmp_path, target_thread_id="user-agent-thread")
+    set_current_agent(agent)
+    monkeypatch.setattr(ex, "target_can_reply", lambda *args, **kwargs: False)
+    long_name = "Quarterly Reporting Coordinator for the Western Region Office"
+
+    request(
+        "user-agent-thread",
+        "Tell the user an important email arrived.",
+        "owner",
+        "UserAgent",
+        caller_thread_id="outlook-agent-thread",
+        caller_name=long_name,
+        scheduled_for="30s",
+    )
+
+    (todo,) = agent.todo_manager.get_todos("owner").items
+    notes = todo.notes or ""
+    assert len(notes) <= 1000
+    assert notes.startswith("[Request Metadata]\n")
+    assert notes.endswith("[/Request Metadata]")
+    assert "reply_to_thread is NOT enabled on this thread" in notes
+    assert "Do not call the source back with the same content." in notes
+    # The id routes the reply and is kept whole; only the display name gives.
+    assert "source_thread_id: outlook-agent-thread\n" in notes
+    name_line = next(line for line in notes.splitlines() if line.startswith("source_thread_name: "))
+    shown = name_line.removeprefix("source_thread_name: ")
+    assert shown.endswith("...") and long_name.startswith(shown[:-3]) and len(shown) > 10
+    assert "did not fit" not in notes
+
+
+def test_a_long_callable_name_gives_way_before_the_callers_name(tmp_path: Path, monkeypatch):
+    # The callee knows its own name; the caller's is what tells it who asked.
+    agent = FakeAgent(tmp_path, target_thread_id="user-agent-thread")
+    set_current_agent(agent)
+    monkeypatch.setattr(ex, "target_can_reply", lambda *args, **kwargs: False)
+    long_callable = "Western_Region_Quarterly_Reporting_Coordinator_Agent_for_Finance"
+    caller = "Mail triage for the sales team inbox"  # long enough to be shortened itself
+    assert len(long_callable) == 64  # the longest a callable name may be
+
+    request(
+        "user-agent-thread",
+        "Tell the user an important email arrived.",
+        "owner",
+        long_callable,
+        caller_thread_id="outlook-agent-thread",
+        caller_name=caller,
+        scheduled_for="30s",
+    )
+
+    (todo,) = agent.todo_manager.get_todos("owner").items
+    notes = todo.notes or ""
+    (awaited,) = tr.requests_awaited_by("outlook-agent-thread")
+    assert len(tr.format_request_block(awaited)) > 1000  # unshortened, it would not fit
+    assert len(notes) <= 1000
+    assert notes.endswith("[/Request Metadata]") and "did not fit" not in notes
+    assert f"source_thread_name: {caller}\n" in notes  # untouched: the callee's name absorbed it
+    target_line = next(line for line in notes.splitlines() if line.startswith("target_callable_name: "))
+    shown = target_line.removeprefix("target_callable_name: ")
+    assert shown.endswith("...") and long_callable.startswith(shown[:-3]) and len(shown) >= 15
+
+
+def test_a_block_no_name_can_rescue_is_cut_with_a_marker_not_silently(tmp_path: Path, monkeypatch):
+    # The ids are never shortened (they route the reply), so a block they
+    # alone push past the cap falls to the marker cut: visible, never a bare
+    # slice that reads as a whole block.
+    agent = FakeAgent(tmp_path, target_thread_id="user-agent-thread")
+    set_current_agent(agent)
+    monkeypatch.setattr(ex, "target_can_reply", lambda *args, **kwargs: False)
+
+    request(
+        "user-agent-thread",
+        "Tell the user an important email arrived.",
+        "owner",
+        "UserAgent",
+        caller_thread_id="outlook-agent-thread-" + "x" * 300,
+        caller_name="Mail triage",
+        scheduled_for="30s",
+    )
+
+    (todo,) = agent.todo_manager.get_todos("owner").items
+    notes = todo.notes or ""
+    assert len(notes) <= 1000
+    assert notes.startswith("[Request Metadata]\n")
+    assert notes.endswith("more chars did not fit the 1000-char limit]")
 
 
 def test_a_handoff_with_no_calling_thread_dispatches_the_bare_task_without_a_record(tmp_path: Path, monkeypatch):

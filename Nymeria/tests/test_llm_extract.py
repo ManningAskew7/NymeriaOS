@@ -320,3 +320,49 @@ def test_run_extraction_transient_fault_fails_after_single_retry(monkeypatch):
     assert text.endswith("(see server logs)")
     assert calls["n"] == 2
     assert model == ""
+
+
+def test_the_worst_case_figure_covers_every_window_a_hung_endpoint_spends(monkeypatch):
+    """Callers size a tool-kill timeout from ``EXTRACTION_MAX_SECONDS``
+    (fetch_url_nymeria runs one extraction per URL). A timeout is a transient
+    fault, so it is retried: the figure has to cover each attempt's window
+    and the pause between them, or the kill fires on work still in flight."""
+    import time as time_module
+
+    import httpx
+
+    from nymeria.core import background_llm
+    from nymeria.vendor.react_agent import providers
+
+    windows: list[float] = []
+    pauses: list[float] = []
+    built: dict = {}
+
+    def fake_background_config(settings, **kwargs):
+        built.update(kwargs)
+
+        class FakeConfig:
+            model = "m"
+            base_url = None
+            request_timeout = kwargs["request_timeout"]
+
+        return FakeConfig()
+
+    class HungLLM:
+        def __init__(self, config):
+            self.window = config.request_timeout
+
+        def invoke(self, messages, config=None):
+            windows.append(self.window)  # the endpoint holds the request for all of it
+            raise httpx.ReadTimeout("The read operation timed out")
+
+    monkeypatch.setattr(background_llm, "build_background_llm_config", fake_background_config)
+    monkeypatch.setattr(providers, "create_llm", HungLLM)
+    monkeypatch.setattr(time_module, "sleep", pauses.append)
+
+    text, _model, _truncated = llm_extract.run_extraction("body", "prompt")
+
+    assert text.startswith("[Error]: Extraction step failed")
+    assert built["request_timeout"] == llm_extract.EXTRACTION_REQUEST_TIMEOUT
+    assert len(windows) == 2  # one retry
+    assert sum(windows) + sum(pauses) <= llm_extract.EXTRACTION_MAX_SECONDS

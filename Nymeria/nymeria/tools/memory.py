@@ -310,7 +310,7 @@ def memory_add(
           memory_add(scope="global", key="timezone", content="Australia/Sydney")
 
     scope="thread": append to the per-thread notepad (markdown that survives
-        compaction). No `key` — there is one notepad per thread. Does NOT
+        compaction). No `key`: there is one notepad per thread. Does NOT
         overwrite existing notes; use memory_edit to revise or clear them.
         The notepad has a character cap: the deployment's memory limit
         (8000 unless configured), which a thread can override. Each write
@@ -344,7 +344,9 @@ def memory_add(
     Returns:
         Global: "[Saved]: I'll remember '<key>'...". Thread: "[Saved]: Notepad
         updated (N / L chars)...". Team: "[Saved]: Team memory '<key>'...". Empty
-        content: "[Info]: ..." pointing at memory_edit. Errors: "[Error]:
+        content: "[Info]: ..." pointing at memory_edit. Content that is only the
+        "[Notepad: N / L chars]" line memory_read shows: "[Info]: Nothing
+        written..." (that line is status; a leading copy of it is dropped). Errors: "[Error]:
         <reason>".
     """
     err = _validate_scope(scope)
@@ -496,6 +498,8 @@ def memory_edit(
     Args:
         scope: "global", "thread", or "team".
         find: Exact substring to locate (first occurrence). Empty = whole target.
+            (Thread: a leading "[Notepad: N / L chars]" line copied from a
+            read is ignored, since it is not in the notes.)
         replace: Replacement text. Empty string deletes the matched substring
             (or the whole target when `find` is empty).
         key: Required when scope="global" or scope="team". Ignored when
@@ -505,7 +509,10 @@ def memory_edit(
         Global/team: "[Saved]: Updated ... '<key>'" or "[Deleted]: Removed ...
         '<key>'". Thread: "[Saved]: Text replaced... Notepad is now N / L
         chars.", "[Saved]: Notepad rewritten (N / L chars).", or "[Saved]:
-        Notepad cleared...". Errors:
+        Notepad cleared...". A thread `replace` that is only the
+        "[Notepad: N / L chars]" line memory_read shows: "[Info]: Nothing
+        written..." (never a clear; a leading copy of that line is dropped
+        from any replace). Errors:
         "[Error]: <reason>" (key not found, substring not matched).
     """
     err = _validate_scope(scope)
@@ -647,6 +654,11 @@ def memory_read(
         - No `query`: return full notepad contents (or an "[empty]"-prefixed
           starting-from-zero note).
         - `query` provided: return only the notepad lines containing the query.
+        - Either way a non-empty notepad's result carries a
+          "[Notepad: N / L chars]" line (plus a nearly-full hint from 80%),
+          the same figure the write tools report: first, or at the end of a
+          "no lines match" answer. That line is not part of the notes: never
+          copy it into a rewrite (a leading copy is dropped on write anyway).
 
     scope="team": this thread's callable-team shared memory.
         - No `key`, no `query`: the team's identity header (name, description,
@@ -666,8 +678,8 @@ def memory_read(
         Global: "key: value" for single key; "Stored memories (N shown):"
         + "- key: value" lines for list mode; personality prefs appended
         when no query filter. Team: identity header + "- key: value" lines.
-        Thread: raw notepad markdown or matching lines. Empty: "[Info]: ..."
-        or an "[empty]"-prefixed note.
+        Thread: "[Notepad: N / L chars]" line, then the raw notepad markdown or
+        the matching lines. Empty: "[Info]: ..." or an "[empty]"-prefixed note.
     """
     err = _validate_scope(scope)
     if err:
@@ -779,14 +791,19 @@ def memory_read(
             "you learn what matters."
         )
 
+    # Size first, on its own bracketed line, so it cannot be mistaken for the
+    # last line of notes when the agent rewrites them from this read.
+    size_line = thread_notes.notepad_size_line(
+        thread_id, offer_raise=_can_raise_notepad_limit(config, thread_id)
+    )
     if query:
         q_lower = query.lower()
         matched = [line for line in content.splitlines() if q_lower in line.lower()]
         if not matched:
-            return f"[Info]: No notepad lines match '{query}'."
-        return "\n".join(matched)
+            return f"[Info]: No notepad lines match '{query}'. {size_line}"
+        return size_line + "\n" + "\n".join(matched)
 
-    return content
+    return f"{size_line}\n{content}"
 
 
 @tool

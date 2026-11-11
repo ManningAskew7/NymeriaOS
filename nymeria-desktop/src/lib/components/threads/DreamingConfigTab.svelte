@@ -43,9 +43,12 @@
 
 <div class="tab-body">
   <ThreadSettingsSection
-    title="Dreaming"
+    title="Dreaming (experimental)"
     description="Lets this thread reflect on its own. When the conversation goes quiet, Nymeria wakes in a private shadow copy of this thread, re-reads the recent conversation and its memory, consolidates or prunes notes, and can schedule follow-up tasks. A dream never replies here and never interrupts you; it only updates memory and todos in the background."
   >
+    <p class="section-note">
+      Experimental and untested in real use, so do not rely on it. For dependable self-improvement, ask Nymeria to set up a recurring TODO instead (for example a daily review of this thread's notes and memory): it runs as a normal, visible turn in this thread.
+    </p>
     <label class="toggle-row">
       <input type="checkbox" bind:checked={dreamEnabled} />
       <span class="toggle-label">Enable dreaming for this thread</span>

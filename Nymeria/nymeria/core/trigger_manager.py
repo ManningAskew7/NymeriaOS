@@ -342,6 +342,40 @@ def _retry_note(parked: Optional[ParkedTriggerEvent]) -> str:
     return "\n".join(lines)
 
 
+def _agent_prompt_vars(trigger: "TriggerDefinition", event: dict) -> dict:
+    """Template variables for an AGENT PROMPT render of ``event``.
+
+    The source may decorate a field for a reading agent (``prompt_view``: the
+    Outlook source marks a preview its provider cut). Only prompt renders use
+    this: conditions, notify, create_todo and workflows read the event as
+    stored, so harness wording never matches a condition or lands in a TODO
+    as if the sender wrote it.
+    """
+    view = event
+    try:
+        from ..triggers.sources import get_source
+
+        decorate = getattr(get_source(trigger.source_type), "prompt_view", None)
+        if callable(decorate):
+            # A copy: a source that decorates in place must not reach the
+            # stored event, which is parked for retry as it stands.
+            decorated = decorate(dict(event))
+            if isinstance(decorated, dict):
+                view = decorated
+    except Exception:  # noqa: BLE001 - a decoration must never cost the fire
+        logger.warning(
+            "[TRIGGER] %s: prompt_view failed; rendering the plain event",
+            trigger.id,
+            exc_info=True,
+        )
+    return {
+        **view,
+        "trigger_id": trigger.id,
+        "trigger_name": trigger.name,
+        "fired_at": utc_now().isoformat(),
+    }
+
+
 # Fields a person recognises an event by, most telling first.
 _SUMMARY_FIELDS = (
     "subject", "title", "from_name", "from_address", "sender", "user",
@@ -1277,13 +1311,7 @@ class TriggerManager:
         backend = get_pending_queue()
         enqueued = 0
         for event in events:
-            template_vars = {
-                **event,
-                "trigger_id": trigger.id,
-                "trigger_name": trigger.name,
-                "fired_at": utc_now().isoformat(),
-            }
-            prompt_text = _safe_format(template, template_vars)
+            prompt_text = _safe_format(template, _agent_prompt_vars(trigger, event))
             pending = make_pending_prompt(
                 message=prompt_text,
                 source="trigger",
@@ -1366,7 +1394,12 @@ class TriggerManager:
             known_action = True
             if action.type == "agent_prompt":
                 self._fire_agent_prompt(
-                    action.config, template_vars, agent, user_id, trigger, retry=retry
+                    action.config,
+                    _agent_prompt_vars(trigger, event),
+                    agent,
+                    user_id,
+                    trigger,
+                    retry=retry,
                 )
             elif action.type == "notify":
                 self._fire_notify(action.config, template_vars, user_id, trigger)
@@ -1472,17 +1505,11 @@ class TriggerManager:
         for i, raw_event in enumerate(events, 1):
             event, retry = _split_retry(raw_event)
             clean_events.append(event)
-            template_vars = {
-                **event,
-                "trigger_id": trigger.id,
-                "trigger_name": trigger.name,
-                "fired_at": utc_now().isoformat(),
-            }
             marker = ""
             if _is_retry(retry):
                 retried += 1
                 marker = " (retry: an earlier attempt failed)"
-            body = _safe_format(template, template_vars)
+            body = _safe_format(template, _agent_prompt_vars(trigger, event))
             note = _attachments_note(retry)
             if note:
                 body = f"{note}\n{body}"
@@ -2315,10 +2342,22 @@ class TriggerManager:
         # (with its mkdir + log) on every trigger fire.
         from ..tools.todo import _get_todo_manager
 
+        from .todo_manager import (
+            TODO_NOTES_MAX_CHARS,
+            TODO_TASK_MAX_CHARS,
+            fit_todo_text,
+        )
+
+        # Rendered external text can run past the caps; it is cut with a
+        # visible marker, never silently (a bare slice reads as complete).
         template = config.get("task_template", "Triggered: {trigger_name}")
-        task = _safe_format(template, template_vars)
+        task = fit_todo_text(_safe_format(template, template_vars), TODO_TASK_MAX_CHARS)
         notes_template = config.get("notes_template")
-        notes = _safe_format(str(notes_template), template_vars) if notes_template else None
+        notes = (
+            fit_todo_text(_safe_format(str(notes_template), template_vars), TODO_NOTES_MAX_CHARS)
+            if notes_template
+            else None
+        )
         thread_id = trigger.thread_id or f"trigger-{trigger.id}"
 
         todo_manager = _get_todo_manager()

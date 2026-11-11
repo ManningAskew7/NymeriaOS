@@ -4085,6 +4085,25 @@ def test_add_todo_propagates_unexpected_error(
         run(backend.add_todo("owner", "task", scheduled_for="1d"))
 
 
+def test_add_and_update_todo_refuse_over_cap_text_with_a_clean_400(
+    api_client_builder, tmp_path
+) -> None:
+    backend, settings = _todo_backend(api_client_builder, tmp_path)
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        run(backend.add_todo("owner", "task", notes="n" * 1001))
+    assert excinfo.value.response.status_code == 400
+    assert "notes is 1001 chars" in excinfo.value.response.json()["detail"]
+    assert TodoManager(settings.data_dir).get_todos("owner").items == []
+
+    todo_id = _seed_todo(settings)
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        run(backend.update_todo("owner", todo_id, task="t" * 501))
+    assert excinfo.value.response.status_code == 400
+    assert "task is 501 chars" in excinfo.value.response.json()["detail"]
+    stored = TodoManager(settings.data_dir).get_todos("owner").get_item(todo_id)
+    assert stored.task == "task"
+
+
 def test_add_todo_out_of_range_schedule_returns_clean_400(
     api_client_builder, tmp_path
 ) -> None:

@@ -52,7 +52,7 @@
     webhook: ['{fired_at}', '{source_ip}', '+ any JSON keys from webhook payload'],
     outlook_email: [
       '{subject}', '{from_name}', '{from_address}', '{to_addresses}',
-      '{body_preview}', '{received_time}', '{is_read}', '{has_attachments}',
+      '{body_preview}', '{body}', '{received_time}', '{is_read}', '{has_attachments}',
       '{is_flagged}', '{email_id}', '{conversation_id}', '{web_link}'
     ],
   };

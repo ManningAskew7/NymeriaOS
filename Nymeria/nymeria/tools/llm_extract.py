@@ -58,6 +58,14 @@ EXTRACTION_INPUT_CHAR_BUDGET = 120_000
 # agent when a cut happened.
 EXTRACTION_MAX_OUTPUT_TOKENS = 1500
 
+# One extraction request's window, and the longest ONE ``run_extraction`` can
+# take: ``invoke_background`` retries a transient fault (a timeout is one)
+# once after a short pause, so a hung endpoint costs two windows. A caller
+# that runs several extractions in one tool call budgets its own kill timeout
+# from the second figure (web_fetch).
+EXTRACTION_REQUEST_TIMEOUT = 90
+EXTRACTION_MAX_SECONDS = 2 * EXTRACTION_REQUEST_TIMEOUT + 5
+
 
 def extraction_unset_error() -> str:
     """The `[Error]:` an extraction_prompt call returns when background is unset."""
@@ -86,7 +94,9 @@ def build_extraction_llm_config(settings):
     from ..core.background_llm import build_background_llm_config
 
     return build_background_llm_config(
-        settings, max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS, request_timeout=90
+        settings,
+        max_tokens=EXTRACTION_MAX_OUTPUT_TOKENS,
+        request_timeout=EXTRACTION_REQUEST_TIMEOUT,
     )
 
 

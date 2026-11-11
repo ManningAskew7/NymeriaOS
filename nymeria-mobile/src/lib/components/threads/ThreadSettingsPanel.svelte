@@ -1217,9 +1217,12 @@
 
       {:else if activeTab === 'dream'}
         <div class="section-divider">
-          <span class="section-heading">Dreaming</span>
+          <span class="section-heading">Dreaming (experimental)</span>
           <p class="hint">
             Background self-reflection for this thread. Dream turns run in a shadow thread and write only through the dream tool policy.
+          </p>
+          <p class="hint">
+            Experimental and untested in real use, so do not rely on it. For dependable self-improvement, ask Nymeria to set up a recurring TODO instead: it runs as a normal, visible turn in this thread.
           </p>
         </div>
         <div class="setting-group">

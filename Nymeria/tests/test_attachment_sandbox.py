@@ -314,3 +314,80 @@ def test_build_attached_image_note_single_and_multiple():
     assert "/ws/a.png" in many and "/ws/b.png" in many
 
     assert attachment_sandbox.build_attached_image_note([]) == ""
+
+
+
+# --- font-garbled text layers (harness report 2026-11-03) ----------------------
+
+_SOUP = "ô õ ö ÷ ø ÷ ù ú ûü ý þ õ ø ÿ ú - O B 3 ÷"
+_ICELANDIC = (
+    "Þetta er íslensk setning með þ og ð, og hún er nokkuð löng svo að hún sé raunhæf. "
+    "Ég vona að þú skiljir þetta mæta vel, þó að það sé á íslensku. Þú ert æðisleg og "
+    "ég á ekki orð yfir því hve vel þú stóðst þig í dag. "
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        " ".join([_SOUP] * 3),
+        "ACME PTY LTD Purchase Order " + " ".join([_SOUP] * 3),
+        "\ue001\ue002 \ue003 \ufffd \ue004 " * 8,
+        "\ufffd \ufffd\ufffd \ufffd " * 8,
+        "\x01 \x02 \x03\x04 \x05 " * 6,
+        # Soup that happens to hold the diameter letters is still soup: only
+        # a number straight after one excuses it.
+        "ø ö Ø õ ø ô Ø þ " * 4,
+    ],
+    ids=[
+        "soup", "soup-under-a-clean-header", "private-use-and-replacement",
+        "replacement-chars-alone", "control-chars-alone", "diameter-letters-in-soup",
+    ],
+)
+def test_glyph_soup_reads_as_garbled(text):
+    assert attachment_sandbox.pdf_page_looks_garbled(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _ICELANDIC,
+        "Bonjour, voici le bon de commande révisé. Quantité: 4, prix unitaire 12,50 €. "
+        "Livraison prévue à Brisbane après vérification. Merci de confirmer à réception.",
+        "Größe Menge Preis Ä Ö Ü ß 12 4 5,00 € Straße Übergabe ändern Prüfung " * 3,
+        "Tolerance ± 0.5 mm, angle 45° × 2, ratio ½ ¼ ¾ µm ° ± × ÷ ² ³ © ® ¶ § · » « ¿ ¡",
+        "5° 7° 9° 11° 13° " * 20,
+        "x ± y × z ÷ 2 ° 45 ² ³ µ " * 10,
+        "Vi bor på en ö i skärgården och åker båt till fastlandet varje dag. " * 4,
+        "Привет, это русский текст о заказе на поставку. 日本語のテキストも含みます。" * 3,
+        "1\u00a02\u00a03\u00a04 5\u00a06 \u00a0 " * 30,  # numbers split by NBSP
+        "ô õ ö ÷ ø",  # too short to judge
+        "",
+        # The samples above are short enough for the 20-suspect floor alone to
+        # clear them. These are page-sized, so each rests on the rule it names.
+        _ICELANDIC * 12,  # 150+ standalone accented words, a small share of the page
+        "été épée créée répété préféré décédé " * 8,  # dense accents, all inside words
+        "2 × 3 ÷ 4   6 ÷ 2 × 5   " * 12,  # a worksheet: × ÷ are operators
+        "Ø6 Ø8 Ø10 Ø12 Ø16 Ø20 " * 6,  # a parts table: the diameter sign
+        "\n".join(f"Ø {n}" for n in range(1, 41)),  # the same, as a column
+        "5 \t 7 \r\n 9 \t 11 \r\n " * 20,  # tabs and newlines are layout, not garble
+    ],
+    ids=[
+        "icelandic", "french", "german-table", "symbol-line", "temperature-table",
+        "tolerance-table", "swedish", "cyrillic-cjk", "nbsp-numbers", "short", "empty",
+        "icelandic-page", "accents-inside-words-page", "arithmetic-page",
+        "diameter-table", "diameter-column", "tabs-and-newlines",
+    ],
+)
+def test_real_text_in_any_language_is_not_garbled(text):
+    assert not attachment_sandbox.pdf_page_looks_garbled(text)
+
+
+def test_format_pdf_pages_replaces_only_the_garbled_page():
+    out = attachment_sandbox.format_pdf_pages(["PART-123 qty 4", " ".join([_SOUP] * 3), ""])
+
+    assert out == (
+        "--- Page 1 ---\nPART-123 qty 4\n\n"
+        f"--- Page 2 ---\n{attachment_sandbox.GARBLED_PAGE_NOTE}\n\n"
+        "--- Page 3 ---\n\n"
+    )

@@ -88,6 +88,18 @@ class BaseTriggerSource(ABC):
             "fired_at": utc_now().isoformat(),
         }
 
+    def prompt_view(self, event: dict) -> dict:
+        """``event`` as an AGENT PROMPT should render it.
+
+        The event dict is data: conditions match on it, and notify,
+        create_todo and workflows consume it as stored. Override this to
+        decorate a field for a reading agent only (the Outlook source marks a
+        preview its provider cut), returning a copy: harness wording written
+        into the event itself would match conditions and reach every other
+        consumer as if the sender had written it.
+        """
+        return event
+
     def validate_config(self, config: dict) -> Tuple[bool, str]:
         """Validate source config against the declared schema.
 

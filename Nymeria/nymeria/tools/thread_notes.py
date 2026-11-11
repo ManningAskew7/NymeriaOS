@@ -17,6 +17,7 @@ Storage: data/thread_notes/{thread_id}.md
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -109,6 +110,45 @@ def read_notepad(thread_id: str) -> Optional[str]:
         return content if content else None
 
 
+# memory_read's size line is read-only status, never notes. It was once left
+# off reads entirely because a consolidation that rewrites the notepad from
+# what it read (the dream loop) could copy it in (shipped/02, 2026-09-30); the
+# writers below strip it when it LEADS a write instead, so the read can carry
+# it. Only a leading line: notes that merely mention it mid-text are kept.
+_SIZE_LINE_RE = re.compile(r"\A\s*\[Notepad: \d+ / \d+ chars[^\]\n]*\][ \t]*(?:\r?\n|\Z)")
+_SIZE_LINE_ONLY = (
+    "[Info]: Nothing written: the text was only a [Notepad: N / L chars] "
+    "size line, which is status shown on reads, not part of the notes."
+)
+
+
+def _strip_size_line(text: str) -> Optional[str]:
+    """``text`` without a leading size line; None when that line was all of it
+    (a write that must not turn into a clear)."""
+    stripped, removed = _SIZE_LINE_RE.subn("", text, count=1)
+    if not removed:
+        return text
+    if not stripped.strip():
+        return None
+    # A blank line after the size line would otherwise open the write.
+    return stripped.lstrip("\r\n")
+
+
+def notepad_size_line(thread_id: str, *, offer_raise: bool = True) -> str:
+    """``[Notepad: N / L chars ...]``, the read-side twin of the write receipts.
+
+    Measured the way the writers measure (the stored text, unstripped) against
+    the same effective per-thread limit, so a read and the next write report
+    one number. Without it the cap was learned only by writing (backlog #101
+    entry 24; harness report 2026-11-03).
+    """
+    with _notepad_locks.get(thread_id):
+        path = _notepad_path(thread_id)
+        size = len(path.read_text(encoding="utf-8")) if path.exists() else 0
+    limit = get_effective_thread_memory_char_limit(thread_id)
+    return f"[Notepad: {notepad_occupancy(size, limit, offer_raise=offer_raise)}]"
+
+
 def delete_notepad(thread_id: str) -> bool:
     """Delete notepad file for a thread. Returns True if file existed."""
     with _notepad_locks.get(thread_id):
@@ -141,6 +181,10 @@ def write_notepad(
     """
     if mode not in ("append", "replace"):
         return "[Error]: mode must be 'append' or 'replace'."
+    stripped = _strip_size_line(content)
+    if stripped is None:
+        return _SIZE_LINE_ONLY
+    content = stripped
 
     with _notepad_locks.get(thread_id):
         path = _notepad_path(thread_id)
@@ -197,6 +241,11 @@ def edit_notepad(
     it end-to-end, a blank new_text clears it. If the notepad becomes empty as a
     result, the underlying file is deleted.
     """
+    if new_text:
+        stripped = _strip_size_line(new_text)
+        if stripped is None:
+            return _SIZE_LINE_ONLY
+        new_text = stripped
     with _notepad_locks.get(thread_id):
         path = _notepad_path(thread_id)
 
@@ -240,7 +289,14 @@ def edit_notepad(
         content = path.read_text(encoding="utf-8")
 
         if old_text not in content:
-            return "[Error]: Could not find the specified text in notepad. Make sure it matches exactly."
+            # A ``find`` copied from the top of a read opens with the size
+            # line, which is not in the notes: try again without it. Only on
+            # a miss (notes may hold such a line of their own), and never
+            # down to "": an empty find means the WHOLE notepad.
+            without_size_line = _strip_size_line(old_text)
+            if not without_size_line or without_size_line not in content:
+                return "[Error]: Could not find the specified text in notepad. Make sure it matches exactly."
+            old_text = without_size_line
 
         count = content.count(old_text)
         updated = content.replace(old_text, new_text, 1)

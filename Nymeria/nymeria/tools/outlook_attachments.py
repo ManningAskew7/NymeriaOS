@@ -361,6 +361,9 @@ def _read_pdf(data_b64: str, filename: str, deadline: Optional[float] = None) ->
     from ..config.model_tiers import BACKGROUND_SET_HOW
 
     ref = _background_ref()
+    # Named only after a FAILED native read: the model is set but not serving
+    # (e.g. an id the proxy never registered), so the fix is a different model.
+    failed_hint = ""
     if ref is None:
         cause = "No background model is set"
         fix = f" For an accurate read, the user can set one that reads PDFs with {BACKGROUND_SET_HOW}."
@@ -377,8 +380,16 @@ def _read_pdf(data_b64: str, filename: str, deadline: Optional[float] = None) ->
             return f"{_transcription_attribution(result.model, result.truncated)}\n\n{result.text}"
         cause = f"The background model ({ref.model}) could not read this PDF ({_failure_detail(result.text)})"
         fix = ""
+        failed_hint = (
+            f" If that keeps failing, the user can choose a background model that "
+            f"works with {BACKGROUND_SET_HOW}."
+        )
 
-    from ..core.attachment_sandbox import format_pdf_pages, pdf_text_by_page
+    from ..core.attachment_sandbox import (
+        format_pdf_pages,
+        pdf_page_looks_garbled,
+        pdf_text_by_page,
+    )
 
     try:
         pages = pdf_text_by_page(base64.b64decode(data_b64))
@@ -389,17 +400,40 @@ def _read_pdf(data_b64: str, filename: str, deadline: Optional[float] = None) ->
     if not any(pages):
         if not fix:
             return (
-                f"[Error]: '{filename}' has no text layer (it looks scanned), and {cause[0].lower()}{cause[1:]}. "
-                "Save it with save_to to keep the file."
+                f"[Error]: '{filename}' has no text layer (it looks scanned), and {cause[0].lower()}{cause[1:]}."
+                f"{failed_hint} Save it with save_to to keep the file."
             )
         return (
             f"[Warning]: '{filename}' has no text layer (it looks scanned), so reading it needs a "
             f"background model that reads PDFs. {cause}.{fix} Save it with save_to to keep the file meanwhile."
         )
+    garbled = [i + 1 for i, text in enumerate(pages) if pdf_page_looks_garbled(text)]
+    if len(garbled) == sum(1 for text in pages if text):
+        # Every page with text is glyph soup: as unreadable as a scan, and
+        # worse if passed on, since figures read from it would be invented.
+        unreadable = (
+            f"'{filename}' has a text layer, but its fonts map glyphs to the wrong "
+            "characters, so the extracted text is not the document's text"
+        )
+        if not fix:
+            return (
+                f"[Error]: {unreadable}, and {cause[0].lower()}{cause[1:]}."
+                f"{failed_hint} Save it with save_to to keep the file."
+            )
+        return (
+            f"[Warning]: {unreadable}, so reading it needs a background model that "
+            f"reads PDFs. {cause}.{fix} Save it with save_to to keep the file meanwhile."
+        )
     note = (
         f"[Info]: {cause}, so this was read from the PDF's text layer: tables and columns "
         f"may be garbled.{fix}"
     )
+    if garbled:
+        pages_list = ", ".join(str(n) for n in garbled)
+        note += (
+            f" Page(s) {pages_list} have an unreadable text layer (fonts that map glyphs "
+            "to the wrong characters) and were left out: no figures from them can be trusted."
+        )
     return f"{note}\n\n{format_pdf_pages(pages)}"
 
 
@@ -560,7 +594,9 @@ def outlook_get_attachments(
       (tables stay intact; the result is tagged [Transcribed by <model>]).
       Otherwise, or if that read fails, the PDF's text layer is used and the
       result says tables may be garbled; a scanned PDF (no text layer) then
-      cannot be read.
+      cannot be read, and neither can one whose fonts garble the text layer:
+      the result says so and how to fix it, and unreadable pages are left
+      out rather than returned as text.
     - Images: transcribed (text verbatim, other content briefly described) by a
       vision-capable background model; skipped with a note when there is none.
     Background reads share this call's time limit: if it runs low, the remaining

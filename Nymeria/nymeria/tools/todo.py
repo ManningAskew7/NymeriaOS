@@ -30,7 +30,7 @@ from ..core.todo_constants import (
     resolve_done_recurrence_anchor,
     validate_recurrence,
 )
-from ..core.todo_manager import TodoManager, TodoStatus
+from ..core.todo_manager import TodoManager, TodoStatus, todo_text_error
 from .utils import get_effective_thread_id, get_user_id
 
 logger = logging.getLogger(__name__)
@@ -176,7 +176,8 @@ def nym_todo(
 
     Args:
         todo_id: 8-char TODO ID (omit to create a new TODO)
-        task: Task description (required for create, optional for update)
+        task: Task description (required for create, optional for update).
+            At most 500 chars: a longer task is refused, nothing saved.
         scheduled_for: Future wake time (required for create, optional for
             update). Every TODO needs a wake time; there is no unscheduled/
             reference mode. Relative durations accept any positive number of
@@ -184,7 +185,11 @@ def nym_todo(
             "1w". Absolute times accept "YYYY-MM-DD HH:MM",
             "YYYY-MM-DDTHH:MM", or ISO datetimes with timezone.
         status: "pending", "in_progress", or "done"
-        notes: Additional notes (max 1000 chars)
+        notes: Additional notes, at most 1000 chars: longer notes are
+            refused and nothing is saved. On update, notes REPLACES the
+            existing notes whole (there is no append): to add a line, take
+            the current notes from nym_todo_list, which shows them in full,
+            and pass the complete new text.
         recurrence: Interval as a duration string (Nm, Nh, Nd, Nw, Nmo;
             or Ns with a 60s minimum). Examples: "5m", "2h", "1d", "1w",
             "1mo". Calendar-month intervals use calendar arithmetic, so a
@@ -218,6 +223,10 @@ def nym_todo(
         thread_id = f"todo-{str(_uuid.uuid4())[:8]}"
     manager = _get_todo_manager()
     schedule_db = _get_schedule_db()
+
+    text_error = todo_text_error(task, notes)
+    if text_error:
+        return f"[Error]: {text_error}"
 
     # --- CREATE mode (no todo_id) ---
     if todo_id is None:
@@ -261,6 +270,7 @@ def nym_todo(
                 scheduled_for=todo_scheduled,
                 thread_id=thread_id,
                 recurrence=todo_recurrence,
+                notes=notes,
                 workflow_id=workflow_binding,
                 workflow_params=dict(workflow_params) if workflow_params else None,
             )

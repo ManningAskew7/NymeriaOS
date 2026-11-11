@@ -725,3 +725,47 @@ def test_todo_create_workflow_binding_validation(
 
     listed = client.get("/todos", headers=headers).json()
     assert listed["items"][0]["workflow_id"] == "wf_x"
+
+
+def test_todo_routes_refuse_text_over_the_caps_and_store_nothing(
+    tmp_path: Path,
+    api_client_builder,
+):
+    """REST holds the same caps as the agent tools (one pair of constants):
+    over-cap text is a 422, never a silent cut, and an at-cap value is kept
+    whole."""
+    from nymeria.core.todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS
+
+    client, agent = _client(tmp_path, api_client_builder)
+    headers = api_client_builder.auth(_create_user(agent, "owner"))
+
+    long_task = client.post(
+        "/todos", headers=headers, json={"task": "t" * (TODO_TASK_MAX_CHARS + 1)}
+    )
+    long_notes = client.post(
+        "/todos",
+        headers=headers,
+        json={"task": "ok", "notes": "n" * (TODO_NOTES_MAX_CHARS + 1)},
+    )
+    assert long_task.status_code == 422 and long_notes.status_code == 422
+    assert client.get("/todos", headers=headers).json()["items"] == []
+
+    at_cap = client.post(
+        "/todos",
+        headers=headers,
+        json={"task": "t" * TODO_TASK_MAX_CHARS, "notes": "n" * TODO_NOTES_MAX_CHARS},
+    )
+    assert at_cap.status_code == 200
+    (stored,) = client.get("/todos", headers=headers).json()["items"]
+    assert stored["task"] == "t" * TODO_TASK_MAX_CHARS
+    assert stored["notes"] == "n" * TODO_NOTES_MAX_CHARS
+
+    patched = client.patch(
+        f"/todos/{stored['id']}",
+        headers=headers,
+        json={"notes": "n" * (TODO_NOTES_MAX_CHARS + 1)},
+    )
+    assert patched.status_code == 422
+    (after,) = client.get("/todos", headers=headers).json()["items"]
+    assert after["notes"] == "n" * TODO_NOTES_MAX_CHARS
+

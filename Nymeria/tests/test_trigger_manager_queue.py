@@ -605,3 +605,31 @@ def test_create_todo_keeps_the_fire_a_success_when_the_schedule_index_write_fail
     assert items[0].scheduled_for is not None
     assert summary.startswith(f"TODO {items[0].id} on thread t1")
     assert "schedule index write failed" in summary
+
+
+def test_create_todo_cuts_an_over_cap_render_with_a_visible_marker(tmp_path, monkeypatch):
+    """A rendered payload past the TODO caps is cut WITH a marker naming what
+    was dropped, never silently (a bare slice reads as the whole text)."""
+    singleton = _stub_todo_env(tmp_path, monkeypatch)
+    tm = TriggerManager(tmp_path)
+
+    tm._fire_create_todo(
+        config={"task_template": "Handle {subject}", "notes_template": "{body}"},
+        template_vars={"subject": "s" * 600, "body": "b" * 1500},
+        user_id="u1",
+        trigger=_make_trigger(action_type="create_todo"),
+    )
+
+    (item,) = singleton.get_todos("u1").items
+    assert len(item.task) <= 500 and len(item.notes) <= 1000
+    # As much text as fits is kept (the marker's width may shrink by a digit).
+    assert len(item.task) >= 498 and len(item.notes) >= 998
+    assert item.task.startswith("Handle sss")
+    task_kept = len(item.task.split(" ...[cut:")[0])
+    assert item.task.endswith(
+        f" ...[cut: {len('Handle ') + 600 - task_kept} more chars did not fit the 500-char limit]"
+    )
+    notes_kept = len(item.notes.split(" ...[cut:")[0])
+    assert item.notes.endswith(
+        f" ...[cut: {1500 - notes_kept} more chars did not fit the 1000-char limit]"
+    )

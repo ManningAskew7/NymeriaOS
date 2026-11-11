@@ -521,9 +521,39 @@ def format_request_prompt(*, task: str, req: ThreadRequest) -> str:
     return f"{format_request_block(req)}\n\n{task}"
 
 
-def format_request_block(req: ThreadRequest) -> str:
+def format_request_block(req: ThreadRequest, *, max_chars: Optional[int] = None) -> str:
     """The ``[Request Metadata]`` block alone (a scheduled request's TODO note
-    carries it beside the TODO's own task text)."""
+    carries it beside the TODO's own task text).
+
+    ``max_chars`` (that note's cap) shortens the two display NAMES until the
+    block fits: they are its free-length fields, the ids are what route the
+    reply, and a cut anywhere else takes the reply instruction or the closing
+    tag with it. The callee's own name goes first (it knows who it is); the
+    source's name is what tells it who asked.
+    """
+    source, target = req.caller_display, req.callable_name
+    block = _request_block(req, source, target)
+    if max_chars is None or len(block) <= max_chars:
+        return block
+    target, over = _shorten_name(target, len(block) - max_chars)
+    source, _ = _shorten_name(source, over)
+    return _request_block(req, source, target)
+
+
+_NAME_FLOOR = 12  # chars of a display name that shortening always keeps
+
+
+def _shorten_name(name: str, over: int) -> tuple[str, int]:
+    """``name`` cut by up to ``over`` chars, the cut marked with an ellipsis
+    and a readable head kept; returns it with the overflow still left."""
+    room = len(name) - _NAME_FLOOR - 3
+    if over <= 0 or room <= 0:
+        return name, over
+    cut = min(over, room)
+    return name[: len(name) - cut - 3].rstrip() + "...", over - cut
+
+
+def _request_block(req: ThreadRequest, source_name: str, target_name: str) -> str:
     cannot_reply = (
         ""
         if req.target_can_reply
@@ -537,8 +567,8 @@ def format_request_block(req: ThreadRequest) -> str:
         "[Request Metadata]\n"
         f"request_id: {req.id}\n"
         f"source_thread_id: {req.caller_thread_id}\n"
-        f"source_thread_name: {req.caller_display}\n"
-        f"target_callable_name: {req.callable_name}\n"
+        f"source_thread_name: {source_name}\n"
+        f"target_callable_name: {target_name}\n"
         "The source thread has asked you for this and is waiting for a REPLY. "
         f'Answer it by calling {REPLY_TOOL_NAME}(request_id="{req.id}", '
         "content=<your answer>) when you have it: that call is the only thing "

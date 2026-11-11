@@ -2136,9 +2136,12 @@ class CommandBackendClient:
             _todo_to_response,
         )
         from .todo_constants import validate_recurrence
-        from .todo_manager import TodoManager
+        from .todo_manager import TodoManager, todo_text_error
 
         target_user_id = self._checked_user_id(user_id)
+        text_error = todo_text_error(task, notes)
+        if text_error:
+            _raise_http_status(400, text_error)
         if thread_id:
             # An explicit target thread is where the TODO's turn will run:
             # the caller must be able to open it (#425). A read check: the
@@ -2276,9 +2279,12 @@ class CommandBackendClient:
             resolve_done_recurrence_anchor,
             validate_recurrence,
         )
-        from .todo_manager import TodoManager, TodoStatus
+        from .todo_manager import TodoManager, TodoStatus, todo_text_error
 
         target_user_id = self._checked_user_id(user_id)
+        text_error = todo_text_error(patch.get("task"), patch.get("notes"))
+        if text_error:
+            _raise_http_status(400, text_error)
         if patch.get("thread_id"):
             # Retargeting a TODO is the same act as creating one there (#425).
             self._require_thread_access(str(patch["thread_id"]), claim=False)

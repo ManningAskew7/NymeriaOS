@@ -8,7 +8,9 @@ calling user, with sync store I/O pushed off the event loop:
   ``workflow_`` so a workflow cannot spoof core stream event types (response,
   tool_call, ...) into SSE consumers; phase 5 formalizes ``workflow_step``.
 - ``todo.add`` follows the hooks ``create_todo`` path (same manager, same
-  atomic-update idiom, ``created_by="workflow"``).
+  atomic-update idiom, ``created_by="workflow"``), with one difference: text
+  over the TODO caps is REFUSED here, where a hook cuts it with a marker. A
+  script can shorten what it passes; a hook's template cannot.
 - ``notify`` routes through delivery profiles ONLY (``send_via_profile``),
   the safer default the headless delivery rule wants (plan open decision,
   settled here); no direct FCM verb.
@@ -124,13 +126,24 @@ def _add_todo(ctx: VerbContext, args: dict) -> dict:
                 "like '1h' or an ISO timestamp"
             )
 
+    from ...core.todo_manager import todo_text_error
+
+    task = str(args.get("task") or "")
+    raw_notes = args.get("notes")
+    # One coerced value for the check and the store: a non-string (a number
+    # from workflow code) used to reach ``add_item``'s slice and raise.
+    notes = None if raw_notes is None else str(raw_notes)
+    text_error = todo_text_error(task, notes)
+    if text_error:
+        raise VerbError(text_error)
+
     with manager.atomic_update(user_id) as todo_list:
         item = todo_list.add_item(
-            task=str(args.get("task") or ""),
+            task=task,
             scheduled_for=scheduled_for,
             thread_id=ctx.thread_id or "",
             created_by="workflow",
-            notes=args.get("notes"),
+            notes=notes,
         )
     if item is None:
         raise VerbError("the todo list is full; complete or remove items first")
@@ -157,7 +170,11 @@ def _add_todo(ctx: VerbContext, args: dict) -> dict:
     "todo.add",
     side_effect=True,
     positional=("task",),
-    description="Add a TODO for the calling user (optionally scheduled).",
+    description=(
+        "Add a TODO for the calling user (optionally scheduled). task holds up "
+        "to 500 chars and notes up to 1000: longer text raises and nothing is "
+        "saved, so shorten it first."
+    ),
 )
 async def _todo_add_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
     if not str(args.get("task") or "").strip():
@@ -274,7 +291,11 @@ async def _memory_add_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
 @register_verb(
     "memory.read",
     positional=("scope",),
-    description="Read the calling user's memory (one key, a query, or all).",
+    description=(
+        "Read the calling user's memory (one key, a query, or all). Returns the "
+        "memory tool's text: for scope='thread' the notepad follows a first "
+        "'[Notepad: N / L chars]' status line that is not part of the notes."
+    ),
 )
 async def _memory_read_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
     tool_args: dict = {"scope": str(args.get("scope") or "global")}

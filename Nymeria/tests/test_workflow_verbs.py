@@ -1830,3 +1830,56 @@ async def test_sub_turn_dispatch_carries_the_calling_context():
         assert await verbs_thread._run_dispatch(_fire_depth.get) == 2
     finally:
         _fire_depth.reset(token)
+
+
+@pytest.mark.parametrize(
+    "args, reason",
+    [
+        ({"task": "x", "notes": "n" * 1001}, "notes is 1001 chars; the limit is 1000"),
+        ({"task": "t" * 501}, "task is 501 chars; the limit is 500"),
+    ],
+)
+async def test_todo_add_refuses_over_cap_text_instead_of_cutting_it(
+    args, reason, tmp_path, monkeypatch
+):
+    from nymeria.core.todo_manager import TodoManager
+    from nymeria.tools import todo as todo_tools
+
+    singleton = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", singleton)
+
+    with pytest.raises(VerbError) as excinfo:
+        await verbs_effects._todo_add_verb(_ctx(user_id="u1"), "todo.add", args)
+
+    assert reason in str(excinfo.value)
+    assert singleton.get_todos("u1").items == []  # refused whole: nothing stored
+
+
+async def test_todo_add_description_states_the_caps_a_script_must_fit():
+    """The verb refuses over-cap text, so a script author reading only the
+    verb listing has to be told the limits (the tool-description rule)."""
+    from nymeria.core.todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS
+    from nymeria.core.workflows.registry import resolve_verb
+
+    spec = resolve_verb("todo.add")
+    assert spec is not None
+    assert f"{TODO_TASK_MAX_CHARS} chars" in spec.description
+    assert f"up to {TODO_NOTES_MAX_CHARS}" in spec.description
+    assert "nothing is saved" in spec.description
+
+
+async def test_todo_add_stores_non_string_notes_as_text(tmp_path, monkeypatch):
+    """Workflow code can pass any JSON value as ``notes``; a number used to
+    reach the store's slice and raise a TypeError."""
+    from nymeria.core.todo_manager import TodoManager
+    from nymeria.tools import todo as todo_tools
+
+    singleton = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", singleton)
+
+    await verbs_effects._todo_add_verb(
+        _ctx(user_id="u1"), "todo.add", {"task": "ring back", "notes": 4471}
+    )
+
+    (item,) = singleton.get_todos("u1").items
+    assert item.notes == "4471"

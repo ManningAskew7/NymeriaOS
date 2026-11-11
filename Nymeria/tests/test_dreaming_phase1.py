@@ -250,7 +250,12 @@ def test_dream_shadow_memory_tools_target_parent(
         )
 
     assert write_result.startswith("[Saved]"), write_result
-    assert read_result == "Parent notepad from dream."
+    # The read opens with the PARENT notepad's size line (its own measure,
+    # the same figure the write reported), then the notes.
+    size_line, notes = read_result.split("\n", 1)
+    assert notes == "Parent notepad from dream."
+    assert size_line.startswith(f"[Notepad: {len(notes)} / ")
+    assert f"({len(notes)} / " in write_result
     assert thread_notes.read_notepad(parent_id) == "Parent notepad from dream."
     assert thread_notes.read_notepad(shadow_id) is None
 

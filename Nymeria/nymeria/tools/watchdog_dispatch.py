@@ -66,9 +66,11 @@ def watchdog_dispatch(
     Args:
         target_thread_id: Thread ID to dispatch the TODO to (must be different from yours)
         task: Clear, specific description of what the target thread should do
+            (at most 500 chars; longer is refused and nothing is dispatched)
         scheduled_for: When to fire: "now", any relative duration such as
             "30s", "17m", "1h", "1d", "1w", or an absolute/ISO datetime.
-        notes: Supporting context for the target thread (e.g. what you observed)
+        notes: Supporting context for the target thread (e.g. what you observed),
+            at most 1000 chars; longer is refused and nothing is dispatched
     """
     caller_thread_id = get_thread_id(config)
     user_id = get_user_id(config)
@@ -96,6 +98,12 @@ def watchdog_dispatch(
             "'30s', '17m', '1h', '1d', '1w', 'YYYY-MM-DD HH:MM', or an ISO datetime."
         )
 
+    from ..core.todo_manager import todo_text_error
+
+    text_error = todo_text_error(task, notes or None)
+    if text_error:
+        return f"[Error]: {text_error}"
+
     manager = _get_todo_manager()
     schedule_db = _get_schedule_db()
 
@@ -104,7 +112,7 @@ def watchdog_dispatch(
             task,
             scheduled_for=todo_scheduled,
             thread_id=target_thread_id,
-            notes=notes[:1000] if notes else None,
+            notes=notes or None,
         )
         if not item:
             return f"[Error]: TODO limit reached. Complete or delete some tasks on thread '{target_thread_id}' first."

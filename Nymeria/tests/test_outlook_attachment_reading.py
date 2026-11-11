@@ -37,16 +37,20 @@ def _use_settings(monkeypatch, settings: Settings) -> None:
 
 
 def _text_pdf(*lines: str) -> bytes:
-    """A one-page PDF whose text layer holds ``lines`` (pypdf reads it back)."""
+    """A one-page PDF whose text layer holds ``lines`` (pypdf reads it back).
+
+    Latin-1 text maps through WinAnsiEncoding, so a line of glyph soup
+    extracts as exactly that soup: the shape a font-garbled layer arrives in.
+    """
     ops = " ".join(f"({line}) Tj 0 -20 Td" for line in lines)
-    stream = f"BT /F1 12 Tf 20 120 Td {ops} ET".encode()
+    stream = f"BT /F1 12 Tf 20 120 Td {ops} ET".encode("latin-1")
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R "
         b"/Resources << /Font << /F1 5 0 R >> >> >>",
         b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     ]
     out = io.BytesIO(b"%PDF-1.4\n")
     offsets = []
@@ -225,6 +229,78 @@ def test_a_scanned_pdf_after_a_failed_native_read_is_an_error(monkeypatch):
     out = oa._extract_attachment(_att("scan.pdf", "application/pdf", _scanned_pdf()))
 
     assert out.startswith("[Error]: 'scan.pdf' has no text layer (it looks scanned), and the background model")
+    assert "choose a background model that works with `/background set" in out
+
+
+# Glyph soup as a font-garbled customer PO extracted (harness report 2026-11-03).
+_SOUP = "ô õ ö ÷ ø ÷ ù ú ûü ý þ õ ø ÿ ú - O B 3 ÷"
+
+
+def _two_page_pdf(first: bytes, second: bytes) -> bytes:
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    for raw in (first, second):
+        writer.add_page(PdfReader(io.BytesIO(raw)).pages[0])
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_a_font_garbled_pdf_without_a_capable_background_is_called_unreadable(monkeypatch, llm):
+    _use_settings(monkeypatch, _settings())
+
+    out = oa._extract_attachment(_att("po.pdf", "application/pdf", _text_pdf(_SOUP, _SOUP, _SOUP)))
+
+    assert out.startswith("[Warning]: 'po.pdf' has a text layer, but its fonts map glyphs to the wrong characters")
+    assert "needs a background model that reads PDFs" in out and "/background set" in out
+    assert "save_to" in out
+    assert "ô õ ö" not in out  # the soup is never passed off as content
+
+
+def test_a_font_garbled_pdf_after_a_failed_native_read_names_the_model_failure(monkeypatch):
+    from nymeria.vendor.react_agent import providers
+
+    _use_settings(monkeypatch, _settings(llm_background_model=BACKGROUND))
+    monkeypatch.setattr(providers, "create_llm", _Recorder(raises=RuntimeError("model id not registered")))
+
+    out = oa._extract_attachment(_att("po.pdf", "application/pdf", _text_pdf(_SOUP, _SOUP, _SOUP)))
+
+    assert out.startswith("[Error]: 'po.pdf' has a text layer, but its fonts map glyphs")
+    assert f"the background model ({BACKGROUND}) could not read this PDF" in out
+    # The reporter's case: a model is set but not serving, so name the fix.
+    assert "choose a background model that works with `/background set" in out
+    assert "save_to" in out
+    assert "ô õ ö" not in out
+
+
+def test_a_pdf_with_one_garbled_page_keeps_the_readable_page_and_names_the_other(monkeypatch, llm):
+    from nymeria.core.attachment_sandbox import GARBLED_PAGE_NOTE
+
+    _use_settings(monkeypatch, _settings())
+    pdf = _two_page_pdf(_text_pdf("PART-123 qty 4"), _text_pdf(_SOUP, _SOUP, _SOUP))
+
+    out = oa._extract_attachment(_att("po.pdf", "application/pdf", pdf))
+
+    note, body = out.split("\n\n", 1)
+    assert note.startswith("[Info]: No background model is set")
+    assert "Page(s) 2 have an unreadable text layer" in note
+    assert "PART-123 qty 4" in body
+    assert f"--- Page 2 ---\n{GARBLED_PAGE_NOTE}" in body
+    assert "ô õ ö" not in out
+
+
+def test_fetch_url_pdf_marks_a_garbled_page_instead_of_returning_the_soup():
+    from nymeria.core.attachment_sandbox import GARBLED_PAGE_NOTE
+    from nymeria.tools import web_fetch
+
+    pdf = _two_page_pdf(_text_pdf("PART-123 qty 4"), _text_pdf(_SOUP, _SOUP, _SOUP))
+
+    out = web_fetch._extract_pdf(pdf)
+
+    assert out.startswith("--- Page 1 ---\nPART-123 qty 4")
+    assert f"--- Page 2 ---\n{GARBLED_PAGE_NOTE}" in out
+    assert "ô õ ö" not in out
 
 
 # --- images -------------------------------------------------------------------

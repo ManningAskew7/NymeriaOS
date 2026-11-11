@@ -866,3 +866,346 @@ def test_comma_between_full_urls_splits(monkeypatch):
     out = web_fetch.fetch_url_nymeria.func(urls="https://a.example/p, https://b.example/p")
     assert "=== URL 1/2: https://a.example/p ===" in out
     assert "=== URL 2/2: https://b.example/p ===" in out
+
+
+# --- User-Agent retry (harness report 2026-11-05) ------------------------------
+#
+# agriculture.gov.au's WAF held Nymeria's UA to a read timeout and answered a
+# desktop-Chrome UA in 40 ms (measured 2026-11-09). One honest attempt, then one
+# browser-UA retry on a UA-shaped failure; the host is remembered after that.
+
+
+@pytest.fixture
+def ua_server(monkeypatch):
+    """A fake origin that stalls (or refuses) any non-browser UA.
+
+    ``mode`` picks the refusal shape; ``calls`` records each attempt's UA.
+    ``stall_url`` is the redirect hop a failure happens on (default: the URL
+    itself).
+    """
+    import requests
+
+    state = {"mode": "timeout", "calls": [], "timeouts": [], "browser_fails": None, "stall_url": None}
+    monkeypatch.setattr(web_fetch, "_browser_ua_hosts", {})
+
+    def fake(url, *, headers, timeout, **kwargs):
+        ua = headers["User-Agent"]
+        state["calls"].append(ua)
+        state["timeouts"].append(timeout)
+        browser = ua.startswith("Mozilla/5.0 (Windows")
+        if browser and state["browser_fails"] is None:
+            return FakeResponse(content=_ARTICLE_HTML, url=url), [], None
+        mode = state["browser_fails"] if browser else state["mode"]
+        hop = state["stall_url"] or url
+        if mode == "timeout":
+            stalled = requests.Request("GET", hop).prepare()
+            raise requests.exceptions.ReadTimeout("read timed out", request=stalled)
+        if mode == "connect":
+            refused = requests.Request("GET", hop).prepare()
+            raise requests.exceptions.ConnectTimeout("connect timed out", request=refused)
+        if mode == "ok":
+            return FakeResponse(content=_ARTICLE_HTML, url=url), [], None
+        return FakeResponse(status=int(mode), url=hop), [], None
+
+    monkeypatch.setattr(web_fetch, "requests_get_with_policy", fake)
+    return state
+
+
+def test_a_timeout_on_the_default_ua_is_retried_once_with_a_browser_ua(ua_server):
+    out = web_fetch.fetch_url_nymeria.func(url="https://stall.example/notice")
+
+    assert "The Heading" in out
+    assert [ua.startswith("Nymeria/") for ua in ua_server["calls"]] == [True, False]
+    # The retry gets a short window: a tarpit answers a browser UA at once.
+    assert ua_server["timeouts"] == [25.0, 10.0]
+
+
+def test_a_connect_timeout_is_not_retried_with_another_ua(ua_server):
+    # The UA is sent only after the connection, so it cannot be the cause.
+    ua_server["mode"] = "connect"
+    out = web_fetch.fetch_url_nymeria.func(url="https://down.example/page")
+
+    assert out.startswith("[Error]: Timed out connecting to https://down.example/page after 25s")
+    assert len(ua_server["calls"]) == 1
+    assert not web_fetch._host_wants_browser_ua("down.example")
+
+
+@pytest.mark.parametrize("status", ["403", "429"])
+def test_a_403_or_429_on_the_default_ua_is_retried_with_a_browser_ua(ua_server, status):
+    ua_server["mode"] = status
+    out = web_fetch.fetch_url_nymeria.func(url="https://waf.example/page")
+
+    assert "The Heading" in out
+    assert len(ua_server["calls"]) == 2
+
+
+def test_a_host_that_needed_the_browser_ua_skips_the_stall_next_time(ua_server):
+    web_fetch.fetch_url_nymeria.func(url="https://stall.example/a")
+    ua_server["calls"].clear()
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://stall.example/b")
+
+    assert "The Heading" in out
+    assert len(ua_server["calls"]) == 1
+    assert not ua_server["calls"][0].startswith("Nymeria/")
+
+
+def test_a_stall_behind_a_redirector_remembers_both_hosts(ua_server):
+    ua_server["stall_url"] = "https://www.agriculture.example/notice"
+    web_fetch.fetch_url_nymeria.func(url="https://safelinks.example/?url=x")
+
+    assert web_fetch._host_wants_browser_ua("www.agriculture.example")
+    assert web_fetch._host_wants_browser_ua("safelinks.example")
+
+
+def test_a_normal_site_costs_one_request_with_the_honest_ua(ua_server):
+    ua_server["mode"] = "ok"
+    out = web_fetch.fetch_url_nymeria.func(url="https://fine.example/page")
+
+    assert "The Heading" in out
+    assert len(ua_server["calls"]) == 1
+    assert ua_server["calls"][0].startswith("Nymeria/")
+    assert not web_fetch._host_wants_browser_ua("fine.example")
+
+
+def test_a_404_is_not_retried(ua_server):
+    ua_server["mode"] = "404"
+    out = web_fetch.fetch_url_nymeria.func(url="https://fine.example/missing")
+
+    assert out.startswith("[Error]: HTTP 404")
+    assert len(ua_server["calls"]) == 1
+
+
+def test_a_timeout_that_survives_the_retry_does_not_read_as_site_down(ua_server):
+    ua_server["browser_fails"] = "timeout"
+    out = web_fetch.fetch_url_nymeria.func(url="https://dead.example/page")
+
+    assert out.startswith("[Error]: Timed out fetching https://dead.example/page after 35s")
+    assert "(retried with a browser User-Agent)" in out
+    assert "does not show the site is down" in out
+    assert "some sites stall automated fetchers" in out
+    assert len(ua_server["calls"]) == 2
+    assert not web_fetch._host_wants_browser_ua("dead.example")
+
+
+def test_a_definitive_retry_failure_outranks_the_first_attempts_stall(ua_server):
+    ua_server["browser_fails"] = "404"
+    out = web_fetch.fetch_url_nymeria.func(url="https://gone.example/page")
+
+    assert out == "[Error]: HTTP 404 for https://gone.example/page"
+
+
+def test_the_remembered_hosts_are_bounded(monkeypatch):
+    monkeypatch.setattr(web_fetch, "_browser_ua_hosts", {})
+    monkeypatch.setattr(web_fetch, "_BROWSER_UA_HOST_MAX", 3)
+    for i in range(5):
+        web_fetch._remember_browser_ua_hosts(f"h{i}.example")
+
+    assert list(web_fetch._browser_ua_hosts) == ["h2.example", "h3.example", "h4.example"]
+
+
+def test_a_remembered_host_expires(monkeypatch):
+    import time
+
+    monkeypatch.setattr(web_fetch, "_browser_ua_hosts", {"old.example": time.monotonic() - 1})
+
+    assert not web_fetch._host_wants_browser_ua("old.example")
+    assert "old.example" not in web_fetch._browser_ua_hosts
+
+
+# A remembered host gets the browser UA only, so the memory must not outlive
+# the UA working there: a fluke, or a redirector shared by many destinations,
+# would otherwise pin fetches to a UA the site rejects for the whole window.
+
+_BROWSER_ONLY_NOTE = "(sent with a browser User-Agent; fetch again to try Nymeria's own)"
+
+
+@pytest.mark.parametrize(
+    "refusal, opening",
+    [
+        ("403", f"[Error]: HTTP 403 for https://stall.example/b {_BROWSER_ONLY_NOTE}"),
+        ("429", f"[Error]: HTTP 429 for https://stall.example/b {_BROWSER_ONLY_NOTE}"),
+        (
+            "timeout",
+            f"[Error]: Timed out fetching https://stall.example/b after 25s {_BROWSER_ONLY_NOTE}.",
+        ),
+    ],
+)
+def test_a_remembered_host_that_refuses_the_browser_ua_is_forgotten(ua_server, refusal, opening):
+    web_fetch.fetch_url_nymeria.func(url="https://stall.example/a")  # arms the memory
+    assert web_fetch._host_wants_browser_ua("stall.example")
+    ua_server["browser_fails"] = refusal
+    ua_server["calls"].clear()
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://stall.example/b")
+
+    # One browser-UA request, reported with what a second fetch would change.
+    assert out.startswith(opening)
+    assert [ua.startswith("Nymeria/") for ua in ua_server["calls"]] == [False]
+    assert not web_fetch._host_wants_browser_ua("stall.example")
+
+    # Forgotten: the next fetch leads with the honest UA again.
+    ua_server["mode"], ua_server["browser_fails"] = "ok", None
+    ua_server["calls"].clear()
+    assert "The Heading" in web_fetch.fetch_url_nymeria.func(url="https://stall.example/c")
+    assert [ua.startswith("Nymeria/") for ua in ua_server["calls"]] == [True]
+
+
+def test_a_refusal_behind_a_remembered_redirector_forgets_both_hosts(ua_server):
+    ua_server["stall_url"] = "https://www.agriculture.example/notice"
+    web_fetch.fetch_url_nymeria.func(url="https://safelinks.example/?url=x")
+    assert web_fetch._host_wants_browser_ua("safelinks.example")
+    ua_server["browser_fails"] = "timeout"  # the destination now stalls the browser UA too
+
+    web_fetch.fetch_url_nymeria.func(url="https://safelinks.example/?url=y")
+
+    assert not web_fetch._host_wants_browser_ua("safelinks.example")
+    assert not web_fetch._host_wants_browser_ua("www.agriculture.example")
+
+
+def test_a_remembered_host_stays_remembered_through_a_404(ua_server):
+    web_fetch.fetch_url_nymeria.func(url="https://stall.example/a")
+    ua_server["browser_fails"] = "404"
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://stall.example/missing")
+
+    # Not a User-Agent refusal: nothing to forget, nothing to add to the error.
+    assert out == "[Error]: HTTP 404 for https://stall.example/missing"
+    assert web_fetch._host_wants_browser_ua("stall.example")
+
+
+def test_a_refusal_on_a_redirect_hop_remembers_the_hop_that_refused(ua_server):
+    # The 403 comes from the destination the redirector led to.
+    ua_server["mode"] = "403"
+    ua_server["stall_url"] = "https://www.agriculture.example/notice"
+
+    web_fetch.fetch_url_nymeria.func(url="https://safelinks.example/?url=x")
+
+    assert web_fetch._host_wants_browser_ua("www.agriculture.example")
+    assert web_fetch._host_wants_browser_ua("safelinks.example")
+
+
+def test_a_refusal_that_survives_the_retry_says_it_was_retried(ua_server):
+    ua_server["browser_fails"] = "403"
+    out = web_fetch.fetch_url_nymeria.func(url="https://waf.example/page")
+
+    assert out == "[Error]: HTTP 403 for https://waf.example/page (retried with a browser User-Agent)"
+
+
+def test_a_stalled_retry_after_a_fast_refusal_reports_only_the_time_it_waited(ua_server):
+    # The 403 came back at once; only the 10 s retry window was spent waiting.
+    ua_server["mode"] = "403"
+    ua_server["browser_fails"] = "timeout"
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://waf.example/page")
+
+    assert out.startswith(
+        "[Error]: Timed out fetching https://waf.example/page after 10s (on the retry "
+        "with a browser User-Agent, after HTTP 403 for Nymeria's own)."
+    )
+    assert "does not show the site is down" in out
+
+
+def test_a_connect_timeout_on_a_redirect_hop_names_the_hop(ua_server):
+    ua_server["mode"] = "connect"
+    ua_server["stall_url"] = "https://origin.example/page"
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://safelinks.example/?url=x")
+
+    assert out.startswith(
+        "[Error]: Timed out connecting to https://origin.example/page "
+        "(a redirect from https://safelinks.example/?url=x) after 25s"
+    )
+
+
+@pytest.mark.parametrize(
+    "first, earlier",
+    [("timeout", "The server stalled Nymeria's own"), ("403", "The server answered HTTP 403 to Nymeria's own")],
+)
+def test_a_retry_that_cannot_connect_does_not_read_as_site_down(ua_server, first, earlier):
+    # The server answered (or held) the first attempt moments earlier, so a
+    # refused connection on the retry is a block, not an outage.
+    ua_server["mode"] = first
+    ua_server["browser_fails"] = "connect"
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://waf.example/page")
+
+    assert out.startswith(
+        "[Error]: Timed out connecting to https://waf.example/page after 10s on the "
+        "retry with a browser User-Agent."
+    )
+    assert earlier in out
+    assert "so it is up" in out
+    assert "or down" not in out
+
+
+def test_a_retry_that_cannot_reach_a_new_redirect_hop_claims_nothing_about_it(ua_server, monkeypatch):
+    # The redirector refused Nymeria's own UA, so the first attempt never got
+    # past it: the destination the browser UA was then sent to is a host
+    # nobody has heard from, and "it is up" would be invented.
+    import requests
+
+    def fake(url, *, headers, timeout, **kwargs):
+        if headers["User-Agent"].startswith("Nymeria/"):
+            return FakeResponse(status=403, url=url), [], None
+        hop = requests.Request("GET", "https://dead-destination.example/page").prepare()
+        raise requests.exceptions.ConnectTimeout("connect timed out", request=hop)
+
+    monkeypatch.setattr(web_fetch, "requests_get_with_policy", fake)
+
+    out = web_fetch.fetch_url_nymeria.func(url="https://redirector.example/?u=x")
+
+    assert out == (
+        "[Error]: Timed out connecting to https://dead-destination.example/page "
+        "(a redirect from https://redirector.example/?u=x) after 10s on the retry "
+        "with a browser User-Agent: the server did not accept a connection "
+        "(unreachable from here, or down)."
+    )
+
+
+# URLs are fetched one after another, so the node's kill timer has to be told
+# how long a batch may legitimately take: at the default 300 s, ten URLs that
+# stall both User-Agents (350 s) were killed with every finished result lost.
+
+_KILL_DEFAULT = 300.0
+
+
+def test_the_kill_timeout_outlasts_a_full_batch_of_stalling_urls(ua_server):
+    ua_server["browser_fails"] = "timeout"
+    urls = " | ".join(f"https://stall{i}.example/p" for i in range(10))
+    derive = web_fetch.fetch_url_nymeria.metadata["inline_wait_timeout"]
+
+    out = web_fetch.fetch_url_nymeria.func(urls=urls)
+
+    # What the batch actually waited through, attempt by attempt.
+    waited = sum(ua_server["timeouts"])
+    assert out.count("Timed out fetching") == 10
+    assert waited == 350.0 > _KILL_DEFAULT
+    assert derive({"urls": urls}) >= waited + 30
+
+
+def test_the_kill_timeout_covers_the_extraction_model_too():
+    derive = web_fetch.fetch_url_nymeria.metadata["inline_wait_timeout"]
+    urls = " | ".join(f"https://a{i}.example/p" for i in range(10))
+
+    plain = derive({"urls": urls})
+    prompted = derive({"urls": urls, "extraction_prompt": "pricing"})
+
+    # Each URL can also wait out one extraction at its worst (a hung endpoint
+    # is retried once: tests/test_llm_extract.py pins what that figure covers).
+    from nymeria.tools.llm_extract import EXTRACTION_MAX_SECONDS, EXTRACTION_REQUEST_TIMEOUT
+
+    assert prompted - plain == 10 * EXTRACTION_MAX_SECONDS
+    assert EXTRACTION_MAX_SECONDS > 2 * EXTRACTION_REQUEST_TIMEOUT
+
+
+def test_the_kill_timeout_counts_the_urls_the_call_will_fetch():
+    derive = web_fetch.fetch_url_nymeria.metadata["inline_wait_timeout"]
+    one = derive({"url": "https://a.example/p"})
+    ten = derive({"urls": " | ".join(f"https://a{i}.example/p" for i in range(10))})
+    fifteen = derive({"urls": " | ".join(f"https://a{i}.example/p" for i in range(15))})
+
+    assert one < _KILL_DEFAULT  # a single fetch keeps the node's default
+    assert fifteen == ten  # the batch cap applies before the budget
+    assert derive({}) is None
+    assert derive({"url": "  "}) is None

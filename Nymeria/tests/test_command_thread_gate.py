@@ -337,6 +337,23 @@ def test_watchdog_cannot_dispatch_to_another_users_thread(watchdog):
         dispatch(ALICE_THREAD, "do something", config=_cfg("alice"))
 
 
+@pytest.mark.parametrize(
+    "task, notes, reason",
+    [
+        ("do something", "n" * 1001, "[Error]: notes is 1001 chars; the limit is 1000."),
+        ("t" * 501, "", "[Error]: task is 501 chars; the limit is 500."),
+    ],
+    ids=["notes", "task"],
+)
+def test_watchdog_refuses_over_cap_text_before_touching_the_store(watchdog, task, notes, reason):
+    """An over-cap dispatch is refused whole (it used to be sliced silently).
+    The fixture's store raises when reached, so a returned refusal is also the
+    proof nothing was written."""
+    dispatch = watchdog.module.watchdog_dispatch.func
+    result = dispatch(ALICE_THREAD, task, notes=notes, config=_cfg("alice"))
+    assert result.startswith(reason)
+
+
 # -- #426 global skill install ---------------------------------------------------------
 
 

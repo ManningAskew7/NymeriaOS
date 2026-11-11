@@ -717,6 +717,7 @@ def _schedule_request(
     """
     from .activity_log import ActivityType, log_activity
     from .thread_requests import format_request_block, open_request
+    from .todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS, fit_todo_text
     from .time_utils import parse_scheduled_time
 
     scheduled_label = scheduled_for
@@ -751,10 +752,29 @@ def _schedule_request(
             target_can_reply=target_can_reply(agent, thread_id, fallback_user_id=caller_user_id),
             scheduled_for=due_epoch if due_epoch is not None else time.time(),
         )
-        notes = format_request_block(req)[:1000]
-        todo_task = f"Request {req.id} from {caller_name or caller_thread_id}: {task}"[:500]
+        # The block shortens its display names to keep its closing tag
+        # inside the note's cap; the marker cut is only the last net.
+        notes = fit_todo_text(
+            format_request_block(req, max_chars=TODO_NOTES_MAX_CHARS), TODO_NOTES_MAX_CHARS
+        )
+        full_task = f"Request {req.id} from {caller_name or caller_thread_id}: {task}"
     else:
-        todo_task = f"Handoff from a workflow: {task}"[:500]
+        full_task = f"Handoff from a workflow: {task}"
+    # Rendered from the caller's text: cut with a visible marker, never a bare
+    # slice that reads as the whole request, and the receipt says so too.
+    todo_task = fit_todo_text(full_task, TODO_TASK_MAX_CHARS)
+    cut_note = (
+        ""
+        if todo_task == full_task
+        else (
+            f" NOTE: the task did not fit a scheduled TODO's {TODO_TASK_MAX_CHARS}-char "
+            f"limit (it ran {len(full_task)} with its header), so {callable_name} "
+            "will see it cut, with a marker. This request is scheduled as it "
+            "stands (a second, shorter one would run as well, not instead), so "
+            "whatever it needs from the rest must reach it another way, such as "
+            "a file it can read."
+        )
+    )
 
     with agent.todo_manager.atomic_update(caller_user_id) as todo_list:
         item = todo_list.add_item(
@@ -806,11 +826,11 @@ def _schedule_request(
             f"[Dispatched]: target_thread_id={thread_id} todo_id={item.id} "
             f"scheduled_for={scheduled_label} ({when}). {callable_name} handles "
             "this when the schedule fires; there is no calling thread to reply "
-            "to, so it reports through its own channels."
+            f"to, so it reports through its own channels.{cut_note}"
         )
     return (
         f"[Requested]: request_id={req.id} target_thread_id={thread_id} "
         f"todo_id={item.id} scheduled_for={scheduled_label} ({when}). "
         f"{callable_name} handles this when the schedule fires and replies with "
-        "reply_to_thread; the reply arrives as a prompt on this thread."
+        f"reply_to_thread; the reply arrives as a prompt on this thread.{cut_note}"
     )

@@ -5,6 +5,8 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from ...core.todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS
+
 
 class TodoItemResponse(BaseModel):
     """Response model for a single TODO item."""
@@ -44,9 +46,11 @@ class TodoItemResponse(BaseModel):
 class TodoCreateRequest(BaseModel):
     """Request model for creating a new TODO."""
 
-    task: str = Field(..., min_length=1, max_length=500, description="Task description")
+    task: str = Field(
+        ..., min_length=1, max_length=TODO_TASK_MAX_CHARS, description="Task description"
+    )
     notes: Optional[str] = Field(
-        default=None, max_length=1000, description="Additional notes"
+        default=None, max_length=TODO_NOTES_MAX_CHARS, description="Additional notes"
     )
     scheduled_for: Optional[str] = Field(
         default=None,
@@ -81,12 +85,14 @@ class TodoCreateRequest(BaseModel):
 class TodoUpdateRequest(BaseModel):
     """Request model for updating a TODO."""
 
-    task: Optional[str] = Field(default=None, max_length=500, description="Task description")
+    task: Optional[str] = Field(
+        default=None, max_length=TODO_TASK_MAX_CHARS, description="Task description"
+    )
     status: Optional[str] = Field(
         default=None, description="Status: pending, in_progress, done"
     )
     notes: Optional[str] = Field(
-        default=None, max_length=1000, description="Additional notes"
+        default=None, max_length=TODO_NOTES_MAX_CHARS, description="Additional notes"
     )
     scheduled_for: Optional[str] = Field(
         default=None,

@@ -53,6 +53,20 @@ of the thread. Choose how to keep it:
   isolated specialist they can re-invoke by name.
 - One-off: neither. Just use the tools with an intentional TTL and move on.
 
+## Ongoing self-improvement: a recurring TODO, not dreaming
+
+When the user wants Nymeria to keep getting better at something on its own
+(review recent work on a cadence, consolidate the notepad, learn from what went
+wrong, retune a skill), set that up as a recurring TODO on the thread:
+`nym_todo` with a `scheduled_for` and a `recurrence` (for example "1d"), whose
+task names exactly what to review and what to change. It runs as an ordinary,
+visible turn in the thread with its normal tools, and the scheduler accounts for
+every run and pauses a series that keeps failing.
+
+Dreaming (background self-reflection in a shadow thread) also exists, but it is
+experimental and untested in real use. Do not recommend it or rely on it as the
+dependable path; mention it only if the user asks about it, and say so.
+
 ## Safety
 
 Before acting, confirm in plain language with the user when an action:

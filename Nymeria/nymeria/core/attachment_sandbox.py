@@ -358,9 +358,75 @@ def pdf_text_by_page(data: bytes) -> list[str]:
     return pages
 
 
+# A font-garbled text layer: fonts with no usable Unicode map extract as glyph
+# soup ("ô õ ö ÷ ø ÷ ù ú ûü ý þ", a customer PO, harness report 2026-11-03):
+# Latin-1 LETTERS (U+00C0..U+00FF), private-use code points, U+FFFD and stray
+# controls, standing ALONE between spaces. Real text puts accented letters
+# inside words next to ASCII letters ("Þetta", "révisé"), so the signal counts
+# only suspects with no ASCII-letter neighbour. The Latin-1 symbol block
+# (° ± ² µ · « », NBSP) and × ÷ are NOT suspects: they stand alone in real
+# tables ("5° 7° 9°", "x ± y × z"). Nor is Ø/ø in front of a number, the
+# diameter sign of a parts table ("Ø12", "Ø 40"): a column of those measured
+# 0.36 to 0.50 before the rule and would have been thrown away as soup.
+# Measured 2026-11-09 (share of non-space chars): glyph soup 0.67, soup under
+# a clean header line 0.46, dense Icelandic 0.08, French 0.01,
+# temperature/tolerance/symbol tables 0.00; hence 0.35, with a floor so a
+# short page cannot trip it.
+_GARBLE_MIN_ISOLATED = 20
+_GARBLE_ISOLATED_RATIO = 0.35
+GARBLED_PAGE_NOTE = (
+    "[text layer unreadable: this page's fonts map glyphs to the wrong "
+    "characters, so its extracted text is not the document's text and was left out]"
+)
+_NOT_GARBLE_SUSPECT = frozenset({"\u00d7", "\u00f7"})  # × ÷
+
+
+def _is_garble_suspect(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        (0xC0 <= cp <= 0xFF and ch not in _NOT_GARBLE_SUSPECT)
+        or 0xE000 <= cp <= 0xF8FF
+        or cp == 0xFFFD
+        or (cp < 0x20 and ch not in "\t\n\r")
+    )
+
+
+def _is_ascii_letter(ch: str) -> bool:
+    return ch.isascii() and ch.isalpha()
+
+
+def _is_diameter_sign(text: str, i: int) -> bool:
+    """``Ø``/``ø`` at ``i`` directly before a number, with at most one space."""
+    if text[i] not in "\u00d8\u00f8":
+        return False
+    following = text[i + 1 : i + 3]
+    return following[:1].isdigit() or (following[:1] == " " and following[1:2].isdigit())
+
+
+def pdf_page_looks_garbled(text: str) -> bool:
+    """True when a page's extracted text is font-encoded glyph soup."""
+    non_space = sum(1 for ch in text if not ch.isspace())
+    isolated = 0
+    for i, ch in enumerate(text):
+        if not _is_garble_suspect(ch) or _is_diameter_sign(text, i):
+            continue
+        before = text[i - 1] if i else " "
+        after = text[i + 1] if i + 1 < len(text) else " "
+        if not (_is_ascii_letter(before) or _is_ascii_letter(after)):
+            isolated += 1
+    return isolated >= _GARBLE_MIN_ISOLATED and isolated >= _GARBLE_ISOLATED_RATIO * non_space
+
+
 def format_pdf_pages(pages: list[str]) -> str:
-    """Render ``pdf_text_by_page`` output with one ``--- Page N ---`` header per page."""
-    return "\n".join(f"--- Page {i + 1} ---\n{text}\n" for i, text in enumerate(pages))
+    """Render ``pdf_text_by_page`` output with one ``--- Page N ---`` header per page.
+
+    A garbled page renders as ``GARBLED_PAGE_NOTE`` instead of its glyph soup,
+    which a reader would otherwise take for the page's real (if odd) text.
+    """
+    return "\n".join(
+        f"--- Page {i + 1} ---\n{GARBLED_PAGE_NOTE if pdf_page_looks_garbled(text) else text}\n"
+        for i, text in enumerate(pages)
+    )
 
 
 def _extract_pdf(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:

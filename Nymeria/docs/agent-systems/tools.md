@@ -624,6 +624,37 @@ with DNS pinning. Content is extracted with Trafilatura (primary, emits markdown
 and a readability-lxml + markdownify fallback; PDFs go through pypdf; RSS and
 Atom feeds go through feedparser.
 
+**User-Agent.** Requests identify as Nymeria first. Some origins' WAFs stall
+non-browser agents into a read timeout rather than refusing them (measured
+2026-11-09: agriculture.gov.au held Nymeria's UA, and a generic `compatible;`
+bot UA, to a timeout while answering a desktop-Chrome UA in 40 ms), so a
+READ timeout, 403 or 429 on the honest UA is retried ONCE with a browser UA, in
+a 10 s window (a tarpit answers a browser at once). A URL that stalls both ways
+still costs 35 s, and a batch fetches its URLs one after another, so the tool
+declares its own kill timeout per call (`inline_wait_timeout`: 35 s per URL,
+plus the extraction model's worst case per URL when an `extraction_prompt` is
+set, which is two 90 s windows because a hung endpoint is retried once, plus a
+margin). At the
+node's default 300 s, ten stalling URLs (350 s) were killed with every finished
+result lost. A connect timeout is never retried: the
+UA is sent only after the connection, so it cannot be the cause. A host
+that needed it (and the URL's own host, so a redirector such as Outlook
+safelinks does not lead straight back into the stall) is remembered in-process
+for six hours, bounded at 256 hosts, so later fetches skip the stall. A
+remembered host gets the browser UA only, and is forgotten the moment that UA
+draws a read timeout, 403 or 429 there, so the memory cannot pin a host (or a
+shared redirector) to a UA it rejects: the error says the fetch went out with a
+browser UA and that fetching again tries Nymeria's own. A normal
+site costs exactly one request; a 404 or policy refusal is never retried. A
+timeout that survives the retry is reported as "does not show the site is
+down", because the old bare "Timed out fetching" read as an outage. The
+reported time is what was actually waited (a refusal that came back at once
+adds nothing to it), a connect timeout on a redirect hop names that hop, and a
+retry that cannot connect to a host the first attempt had just reached says
+that server is up and has stopped accepting connections from here (a host
+only the retry was redirected to gets the plain wording: nothing is known
+about it).
+
 **Content-kind dispatch** (`_extract_content`) is body-first, because declared
 content types are unreliable in both directions: servers send PDFs as
 `application/octet-stream` and RSS as a generic `application/xml`. The order is
@@ -851,6 +882,8 @@ memory_read(scope="thread")                              # full notepad
 memory_read(scope="thread", query="deadline")            # only matching notepad lines
 ```
 
+A thread-scope read of a non-empty notepad opens with a `[Notepad: N / L chars]` line (with the nearly-full hint from 80%), the same figure the write tools report, so the cap is visible before a write hits it. That line is status, not notes: a write or rewrite that opens with a copy of it has the copy dropped, a write that is only that line changes nothing, and a `find` copied from the top of a read still matches (the exact `find` is tried first, so notes that hold such a line of their own edit normally). A line like it further down in the notes is kept.
+
 **Notes:**
 - Profile memories are auto-injected into the system prompt, but weaker models may struggle to extract exact keys from long prompts  -  `memory_read(scope="global")` gives an explicit listing.
 
@@ -939,6 +972,8 @@ nym_todo(todo_id: Optional[str] = None, task: Optional[str] = None,
 - `recurrence` (`Optional[str]`): Interval as a canonical duration string  -  `Nm`, `Nh`, `Nd`, `Nw` (or `Ns` with a 60s minimum). Examples: `"5m"`, `"2h"`, `"1d"`, `"1w"`. Legacy preset names are also accepted on input and normalised: `"hourly"`, `"daily"`, `"weekly"`, `"monthly"`, `"5min"`, `"10min"`, `"15min"`, `"30min"`.
 - `clear_schedule` (`bool`, default `False`): Remove scheduled time (update only)
 - `clear_recurrence` (`bool`, default `False`): Remove recurrence pattern (update only)
+
+`task` holds at most 500 characters and `notes` at most 1000. Text over a cap is REFUSED, naming the field, its length and the cap, and nothing is saved (on an update the stored TODO is unchanged): shorten it and retry, and keep longer working detail in the thread notepad. It used to be cut silently at write time, which read back later as a display truncation. The same refusal applies to `watchdog_dispatch`, the `nym.todo.add` workflow verb, `/todo`, and the REST endpoints (422). Writers whose text nobody can shorten (a trigger's or hook's `create_todo`, a scheduled callable request) cut it with a visible `...[cut: N more chars did not fit the L-char limit]` marker instead, and a scheduled request's receipt tells the caller when that happened (the request still runs as cut, so the receipt says to send the rest another way, not to re-request).
 
 **Returns:** Confirmation with TODO ID and details, or error.
 
@@ -3045,7 +3080,7 @@ Token refresh requests the scopes stored on the credential (`metadata.scopes`), 
 | `outlook_move_email` | `(email_id?, folder, account_id?, email_ids?, conversation_id?, as_copy=False, mailbox?)` | Move (or copy with `as_copy`) to a folder: well-known name, custom folder name, `Parent/Child` path, or id. An unknown name is refused with a pointer to `outlook_manage_folder`; an ambiguous name lists the candidate ids. Multi-target. |
 | `outlook_forward_email` | `(email_id, to, comment?, account_id?, is_html=False, attachments?, mailbox?)` | Forward an email, optionally with a comment above it and extra attachments, with the send receipt. |
 | `outlook_set_category` | `(email_id?, category?, action="add", account_id?, categories?, email_ids?, conversation_id?, mailbox?)` | Add, remove or `replace` category tags on messages (`categories` takes a comma-separated list). Warns when a name is not in the mailbox's master list (it would render without colour); create it first with `outlook_manage_categories`. Multi-target. |
-| `outlook_get_attachments` | `(email_id, skip?, account_id?, save_to?, mailbox?)` | Download and extract text from all attachments: CSV/TXT decoded directly, Excel via openpyxl, DOCX via the platform's document extractor. PDFs go to the user's background model when it reads PDFs (tables intact, tagged `[Transcribed by <model>]`), else, or when that call fails, the PDF's text layer via pypdf with a note that tables may be garbled (a scanned PDF then cannot be read). Images are transcribed by a vision-capable background model, else skipped with a note. No Google key is needed. Legacy `.doc` is reported as skipped. `save_to` also writes the raw files into a workspace directory. |
+| `outlook_get_attachments` | `(email_id, skip?, account_id?, save_to?, mailbox?)` | Download and extract text from all attachments: CSV/TXT decoded directly, Excel via openpyxl, DOCX via the platform's document extractor. PDFs go to the user's background model when it reads PDFs (tables intact, tagged `[Transcribed by <model>]`), else, or when that call fails, the PDF's text layer via pypdf with a note that tables may be garbled (a scanned PDF then cannot be read, and neither can one whose fonts garble the text layer: the result says the layer is unreadable and names the remedies, pages of glyph soup are left out, never returned as text). Images are transcribed by a vision-capable background model, else skipped with a note. No Google key is needed. Legacy `.doc` is reported as skipped. `save_to` also writes the raw files into a workspace directory. |
 
 **Organising tools** (`tools/outlook_organize.py`):
 

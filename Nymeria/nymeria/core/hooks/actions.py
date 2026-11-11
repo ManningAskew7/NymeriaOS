@@ -439,10 +439,13 @@ def create_todo(ctx: HookContext, params: dict) -> Optional[HookOutcome]:
         return None
     try:
         from ...tools.todo import _get_todo_manager
+        from ..todo_manager import TODO_TASK_MAX_CHARS, fit_todo_text
         manager = _get_todo_manager()
         with manager.atomic_update(ctx.user_id or "default") as todo_list:
             item = todo_list.add_item(
-                task=text, created_by="hook", thread_id=ctx.thread_id or ""
+                task=fit_todo_text(text, TODO_TASK_MAX_CHARS),
+                created_by="hook",
+                thread_id=ctx.thread_id or "",
             )
         if item is None:
             logger.warning("hook create_todo: TODO not created (at limit?)")

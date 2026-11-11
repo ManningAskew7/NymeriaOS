@@ -255,6 +255,26 @@ def test_create_todo_adds_templated_task():
     }
 
 
+def test_create_todo_cuts_a_long_render_with_a_visible_marker(tmp_path, monkeypatch):
+    from nymeria.core.todo_manager import TodoManager
+    from nymeria.tools import todo as todo_tools
+
+    store = TodoManager(tmp_path)
+    monkeypatch.setattr(todo_tools, "_todo_manager", store)
+    ctx = _done(final_text="x" * 700)
+
+    create_todo(ctx, {"text": "follow up on {final_text}"})
+
+    # The stored TODO, not the call that made it.
+    (item,) = store.get_todos(ctx.user_id or "default").items
+    assert len(item.task) <= 500
+    kept, _, marker = item.task.partition(" ...[cut: ")
+    assert kept.startswith("follow up on xxx")
+    assert marker.endswith(" more chars did not fit the 500-char limit]")
+    # The marker counts exactly what is missing from the 713-char render.
+    assert len(kept) + int(marker.split()[0]) == len("follow up on ") + 700
+
+
 def test_create_todo_never_raises():
     with patch("nymeria.tools.todo._get_todo_manager", side_effect=RuntimeError("x")):
         assert create_todo(_done(), {"text": "t"}) is None

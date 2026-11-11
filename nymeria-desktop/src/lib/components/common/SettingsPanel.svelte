@@ -2668,6 +2668,11 @@
           inherit the value here. Dreaming itself is off by default and is turned on
           per thread, not here.
         </p>
+        <p class="hint" style="margin-bottom: var(--spacing-md);">
+          Dreaming is experimental and untested in real use. For dependable
+          self-improvement, prefer a recurring TODO on the thread (ask Nymeria to set
+          one up): it runs as a normal, visible turn.
+        </p>
 
         <div class="field">
           <label for="dream-default-interval">Min interval (hours)</label>

@@ -39,6 +39,60 @@ def _same_wake(previous: Optional[datetime], written: Optional[datetime]) -> boo
 
 logger = logging.getLogger(__name__)
 
+# Length caps on a TODO's text fields. Caller-facing writers (nym_todo,
+# watchdog_dispatch, the nym.todo.add workflow verb, the command service,
+# REST's schemas) REFUSE an over-cap value via ``todo_text_error``; writers
+# that render text nobody can shorten (trigger and hook create_todo, a
+# callable request's TODO) cut it WITH a marker via ``fit_todo_text``. The
+# clamps in ``add_item``/``update_item`` below are only the last-resort net.
+# The silent cuts left are the harness banners prepended to existing notes
+# (``prepend_note_banner`` and the two pause notes in ``ticker.py`` and
+# ``delivery_accounting.py``, backlog #524). A silent write-time cut lost the
+# tails of an agent's notes, which it then read back as a display truncation
+# (harness report 2026-11-06).
+TODO_TASK_MAX_CHARS = 500
+TODO_NOTES_MAX_CHARS = 1000
+
+
+def todo_text_error(
+    task: Optional[str] = None, notes: Optional[str] = None
+) -> Optional[str]:
+    """Why ``task``/``notes`` cannot be stored whole, or None when both fit.
+
+    The reason names the field, its length and the cap, and says nothing was
+    saved, so the caller can shorten and retry instead of guessing.
+    """
+    for field, value, cap in (
+        ("task", task, TODO_TASK_MAX_CHARS),
+        ("notes", notes, TODO_NOTES_MAX_CHARS),
+    ):
+        if value is not None and len(value) > cap:
+            return (
+                f"{field} is {len(value)} chars; the limit is {cap}. Nothing "
+                f"was saved: shorten the {field} and retry (longer working "
+                f"detail belongs in the thread notepad)."
+            )
+    return None
+
+
+def fit_todo_text(text: str, cap: int) -> str:
+    """``text`` cut to ``cap`` chars WITH a visible marker, never silently.
+
+    For writers whose text the reader cannot shorten and resend (a trigger
+    rendering an external payload into a template): refusing would fail the
+    action, and a bare slice would read as complete.
+    """
+    if len(text) <= cap:
+        return text
+
+    def marker(dropped: int) -> str:
+        return f" ...[cut: {dropped} more chars did not fit the {cap}-char limit]"
+
+    # Reserve the marker at its widest (it can never drop more than all of
+    # ``text``), so head plus the real marker always fits the cap.
+    head = text[: max(cap - len(marker(len(text))), 0)].rstrip()
+    return head + marker(len(text) - len(head))
+
 if TYPE_CHECKING:
     from .todo_schedule_db import TodoScheduleDB
 
@@ -105,7 +159,7 @@ def prepend_note_banner(existing: Optional[str], banner: str) -> str:
         if stripped == text:
             break
         text = stripped
-    return f"{banner} {text}".strip()[:1000]
+    return f"{banner} {text}".strip()[:TODO_NOTES_MAX_CHARS]
 
 
 class TodoStatus(str, Enum):
@@ -120,11 +174,11 @@ class TodoItem(BaseModel):
     """A single TODO item."""
 
     id: str = Field(..., description="8-character unique identifier")
-    task: str = Field(..., max_length=500, description="Task description")
+    task: str = Field(..., max_length=TODO_TASK_MAX_CHARS, description="Task description")
     status: TodoStatus = Field(default=TodoStatus.PENDING)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
-    notes: Optional[str] = Field(default=None, max_length=1000)
+    notes: Optional[str] = Field(default=None, max_length=TODO_NOTES_MAX_CHARS)
 
     # Scheduling fields - when set, Nymeria wakes up to work on this TODO
     scheduled_for: Optional[datetime] = Field(default=None, description="When to wake up and work on this TODO")
@@ -145,7 +199,7 @@ class TodoItem(BaseModel):
                 if data.get('blocked_reason'):
                     existing_notes = data.get('notes') or ''
                     migrated = f"[was blocked: {data['blocked_reason']}] {existing_notes}".strip()
-                    data['notes'] = migrated[:1000]  # Respect max_length
+                    data['notes'] = migrated[:TODO_NOTES_MAX_CHARS]  # Respect max_length
             # Strip removed fields. Pydantic drops unknown keys at validation
             # (extra='ignore'), so for purely-retired keys these pops are
             # documentation of deliberate retirement, not load-bearing; the
@@ -335,8 +389,8 @@ class TodoList(BaseModel):
         if active_count >= self.MAX_TODOS:
             return None
 
-        # Truncate task if too long
-        task = task[:500]
+        # Safety net only: caller-facing writers refuse first (todo_text_error).
+        task = task[:TODO_TASK_MAX_CHARS]
 
         # Generate short ID
         todo_id = str(uuid.uuid4())[:8]
@@ -353,7 +407,7 @@ class TodoList(BaseModel):
             recurrence_anchor=(
                 scheduled_for if (scheduled_for is not None and recurrence) else None
             ),
-            notes=notes[:1000] if notes else None,
+            notes=notes[:TODO_NOTES_MAX_CHARS] if notes else None,
             workflow_id=workflow_id,
             workflow_params=workflow_params,
         )
@@ -413,10 +467,10 @@ class TodoList(BaseModel):
             item.status = status
 
         if notes is not None:
-            item.notes = notes[:1000] if notes else None
+            item.notes = notes[:TODO_NOTES_MAX_CHARS] if notes else None
 
         if task is not None:
-            item.task = task[:500]
+            item.task = task[:TODO_TASK_MAX_CHARS]
 
         previous_wake = item.scheduled_for
         wake_written = False

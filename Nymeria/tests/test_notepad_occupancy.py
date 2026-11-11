@@ -98,6 +98,10 @@ def test_a_dream_writing_its_parents_notepad_is_not_offered_a_raise_it_cannot_ma
     assert thread_notes.read_notepad("thread") == "a" * 85  # landed on the parent
     refused = dream_add("b" * 20)
     assert refused.startswith("[Error]: Thread memory is full") and "/memory limit" not in refused
+    # Its read is not offered the raise either (a read by the parent is).
+    assert memory_tools.memory_read.func(scope="thread", config=shadow).startswith(
+        "[Notepad: 85 / 100 chars; nearly full: consolidate older notes]\n"
+    )
     rewritten = memory_tools.memory_edit.func(scope="thread", find="", replace="c" * 90, config=shadow)
     assert rewritten == "[Saved]: Notepad rewritten (91 / 100 chars; nearly full: consolidate older notes)."
     assert REMEDY in _edit("c" * 90, "d" * 90)  # the parent itself is still offered it
@@ -112,10 +116,142 @@ def test_global_memory_errors_do_not_offer_the_thread_remedy(notepad):
     assert "/memory limit" not in result
 
 
-def test_reading_the_notepad_adds_nothing_a_rewrite_could_copy_back(notepad):
-    # The dream loop rewrites the notepad from what it read: no footer.
-    _add("a" * 90)
-    assert memory_tools.memory_read.func(scope="thread", config=_config()) == "a" * 90
+# --- the read-side size line (harness report 2026-11-03) ------------------------
+#
+# Reversed decision: on 2026-09-30 reads carried no size because the dream loop
+# rewrites the notepad wholesale from what it read and could copy a size line
+# in. The read now opens with the line and every writer strips it when it
+# leads a write, so a copied line can never land in the notes.
+
+
+def _read(**kwargs) -> str:
+    return memory_tools.memory_read.func(scope="thread", config=_config(), **kwargs)
+
+
+@pytest.mark.parametrize("size, nudged", [(10, False), (90, True)])
+def test_a_read_opens_with_the_size_the_writes_report(notepad, size, nudged):
+    receipt = _add("a" * size)
+    line = f"[Notepad: {size} / 100 chars{NUDGE if nudged else ''}]"
+
+    assert f"({size} / 100 chars{NUDGE if nudged else ''})" in receipt
+    assert _read() == f"{line}\n{'a' * size}"
+
+
+def test_a_rewrite_from_what_was_read_never_copies_the_size_line(notepad):
+    _add("alpha\n\nbeta")
+    as_read = _read()
+    assert as_read.startswith("[Notepad: ")
+
+    # The dream loop's consolidation: rewrite the whole notepad from the read.
+    assert _edit("", as_read).startswith("[Saved]: Notepad rewritten")
+    # An append of a copied read lands the notes only, too.
+    _add(_read().replace("beta", "gamma"))
+
+    stored = thread_notes.read_notepad("thread")
+    assert "[Notepad:" not in stored
+    assert stored == "alpha\n\nbeta\n\nalpha\n\ngamma"
+
+
+def test_a_nearly_full_size_line_and_a_following_blank_line_are_stripped_too(notepad):
+    _add("a" * 85)
+    as_read = _read()
+    assert NUDGE in as_read.splitlines()[0]
+
+    _edit("", as_read.replace("\n", "\n\n", 1))  # blank line after the size line
+    _add(as_read.splitlines()[0] + "\n\nb")
+
+    assert thread_notes.read_notepad("thread") == "a" * 85 + "\n\nb"
+
+
+@pytest.mark.parametrize("write", ["rewrite", "append"])
+def test_a_write_of_only_the_size_line_changes_nothing_and_never_clears(notepad, write):
+    _add("keep me")
+    line = _read().splitlines()[0]
+
+    result = _edit("", line) if write == "rewrite" else _add(line)
+
+    assert result.startswith("[Info]: Nothing written: the text was only a [Notepad: N / L chars] size line")
+    assert thread_notes.read_notepad("thread") == "keep me"
+
+
+def test_read_and_write_report_the_threads_own_limit(notepad, monkeypatch):
+    # A per-thread override (here 400, the global is 100) must reach the read
+    # and the write alike: both resolve it through the same helper.
+    monkeypatch.setattr(
+        thread_notes, "get_effective_thread_memory_char_limit", lambda thread_id: 400
+    )
+    receipt = _add("a" * 150)  # over the global 100, inside the thread's 400
+
+    assert "(150 / 400 chars)" in receipt
+    assert _read().startswith("[Notepad: 150 / 400 chars]\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "reminder: memory_read shows\n[Notepad: 5 / 10 chars] as its first line",
+        # A whole size line on a line of its own, but not the FIRST line.
+        "sizes seen today:\n[Notepad: 5 / 10 chars]\nend of log",
+    ],
+    ids=["inside-a-line", "own-line-mid-text"],
+)
+def test_notes_that_mention_the_line_mid_text_are_kept(notepad, text):
+    _add(text)
+    assert thread_notes.read_notepad("thread") == text
+    assert _edit("", text).startswith("[Saved]: Notepad rewritten")
+    assert thread_notes.read_notepad("thread") == text
+
+
+def test_a_read_counts_what_is_stored_exactly_as_the_write_did(notepad):
+    # A rewrite stores a trailing newline and counts it; the read that follows
+    # must report the same number, not the stripped text's.
+    assert _edit("", "x" * 90) == f"[Saved]: Notepad rewritten (91 / 100 chars{NUDGE})."
+    assert _read().startswith("[Notepad: 91 / 100 chars")
+
+
+def test_a_find_copied_from_the_top_of_a_read_still_matches(notepad):
+    _add("alpha beta")
+    as_read = _read()
+    assert as_read == "[Notepad: 10 / 100 chars]\nalpha beta"
+
+    # 6: an edit stores a trailing newline, and the count is the stored size.
+    assert _edit(as_read, "gamma") == "[Saved]: Text replaced. Notepad is now 6 / 100 chars."
+    assert thread_notes.read_notepad("thread") == "gamma"
+
+
+def test_a_find_that_matches_as_written_is_used_as_written(notepad):
+    # Notes can hold a size-line-shaped line of their own. A find that begins
+    # with it and matches exactly must replace exactly that span, not the
+    # shorter one left after dropping its first line.
+    _add("sizes seen today:\n[Notepad: 5 / 10 chars]\nend of log")
+
+    assert _edit("[Notepad: 5 / 10 chars]\nend of log", "done").startswith("[Saved]: Text replaced")
+    assert thread_notes.read_notepad("thread") == "sizes seen today:\ndone"
+
+
+def test_a_find_of_only_the_size_line_matches_nothing_and_never_the_whole_notepad(notepad):
+    # An EMPTY find means "the whole notepad": stripping the line down to
+    # nothing would turn a harmless miss into a full rewrite.
+    _add("keep me")
+    line = _read().splitlines()[0]
+
+    assert _edit(line, "replacement").startswith("[Error]: Could not find the specified text")
+    assert _edit(line, "").startswith("[Error]: Could not find the specified text")
+    assert thread_notes.read_notepad("thread") == "keep me"
+
+
+def test_query_reads_carry_the_size_line_and_an_empty_notepad_is_unchanged(notepad):
+    assert _read().startswith("[empty] No notes for this thread yet")
+    _add("alpha\nbeta")
+
+    assert _read(query="beta") == "[Notepad: 10 / 100 chars]\nbeta"
+    assert _read(query="zeta") == "[Info]: No notepad lines match 'zeta'. [Notepad: 10 / 100 chars]"
+
+
+def test_the_read_description_names_the_size_line_and_the_copy_rule():
+    doc = " ".join(memory_tools.memory_read.description.split())
+    assert '"[Notepad: N / L chars]"' in doc
+    assert "never copy it into a rewrite" in doc
 
 
 @pytest.mark.parametrize("tool", [memory_tools.memory_add, memory_tools.memory_edit])
