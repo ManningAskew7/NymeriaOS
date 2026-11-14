@@ -438,6 +438,138 @@ def test_search_message_id_lookup_miss_explains_the_sent_items_lag(monkeypatch):
     assert "No emails found matching" not in out
 
 
+def test_search_message_id_lookup_miss_never_claims_the_message_was_not_sent(monkeypatch):
+    # A failed lookup cannot tell "never sent" from "wrong ID": an agent
+    # verifying a send read the old closing sentence as proof and nearly
+    # re-sent a customer email (harness report 2026-11-13).
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []})], calls)
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": "<x@y>"}, config=_CFG)
+
+    assert out == (
+        "[Info]: No message with Message-ID <x@y> anywhere in the mailbox. That is no copy "
+        "found, not proof that nothing was sent: a just-sent message appears in Sent Items only "
+        "once Exchange has delivered it (usually seconds, occasionally longer), so if the send "
+        "receipt is recent, check again shortly rather than re-sending. If you expected a copy, "
+        "compare the Message-ID above with the receipt character for character."
+    )
+
+
+def test_search_message_id_lookup_miss_in_a_folder_points_at_the_whole_mailbox(monkeypatch):
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []})], calls)
+    monkeypatch.setattr(oe, "resolve_folder", lambda uid, folder, acct, **kw: (True, "sentitems"))
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": "<x@y>", "folder": "sent"}, config=_CFG)
+
+    assert out.endswith(
+        "compare the Message-ID above with the receipt character for character, and repeat the "
+        "lookup without `folder` to search the whole mailbox."
+    )
+
+
+def test_search_message_id_lookup_miss_flags_a_value_with_no_at_sign(monkeypatch):
+    # The likely mix-up is a Graph message ID passed as a Message-ID. It is
+    # still queried (a broken sender can mint an ID with no "@"), but the miss
+    # must say why it may be the wrong kind of ID.
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []}), (True, {"value": []})], calls)
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": "AAMkAGI2Tk="}, config=_CFG)
+    plain = oe.outlook_search_emails.invoke({"internet_message_id": "<x@y>"}, config=_CFG)
+
+    assert calls[0]["params"]["$filter"] == "internetMessageId eq '<AAMkAGI2Tk=>'"
+    hint = (
+        ' This value has no "@", so it may not be a Message-ID at all: a Graph message ID '
+        "(the `ID:` of a search result) is read with outlook_get_email."
+    )
+    assert out.endswith(hint)
+    assert hint not in plain
+
+
+@pytest.mark.parametrize(
+    "given, queried",
+    [
+        ("&lt;x@y&gt;", "<x@y>"),
+        ("&amp;lt;x@y&amp;gt;", "<x@y>"),  # an escape of an escape
+        ("&amp;amp;amp;amp;lt;x@y&amp;amp;amp;amp;gt;", "<x@y>"),  # however deep
+        ("&lt;a&amp;b@x&gt;", "<a&b@x>"),
+        ("&#60;x@y&#x3E;", "<x@y>"),
+        ("  &lt;x@y&gt;\n", "<x@y>"),
+        ("&lt; x@y &gt;", "<x@y>"),
+        ('"<x@y>"', "<x@y>"),  # quotes or backticks around the whole value
+        ("`&lt;x@y&gt;`", "<x@y>"),
+        ("'x@y'", "<x@y>"),
+    ],
+)
+def test_search_message_id_lookup_decodes_an_html_escaped_id(monkeypatch, given, queried):
+    # A model can write the receipt's <...> as &lt;...&gt; in a tool call. The
+    # old code wrapped that in a second pair of brackets, missed, and reported
+    # the miss as an absence (harness report 2026-11-13).
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1", "parentFolderId": "F1"}]})], calls)
+    monkeypatch.setattr(oe, "folder_display_name", lambda uid, seg, acct, **kw: "Sent Items")
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": given}, config=_CFG)
+
+    assert calls[0]["params"]["$filter"] == f"internetMessageId eq '{queried}'"
+    assert out == f"[Success]: 1 copy(ies) of Message-ID {queried}:\n\nS:m1\n   Folder: Sent Items\n"
+
+
+@pytest.mark.parametrize(
+    "given", ["<a&b@x>", "<a&notb@x>", "<a&reg.b@x>", "<a&lt@x>", '<"John Doe"@example.com>', '<"a<b>"@x>'],
+)
+def test_search_message_id_lookup_leaves_a_bare_ampersand_alone(monkeypatch, given):
+    # "&" is legal in a Message-ID and ";" is not, so only ";"-terminated
+    # entities are decoded. A full html.unescape also decodes bare legacy names
+    # ("&not" becomes a not sign), which would turn a real ID into a miss.
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []})], calls)
+
+    oe.outlook_search_emails.invoke({"internet_message_id": given}, config=_CFG)
+
+    assert calls[0]["params"]["$filter"] == f"internetMessageId eq '{given}'"
+
+
+def test_search_message_id_lookup_quotes_a_decoded_apostrophe_for_odata(monkeypatch):
+    # The decoded text, not the escaped input, is what reaches the OData
+    # literal: an apostrophe that arrived as an entity is still doubled.
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [(True, {"value": []})], calls)
+
+    oe.outlook_search_emails.invoke({"internet_message_id": "&lt;a&#39;b@x&gt;"}, config=_CFG)
+
+    assert calls[0]["params"]["$filter"] == "internetMessageId eq '<a''b@x>'"
+
+
+@pytest.mark.parametrize(
+    "given",
+    ["<>", '""', "&lt;&gt;", "Message-ID: <x@y>", "<a@b> <c@d>", "<a@b><c@d>", "<a b@x>", "<a&nbsp;b@x>"],
+)
+def test_search_message_id_lookup_refuses_what_cannot_be_one_message_id(monkeypatch, given):
+    # "I could not parse what you gave me" and "it is not there" are different
+    # answers: the first is an [Error] that searches nothing.
+    _stub_summary(monkeypatch)
+    calls = []
+    _bind_graph(monkeypatch, [], calls)
+
+    out = oe.outlook_search_emails.invoke({"internet_message_id": given}, config=_CFG)
+
+    assert out == (
+        f'[Error]: internet_message_id "{given}" is not a single Message-ID. Pass one value of the '
+        "form <id@host> with no spaces, copied from a send receipt or outlook_get_email. Nothing "
+        "was searched, so this says nothing about whether the message exists."
+    )
+    assert calls == []
+
+
 def test_render_message_list_spacing_contract(monkeypatch):
     # The shared render helper is the single source of truth for spacing; the
     # header carries its own trailing newline and each message is followed by a

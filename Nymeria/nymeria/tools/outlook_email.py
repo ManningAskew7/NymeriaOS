@@ -694,6 +694,37 @@ def _search_single_query(
     return _render_message_list(f"[Success]: Found {len(messages)} email(s){label}:\n", messages)
 
 
+# One ";"-terminated HTML entity. Only this form is decoded in a Message-ID:
+# "&" is legal in the dot-atom form every mail system mints and ";" is not
+# (";" is legal only inside a quoted local part or a bracketed domain literal),
+# so decoding it does not alter a real ID. A full ``html.unescape`` also
+# decodes bare legacy names ("&not", "&reg"), which would turn one into a miss.
+_HTML_ENTITY_RE = re.compile(r"&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+
+
+def _normalize_message_id(raw: str) -> Optional[str]:
+    """``raw`` as the ``<id>`` form Graph stores, or None when it cannot be one Message-ID.
+
+    Caller slips that must not read as "the message is not there": dropped
+    angle brackets, a model writing them as ``&lt;...&gt;`` in its tool call
+    (harness report 2026-11-13), and quotes or backticks around the whole
+    value. What is left after that must be a single token; anything else was
+    never queryable, so the caller gets an error instead of a certain miss.
+    """
+    text = raw.strip()
+    while True:  # "&amp;lt;" is an escape of an escape; each pass shortens the text
+        decoded = _HTML_ENTITY_RE.sub(lambda m: unescape(m.group()), text)
+        if decoded == text:
+            break
+        text = decoded
+    inner = text.strip().strip("`'\"").strip().strip("<>").strip()
+    # Whitespace and angle brackets are legal only inside a quoted local part
+    # (the obsolete <"John Doe"@host> form), so that part is not judged.
+    if not inner or re.search(r"[\s<>]", re.sub(r'"[^"]*"', "", inner)):
+        return None
+    return f"<{inner}>"
+
+
 def _lookup_by_message_id(
     user_id: str,
     message_id: str,
@@ -707,9 +738,14 @@ def _lookup_by_message_id(
     see a message the moment it exists, with no search-index lag, which is
     what makes this the reliable way to confirm a send landed.
     """
-    # Graph stores the RFC 2822 form, angle brackets included; a caller that
-    # dropped them must not be told the message was never here.
-    mid = "<" + message_id.strip().strip("<>") + ">"
+    mid = _normalize_message_id(message_id)
+    if mid is None:
+        return (
+            f'[Error]: internet_message_id "{message_id.strip()[:200]}" is not a single Message-ID. '
+            "Pass one value of the form <id@host> with no spaces, copied from a send receipt or "
+            "outlook_get_email. Nothing was searched, so this says nothing about whether the "
+            "message exists."
+        )
     if folder.strip():
         valid_folder, folder_name = resolve_folder(user_id, folder, account_id, mailbox=mailbox)
         if not valid_folder:
@@ -729,12 +765,22 @@ def _lookup_by_message_id(
         return f"[Error]: {result}"
     messages = result.get("value", [])
     if not messages:
-        return (
-            f"[Info]: No message with Message-ID {mid} {scope}. A just-sent message appears in "
-            "Sent Items only once Exchange has delivered it (usually seconds, occasionally longer): "
-            "if the send receipt is recent, check again shortly. A Message-ID this mailbox has never "
-            "held was not sent from it."
+        # A miss cannot tell "never sent" from "wrong ID", so it never states
+        # the former: an agent verifying a send acts on that sentence.
+        miss = (
+            f"[Info]: No message with Message-ID {mid} {scope}. That is no copy found, not proof "
+            "that nothing was sent: a just-sent message appears in Sent Items only once Exchange "
+            "has delivered it (usually seconds, occasionally longer), so if the send receipt is "
+            "recent, check again shortly rather than re-sending. If you expected a copy, compare "
+            "the Message-ID above with the receipt character for character"
         )
+        miss += ", and repeat the lookup without `folder` to search the whole mailbox." if folder.strip() else "."
+        if "@" not in mid:
+            miss += (
+                ' This value has no "@", so it may not be a Message-ID at all: a Graph message ID '
+                "(the `ID:` of a search result) is read with outlook_get_email."
+            )
+        return miss
     names: dict[str, str] = {}
     lines = [f"[Success]: {len(messages)} copy(ies) of Message-ID {mid}:\n"]
     for msg in messages:
@@ -860,7 +906,10 @@ def outlook_search_emails(
              `Message-ID:` in a send receipt or outlook_get_email, angle
              brackets included). Exact lookup, bypasses every other filter
              except `folder`; the result names the folder each copy is in
-             (Sent Items, Drafts, Inbox).
+             (Sent Items, Drafts, Inbox). Pass the raw <id@host> text: dropped
+             brackets and HTML-escaped ones (&lt; &gt;) are repaired, anything
+             that is not one ID is an error. No copy found is not proof the
+             message was never sent.
         account_id: Microsoft account ID (optional)
         limit: Maximum results per query (default 10, max 25)
         mailbox: Address of a SHARED mailbox to search instead of the signed-in
