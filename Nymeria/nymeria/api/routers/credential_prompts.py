@@ -11,15 +11,20 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from ...core import secrets as nymeria_secrets
 from ...core.accounts import AuthenticatedUser
 from ...core.auth_prompt_coordinator import (
     PendingPrompt,
     get_auth_prompt_coordinator,
 )
-from ...core.credential_tests import CredentialTestResult, test_credential_fields
+from ...core.credential_requests import (
+    CredentialRequestError,
+    close_request,
+    is_oauth,
+    run_request_test,
+    submit_request_fields,
+)
+from ...core.credential_tests import CredentialTestResult
 from ...core.credential_vault import CredentialVaultRepo
-from ...core.event_bus import publish_autonomous_event
 from ...core.oauth_callback_handler import handle_auth_code_callback
 from ..schemas.credentials import CredentialResponse, credential_to_response
 
@@ -97,7 +102,9 @@ def _load_prompt_or_404(prompt_id: str, user: AuthenticatedUser) -> PendingPromp
     prompt = get_auth_prompt_coordinator().get(prompt_id)
     if prompt is None:
         raise HTTPException(status_code=404, detail="Prompt not found or already resolved")
-    if prompt.user_id != user.id and user.role != "admin":
+    # The owning account only, admins included: a request is answered by
+    # the person it was opened for, on this door as on `/auth`.
+    if prompt.user_id != user.id:
         raise HTTPException(status_code=404, detail="Prompt not found or already resolved")
     return prompt
 
@@ -115,7 +122,16 @@ def _load_prompt_by_token_or_404(prompt_id: str, authorization: Optional[str]) -
     token = _extract_bearer_token(authorization)
     prompt = get_auth_prompt_coordinator().verify_prompt_token(prompt_id, token)
     if prompt is None:
-        raise HTTPException(status_code=404, detail="Prompt not found or token expired")
+        # One answer for every dead link (expired, replaced by a newer one,
+        # request already finished or closed), with the way forward.
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "This setup link is no longer valid: it expired, was replaced "
+                "by a newer one, or the request is already closed. Go back to "
+                "your chat with Nymeria and send /auth to get a fresh link."
+            ),
+        )
     return prompt
 
 
@@ -129,7 +145,7 @@ def _bounded_message(value: Optional[str]) -> Optional[str]:
 
 
 def _is_oauth_prompt(prompt: PendingPrompt) -> bool:
-    return str((prompt.metadata or {}).get("mode") or "").startswith("oauth")
+    return is_oauth(prompt)
 
 
 def _reject_if_oauth(prompt: PendingPrompt) -> None:
@@ -144,7 +160,7 @@ def _reject_if_oauth(prompt: PendingPrompt) -> None:
         raise HTTPException(
             status_code=409,
             detail=(
-                "This prompt is an OAuth flow — finish it in your browser "
+                "This prompt is an OAuth flow: finish it in your browser "
                 "(or on the device-login page), not via this endpoint."
             ),
         )
@@ -176,52 +192,17 @@ def _response_from_test(
     )
 
 
-def _public_prompt_metadata(prompt: PendingPrompt) -> dict[str, Any]:
-    """Return a copy of ``prompt.metadata`` safe to send to credential testers.
-
-    Internal-only keys (any key starting with an underscore) are stripped so
-    secrets like ``_oauth_state`` (which holds ``client_secret`` and
-    ``code_verifier`` for the in-flight OAuth flow) never reach loggers or
-    third-party probes.
-    """
-    raw = prompt.metadata or {}
-    return {k: v for k, v in raw.items() if not str(k).startswith("_")}
-
-
 async def _run_prompt_test(
     *,
     prompt: PendingPrompt,
     body: CredentialPromptTestRequest,
     get_settings_fn: Callable[[], Any],
 ) -> CredentialTestResult:
-    metadata = _public_prompt_metadata(prompt)
-    metadata["account_label"] = body.account_label
-    return await test_credential_fields(
-        provider=prompt.provider,
-        kind=str(metadata.get("mode") or "api_key"),
-        metadata=metadata,
+    return await run_request_test(
+        prompt,
         secret_fields=body.secret_fields,
+        account_label=body.account_label,
         settings=get_settings_fn(),
-    )
-
-
-def _publish_cancelled(prompt: PendingPrompt, prompt_id: str, reason: str) -> None:
-    publish_autonomous_event(
-        event_type="auth_prompt_cancelled",
-        thread_id=prompt.thread_id,
-        user_id=prompt.user_id,
-        task_id="",
-        data={"prompt_id": prompt_id, "reason": reason},
-    )
-
-
-def _publish_resolved(prompt: PendingPrompt, prompt_id: str, credential_id: str, status: str) -> None:
-    publish_autonomous_event(
-        event_type="auth_prompt_resolved",
-        thread_id=prompt.thread_id,
-        user_id=prompt.user_id,
-        task_id="",
-        data={"prompt_id": prompt_id, "credential_id": credential_id, "status": status},
     )
 
 
@@ -276,115 +257,42 @@ def _find_credential_by_prompt_id(
     prompt_id: str,
     user: AuthenticatedUser,
 ) -> Any | None:
-    records = repo.list_credentials(
-        owner_user_id=None if user.role == "admin" else user.id,
-        include_disabled=True,
-    )
-    for record in records:
-        metadata = record.metadata or {}
-        if metadata.get("prompt_id") != prompt_id:
-            continue
-        if record.owner_user_id != user.id and user.role != "admin":
-            continue
-        return record
+    # Owner only, as for an open request: an admin has no more claim on
+    # another account's credential request once it has closed.
+    for record in repo.list_credentials(owner_user_id=user.id, include_disabled=True):
+        if (record.metadata or {}).get("prompt_id") == prompt_id and record.owner_user_id == user.id:
+            return record
     return None
 
 
 async def _submit_prompt_impl(
     *,
-    prompt_id: str,
     prompt: PendingPrompt,
     body: CredentialPromptSubmitRequest,
     actor_user_id: str,
-    actor_is_admin: bool,
     repo: CredentialVaultRepo,
     get_settings_fn: Callable[[], Any],
+    via: str,
 ) -> CredentialPromptSubmitResponse:
-    _reject_if_oauth(prompt)
-    coordinator = get_auth_prompt_coordinator()
-    current = repo.get_credential(prompt.credential_id)
-    if current is None:
-        raise HTTPException(status_code=404, detail="Credential not found")
-    if current.owner_user_id != actor_user_id and not actor_is_admin:
-        raise HTTPException(status_code=403, detail="Credential is not owned by this user")
-
+    """Save and test through the one shared path (``/auth set`` takes it
+    too), then shape the HTTP response."""
     try:
-        updated = repo.upsert_credential(
-            credential_id=current.id,
-            owner_type=current.owner_type,
-            owner_user_id=current.owner_user_id,
-            name=current.name,
-            provider=current.provider,
-            kind=current.kind,
-            account_label=(
-                body.account_label
-                if body.account_label is not None
-                else current.account_label
-            ),
-            metadata=current.metadata,
-            scopes=current.scopes,
-            allowed_targets=current.allowed_targets,
-            expires_at=current.expires_at,
-            status="active",
-            secret_fields=body.secret_fields,
-            actor_user_id=actor_user_id,
-        )
-    except (
-        nymeria_secrets.SecretsKeyMissing,
-        nymeria_secrets.SecretsKeyInvalid,
-    ) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    test_result = await _run_prompt_test(
-        prompt=prompt,
-        body=CredentialPromptTestRequest(
+        outcome = await submit_request_fields(
+            prompt,
             secret_fields=body.secret_fields,
             account_label=body.account_label,
-        ),
-        get_settings_fn=get_settings_fn,
+            user_message=_bounded_message(body.user_message),
+            actor_user_id=actor_user_id,
+            repo=repo,
+            settings=get_settings_fn(),
+            via=via,
+        )
+    except CredentialRequestError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    response = _response_from_test(
+        result=outcome.test, attempts=outcome.attempts, credential=outcome.credential
     )
-    repo.mark_tested(
-        updated.id,
-        status="active" if test_result.ok else "invalid",
-        actor_user_id=actor_user_id,
-        details={
-            "ok": test_result.ok,
-            "verified": test_result.verified,
-            "code": test_result.code,
-            "message": test_result.message,
-            **(test_result.metadata or {}),
-        },
-    )
-
-    final_record = repo.get_credential(updated.id)
-    if final_record is None:
-        raise HTTPException(status_code=404, detail=f"Credential {updated.id} not found after save")
-
-    if not test_result.ok:
-        attempts = coordinator.record_attempt(prompt_id, error=test_result.message)
-        return _response_from_test(result=test_result, attempts=attempts, credential=final_record)
-
-    test_status = _test_status(test_result)
-    coordinator.resolve(
-        prompt_id,
-        {
-            "ok": True,
-            "status": "active",
-            "tested": test_result.verified,
-            "test_status": test_status,
-            "test_error": None,
-            "message": test_result.message,
-            "account_label": final_record.account_label,
-            "credential_id": final_record.id,
-            "user_message": _bounded_message(body.user_message),
-        },
-    )
-    _publish_resolved(prompt, prompt_id, final_record.id, "active")
-    return _response_from_test(
-        result=test_result,
-        attempts=prompt.attempts,
-        credential=final_record,
-    ).model_copy(update={"status": "active"})
+    return response.model_copy(update={"status": "active"}) if outcome.ok else response
 
 
 def _metadata_response(prompt: PendingPrompt) -> CredentialPromptMetadataResponse:
@@ -702,13 +610,12 @@ def create_credential_prompts_router(
     ) -> CredentialPromptSubmitResponse:
         prompt = _load_prompt_by_token_or_404(prompt_id, authorization)
         return await _submit_prompt_impl(
-            prompt_id=prompt_id,
             prompt=prompt,
             body=body,
             actor_user_id=prompt.user_id,
-            actor_is_admin=False,
             repo=_repo(get_agent_fn),
             get_settings_fn=get_settings_fn,
+            via="form",
         )
 
     @router.post(
@@ -721,7 +628,7 @@ def create_credential_prompts_router(
         authorization: Optional[str] = Header(None),
     ) -> CredentialPromptAck:
         prompt = _load_prompt_by_token_or_404(prompt_id, authorization)
-        return _resolve_exit(prompt_id, prompt, body)
+        return _resolve_exit(prompt, body, via="form")
 
     @router.post(
         "/connect/credentials/{prompt_id}/cancel",
@@ -733,7 +640,7 @@ def create_credential_prompts_router(
         authorization: Optional[str] = Header(None),
     ) -> CredentialPromptAck:
         prompt = _load_prompt_by_token_or_404(prompt_id, authorization)
-        return _resolve_cancel(prompt_id, prompt, body)
+        return _resolve_cancel(prompt, body, via="form")
 
     @router.post(
         "/credential-prompts/{prompt_id}/test",
@@ -769,7 +676,7 @@ def create_credential_prompts_router(
         repo = _repo(get_agent_fn)
         prompt = get_auth_prompt_coordinator().get(prompt_id)
         if prompt is not None:
-            if prompt.user_id != user.id and user.role != "admin":
+            if prompt.user_id != user.id:
                 raise HTTPException(status_code=404, detail="Prompt not found or already resolved")
             record = repo.get_credential(prompt.credential_id)
             pending_message = (
@@ -799,13 +706,12 @@ def create_credential_prompts_router(
     ) -> CredentialPromptSubmitResponse:
         prompt = _load_prompt_or_404(prompt_id, user)
         return await _submit_prompt_impl(
-            prompt_id=prompt_id,
             prompt=prompt,
             body=body,
             actor_user_id=user.id,
-            actor_is_admin=user.role == "admin",
             repo=_repo(get_agent_fn),
             get_settings_fn=get_settings_fn,
+            via="desktop",
         )
 
     @router.post(
@@ -818,7 +724,7 @@ def create_credential_prompts_router(
         user: AuthenticatedUser = Depends(verify_api_key),
     ) -> CredentialPromptAck:
         prompt = _load_prompt_or_404(prompt_id, user)
-        return _resolve_exit(prompt_id, prompt, body)
+        return _resolve_exit(prompt, body, via="desktop")
 
     @router.post(
         "/credential-prompts/{prompt_id}/cancel",
@@ -830,43 +736,37 @@ def create_credential_prompts_router(
         user: AuthenticatedUser = Depends(verify_api_key),
     ) -> CredentialPromptAck:
         prompt = _load_prompt_or_404(prompt_id, user)
-        return _resolve_cancel(prompt_id, prompt, body)
+        return _resolve_cancel(prompt, body, via="desktop")
 
     return router
 
 
 def _resolve_exit(
-    prompt_id: str,
     prompt: PendingPrompt,
     body: CredentialPromptExitRequest,
+    *,
+    via: str,
 ) -> CredentialPromptAck:
-    resolved = get_auth_prompt_coordinator().resolve(
-        prompt_id,
-        {
-            "ok": False,
-            "status": "user_exited",
-            "last_test_error": body.last_test_error,
-            "user_message": _bounded_message(body.user_message),
-        },
-    )
-    _publish_cancelled(prompt, prompt_id, "user_exited")
-    return CredentialPromptAck(ok=resolved, status="user_exited")
+    # Closing the panel or the form page is "not now", not "no": the request
+    # stays open until it is fulfilled, declined (Cancel, `/auth deny`) or
+    # expires, nothing is announced, and the assistant is not woken. The
+    # user comes back to it with `/auth` from any client.
+    _ = (body, via)
+    return CredentialPromptAck(ok=True, status="open" if prompt is not None else "missing")
 
 
 def _resolve_cancel(
-    prompt_id: str,
     prompt: PendingPrompt,
     body: CredentialPromptCancelRequest | None,
+    *,
+    via: str,
 ) -> CredentialPromptAck:
-    resolved = get_auth_prompt_coordinator().resolve(
-        prompt_id,
-        {
-            "ok": False,
-            "status": "cancelled",
-            "user_message": _bounded_message(body.user_message if body else None),
-        },
+    resolved = close_request(
+        prompt,
+        status="cancelled",
+        via=via,
+        user_message=_bounded_message(body.user_message if body else None),
     )
-    _publish_cancelled(prompt, prompt_id, "cancelled")
     return CredentialPromptAck(ok=resolved, status="cancelled")
 
 

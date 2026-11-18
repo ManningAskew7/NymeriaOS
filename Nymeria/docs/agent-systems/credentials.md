@@ -45,60 +45,224 @@ Fernet and stores the ciphertext. The plaintext is never persisted.
 
 ### 2. Agent-Initiated Setup
 
-The agent calls the `request_credential` tool to create a placeholder
-credential with `status: pending_setup`. The agent never handles actual
-secrets. The user completes setup through an app modal or hosted form:
+The agent calls the `request_credential` tool, which creates a placeholder
+credential with `status: pending_setup` and opens a **credential request**.
+The agent never handles the secret. The request is durable: it is mirrored to
+`data/credential_requests/`, survives an API restart, and stays open for a day
+by default (`timeout_seconds`, 10 minutes to 7 days). Each request has a short
+code (for example `K7Q2`) the user can name in a command.
 
-- Desktop receives the existing `auth_prompt` event and opens the floating
-  `AuthPromptModal`. Mobile currently has the Settings > Connections manager
-  but no global `auth_prompt` modal.
-- Chat bots receive an `auth_prompt` event containing a one-time setup link
-  shaped as `${NYMERIA_PUBLIC_URL}/connect/credentials/{prompt_id}#<token>`.
+A request ends in exactly three ways: the credential is saved, the user
+declines (the panel's Cancel button, `/auth deny`, or refusing consent at an
+OAuth provider), or it expires. Closing the desktop panel or the hosted form,
+switching the desktop to another backend, a wrong key, a failed sign-in (any
+provider error other than `access_denied` included) and an expired link all
+leave it open: `/auth` finds it again from any client.
 
-The prompt token is stored only as a server-side hash, is scoped to one prompt,
-and expires with the prompt. It lives in the URL fragment so normal HTTP
-requests and access logs see only `/connect/credentials/{prompt_id}`. The
-browser form copies the fragment token into an `Authorization: Bearer` header
-when calling the prompt-token API endpoints.
+How the user finishes it depends on where they are:
 
-If `NYMERIA_PUBLIC_URL` is unset, desktop API-key/PAT/form prompts still work
-because the modal uses authenticated `/credential-prompts/*` API calls. Text
-chat surfaces cannot build hosted setup links without a public URL and warn
-users not to paste secrets into chat. OAuth authorization-code prompts also
-need a browser-reachable callback URL unless the agent retries with
-`use_localhost=True`.
+| Surface | What the user gets |
+|---|---|
+| Nymeria Desktop | The `auth_prompt` event opens the floating `AuthPromptModal`, which saves over authenticated `/credential-prompts/*` calls. |
+| Private chat with a bot | The bot posts a one-time setup link shaped `${NYMERIA_PUBLIC_URL}/connect/credentials/{prompt_id}#<token>`, or the exact command to send. |
+| CLI, mobile, API clients, a chat with no link | Nothing is shown. The user sends the `/auth set` command the agent relays. |
+| Shared chat (group, server channel) | Nothing sensitive is produced for it: no link, sign-in address or device code. The user messages Nymeria privately and sends `/auth`. |
 
-**Fire-and-forget tool contract:** `request_credential` returns immediately
-with `status="dispatched"`. The agent does not block waiting for the user and
-no automatic follow-up turn fires when the prompt is submitted, cancelled, or
-swept. The coordinator future still resolves inside the API process so the
-done-callback can cancel any device-code poller, apply a valid `bind_target`,
-restart an MCP connection when needed, and log the result. The user drives the
-next step by saying something like "done" or "try again".
+**The `/auth` commands** finish a request from any surface. They are ordinary
+slash commands, so the harness handles them before any model turn: the value
+goes to the vault and is never sent to the agent or the model provider.
+Agents cannot run them.
 
-For OAuth prompts, ordinary chat messages such as "done" do not resolve or
-cancel the prompt. Authorization-code callbacks and device-code pollers are the
-only success paths. This keeps the backend listening after the user grants
-provider permissions and prevents a premature chat reply from cancelling the
-device-code poller.
+| Command | Does |
+|---|---|
+| `/auth` (or `/auth list`) | Lists your open requests |
+| `/auth show <code>` | Shows one request and issues a fresh link or sign-in step, voiding the previous one |
+| `/auth set <code> <value>` | Saves the value. Several fields: `name=value name2=value2`. For a localhost OAuth sign-in: the address of the page you landed on |
+| `/auth test <code> <value>` | Checks the value against the provider without saving anything |
+| `/auth deny <code>` | Declines the request |
 
-The agent should write a short acknowledgement after dispatching the prompt,
-ask the user to finish the prompt, and ask them to ping the agent when done or
-paste any inline error back into chat.
+Authorization is the caller's account owning the request; the code is only a
+handle. That holds on every door, admins included: `/credential-prompts/*`
+(the status read too, for an open request and a closed one) answers 404 for a
+request another account owns. One
+answer is checked at a time; a second one arriving meanwhile, or after the
+request closed, is refused. The value is checked with the provider first and
+written once, only if the request is still open: a decline that lands during
+the check wins and nothing is saved. A rejected value is reported with a
+short code, never the provider's own words. `/auth set`, `/auth test` and
+`/auth show` are refused in a shared chat, and a value typed there is
+reported as exposed so the user can rotate it.
 
-**Two new optional args on `request_credential`:**
+"Shared" is decided by where text is typed and shown, not by which thread is
+open:
 
-- `instructions` (string, markdown): step-by-step guidance shown in a
-  highlighted callout above the form. Different from `description`, which is
-  the short "what is this" summary. Use `instructions` to tailor steps to the
-  user's context, e.g. "Since you mentioned you're a Resend customer, find
-  your key at resend.com/api-keys, Create new, then paste it below."
+- A command: the desktop, mobile, terminal and API clients are private to
+  their user, and a chat bot says whether its chat is one-to-one
+  (`chat_private` on `POST /commands/execute`). A chat surface that sends no
+  verdict is private only when the thread is recognisably that platform's
+  one-to-one chat; anything else counts as shared.
+- A request opened by the agent: every place the running turn's output is
+  rendered. `/quick ...` and `@thread ...` typed in a group run on another
+  thread but stream back to the group, so they are judged by the group. Each
+  chat door records, for the turn it starts, the thread the request was sent
+  to and the chat message a bot relayed (`core/turn_render.py`); a prompt
+  queued into a running turn adds its own place, and the record ends with
+  the request that put it there (a request waiting behind a running turn
+  keeps its own place for when its turn runs). One shared place makes the
+  turn shared. Telegram chat ids say whether a chat is a group; on every
+  other platform a chat is private only when the thread the bot named for it
+  is that platform's own one-to-one thread, and a platform the server does
+  not know counts as shared. Every chat bound to a thread counts too, a
+  platform's own one-to-one thread included: a channel bound to your DM
+  thread shows what that thread shows, and a non-Telegram bound chat is
+  always treated as shared. In a shared chat the tool result and the event
+  carry no `command_line` either.
+- A turn started by another turn (a callable thread, a sub-agent, a wake-up)
+  records only its own thread and inherits nothing from the turn that called
+  it, so it is judged by its own thread alone. The tool's instruction for that case
+  therefore always says where the command may be sent ("in a private chat
+  with Nymeria or in a Nymeria app, never in a group or channel"); a value
+  typed in a group anyway is refused and reported as exposed by `/auth`
+  itself (backlog #532).
+
+Results of commands that take a secret carry `data.sensitive_input=true` so a
+chat surface can delete the invoking message where the platform allows. So
+does a sibling of such a command given arguments that do not fit it (`/auth
+show K7Q2 <key>`, a mistyped `/auth sett ...`): its error never quotes what
+was typed, and command hooks see the arguments redacted.
+
+**The chat route never runs or relays such a command.** A message sent to
+`POST /chat` or `/chat/sync` that is really a command of a family that takes
+secrets (`/auth`, `/env`, `/provider`, `/settings`) with any argument
+(`/auth set K7Q2 <key>`, `/auth show K7Q2 <key>`, a mistyped subcommand, a
+user alias for one) starts no turn, is written to no thread history and no
+log line, and is answered with a refusal carrying `sensitive_input=true` that
+says to send it as a command. The check reads the message as a person would
+(`core/command_text.py`, one reading shared with the Discord bot's
+recent-messages block and the terminal's history): from the start of every
+line, through mentions (`@thread`, a platform's own mention token), any
+leading commands that pass their tail on (`/quick`, `/done`, `/compact`), the
+`!auth` and `/auth@BotName` spellings on any of them, copied markdown (a
+quote mark, code ticks, emphasis, a bullet), and with look-alike forms folded
+(an entity-encoded `&gt;`, a no-break space, a fullwidth slash, zero-width
+characters). A command's arguments end with its line, so `/auth list` with a
+question written under it is an ordinary message. It is a backstop, not a
+parser: a mistyped root (`/atuh set ...`), a look-alike letter, a command
+behind an ordinary word (`ok: /auth set ...`) or named as an argument of
+another (`/help auth set ...`) is an ordinary message and reaches the model.
+The other way round, a line that merely talks about one of these commands
+(`/auth is broken, can you look?`, a quoted `/env set KEY <value>` example)
+is refused too: it cannot be told from a mistyped one. It is refused rather than run because the chat route
+relays text for callers that were never authorised to run commands (a bot
+relaying a whole channel). In a Discord server, pick `/auth set` from the
+slash-command menu (the reply is visible only to you); in a DM with the bot,
+where there is no menu, type it as a message of its own. WhatsApp and Teams
+chat in-process, not through the HTTP route, and their adapter refuses the
+same way.
+
+The terminal client keeps such a line out of its input history, in the file
+and in the session's own recall, on both of its input paths. It reads a line
+exactly as the chat route does (the same shared reading) and applies the
+same rule: any argument to a command of those four families. A command-shaped
+word the client cannot resolve (a flat alias such as `/auth_set`, or what may
+be the user's own alias) counts too when it has arguments, so a mistyped
+command with arguments is not recalled either; a path or a comment
+(`/etc/hosts ...`, `// ...`) is ordinary text. A key pasted as an ordinary message is still recorded, which is
+why `cli_history` is in the set of data-dir paths the exec sandbox denies to
+spawned commands.
+
+**Link or command.** For non-OAuth kinds the agent picks with the `method`
+argument: `"link"` (hosted form; the value never touches the chat platform,
+needs `NYMERIA_PUBLIC_URL`), `"command"` (works everywhere; the value passes
+through the chat platform and may remain in the user's own message history),
+or `"auto"` (link when a public URL is set, else command). Calling the tool
+again for the same provider in the same thread re-announces the open request
+with the new method instead of creating a second placeholder.
+
+> **Recommended: set `NYMERIA_PUBLIC_URL`.** With a public URL every chat
+> surface gets the hosted form, so a secret is typed straight into Nymeria
+> over HTTPS and never transits Telegram, Discord or any other chat platform.
+> It is also easier: one tap, a real form with field labels and a Test
+> button, and OAuth sign-ins that redirect back by themselves. Without one,
+> chat users fall back to `/auth set`, which keeps the secret away from the
+> model but not from the chat platform. An operator who wants to forbid that
+> fallback can veto `/auth set` with a command hook (see
+> [`hooks.md`](hooks.md)).
+
+**Links are short-lived, requests are not.** A setup link or sign-in step
+lasts 15 minutes. Its token is stored only as a server-side hash, is scoped
+to one request, and lives in the URL fragment so HTTP requests and access
+logs see only `/connect/credentials/{prompt_id}`. `/auth show <code>` issues
+a fresh one for as long as the request is open, and voids the one before it.
+
+**What is on disk.** Each open request is one file holding its id and a
+single encrypted blob (Fernet, `NYMERIA_SECRETS_KEY`). Everything Nymeria
+believes about the request (owner, thread, provider, expiry, the link token's
+hash, pending OAuth state) is read only from that blob, so nothing without
+the key can invent a request or change one. The blob holds no link, sign-in
+address, device code or OAuth client secret (re-read from configuration at
+callback time). Without a secrets key a request lives in memory only and does
+not survive a restart; a record that does not open (a wrong key on one boot,
+a torn or invented file) is left alone and removed once it is older than any
+request can be.
+
+One residue is accepted: the directory is agent-writable, so a genuine record
+copied while its request was open can be written back later. Written back
+after the request closed, the running server refuses it (it remembers closed
+ids for as long as any request can live, seven days); after a restart that
+memory is gone and the copy re-opens the request as it was when copied.
+Written over a request that is still open, an older copy takes effect at the
+next restart and brings back that copy's expiry, target, fields and link
+hash. Either way the request is one the owner really had, only the owner can
+answer it, and it cannot be re-aimed at another account or extended past the
+expiry it once had (backlog #531).
+
+**Tool contract.** `request_credential` returns immediately with
+`status="dispatched"`, the `request_code`, the `method` in effect (`link`,
+`command` or `oauth`), `timeout_seconds` (the request's clamped lifetime),
+`reused` (true when an open request was re-announced), and a `delivery` block
+(`origin`, `shared_space`, `rendered_in_chat`: true, false, or null when it
+depends on the client) plus a `message` worded for the surface.
+`command_line` (the exact `/auth set` line to relay) is present for non-OAuth
+requests and for localhost paste-back sign-ins. It never claims a prompt is
+on screen: nothing confirms delivery.
+
+**The thread is woken with the outcome.** When the user saves the credential
+or explicitly declines, the requesting thread gets one follow-up turn
+(trigger label "Credential Request") carrying the provider, whether the value
+was verified, the credential id, the bind result, the connected account when
+the provider reports something shaped like an email address, and any note the
+user left. Never a secret. A failed provider check or a failed sign-in keeps the request open
+and wakes nobody (the user is told directly and retries); closing the panel
+and a request that simply expires wake nobody either. The outcome is
+announced to the user's clients before the thread is woken, and one request
+wakes its thread at most once (see the replay residue above). The provider's
+own error text is never part of the wake-up. `resume=False` on the tool turns the wake-up
+off for "connect now, use later". `/auth test` lets a user check a value at
+no model cost first.
+
+Resolution effects (cancelling a device-code poller, applying `bind_target`,
+restarting an MCP connection, the wake-up) run when the request resolves,
+whichever process path resolved it.
+
+For OAuth requests, ordinary chat messages such as "done" do not resolve or
+cancel the request. Authorization-code callbacks, device-code pollers and the
+localhost paste-back (`/auth set <code> <address>`) are the only success
+paths.
+
+**Other `request_credential` arguments:**
+
+- `instructions` (string, markdown): step-by-step guidance shown with the
+  request. Different from `description`, which is the short "what is this"
+  summary. Use `instructions` to tailor steps to the user's context, e.g.
+  "Since you mentioned you're a Resend customer, find your key at
+  resend.com/api-keys, Create new, then paste it below."
 - `bind_target` (string `"type:id"`): automatic post-save binding. Currently
   supports `"mcp_server:<id>"` (binds the credential to a specific MCP server
   and force-restarts that server's connection so the next tool call resolves
   the new env value) and `"native_tool:<name>"` (scopes the credential to one
   native tool). Bind failures are non-fatal: the credential still saves and
-  the failure is logged. Validation regex:
+  the outcome the agent is woken with reports the failure. Validation regex:
   `^(mcp_server|native_tool):[A-Za-z0-9_-]{1,64}$`.
 
 ### 3. Auto-Migration at Startup
@@ -352,14 +516,22 @@ Two flows are wired in:
   up the prompt by id, then `hmac.compare_digest` checks the nonce against
   `metadata["_oauth_state"]["state_token_hash"]`. The hash is distinct from
   the hosted-form bearer token so the state value exposed in the browser
-  URL never doubles as a form-access credential.
+  URL never doubles as a form-access credential. A state value is spent by
+  its first callback, whatever the outcome: a second callback with it, or a
+  link that `/auth show` has since replaced, is refused. A failed exchange
+  leaves the request open and `/auth show <code>` issues a new link.
 - **Device code** (`mode="oauth_device"`, RFC 8628). Used when the agent
   passes `flow="device_code"` or when `NYMERIA_PUBLIC_URL` is unset and the
   provider supports device-flow (currently Microsoft Outlook). The tool POSTs
   to the device-authorization endpoint, emits a short `user_code` and
   `verification_uri`, and spawns a background poller against the token URI.
   When the user finishes the sign-in on any device, the poller resolves the
-  same coordinator future the auth-code callback would resolve. The poll
+  same request the auth-code callback would resolve. A device code lives as
+  long as the provider says (`expires_in`), not the 15 minutes of a link.
+  One that runs out before the user acts, or a provider error, ends that
+  sign-in step only: the request stays open and `/auth show <code>` starts a
+  new one, which stops the polling of the one before it. Refusing consent at
+  the provider declines the request. The poll
   task lives in a module-level registry (`oauth_device_flow._POLL_TASKS`),
   not on `PendingPrompt.metadata`, because `asyncio.Task` is not JSON
   serialisable.
@@ -367,9 +539,13 @@ Two flows are wired in:
 When `NYMERIA_PUBLIC_URL` is not configured and the provider does not
 support device-code, the tool returns `status="missing_public_url"` without
 emitting a prompt. The agent can retry with `use_localhost=True` after
-confirming with the user; that path is only safe when the user's browser is
-on the same machine as Nymeria (or reaches it through a tunnel on the same
-port). The redirect is `http://localhost:<port>/connect/credentials/oauth/callback`,
+confirming with the user. A browser on the same machine as Nymeria (or one
+reaching it through a tunnel on the same port) completes the redirect by
+itself. A remote user approves, lands on a localhost page that does not
+load, and sends that page's full address with `/auth set <code> <address>`:
+the harness reads the one-time code and state from it and finishes the
+exchange (the address is single-use and bound to that request by its state
+nonce). The redirect is `http://localhost:<port>/connect/credentials/oauth/callback`,
 where the port is the one the browser reaches: in Docker the host side of the
 API's port mapping (`NYMERIA_PUBLISHED_API_PORT`, which every compose file
 Nymeria ships sets), otherwise `API_PORT`. An OAuth client that pins redirect URIs must
@@ -608,14 +784,14 @@ on the REST/admin surfaces.
 | `/credential-prompts/{prompt_id}/test` | POST | Test fields for an active desktop prompt |
 | `/credential-prompts/{prompt_id}/status` | GET | Check whether an active or recently resolved desktop prompt is pending, active, invalid, disabled, or missing |
 | `/credential-prompts/{prompt_id}/submit` | POST | Save fields for an active desktop prompt |
-| `/credential-prompts/{prompt_id}/exit` | POST | Close a desktop prompt with an optional note |
-| `/credential-prompts/{prompt_id}/cancel` | POST | Cancel a desktop prompt with an optional note |
+| `/credential-prompts/{prompt_id}/exit` | POST | The panel was closed: acknowledges with `status="open"` and changes nothing (the request stays open) |
+| `/credential-prompts/{prompt_id}/cancel` | POST | Decline the request (closes it and wakes the requesting thread) |
 | `/connect/credentials/{prompt_id}` | GET | Hosted credential form shell for chat-bot links |
 | `/connect/credentials/{prompt_id}/prompt` | GET | Prompt-token metadata endpoint |
 | `/connect/credentials/{prompt_id}/test` | POST | Prompt-token provider test endpoint |
 | `/connect/credentials/{prompt_id}/submit` | POST | Prompt-token save endpoint |
-| `/connect/credentials/{prompt_id}/exit` | POST | Prompt-token close endpoint |
-| `/connect/credentials/{prompt_id}/cancel` | POST | Prompt-token cancel endpoint |
+| `/connect/credentials/{prompt_id}/exit` | POST | Prompt-token twin of exit (request stays open) |
+| `/connect/credentials/{prompt_id}/cancel` | POST | Prompt-token decline endpoint |
 | `/connect/credentials/oauth/callback` | GET | Static OAuth authorization-code redirect target. Unpacks `prompt_id` + nonce from `state`, verifies the nonce, exchanges the code, writes the vault, resolves the pending prompt, and renders a success/failure HTML page. |
 
 Writes accept `secret_fields` as plaintext. Responses only return metadata
@@ -678,8 +854,12 @@ Using the Todoist tool as an example:
   abruptly, but production deployments must configure the key.
 - `NYMERIA_PUBLIC_URL` must point at the browser-reachable HTTPS API origin
   for credential setup links in chat bots and for OAuth authorization-code
-  redirects. Localhost HTTP is acceptable only for local development (the
-  agent must opt-in with `use_localhost=True` for OAuth). Outlook prompts
+  redirects. Setting it is recommended for any instance used from a chat
+  app (see "Agent-Initiated Setup"). Without it non-OAuth requests fall back
+  to `/auth set`, and an authorization-code sign-in needs
+  `use_localhost=True`: a user whose browser is on the Nymeria machine signs
+  in directly, a remote user pastes the landing page address back with
+  `/auth set <code> <address>`. Outlook prompts
   auto-degrade to device-code when no public URL is configured; Google
   providers do not, because they require a "Limited Input Device" client
   type that the v1 setup does not register.
@@ -716,7 +896,9 @@ Full details in [`accounts.md`](accounts.md).
 | File | Role |
 |------|------|
 | `nymeria/core/credential_vault.py` | Vault repo, schema, encrypt/decrypt, reference resolution, migrations |
-| `nymeria/core/auth_prompt_coordinator.py` | In-process prompt futures, one-time prompt tokens, and prompt lookup |
+| `nymeria/core/auth_prompt_coordinator.py` | Durable registry of open credential requests: codes, one-time link tokens, lookup, expiry |
+| `nymeria/core/credential_requests.py` | What a request means: surface detection and honest delivery, the one save path, link and sign-in re-issue, resolution effects, the wake-up |
+| `nymeria/core/command_executor_auth.py` | The `/auth` command family |
 | `nymeria/core/credential_tests.py` | Provider test registry and redacted probe helpers |
 | `nymeria/core/llm_credentials.py` | LLM provider credential resolution from the vault |
 | `nymeria/core/mcp_auth_bridge.py` | Gmail MCP OAuth-token export and cleanup bridge |
@@ -743,6 +925,7 @@ Full details in [`accounts.md`](accounts.md).
 | `nymeria-desktop/src/lib/types/index.ts` and mobile counterpart | Credential and auth-prompt frontend types |
 | `tests/test_credential_vault.py` | Vault unit tests |
 | `tests/test_credential_prompt_flow.py` | Prompt flow integration tests |
+| `tests/test_credential_requests.py` | Requests off the desktop: durability, shared-chat withholding, `/auth`, the wake-up, OAuth after a restart |
 | `tests/test_credential_tests.py` | Provider test registry tests |
 | `tests/test_credential_registry.py` | Spec-registry integrity and status-helper tests |
 | `tests/test_auth_manager.py` | Agent tool tests including `auth_test` |

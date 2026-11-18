@@ -44,6 +44,7 @@ class FakeAPI:
         actor=None,
         surface=None,
         user_id=None,
+        chat_private=None,
     ):
         self.command_calls.append(
             {
@@ -53,6 +54,7 @@ class FakeAPI:
                 "actor": actor,
                 "surface": surface,
                 "user_id": user_id,
+                "chat_private": chat_private,
             }
         )
         return self.command_result
@@ -395,6 +397,7 @@ def test_dm_slash_command_is_forwarded_to_backend():
             "actor": "user",
             "surface": "slack",
             "user_id": "user-1",
+            "chat_private": True,
         }
     ]
     # The command was handled by the backend registry, not the agent.
@@ -569,3 +572,13 @@ def test_slack_command_result_rewrite_covers_usage_and_spares_paths():
     # Backticked file paths keep their slash: the first segment continues
     # with "/" rather than ending at whitespace or the closing backtick.
     assert "`/opt/nymeria/api.log`" in text
+
+
+def test_slack_markdown_leaves_a_link_exactly_as_written():
+    """A one-time credential link is random url-safe text: `__` and `~~`
+    inside it are part of the address, not emphasis."""
+    link = "https://nymeria.example/connect/credentials/a__b__c#tok~~en~~x__y__z"
+
+    rendered = slack_markdown(f"__Open__ this: {link} then **reply**")
+
+    assert rendered == f"*Open* this: {link} then *reply*"

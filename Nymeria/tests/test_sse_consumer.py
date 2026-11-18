@@ -160,7 +160,8 @@ def test_format_auth_prompt_message_with_link():
             "display_name": "GitHub",
             "connect_url": "https://nymeria.example.test/connect/credentials/p#tok",
             "expires_at": "2026-05-20T12:00:00+00:00",
-        }
+        },
+        private=True,
     )
     assert "Credential setup requested for GitHub" in message
     assert "https://nymeria.example.test/connect/credentials/p#tok" in message
@@ -169,7 +170,7 @@ def test_format_auth_prompt_message_with_link():
 
 def test_format_auth_prompt_message_without_public_url():
     message = format_auth_prompt_message(
-        {"type": "auth_prompt", "provider": "todoist"}
+        {"type": "auth_prompt", "provider": "todoist"}, private=True
     )
     assert "NYMERIA_PUBLIC_URL" in message
     assert "Do not paste secrets into chat" in message
@@ -183,7 +184,8 @@ def test_format_auth_prompt_message_oauth_auth_code():
             "display_name": "Google Calendar",
             "auth_url": "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y",
             "timeout_seconds": 180,
-        }
+        },
+        private=True,
     )
     assert "Sign in to Google Calendar" in message
     assert "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y" in message
@@ -198,7 +200,8 @@ def test_format_auth_prompt_message_oauth_auth_code_missing_url():
             "mode": "oauth",
             "display_name": "Google Calendar",
             "auth_url": "",
-        }
+        },
+        private=True,
     )
     assert "did not provide an authorization URL" in message
 
@@ -212,7 +215,8 @@ def test_format_auth_prompt_message_oauth_device_code():
             "user_code": "ABCD-1234",
             "verification_uri": "https://microsoft.com/devicelogin",
             "expires_in": 900,
-        }
+        },
+        private=True,
     )
     assert "To connect Microsoft Outlook" in message
     assert "https://microsoft.com/devicelogin" in message
@@ -230,7 +234,8 @@ def test_format_auth_prompt_message_oauth_device_prefers_verification_uri_comple
             "verification_uri": "https://microsoft.com/devicelogin",
             "verification_uri_complete": "https://microsoft.com/devicelogin?code=ABCD-1234",
             "expires_in": 600,
-        }
+        },
+        private=True,
     )
     assert "https://microsoft.com/devicelogin?code=ABCD-1234" in message
     assert "https://microsoft.com/devicelogin " not in message
@@ -244,7 +249,8 @@ def test_format_auth_prompt_message_oauth_device_missing_fields():
             "display_name": "Microsoft Outlook",
             "user_code": "",
             "verification_uri": "",
-        }
+        },
+        private=True,
     )
     assert "did not provide a user code" in message
 

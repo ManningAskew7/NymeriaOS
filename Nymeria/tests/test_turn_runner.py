@@ -639,3 +639,103 @@ async def test_slow_queuer_sink_bounds_fanout_but_preserves_receipt_and_error(mo
     assert events[2]["position"] == 1
     assert events[3]["content"] == "7"
     assert events[-1]["code"] == "restored"
+
+
+@pytest.mark.asyncio
+async def test_where_a_turn_is_shown_follows_the_turn_not_the_latest_request():
+    """`@work ...` typed in a group runs on `work` and streams back to the
+    group. A prompt the owner's desktop app queues into that turn must not
+    make it look private, and nothing is remembered once the turn ends."""
+    from nymeria.core.credential_requests import resolve_origin
+    from nymeria.core.turn_render import turn_render_targets
+    from nymeria.core.turn_runner import AsyncTurnSink, TurnSpec, start_turn
+    from tests.test_turn_stream_buffer import _FakeAgent
+
+    release = asyncio.Event()
+    holding = asyncio.Event()
+
+    def shared_now() -> bool:
+        return resolve_origin("work", targets=turn_render_targets("work")).shared_space
+
+    class Agent(_FakeAgent):
+        async def astream(self, message, **kwargs):
+            if message == "from the desktop":
+                yield {"type": "prompt_queued", "position": 1}
+                return
+            kwargs["_on_turn_started"]()
+            holding.set()
+            yield {"type": "response", "content": "working"}
+            await release.wait()
+
+    agent = Agent()
+    assert turn_render_targets("work") == ()
+    held = start_turn(agent, TurnSpec(
+        "connect my GitHub", "work", "alice", stream_thread_id="telegram_-100777",
+        platform_origin={"platform": "telegram", "channel_id": "-100777", "message_id": "9", "kind": "message"},
+    ), AsyncTurnSink())
+    await asyncio.wait_for(holding.wait(), 5)
+    assert shared_now() is True
+
+    queued = start_turn(agent, TurnSpec("from the desktop", "work", "alice"), AsyncTurnSink())
+    await asyncio.wait_for(queued, 5)
+    assert shared_now() is True
+    assert len(turn_render_targets("work")) == 2
+
+    release.set()
+    await asyncio.wait_for(held, 5)
+    assert turn_render_targets("work") == ()
+    assert shared_now() is False
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_never_held_the_turn_leaves_the_holders_record_alone():
+    """A queued request ends long before the turn it joined does."""
+    from nymeria.core.turn_render import begin_turn_render, end_turn_render, render_target, turn_render_targets
+    from nymeria.core.turn_runner import AsyncTurnSink, TurnSpec, start_turn
+    from tests.test_turn_stream_buffer import _FakeAgent
+
+    class Queuer(_FakeAgent):
+        async def astream(self, message, **kwargs):
+            yield {"type": "prompt_queued", "position": 1}
+
+    group = render_target("discord_9_222", {"platform": "discord", "channel_id": "222"})
+    token = begin_turn_render("work", group)
+    try:
+        await asyncio.wait_for(
+            start_turn(Queuer(), TurnSpec("later", "work", "alice"), AsyncTurnSink()), 5
+        )
+        assert turn_render_targets("work") == (group, render_target("work"))
+    finally:
+        end_turn_render("work", token)
+
+
+def test_each_request_keeps_its_own_place_on_record_for_as_long_as_it_lives():
+    """A request that waits behind a running turn (the sync route cannot
+    tell waiting from holding) must still be on record when its own turn
+    runs; a prompt queued into a turn lives and dies with that turn."""
+    from nymeria.core.turn_render import (
+        begin_turn_render,
+        end_turn_render,
+        enter_turn_render,
+        join_turn_render,
+        render_target,
+        turn_render_targets,
+    )
+
+    desktop = render_target("work")
+    group = render_target("discord_9_222", {"platform": "discord", "channel_id": "222"})
+    private = render_target("telegram_4242", {"platform": "telegram", "channel_id": "4242"})
+
+    join_turn_render("work", group)
+    assert turn_render_targets("work") == ()  # no turn on record: nothing to join
+
+    holder = begin_turn_render("work", desktop)
+    join_turn_render("work", group)
+    waiter = enter_turn_render("work", private)
+    assert turn_render_targets("work") == (desktop, group, private)
+
+    end_turn_render("work", holder)
+    assert turn_render_targets("work") == (private,)
+
+    end_turn_render("work", waiter)
+    assert turn_render_targets("work") == ()

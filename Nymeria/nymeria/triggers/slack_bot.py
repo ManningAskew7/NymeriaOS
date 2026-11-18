@@ -27,10 +27,11 @@ from .bot_helpers import (
     forward_backend_command,
     http_error_detail,
     safe_id as _safe_id,
+    scrub_sensitive_message,
     unlinked_sender_notice,
 )
 from .message_splitter import split_slack_message as split_message
-from .sse_consumer import consume_chat_stream_with_recovery
+from .sse_consumer import consume_chat_stream_with_recovery, format_auth_prompt_message
 from ..core.service_health import HEARTBEAT_INTERVAL_SECONDS, write_service_heartbeat
 
 try:  # pragma: no cover - exercised through import-guard tests/mocks.
@@ -105,6 +106,26 @@ def strip_bot_mention(text: str, bot_user_id: Optional[str]) -> str:
     return re.sub(rf"<@{re.escape(bot_user_id)}>\s*", "", text).strip()
 
 
+_SLACK_LINK_RE = re.compile(r"<((?:https?://|mailto:|tel:)[^<>|]*)(?:\|([^<>]*))?>")
+
+
+def slack_typed_text(text: str) -> str:
+    """Undo Slack's transport encoding: the text as the user typed it.
+
+    Slack delivers message text with ``&``, ``<`` and ``>`` as HTML entities
+    and wraps whatever it auto-linked (``<https://x>``,
+    ``<mailto:a@b.c|a@b.c>``). A command's arguments must reach the backend
+    as typed: a credential sent with ``!auth set`` is saved byte for byte.
+    """
+    typed = _SLACK_LINK_RE.sub(
+        lambda m: m.group(1) if m.group(2) is None else m.group(2), text
+    )
+    return html.unescape(typed)
+
+
+_URL_IN_TEXT = re.compile(r"(https?://\S+)")
+
+
 def slack_markdown(text: str) -> str:
     """Render plain Markdown-ish text safely for Slack mrkdwn.
 
@@ -115,10 +136,14 @@ def slack_markdown(text: str) -> str:
     if not text:
         return ""
     escaped = html.escape(str(text), quote=False)
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"*\1*", escaped)
-    escaped = re.sub(r"__(.+?)__", r"*\1*", escaped)
-    escaped = re.sub(r"~~(.+?)~~", r"~\1~", escaped)
-    return escaped
+    # Links are left exactly as written: a one-time credential link is random
+    # url-safe text, where `__` and `~~` are ordinary characters.
+    parts = _URL_IN_TEXT.split(escaped)
+    for index in range(0, len(parts), 2):
+        part = re.sub(r"\*\*(.+?)\*\*", r"*\1*", parts[index])
+        part = re.sub(r"__(.+?)__", r"*\1*", part)
+        parts[index] = re.sub(r"~~(.+?)~~", r"~\1~", part)
+    return "".join(parts)
 
 
 def _event_text(event: Mapping[str, Any]) -> str:
@@ -434,10 +459,11 @@ class NymeriaSlackBot:
 
             handled = await forward_backend_command(
                 self.api,
-                stripped_text,
+                slack_typed_text(stripped_text),
                 thread_id=thread_id,
                 user_id=user_id,
                 surface="slack",
+                chat_private=is_dm,
                 send=send_command_result,
                 logger=logger,
             )
@@ -465,6 +491,7 @@ class NymeriaSlackBot:
             target=target,
             attachments=attachments or None,
             origin_message_id=ts,
+            private=is_dm,
         )
 
     def _resolve_thread_id(
@@ -726,8 +753,9 @@ class NymeriaSlackBot:
         target: SlackReplyTarget,
         attachments: Optional[List[Dict[str, Any]]] = None,
         origin_message_id: str = "",
+        private: bool = False,
     ) -> None:
-        handler = _SlackStreamHandler(self, target)
+        handler = _SlackStreamHandler(self, target, private=private)
         try:
             # Dropped-turn recovery (#88): a mid-turn drop re-attaches and
             # delivers the tail; only pre-turn failures raise into the sync
@@ -764,6 +792,9 @@ class NymeriaSlackBot:
                     force_unsupported_attachments=bool(attachments),
                 )
                 response = str(data.get("response") or "")
+                if data.get("sensitive_input"):
+                    # Slack lets a bot delete only its own messages.
+                    response = await scrub_sensitive_message(response, None, logger=logger)
                 tool_count = data.get("tool_call_count") or 0
                 if tool_count:
                     response += f"\n\n_Tool calls: {tool_count}_"
@@ -819,9 +850,13 @@ class NymeriaSlackBot:
 class _SlackStreamHandler:
     """Render Nymeria SSE events into Slack messages."""
 
-    def __init__(self, bot: NymeriaSlackBot, target: SlackReplyTarget) -> None:
+    def __init__(
+        self, bot: NymeriaSlackBot, target: SlackReplyTarget, *, private: bool = False
+    ) -> None:
         self._bot = bot
         self._target = target
+        # True only for a DM with the bot; a channel or group DM is shared.
+        self._private = private
         self._buffer = ""
         self._done = False
 
@@ -899,6 +934,15 @@ class _SlackStreamHandler:
 
     async def on_workspace_artifact(self, path: str) -> None:
         await self._bot._send_workspace_attachment(self._target, path)
+
+    async def on_auth_prompt(self, event: Dict[str, Any]) -> None:
+        # "!" because Slack's client swallows a message that leads with "/".
+        await self._bot._send_text(
+            self._target,
+            format_auth_prompt_message(
+                event, private=self._private, command_prefix="!"
+            ),
+        )
 
     async def on_error(self, content: str) -> None:
         await self._bot._send_text(self._target, f"Sorry, I encountered an error: {content}")

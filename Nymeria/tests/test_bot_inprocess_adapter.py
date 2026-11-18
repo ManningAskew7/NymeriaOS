@@ -552,6 +552,19 @@ def test_execute_command_honors_explicit_surface_and_admin_role(monkeypatch):
     assert ctx.is_admin is True
 
 
+@pytest.mark.parametrize("verdict", [True, False, None])
+def test_execute_command_hands_on_the_bots_verdict_on_the_chat(monkeypatch, verdict):
+    """Teams and WhatsApp know a one-to-one chat from a group; the command
+    service decides what may be shown from that verdict."""
+    api, _agent = _make_adapter(origin="teams")
+    service = _patch_command_service(monkeypatch, None)
+
+    _run(api.execute_command("/auth show K7Q2", thread_id="t1", user_id="u1", chat_private=verdict))
+
+    ctx, _command, _backend = service.calls[0]
+    assert ctx.chat_private is verdict
+
+
 def test_execute_command_unknown_user_raises_injected_error(monkeypatch):
     api, agent = _make_adapter()
     agent.accounts_repo.user = None
@@ -637,3 +650,105 @@ def test_chat_sync_releases_slot_at_turn_end():
         data = _run(api.chat("hi", "t1", "u1"))
         assert data["response"] == "the-response"
     assert get_interactive_turn_gate().active == 0
+
+
+# --- the chat door's secret-command refusal ----------------------------------
+
+_TYPED_SECRET = "sk-live-do-not-leak-7731"
+
+
+def _refusing_adapter():
+    """Adapter whose agent fails the test if a turn is ever started."""
+    events: list[dict] = []
+    api, agent = _make_adapter(origin="teams", events=events)
+    turns: list[str] = []
+
+    async def _astream(message, *, thread_id, user_id):
+        turns.append(message)
+        yield "never"
+
+    def _chat(message, *, thread_id, user_id):
+        turns.append(message)
+        return "never"
+
+    agent.astream = _astream
+    agent.chat = _chat
+    return api, events, turns
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"/auth set K7Q2 {_TYPED_SECRET}",
+        f"/quick /auth set K7Q2 {_TYPED_SECRET}",
+        f"/done /auth test K7Q2 {_TYPED_SECRET}",
+    ],
+)
+def test_a_secret_carrying_command_never_becomes_a_turn_on_either_door(message, caplog):
+    """WhatsApp and Teams chat through this adapter, not POST /chat, so it
+    is their chat door: the line must not reach the model, the other
+    clients' message feed, or a log."""
+    api, events, turns = _refusing_adapter()
+
+    with caplog.at_level(logging.DEBUG):
+        chunks = _run(_collect(api.chat_stream(message, "t1", "u1")))
+        sync = _run(api.chat(message, "t1", "u1"))
+
+    assert turns == []
+    assert events == []
+    assert [chunk["type"] for chunk in chunks] == ["response", "done"]
+    reply = chunks[0]
+    assert reply["sensitive_input"] is True
+    assert reply["level"] == "error"
+    assert "`/auth " in reply["content"]
+    assert "not passed to the assistant" in reply["content"]
+    assert sync["sensitive_input"] is True
+    assert sync["tool_call_count"] == 0
+    assert sync["response"] == reply["content"]
+    assert _TYPED_SECRET not in reply["content"]
+    assert _TYPED_SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("message", ["hi", "/auth", "/help", "/quick what is 2+2"])
+def test_messages_without_a_secret_still_run_through_the_adapter(message):
+    api, agent = _make_adapter()
+
+    chunks = _run(_collect(api.chat_stream(message, "t1", "u1")))
+    sync = _run(api.chat(message, "t1", "u1"))
+
+    assert chunks[:-1] == ["a", "b"]
+    assert "sensitive_input" not in chunks[-1]
+    assert sync == {"response": "the-response", "thread_id": "t1", "tool_call_count": 3}
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+def test_an_adapter_turn_records_where_it_is_shown_and_forgets_it_after(door):
+    """Every chat door says where its turn is shown, so a tool can ask the
+    turn instead of guessing from the thread."""
+    from nymeria.core.turn_render import turn_render_targets
+
+    api, agent = _make_adapter(origin="teams")
+    during: list[tuple] = []
+
+    async def astream(message, **kwargs):
+        during.append(turn_render_targets(kwargs["thread_id"]))
+        yield {"type": "response", "content": "ok"}
+
+    def chat(message, **kwargs):
+        during.append(turn_render_targets(kwargs["thread_id"]))
+        return "ok"
+
+    agent.astream = astream
+    agent.chat = chat
+
+    async def run() -> None:
+        if door == "sync":
+            await api.chat("hello", "teams_ten_19:abc", "u1")
+        else:
+            async for _ in api.chat_stream("hello", "teams_ten_19:abc", "u1"):
+                pass
+
+    _run(run())
+
+    assert [(t.thread_id, t.platform) for t in during[0]] == [("teams_ten_19:abc", "teams")]
+    assert turn_render_targets("teams_ten_19:abc") == ()

@@ -155,6 +155,11 @@ def _is_redacted(definition: "CommandDefinition") -> bool:
     return any(getattr(p, "no_echo", False) for p in (definition.params or ()))
 
 
+# Public name for the same question asked outside the hook seam (the
+# dispatcher's ``sensitive_input`` stamp).
+command_carries_secret = _is_redacted
+
+
 def _build_context(
     ctx: "CommandContext",
     definition: "CommandDefinition",
@@ -234,8 +239,14 @@ async def fire_command_submit(
     ctx: "CommandContext",
     definition: "CommandDefinition",
     parsed: "ParsedCommand",
+    *,
+    redact: bool = False,
 ) -> CommandHookOutcome:
     """Fire COMMAND_SUBMIT for one dispatch; apply the reduced decision.
+
+    ``redact`` forces the redacted view for a command that takes no secret
+    itself but may be holding one (the dispatcher's call: a sibling of a
+    secret-taking command whose arguments do not fit it).
 
     Returns a :class:`CommandHookOutcome`: ``denied`` short-circuits the
     dispatch with a ready error result; ``parsed`` (when set) replaces the
@@ -250,7 +261,7 @@ async def fire_command_submit(
         has_observe = registry.has_observe(HookEvent.COMMAND_SUBMIT)
         if not has_mutating and not has_observe:
             return _NOOP
-        redacted = _is_redacted(definition)
+        redacted = redact or _is_redacted(definition)
         hook_ctx = _build_context(ctx, definition, parsed, redacted=redacted)
 
         from .hooks.base import PreToolOutcome

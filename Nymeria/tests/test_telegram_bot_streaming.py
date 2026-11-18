@@ -597,6 +597,7 @@ def test_telegram_thread_command_uses_backend_command_service():
             "actor": "user",
             "surface": "telegram",
             "user_id": "user-1",
+            "chat_private": True,
         }
     ]
     assert [msg.text for msg in fake_bot.messages] == ["backend result for /thread"]
@@ -646,6 +647,7 @@ def test_telegram_global_tool_command_uses_backend_command_service():
             "actor": "user",
             "surface": "telegram",
             "user_id": "user-1",
+            "chat_private": True,
         }
     ]
     assert [msg.text for msg in fake_bot.messages] == [

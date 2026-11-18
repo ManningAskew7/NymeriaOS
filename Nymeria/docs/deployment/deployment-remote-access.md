@@ -65,6 +65,17 @@ For other chat platforms see [telegram-bot.md](../chat-apps/telegram-bot.md), [d
 
 ### When bots alone aren't enough
 
+- **Connecting services.** When the assistant needs an API key or a sign-in
+  (Gmail, Todoist, a search key), a public URL is recommended alongside the
+  bot, for security and for ease. With `NYMERIA_PUBLIC_URL` set, the bot
+  posts a one-time link to a private Nymeria page: the secret is typed
+  straight into your own server over HTTPS, never into the chat app, and
+  OAuth sign-ins redirect back and finish by themselves. Without one it
+  still works: you send the value with `/auth set <code> <value>`, which the
+  harness intercepts before any model turn, so the assistant and its model
+  provider never see it. But the chat platform does, and the message may
+  stay in your chat history. Any of the three paths below provides the URL.
+  Details: [credentials.md](../agent-systems/credentials.md).
 - You want the full web/desktop UI with live streaming tool output.
 - You want to upload large files or images beyond what the chat app allows.
 - You want a shareable URL for demos or collaboration.

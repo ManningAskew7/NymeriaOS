@@ -27,6 +27,7 @@ import httpx
 from ..config import get_settings
 from ..config.secret_keys import is_secret_setting_key
 from .command_executor_aliases import AliasCommandsMixin
+from .command_executor_auth import AuthCommandsMixin
 from .command_executor_browser import BrowserCommandsMixin
 from .command_executor_claude_code import ClaudeCodeCommandsMixin
 from .command_executor_cliproxy import CliproxyCommandsMixin
@@ -193,6 +194,11 @@ class CommandContext:
     # fires when it is set. Default False so bots, GUIs, agents, and older
     # clients keep the pre-#110 wire behavior byte-for-byte.
     supports_forms: bool = False
+    # Chat surfaces only: the bot's own answer to "is the chat this was typed
+    # in private to the caller?" (DM or ephemeral interaction = True, group or
+    # channel = False). None = the caller did not say; credential-handling
+    # commands then fall back to classifying the thread id.
+    chat_private: bool | None = None
 
     @property
     def effective_actor(self) -> CommandActor:
@@ -3836,10 +3842,78 @@ class CommandService:
         result = await self._execute_unbudgeted(
             ctx, raw_command, api=api, gate_thread=gate_thread
         )
+        if self.secret_command_name(ctx, raw_command) is not None:
+            # Stamped at the one exit for the same reason as the budget: an
+            # error result drops its handler data, and a refusal (a gate, a
+            # bind error) is exactly when a typed secret is still sitting in
+            # the user's message. Surfaces scrub that message where the
+            # platform lets them, and must never log the arguments.
+            result = dataclasses.replace(
+                result, data={**(result.data or {}), "sensitive_input": True}
+            )
         markdown = _truncate(result.markdown, limit=output_budget(ctx.effective_surface))
         if markdown is result.markdown:
             return result
         return dataclasses.replace(result, markdown=markdown)
+
+    def _in_secret_family(self, definition: CommandDefinition) -> bool:
+        """Does any command sharing this one's root take a secret (``/auth
+        show`` beside ``/auth set``)? A value meant for the sibling can land
+        on any member of the family."""
+        from .command_hooks import command_carries_secret
+
+        root = definition.path[0]
+        return any(
+            other.path[0] == root and command_carries_secret(other)
+            for other in self._commands.values()
+        )
+
+    def _misplaced_secret_risk(
+        self, definition: CommandDefinition, parsed: ParsedCommand
+    ) -> bool:
+        """True when a command that takes no secret itself, but belongs to a
+        family that does, was given input it has no place for (``/auth sett
+        K7Q2 <key>``, ``/auth show K7Q2 <key>``): what does not fit may be a
+        credential meant for the sibling."""
+        from .command_hooks import command_carries_secret
+
+        if command_carries_secret(definition) or not self._in_secret_family(definition):
+            return False
+        if definition.params is None:
+            return bool(parsed.rest.strip())
+        _, bind_error = bind_args(definition.params, parsed.args, parsed.rest)
+        return bind_error is not None and bind_error.stray
+
+    def secret_command_name(
+        self, ctx: CommandContext, raw_command: str, *, family: bool = False
+    ) -> str | None:
+        """The command this line resolves to, as the user would type it
+        (``/auth set``), when its arguments may be a credential; None
+        otherwise.
+
+        True for a command that takes a secret (a ``no_echo`` param, or a
+        secret step rail) and for a sibling in its family whose arguments do
+        not bind. ``family=True`` is the stricter question the chat door
+        asks: ANY argument to ANY command of such a family, since a message
+        that is really one of these commands must never become a model
+        turn, whichever member it names."""
+        from .command_hooks import command_carries_secret
+
+        try:
+            parsed = self._parse_for_registry(self._expand_user_alias(ctx, raw_command))
+            definition = parsed.definition
+            if definition is None:
+                return None
+            name = "/" + " ".join(definition.path)
+            if command_carries_secret(definition):
+                return name
+            if family:
+                secret = bool(parsed.rest.strip()) and self._in_secret_family(definition)
+            else:
+                secret = self._misplaced_secret_risk(definition, parsed)
+            return name if secret else None
+        except Exception:  # noqa: BLE001 - a stamp must never fail a command
+            return None
 
     async def _execute_unbudgeted(
         self,
@@ -4041,7 +4115,13 @@ class CommandService:
         # every post-seam exit via apply_hook_notes.
         from .command_hooks import apply_hook_notes, fire_command_submit
 
-        hook_outcome = await fire_command_submit(ctx, definition, parsed)
+        # A sibling of a secret-taking command given arguments that do not
+        # fit it may be holding the secret: hooks get the redacted view, and
+        # the bind error below does not quote what was typed.
+        misplaced_secret = self._misplaced_secret_risk(definition, parsed)
+        hook_outcome = await fire_command_submit(
+            ctx, definition, parsed, redact=misplaced_secret
+        )
         if hook_outcome.denied is not None:
             return hook_outcome.denied
         if hook_outcome.parsed is not None:
@@ -4071,6 +4151,7 @@ class CommandService:
             is_admin=ctx.is_admin,
             service=self,
             surface=ctx.effective_surface,
+            chat_private=ctx.chat_private,
         )
 
         method_name = "_cmd_" + "_".join(definition.path)
@@ -4123,6 +4204,14 @@ class CommandService:
                     problem = (
                         bind_error.problem if bind_error else "Invalid arguments."
                     )
+                    if (
+                        bind_error is not None
+                        and bind_error.stray
+                        and self._in_secret_family(definition)
+                    ):
+                        # Never quote back a token the command has no place
+                        # for in a family that takes secrets: it may be one.
+                        problem = "Those arguments do not fit this command."
                     # A stray word on a family root is usually a mistyped
                     # subcommand: layer the Tier 1 guidance (did-you-mean,
                     # valid list) on top of the strict-extras error so the
@@ -4645,6 +4734,7 @@ class _CommandExecutor(
     ProviderSetupCommandsMixin,
     CliproxyCommandsMixin,
     AliasCommandsMixin,
+    AuthCommandsMixin,
     BrowserCommandsMixin,
     ClaudeCodeCommandsMixin,
     SchedulerCommandsMixin,
@@ -4660,6 +4750,7 @@ class _CommandExecutor(
         is_admin: bool | None = None,
         service: "CommandService | None" = None,
         surface: str | None = None,
+        chat_private: bool | None = None,
     ):
         self.api = api
         self.thread_id = thread_id or ""
@@ -4680,6 +4771,8 @@ class _CommandExecutor(
         # The context's effective surface, for _command_offerable's
         # blocked_surfaces axis (None = unknown, treated as unblocked).
         self.surface = surface
+        # The calling chat surface's own privacy verdict (CommandContext).
+        self.chat_private = chat_private
         # The service that dispatched this request (None when a test builds
         # the executor directly; _usage_error then falls back to the process
         # default registry).

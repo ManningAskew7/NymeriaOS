@@ -655,7 +655,7 @@ subscribers using the same `client_id` can suppress their own echoes.
 | `trigger_id` | string | No | - | Trigger row ID for `trigger_override=="trigger"` calls. Surfaced on `task_started` and `task_completed` for frontend/bot classification. |
 | `trigger_name` | string | No | - | Human-readable trigger name for `trigger_override=="trigger"` calls. Surfaced on `task_started` and `task_completed`. |
 | `source_occurrence` | string | No | - | Opaque key (max 64 chars) for the one run this turn stands for: the TODO scheduler sends the occurrence's due time as an ISO instant, a polled trigger fire its fire time. Honoured only with `is_self_invoke=true`, a `source` of `ticker` or `trigger`, and a `source_id`; ignored otherwise. When such a turn fails before the model returns a response, its prompt is replaced in history by one compact missed-run record, and consecutive repeat attempts with the same key update that record (see `agent-systems/user-todo-management.md`, "Missed-run records in thread history"). |
-| `platform_origin` | object | No | - | Chat-bot provenance for the turn: `{platform, channel_id, message_id, kind}` (`kind` is `message` or `reaction`). Lets the `react` tool target the originating platform message and arms per-turn reply suppression; `kind="reaction"` also appends the react-tool guidance block to the prompt. Honored only when the authenticated caller is an admin or an admin acting-as (the bots and worker use the service token); silently ignored otherwise. A request without an honored origin clears the thread's recorded origin at turn start, so `react` only ever targets the current turn's message. Set by the Discord/Telegram bots; other callers omit it. |
+| `platform_origin` | object | No | - | Chat-bot provenance for the turn: `{platform, channel_id, message_id, kind}` (`kind` is `message` or `reaction`). Lets the `react` tool target the originating platform message and arms per-turn reply suppression; `kind="reaction"` also appends the react-tool guidance block to the prompt. Honored only when the authenticated caller is an admin or an admin acting-as (the bots and worker use the service token); silently ignored otherwise. A request without an honored origin clears the thread's recorded origin when it ARRIVES (a prompt queued behind a running turn included), so `react` targets the latest message. That registry is therefore not what says where a turn is shown: each chat door records that per turn (the thread the request named plus this origin, `core/turn_render.py`), which is what `request_credential` reads. Set by the Discord, Telegram, Slack and Twitch bots; other callers omit it. |
 | `supports_reclaim_offers` | bool | No | `false` | Declares that this client renders a `fallback_hold_reclaimed` OFFER (see the turn-stream event table). Only a human's turn from a chat bot (judged by its `platform_origin`) or from a declaring client spends a held thread's one revert offer; every other turn leaves it pending. The CLI sends it. |
 
 Messages can start with a thread mention to route the turn to another thread:
@@ -868,13 +868,17 @@ Authorization: Bearer <token>
 {
   "response": "Hello! How can I help?",
   "thread_id": "abc123",
-  "suppress_reply": false
+  "suppress_reply": false,
+  "sensitive_input": false
 }
 ```
 
 `suppress_reply` is `true` when the turn ran the `react` tool with
 `suppress_reply=true` (only for requests that sent `platform_origin`); the
-calling bot should post no reply text.
+calling bot should post no reply text. `sensitive_input` is `true` only
+when the message was refused as a secret-carrying command (see
+`data.sensitive_input` under Commands): no turn ran, and the caller should
+scrub the user's message where it can.
 
 ---
 
@@ -1571,9 +1575,9 @@ Returns the callable thread tools actually available from that caller thread aft
 | `response_refused` | The provider ended the response with a refusal (Anthropic `stop_reason: refusal` / OpenAI `finish_reason: content_filter`). `produced_output: false` means it fired before any text or tool call (the model emitted at most a thinking block). `swapped: true` means the refusal-swap discarded the refused response and is re-running on the next fallback model (a `provider_fallback` with `reason: refusal` follows); `swapped: false` means the notice/rewind path handles it: the backend attaches a visible note to the otherwise empty message. Refusals are often phrasing-sensitive and intermittent, so rephrasing and retrying usually resolves them. | `produced_output`, `output_tokens`, `model`, `swapped` |
 | `turn_rewound` | A pre-output refusal was rewound server-side: the backend removed the refused exchange from the checkpoint (refusals tend to repeat until the refused turn is reset), so the thread is back at the end of the previous turn. Fires ONLY when the refused exchange produced nothing besides the refusal: its user prompt(s) (a queued-prompt batch rewinds as one run, `prompt` joins the batch texts) followed directly by the refused message. An exchange that ran tools or delivered earlier output is never rewound (side effects already happened); it keeps the visible in-message note, which the stream also delivers as a trailing `response` chunk so live surfaces are not silent. Controlled clients should truncate their local transcript from `to_message_id` (the removed run's FIRST user-message anchor) and restore `prompt` to the composer, without auto-resending; clients without a composer (chat bots) deliver `content` as the turn's reply text. Follows `response_refused` (which stays pure telemetry). On a rewind failure this event is not emitted and the note-plus-response-chunk fallback applies. | `reason` (`refusal`), `removed`, `to_message_id`, `prompt`, `model`, `content` |
 | `hook_activity` | A meaningful mutate-plane lifecycle-hook run (a deny/modify/inject or a fault); ephemeral live line only, nothing persisted. Only emitted while hooks are enabled and a mutate hook did something; the durable record is `GET /hooks/executions`. | `name`, `event`, `status`, `detail`, optional `tool_name` |
-| `auth_prompt` | Credential setup prompt from `request_credential`; desktop opens the modal and chat bots render the secure setup link | `prompt_id`, `credential_id`, `provider`, `display_name`, `mode`, `fields`, `timeout_seconds`, optional `expires_at`, optional `connect_url`, `connect_url_required`, `connect_url_error`, optional OAuth fields such as `flow`, `auth_url`, `user_code`, `verification_uri`, `scopes` |
-| `auth_prompt_resolved` | Credential prompt completed. Desktop keeps OAuth prompts open long enough to show success; non-OAuth prompts normally close from the submit action | `prompt_id`, `credential_id`, `status`, optional `message`, `email`, `name` |
-| `auth_prompt_cancelled` | Credential prompt ended without an active credential, including user cancel, OAuth denial, expiry, or provider error | `prompt_id`, `reason`, optional `message` |
+| `auth_prompt` | A credential request was opened or re-announced by `request_credential`. Desktop opens the modal; chat bots render the setup link or the command to send, and nothing sensitive when `shared_space` is true. Dedupe on `prompt_id` + `announce_id` | `prompt_id`, `credential_id`, `provider`, `display_name`, `mode`, `fields`, `request_code`, `announce_id`, `capture` (`link` or `command`, non-OAuth), `command_line` (already spelled for the origin surface; non-OAuth requests and localhost paste-back sign-ins only), `shared_space`, `resume`, `expires_at` (the REQUEST's expiry), `link_expires_at` and `timeout_seconds` (the link or sign-in step's life), optional `connect_url` (null for command capture, with no public URL, or in a shared space), `connect_url_required`, `connect_url_error`, optional OAuth fields such as `flow`, `auth_url`, `user_code`, `verification_uri`, `scopes` (the sign-in step fields are absent when `shared_space` is true; `instructions` then says to send `/auth show <code>` privately) |
+| `auth_prompt_resolved` | Credential request completed. Desktop keeps OAuth prompts open long enough to show success; non-OAuth prompts normally close from the submit action. A bot skips its confirmation line when `via` is `command` and `resolved_in_thread` is its own chat (the command's reply already said it) | `prompt_id`, `credential_id`, `status`, `provider`, `display_name`, `request_code`, `verified`, `via` (`form`, `command`, `oauth`, `desktop`), `resolved_in_thread`, `resume`, optional `message`, `email`, `name` |
+| `auth_prompt_cancelled` | Credential request declined or expired, or one sign-in step ended while the request stays open. `request_open` tells which: `false` with `reason` `cancelled` (Cancel button), `denied` (`/auth deny`, or consent refused at the provider), `expired`, or `error` (the request can no longer be completed); `true` with `reason` `link_expired` (the link or device code ran out) or `sign_in_failed` (the provider rejected the attempt), in which case a surface drops the stale step and offers `/auth show <code>`. Closing the panel publishes nothing | `prompt_id`, `reason`, `request_open`, `provider`, `display_name`, `request_code`, `via`, `resolved_in_thread`, `resume` (true only when the requesting thread is being woken), optional `message`; with `request_open: true` also `event_id` (one per ended step, so a surface that receives a copy twice renders it once) |
 | `ui_prompt` | Interactive HTML form from the `ui_prompt` tool; the agent blocks until it resolves. The desktop app renders the agent-authored HTML in a sandboxed iframe modal (`sandbox="allow-scripts"`, null origin, a `default-src 'none'` CSP so no network request leaves the frame, all assets inlined) and POSTs the user's answer to `POST /ui-prompts/{prompt_id}/result` with `{"status": "submitted"\|"cancelled", "values": {...}}` (owner or admin; the first resolve wins, later POSTs get `delivered: false`). Other clients ignore the event and the tool times out | `prompt_id`, `title`, `html`, `timeout_seconds` (the effective wait: the tool's requested value clamped to 15-600 and capped just below the server's `tool_timeout`, so the countdown always matches the real deadline), `expires_at` |
 | `ui_prompt_result` | A `ui_prompt` was resolved: a client answered or dismissed it, or the backend closed it (tool timeout, thread abort or turn cancellation, orphan sweep); every client retracts its copy of the modal. Deliberately never carries the submitted values | `prompt_id`, `status` (`submitted`/`cancelled` from a client resolve; `timeout`/`aborted`/`turn_cancelled`/`swept` from backend closures) |
 | `hook_approval` | A `require_approval` hook is holding a tool call for the user's decision (resolve via `POST /hooks/approvals/{record_id}/resolve`, the tool-call card buttons, `/hook approve\|deny`, or the Telegram/Discord buttons); no answer by `expires_at` denies the call | `record_id`, `tool_call_id`, `tool_name`, `tool_args_preview`, `prompt`, `hook_id`, `hook_name`, `is_autonomous`, `created_at`, `expires_at` |
@@ -1710,7 +1714,8 @@ them unavailable to agents. Non-admin users do not see admin-only commands.
         "aliases": [],
         "description": "Which tools to list (default: enabled)",
         "no_echo": false,
-        "label": "enabled|optional|core|<category>|<group>|<service>"
+        "label": "enabled|optional|core|<category>|<group>|<service>",
+        "verbatim": false
       },
       {
         "name": "all",
@@ -1724,7 +1729,8 @@ them unavailable to agents. Non-admin users do not see admin-only commands.
         "aliases": [],
         "description": "With optional or integrations: every tool instead of the index",
         "no_echo": false,
-        "label": null
+        "label": null,
+        "verbatim": false
       }
     ]
   }
@@ -1751,6 +1757,7 @@ the strict zero-argument declaration. Each entry:
 | `aliases` | alternate spellings, e.g. `-y` for `--yes` |
 | `description` | short human copy, feeds help cards and consumers |
 | `no_echo` | validation errors never echo the rejected value (secret-adjacent params) |
+| `verbatim` | `rest` only: the tail is taken byte for byte from the raw input (a credential), with no quote handling or option scanning; a client building the command line must append the value unquoted |
 | `label` | display override for usage strings and error copy (advertised form when it differs from the enforced one) |
 
 For schema'd commands the `usage` string is GENERATED from `params` and
@@ -1807,6 +1814,15 @@ is rescued into a generated picker (below) instead of the usage error;
 agents never rescue regardless of the flag, and extras, typos, and invalid
 values stay errors for every caller.
 
+`chat_private` (optional boolean) is a chat bot's own verdict on where the
+command was typed: `true` for a one-to-one chat, `false` for a group or
+channel. Commands that must not show or accept a secret in front of other
+people (`/auth show`, `/auth set`, `/auth test`) trust it over the thread
+id. A chat bot should always send it: when it is absent on a chat surface,
+the chat counts as private only if the thread is recognisably that
+platform's one-to-one chat, and as shared otherwise (no thread, a named
+thread, another platform's thread). Non-chat surfaces are private regardless.
+
 **Response:**
 
 ```json
@@ -1818,6 +1834,25 @@ values stay errors for every caller.
   "data": null
 }
 ```
+
+**`data.sensitive_input`.** When the invoked command declares a `no_echo`
+argument (`/auth set`, `/auth test`, `/env set`, `/provider set`), the
+result carries `data.sensitive_input: true`, on refusals and failures too
+(a mistyped subcommand such as `/auth sett ...` included). The invoking
+message may hold a credential: a chat surface should delete it where the
+platform allows and must not log the command's arguments.
+
+The chat routes carry the same flag. A message sent to `POST /chat` or
+`POST /chat/sync` that is really a command of one of those families with any
+argument is refused: no turn runs, nothing is written to thread history or
+the log, and the reply (one `response` frame with `level: "error"` and
+`sensitive_input: true`, then `done`; on the sync route
+`sensitive_input: true` in the body) says to send it as a command. The check
+looks from the start of every line (a command's arguments end with its
+line), through mentions, leading commands that pass their tail on (`/quick`,
+`/done`), the `!cmd` and `/cmd@Bot` spellings and copied markdown; it is a
+best-effort backstop (a mistyped root is an ordinary message). The chat routes never run it. Full
+rule: `agent-systems/credentials.md`.
 
 **Result levels (2026-08-03; one producer 2026-08-04).** Handlers author
 a typed outcome: `level` is one of `info` (a readout: lists, status

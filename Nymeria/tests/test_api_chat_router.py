@@ -225,6 +225,7 @@ def test_chat_sync_uses_authenticated_user_not_body_user_id(
         "thread_id": "thread-sync",
         "tool_call_count": 2,
         "suppress_reply": False,
+        "sensitive_input": False,
     }
     assert agent.chat_calls == [
         {
@@ -1717,3 +1718,349 @@ def test_errored_first_turn_still_leaves_a_metadata_row(tmp_path, api_client_bui
     )
     assert clean.thread_metadata_manager.auto_title_calls == [("bob", "clean-first", "hello")]
     assert clean.thread_metadata_manager.ensure_thread_calls == []
+
+
+# ---------------------------------------------------------------------------
+# A command that carries a secret never becomes a turn
+# ---------------------------------------------------------------------------
+
+_TYPED_SECRET = "sk-live-do-not-leak-7731"
+
+
+def _post_chat(client, headers, door: str, message: str, thread_id: str) -> dict[str, Any]:
+    """Send ``message`` through one chat door; return the reply as
+    ``{"content", "sensitive_input", "level"}`` whichever door it was."""
+    payload = {"message": message, "thread_id": thread_id}
+    if door == "sync":
+        response = client.post("/chat/sync", headers=headers, json=payload)
+        assert response.status_code == 200
+        data = response.json()
+        return {
+            "content": data["response"],
+            "sensitive_input": data["sensitive_input"],
+            "frames": 1,
+        }
+    with client.stream("POST", "/chat", headers=headers, json=payload) as response:
+        body = "".join(response.iter_text())
+    assert response.status_code == 200
+    events = _sse_events(body)
+    replies = [e for e in events if e["type"] == "response"]
+    assert [e["type"] for e in events] == ["response", "done"], events
+    return {
+        "content": replies[0]["content"],
+        "sensitive_input": replies[0].get("sensitive_input", False),
+        "frames": len(replies),
+        "level": replies[0]["level"],
+    }
+
+
+def _assert_no_turn_ran(agent) -> None:
+    assert agent.astream_calls == []
+    assert agent.chat_calls == []
+
+
+def _assert_no_turn(agent) -> None:
+    _assert_no_turn_ran(agent)
+    assert agent.thread_metadata_manager.threads == {}
+    assert agent.thread_metadata_manager.auto_title_calls == []
+    assert _user_hooks(agent) == []
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"/auth set K7Q2 {_TYPED_SECRET}",
+        f"  /AUTH SET K7Q2 {_TYPED_SECRET}",
+        f"/auth test K7Q2 {_TYPED_SECRET}",
+        # A mistyped subcommand still has the secret in it.
+        f"/auth sett K7Q2 {_TYPED_SECRET}",
+        # The prompt of a wrapper runs as a turn too, split on any
+        # whitespace exactly as the wrapper's own intercept splits it.
+        f"/quick /auth set K7Q2 {_TYPED_SECRET}",
+        f"/done /auth set K7Q2 {_TYPED_SECRET}",
+        f"/quick\t/auth set K7Q2 {_TYPED_SECRET}",
+        f"/quick\n/auth set K7Q2 {_TYPED_SECRET}",
+        f"/done\t/auth set K7Q2 {_TYPED_SECRET}",
+        f"/quick /done /auth set K7Q2 {_TYPED_SECRET}",
+        # A value handed to the wrong member of the family is still a value.
+        f"/auth show K7Q2 {_TYPED_SECRET}",
+        f"/auth deny K7Q2 {_TYPED_SECRET}",
+        f"/auth K7Q2 {_TYPED_SECRET}",
+        # Any argument to any command of the family: nothing here is worth
+        # a model turn, and what follows the code could be anything.
+        "/auth show K7Q2",
+        # A chat app's own spelling of the command.
+        f"/auth@NymeriaBot set K7Q2 {_TYPED_SECRET}",
+        f"!auth set K7Q2 {_TYPED_SECRET}",
+        # The same spellings on the wrapper in front of it.
+        f"/quick@NymeriaBot /auth set K7Q2 {_TYPED_SECRET}",
+        f"/done@NymeriaBot /auth set K7Q2 {_TYPED_SECRET}",
+        f"!quick /auth set K7Q2 {_TYPED_SECRET}",
+        f"!quick !auth set K7Q2 {_TYPED_SECRET}",
+        # A thread mention between the wrapper and the command, and one that
+        # names no thread (so nothing was dispatched before the check).
+        f"/quick @work /auth set K7Q2 {_TYPED_SECRET}",
+        f"@no-such-thread-here /auth set K7Q2 {_TYPED_SECRET}",
+        # Other commands that hand their tail on to the model.
+        f"/compact /auth set K7Q2 {_TYPED_SECRET}",
+        f"/resume /auth set K7Q2 {_TYPED_SECRET}",
+        # Spaces and characters a keyboard, a phone or a paste puts there.
+        f"/auth\u00a0set K7Q2 {_TYPED_SECRET}",
+        f"/auth\u3000set K7Q2 {_TYPED_SECRET}",
+        f"\u200b/auth set K7Q2 {_TYPED_SECRET}",
+        f"\uff0fauth set K7Q2 {_TYPED_SECRET}",
+        # Copied with the markdown the instruction was shown in.
+        f"`/auth set K7Q2 {_TYPED_SECRET}`",
+        f"`/auth` set K7Q2 {_TYPED_SECRET}",
+        f"> /auth set K7Q2 {_TYPED_SECRET}",
+        # On a later line: under the line a relay adds to name the sender,
+        # or under a sentence of the person's own.
+        f"[Message from Alice]\n/auth set K7Q2 {_TYPED_SECRET}",
+        f"[Message from Alice]\n`/auth set K7Q2 {_TYPED_SECRET}`",
+        f"here is the key you asked for\n\n/auth set K7Q2 {_TYPED_SECRET}",
+        # However far down: there is no line after which nobody looks.
+        "x\n" * 300 + f"/auth set K7Q2 {_TYPED_SECRET}",
+        # More of what a chat app or a paste puts in front of a command.
+        f"- /auth set K7Q2 {_TYPED_SECRET}",
+        f"**/auth set K7Q2 {_TYPED_SECRET}**",
+        f"||/auth set K7Q2 {_TYPED_SECRET}||",
+        f'"/auth set K7Q2 {_TYPED_SECRET}"',
+        f"\\/auth set K7Q2 {_TYPED_SECRET}",
+        f"<@123456789> /auth set K7Q2 {_TYPED_SECRET}",
+        f"<at>Nymeria Bot</at> /auth set K7Q2 {_TYPED_SECRET}",
+        f"&gt; !auth set K7Q2 {_TYPED_SECRET}",
+        f"@a @b @c @d @e @f @g @h @i /auth set K7Q2 {_TYPED_SECRET}",
+    ],
+)
+def test_a_secret_carrying_command_sent_as_chat_is_refused_not_run(
+    tmp_path: Path, api_client_builder, caplog, door, message
+):
+    """The chat door runs model turns. A line that is really `/auth set
+    CODE <key>` must not become one: no turn, no thread, no title, no hook,
+    and the key in no log line or reply."""
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+    agent._thread_locks.busy_responses = [True, True]  # /done would arm a hook
+
+    with caplog.at_level("DEBUG"):
+        reply = _post_chat(client, api_client_builder.auth(token), door, message, "caller-1")
+
+    _assert_no_turn(agent)
+    assert reply["sensitive_input"] is True
+    assert "not passed to the assistant" in reply["content"]
+    assert "`/auth" in reply["content"]
+    assert _TYPED_SECRET not in reply["content"]
+    assert _TYPED_SECRET not in caplog.text
+    assert "K7Q2" not in caplog.text
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "/auth",  # lists requests elsewhere; here it is just text
+        "/auth list",
+        "/tools list core",
+        "!important: read this",
+        "how do I use /auth set K7Q2 with my key?",
+        "auth set K7Q2 some words",
+        "/done check the tests",
+        # Leading tokens that are walked past and lead nowhere.
+        "/home/alice/notes.txt summarise this file",
+        "> a quoted line, then my question",
+        "`pip install` fails, why?",
+        "/help auth set",
+        "two lines\nand /auth set K7Q2 in the middle of the second",
+        # A command's arguments end with its line: what is written under it
+        # is the person talking.
+        "/env show\nwhat does this output mean?",
+        "/auth list\nthanks",
+        "/tools list\n/auth list\nwhich is which?",
+    ],
+)
+def test_messages_without_a_secret_still_run_as_turns(
+    tmp_path: Path, api_client_builder, door, message
+):
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    payload = {"message": message, "thread_id": "caller-1"}
+    if door == "sync":
+        response = client.post("/chat/sync", headers=api_client_builder.auth(token), json=payload)
+        assert response.json()["sensitive_input"] is False
+        assert len(agent.chat_calls) == 1
+    else:
+        with client.stream(
+            "POST", "/chat", headers=api_client_builder.auth(token), json=payload
+        ) as response:
+            body = "".join(response.iter_text())
+        assert all("sensitive_input" not in e for e in _sse_events(body))
+        assert len(agent.astream_calls) == 1
+
+
+def test_an_alias_for_a_secret_carrying_command_is_refused_too(tmp_path, api_client_builder):
+    from nymeria.core.user_aliases import get_user_aliases_repo
+
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+    get_user_aliases_repo().create_alias(
+        user_id="alice",
+        name="key",
+        command_id="auth set",
+        tokens=("auth", "set"),
+        author_actor="user",
+    )
+
+    reply = _post_chat(
+        client, api_client_builder.auth(token), "stream", f"/key K7Q2 {_TYPED_SECRET}", "caller-1"
+    )
+
+    _assert_no_turn(agent)
+    assert reply["sensitive_input"] is True
+    assert "`/auth set`" in reply["content"]
+
+
+@pytest.mark.parametrize(
+    ("origin", "warned"),
+    [
+        # `/quick ...` or `@thread ...` typed in a group runs elsewhere, but
+        # the line was typed where the bot relayed it from.
+        ({"platform": "telegram", "channel_id": "-100777", "message_id": "9"}, True),
+        ({"platform": "telegram", "channel_id": "4242", "message_id": "9"}, False),
+        # No other platform's chat id says whether it is one-to-one.
+        ({"platform": "discord", "channel_id": "222", "message_id": "9"}, True),
+        (None, False),
+    ],
+)
+def test_the_refusal_judges_exposure_by_the_chat_the_line_was_typed_in(origin, warned):
+    from nymeria.api.routers.chat import _secret_command_refusal
+
+    user = SimpleNamespace(id="alice", role="user", via_act_as=True)
+    refusal = _secret_command_refusal(
+        f"/auth set K7Q2 {_TYPED_SECRET}",
+        user=user,
+        thread_id="caller-1",
+        platform_origin=SimpleNamespace(**origin) if origin else None,
+    )
+    assert refusal is not None
+    assert ("Treat it as exposed" in refusal) is warned
+
+
+@pytest.mark.parametrize(
+    ("thread_id", "warned"),
+    [
+        ("discord_111_222", True),  # a server channel: everyone saw it
+        ("telegram_-100777", True),
+        ("discord_dm_333", False),
+        ("telegram_4242", False),
+        ("caller-1", False),
+    ],
+)
+def test_the_refusal_says_the_value_is_exposed_only_in_a_shared_chat(thread_id, warned):
+    from nymeria.api.routers.chat import _secret_command_refusal
+
+    user = SimpleNamespace(id="alice", role="user", via_act_as=False)
+    refusal = _secret_command_refusal(
+        f"/auth set K7Q2 {_TYPED_SECRET}", user=user, thread_id=thread_id
+    )
+    assert refusal is not None
+    assert ("Treat it as exposed" in refusal) is warned
+    assert _TYPED_SECRET not in refusal
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+@pytest.mark.parametrize(
+    ("typed_in", "dispatched_to", "warned"),
+    [
+        # `@work /auth set ...` typed in a server channel: the room saw it,
+        # whatever the thread it names looks like.
+        ("discord_111_222", "work", True),
+        # Typed privately at a thread that is itself a shared chat: nobody
+        # else saw the line.
+        ("caller-1", "discord_111_222", False),
+    ],
+)
+def test_a_dispatched_secret_command_is_judged_by_where_it_was_typed(
+    tmp_path: Path, api_client_builder, monkeypatch, door, typed_in, dispatched_to, warned
+):
+    import nymeria.api.routers.chat as chat_mod
+    from nymeria.core.mention import MentionTarget
+
+    line = f"/auth set K7Q2 {_TYPED_SECRET}"
+
+    def _resolve(message, **_kwargs):
+        if not message.startswith("@"):
+            return None
+        return MentionTarget(
+            thread_id=dispatched_to, title="Target", reference="target", message=line
+        )
+
+    monkeypatch.setattr(chat_mod, "resolve_thread_mention", _resolve)
+    client, agent, _ = _chat_client(tmp_path, api_client_builder)
+    # A bot relays for its users: only such a caller can reach a shared chat.
+    agent.accounts_repo.create_user("bot", "bot@example.com", "Bot", role="admin")
+    headers = api_client_builder.auth(
+        agent.accounts_repo.issue_token("bot"), **{"X-Nymeria-Act-As": "alice"}
+    )
+
+    reply = _post_chat(client, headers, door, f"@target {line}", typed_in)
+
+    _assert_no_turn_ran(agent)
+    assert "not passed to the assistant" in reply["content"]
+    assert ("Treat it as exposed" in reply["content"]) is warned
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+def test_a_dispatched_turn_is_recorded_as_shown_where_it_was_typed(
+    tmp_path: Path, api_client_builder, monkeypatch, door
+):
+    """`@work ...` typed in a server channel runs on `work` and is answered
+    in the channel. While that turn runs, a tool asking "who can read this
+    turn?" must get the channel's answer; afterwards nothing is remembered."""
+    import nymeria.api.routers.chat as chat_mod
+    from nymeria.core.credential_requests import resolve_origin
+    from nymeria.core.mention import MentionTarget
+    from nymeria.core.turn_render import turn_render_targets
+
+    def shared(thread_id: str) -> bool:
+        return resolve_origin(thread_id, targets=turn_render_targets(thread_id)).shared_space
+
+    during: list[bool] = []
+
+    class Agent(FakeChatAgent):
+        def chat(self, message: str, **kwargs: Any) -> str:
+            during.append(shared(kwargs["thread_id"]))
+            return super().chat(message, **kwargs)
+
+        async def astream(self, message: str, **kwargs: Any):
+            kwargs["_on_turn_started"]()
+            during.append(shared(kwargs["thread_id"]))
+            yield {"type": "response", "content": "stream response"}
+
+    monkeypatch.setattr(
+        chat_mod,
+        "resolve_thread_mention",
+        lambda message, **_kwargs: MentionTarget(
+            thread_id="work", title="Work", reference="work", message="hello"
+        )
+        if message.startswith("@")
+        else None,
+    )
+    agent = Agent(tmp_path)
+    client, _ = api_client_builder.authenticated_client(
+        agent, api_client_builder.settings(tmp_path), user_id="alice"
+    )
+    agent.accounts_repo.create_user("bot", "bot@example.com", "Bot", role="admin")
+    headers = api_client_builder.auth(
+        agent.accounts_repo.issue_token("bot"), **{"X-Nymeria-Act-As": "alice"}
+    )
+    payload = {"message": "@work hello", "thread_id": "discord_111_222"}
+
+    assert shared("work") is False
+    if door == "sync":
+        assert client.post("/chat/sync", headers=headers, json=payload).status_code == 200
+    else:
+        with client.stream("POST", "/chat", headers=headers, json=payload) as response:
+            "".join(response.iter_text())
+        assert response.status_code == 200
+
+    assert during == [True]
+    assert turn_render_targets("work") == ()

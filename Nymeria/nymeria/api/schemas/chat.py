@@ -195,3 +195,11 @@ class ChatResponse(BaseModel):
             "ever set for requests that carried a platform_origin."
         ),
     )
+    sensitive_input: bool = Field(
+        default=False,
+        description=(
+            "True when the message was refused because it was a command "
+            "carrying a secret. No turn ran; a surface should scrub the "
+            "user's message where the platform lets it and must not log it."
+        ),
+    )

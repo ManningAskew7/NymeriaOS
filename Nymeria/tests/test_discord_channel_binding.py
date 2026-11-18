@@ -208,6 +208,9 @@ class _Interaction:
     def text(self) -> str:
         return "\n".join(str(r["content"]) for r in self.replies)
 
+    async def delete_original_response(self) -> None:
+        return None
+
 
 # --- B1, B2: inbound routing --------------------------------------------------
 

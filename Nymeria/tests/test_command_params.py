@@ -243,6 +243,38 @@ def test_rest_param_tolerates_apostrophes() -> None:
     assert bound.get("title") == "Bob's plan"
 
 
+_VERBATIM = (
+    CommandParam("code", required=True),
+    CommandParam("secret", kind="rest", required=True, no_echo=True, verbatim=True),
+)
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        'lone"quote',
+        "it's 'quoted' \"twice\"",
+        "--looks-like-an-option",
+        '{"key": "a  b", "n": 1}',
+        "back\\slash and  two spaces",
+    ],
+)
+def test_verbatim_rest_hands_the_tail_over_untouched(secret: str) -> None:
+    """Every one of these is changed, refused or echoed by the tokenizing
+    path a plain rest param takes."""
+    bound, error = _bind(_VERBATIM, f"K7Q2   {secret}  ")
+    assert error is None and bound is not None
+    assert bound.get("code") == "K7Q2"
+    assert bound.get("secret") == secret
+
+
+def test_verbatim_rest_still_requires_its_leading_words_and_a_value() -> None:
+    _, no_value = _bind(_VERBATIM, "K7Q2")
+    assert no_value is not None and no_value.missing and no_value.param == "secret"
+    _, nothing = _bind(_VERBATIM, "   ")
+    assert nothing is not None and nothing.missing and nothing.param == "code"
+
+
 def test_error_copy_prefers_the_display_label() -> None:
     params = (
         CommandParam("id_or_title", kind="rest", required=True, label="id-or-title"),
@@ -403,6 +435,18 @@ def test_generated_usage_always_starts_with_the_path() -> None:
             (CommandParam("id", required=True, default="x"),),
             "never applied",
         ),
+        ((CommandParam("secret", verbatim=True),), "trailing rest param only"),
+        (
+            (
+                CommandParam("limit", kind="option", type="int"),
+                CommandParam("secret", kind="rest", verbatim=True),
+            ),
+            "located by counting words",
+        ),
+        (
+            (CommandParam("code"), CommandParam("secret", kind="rest", verbatim=True)),
+            "located by counting words",
+        ),
     ],
 )
 def test_validate_params_rejects(params: tuple[CommandParam, ...], fragment: str) -> None:
@@ -447,6 +491,7 @@ def test_register_generates_usage_and_validates_at_declaration() -> None:
             "description": "",
             "no_echo": False,
             "label": None,
+            "verbatim": False,
         }
     ]
 

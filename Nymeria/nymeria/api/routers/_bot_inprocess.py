@@ -35,6 +35,7 @@ from ...core.command_service import (
     CommandContext,
     get_command_service,
 )
+from ...core.turn_render import RenderTarget, end_turn_render, enter_turn_render, render_target
 from ...core.interactive_admission import (
     InteractiveCapacityError,
     admit_interactive_turn,
@@ -171,6 +172,7 @@ class InProcessBotAPI:
         actor: Optional[str] = None,
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_private: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Execute a backend slash command in-process.
 
@@ -190,6 +192,7 @@ class InProcessBotAPI:
             surface=cast(Any, surface or self._origin_client_id),
             is_admin=authed.role == "admin",
             via_act_as=True,
+            chat_private=chat_private,
         )
         backend = CommandBackendClient.from_context(ctx, agent=self.agent, user=authed)
         # The bot derived thread_id from a verified platform message (never a
@@ -234,6 +237,17 @@ class InProcessBotAPI:
 
         authed = self._authenticated_user(user_id)
         self._require_thread_access(authed, thread_id)
+        refusal = self._secret_command_refusal(message, authed, thread_id)
+        if refusal is not None:
+            yield {
+                "type": "response",
+                "content": refusal,
+                "level": "error",
+                "thread_id": thread_id,
+                "sensitive_input": True,
+            }
+            yield {"type": "done", "thread_id": thread_id}
+            return
         # Mirror the HTTP route's platform_origin stamping: the adapter's
         # origin_client_id IS the platform name ("whatsapp"/"teams"). The
         # webhook layer does not thread message ids down here, so the ids
@@ -253,6 +267,7 @@ class InProcessBotAPI:
         # running holder). Shed before the message_added publish so other
         # clients never render a user message that was not run.
         turn_slot = await self._admit_interactive_turn(thread_id)
+        render_token = enter_turn_render(thread_id, self._render_target(thread_id))
         try:
             self._publish_sync_event(
                 event_type="message_added",
@@ -276,6 +291,7 @@ class InProcessBotAPI:
                     turn_slot.release()
                 yield chunk
         finally:
+            end_turn_render(thread_id, render_token)
             if turn_slot is not None:
                 turn_slot.release()
         done: dict[str, Any] = {
@@ -313,11 +329,20 @@ class InProcessBotAPI:
 
         authed = self._authenticated_user(user_id)
         self._require_thread_access(authed, thread_id)
+        refusal = self._secret_command_refusal(message, authed, thread_id)
+        if refusal is not None:
+            return {
+                "response": refusal,
+                "thread_id": thread_id,
+                "tool_call_count": 0,
+                "sensitive_input": True,
+            }
         # Global interactive-turn admission (backlog #83); mirrors /chat/sync.
         turn_slot = await self._admit_interactive_turn(thread_id)
         # Off the event loop: the sync turn would otherwise block every
         # stream and probe in the process until it finishes. The tool count
         # is read on the same worker thread (race-free under concurrency).
+        render_token = enter_turn_render(thread_id, self._render_target(thread_id))
         try:
             response, tool_call_count = await asyncio.to_thread(
                 run_sync_turn_with_tool_count,
@@ -327,6 +352,7 @@ class InProcessBotAPI:
                 user_id=user_id,
             )
         finally:
+            end_turn_render(thread_id, render_token)
             if turn_slot is not None:
                 turn_slot.release()
         return {
@@ -334,6 +360,30 @@ class InProcessBotAPI:
             "thread_id": thread_id,
             "tool_call_count": tool_call_count,
         }
+
+    def _render_target(self, thread_id: str) -> RenderTarget:
+        """Where an adapter turn is shown: the chat of the thread it runs on
+        (this door has no `@thread` or `/quick` dispatch). Stamped like every
+        other door so `request_credential` can ask the turn, not guess."""
+        return render_target(thread_id, {"platform": self._origin_client_id, "channel_id": ""})
+
+    @staticmethod
+    def _secret_command_refusal(
+        message: str, user: AuthenticatedUser, thread_id: str
+    ) -> Optional[str]:
+        """The chat door's secret-command refusal, rendered, or None.
+
+        This adapter is the chat door for the webhook bots, so it refuses
+        what ``POST /chat`` refuses (``/auth set CODE <key>`` sent as a
+        message, also behind ``/quick`` or ``/done``): such a line must
+        never become a model turn. Callers return before publishing or
+        logging the message.
+        """
+        from ...core.command_forms import render_outcome
+        from .chat import _secret_command_refusal
+
+        body = _secret_command_refusal(message, user=user, thread_id=thread_id)
+        return None if body is None else render_outcome("error", body)
 
     async def _admit_interactive_turn(self, thread_id: str):
         """Admission-check one adapter turn, shedding as the platform error.

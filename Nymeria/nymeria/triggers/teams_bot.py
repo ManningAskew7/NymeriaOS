@@ -21,10 +21,11 @@ from .bot_helpers import (
     SeenEventCache,
     forward_backend_command,
     safe_id as _safe_id,
+    scrub_sensitive_message,
     unlinked_sender_notice,
 )
 from .message_splitter import split_teams_message as split_message
-from .sse_consumer import consume_chat_stream_with_recovery
+from .sse_consumer import consume_chat_stream_with_recovery, format_auth_prompt_message
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ class TeamsNymeriaAPI(Protocol):
         actor: Optional[str] = None,
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_private: Optional[bool] = None,
     ) -> dict[str, Any]:
         ...
 
@@ -222,6 +224,20 @@ def strip_teams_mentions(
     return html_to_plain_text(cleaned)
 
 
+def teams_command_text(raw_text: str) -> str:
+    """A slash command as the user typed it, or "" when it cannot be told.
+
+    ``strip_teams_mentions`` normalizes for reading: it collapses runs of
+    whitespace and removes the bot's name wherever it occurs, which would
+    silently alter a credential sent with ``/auth set``. A command's
+    arguments must reach the backend as typed, so this only drops the
+    mention element and decodes entities.
+    """
+    text = re.sub(r"<at[^>]*>.*?</at>", "", raw_text, flags=re.I | re.S)
+    text = html.unescape(text).strip()
+    return text if text.startswith("/") else ""
+
+
 def activity_mentions_bot(activity: "TeamsActivity") -> bool:
     """Return True when a Teams activity explicitly mentions the bot."""
     if activity.recipient_id:
@@ -302,10 +318,20 @@ class TeamsActivity:
     timestamp: Optional[str] = None
     entities: tuple[Mapping[str, Any], ...] = ()
     attachments: tuple[Mapping[str, Any], ...] = ()
+    # False when the activity carried no ``conversationType`` and "personal"
+    # above is only the routing default.
+    conversation_type_stated: bool = True
 
     @property
     def is_direct(self) -> bool:
         return self.conversation_type == "personal"
+
+    @property
+    def is_known_private(self) -> bool:
+        """A one-to-one chat because Teams SAID so. Routing treats a missing
+        conversation type as personal; anything a credential rides on (a
+        setup link, a typed value) needs it stated, so unknown is shared."""
+        return self.is_direct and self.conversation_type_stated
 
     @property
     def thread_root_id(self) -> Optional[str]:
@@ -368,6 +394,7 @@ def activity_from_payload(payload: Mapping[str, Any]) -> Optional[TeamsActivity]
         service_url=service_url,
         conversation_id=conversation_id,
         conversation_type=str(conversation.get("conversationType") or "personal"),
+        conversation_type_stated=bool(conversation.get("conversationType")),
         tenant_id=_tenant_from_activity(payload),
         from_id=from_id,
         from_name=str(from_data.get("name") or from_id),
@@ -585,10 +612,11 @@ class NymeriaTeamsBot:
         if stripped_text.startswith("/"):
             handled = await forward_backend_command(
                 self.api,
-                stripped_text,
+                teams_command_text(activity.raw_text) or stripped_text,
                 thread_id=thread_id,
                 user_id=user_id,
                 surface="teams",
+                chat_private=activity.is_known_private,
                 send=partial(self._send_text, target),
                 logger=logger,
             )
@@ -611,6 +639,7 @@ class NymeriaTeamsBot:
             thread_id=thread_id,
             user_id=user_id,
             target=target,
+            private=activity.is_known_private,
         )
 
     def _remember_active_chat(self, key: str) -> None:
@@ -777,8 +806,9 @@ class NymeriaTeamsBot:
         thread_id: str,
         user_id: str,
         target: TeamsReplyTarget,
+        private: bool = False,
     ) -> None:
-        handler = _TeamsStreamHandler(self, target)
+        handler = _TeamsStreamHandler(self, target, private=private)
         try:
             # Shared chat consumer (#88). NOTE: recovery is inert here
             # today: the in-process adapter never synthesizes turn_started,
@@ -804,6 +834,9 @@ class NymeriaTeamsBot:
             try:
                 data = await self.api.chat(message, thread_id, user_id)
                 response = str(data.get("response") or "")
+                if data.get("sensitive_input"):
+                    # A bot cannot delete a user's message on this platform.
+                    response = await scrub_sensitive_message(response, None, logger=logger)
                 tool_count = data.get("tool_call_count") or 0
                 if tool_count:
                     response += f"\n\nTool calls: {tool_count}"
@@ -823,9 +856,14 @@ class NymeriaTeamsBot:
 class _TeamsStreamHandler:
     """Render Nymeria SSE events into Teams messages."""
 
-    def __init__(self, bot: NymeriaTeamsBot, target: TeamsReplyTarget) -> None:
+    def __init__(
+        self, bot: NymeriaTeamsBot, target: TeamsReplyTarget, *, private: bool = False
+    ) -> None:
         self._bot = bot
         self._target = target
+        # True only for a personal (1:1) conversation; channels and group
+        # chats are shared.
+        self._private = private
         self._buffer = ""
         self._done = False
 
@@ -888,6 +926,11 @@ class _TeamsStreamHandler:
 
     async def on_workspace_artifact(self, path: str) -> None:
         await self._bot._send_text(self._target, f"Workspace artifact: {path}")
+
+    async def on_auth_prompt(self, event: dict[str, Any]) -> None:
+        await self._bot._send_text(
+            self._target, format_auth_prompt_message(event, private=self._private)
+        )
 
     async def on_error(self, content: str) -> None:
         await self._bot._send_text(self._target, f"Sorry, I encountered an error: {content}")

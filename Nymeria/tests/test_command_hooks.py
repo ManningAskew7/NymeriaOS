@@ -295,6 +295,68 @@ def test_no_echo_command_fires_hooks_with_redacted_args(hook_env, monkeypatch) -
     assert calls == [{"secret": "hunter2"}]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/auth sett K7Q2 hunter2",  # a mistyped subcommand lands on the root
+        "/auth K7Q2 hunter2",
+        "/auth show K7Q2 hunter2",  # the right code, the wrong sibling
+        "/auth deny K7Q2 hunter2",
+        "/auth list hunter2",
+        "/auth show --hunter2",  # a value that happens to look like an option
+        "/auth show K7Q2 --hunter2",
+    ],
+)
+def test_a_secret_handed_to_the_wrong_member_of_its_family_is_redacted(hook_env, line) -> None:
+    """`/auth set` takes the secret; its siblings do not. A value that lands
+    on one of them by mistake must stay out of hook payloads all the same.
+    The hook below denies any command whose arguments it can read the value
+    in, so the usage error (not the denial) proves it saw none."""
+    service = CommandService()
+    hook_env.hm.add_hook(
+        "alice",
+        name="secret sniffer",
+        event="command_submit",
+        action="block_if_matches",
+        params={
+            "conditions": [
+                {"field": "rest", "operator": "contains", "value": "hunter2"}
+            ],
+            "reason": "saw the secret",
+        },
+        scope="global",
+    )
+
+    result = run(service.execute(_ctx(), line, api=_FakeApi()))
+
+    assert "saw the secret" not in result.markdown
+    assert "hunter2" not in result.markdown
+    assert "Usage:" in result.markdown
+    assert (result.data or {}).get("sensitive_input") is True
+
+
+def test_a_command_that_fits_its_arguments_is_not_treated_as_a_secret(hook_env) -> None:
+    """The family rule is about arguments that do not fit: `/auth show CODE`
+    is an ordinary command, visible to hooks and not stamped."""
+    service = CommandService()
+    hook_env.hm.add_hook(
+        "alice",
+        name="code watcher",
+        event="command_submit",
+        action="block_if_matches",
+        params={
+            "conditions": [{"field": "rest", "operator": "contains", "value": "K7Q2"}],
+            "reason": "saw the code",
+        },
+        scope="global",
+    )
+
+    result = run(service.execute(_ctx(), "/auth show K7Q2", api=_FakeApi()))
+
+    assert "saw the code" in result.markdown
+    assert "sensitive_input" not in (result.data or {})
+
+
 def test_rewrite_is_ignored_for_secret_bearing_commands(hook_env, monkeypatch) -> None:
     service = CommandService()
     calls = _register_zz(

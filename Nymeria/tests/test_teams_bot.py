@@ -61,6 +61,7 @@ class FakeTeamsAPI:
         actor: str | None = None,
         surface: str | None = None,
         user_id: str | None = None,
+        chat_private: bool | None = None,
     ) -> dict[str, Any]:
         self.command_calls.append(
             {
@@ -70,6 +71,7 @@ class FakeTeamsAPI:
                 "actor": actor,
                 "surface": surface,
                 "user_id": user_id,
+                "chat_private": chat_private,
             }
         )
         return self.command_result
@@ -390,6 +392,7 @@ def test_dm_slash_command_is_forwarded_to_backend() -> None:
             "actor": "user",
             "surface": "teams",
             "user_id": "user-1",
+            "chat_private": True,
         }
     ]
     # Handled by the backend registry, not the agent chat path.

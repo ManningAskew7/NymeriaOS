@@ -454,6 +454,35 @@ def _fresh_activity_compaction_counters(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(activity_log, "_append_counters", {})
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_credential_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Give every test its own credential-request registry, memory and disk.
+
+    The registry (``core/auth_prompt_coordinator.py``) mirrors each open
+    request to ``get_settings().data_dir / "credential_requests"``, which
+    under the suite is the checkout's own ``Nymeria/data/`` unless a test
+    fakes settings, and its in-memory half is a process singleton that would
+    otherwise carry one test's open requests (and their request codes) into
+    the next. Lazy and sibling-placed like the activity-log pin: the store
+    only mkdirs on its first write, beside ``tmp_path`` rather than inside
+    it. A test that simulates a restart drops the singleton itself and keeps
+    this directory.
+    """
+    from nymeria.core import auth_prompt_coordinator
+
+    store_root = tmp_path.parent / f"{tmp_path.name}-credential-requests"
+    monkeypatch.setattr(auth_prompt_coordinator._STORE, "dir", lambda: store_root)
+    # A request that closes with a result wakes its thread from a daemon
+    # thread of its own. Left real, that wake outlives the test that caused
+    # it and lands on whatever agent the next test in this worker installed.
+    # A test that wants to observe wakes installs its own recorder; the real
+    # function is exercised directly (``wake_requesting_thread``).
+    from nymeria.core import credential_requests
+
+    monkeypatch.setattr(credential_requests, "_deliver_redrive", lambda prompt, text, status: None)
+    monkeypatch.setattr(auth_prompt_coordinator, "_coordinator", None)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _hermetic_activity_log_base(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Session floor under ``_hermetic_activity_log``: never ``None``.

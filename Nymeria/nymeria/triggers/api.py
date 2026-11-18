@@ -1248,6 +1248,7 @@ def create_api_app(
     # request ledger, the thread locks and the pending queue live in the API
     # process in both shapes (the worker's Ticker has no agent).
     _register_stale_request_sweep_lifecycle(app, agent_getter=get_agent)
+    _register_credential_request_sweep_lifecycle(app)
 
     # Warn admins ahead of service-token expiry (backlog #107). Unconditional:
     # the accounts repo lives in the API process in both shapes.
@@ -1566,6 +1567,37 @@ def _register_proactive_compaction_lifecycle(
         startup_delay_seconds=60,
         start_log="Proactive compaction sweep task started",
         error_label="Proactive compaction sweep",
+    )
+
+
+def _register_credential_request_sweep_lifecycle(app: FastAPI) -> None:
+    """Close credential requests nobody answered before their expiry.
+
+    A request (``core/credential_requests.py``) outlives its turn and the
+    process, so nothing else ends it: each pass closes the ones past their
+    window, in memory and on disk, and tells the surfaces. It wakes no
+    thread. Runs in the API process, where the requests live.
+    """
+
+    async def _run_pass() -> None:
+        import asyncio as _asyncio
+
+        from ..core.credential_requests import sweep_expired_requests
+
+        closed = await _asyncio.to_thread(sweep_expired_requests)
+        if closed:
+            logger.info("Credential request sweep closed %d expired request(s)", closed)
+
+    from ..core.auth_prompt_coordinator import REQUEST_SWEEP_INTERVAL_SECONDS
+
+    _register_periodic_task(
+        app,
+        state_prefix="credential_request_sweep",
+        run_pass=_run_pass,
+        interval_seconds=REQUEST_SWEEP_INTERVAL_SECONDS,
+        startup_delay_seconds=90,
+        start_log="Credential request sweep task started",
+        error_label="Credential request sweep",
     )
 
 

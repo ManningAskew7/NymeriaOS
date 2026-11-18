@@ -1,17 +1,17 @@
-"""Integration tests for the request_credential tool ↔ credential-prompts API
-round-trip. All scenarios run in a single process so the in-memory
-AuthPromptCoordinator's futures are shared between the tool call and the
-HTTP endpoint — which matches production (single API container).
+"""Integration tests for the request_credential tool and the credential-prompts
+API round-trip. All scenarios run in a single process so the tool call and
+the HTTP endpoint share one request registry, which matches production (a
+single API process).
 
-Post-Phase-11 contract: ``request_credential`` is fire-and-forget. The tool
-returns ``status="dispatched"`` immediately. When the user submits/cancels/
-exits the modal, the coordinator's future resolves and a small done-callback
-runs (cancels device-code poller, applies bind_target if set), but **no
-follow-up agent turn fires**. The user drives the next step in chat.
+Contract: ``request_credential`` returns ``status="dispatched"`` at once and
+the request stays open until it is fulfilled, declined or expires. Saving a
+value (or the Cancel button) closes it, applies ``bind_target`` and wakes the
+requesting thread; closing the panel only puts the request aside. The wake is
+replaced by a no-op here (``conftest._hermetic_credential_requests``): the
+wake itself is covered in ``test_credential_requests.py``.
 
-Tests therefore assert on observable backend state (vault row presence and
-status, coordinator entries, bind side-effects) rather than on a captured
-resolution message."""
+Tests assert on observable backend state (vault row presence and status,
+registry entries, bind side effects)."""
 
 from __future__ import annotations
 
@@ -316,9 +316,10 @@ def test_inline_retry_after_test_failure(env):
     assert record.status == "active"
 
 
-def test_exit_returns_user_exited_with_last_error(env):
-    """Modal dismiss without saving leaves the credential in pending_setup
-    and removes the prompt from the coordinator."""
+def test_closing_the_panel_leaves_the_request_open(env):
+    """Dismissing the panel is "not now", not "no": the credential stays in
+    pending_setup and the request stays open, to be finished later from any
+    client (or declined with Cancel or ``/auth deny``)."""
     client, _, token = env
 
     async def run():
@@ -336,6 +337,7 @@ def test_exit_returns_user_exited_with_last_error(env):
             },
         )
         assert resp.status_code == 200
+        assert resp.json() == {"ok": True, "status": "open"}
         await asyncio.sleep(0)
         return pid
 
@@ -343,7 +345,7 @@ def test_exit_returns_user_exited_with_last_error(env):
     record = _vault_record_for(env, "exit")
     # Vault row stays in pending_setup so the user can resume later.
     assert record.status == "pending_setup"
-    assert get_auth_prompt_coordinator().get(pid) is None
+    assert get_auth_prompt_coordinator().get(pid) is not None
 
 
 def test_cancel_returns_cancelled(env):
@@ -416,11 +418,24 @@ def test_tool_dispatches_immediately(env):
     timeout, because there is no longer any await on the future."""
 
     async def run():
-        # 270s would have wedged the old blocking contract for 4+ minutes.
-        # The new contract should return synchronously.
-        dispatched = await _call_tool("dispatch_test", timeout_seconds=270)
+        # An hour-long request would have wedged the old blocking contract.
+        # timeout_seconds is the REQUEST lifetime now, echoed back once
+        # clamped into the supported window.
+        dispatched = await _call_tool("dispatch_test", timeout_seconds=3600)
         assert dispatched["status"] == "dispatched"
-        assert dispatched["timeout_seconds"] == 270
+        assert dispatched["timeout_seconds"] == 3600
+        # Below the floor is raised to it, not honoured: a request that died
+        # in seconds was the desktop-only assumption.
+        short = await _call_tool("dispatch_short", timeout_seconds=15)
+        assert short["timeout_seconds"] == 600
+        # Unset means a day.
+        unset = json.loads(
+            await request_credential.ainvoke(
+                {"provider": "dispatch_default"},
+                config={"configurable": {"user_id": "default", "thread_id": "test-thread"}},
+            )
+        )
+        assert unset["timeout_seconds"] == 86400
 
     asyncio.run(run())
 
@@ -574,8 +589,7 @@ def test_bind_target_mcp_server_binds_and_restarts(env, monkeypatch):
     assert bind_call[2] == "mcp_server:resend-mcp"
     assert shutdown_calls == ["resend-mcp"]
 
-    # Credential is active and bound. No resolution turn is queued in the
-    # new contract, the user prompts the agent in chat to retry.
+    # Credential is active and bound before the thread is told.
     record = _vault_record_for(env, "resend")
     assert record.status == "active"
     assert "mcp_server:resend-mcp" in (record.allowed_targets or [])

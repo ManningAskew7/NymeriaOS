@@ -22,6 +22,7 @@ from .interactive_admission import TurnSlot
 from .notifications import NOTIFICATION_SUMMARY_MAX_CHARS
 from .pending_prompt_queue import FANOUT_MAILBOX_MAXSIZE, PENDING_QUEUE_META_EVENT_TYPES
 from .thread_lock_manager import get_thread_epoch, thread_admission_guard
+from .turn_render import begin_turn_render, end_turn_render, join_turn_render, render_target
 from .turn_stream_buffer import (
     STATE_ABORTED, STATE_DONE, STATE_ERROR, STATE_LIVE,
     TurnStreamBuffer, get_turn_stream_registry,
@@ -339,7 +340,14 @@ async def run_turn(agent: Any, spec: TurnSpec, sink: TurnSink | None = None,
     if isinstance(sink, AsyncTurnSink):
         sink.on_detach = detach_queuer
 
+    # Where this turn's output is shown: the thread the request named (not
+    # always the one it runs on) and the chat message a bot relayed.
+    shown_in = render_target(spec.stream_thread_id or spec.thread_id, spec.platform_origin)
+    render_token: object | None = None
+
     def started() -> None:
+        nonlocal render_token
+        render_token = begin_turn_render(spec.thread_id, shown_in)
         result.buffer = holder.begin()
         if sink is not None and not sink.wants_holder_chunks:
             sink.put({"type": HOLDER_STARTED, "turn_id": result.buffer.turn_id, "buffer": result.buffer})
@@ -387,6 +395,9 @@ async def run_turn(agent: Any, spec: TurnSpec, sink: TurnSink | None = None,
                 kind = chunk.get("type")
                 if kind == "prompt_queued":
                     result.fanout_observed = True
+                    # The running turn now answers this request too, and the
+                    # rest of it streams back here as well.
+                    join_turn_render(spec.thread_id, shown_in)
                     if slot is not None:
                         slot.release()
                 emit(chunk, raw=True)
@@ -462,6 +473,7 @@ async def run_turn(agent: Any, spec: TurnSpec, sink: TurnSink | None = None,
         emit({"type": "error", "content": str(exc)})
         holder.finish_error()
     finally:
+        end_turn_render(spec.thread_id, render_token)
         holder.finish_aborted_if_live()
         try:
             if spec.autonomous_task_id:

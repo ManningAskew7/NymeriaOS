@@ -1121,6 +1121,89 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("alias_list",),
         params=(),
     )
+    # /auth: how a human finishes a credential request the assistant opened
+    # (request_credential) from a surface with no panel and no reachable
+    # link. A command line never becomes a model turn, so a value typed after
+    # `/auth set` reaches the vault unseen by the assistant or its provider.
+    # agent_allowed=False on the whole family is load-bearing: the assistant
+    # that asked must never supply, test, mint a link for, or dismiss its own
+    # request. Chat platforms are deliberately NOT blocked (contrast
+    # "provider setup"): this is the one sanctioned way to type a credential
+    # there, private chats only, refused by the handlers in a shared space.
+    # no_echo keeps a mistyped value out of error copy and hook payloads and
+    # makes the dispatcher stamp `sensitive_input` on the result (it extends
+    # all three to a sibling whose arguments do not fit, see
+    # `CommandService._misplaced_secret_risk`); verbatim
+    # hands the value over untokenized (a password with a quote in it, a JSON
+    # key file, a value starting with two dashes all arrive intact).
+    _auth_code_param = CommandParam(
+        "code",
+        required=True,
+        description="Request code shown with the credential request",
+    )
+    _auth_values_param = CommandParam(
+        "values",
+        kind="rest",
+        required=True,
+        no_echo=True,
+        verbatim=True,
+        label="value",
+        description="The value, or name=value pairs when the request has several fields",
+    )
+    service.register(
+        "auth",
+        description="List credential requests waiting on you (family overview)",
+        category="Personal",
+        agent_allowed=False,
+        params=(),
+    )
+    service.register(
+        "auth list",
+        description="List credential requests waiting on you",
+        category="Personal",
+        aliases=("auth_list",),
+        agent_allowed=False,
+        params=(),
+    )
+    service.register(
+        "auth show",
+        description="Show one credential request with a fresh link or sign-in step",
+        category="Personal",
+        aliases=("auth_show",),
+        mutates_state=True,
+        agent_allowed=False,
+        examples=("/auth show K7Q2",),
+        params=(_auth_code_param,),
+    )
+    service.register(
+        "auth set",
+        description="Supply the value for a credential request (goes to the vault, never to the assistant)",
+        category="Personal",
+        aliases=("auth_set",),
+        mutates_state=True,
+        agent_allowed=False,
+        examples=("/auth set K7Q2 <value>", "/auth set K7Q2 api_key=<key> endpoint=<url>"),
+        params=(_auth_code_param, _auth_values_param),
+    )
+    service.register(
+        "auth test",
+        description="Check a value against the provider without saving it",
+        category="Personal",
+        aliases=("auth_test",),
+        agent_allowed=False,
+        examples=("/auth test K7Q2 <value>",),
+        params=(_auth_code_param, _auth_values_param),
+    )
+    service.register(
+        "auth deny",
+        description="Decline a credential request",
+        category="Personal",
+        aliases=("auth_deny",),
+        mutates_state=True,
+        agent_allowed=False,
+        examples=("/auth deny K7Q2",),
+        params=(_auth_code_param,),
+    )
     service.register(
         "browser",
         description="Show the live browser login handoff, if one is open (family overview)",

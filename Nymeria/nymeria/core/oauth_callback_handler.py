@@ -24,18 +24,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import hmac
 
 import httpx
 
 from ..config.oauth_providers import OAuthProviderDescriptor, get_oauth_provider
 from . import secrets as nymeria_secrets
 from .auth_prompt_coordinator import (
-    AuthPromptCoordinator,
     PendingPrompt,
     get_auth_prompt_coordinator,
-    hash_prompt_token,
 )
+from .credential_requests import fail_leg, resolution_event_data
 from .credential_vault import (
     CredentialVaultRepo,
     get_credential_vault_repo,
@@ -220,29 +218,23 @@ def _disable_replaced_credentials(
 
 
 def _fail(
-    coordinator: AuthPromptCoordinator,
     prompt: PendingPrompt,
     message: str,
     *,
     credential_id: Optional[str],
+    close: bool = False,
 ) -> OAuthFinalizeResult:
-    """Resolve the pending prompt with an error payload and return the matching
-    failure result.
+    """Record a finalize failure and return the matching result.
 
-    Shared by the finalize failure branches so the coordinator resolve dict and
-    the returned ``OAuthFinalizeResult`` cannot drift. Callers that need to log
-    do so before calling this. ``coordinator.resolve`` already merges
-    ``attempts``/``last_test_error`` into the payload, so this must not.
+    By default the SIGN-IN failed, not the request: it stays open, the
+    surfaces are told, and the user retries with a fresh step (``fail_leg``).
+    ``close=True`` is for a failure no retry can fix (the pending vault row
+    is gone): the request closes without waking the assistant.
     """
-    coordinator.resolve(
-        prompt.prompt_id,
-        {
-            "ok": False,
-            "status": "error",
-            "message": message,
-            "credential_id": credential_id,
-        },
-    )
+    if close:
+        fail_oauth_prompt(prompt=prompt, status="error", message=message)
+    else:
+        fail_leg(prompt, message)
     return OAuthFinalizeResult(
         ok=False,
         status="error",
@@ -279,7 +271,6 @@ def finalize_oauth_credential(
     access_token = str(token_data.get("access_token") or "")
     if not access_token:
         return _fail(
-            coordinator,
             prompt,
             "Provider returned no access_token.",
             credential_id=prompt.credential_id,
@@ -300,10 +291,25 @@ def finalize_oauth_credential(
     current = repo.get_credential(prompt.credential_id)
     if current is None:
         return _fail(
-            coordinator,
             prompt,
             "Pending credential record vanished before completion.",
             credential_id=None,
+            close=True,
+        )
+    if current.owner_user_id != prompt.user_id:
+        # The tokens about to be stored belong to whoever signed in for
+        # THIS request; they never go into a row another account owns.
+        logger.error(
+            "OAuth finalize refused: request %s (user=%s) points at a credential owned by %s",
+            prompt.prompt_id,
+            prompt.user_id,
+            current.owner_user_id,
+        )
+        return _fail(
+            prompt,
+            "This request does not match its credential record.",
+            credential_id=None,
+            close=True,
         )
 
     replacements = _matching_oauth_credentials(
@@ -372,11 +378,10 @@ def finalize_oauth_credential(
             "NYMERIA_SECRETS_KEY before retrying."
         )
         logger.error("OAuth finalize failed due to vault secrets-key error: %s", exc)
-        return _fail(coordinator, prompt, message, credential_id=prompt.credential_id)
-    except Exception as exc:  # noqa: BLE001 - safety net so the agent never hangs.
+        return _fail(prompt, message, credential_id=prompt.credential_id)
+    except Exception as exc:  # noqa: BLE001 - safety net: report, never raise into the callback
         logger.exception("OAuth finalize crashed during upsert_credential")
         return _fail(
-            coordinator,
             prompt,
             f"Failed to store OAuth credential: {exc}",
             credential_id=prompt.credential_id,
@@ -415,7 +420,26 @@ def finalize_oauth_credential(
         if email and email != "unknown"
         else f"Connected {descriptor.display_name}."
     )
-    coordinator.resolve(
+    def _announce() -> None:
+        publish_autonomous_event(
+            event_type="auth_prompt_resolved",
+            thread_id=prompt.thread_id,
+            user_id=prompt.user_id,
+            task_id="",
+            data=resolution_event_data(
+                prompt,
+                status="active",
+                credential_id=updated.id,
+                via="oauth",
+                # The provider issued tokens for this account: that is the check.
+                verified=True,
+                message=connected_msg,
+                email=email,
+                name=name,
+            ),
+        )
+
+    closed = coordinator.resolve(
         prompt.prompt_id,
         {
             "ok": True,
@@ -428,21 +452,15 @@ def finalize_oauth_credential(
             "message": connected_msg,
             "hook_message": hook_message,
         },
+        announce=_announce,
     )
-    publish_autonomous_event(
-        event_type="auth_prompt_resolved",
-        thread_id=prompt.thread_id,
-        user_id=prompt.user_id,
-        task_id="",
-        data={
-            "prompt_id": prompt.prompt_id,
-            "credential_id": updated.id,
-            "status": "active",
-            "message": connected_msg,
-            "email": email,
-            "name": name,
-        },
-    )
+    if not closed:
+        # Declined or expired while the sign-in was finishing. The tokens
+        # are saved (the user did sign in); nothing is announced or woken.
+        logger.info(
+            "OAuth sign-in for request %s finished after the request had closed",
+            prompt.prompt_id,
+        )
 
     return OAuthFinalizeResult(
         ok=True,
@@ -463,28 +481,45 @@ def fail_oauth_prompt(
     message: str,
     last_error: Optional[str] = None,
 ) -> None:
-    """Resolve a pending OAuth prompt with a failure result."""
-    coordinator = get_auth_prompt_coordinator()
-    coordinator.resolve(
-        prompt.prompt_id,
-        {
-            "ok": False,
-            "status": status,
-            "credential_id": prompt.credential_id,
-            "message": message,
-            "last_test_error": last_error,
-        },
-    )
-    publish_autonomous_event(
-        event_type="auth_prompt_cancelled",
-        thread_id=prompt.thread_id,
-        user_id=prompt.user_id,
-        task_id="",
-        data={"prompt_id": prompt.prompt_id, "reason": status, "message": message},
-    )
+    """CLOSE a pending OAuth request without a credential.
+
+    For the outcomes that end the request: the user refused consent at the
+    provider (``status="denied"``, which the requesting thread is told), or
+    a failure no retry can fix. A sign-in attempt that merely failed goes
+    through ``credential_requests.fail_leg`` and leaves the request open."""
+    payload: dict[str, Any] = {
+        "ok": False,
+        "status": status,
+        "credential_id": prompt.credential_id,
+        "message": message,
+    }
+    if last_error is not None:
+        payload["last_test_error"] = last_error
+
+    def _announce() -> None:
+        publish_autonomous_event(
+            event_type="auth_prompt_cancelled",
+            thread_id=prompt.thread_id,
+            user_id=prompt.user_id,
+            task_id="",
+            data=resolution_event_data(prompt, reason=status, via="oauth", message=message),
+        )
+
+    get_auth_prompt_coordinator().resolve(prompt.prompt_id, payload, announce=_announce)
 
 
 _TOKEN_EXCHANGE_TIMEOUT_SECONDS = 30.0
+
+
+def _configured_client_secret(descriptor: OAuthProviderDescriptor) -> str:
+    """The provider's client secret as configuration holds it right now
+    (empty for a public client, or when configuration no longer resolves)."""
+    from .oauth_start import OAuthStartError, _resolve_client_config
+
+    config = _resolve_client_config(descriptor)
+    if isinstance(config, OAuthStartError):
+        return ""
+    return str(config.get("client_secret") or "")
 
 
 @dataclass(frozen=True)
@@ -538,57 +573,91 @@ async def handle_auth_code_callback(
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
-            message="This sign-in link has expired or already been used. Start the flow again from Nymeria.",
+            message=(
+                "This sign-in link has already been used, or its request has "
+                "closed. Ask Nymeria to request the connection again."
+            ),
+            status_code=400,
+        )
+    if prompt.link_expired:
+        # The LINK ran out, not the request: nothing is resolved, so a fresh
+        # link still completes it. Checked before the state compare so a
+        # stale address gets the useful answer.
+        return AuthCodeCallbackResult(
+            ok=False,
+            title="Sign-in Link Expired",
+            message=(
+                "This sign-in link has expired, but the request is still open. "
+                f"In your chat with Nymeria, send /auth show {prompt.request_code} "
+                "for a fresh link."
+            ),
             status_code=400,
         )
 
+    fresh_step = (
+        f"In your chat with Nymeria, send /auth show {prompt.request_code} for a fresh link."
+    )
     # Verify the OAuth ``state`` against the dedicated state-hash stashed at
-    # start time. Distinct from the hosted-form bearer token because the raw
-    # state ends up in the user's browser URL during the provider redirect.
-    expected_hash = ((prompt.metadata or {}).get("_oauth_state") or {}).get("state_token_hash")
-    if not expected_hash or not hmac.compare_digest(hash_prompt_token(nonce), expected_hash):
+    # start time (distinct from the hosted-form bearer token, because the raw
+    # state ends up in the user's browser URL during the provider redirect)
+    # and SPEND it: one redirect per sign-in link acts on the request, so a
+    # duplicated or replayed callback can neither complete nor fail it.
+    if not coordinator.take_oauth_state(prompt_id, nonce):
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
-            message="State parameter did not match. Start the flow again from Nymeria.",
+            message=(
+                "This sign-in link has already been used or was replaced by a "
+                f"newer one. {fresh_step}"
+            ),
             status_code=400,
         )
 
-    if error:
+    still_open = f"The request is still open. {fresh_step}"
+
+    if error == "access_denied":
+        # RFC 6749 4.1.2.1: the user (or their admin) refused consent. The
+        # one redirect error that is a decline; the thread is told.
         fail_oauth_prompt(
             prompt=prompt,
             status="denied",
-            message=f"Provider returned: {error}",
+            message="Sign-in was refused at the provider.",
             last_error=error,
         )
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Denied",
-            message=f"Provider returned: {error}",
+            message="Sign-in was refused at the provider.",
             status_code=400,
         )
-
-    if not code:
-        fail_oauth_prompt(
-            prompt=prompt,
-            status="error",
-            message="No authorization code in callback URL.",
+    if error:
+        # Anything else (server_error, temporarily_unavailable, a scope the
+        # provider rejects) is a failed attempt, not a decision by the user.
+        fail_leg(
+            prompt,
+            "The provider could not complete the sign-in. " + still_open,
+            last_error=str(error)[:200],
         )
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
-            message="No authorization code was returned. Start the flow again from Nymeria.",
+            message="The provider could not complete the sign-in. " + still_open,
+            status_code=400,
+        )
+
+    if not code:
+        fail_leg(prompt, "The provider returned no authorization code. " + still_open)
+        return AuthCodeCallbackResult(
+            ok=False,
+            title="Authentication Failed",
+            message="No authorization code was returned. " + still_open,
             status_code=400,
         )
 
     oauth_state = (prompt.metadata or {}).get("_oauth_state") or {}
     descriptor = get_oauth_provider(oauth_state.get("provider_id") or prompt.provider)
     if descriptor is None:
-        fail_oauth_prompt(
-            prompt=prompt,
-            status="error",
-            message="Provider descriptor not found at callback time.",
-        )
+        fail_leg(prompt, "Provider descriptor not found at callback time.")
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
@@ -597,19 +666,17 @@ async def handle_auth_code_callback(
         )
 
     client_id = oauth_state.get("client_id") or ""
-    client_secret = oauth_state.get("client_secret") or ""
+    # The secret is never persisted with the request: after a restart the
+    # rehydrated state lacks it and it is read back from configuration.
+    client_secret = oauth_state.get("client_secret") or _configured_client_secret(descriptor)
     redirect_uri = oauth_state.get("redirect_uri") or ""
     code_verifier = oauth_state.get("code_verifier")
     if not client_id or not redirect_uri:
-        fail_oauth_prompt(
-            prompt=prompt,
-            status="error",
-            message="OAuth state was incomplete at callback time.",
-        )
+        fail_leg(prompt, "The sign-in step was incomplete. " + still_open)
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
-            message="Internal OAuth state is incomplete. Start again from Nymeria.",
+            message="Internal OAuth state is incomplete. " + still_open,
             status_code=500,
         )
 
@@ -628,33 +695,34 @@ async def handle_auth_code_callback(
         async with httpx.AsyncClient(timeout=_TOKEN_EXCHANGE_TIMEOUT_SECONDS) as client:
             response = await client.post(descriptor.token_uri, data=data)
     except httpx.HTTPError as exc:
-        fail_oauth_prompt(
-            prompt=prompt,
-            status="error",
-            message=f"Token exchange failed: {exc}",
+        fail_leg(
+            prompt,
+            f"Could not reach {descriptor.display_name} to finish the sign-in. " + still_open,
             last_error=str(exc),
         )
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
-            message=f"Could not reach {descriptor.display_name} to exchange the code.",
+            message=(
+                f"Could not reach {descriptor.display_name} to exchange the code. " + still_open
+            ),
             status_code=502,
         )
 
     if response.status_code != 200:
         body_text = response.text[:300] if response.text else ""
-        fail_oauth_prompt(
-            prompt=prompt,
-            status="error",
-            message=f"Token exchange returned HTTP {response.status_code}",
-            last_error=body_text,
+        fail_leg(
+            prompt,
+            f"{descriptor.display_name} rejected the sign-in "
+            f"(HTTP {response.status_code}). " + still_open,
+            last_error=body_text or None,
         )
         return AuthCodeCallbackResult(
             ok=False,
             title="Authentication Failed",
             message=(
                 f"{descriptor.display_name} rejected the token exchange "
-                f"(HTTP {response.status_code})."
+                f"(HTTP {response.status_code}). " + still_open
             ),
             status_code=400,
         )
@@ -662,10 +730,9 @@ async def handle_auth_code_callback(
     try:
         token_data = response.json()
     except Exception:
-        fail_oauth_prompt(
-            prompt=prompt,
-            status="error",
-            message="Token endpoint returned non-JSON response.",
+        fail_leg(
+            prompt,
+            f"{descriptor.display_name} returned an unexpected response. " + still_open,
         )
         return AuthCodeCallbackResult(
             ok=False,

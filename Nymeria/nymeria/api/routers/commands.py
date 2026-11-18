@@ -47,6 +47,7 @@ def create_commands_router(
             is_admin=user.role == "admin",
             via_act_as=user.via_act_as,
             supports_forms=request.supports_forms,
+            chat_private=request.chat_private,
         )
         backend = CommandBackendClient.from_context(
             ctx,

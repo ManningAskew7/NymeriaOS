@@ -3110,6 +3110,19 @@ def print_external_access_summary(state: WizardState, console: Console) -> None:
             "  Chat-app bots need no inbound networking: set a bot token and "
             "start the bot (see Chat apps below)."
         )
+        if not active_public_url(state):
+            # Without one, a credential the assistant asks for is typed into
+            # the chat app (`/auth set`): kept from the model, not from the
+            # chat platform. With one it is typed into a Nymeria page.
+            console.print(
+                "  Recommended: give Nymeria a public URL as well (re-run "
+                f"`{escape(_install_command(state, 'init', 'external_access'))}` "
+                "and pick Tailscale or Cloudflare). When the assistant needs "
+                "an API key or a sign-in, you then enter it on a private "
+                "Nymeria page instead of typing it into the chat app, and "
+                "sign-ins finish by themselves.",
+                soft_wrap=True,
+            )
         return
     active_url = active_public_url(state)
     if active_url:

@@ -1250,6 +1250,7 @@ def test_the_exec_deny_set_is_exactly_the_credential_stores():
         "mcp_servers",             # env_vars/headers carry inline secrets (C7-02)
         "snapshots",               # encrypted archives of all of the above
         "quarantine",              # preserved copies, fcm_tokens.json's among them (#401)
+        "cli_history",             # terminal input: a key pasted as a message lands here
     }, (
         "The exec sandbox deny set changed. If a credential store was added or "
         "renamed, update this pin; if a secret_at_rest answer was flipped, "

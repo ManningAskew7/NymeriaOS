@@ -103,6 +103,47 @@ are matched first (with or without a leading `/`).
 
 Other accepted messages are sent to Nymeria as chat turns.
 
+### Credential requests
+
+When the assistant needs a credential it opens a request, and the bot posts
+it as a message of its own. What that message carries depends on where the
+conversation is:
+
+- In a personal (1:1) chat with the bot: a request to be finished by link
+  shows the one-time setup link and when it expires; a request to be finished
+  by command shows the exact line to send (`/auth set <code> <value>`) and
+  says the value goes to the credential vault, not to the assistant; an OAuth
+  request shows the sign-in link or the device code.
+- In a channel or a group chat: none of that is posted. The bot says a
+  request is open and asks you to message it privately and send `/auth`. A
+  message that does not state its conversation type is shown the same way
+  (the bot withholds the link and refuses `set`, `test` and `show`).
+- In a personal chat bound to a thread from another app: the request arrives
+  without a link, and the bot asks you to send `/auth` there to see it.
+
+The commands are served by the passthrough above and never reach the model:
+
+| Command | Description |
+|---------|-------------|
+| `/auth` | List the credential requests waiting on you. |
+| `/auth show <code>` | Show one request with a fresh setup link or sign-in step. |
+| `/auth set <code> <value>` | Supply the value (several fields: `name=value name2=value2`). |
+| `/auth test <code> <value>` | Check a value against the provider without saving it. |
+| `/auth deny <code>` | Decline the request. |
+
+`set`, `test` and `show` only work in a personal chat with the bot; in a
+channel or group chat they are refused and a typed value is reported as
+exposed. A command's arguments are forwarded as typed (ordinary chat text is
+tidied for reading, a command is not). Teams lets a bot delete only its own
+messages: after a command that carried a value, the reply ends with a line
+asking you to delete your message yourself. A value sent through Teams passes
+through Teams: where the instance has a public URL the setup link is the more
+private route (see `docs/agent-systems/credentials.md`).
+
+The Teams bot renders a request only in the turn that opened it. It does not
+post the later confirmation (connected, expired), and a request opened by a
+scheduled or triggered turn does not appear here: `/auth` lists it.
+
 ## Notes
 
 - Incoming Bot Framework bearer tokens are always validated. `TEAMS_BOT_VALIDATE_AUTH` is deprecated and ignored.

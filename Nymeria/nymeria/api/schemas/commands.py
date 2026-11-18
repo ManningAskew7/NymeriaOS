@@ -32,6 +32,17 @@ class CommandExecuteRequest(BaseModel):
     source: CommandSource = Field(default="user", description="Compatibility caller source")
     actor: CommandActor | None = Field(default=None, description="Command actor")
     surface: CommandSurface | None = Field(default=None, description="Calling surface")
+    chat_private: bool | None = Field(
+        default=None,
+        description=(
+            "Chat surfaces only: whether the chat this command was typed in "
+            "is private to the caller (a DM, an ephemeral interaction) or "
+            "shared (a group, a channel). Bots know this exactly and should "
+            "send it; when absent the chat counts as private only if the "
+            "thread id is that platform's one-to-one chat. Commands that "
+            "produce or accept credentials refuse in a shared chat."
+        ),
+    )
     supports_forms: bool = Field(
         default=False,
         description=(
@@ -85,6 +96,7 @@ class CommandParamModel(BaseModel):
     description: str = ""
     no_echo: bool = False
     label: str | None = None
+    verbatim: bool = False
 
 
 class CommandInfoResponse(BaseModel):

@@ -2188,7 +2188,8 @@ def test_settings_get_and_set_delegate_to_config_handlers() -> None:
 
     unknown = _run_command(api, "/settings frobnicate")
     assert unknown.success is False
-    assert "Unexpected argument `frobnicate`" in unknown.markdown
+    assert "do not fit this command" in unknown.markdown
+    assert "frobnicate" not in unknown.markdown
     assert "Valid subcommands: clear, get, reload, set." in unknown.markdown
     assert "Usage: `/settings`" in unknown.markdown
 
@@ -3133,7 +3134,8 @@ def test_provider_switch_rejects_bad_scope_and_extra_args() -> None:
     # has no room for, and the dispatcher says so before the handler runs.
     bad_scope = _run_command(api, "/provider switch anthropic sideways")
     assert bad_scope.success is False
-    assert "Unexpected argument `sideways`" in bad_scope.markdown
+    assert "do not fit this command" in bad_scope.markdown
+    assert "sideways" not in bad_scope.markdown
 
     extra = _run_command(api, "/provider switch anthropic thread now")
     assert extra.success is False
@@ -4371,9 +4373,11 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
     # #410 /scheduler family: root overview + status + release, executable.
     # 159 with `settings clear`, the #434 app-saved-settings clear, executable.
     # 155 after the fast/smart model tiers were retired for the model roles:
-    # fast + fast set + smart + smart set, all executable.)
-    assert len(service._commands) == 155
-    assert sum(cmd.executable for cmd in service._commands.values()) == 146
+    # fast + fast set + smart + smart set, all executable. 161 with the
+    # /auth family that answers credential requests: root overview + list +
+    # show + set + test + deny, all executable.)
+    assert len(service._commands) == 161
+    assert sum(cmd.executable for cmd in service._commands.values()) == 152
 
     help_cmd = by_name["help"]
     assert help_cmd.category == "General"
@@ -5980,14 +5984,21 @@ def test_llm_zero_argument_commands_reject_extras() -> None:
 
         rejected = run(service.execute(_cli_ctx(), f"{command} bogus", api=api))
         assert rejected.success is False, command
-        assert "Unexpected argument `bogus`" in rejected.markdown, command
+        # /provider takes secrets (`provider set`), so the whole family
+        # never quotes a stray word back; the others name it.
+        expected = (
+            "do not fit this command"
+            if command.startswith("/provider")
+            else "Unexpected argument `bogus`"
+        )
+        assert expected in rejected.markdown, command
 
     # reasoning-passback needs live LLM state, so only its binding is checked.
     passback = run(
         service.execute(_cli_ctx(), "/provider reasoning-passback bogus", api=api)
     )
     assert passback.success is False
-    assert "Unexpected argument `bogus`" in passback.markdown
+    assert "do not fit this command" in passback.markdown
 
 
 def test_fallback_add_positions_the_model_and_validates_the_option() -> None:
@@ -6114,7 +6125,8 @@ def test_provider_test_rejects_a_second_provider_token() -> None:
     result = _run_command(api, "/provider test openai groq")
 
     assert result.success is False
-    assert "Unexpected argument `groq`" in result.markdown
+    assert "do not fit this command" in result.markdown
+    assert "groq" not in result.markdown
     assert "Usage: `/provider test [provider]`" in result.markdown
     assert not [call for call in api.calls if call[0] == "test_llm_provider_config"]
 
@@ -7862,7 +7874,8 @@ def test_settings_root_rejects_extra_arguments() -> None:
     result = run(CommandService().execute(_ctx(), "/settings show everything", api=api))
 
     assert result.success is False
-    assert "Unexpected argument `everything`" in result.markdown
+    assert "do not fit this command" in result.markdown
+    assert "everything" not in result.markdown
     assert not [call for call in api.calls if call[0] == "get_settings"]
 
 
@@ -7894,7 +7907,8 @@ def test_settings_verbs_are_registered_children_with_their_own_schemas() -> None
 
     extra = run(service.execute(_ctx(), "/settings show everything", api=api))
     assert extra.success is False
-    assert "Unexpected argument `everything`" in extra.markdown
+    assert "do not fit this command" in extra.markdown
+    assert "everything" not in extra.markdown
 
 
 def test_tools_enable_requires_a_target_and_rejects_extras() -> None:

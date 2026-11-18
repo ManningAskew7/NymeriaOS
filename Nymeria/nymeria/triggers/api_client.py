@@ -1020,8 +1020,14 @@ class NymeriaAPIClient:
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
         supports_forms: bool = False,
+        chat_private: Optional[bool] = None,
     ) -> dict:
         """Execute a backend slash command and return markdown output.
+
+        ``chat_private`` is a chat bot's own verdict on the chat the command
+        was typed in (True for a DM or an ephemeral interaction, False for a
+        group or channel): credential-handling commands refuse in a shared
+        chat, and the bot knows which this is where a thread id may not say.
 
         ``supports_forms`` declares that THIS caller renders declarative form
         payloads (``data.form``); only form-rendering clients (the Rich CLI)
@@ -1039,6 +1045,8 @@ class NymeriaAPIClient:
             payload["surface"] = surface
         if supports_forms:
             payload["supports_forms"] = True
+        if chat_private is not None:
+            payload["chat_private"] = bool(chat_private)
         return await self._post(
             "/commands/execute",
             json=payload,

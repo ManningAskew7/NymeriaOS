@@ -217,9 +217,11 @@ def test_autonomous_compaction_titles_preserved():
 
 
 def test_autonomous_auth_prompt_uses_custom_telegram_rendering():
-    """auth_prompt must route to the handler's on_auth_prompt (escape + <br>),
+    """auth_prompt must be its own HTML-escaped message with literal line
+    breaks, not the dispatcher's default buffered/markdown path.
 
-    not the dispatcher's default buffered/markdown path.
+    (This test used to pin a ``<br>`` substitution; Telegram's HTML mode has
+    no such tag and rejects it, see ``tests/test_auth_prompt_telegram.py``.)
     """
     bot, fake = _make_bot()
 
@@ -227,18 +229,18 @@ def test_autonomous_auth_prompt_uses_custom_telegram_rendering():
         _event("task_started"),
         _event(
             "auth_prompt",
-            display_name="GitHub",
+            display_name="R&D <GitHub>",
             connect_url="https://example.test/connect",
         ),
         _event("task_completed", content=""),
     ]))
 
     auth_msgs = [m for m in fake.sent if "example.test/connect" in m]
-    assert auth_msgs, "auth prompt was not delivered"
+    assert len(auth_msgs) == 1, "auth prompt must be delivered exactly once"
     msg = auth_msgs[0]
-    assert "<br>" in msg  # newline -> <br> substitution from on_auth_prompt
-    assert "\n" not in msg  # the custom render replaces newlines, never buffers them
-    assert "GitHub" in msg
+    assert "<br>" not in msg
+    assert msg.count("\n\n") >= 2  # paragraphs survive as real line breaks
+    assert "R&amp;D &lt;GitHub&gt;" in msg  # escaped for parse_mode=HTML
 
 
 def test_autonomous_footer_only_flush_emits_tool_call_footer():

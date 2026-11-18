@@ -16,6 +16,8 @@ from fastapi.responses import StreamingResponse
 from ...core.accounts import AuthenticatedUser
 from ...core.agent_compaction import COMPACT_BUSY_MESSAGE, COMPACTING_MESSAGE
 from ...core.command_forms import CommandResultLevel, render_outcome
+from ...core.command_text import command_candidates
+from ...core.turn_render import end_turn_render, enter_turn_render, render_target
 from ...core.interactive_admission import (
     InteractiveCapacityError,
     TurnSlot,
@@ -413,7 +415,11 @@ def _create_quick_thread(
 
 
 def _slash_sse_response(
-    body: str, level: CommandResultLevel, target_thread_id: str
+    body: str,
+    level: CommandResultLevel,
+    target_thread_id: str,
+    *,
+    sensitive_input: bool = False,
 ) -> StreamingResponse:
     """One-shot SSE response for chat_stream slash outcomes that report state
     without triggering an agent turn: a single ``response`` chunk, then
@@ -425,21 +431,22 @@ def _slash_sse_response(
     verbatim (additive; documented in ``api.md``): current clients render
     the markdown and ignore it, but it lets a future slice (#146) style
     these outcomes (GUI error cards, CLI glyphs) without string matching.
+
+    ``sensitive_input`` marks a reply to a message that carried a secret
+    (same meaning as ``data.sensitive_input`` on a command result): a
+    surface scrubs the user's message where the platform lets it.
     """
 
     async def _gen():
-        yield (
-            "data: "
-            + json.dumps(
-                {
-                    "type": "response",
-                    "content": render_outcome(level, body),
-                    "level": level,
-                    "thread_id": target_thread_id,
-                }
-            )
-            + "\n\n"
-        )
+        frame: dict[str, Any] = {
+            "type": "response",
+            "content": render_outcome(level, body),
+            "level": level,
+            "thread_id": target_thread_id,
+        }
+        if sensitive_input:
+            frame["sensitive_input"] = True
+        yield "data: " + json.dumps(frame) + "\n\n"
         yield (
             "data: "
             + json.dumps({"type": "done", "thread_id": target_thread_id})
@@ -454,7 +461,11 @@ def _slash_sse_response(
 
 
 def _slash_sync_response(
-    body: str, level: CommandResultLevel, thread_id: str
+    body: str,
+    level: CommandResultLevel,
+    thread_id: str,
+    *,
+    sensitive_input: bool = False,
 ) -> ChatResponse:
     """Sync twin of ``_slash_sse_response``: same producer, same level
     semantics, `ChatResponse` shape (which has no level field; adding one
@@ -463,7 +474,75 @@ def _slash_sync_response(
         response=render_outcome(level, body),
         thread_id=thread_id,
         tool_call_count=0,
+        sensitive_input=sensitive_input,
     )
+
+
+def _secret_command_refusal(
+    message: str,
+    *,
+    user: AuthenticatedUser,
+    thread_id: str,
+    platform_origin: Any = None,
+) -> str | None:
+    """Refusal text when ``message`` is really a slash command whose
+    arguments may be a credential (``/auth set K7Q2 <key>``); None otherwise.
+
+    The chat door runs model turns, and such a line must never become one:
+    it would put the secret in the model's context, in thread history and at
+    the LLM provider. Clients that speak commands send them to
+    ``POST /commands/execute``; this catches the ones that arrive here
+    anyway (text typed into a Discord channel, an API or MCP caller using
+    the chat route). The command is deliberately NOT run from here: the chat
+    door carries messages for callers the command service has never
+    authorised to run commands (a bot relaying a whole channel), so it only
+    refuses and says where the command does work. The caller must not log
+    ``message`` once this returns text.
+
+    ``thread_id`` is the thread the message was SENT to (before any
+    ``@thread`` dispatch) and ``platform_origin`` the chat message a bot
+    relayed it from: together they say whether other people saw the line.
+    """
+    from ...core.command_service import CommandContext, get_command_service
+    from ...core.credential_requests import is_shared_surface
+
+    service = get_command_service()
+    ctx: CommandContext | None = None
+    name: str | None = None
+    # `command_candidates` is the shared reading of a message (every line,
+    # through mentions, wrappers such as `/quick`, chat-app spellings and
+    # copied markdown); the Discord bot's context block and the terminal's
+    # history read it the same way. Best effort by nature: a mistyped root
+    # is a chat message.
+    for head, rest in command_candidates(message):
+        if ctx is None:
+            ctx = CommandContext(
+                user_id=user.id,
+                thread_id=thread_id,
+                is_admin=user.role == "admin",
+                via_act_as=user.via_act_as,
+            )
+        name = service.secret_command_name(ctx, f"{head} {rest}".strip(), family=True)
+        if name is not None:
+            break
+    if name is None:
+        return None
+    lines = [
+        f"`{name}` belongs to commands that take secrets, so this message "
+        "was not passed to the assistant and nothing was saved.",
+        "Chat messages are not run as commands here. Send it on its own as "
+        "a command instead: in a Discord server pick it from the "
+        "slash-command menu; in a direct message with the bot, in other chat "
+        "apps and in the desktop, mobile and terminal clients type it as a "
+        "command; API and MCP clients use the command endpoint.",
+    ]
+    if is_shared_surface(thread_id, platform_origin=platform_origin):
+        lines.append(
+            "This chat is shared: whatever followed the command has been seen "
+            "by everyone here. Treat it as exposed and replace it with the "
+            "provider."
+        )
+    return "\n\n".join(lines)
 
 
 def _quick_continue_footer(quick_thread_id: str) -> str:
@@ -655,6 +734,25 @@ def create_chat_router(
                 dispatched_target = mention_resolution
                 thread_id = mention_resolution.thread_id
                 message = mention_resolution.message
+
+        # A secret-carrying command is refused before anything else looks at
+        # the message, the log line below included.
+        if not request.is_self_invoke:
+            secret_refusal = _secret_command_refusal(
+                message,
+                user=user,
+                thread_id=original_thread_id,
+                platform_origin=_effective_platform_origin(
+                    request, _privileged_platform_caller(user)
+                ),
+            )
+            if secret_refusal is not None:
+                return _slash_sse_response(
+                    secret_refusal,
+                    "error",
+                    original_thread_id if dispatched_target else thread_id,
+                    sensitive_input=True,
+                )
 
         # Handle slash commands (e.g., /compact [focus instruction])
         msg_stripped = message.strip().lower()
@@ -1175,6 +1273,7 @@ def create_chat_router(
         """
         agent = get_agent_fn()
         thread_id = request.thread_id or str(uuid.uuid4())[:8]
+        typed_thread_id = thread_id
         message = request.message
         # Ignore client-claimed user_id in the body; derive from auth instead.
         user_id = user.id
@@ -1214,6 +1313,22 @@ def create_chat_router(
                     require_thread_access_fn(user, mention_resolution.thread_id)
                 thread_id = mention_resolution.thread_id
                 message = mention_resolution.message
+
+        # Sync parity with the streaming door: a secret-carrying command is
+        # refused, never run as a turn.
+        if not request.is_self_invoke:
+            secret_refusal = _secret_command_refusal(
+                message,
+                user=user,
+                thread_id=typed_thread_id,
+                platform_origin=_effective_platform_origin(
+                    request, _privileged_platform_caller(user)
+                ),
+            )
+            if secret_refusal is not None:
+                return _slash_sync_response(
+                    secret_refusal, "error", thread_id, sensitive_input=True
+                )
 
         msg_stripped = message.strip().lower()
 
@@ -1351,26 +1466,39 @@ def create_chat_router(
                 privileged=_privileged_platform_caller(user),
             )
 
+            # Where this turn is shown (the thread the request named, before
+            # `@thread` or `/quick` moved it, and the relayed chat message):
+            # `request_credential` reads it to decide what is safe to send.
+            render_token = enter_turn_render(
+                thread_id,
+                render_target(
+                    typed_thread_id,
+                    _effective_platform_origin(request, _privileged_platform_caller(user)),
+                ),
+            )
             # The whole synchronous turn (LLM round trips, tools, checkpoint
             # writes) runs off the event loop; running it inline would freeze
             # every SSE stream and probe in the process for the turn's duration.
-            response, tool_call_count = await asyncio.to_thread(
-                run_sync_turn_with_tool_count,
-                agent,
-                message,
-                thread_id=thread_id,
-                user_id=user_id,
-                attachments=attachments,
-                images=images,
-                force_unsupported_attachments=request.force_unsupported_attachments,
-                _is_self_invoke=request.is_self_invoke,
-                _trigger_override=request.trigger_override,
-                source=prompt_source,
-                source_id=prompt_source_id,
-                source_label=prompt_source_label or user_id,
-                _resume_halted_turn=resume_halted_turn,
-                _thread_epoch=thread_epoch,
-            )
+            try:
+                response, tool_call_count = await asyncio.to_thread(
+                    run_sync_turn_with_tool_count,
+                    agent,
+                    message,
+                    thread_id=thread_id,
+                    user_id=user_id,
+                    attachments=attachments,
+                    images=images,
+                    force_unsupported_attachments=request.force_unsupported_attachments,
+                    _is_self_invoke=request.is_self_invoke,
+                    _trigger_override=request.trigger_override,
+                    source=prompt_source,
+                    source_id=prompt_source_id,
+                    source_label=prompt_source_label or user_id,
+                    _resume_halted_turn=resume_halted_turn,
+                    _thread_epoch=thread_epoch,
+                )
+            finally:
+                end_turn_render(thread_id, render_token)
         finally:
             if turn_slot is not None:
                 turn_slot.release()

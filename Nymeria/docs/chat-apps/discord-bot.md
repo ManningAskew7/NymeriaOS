@@ -147,6 +147,7 @@ Discord slash commands are synced **per-guild** in the `on_ready` hook  -  the b
 - Sync is near-instant for guild commands (unlike global commands which can take up to an hour).
 - The Discord client may take a few seconds to refresh its autocomplete cache  -  if new commands don't appear immediately, close and reopen the slash command menu.
 - Guilds joined **after** startup are synced by an `on_guild_join` handler (2026-08-02), so they get slash commands without a restart.
+- Guild commands do not exist in a DM with the bot, so the picker is empty there. In a DM a typed line that starts with `/` is relayed to the backend command service instead (commands that run as a turn, such as `/compact`, still do); in a server channel typed text is always an ordinary message.
 - App-command failures render an honest ephemeral "Command failed" via a `tree.on_error` handler instead of Discord's generic "did not respond" copy.
 
 ```bash
@@ -348,6 +349,54 @@ command, and these relay the filter VALUE (`tools list core`). Since backlog
 #133 the backend's own `tools core|optional` spellings are INJECTED aliases
 that carry the filter token the same way, so every surface renders the right
 view again. These Discord subcommands are equivalent and unaffected.
+
+### Credential requests (`/auth`)
+
+When the assistant needs a credential it opens a request and names its code.
+These commands finish it. A command never reaches the model: the value goes
+straight to the credential vault. Slash-command replies are ephemeral.
+
+| Command | Description |
+|---------|-------------|
+| `/auth list` | List the credential requests waiting on you. |
+| `/auth show <code>` | Show one request with a fresh setup link or sign-in step. |
+| `/auth set <code> <values>` | Supply the value (several fields: `name=value name2=value2`). |
+| `/auth test <code> <values>` | Check a value against the provider without saving it. |
+| `/auth deny <code>` | Decline the request. |
+
+In a server channel use the slash-command picker, not a typed message: text
+typed into a channel is an ordinary chat message. What you enter in the
+picker and the bot's reply are shown only to you, so `set`, `test` and `show`
+work from a server channel, and there is no message of yours for the bot to
+delete afterwards. If you do type `/auth set ...` as a message to the bot
+there, it is refused without reaching the assistant and nothing is saved, and
+the bot deletes your message where it holds the Manage Messages permission
+(otherwise it asks you to delete it yourself).
+
+In a DM with the bot there is no picker (the bot registers its commands per
+server), so there you type the command as a message: any line that starts
+with `/` is run as a command, `/auth set <code> <value>` included. Discord
+does not let a bot delete your DM messages, so after a command that carried a
+value the reply ends with a line asking you to delete yours. A message that
+is left standing is still kept from the assistant: the recent-messages block
+the bot adds to your next message skips every message with a command-shaped
+line, read the way the backend reads one (behind a mention of the bot,
+copied markdown or look-alike characters too).
+
+The same line sent through `/ask` is refused the same way; the bot then
+removes its own pending reply, which is what showed the room that `/ask` was
+used.
+
+The request itself is posted as a message of its own, once: in a DM with its
+setup link, command or sign-in step; in a server channel without them,
+pointing at the `/auth` slash command. The confirmation when it is connected,
+and the notice when a link or code runs out, are posted the same way, except
+in the channel where you ran the command yourself: your ephemeral reply
+already said it, so nothing more is posted there.
+
+A value sent through Discord passes through Discord: where the instance has a
+public URL the setup link is the more private route (see
+`docs/agent-systems/credentials.md`).
 
 ### Aliases (`/alias`)
 

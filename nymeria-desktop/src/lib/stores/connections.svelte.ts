@@ -224,10 +224,12 @@ export function createConnectionsStore() {
 
     // 2. Clear current chat state, and cancel any open prompt modal on the
     //    backend whose agent opened it (config still names it) so that agent
-    //    wakes now rather than at its timeout.
+    //    wakes now rather than at its timeout. A credential request is the
+    //    exception: it is only closed here and stays open on its backend
+    //    (switching away is not a refusal; `/auth` finds it again).
     chatStore.clearMessages();
     uiPromptStore.cancelActive();
-    authPromptStore.cancelActive();
+    authPromptStore.closeActive();
     browserLoginStore.cancelActive();
 
     // 3. Drop every backend-scoped store's state BEFORE the api client

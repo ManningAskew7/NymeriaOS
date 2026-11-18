@@ -49,6 +49,7 @@ class FakeNymeriaAPI:
         actor: str | None = None,
         surface: str | None = None,
         user_id: str | None = None,
+        chat_private: bool | None = None,
     ) -> dict[str, Any]:
         self.command_calls.append(
             {
@@ -58,6 +59,7 @@ class FakeNymeriaAPI:
                 "actor": actor,
                 "surface": surface,
                 "user_id": user_id,
+                "chat_private": chat_private,
             }
         )
         return self.command_result
@@ -343,6 +345,7 @@ def test_slash_command_is_forwarded_to_backend() -> None:
                 "actor": "user",
                 "surface": "whatsapp",
                 "user_id": "owner",
+                "chat_private": True,
             }
         ]
         # Handled by the backend registry, not the agent chat path.

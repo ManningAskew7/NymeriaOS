@@ -15,10 +15,11 @@ from .bot_helpers import (
     SeenEventCache,
     forward_backend_command,
     safe_id as _safe_id,
+    scrub_sensitive_message,
     unlinked_sender_notice,
 )
 from .message_splitter import split_whatsapp_message as split_message
-from .sse_consumer import consume_chat_stream_with_recovery
+from .sse_consumer import consume_chat_stream_with_recovery, format_auth_prompt_message
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ class WhatsAppNymeriaAPI(Protocol):
         actor: Optional[str] = None,
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_private: Optional[bool] = None,
     ) -> dict[str, Any]:
         ...
 
@@ -368,6 +370,8 @@ class NymeriaWhatsAppBot:
                 thread_id=thread_id,
                 user_id=user_id,
                 surface="whatsapp",
+                # Every conversation this bot has is with one person.
+                chat_private=True,
                 send=partial(self._send_text, target),
                 logger=logger,
             )
@@ -536,6 +540,9 @@ class NymeriaWhatsAppBot:
             try:
                 data = await self.api.chat(message, thread_id, user_id)
                 response = str(data.get("response") or "")
+                if data.get("sensitive_input"):
+                    # A bot cannot delete a user's message on this platform.
+                    response = await scrub_sensitive_message(response, None, logger=logger)
                 tool_count = data.get("tool_call_count") or 0
                 if tool_count:
                     response += f"\n\nTool calls: {tool_count}"
@@ -620,6 +627,13 @@ class _WhatsAppStreamHandler:
 
     async def on_workspace_artifact(self, path: str) -> None:
         await self._bot._send_text(self._target, f"Workspace artifact: {path}")
+
+    async def on_auth_prompt(self, event: dict[str, Any]) -> None:
+        # Replies always go to the sender as an individual (``send_text``),
+        # so this chat is 1:1.
+        await self._bot._send_text(
+            self._target, format_auth_prompt_message(event, private=True)
+        )
 
     async def on_error(self, content: str) -> None:
         await self._bot._send_text(self._target, f"Sorry, I encountered an error: {content}")

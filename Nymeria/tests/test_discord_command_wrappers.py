@@ -79,6 +79,7 @@ class _FakeAPI:
         actor: Optional[str] = None,
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_private: Optional[bool] = None,
     ) -> dict[str, Any]:
         self.command_calls.append(
             {
@@ -88,6 +89,7 @@ class _FakeAPI:
                 "actor": actor,
                 "surface": surface,
                 "user_id": user_id,
+                "chat_private": chat_private,
             }
         )
         return {
@@ -297,6 +299,7 @@ def test_memory_save_uses_backend_command_endpoint():
             "actor": "user",
             "surface": "discord",
             "user_id": "user-1",
+            "chat_private": True,
         }
     ]
     # The quoting must survive the dispatcher's shlex split: the multi-word
@@ -973,3 +976,22 @@ def test_hook_delete_forwards_confirmation_flag():
     asyncio.run(run())
 
     assert api.command_calls[0]["command"] == "/hook delete abc12345 --yes"
+
+
+@pytest.mark.parametrize("command", ["cmd_auth_set", "cmd_auth_test"])
+def test_the_credential_value_leaves_the_slash_command_exactly_as_entered(command):
+    """The value is bound verbatim by the backend. Shell-quoting it on the
+    way (as every other generated argument is) would save the quotes."""
+    api = _FakeAPI()
+    cog = GeneratedCommandsCog(_bot(api))
+    value = 'pa ss"wo\'rd  $x'
+
+    async def run() -> None:
+        await getattr(GeneratedCommandsCog, command).callback(
+            cog, _FakeInteraction(), "K7Q2", value
+        )
+
+    asyncio.run(run())
+
+    verb = command.removeprefix("cmd_auth_")
+    assert api.command_calls[0]["command"] == f"/auth {verb} K7Q2 {value}"

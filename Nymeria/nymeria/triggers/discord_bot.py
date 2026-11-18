@@ -31,23 +31,34 @@ from .bot_helpers import (
     RESOLVER_UNAVAILABLE_MESSAGE,
     UNLINKED_BUTTON_NOTICE,
     PlatformResolveUnavailableError,
+    SeenEventCache,
     UserResolver,
+    command_name,
+    forward_backend_command,
+    scrub_sensitive_message,
     unlinked_sender_notice,
 )
 from .message_splitter import split_discord_message as split_message
 from .sse_consumer import (
+    AUTH_PROMPT_EVENT_TYPES,
+    AUTH_PROMPT_SEEN_TTL_SECONDS,
     AutonomousTurnAttach,
+    auth_prompt_dedupe_key,
+    auth_prompt_outcome_echoes_command,
     consume_autonomous_firehose,
     consume_chat_stream_with_recovery,
     dispatch_event,
     finish_autonomous_delivery,
     fallback_hold_phrase,
+    format_auth_prompt_message,
+    format_auth_prompt_outcome_message,
     format_fallback_prompt_message,
     format_hook_approval_message,
     format_fallback_hold_reclaimed_message,
     format_provider_fallback_message,
     parse_attach_paths,
 )
+from ..core.command_text import has_command_line
 from ..core.service_health import HEARTBEAT_INTERVAL_SECONDS, write_service_heartbeat
 
 try:  # pragma: no cover - discord.py ships in the optional nymeriaos[discord] extra.
@@ -140,6 +151,16 @@ async def fetch_channel_context(
             text = msg.content
             if not text:
                 continue
+            # A typed command line is never context. It may hold a
+            # credential (`/auth set CODE <value>`, `/env set KEY <value>`)
+            # that the bot could not delete, and prepending it here would
+            # hand that value to the model on the user's next message.
+            # Read exactly as the backend's own check reads a message
+            # (every line, through a mention of the bot, copied markdown and
+            # look-alike characters), so nothing it would refuse slips in
+            # here and nothing here can make it refuse the next message.
+            if has_command_line(text):
+                continue
             name = msg.author.display_name or msg.author.name
             timestamp = msg.created_at.strftime("%H:%M")
             lines.append(f"[{timestamp}] {name}: {text}")
@@ -172,6 +193,15 @@ def is_backend_command(text: str) -> bool:
     reason, as ``slack_bot.py``'s.
     """
     return text.lstrip().startswith("/")
+
+
+def is_private_channel(channel: Any) -> bool:
+    """Whether a channel is a 1:1 DM with one person.
+
+    Everything else (guild channels, threads, group DMs, a channel whose
+    type is unknown) is treated as shared.
+    """
+    return getattr(channel, "type", None) == discord.ChannelType.private
 
 
 def sender_display_name(author: Any) -> str:
@@ -335,6 +365,11 @@ class NymeriaDiscordBot(_BotBase):
         self._hook_approval_messages: Dict[str, tuple[Any, Any, float]] = {}
         # Same shape for pending fallback-consent prompts.
         self._fallback_prompt_messages: Dict[str, tuple[Any, Any, float]] = {}
+        # Credential-request renders already made, so the copies of one
+        # announcement (turn stream, direct bus, mirrored bus) post once.
+        self._auth_prompt_seen = SeenEventCache(
+            ttl_seconds=AUTH_PROMPT_SEEN_TTL_SECONDS
+        )
         self._user_resolver = UserResolver(self.api, "discord", logger=logger)
         self._health_task: Optional[asyncio.Task] = None
         # The ONE autonomous firehose listener (see _start_sse_listener).
@@ -713,7 +748,8 @@ class NymeriaDiscordBot(_BotBase):
 
         command_text = command if command.startswith("/") else f"/{command}"
         if args.strip():
-            command_text = f"{command_text} {args.strip()}"
+            # Unstripped: a verbatim tail (a credential) is forwarded as typed.
+            command_text = f"{command_text} {args}"
         thread_id = await self._interaction_thread_id(interaction, user_id)
         if thread_id is None:
             return None
@@ -726,6 +762,9 @@ class NymeriaDiscordBot(_BotBase):
                 actor="user",
                 surface="discord",
                 user_id=user_id,
+                # An ephemeral interaction is private wherever it happens:
+                # only the sender sees the options they typed and the reply.
+                chat_private=ephemeral or interaction.guild_id is None,
             )
         except httpx.HTTPStatusError as e:
             detail = str(e)
@@ -741,7 +780,12 @@ class NymeriaDiscordBot(_BotBase):
             )
             return None
         except Exception as e:  # noqa: BLE001
-            logger.error("Discord backend command failed: %s", command_text, exc_info=True)
+            # First token only: the arguments may be a secret.
+            logger.error(
+                "Discord backend command failed: %s",
+                command_name(command_text),
+                exc_info=True,
+            )
             await self._send_interaction_text(
                 interaction,
                 f"Error: {e}",
@@ -780,11 +824,15 @@ class NymeriaDiscordBot(_BotBase):
             channel: Any,
             first_send,
             thread_id: str = "",
+            invoking_message: Optional[discord.Message] = None,
+            delete_invocation: Any = None,
         ) -> None:
             self._bot = bot
             self._channel = channel
             self._first_send = first_send
             self._thread_id = thread_id
+            self._invoking_message = invoking_message
+            self._delete_invocation = delete_invocation
 
             self._text_buffer = ""
             self._current_msg: Optional[discord.Message] = None
@@ -792,6 +840,23 @@ class NymeriaDiscordBot(_BotBase):
             self._first_sent = False
             self._tool_msgs: Dict[str, discord.Message] = {}
             self._reply_suppressed = False
+
+        async def delete_invoking_message(self) -> bool:
+            """Delete the user's message this stream answers.
+
+            Raises when Discord refuses: deleting someone else's message
+            needs Manage Messages in a server and is never possible in a DM.
+            A slash interaction (`/ask`) leaves no user message: what shows
+            the room that it was used is the bot's own pending response,
+            which ``delete_invocation`` removes. False when there is neither.
+            """
+            if self._invoking_message is not None:
+                await self._invoking_message.delete()
+                return True
+            if self._delete_invocation is not None:
+                await self._delete_invocation()
+                return True
+            return False
 
         async def _send(self, content: str) -> discord.Message:
             if not self._first_sent:
@@ -975,6 +1040,12 @@ class NymeriaDiscordBot(_BotBase):
             except Exception:
                 logger.warning("Failed to send turn-rewound notice to Discord", exc_info=True)
 
+        async def on_auth_prompt(self, event: Dict[str, Any]) -> None:
+            # Its own message, never the reply buffer: a credential request
+            # must not be merged into the answer, nor dropped with it when
+            # the react tool suppressed the reply.
+            await self._bot._announce_auth_prompt(self._channel, event)
+
         async def on_provider_fallback(self, event: Dict[str, Any]) -> None:
             # Applied model swap mid-turn: notice + Revert button.
             await self._bot._send_fallback_swap_notice(
@@ -1029,6 +1100,8 @@ class NymeriaDiscordBot(_BotBase):
         source: Optional[str] = None,
         source_label: Optional[str] = None,
         publish_autonomous_events: Optional[bool] = None,
+        invoking_message: Optional[discord.Message] = None,
+        delete_invocation: Any = None,
     ) -> None:
         """Stream SSE chat events to a Discord channel as multiple messages.
 
@@ -1037,8 +1110,20 @@ class NymeriaDiscordBot(_BotBase):
         trigger (`on_raw_reaction_add`), which dispatches its synthetic prompt
         through this same path with ``publish_autonomous_events=False`` so the
         interactive stream rendered here is the turn's only delivery.
+
+        ``invoking_message`` is the user's typed message when there is one:
+        the backend refuses a message that is really a command carrying a
+        secret (``/auth set ...`` typed as text; slash commands are a
+        separate Discord feature), and the bot then deletes it if it may.
         """
-        handler = self._InteractiveChatHandler(self, channel, first_send, thread_id)
+        handler = self._InteractiveChatHandler(
+            self,
+            channel,
+            first_send,
+            thread_id,
+            invoking_message=invoking_message,
+            delete_invocation=delete_invocation,
+        )
         try:
             # Dropped-turn recovery (#88): a mid-turn connection drop
             # re-attaches and delivers the tail instead of raising into the
@@ -1092,6 +1177,10 @@ class NymeriaDiscordBot(_BotBase):
                     # delivered via the reaction_request event.
                     return
                 response = data.get("response", "")
+                if data.get("sensitive_input"):
+                    response = await scrub_sensitive_message(
+                        response, handler.delete_invoking_message, logger=logger
+                    )
                 tc = data.get("tool_call_count", 0)
                 if tc:
                     response += f"\n\n-# Tool calls: {tc}"
@@ -1323,6 +1412,28 @@ class NymeriaDiscordBot(_BotBase):
             return
         thread_id = self.thread_id_for_channel(guild_id, message.channel.id)
 
+        if is_private_channel(message.channel) and is_backend_command(content):
+            # A DM has no slash-command picker (commands are registered per
+            # server), so a command typed there is relayed as one, as on the
+            # other chat platforms; one that runs through the chat pipeline
+            # falls through to it. No delete callback: Discord never lets a
+            # bot delete the other person's message in a DM.
+            async def send_result(text: str) -> None:
+                for chunk in split_message(text):
+                    await message.channel.send(chunk)
+
+            if await forward_backend_command(
+                self.api,
+                content,
+                thread_id=thread_id,
+                user_id=user_id,
+                surface="discord",
+                chat_private=True,
+                send=send_result,
+                logger=logger,
+            ):
+                return
+
         # Fetch recent channel messages as context (if enabled). Skipped for
         # backend commands: the composer discards it there, so fetching is
         # a wasted history call.
@@ -1354,6 +1465,7 @@ class NymeriaDiscordBot(_BotBase):
                 "message_id": str(message.id),
                 "kind": "message",
             },
+            invoking_message=message,
         )
 
     # =========================================================================
@@ -1811,6 +1923,9 @@ class NymeriaDiscordBot(_BotBase):
         async def on_turn_rewound(self, content: str) -> None:
             await self._channel.send(content)
 
+        async def on_auth_prompt(self, event: Dict[str, Any]) -> None:
+            await self._bot._announce_auth_prompt(self._channel, event, handler=self)
+
         async def on_provider_fallback(self, event: Dict[str, Any]) -> None:
             # Applied model swap on an autonomous/attached turn: notice +
             # Revert button. Bus copies carry thread_id; fall back to the
@@ -1832,6 +1947,67 @@ class NymeriaDiscordBot(_BotBase):
 
         async def on_stream_end(self, tool_call_count: int) -> None:
             pass  # autonomous stream is event-by-event, not consumed as stream
+
+    async def _announce_auth_prompt(
+        self,
+        channel: Any,
+        event: Dict[str, Any],
+        *,
+        handler: Optional["NymeriaDiscordBot._AutonomousSSEHandler"] = None,
+    ) -> None:
+        """Post a credential request to a channel, once per announcement.
+
+        Every copy of an ``auth_prompt`` lands here (the interactive stream,
+        the turn attach, the bus), so one delivers and the rest are dropped;
+        a copy whose send fails leaves the announcement for the next. Outside
+        a DM the render withholds the link or code. With ``handler`` (an
+        autonomous turn in flight) the send joins that turn's delivery
+        accounting (#247).
+        """
+        key = auth_prompt_dedupe_key(channel.id, event)
+        if key is None:
+            return
+        private = is_private_channel(channel)
+        # Slash commands exist only in servers (synced per guild), where
+        # their replies are ephemeral; a DM has none.
+        text = format_auth_prompt_message(
+            event, private=private, ephemeral_commands=not private
+        )
+
+        async def _send() -> None:
+            if handler is not None:
+                await handler.send_accounted(text)
+            else:
+                for chunk in split_message(text):
+                    await channel.send(chunk)
+
+        try:
+            await self._auth_prompt_seen.send_once(key, _send)
+        except Exception as e:  # noqa: BLE001
+            # Not delivered, so a later copy of this announcement may try.
+            logger.warning("Failed to send credential request to Discord: %s", e)
+
+    async def _announce_auth_prompt_outcome(
+        self, channel: Any, event: Dict[str, Any]
+    ) -> None:
+        """One line when a credential request resolves, closes, or loses
+        its current step."""
+        guild = getattr(channel, "guild", None)
+        if auth_prompt_outcome_echoes_command(
+            event, self.thread_id_for_channel(guild.id if guild else None, channel.id)
+        ):
+            return
+        key = auth_prompt_dedupe_key(channel.id, event)
+        if key is not None and self._auth_prompt_seen.mark_seen(key):
+            return
+        private = is_private_channel(channel)
+        text = format_auth_prompt_outcome_message(
+            event, private=private, ephemeral_commands=not private
+        )
+        try:
+            await channel.send(text)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Failed to send credential request outcome: %s", e)
 
     def _make_hook_approval_view(self, record_id: str) -> Any:
         """Build an Approve/Deny button view for a hook-approval hold.
@@ -2454,21 +2630,29 @@ class NymeriaDiscordBot(_BotBase):
                 await self._on_fallback_prompt_resolved_event(event)
                 return
 
-            # Get or create handler for this thread
+            # Credential requests and their outcomes also route ahead of the
+            # handler state and the attach suppression: every copy funnels
+            # into one once-per-announcement send, so whichever arrives
+            # first delivers and none is lost when an attach falls back.
+            if event_type in AUTH_PROMPT_EVENT_TYPES:
+                if event_type != "auth_prompt":
+                    await self._announce_auth_prompt_outcome(channel, event)
+                    return
+                turn = self._autonomous_state.get(thread_id)
+                await self._announce_auth_prompt(
+                    channel, event, handler=turn["handler"] if turn else None
+                )
+                return
+
             state: Optional[Dict[str, Any]] = self._autonomous_state.get(
                 thread_id
             )
-            if state is None:
-                handler = self._AutonomousSSEHandler(self, channel, channel_id, thread_id)
-                state = {"handler": handler, "prompt": event.get("prompt", "")}
-                self._autonomous_state[thread_id] = state
-            else:
-                handler = state["handler"]
-                handler._channel = channel
-                if event.get("prompt") and not state.get("prompt"):
-                    state["prompt"] = event.get("prompt", "")
 
-            # Autonomous-only event types not in the shared SSE protocol
+            # Autonomous-only event types not in the shared SSE protocol.
+            # A notification belongs to no turn, so it must not open
+            # per-thread turn state: nothing would ever close it, and a
+            # later credential request or scheduled turn would then be
+            # accounted on that stale handler.
             if event_type == "notification":
                 if event.get("in_app_only"):
                     return
@@ -2479,8 +2663,24 @@ class NymeriaDiscordBot(_BotBase):
                     or ""
                 )
                 if str(message).strip():
-                    await handler._send_text(str(message))
+                    notifier = (
+                        state["handler"]
+                        if state is not None
+                        else self._AutonomousSSEHandler(self, channel, channel_id, thread_id)
+                    )
+                    await notifier._send_text(str(message))
                 return
+
+            # Get or create handler for this thread
+            if state is None:
+                handler = self._AutonomousSSEHandler(self, channel, channel_id, thread_id)
+                state = {"handler": handler, "prompt": event.get("prompt", "")}
+                self._autonomous_state[thread_id] = state
+            else:
+                handler = state["handler"]
+                handler._channel = channel
+                if event.get("prompt") and not state.get("prompt"):
+                    state["prompt"] = event.get("prompt", "")
 
             attach = state.get("attach")
 

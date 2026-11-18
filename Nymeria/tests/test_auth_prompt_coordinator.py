@@ -1,7 +1,6 @@
-"""Unit tests for AuthPromptCoordinator: the auth-specific behavior layered
-on top of FutureRendezvous (attempt enrichment, token verification, sweep
-payload). The shared registry/sweep machinery is covered in
-test_future_rendezvous.py."""
+"""Unit tests for AuthPromptCoordinator, the registry of open credential
+requests: attempt enrichment, token verification, expiry. Durability across a
+restart and the request lifecycle are covered in test_credential_requests.py."""
 
 from __future__ import annotations
 
@@ -133,22 +132,30 @@ def test_prompts_alias_reflects_live_registry() -> None:
     asyncio.run(run())
 
 
-def test_sweep_resolves_orphan_with_attempt_totals(monkeypatch) -> None:
-    import nymeria.core.auth_prompt_coordinator as mod
-    monkeypatch.setattr(mod, "_ORPHAN_TTL_SECONDS", 0.05)
-    monkeypatch.setattr(mod, "_SWEEP_INTERVAL_SECONDS", 0.02)
+def test_sweep_closes_expired_request_with_attempt_totals() -> None:
+    """A request past ITS OWN expiry is closed by the sweep with the running
+    totals; one still inside its window is left alone."""
+    import time
 
     async def run() -> None:
         coord = AuthPromptCoordinator()
-        future = _register(coord, "prompt_orphan")
+        future = _register(coord, "prompt_orphan", expires_at=time.time() + 3600)
+        _register(coord, "prompt_live", expires_at=time.time() + 3600)
         coord.record_attempt("prompt_orphan", error="left hanging")
-        try:
-            result = await asyncio.wait_for(future, timeout=2)
-        except asyncio.TimeoutError:
-            pytest.fail("sweep should have resolved the orphaned prompt")
+        assert coord.sweep_expired() == []
+
+        coord._prompts["prompt_orphan"].expires_at = time.time() - 1
+        # Expired reads as gone even before the sweep runs.
+        assert coord.get("prompt_orphan") is None
+        closed = coord.sweep_expired()
+        assert [prompt.prompt_id for prompt in closed] == ["prompt_orphan"]
+        result = await asyncio.wait_for(future, timeout=2)
         assert result["ok"] is False
         assert result["status"] == "swept"
         assert result["attempts"] == 1
         assert result["last_test_error"] == "left hanging"
+        assert coord.get("prompt_live") is not None
+        # Closed means closed: a late resolve finds nothing.
+        assert coord.resolve("prompt_orphan", {"ok": True, "status": "active"}) is False
 
     asyncio.run(run())

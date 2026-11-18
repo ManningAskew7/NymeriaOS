@@ -326,8 +326,11 @@ async def start_oauth_flow(
                 "can run `/env set NYMERIA_PUBLIC_URL <public https url>`, which "
                 "applies immediately with no restart and works for bots and "
                 "remote browsers. Or retry this tool call with "
-                "use_localhost=True (only works if the user's browser is on the "
-                "same machine as Nymeria)."
+                "use_localhost=True: the redirect then goes to a localhost "
+                "address, which loads only when the user's browser is on the "
+                "Nymeria machine. A remote user copies that address after "
+                "approving and sends it back with the command_line in the "
+                "tool result."
             ),
         )
 

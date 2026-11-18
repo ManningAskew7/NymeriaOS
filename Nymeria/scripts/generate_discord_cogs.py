@@ -136,6 +136,8 @@ EXPECTED_DROPPED_ROOTS: tuple[str, ...] = (
     # `alias list`, which Discord keeps, so nothing is lost here.
     "alias",
     "artifacts",
+    # The bare /auth overview duplicates `auth list`, which Discord keeps.
+    "auth",
     "background",
     "browser",
     "doctor",
@@ -592,7 +594,12 @@ def _render_flatten(definition: CommandDefinition) -> list[str]:
         if not param.required:
             lines.append(f"{indent}if {name} is not None:")
             indent += "    "
-        if param.repeatable:
+        if param.verbatim:
+            # The dispatcher takes this tail byte for byte (it is a
+            # credential, see CommandParam.verbatim): quoting it here would
+            # save the quote characters as part of the value.
+            value = name
+        elif param.repeatable:
             value = f'" ".join(shlex.quote(_word) for _word in {name}.split())'
         elif param.type == "int":
             value = f"shlex.quote(str({name}))"

@@ -218,6 +218,7 @@ class _FakeAPI:
         actor: Optional[str] = None,
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_private: Optional[bool] = None,
     ) -> dict[str, Any]:
         self.command_calls.append({"command": command, "thread_id": thread_id})
         return {"success": True, "markdown": f"ran {command}", "level": "info"}

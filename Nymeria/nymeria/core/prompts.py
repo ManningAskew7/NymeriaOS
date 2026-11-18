@@ -129,6 +129,9 @@ SOURCE_TRIGGER_LABELS = {
     "request_nudge": "Request Nudge",
     "request_reminder": "Request Reminder",
     "hook_continuation": "Hook Continuation",
+    # A credential request this thread opened was answered or declined
+    # (core/credential_requests.py); carries the outcome, never the secret.
+    "credential_request": "Credential Request",
     "dream": "Dream",
     # Harness-authored notices absorbed mid-turn (a kit's TTL lapsing while
     # the turn ran; agent_tools.consume_tool_expiry_notice via route_after_tools).

@@ -282,6 +282,43 @@ backend runs `/model openai/gpt-5.5`. An alias always loses to a real
 command spelling, and the agent may author aliases for you (the listing
 names the author of each).
 
+### Credential requests
+
+When the assistant needs a credential it opens a request and names its code.
+These commands finish it. They are served by the passthrough and never reach
+the model: the value goes straight to the credential vault.
+
+| Command | Description |
+|---------|-------------|
+| `/auth` | List the credential requests waiting on you |
+| `/auth show <code>` | Show one request with a fresh setup link or sign-in step |
+| `/auth set <code> <value>` | Supply the value (several fields: `name=value name2=value2`) |
+| `/auth test <code> <value>` | Check a value against the provider without saving it |
+| `/auth deny <code>` | Decline the request |
+
+`set`, `test` and `show` only work in a private chat with the bot; in a group
+they are refused and a typed value is reported as exposed. That holds for a
+bare `/auth ...` in a group as well (the menu spellings `/auth_set`,
+`/auth_test` and so on included): it is the one command the bot answers
+there without being addressed (`/auth@BotName`) or replied to, because the
+room has already seen what followed it. (A group message Telegram never
+delivers to the bot, as with privacy mode on and another bot's command,
+cannot be answered or deleted.) A value sent
+through Telegram passes through Telegram: where the instance has a public URL
+the setup link is the more private route (see
+`docs/agent-systems/credentials.md`).
+
+The request itself arrives as a message of its own, once: in a private chat
+with its setup link, command or sign-in step; in a group without them, asking
+you to message the bot privately and send `/auth`. It is delivered whatever
+the thread's autonomous delivery mode, and so are the confirmation when it is
+connected and the notice when a link or code runs out. After a command that
+carried a value the bot deletes your message from a private chat; in a group
+it can do that only as an admin, and otherwise asks you to delete it. The
+same goes for such a command sent as free text (after `/ask` or `/quick`, or
+as a media caption): it is refused without reaching the assistant, and your
+message is deleted where the bot may.
+
 ### Tools
 
 | Command | Description |

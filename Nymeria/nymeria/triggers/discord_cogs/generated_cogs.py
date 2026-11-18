@@ -55,6 +55,11 @@ class GeneratedCommandsCog(commands.Cog):
         description="Inspect recent workspace artifacts",
     )
 
+    auth_group = app_commands.Group(
+        name="auth",
+        description="List credential requests waiting on you (family overview)",
+    )
+
     background_group = app_commands.Group(
         name="background",
         description="Show or set the background model (optional; powers utility features)",
@@ -326,6 +331,112 @@ class GeneratedCommandsCog(commands.Cog):
         await self.bot._send_backend_command(
             interaction,
             "artifacts list",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @auth_group.command(
+        name="deny",
+        description="Decline a credential request",
+    )
+    @app_commands.describe(
+        code="Request code shown with the credential request",
+    )
+    async def cmd_auth_deny(
+        self,
+        interaction: discord.Interaction,
+        code: str,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        parts.append(shlex.quote(code))
+        await self.bot._send_backend_command(
+            interaction,
+            "auth deny",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @auth_group.command(
+        name="list",
+        description="List credential requests waiting on you",
+    )
+    async def cmd_auth_list(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        await self.bot._send_backend_command(
+            interaction,
+            "auth list",
+            require_admin=False,
+        )
+
+    @auth_group.command(
+        name="set",
+        description="Supply the value for a credential request (goes to the vault, never to the assistant)",
+    )
+    @app_commands.describe(
+        code="Request code shown with the credential request",
+        values="The value, or name=value pairs when the request has several fields",
+    )
+    async def cmd_auth_set(
+        self,
+        interaction: discord.Interaction,
+        code: str,
+        values: str,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        parts.append(shlex.quote(code))
+        parts.append(values)
+        await self.bot._send_backend_command(
+            interaction,
+            "auth set",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @auth_group.command(
+        name="show",
+        description="Show one credential request with a fresh link or sign-in step",
+    )
+    @app_commands.describe(
+        code="Request code shown with the credential request",
+    )
+    async def cmd_auth_show(
+        self,
+        interaction: discord.Interaction,
+        code: str,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        parts.append(shlex.quote(code))
+        await self.bot._send_backend_command(
+            interaction,
+            "auth show",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @auth_group.command(
+        name="test",
+        description="Check a value against the provider without saving it",
+    )
+    @app_commands.describe(
+        code="Request code shown with the credential request",
+        values="The value, or name=value pairs when the request has several fields",
+    )
+    async def cmd_auth_test(
+        self,
+        interaction: discord.Interaction,
+        code: str,
+        values: str,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        parts.append(shlex.quote(code))
+        parts.append(values)
+        await self.bot._send_backend_command(
+            interaction,
+            "auth test",
             args=" ".join(parts),
             require_admin=False,
         )
@@ -2053,6 +2164,11 @@ GENERATED_COMMAND_NAMES: tuple[str, ...] = (
     "alias delete",
     "alias list",
     "artifacts list",
+    "auth deny",
+    "auth list",
+    "auth set",
+    "auth show",
+    "auth test",
     "background clear",
     "background set",
     "background set-url",
@@ -2133,6 +2249,11 @@ COMMAND_CATEGORIES: dict[str, str] = {
     "alias delete": "Settings",
     "alias list": "Settings",
     "artifacts list": "Personal",
+    "auth deny": "Personal",
+    "auth list": "Personal",
+    "auth set": "Personal",
+    "auth show": "Personal",
+    "auth test": "Personal",
     "background clear": "LLM",
     "background set": "LLM",
     "background set-url": "LLM",

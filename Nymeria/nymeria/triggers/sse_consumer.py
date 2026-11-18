@@ -45,6 +45,7 @@ from typing import (
 import httpx
 
 from ..core.agent_compaction import COMPACTING_MESSAGE
+from .bot_helpers import scrub_sensitive_message
 
 if TYPE_CHECKING:
     from .api_client import NymeriaAPIClient
@@ -101,55 +102,138 @@ _MAX_INSTRUCTIONS_RENDER_CHARS = 800
 hard-limit at 4096 chars; the rest of the credential prompt (links, codes,
 expiry) eats a few hundred, so 800 keeps headroom even on smaller surfaces."""
 
+AUTH_PROMPT_EVENT_TYPES = frozenset({
+    "auth_prompt",
+    "auth_prompt_resolved",
+    "auth_prompt_cancelled",
+})
+"""The credential-request events: the announcement and its two outcomes."""
 
-def format_auth_prompt_message(event: Dict[str, Any]) -> str:
-    """Render a safe default credential-setup prompt for text chat surfaces.
+AUTH_PROMPT_SEEN_TTL_SECONDS = 24 * 60 * 60
+"""How long a bot remembers a credential-request render it already made.
 
-    Branches on the ``mode`` field set by ``request_credential``:
+One announcement reaches a bot on up to three paths (the turn's own stream,
+the tool's direct bus copy, the mirrored bus copy), and the stream copy can
+trail the bus copies by minutes when a dropped stream is recovered. A day
+(the default request lifetime) covers that with room to spare."""
 
-    - ``"oauth"`` (authorization code) renders a single sign-in link.
-    - ``"oauth_device"`` (RFC 8628) renders a verification URL plus user code.
-    - anything else (``api_key``, ``pat``, ``form``, missing) renders the
-      one-time hosted-form link from ``connect_url``.
 
-    If the agent passed ``instructions`` (markdown step-by-step), they are
-    appended below the main body so chat-app users get the same tailored
-    guidance the desktop modal shows.
+def auth_prompt_dedupe_key(chat: Any, event: Dict[str, Any]) -> Optional[str]:
+    """Key under which one chat renders one credential-request event once,
+    or None when the event must simply be rendered.
+
+    An announcement is ``(chat, prompt_id, announce_id)``; a backend that
+    predates ``announce_id`` announces each request once, so the key degrades
+    to ``(chat, prompt_id)``. An outcome that closes the request is ``(chat,
+    prompt_id, event type)``. A cancelled event with ``request_open`` (one
+    step ended, the request did not) can recur, so it is keyed by its own
+    ``event_id``; from a backend that sends none there is nothing to tell
+    one occurrence from the next and each is rendered (None).
     """
-    body = _format_auth_prompt_body(event)
-    instructions_suffix = _format_instructions_suffix(event.get("instructions"))
-    if instructions_suffix:
-        return f"{body}{instructions_suffix}"
-    return body
+    prompt_id = event.get("prompt_id") or ""
+    if event.get("type") == "auth_prompt":
+        return f"{chat}:{prompt_id}:announce:{event.get('announce_id') or ''}"
+    if event.get("request_open"):
+        event_id = event.get("event_id")
+        return f"{chat}:{prompt_id}:step:{event_id}" if event_id else None
+    return f"{chat}:{prompt_id}:{event.get('type')}"
 
 
-def _format_auth_prompt_body(event: Dict[str, Any]) -> str:
-    mode = str(event.get("mode") or "").strip()
+def format_auth_prompt_message(
+    event: Dict[str, Any],
+    *,
+    private: bool,
+    command_prefix: str = "/",
+    ephemeral_commands: bool = False,
+) -> str:
+    """Render a credential request (``auth_prompt``) for a text chat surface.
+
+    ``private`` is the CALLER'S own knowledge that the destination is a 1:1
+    chat with the person being asked. Anywhere else, or when the payload says
+    ``shared_space``, nothing that could complete the request is rendered (no
+    link, sign-in URL, device code or command): only a notice saying where to
+    continue. The hosted form authenticates by its link alone, so a link in a
+    shared chat lets any member file a secret under the requester's account.
+    A private chat can still arrive flagged ``shared_space`` (the backend
+    cannot always tell what a bound chat is, and then issues no link): the
+    notice there points at ``/auth`` in the same chat.
+
+    In a private chat the body follows the payload:
+
+    - ``mode`` ``"oauth"`` renders the sign-in link, ``"oauth_device"`` the
+      verification URL plus user code;
+    - ``capture == "command"`` (or a ``command_line`` with no link) renders
+      the command to send, verbatim;
+    - a ``connect_url`` renders the one-time hosted-form link;
+    - none of those: an honest pointer at where the request can be finished.
+
+    Agent-authored ``instructions`` are appended in a private chat only.
+    ``command_prefix`` spells commands this function composes itself (Slack's
+    client swallows a leading slash, so it passes ``"!"``); ``command_line``
+    arrives already spelled for the surface it was requested from.
+    ``ephemeral_commands`` says a slash command run in a shared chat is
+    answered to its sender alone (Discord), so the notice points there
+    instead of at a private chat.
+    """
     display_name = str(
         event.get("display_name") or event.get("provider") or "a service"
     )
+    if not private or event.get("shared_space"):
+        opening = f"A credential request for {display_name} is open."
+        if private:
+            return f"{opening} Send {command_prefix}auth here to see it."
+        how = (
+            f"Use the {command_prefix}auth slash command to continue: only "
+            "you will see its replies."
+            if ephemeral_commands
+            else f"Message me privately and send {command_prefix}auth to continue."
+        )
+        return f"{opening} Setup details are never posted in shared chats. {how}"
+    body = _format_auth_prompt_body(event, display_name, command_prefix)
+    return f"{body}{_format_instructions_suffix(event.get('instructions'))}"
 
+
+def _format_auth_prompt_body(
+    event: Dict[str, Any], display_name: str, command_prefix: str
+) -> str:
+    mode = str(event.get("mode") or "").strip()
     if mode == "oauth":
         return _format_oauth_auth_code(event, display_name)
     if mode == "oauth_device":
         return _format_oauth_device_code(event, display_name)
 
-    expires_at = event.get("expires_at")
-    connect_url = event.get("connect_url")
-    if isinstance(connect_url, str) and connect_url.strip():
+    connect_url = str(event.get("connect_url") or "").strip()
+    command_line = str(event.get("command_line") or "").strip()
+    if command_line and (event.get("capture") == "command" or not connect_url):
+        return (
+            f"Credential setup requested for {display_name}.\n\n"
+            f"Send this command in this chat:\n{command_line}\n\n"
+            "The value goes straight to the credential vault and is not "
+            "shown to the assistant."
+        )
+    if connect_url:
+        expires_at = event.get("link_expires_at") or event.get("expires_at")
         expiry = f"\n\nLink expires: {expires_at}" if expires_at else ""
         return (
             f"Credential setup requested for {display_name}.\n\n"
-            f"Open this secure one-time link: {connect_url.strip()}"
+            f"Open this secure one-time link: {connect_url}"
             f"{expiry}\n\n"
             "Do not paste secrets into chat."
         )
+    request_code = str(event.get("request_code") or "").strip()
+    if request_code:
+        return (
+            f"Credential setup requested for {display_name}. Send "
+            f"{command_prefix}auth show {request_code} in this chat for a "
+            "setup link or command."
+        )
+    # A backend without the /auth commands and without a public URL: the
+    # request still exists as a pending connection the owner can complete.
     return (
-        f"Credential setup requested for {display_name}, but this chat app "
-        "cannot show the secure setup form because NYMERIA_PUBLIC_URL is not "
-        "configured on the server. Use the desktop app's credential prompt or "
-        "ask the server admin to set NYMERIA_PUBLIC_URL. Do not paste secrets "
-        "into chat."
+        f"Credential setup requested for {display_name}. No setup link is "
+        "available in this chat. Finish it in a Nymeria app under Settings, "
+        "Connections, or ask the server admin to set NYMERIA_PUBLIC_URL so "
+        "setup links work here. Do not paste secrets into chat."
     )
 
 
@@ -160,10 +244,7 @@ def _format_instructions_suffix(raw: Any) -> str:
     if not text:
         return ""
     if len(text) > _MAX_INSTRUCTIONS_RENDER_CHARS:
-        text = (
-            text[:_MAX_INSTRUCTIONS_RENDER_CHARS].rstrip()
-            + "\n\n(truncated; open the desktop modal for full steps)"
-        )
+        text = text[:_MAX_INSTRUCTIONS_RENDER_CHARS].rstrip() + "\n\n(steps truncated)"
     return f"\n\nSteps:\n{text}"
 
 
@@ -175,6 +256,8 @@ def _format_oauth_auth_code(event: Dict[str, Any], display_name: str) -> str:
             "provide an authorization URL. Ask the server admin to check the "
             "OAuth provider configuration."
         )
+    # timeout_seconds is the life of this sign-in step, not of the request
+    # (the request's own expiry is expires_at, and outlives many links).
     minutes = _expiry_minutes(event.get("timeout_seconds"))
     expiry = (
         f"\n\nThis link expires in {minutes} minutes. Do not share it."
@@ -204,6 +287,68 @@ def _format_oauth_device_code(event: Dict[str, Any], display_name: str) -> str:
     return (
         f"To connect {display_name}, open {verification_uri} on any device "
         f"and enter this code:\n\n    {user_code}{expiry}"
+    )
+
+
+def format_auth_prompt_outcome_message(
+    event: Dict[str, Any],
+    *,
+    private: bool,
+    command_prefix: str = "/",
+    ephemeral_commands: bool = False,
+) -> str:
+    """One line for ``auth_prompt_resolved`` / ``auth_prompt_cancelled``.
+
+    Carries no secret and no link, so it is safe in any chat. A cancelled
+    event with ``request_open`` means only the current step ended (its link
+    or code ran out, a sign-in failed): the request is still there, and the
+    line says how to get a fresh step. ``private`` and ``ephemeral_commands``
+    (see ``format_auth_prompt_message``) only change where it sends the
+    person to do that.
+    """
+    name = str(event.get("display_name") or event.get("provider") or "").strip()
+    if event.get("type") == "auth_prompt_resolved":
+        line = f"{name or 'Credential'} connected"
+        if event.get("verified"):
+            line += " and verified"
+        line += "."
+        if event.get("resume"):
+            line += " The assistant will continue."
+        return line
+
+    subject = f"The credential request for {name}" if name else "The credential request"
+    reason = str(event.get("reason") or "")
+    if event.get("request_open"):
+        ended = (
+            "the sign-in did not go through"
+            if reason == "sign_in_failed"
+            else "its link or code expired"
+        )
+        request_code = str(event.get("request_code") or "").strip()
+        show = f"{command_prefix}auth show {request_code}".rstrip()
+        if private:
+            how = f"Send {show}"
+        elif ephemeral_commands:
+            how = f"Use the slash command {show}"
+        else:
+            how = f"Message me privately and send {show}"
+        return f"{subject} is still open, but {ended}. {how} for a fresh one."
+    closed = {"cancelled": "was cancelled", "denied": "was declined", "expired": "expired"}
+    return f"{subject} {closed.get(reason, 'was closed')}."
+
+
+def auth_prompt_outcome_echoes_command(
+    event: Dict[str, Any], chat_thread_id: str
+) -> bool:
+    """True when a command typed in this chat produced the outcome.
+
+    ``/auth set`` (and friends) reply in the chat they were sent from, so the
+    outcome event that follows would only repeat that reply there.
+    """
+    return (
+        event.get("via") == "command"
+        and bool(chat_thread_id)
+        and event.get("resolved_in_thread") == chat_thread_id
     )
 
 
@@ -409,6 +554,12 @@ class SSEEventHandler(Protocol):
     The dispatcher calls ``flush_text(final=True)`` **before** status
     events (compacting, compacted, context_attached, error, tool_reload)
     so handlers don't need to remember to flush.
+
+    Two more hooks are optional and looked up by name:
+    ``on_auth_prompt(event)`` renders a credential request for the handler's
+    own chat, and ``delete_invoking_message()`` deletes the user's message
+    this stream answers (truthy when it is gone; raises when the platform
+    refuses), for platforms where a bot may do that.
     """
 
     async def flush_text(self, final: bool = False) -> None:
@@ -493,6 +644,16 @@ async def dispatch_event(
 
     elif etype == "response":
         content = event.get("content", "")
+        if event.get("sensitive_input"):
+            # The chat door refused the user's message as a command carrying
+            # a secret: no turn ran, and the secret is still in the chat. A
+            # handler that can delete that message says so by defining
+            # ``delete_invoking_message``.
+            content = await scrub_sensitive_message(
+                content,
+                getattr(handler, "delete_invoking_message", None),
+                logger=logger,
+            )
         if content:
             await handler.on_response_chunk(content)
 
@@ -504,7 +665,11 @@ async def dispatch_event(
             if inspect.isawaitable(result):
                 await result
         else:
-            await handler.on_response_chunk(format_auth_prompt_message(event))
+            # A handler with no callback has told us nothing about its chat,
+            # so it gets the shared-chat notice, never a link or code.
+            await handler.on_response_chunk(
+                format_auth_prompt_message(event, private=False)
+            )
             await handler.flush_text(final=True)
 
     elif etype == "hook_approval":

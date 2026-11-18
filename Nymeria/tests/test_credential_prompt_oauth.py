@@ -111,8 +111,8 @@ async def _capture_event(coro) -> tuple[dict[str, Any], dict[str, Any]]:
 
 def _call_oauth_tool(*, provider: str, **kwargs) -> str:
     """Invoke ``request_credential`` with kind='oauth' and return the raw JSON
-    string the agent would see. Uses the minimum allowed timeout (15s) so an
-    accidental hang is bounded."""
+    string the agent would see. The tool returns at once; the 15s asked for
+    here is below the floor and is raised to the minimum request lifetime."""
     from nymeria.tools.credential_prompt import request_credential
 
     payload = {

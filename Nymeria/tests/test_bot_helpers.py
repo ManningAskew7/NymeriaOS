@@ -296,6 +296,7 @@ class FakeCommandAPI:
         actor: Optional[str] = None,
         surface: Optional[str] = None,
         user_id: Optional[str] = None,
+        chat_private: Optional[bool] = None,
     ) -> dict:
         self.calls.append(
             {
@@ -305,6 +306,7 @@ class FakeCommandAPI:
                 "actor": actor,
                 "surface": surface,
                 "user_id": user_id,
+                "chat_private": chat_private,
             }
         )
         if self.error is not None:
@@ -325,6 +327,7 @@ def _run_forward(api: FakeCommandAPI, command: str = "/status") -> tuple[bool, l
             thread_id="thread-1",
             user_id="alice",
             surface="slack",
+            chat_private=True,
             send=send,
         )
     )
@@ -345,6 +348,7 @@ def test_forward_backend_command_relays_markdown_with_wire_params() -> None:
             "actor": "user",
             "surface": "slack",
             "user_id": "alice",
+            "chat_private": True,
         }
     ]
 
@@ -521,3 +525,58 @@ def test_unlinked_button_notice_fits_a_telegram_alert_and_names_no_command() -> 
     assert len(UNLINKED_BUTTON_NOTICE) <= 200
     assert "/bind" not in UNLINKED_BUTTON_NOTICE
     assert "isn't linked to this assistant" in UNLINKED_BUTTON_NOTICE
+
+
+def test_send_once_lets_an_overlapping_copy_retry_a_failed_send() -> None:
+    """One announcement reaches a bot as several copies. A copy that arrives
+    while the first is mid-send must not be dropped on the strength of a
+    send that then fails: it makes the attempt itself."""
+    import asyncio
+
+    from nymeria.triggers.bot_helpers import SeenEventCache
+
+    cache = SeenEventCache()
+    attempts: list[str] = []
+
+    async def scenario() -> list[object]:
+        release = asyncio.Event()
+
+        async def failing() -> None:
+            attempts.append("first")
+            await release.wait()
+            raise RuntimeError("platform said no")
+
+        async def working() -> None:
+            attempts.append("second")
+
+        first = asyncio.create_task(cache.send_once("k", failing))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(cache.send_once("k", working))
+        await asyncio.sleep(0)
+        assert attempts == ["first"]  # the second copy waits, it is not dropped
+        release.set()
+        return list(await asyncio.gather(first, second, return_exceptions=True))
+
+    first, second = asyncio.run(scenario())
+    assert isinstance(first, RuntimeError)
+    assert second is True
+    assert attempts == ["first", "second"]
+
+
+def test_send_once_delivers_a_key_once_however_many_copies_overlap() -> None:
+    import asyncio
+
+    from nymeria.triggers.bot_helpers import SeenEventCache
+
+    cache = SeenEventCache()
+    sent: list[int] = []
+
+    async def scenario() -> list[bool]:
+        async def send() -> None:
+            await asyncio.sleep(0)
+            sent.append(1)
+
+        return list(await asyncio.gather(*(cache.send_once("k", send) for _ in range(3))))
+
+    assert sorted(asyncio.run(scenario())) == [False, False, True]
+    assert sent == [1]

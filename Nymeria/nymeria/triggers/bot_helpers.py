@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -210,6 +211,51 @@ def http_error_detail(exc: httpx.HTTPStatusError, *, text_limit: int = 200) -> s
     return str(exc)
 
 
+def command_name(raw_command: str) -> str:
+    """The command's first token, the only part of it safe to log.
+
+    Arguments can be secrets (``/auth set <code> <value>``, ``/env set KEY
+    <value>``), so no log line may carry more of a command than this.
+    """
+    parts = raw_command.split(maxsplit=1)
+    return parts[0] if parts else ""
+
+
+# Appended to a reply when the user's message carried a secret and the bot
+# could not delete it (most platforms let a bot delete only its own messages).
+SENSITIVE_INPUT_NOTICE = (
+    "Your message contains a secret and I can't delete it here. Delete it "
+    "from this chat yourself."
+)
+
+
+async def scrub_sensitive_message(
+    reply: str,
+    delete_invoking_message: Callable[[], Awaitable[Any]] | None,
+    *,
+    logger: logging.Logger,
+    what: str = "a message that carried a secret",
+) -> str:
+    """Scrub a user's message that carried a secret; return the reply to post.
+
+    The backend marks such a message ``sensitive_input``, on a command result
+    (``data.sensitive_input``) and on the chat door's refusal of a message
+    that is really a secret-carrying command. ``delete_invoking_message`` is
+    the platform's way to remove the message: it raises or returns falsy when
+    the platform refuses, and is None where a bot cannot delete a user's
+    message at all. Whenever the message is still in the chat, the reply
+    ends with ``SENSITIVE_INPUT_NOTICE``. ``what`` names the message in the
+    warning and must never carry any of its text.
+    """
+    deleted = False
+    if delete_invoking_message is not None:
+        try:
+            deleted = bool(await delete_invoking_message())
+        except Exception as exc:  # noqa: BLE001 - the platform refused
+            logger.warning("Could not delete %s: %s", what, exc)
+    return reply if deleted else f"{reply}\n\n{SENSITIVE_INPUT_NOTICE}"
+
+
 async def forward_backend_command(
     api: Any,
     raw_command: str,
@@ -217,8 +263,10 @@ async def forward_backend_command(
     thread_id: str,
     user_id: str,
     surface: str,
+    chat_private: bool,
     send: Callable[[str], Awaitable[None]],
     logger: logging.Logger | None = None,
+    delete_invoking_message: Callable[[], Awaitable[Any]] | None = None,
 ) -> bool:
     """Forward a slash command to the backend command service and relay the result.
 
@@ -228,6 +276,18 @@ async def forward_backend_command(
     terse fallback) is delivered through ``send``, which is expected to handle
     platform chunking/length limits (every bot's ``_send_text`` does).
 
+    ``chat_private`` is the bot's own verdict on the chat the command was
+    typed in (True only for a 1:1 chat with the sender): the backend refuses
+    credential-handling commands in a shared chat, and the bot knows which
+    this is where a thread id may not say.
+
+    A result stamped ``data.sensitive_input`` means the user's message carried
+    a secret (the stamp is set whether or not the command succeeded: the
+    secret is in the chat either way), so the reply goes through
+    ``scrub_sensitive_message`` with the platform's
+    ``delete_invoking_message``. A call that fails before any result arrives
+    carries no stamp, so nothing is deleted on that path.
+
     Returns True when the command was handled here (output or error relayed).
     Returns False when the caller should fall through to its normal chat path:
     commands with ``execution_kind == "chat_stream"`` (e.g. ``/skill``) are not
@@ -235,6 +295,7 @@ async def forward_backend_command(
     is exactly what the chat path already does with their raw text.
     """
     log = logger or logging.getLogger(__name__)
+    name = command_name(raw_command)
     try:
         result = await api.execute_command(
             raw_command,
@@ -243,23 +304,20 @@ async def forward_backend_command(
             actor="user",
             surface=surface,
             user_id=user_id,
+            chat_private=chat_private,
         )
     except httpx.HTTPStatusError as exc:
-        log.error(
-            "Backend command failed on %s: %s", surface, raw_command, exc_info=True
-        )
+        log.error("Backend command failed on %s: %s", surface, name, exc_info=True)
         await send(f"Error: {http_error_detail(exc)}")
         return True
     except Exception as exc:  # noqa: BLE001
-        log.error(
-            "Backend command failed on %s: %s", surface, raw_command, exc_info=True
-        )
+        log.error("Backend command failed on %s: %s", surface, name, exc_info=True)
         await send(f"Error: {exc}")
         return True
 
     if not isinstance(result, dict):
         log.error(
-            "Backend command returned a non-dict result on %s: %s", surface, raw_command
+            "Backend command returned a non-dict result on %s: %s", surface, name
         )
         await send("Command returned no output.")
         return True
@@ -275,6 +333,13 @@ async def forward_backend_command(
     text = str(result.get("markdown") or "").strip()
     if not text:
         text = "Done." if result.get("success") else "Command returned no output."
+    if isinstance(data, dict) and data.get("sensitive_input"):
+        text = await scrub_sensitive_message(
+            text,
+            delete_invoking_message,
+            logger=log,
+            what=f"the message that invoked {name} on {surface}",
+        )
     await send(text)
     return True
 
@@ -358,6 +423,7 @@ class SeenEventCache:
         self._max_items = max_items
         self._clock = clock
         self._items: dict[str, float] = {}
+        self._send_locks: dict[str, asyncio.Lock] = {}
 
     def was_seen(self, key: str) -> bool:
         """Read-only probe: True when *key* is remembered and still fresh."""
@@ -373,6 +439,34 @@ class SeenEventCache:
         self._items[key] = now + self._ttl_seconds
         self._prune(now)
         return False
+
+    def forget(self, key: str) -> None:
+        """Un-see *key*: what it guarded did not happen after all."""
+        self._items.pop(key, None)
+
+    async def send_once(self, key: str, send: Callable[[], Awaitable[Any]]) -> bool:
+        """Run ``send`` unless *key* was already delivered; True if it ran.
+
+        The key is marked only AFTER ``send`` returns, and copies of one key
+        take turns: a copy that arrives while another is mid-send waits for
+        it, then finds the key delivered and drops out, or (when that send
+        raised) makes the attempt itself. Marking before the awaited send
+        would let a failed first attempt swallow the copy that could have
+        retried. ``send``'s exception propagates to its own caller.
+        """
+        lock = self._send_locks.get(key)
+        if lock is None:
+            if len(self._send_locks) > self._max_items:
+                self._send_locks = {
+                    k: held for k, held in self._send_locks.items() if held.locked()
+                }
+            lock = self._send_locks[key] = asyncio.Lock()
+        async with lock:
+            if self.was_seen(key):
+                return False
+            await send()
+            self.mark_seen(key)
+            return True
 
     def _prune(self, now: float) -> None:
         # Evict every expired key; when over the cap, also evict the oldest

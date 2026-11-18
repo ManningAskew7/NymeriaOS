@@ -501,7 +501,14 @@ _OPERATIONAL_DIRS: dict[str, bool] = {
     "activity/": False,
     "auth_tokens/": True,       # per-user OAuth and service tokens
     "backups/": False,          # self-modification rollback, see below
-    "cli_history/": False,
+    # What the user typed in the terminal. The client keeps lines that may
+    # carry a credential out of it, by a best-effort rule: a key pasted as
+    # an ordinary message still lands here.
+    "cli_history/": True,
+    # Open credential requests (ApprovalRecordStore; path composed at
+    # runtime). One Fernet blob per request and nothing believed outside
+    # it, so a planted file is not a request. Never a usable link.
+    "credential_requests/": False,
     "flags/": False,
     "hooks/approvals/": False,
     "llm/fallback_approvals/": False,   # ApprovalRecordStore; path composed at runtime (#385)

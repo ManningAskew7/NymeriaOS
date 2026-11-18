@@ -963,7 +963,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `regression_echo` | `nymeria/tools/regression_echo.py` | Echo the supplied text back with a fixed prefix. |
 | `reload_all` | `nymeria/tools/runtime_admin.py` | Reload all tools, skills, and trigger sources. |
 | `reply_to_thread` | `nymeria/tools/thread_requests.py` | Send your reply to a request another thread made to you. |
-| `request_credential` | `nymeria/tools/credential_prompt.py` | Open a secure in-chat prompt (modal / hosted form / OAuth dance) to |
+| `request_credential` | `nymeria/tools/credential_prompt.py` | Ask the user for a credential; the secret never passes through you. |
 | `rss_feed_read` | `nymeria/tools/public_info_integrations.py` | Read an RSS or Atom feed URL. |
 | `run_tools_in_order` | `nymeria/tools/tool_order.py` | Run this whole batch of tool calls in the order listed, not concurrently. |
 | `rundeck_execute_job` | `nymeria/tools/operations_monitoring_service_integrations.py` | Execute a Rundeck job. |

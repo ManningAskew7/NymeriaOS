@@ -187,6 +187,9 @@ export interface SlashCommandParam {
   description: string;
   no_echo: boolean;
   label?: string | null;
+  // rest only: the tail is taken byte for byte (a credential), so a client
+  // building the command line must not quote or re-tokenize the value.
+  verbatim?: boolean;
 }
 
 export interface SlashCommandInfo {

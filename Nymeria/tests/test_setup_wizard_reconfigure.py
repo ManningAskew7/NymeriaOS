@@ -1481,6 +1481,32 @@ def test_the_external_access_retry_names_the_root(monkeypatch, tmp_path):
     assert f"`nymeria --root {root} init external_access`" in out
 
 
+def test_chat_bots_only_access_recommends_a_public_url_until_one_exists(monkeypatch, tmp_path):
+    """Chat-bot-only access works with no public URL, but then a credential
+    the assistant asks for has to be typed into the chat app."""
+    from nymeria.onboarding import ExternalAccess
+    from nymeria.setup.state import WizardState
+
+    _launched_with_root(monkeypatch, None)
+    root = tmp_path / "b"
+
+    def _summary(public_url: str) -> str:
+        state = WizardState(
+            hosting=HostingOption.LOCAL,
+            root=root,
+            external_access=ExternalAccess.CHAT_BOTS,
+            public_url=public_url,
+        )
+        console, buf = _capture_console()
+        finalize_mod.print_external_access_summary(state, console)
+        return " ".join(buf.getvalue().split())
+
+    without = _summary("")
+    assert "Recommended: give Nymeria a public URL" in without
+    assert f"`nymeria --root {root} init external_access`" in without
+    assert "Recommended" not in _summary("https://nymeria.example.com")
+
+
 def test_a_port_change_behind_a_tunnel_names_the_external_access_command_for_the_root(
     monkeypatch, tmp_path
 ):

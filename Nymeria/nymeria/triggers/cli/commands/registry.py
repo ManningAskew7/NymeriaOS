@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import inspect
+import re
 import shlex
 import textwrap
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
+from ....core.command_text import command_candidates
 from .base import (
     Command,
     CommandCompletion,
@@ -39,6 +41,18 @@ _HELP_CATEGORY_ORDER = {
 
 class CommandParseError(ValueError):
     """Raised when slash-command input cannot be parsed."""
+
+
+# Roots with a secret-taking member, for a registry that has not loaded the
+# server's catalog yet (the catalog's `no_echo` arguments are the real source).
+_SECRET_ROOTS = frozenset({"auth", "env", "provider", "settings"})
+_NAME_SHAPED = re.compile(r"/[A-Za-z][A-Za-z0-9_-]*")
+
+
+def _takes_secret_below(command: Command) -> bool:
+    return bool(command.metadata.get("takes_secret")) or any(
+        _takes_secret_below(sub) for sub in command.subcommands.values()
+    )
 
 
 class CommandRegistry:
@@ -282,6 +296,40 @@ class CommandRegistry:
             # Mirror _execute's containment: a transport fault on an unknown
             # token must degrade to an error result, not kill the REPL.
             return _exception_result(context, exc)
+
+    def may_carry_secret(self, raw_input: str) -> bool:
+        """Could this line hold a credential typed as a command argument?
+
+        The input history keeps such a line out (it is a plaintext file, and
+        history suggestions would offer the value back on screen). The rule
+        is the server's chat-door rule: any argument to any command under a
+        root that has a secret-taking member (``/auth show CODE <key>`` as
+        much as ``/auth set``), wherever ``command_candidates`` finds one in
+        the text. A command-shaped word this client cannot resolve is
+        forwarded to the server as typed, where it may be a flat alias
+        (``/auth_set``) or the user's own alias for one of those commands,
+        so with arguments it is kept out as well."""
+
+        # The shared reading of a message: the server's chat route refuses
+        # what this keeps out of history.
+        return any(
+            self._command_carries_secret(head, rest) for head, rest in command_candidates(raw_input)
+        )
+
+    def _command_carries_secret(self, head: str, rest: str) -> bool:
+        root = self.get(head)
+        if root is None:
+            # Only something shaped like a command name can be an alias: a
+            # path (`/etc/hosts has a typo`) or a comment (`// todo`) is text.
+            return bool(rest.strip()) and _NAME_SHAPED.fullmatch(head) is not None
+        if not (_takes_secret_below(root) or root.name in _SECRET_ROOTS):
+            return False
+        try:
+            match = self.resolve(f"{head} {rest}")
+        except CommandParseError:
+            # Unbalanced quotes: anything after the root counts.
+            return bool(rest.strip())
+        return match is not None and bool(match.args)
 
     def get_all_commands(self) -> list[Command]:
         """Return all non-hidden root commands."""

@@ -931,3 +931,26 @@ def test_chat_stream_declares_reclaim_offer_rendering_only_when_asked(monkeypatc
     asyncio.run(run())
     assert "supports_reclaim_offers" not in bodies[0]
     assert bodies[1]["supports_reclaim_offers"] is True
+
+
+@pytest.mark.parametrize(
+    ("verdict", "sent"), [(True, True), (False, False), (None, "absent")]
+)
+def test_execute_command_tells_the_backend_whether_the_chat_is_private(monkeypatch, verdict, sent):
+    """Every HTTP bot's verdict on its chat travels in this one field; the
+    backend treats a chat surface that says nothing as shared."""
+    _patch_async_client(monkeypatch)
+
+    async def run() -> None:
+        client = NymeriaAPIClient(base_url="http://api", api_key="secret")
+        try:
+            await client.execute_command(
+                "/auth show K7Q2", thread_id="t1", user_id="user-1", chat_private=verdict
+            )
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+    body = FakeAsyncClient.instances[0].requests[0]["json"]
+    assert body.get("chat_private", "absent") == sent

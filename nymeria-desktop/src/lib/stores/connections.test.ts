@@ -26,7 +26,7 @@ vi.mock('$lib/stores/threads.svelte', () => ({
 }));
 vi.mock('$lib/stores/navigation.svelte', () => ({ switchToThread: vi.fn() }));
 vi.mock('$lib/stores/uiPrompt.svelte', () => ({ uiPromptStore: { cancelActive: vi.fn() } }));
-vi.mock('$lib/stores/authPrompt.svelte', () => ({ authPromptStore: { cancelActive: vi.fn() } }));
+vi.mock('$lib/stores/authPrompt.svelte', () => ({ authPromptStore: { closeActive: vi.fn() } }));
 vi.mock('$lib/stores/browserLogin.svelte', () => ({ browserLoginStore: { cancelActive: vi.fn() } }));
 vi.mock('$lib/stores/autonomous.svelte', () => ({
   autonomousStore: { disconnect: vi.fn(), connect: vi.fn() },

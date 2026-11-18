@@ -349,6 +349,12 @@ def _backend_command(
             "backend_command_id": command_id,
             "backend_path": path,
             "execution_kind": execution_kind,
+            # A `no_echo` argument: the composer keeps such a line out of
+            # the input history file.
+            "takes_secret": any(
+                isinstance(param, Mapping) and param.get("no_echo")
+                for param in info.get("params") or ()
+            ),
         },
     )
 

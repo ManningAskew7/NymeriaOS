@@ -50,9 +50,9 @@ def app(tmp_path, api_client_builder, monkeypatch):
     real_fire = command_hooks.fire_command_submit
     real_executor = command_service_module._CommandExecutor
 
-    async def spy_fire(ctx, definition, parsed):
+    async def spy_fire(ctx, definition, parsed, **kwargs):
         reached.append(("hook", ctx.thread_id))
-        return await real_fire(ctx, definition, parsed)
+        return await real_fire(ctx, definition, parsed, **kwargs)
 
     def spy_executor(*args, **kwargs):
         reached.append(("handler", kwargs.get("thread_id")))

@@ -37,9 +37,11 @@ from .bot_helpers import (
     RESOLVER_UNAVAILABLE_SHORT,
     UNLINKED_BUTTON_NOTICE,
     PlatformResolveUnavailableError,
+    SeenEventCache,
     UserResolver,
     forward_backend_command,
     http_error_detail,
+    scrub_sensitive_message,
     unlinked_sender_notice,
 )
 from .telegram_format import (
@@ -56,13 +58,18 @@ from .telegram_format import (
 from .message_splitter import split_telegram_message as split_message
 from .voice_helpers import is_voice_message_mime, strip_markdown_for_speech
 from .sse_consumer import (
+    AUTH_PROMPT_EVENT_TYPES,
+    AUTH_PROMPT_SEEN_TTL_SECONDS,
     AutonomousTurnAttach,
+    auth_prompt_dedupe_key,
+    auth_prompt_outcome_echoes_command,
     consume_autonomous_firehose,
     consume_chat_stream_with_recovery,
     dispatch_event,
     finish_autonomous_delivery,
     fallback_hold_phrase,
     format_auth_prompt_message,
+    format_auth_prompt_outcome_message,
     format_fallback_prompt_message,
     format_hook_approval_message,
     format_fallback_hold_reclaimed_message,
@@ -126,6 +133,17 @@ logger = logging.getLogger(__name__)
 def make_thread_id(chat_id: int) -> str:
     """Generate a Nymeria thread ID from a Telegram chat ID."""
     return f"telegram_{chat_id}"
+
+
+def is_private_chat_id(chat_id: int) -> bool:
+    """Whether a chat id is a 1:1 chat with one person.
+
+    Bot API dialog ids are positive for users and negative for every group,
+    supergroup and channel (core.telegram.org/api/bots/ids), so the sign IS
+    the chat type. That matters because the autonomous paths only ever send
+    to a chat: they have no update to read ``chat.type`` from.
+    """
+    return int(chat_id) > 0
 
 
 def describe_telegram_send_error(e: Exception) -> str:
@@ -458,6 +476,11 @@ def _find_thread_match(
 # =============================================================================
 
 
+# `/auth`, `/auth_set`, `/auth-test`: the credential commands as a person
+# types them or as the command menu spells them.
+_AUTH_COMMAND = re.compile(r"/auth(?:[_-][A-Za-z_-]+)?", re.IGNORECASE)
+
+
 class NymeriaTelegramBot:
     """Telegram bot client -- thin API client for Nymeria."""
 
@@ -514,6 +537,11 @@ class NymeriaTelegramBot:
         # events edit the original prompt message.
         self._fallback_tokens: Dict[str, _FallbackToken] = {}
         self._fallback_by_record: Dict[str, str] = {}
+        # Credential-request renders already made, so the copies of one
+        # announcement (turn stream, direct bus, mirrored bus) post once.
+        self._auth_prompt_seen = SeenEventCache(
+            ttl_seconds=AUTH_PROMPT_SEEN_TTL_SECONDS
+        )
         # Per-chat turn locks: handlers run as tasks (``_register_handlers``),
         # so this is what keeps one chat's interactive turns from overlapping
         # while buttons and commands stay answerable mid-turn.
@@ -1426,37 +1454,56 @@ class NymeriaTelegramBot:
             return
         if update.effective_chat is None or update.message is None:
             return
-        chat_id = update.effective_chat.id
-        thread_id = self.resolve_thread_id_for_chat(chat_id)
         args = self._parse_args(context)
         raw_command = f"/{command_path}"
         if args:
             raw_command += f" {args}"
+        await self._forward_command(
+            update.message,
+            context,
+            raw_command,
+            chat_id=update.effective_chat.id,
+            user_id=user_id,
+        )
 
-        try:
-            result = await self.api.execute_command(
-                raw_command,
-                thread_id=thread_id,
-                source="user",
-                actor="user",
-                surface="telegram",
-                user_id=user_id,
-            )
-        except Exception as e:
-            logger.error(
-                "Backend command failed for Telegram /%s: %s",
-                command_path,
-                e,
-                exc_info=True,
-            )
-            await update.message.reply_text(f"Error: {e}")
-            return
+    async def _forward_command(
+        self,
+        message: Message,
+        context: ContextTypes.DEFAULT_TYPE,
+        raw_command: str,
+        *,
+        chat_id: int,
+        user_id: str,
+    ) -> bool:
+        """Run a backend command typed as ``message`` and relay its result.
 
-        text = str(result.get("markdown") or "").strip()
-        if not text:
-            text = "Done." if result.get("success") else "Command returned no output."
-        for chunk in split_message(text, TELEGRAM_TEXT_LIMIT):
-            await context.bot.send_message(chat_id=chat_id, text=chunk)
+        The one Telegram door to ``forward_backend_command`` (whose return
+        value this passes on), so the named handlers and the catch-all share
+        its hygiene: a command whose message carried a secret has that
+        message deleted.
+        """
+
+        async def send(markdown: str) -> None:
+            for chunk in split_message(markdown, TELEGRAM_TEXT_LIMIT):
+                await context.bot.send_message(chat_id=chat_id, text=chunk)
+
+        async def delete_invoking_message() -> bool:
+            # Telegram lets a bot delete an incoming message in a private
+            # chat (for 48 hours); in a group only an admin bot may, and a
+            # refusal raises, which the helper turns into a notice.
+            return await message.delete()
+
+        return await forward_backend_command(
+            self.api,
+            raw_command,
+            thread_id=self.resolve_thread_id_for_chat(chat_id),
+            user_id=user_id,
+            surface="telegram",
+            chat_private=is_private_chat_id(chat_id),
+            send=send,
+            logger=logger,
+            delete_invoking_message=delete_invoking_message,
+        )
 
     async def _on_unregistered_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -1496,7 +1543,16 @@ class NymeriaTelegramBot:
         # (@suffix) or sent as a reply to it, mirroring _on_message's gate:
         # a catch-all that answered every bare "/othercmd" would collide
         # with other bots sharing the chat. DMs keep the full passthrough.
-        if update.effective_chat.type != "private" and not addressed:
+        # The one exception is `/auth` (and its menu spellings, `/auth_set`
+        # and so on), this harness's own credential
+        # command: whatever follows it in a group has been shown to the
+        # room, so it must be answered (refused, reported as exposed and
+        # deleted where the bot may) rather than left standing in silence.
+        if (
+            update.effective_chat.type != "private"
+            and not addressed
+            and not _AUTH_COMMAND.fullmatch(first)
+        ):
             reply = update.message.reply_to_message
             if not (reply and reply.from_user and reply.from_user.id == context.bot.id):
                 return
@@ -1505,22 +1561,9 @@ class NymeriaTelegramBot:
         if user_id is None:
             return
         chat_id = update.effective_chat.id
-        thread_id = self.resolve_thread_id_for_chat(chat_id)
-
-        async def send(markdown: str) -> None:
-            for chunk in split_message(markdown, TELEGRAM_TEXT_LIMIT):
-                await context.bot.send_message(chat_id=chat_id, text=chunk)
-
-        handled = await forward_backend_command(
-            self.api,
-            raw_command,
-            thread_id=thread_id,
-            user_id=user_id,
-            surface="telegram",
-            send=send,
-            logger=logger,
-        )
-        if handled:
+        if await self._forward_command(
+            update.message, context, raw_command, chat_id=chat_id, user_id=user_id
+        ):
             return
         # Chat-stream commands ride the normal chat path, so they carry the
         # same platform_origin as _on_message: omitting it CLEARS the
@@ -1545,6 +1588,7 @@ class NymeriaTelegramBot:
                     "message_id": str(message_id),
                     "kind": "message",
                 } if message_id is not None else None,
+                invoking_message=update.message,
             )
 
     def _set_local_binding(self, chat_id: int, thread_id: str) -> None:
@@ -1617,6 +1661,7 @@ class NymeriaTelegramBot:
             user_id: str,
             telegram_user_id: Optional[int],
             context: ContextTypes.DEFAULT_TYPE,
+            invoking_message: Optional[Message] = None,
         ) -> None:
             self._bot = bot
             self._chat_id = chat_id
@@ -1624,6 +1669,7 @@ class NymeriaTelegramBot:
             self._user_id = user_id
             self._telegram_user_id = telegram_user_id
             self._context = context
+            self._invoking_message = invoking_message
 
             self._text_buffer = ""
             self._current_msg: Optional[Message] = None
@@ -1647,6 +1693,16 @@ class NymeriaTelegramBot:
         def cleanup(self) -> None:
             if self._typing_task:
                 self._typing_task.cancel()
+
+        async def delete_invoking_message(self) -> bool:
+            """Delete the user's message this stream answers.
+
+            Raises when Telegram refuses (in a group the bot must be an
+            admin allowed to delete messages).
+            """
+            if self._invoking_message is None:
+                return False
+            return await self._invoking_message.delete()
 
         # -- internal helpers -------------------------------------------------
 
@@ -1854,12 +1910,9 @@ class NymeriaTelegramBot:
         async def on_auth_prompt(self, event: Dict[str, Any]) -> None:
             # Own message, never part of the response buffer: a voice reply
             # must not read a one-time credential link aloud.
-            try:
-                await self._context.bot.send_message(
-                    chat_id=self._chat_id, text=format_auth_prompt_message(event)
-                )
-            except Exception:
-                logger.warning("Failed to send auth prompt to Telegram", exc_info=True)
+            await self._bot._announce_auth_prompt(
+                self._chat_id, event, context=self._context
+            )
 
         async def on_provider_fallback(self, event: Dict[str, Any]) -> None:
             # Applied model swap mid-turn: notice + inline Revert button.
@@ -1940,6 +1993,7 @@ class NymeriaTelegramBot:
         source: Optional[str] = None,
         source_label: Optional[str] = None,
         publish_autonomous_events: Optional[bool] = None,
+        invoking_message: Optional[Message] = None,
     ) -> None:
         """Stream SSE chat events to a Telegram chat with progressive editing.
 
@@ -1954,6 +2008,11 @@ class NymeriaTelegramBot:
         synthetic prompt through this same path with
         ``publish_autonomous_events=False`` so the interactive stream
         rendered here is the turn's only delivery.
+
+        ``invoking_message`` is the user's message behind ``message``: the
+        backend refuses text that is really a command carrying a secret
+        (``/ask /auth set ...``, a photo captioned with one), and the bot
+        then deletes that message if it may.
         """
         handler = self._ChatSSEHandler(
             self,
@@ -1962,6 +2021,7 @@ class NymeriaTelegramBot:
             user_id,
             telegram_user_id,
             context,
+            invoking_message=invoking_message,
         )
         if trigger_override is None and voice_reply:
             trigger_override = (
@@ -2023,6 +2083,10 @@ class NymeriaTelegramBot:
                     # delivered via the reaction_request event.
                     return
                 response = data.get("response", "")
+                if data.get("sensitive_input"):
+                    response = await scrub_sensitive_message(
+                        response, handler.delete_invoking_message, logger=logger
+                    )
                 tc = data.get("tool_call_count", 0)
                 if tc:
                     response += f"\n\nTool calls: {tc}"
@@ -2495,6 +2559,7 @@ class NymeriaTelegramBot:
                 user_id=user_id,
                 context=context,
                 telegram_user_id=update.effective_user.id if update.effective_user else None,
+                invoking_message=update.message,
             )
 
     async def _cmd_stop(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2635,6 +2700,8 @@ class NymeriaTelegramBot:
                     actor="user",
                     surface="telegram",
                     user_id=user_id,
+                    chat_private=update.effective_chat is not None
+                    and is_private_chat_id(update.effective_chat.id),
                 )
                 text = str(result.get("markdown") or "Restarting API server...").strip()
                 await update.message.reply_text(text)
@@ -3207,6 +3274,7 @@ class NymeriaTelegramBot:
                 "message_id": str(message_id),
                 "kind": "message",
             } if message_id is not None else None,
+            invoking_message=message,
         )
 
     # =========================================================================
@@ -3714,13 +3782,7 @@ class NymeriaTelegramBot:
             await self._bot._send_file_attachment(self._chat_id, path)
 
         async def on_auth_prompt(self, event: Dict[str, Any]) -> None:
-            try:
-                message = escape_html(format_auth_prompt_message(event)).replace(
-                    "\n", "<br>"
-                )
-                await self._bot._send_html(self._chat_id, message)
-            except Exception as e:
-                logger.warning(f"Failed to send autonomous auth prompt: {e}")
+            await self._bot._announce_auth_prompt(self._chat_id, event, handler=self)
 
         async def on_provider_fallback(self, event: Dict[str, Any]) -> None:
             # Applied model swap on an autonomous/attached turn: notice +
@@ -3768,6 +3830,64 @@ class NymeriaTelegramBot:
 
         async def on_stream_end(self, tool_call_count: int) -> None:
             pass  # autonomous stream is event-by-event, not consumed as a stream
+
+    async def _announce_auth_prompt(
+        self,
+        chat_id: int,
+        event: Dict[str, Any],
+        *,
+        context: Optional[ContextTypes.DEFAULT_TYPE] = None,
+        handler: Optional["NymeriaTelegramBot._AutonomousSSEHandler"] = None,
+    ) -> None:
+        """Post a credential request to a chat, once per announcement.
+
+        Every copy of an ``auth_prompt`` lands here (the interactive stream,
+        the turn attach, the bus), so the first to arrive delivers and the
+        rest are dropped. Outside a private chat the render withholds the
+        link or code. With ``handler`` (an autonomous turn in flight) the
+        send joins that turn's delivery accounting (#247): a scheduled TODO
+        whose only output was this request did deliver something.
+        """
+        key = auth_prompt_dedupe_key(chat_id, event)
+        if key is None:
+            return
+        # Line breaks stay literal: Telegram's HTML mode has no <br> and
+        # rejects any tag outside its short supported list.
+        text = escape_html(
+            format_auth_prompt_message(event, private=is_private_chat_id(chat_id))
+        )
+
+        async def _send() -> None:
+            if handler is not None:
+                await handler.send_accounted(text)
+            else:
+                await self._send_html(chat_id, text, context)
+
+        try:
+            await self._auth_prompt_seen.send_once(key, _send)
+        except Exception as e:
+            # Not delivered, so a later copy of this announcement may try.
+            logger.warning(f"Failed to send credential request to Telegram: {e}")
+
+    async def _announce_auth_prompt_outcome(
+        self, chat_id: int, event: Dict[str, Any]
+    ) -> None:
+        """One line when a credential request resolves, closes, or loses
+        its current step."""
+        if auth_prompt_outcome_echoes_command(
+            event, self.resolve_thread_id_for_chat(chat_id)
+        ):
+            return
+        key = auth_prompt_dedupe_key(chat_id, event)
+        if key is not None and self._auth_prompt_seen.mark_seen(key):
+            return
+        text = format_auth_prompt_outcome_message(
+            event, private=is_private_chat_id(chat_id)
+        )
+        try:
+            await self._send_html(chat_id, escape_html(text))
+        except Exception as e:
+            logger.warning(f"Failed to send credential request outcome: {e}")
 
     async def _on_hook_approval_event(
         self, chat_id: int, event: Dict[str, Any]
@@ -4438,6 +4558,22 @@ class NymeriaTelegramBot:
         if event_type == "reaction_request":
             if event.get("platform") == "telegram":
                 await self._on_reaction_request_event(chat_id, event)
+            return
+
+        # Credential requests and their outcomes bypass the delivery-mode
+        # gate for the approvals' reason: a muted thread must still show a
+        # request its agent is waiting on. They also skip the attach
+        # suppression below: every copy funnels into one once-per-
+        # announcement send, so whichever arrives first delivers and none is
+        # lost when an attach falls back mid-turn.
+        if event_type in AUTH_PROMPT_EVENT_TYPES:
+            if event_type != "auth_prompt":
+                await self._announce_auth_prompt_outcome(chat_id, event)
+                return
+            turn = self._autonomous_state.get(thread_id)
+            await self._announce_auth_prompt(
+                chat_id, event, handler=turn["handler"] if turn else None
+            )
             return
 
         delivery_mode = await self._get_telegram_autonomous_delivery(thread_id)

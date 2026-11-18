@@ -286,6 +286,7 @@ class ComposerController:
         max_height: int = 6,
     ) -> None:
         self.cwd = cwd or Path.cwd()
+        self._command_registry = command_registry
         self.on_submit = on_submit
         self.on_error = on_error
         self.on_stop = on_stop
@@ -340,7 +341,7 @@ class ComposerController:
             multiline=multiline,
             wrap_lines=True,
             get_line_prefix=self._line_prefix,
-            history=_history(history_path),
+            history=_history(history_path, command_registry),
             auto_suggest=ConditionalAutoSuggest(
                 AutoSuggestFromHistory(),
                 Condition(lambda: not self.active_field_is_secret()),
@@ -416,6 +417,7 @@ class ComposerController:
         if not accepted:
             return False
 
+        # The history itself drops a line that may hold a credential.
         buffer.append_to_history()
         buffer.reset()
         self.last_attachment_errors = ()
@@ -749,7 +751,6 @@ def create_session(
 ) -> PromptSession:
     """Create a PromptSession with history, autocomplete, and keybindings."""
     history_path = data_dir / "cli_history"
-    history_path.parent.mkdir(parents=True, exist_ok=True)
 
     bindings = KeyBindings()
 
@@ -759,7 +760,7 @@ def create_session(
         event.current_buffer.reset()
 
     return PromptSession(
-        history=FileHistory(str(history_path)),
+        history=_history(history_path, registry),
         auto_suggest=AutoSuggestFromHistory(),
         completer=ComposerCompleter(registry, cwd=Path.cwd()),
         key_bindings=bindings,
@@ -893,11 +894,40 @@ def parse_composer_submission(text: str, *, cwd: Path | None = None) -> Composer
     )
 
 
-def _history(history_path: Path | None) -> History:
+class _SecretSkippingHistory(History):
+    """Drops a line that may hold a credential (``/auth set CODE <key>``).
+
+    Every input path appends through here, so one rule covers the rich
+    composer and the plain prompt. Such a line is kept out of the file,
+    which is plaintext, and out of this session's memory, so history
+    suggestions never offer the value back on screen.
+    """
+
+    _registry: "CommandRegistry | None" = None
+
+    def append_string(self, string: str) -> None:
+        if self._registry is not None and self._registry.may_carry_secret(string):
+            return
+        super().append_string(string)
+
+
+class _FileHistory(_SecretSkippingHistory, FileHistory):
+    pass
+
+
+class _MemoryHistory(_SecretSkippingHistory, InMemoryHistory):
+    pass
+
+
+def _history(history_path: Path | None, registry: "CommandRegistry | None" = None) -> History:
+    history: _SecretSkippingHistory
     if history_path is None:
-        return InMemoryHistory()
-    history_path.parent.mkdir(parents=True, exist_ok=True)
-    return FileHistory(str(history_path))
+        history = _MemoryHistory()
+    else:
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        history = _FileHistory(str(history_path))
+    history._registry = registry
+    return history
 
 
 def _command_completion_metadata(registry: "CommandRegistry") -> dict[str, str]:

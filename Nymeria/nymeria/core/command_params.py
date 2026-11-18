@@ -81,6 +81,12 @@ class CommandParam:
     # than the advertised set, declare no ``choices`` and put the advertised
     # set in ``label``.
     label: str | None = None
+    # ``rest`` only. The tail is handed over byte for byte from the raw input:
+    # no quote handling, no option scanning. For a value that IS the payload
+    # (a credential): tokenizing would strip the quotes out of a password or a
+    # JSON key file, refuse a lone double quote, and read a value starting
+    # with ``--`` as an unknown option and echo it back.
+    verbatim: bool = False
 
     @property
     def option_spelling(self) -> str:
@@ -124,13 +130,17 @@ class BindError:
     ``missing`` marks a missing-required failure structurally, so the
     dispatcher's generated-picker rescue (backlog #110) never has to match
     on error copy. Extras and invalid values keep it False: only an absent
-    argument is rescuable, a wrong one stays an error.
+    argument is rescuable, a wrong one stays an error. ``stray`` marks input
+    the declaration has no place for at all (an extra positional, an unknown
+    option): the dispatcher never quotes that back in a command family that
+    takes secrets, since what did not fit may be one.
     """
 
     problem: str
     param: str | None = None
     unexpected: str | None = None
     missing: bool = False
+    stray: bool = False
 
 
 def validate_params(command_id: str, params: tuple[CommandParam, ...]) -> None:
@@ -154,6 +164,21 @@ def validate_params(command_id: str, params: tuple[CommandParam, ...]) -> None:
             f"Command {command_id} declares both scope and rest params; the "
             "trailing scope pop would steal the last rest word"
         )
+    for param in params:
+        if not param.verbatim:
+            continue
+        others = [p for p in params if p is not param]
+        if param.kind != "rest" or params[-1] is not param:
+            raise ValueError(
+                f"Command {command_id} param {param.name!r}: verbatim applies "
+                "to a trailing rest param only"
+            )
+        if any(p.kind != "positional" or p.repeatable or not p.required for p in others):
+            raise ValueError(
+                f"Command {command_id} param {param.name!r}: a verbatim tail is "
+                "located by counting words, so every other param must be a "
+                "required single positional"
+            )
     for index, param in enumerate(params):
         if not _NAME_RE.match(param.name):
             raise ValueError(
@@ -363,6 +388,40 @@ def _coerce(param: CommandParam, token: str) -> tuple[Any, BindError | None]:
     return token, None
 
 
+def _bind_verbatim(
+    params: tuple[CommandParam, ...],
+    tail_param: CommandParam,
+    args: list[str],
+    rest: str,
+) -> tuple[BoundArgs | None, BindError | None]:
+    """Bind leading single-word positionals, then hand the remainder of the
+    raw input to ``tail_param`` untouched (see ``CommandParam.verbatim``)."""
+    leading = [p for p in params if p is not tail_param]
+    words = rest.strip().split(None, len(leading))
+    values: dict[str, Any] = {}
+    for index, param in enumerate(leading):
+        if index >= len(words):
+            return None, BindError(
+                f"Missing required argument: {param.display}.",
+                param=param.name,
+                missing=True,
+            )
+        coerced, error = _coerce(param, words[index])
+        if error is not None:
+            return None, error
+        values[param.name] = coerced
+    tail = words[len(leading)] if len(words) > len(leading) else ""
+    if tail:
+        values[tail_param.name] = tail
+    elif tail_param.required:
+        return None, BindError(
+            f"Missing required argument: {tail_param.display}.",
+            param=tail_param.name,
+            missing=True,
+        )
+    return BoundArgs(values=values, tokens=tuple(args), rest=rest), None
+
+
 def bind_args(
     params: tuple[CommandParam, ...],
     args: list[str],
@@ -386,6 +445,10 @@ def bind_args(
     # mis-assign tokens across options and the tail. Measured on /hook
     # create: the fallback bound cond='"command' and quietly renamed the
     # hook before a confusing downstream error.
+    verbatim_tail = next((p for p in params if p.verbatim), None)
+    if verbatim_tail is not None:
+        return _bind_verbatim(params, verbatim_tail, args, rest)
+
     has_free_tail = any(
         p.kind == "rest" or (p.kind == "positional" and p.repeatable)
         for p in params
@@ -445,7 +508,7 @@ def bind_args(
             head, eq, inline_value = token.partition("=")
             param = by_spelling.get(head)
             if param is None:
-                return None, BindError(f"Unknown option `{head}`.")
+                return None, BindError(f"Unknown option `{head}`.", stray=True)
             if param.kind == "flag":
                 if eq:
                     return None, BindError(
@@ -515,7 +578,7 @@ def bind_args(
             index += 1
             continue
         return None, BindError(
-            f"Unexpected argument {_echo(None, token)}.", unexpected=token
+            f"Unexpected argument {_echo(None, token)}.", unexpected=token, stray=True
         )
 
     if tail_param is not None and tail_tokens:

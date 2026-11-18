@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from cli_fixtures import (  # type: ignore[import-not-found]
     DelayedEvent,
     FakeAgentClient,
@@ -1170,3 +1171,144 @@ def test_chain_replacement_preserves_the_draft_to_the_session_end(
     assert runtime._composer_text() == ""
     run(runtime._submit_form_async())
     assert runtime._composer_text() == "keep me"
+
+
+def _backend_registry() -> CommandRegistry:
+    from nymeria.triggers.cli.commands.backend import BackendCommandProvider
+
+    registry = CommandRegistry()
+    BackendCommandProvider.from_service().register(registry)
+    return registry
+
+
+def _bare_registry() -> CommandRegistry:
+    """A terminal that has not loaded the server's command catalog."""
+    return CommandRegistry()
+
+
+def _typed_lines_kept(tmp_path: Path, path: str, registry: CommandRegistry, lines: list[str]):
+    """Type each line on one of the terminal's two input paths; return the
+    history file's text and what the session would offer back."""
+    from nymeria.triggers.cli.input import create_session
+
+    if path == "plain":
+        from prompt_toolkit.buffer import Buffer
+
+        # The session's own history, appended to the way its buffer does on
+        # Enter (the session buffer itself needs a running application).
+        buffer = Buffer(history=create_session(tmp_path, registry).history)
+        for line in lines:
+            buffer.text = line
+            buffer.append_to_history()
+            buffer.reset()
+    else:
+        controller = ComposerController(
+            command_registry=registry,
+            history_path=tmp_path / "cli_history",
+            on_submit=lambda submission: True,
+        )
+        buffer = controller.text_area.buffer
+        for line in lines:
+            buffer.text = line
+            assert controller.submit_buffer(buffer) is True
+    history = tmp_path / "cli_history"
+    written = history.read_text(encoding="utf-8") if history.exists() else ""
+    return written, list(buffer.history.get_strings())
+
+
+_TYPED_SECRET = "sk-live-do-not-leak-7731"
+
+
+@pytest.mark.parametrize("path", ["composer", "plain"])
+@pytest.mark.parametrize("registry", [_backend_registry, _bare_registry])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/auth set K7Q2 {s}",
+        "/auth test K7Q2 {s}",
+        "  /AUTH SET K7Q2 {s}",
+        '/auth set K7Q2 "{s}',
+        "/env set API_KEY {s}",
+        # A mistyped subcommand, and a value handed to the wrong member of
+        # the family, are still a value.
+        "/auth sett K7Q2 {s}",
+        "/auth show K7Q2 {s}",
+        "/auth deny K7Q2 {s}",
+        "/auth list {s}",
+        "/env get API_KEY {s}",
+        "/settings get {s}",
+        "/provider test acme {s}",
+        # Spellings the terminal forwards to the server as typed: a flat
+        # alias, and what could be the user's own alias for `/auth set`.
+        "/auth_set K7Q2 {s}",
+        "/auth-set K7Q2 {s}",
+        "/gh K7Q2 {s}",
+        # Behind a command that carries a prompt, or a thread mention.
+        "/quick /auth set K7Q2 {s}",
+        "@work /auth set K7Q2 {s}",
+        "/quick @work /auth set K7Q2 {s}",
+        # Pasted under a line of something else.
+        "here is the key\n/auth set K7Q2 {s}",
+        # Spellings the server refuses as a message, so they are kept out
+        # here too: copied markdown, look-alike characters, a chat app's bang.
+        "`/auth set K7Q2 {s}`",
+        "> /auth set K7Q2 {s}",
+        "\u200b/auth set K7Q2 {s}",
+        "\uff0fauth set K7Q2 {s}",
+        "!auth set K7Q2 {s}",
+    ],
+)
+def test_a_command_line_that_carries_a_secret_stays_out_of_the_history(
+    tmp_path: Path, path, registry, line
+) -> None:
+    """The history file is plaintext in the data directory, and history
+    comes back as on-screen suggestions. A typed credential must reach
+    neither, on either input path, with or without the server's catalog."""
+    written, recalled = _typed_lines_kept(
+        tmp_path, path, registry(), ["hello there", line.format(s=_TYPED_SECRET)]
+    )
+
+    assert "+hello there" in written
+    assert _TYPED_SECRET not in written
+    assert "K7Q2" not in written
+    assert recalled == ["hello there"]
+
+
+@pytest.mark.parametrize("path", ["composer", "plain"])
+def test_ordinary_lines_are_still_kept_in_the_history(tmp_path: Path, path) -> None:
+    lines = [
+        "hello there",
+        "/auth",
+        "/auth list",
+        "/tools list core",
+        "/help auth",
+        "/quick summarise the news",
+        "@work how is it going",
+        "how do I use /auth set K7Q2 with my key?",
+        # A leading slash that is not a command name: a path, a comment.
+        "/etc/nginx/nginx.conf has a typo, can you look?",
+        "// TODO tidy this up",
+        "fix this:\n/usr/bin/env python3 fails with ENOENT",
+    ]
+
+    written, recalled = _typed_lines_kept(tmp_path, path, _backend_registry(), lines)
+
+    assert recalled == lines
+    for line in lines:
+        for row in line.splitlines():
+            assert f"+{row}\n" in written
+
+
+def test_a_known_secret_root_is_recognised_without_the_servers_catalog() -> None:
+    """An older server's catalog names `/auth` without saying which of its
+    arguments are secret. The four roots are known regardless."""
+    from nymeria.triggers.cli.commands.base import Command, CommandResult
+
+    registry = CommandRegistry()
+    for name in ("auth", "tools"):
+        registry.register(
+            Command(name=name, description="", handler=lambda ctx, args: CommandResult.completed())
+        )
+
+    assert registry.may_carry_secret(f"/auth set K7Q2 {_TYPED_SECRET}") is True
+    assert registry.may_carry_secret("/tools list core") is False

@@ -10,7 +10,6 @@
  * defensive guard).
  */
 
-import { api } from '$lib/services/api.svelte';
 import type { AuthPromptEvent } from '$lib/types';
 import { registerIdentityReloadHook } from './config.svelte';
 
@@ -22,8 +21,9 @@ const state = $state<AuthPromptState>({ active: null });
 
 // A credential prompt belongs to the backend whose agent opened it: close
 // it on any identity change rather than submit a secret for the previous
-// backend's prompt to the new one (#242). A connection switch cancels it on
-// the old backend first (`cancelActive`); the hook itself only closes.
+// backend's prompt to the new one (#242). Closing is never a decline: the
+// request stays open on its own backend (`closeActive` on a connection
+// switch does the same, before the repoint).
 registerIdentityReloadHook(() => {
   state.active = null;
 });
@@ -68,18 +68,14 @@ export const authPromptStore = {
   },
 
   /**
-   * A connection switch is about to repoint the api client: cancel the open
-   * prompt on the backend whose agent asked (best-effort; its timeout owns
-   * cleanup otherwise) and close the modal. An OAuth prompt that already
-   * resolved has nothing left to cancel. Called by `applyConnection` before
-   * the repoint.
+   * A connection switch is about to repoint the api client: close the modal
+   * and leave the request alone. Switching backends is not a refusal, so the
+   * request stays open on the backend whose agent asked (the user returns to
+   * it there with `/auth`) and that agent is not woken with a decline. Called
+   * by `applyConnection` before the repoint.
    */
-  cancelActive(): void {
-    const active = state.active;
-    if (!active) return;
+  closeActive(): void {
     state.active = null;
-    if (active.resolution_status != null) return;
-    void api.cancelCredentialPrompt(active.prompt_id, null);
   },
 
   /** Unconditional clear — used by the modal when the user dismisses. */

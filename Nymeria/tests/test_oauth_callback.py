@@ -163,7 +163,7 @@ def test_state_hash_mismatch_returns_400(env):
     result = asyncio.run(run())
     assert result.ok is False
     assert result.status_code == 400
-    assert "did not match" in result.message.lower()
+    assert "already been used or was replaced" in result.message
     # The prompt must still be pending, a state-mismatched callback is
     # treated as a replay attempt and must not poison the future.
     coord = get_auth_prompt_coordinator()
@@ -184,7 +184,7 @@ def test_provider_error_param_resolves_as_denied(env):
     prompt, result = asyncio.run(run())
     assert result.ok is False
     assert result.status_code == 400
-    assert "access_denied" in result.message
+    assert "refused at the provider" in result.message
     # ``resolve`` removes the prompt from the coordinator dict, but the
     # ``PendingPrompt`` reference we captured still holds the future.
     assert prompt.future.done()
@@ -193,21 +193,28 @@ def test_provider_error_param_resolves_as_denied(env):
     assert payload["status"] == "denied"
 
 
-def test_missing_code_resolves_with_error(env):
-    """Provider didn't return ``error`` but also didn't return ``code`` , 
-    treat as a flow failure, mark prompt as error, don't write the vault."""
+def test_missing_code_fails_the_sign_in_not_the_request(env):
+    """Provider didn't return ``error`` but also didn't return ``code``: the
+    sign-in attempt failed. The request stays open for another attempt and
+    the vault is untouched."""
 
     async def run():
         prompt, _, state = await _register_pending_prompt()
-        return prompt, await handle_auth_code_callback(code=None, state=state)
+        return prompt, state, await handle_auth_code_callback(code=None, state=state)
 
-    prompt, result = asyncio.run(run())
+    prompt, state, result = asyncio.run(run())
     assert result.ok is False
     assert result.status_code == 400
-    assert prompt.future.done()
-    payload = prompt.future.result()
-    assert payload["ok"] is False
-    assert payload["status"] == "error"
+    assert f"/auth show {prompt.request_code}" in result.message
+    assert not prompt.future.done()
+    still_open = get_auth_prompt_coordinator().get(prompt.prompt_id)
+    assert still_open is not None and still_open.attempts == 1
+    _settings, repo = env
+    assert repo.list_credentials(owner_user_id="default")[0].status == "pending_setup"
+    # The link was spent by that redirect: replaying it does nothing more.
+    replay = asyncio.run(handle_auth_code_callback(code="late-code", state=state))
+    assert replay.status_code == 400
+    assert get_auth_prompt_coordinator().get(prompt.prompt_id).attempts == 1
 
 
 # ---------------------------------------------------------------------------
@@ -390,9 +397,10 @@ def test_happy_path_replaces_stale_same_account_oauth_credentials(env, monkeypat
     assert any(row["target_type"] == "native_tool" and row["target_id"] == "calendar_read" for row in copied)
 
 
-def test_token_exchange_http_error_marks_prompt_failed(env, monkeypatch):
-    """If the provider's token endpoint returns 4xx/5xx, the prompt resolves
-    as ``error`` and the vault record stays in pending_setup."""
+def test_token_exchange_http_error_leaves_the_request_open(env, monkeypatch):
+    """If the provider's token endpoint returns 4xx/5xx, that sign-in failed:
+    the request stays open, the vault record stays in pending_setup, and the
+    page says how to get a fresh link."""
 
     class _ErrAsyncClient(_FakeAsyncClient):
         async def post(self, *_args, **_kwargs):
@@ -408,8 +416,11 @@ def test_token_exchange_http_error_marks_prompt_failed(env, monkeypatch):
     prompt, result = asyncio.run(run())
     assert result.ok is False
     assert result.status_code == 400
-    payload = prompt.future.result()
-    assert payload["status"] == "error"
+    assert f"/auth show {prompt.request_code}" in result.message
+    assert not prompt.future.done()
+    still_open = get_auth_prompt_coordinator().get(prompt.prompt_id)
+    assert still_open is not None
+    assert still_open.last_test_error
     _settings, repo = env
     creds = repo.list_credentials(owner_user_id="default")
     assert creds[0].status == "pending_setup"
@@ -444,48 +455,41 @@ def test_missing_oauth_state_blob_returns_500(env, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_fail_helper_resolves_prompt_and_returns_error_result(env):
-    """``_fail`` resolves the coordinator future with an error payload and
-    returns a matching ``OAuthFinalizeResult``. Covers both the
-    explicit-credential-id and ``None`` (record-vanished) call shapes."""
+def test_fail_helper_keeps_a_retryable_failure_open_and_closes_a_hopeless_one(env):
+    """``_fail`` returns the error ``OAuthFinalizeResult`` either way. By
+    default the sign-in failed and the request stays open; ``close=True``
+    (the pending vault row is gone) ends the request."""
 
     async def run():
-        prompt_with, _, _ = await _register_pending_prompt()
-        prompt_without, _, _ = await _register_pending_prompt()
-        coord = get_auth_prompt_coordinator()
-        result_with = _fail(
-            coord, prompt_with, "boom", credential_id=prompt_with.credential_id
-        )
-        result_without = _fail(coord, prompt_without, "vanished", credential_id=None)
-        return prompt_with, prompt_without, result_with, result_without
+        retryable, _, _ = await _register_pending_prompt()
+        hopeless, _, _ = await _register_pending_prompt()
+        result_open = _fail(retryable, "boom", credential_id=retryable.credential_id)
+        result_closed = _fail(hopeless, "vanished", credential_id=None, close=True)
+        return retryable, hopeless, result_open, result_closed
 
-    prompt_with, prompt_without, result_with, result_without = asyncio.run(run())
+    retryable, hopeless, result_open, result_closed = asyncio.run(run())
 
     # Returned dataclass shape.
-    assert result_with.ok is False
-    assert result_with.status == "error"
-    assert result_with.credential_id == prompt_with.credential_id
-    assert result_with.message == "boom"
-    assert result_with.email is None
-    assert result_with.name is None
-    assert result_with.scopes == []
-    assert result_without.credential_id is None
+    assert result_open.ok is False
+    assert result_open.status == "error"
+    assert result_open.credential_id == retryable.credential_id
+    assert result_open.message == "boom"
+    assert result_open.email is None
+    assert result_open.name is None
+    assert result_open.scopes == []
+    assert result_closed.credential_id is None
 
-    # The waiting futures were resolved with the matching error payloads.
-    payload_with = prompt_with.future.result()
-    assert payload_with["ok"] is False
-    assert payload_with["status"] == "error"
-    assert payload_with["message"] == "boom"
-    assert payload_with["credential_id"] == prompt_with.credential_id
+    coord = get_auth_prompt_coordinator()
+    assert not retryable.future.done()
+    assert coord.get(retryable.prompt_id).last_test_error == "boom"
+
+    assert coord.get(hopeless.prompt_id) is None
+    payload = hopeless.future.result()
+    assert payload["ok"] is False
+    assert payload["status"] == "error"
+    assert payload["message"] == "vanished"
     # ``coordinator.resolve`` always merges the running attempt totals in.
-    assert "attempts" in payload_with
-
-    payload_without = prompt_without.future.result()
-    # The record-vanished path now carries an explicit ``credential_id: None``
-    # (previously the key was omitted); ``.get("credential_id")`` consumers are
-    # unaffected.
-    assert payload_without["credential_id"] is None
-    assert payload_without["message"] == "vanished"
+    assert "attempts" in payload
 
 
 # ---------------------------------------------------------------------------

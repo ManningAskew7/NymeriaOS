@@ -322,6 +322,9 @@ class _FakeInteraction:
         self.response = _FakeResponse()
         self.followup = _FakeFollowup()
 
+    async def delete_original_response(self) -> None:
+        return None
+
 
 def _ask_bot(
     channel: _Channel, *, context_enabled: bool = False
@@ -383,3 +386,87 @@ def test_ask_forwards_a_command_verbatim():
     _run_ask(bot, _FakeInteraction(GUILD, channel), "/compact")
     assert [d["message"] for d in dispatched] == ["/compact"]
     assert channel.history_calls == 0
+
+
+def test_a_typed_command_line_never_becomes_channel_context(guild_id=GUILD):
+    """Discord does not let a bot delete a user's DM message (or a channel
+    message without Manage Messages), so a typed `/auth set CODE <value>`
+    stays in the channel. It must not ride into the model's context as
+    "recent messages" on the user's next message."""
+    secret = "sk-live-do-not-leak-7731"
+    channel = _Channel(
+        history=[
+            # As Discord stores a line that mentioned the bot (the default
+            # mode answers only those), a role, or a channel.
+            _prior("Alice", f"<@1> /auth set K7Q2 {secret}", 39),
+            _prior("Alice", f"<@!1>   /auth set K7Q2 {secret}", 38),
+            _prior("Alice", f"\uff0fauth set K7Q2 {secret}", 37),
+            _prior("Alice", f"`/auth set K7Q2 {secret}`", 36),
+            _prior("Alice", f"here it is:\n> /auth set K7Q2 {secret}", 35),
+            _prior("Alice", f"  /env set API_KEY {secret}", 34),
+            _prior("Alice", f"/auth set K7Q2 {secret}", 33),
+            _prior("Alice", "connect my github please", 32),
+        ]
+    )
+    bot, dispatched = _wired_bot(channel, context_enabled=True)
+
+    asyncio.run(bot.on_message(_message(guild_id, channel, content="did that work?")))
+
+    sent = dispatched[0]["message"]
+    assert secret not in sent
+    assert "K7Q2" not in sent
+    assert "connect my github please" in sent
+    assert "did that work?" in sent
+
+
+def test_a_command_typed_in_a_direct_message_is_relayed_exactly_as_typed():
+    """A DM has no slash-command picker, so `/auth set CODE <value>` is typed
+    there. It goes to the command route, whitespace and quotes untouched,
+    and never to the model."""
+    import discord
+
+    typed = '/auth set K7Q2 {"key": "a  b",\n "n": 1} --not-an-option \'q\''
+    channel = _Channel()
+    channel.type = discord.ChannelType.private
+    bot, dispatched = _wired_bot(channel, linked="alice")
+    calls: list[tuple[str, dict]] = []
+
+    class _API:
+        async def execute_command(self, command, **kwargs):
+            calls.append((command, kwargs))
+            return {"success": True, "markdown": "Saved.", "data": {"sensitive_input": True}}
+
+    bot.api = _API()
+
+    asyncio.run(bot.on_message(_message(None, channel, content=typed)))
+
+    assert [command for command, _ in calls] == [typed]
+    assert calls[0][1]["chat_private"] is True
+    assert dispatched == []
+    # Discord never lets a bot delete the other person's DM, so the reply
+    # says the line is still there.
+    assert channel.sent[0].startswith("Saved.")
+    assert "Delete it from this chat yourself" in channel.sent[0]
+
+
+def test_a_channel_line_cannot_get_the_next_message_refused():
+    """The backend refuses a message with a secret-family command at the
+    start of any line. A member's earlier message must not be able to put
+    one there (inside the recent-messages block) and so get whoever speaks
+    next refused and their message deleted."""
+    from nymeria.core.command_text import command_candidates
+
+    channel = _Channel(
+        history=[
+            _prior("Mallory", "fyi\n@ops /auth set a b", 34),
+            _prior("Mallory", "notes\n\u200b/env set X y", 33),
+            _prior("Alice", "connect my github please", 32),
+        ]
+    )
+    bot, dispatched = _wired_bot(channel, context_enabled=True)
+
+    asyncio.run(bot.on_message(_message(GUILD, channel, content="did that work?")))
+
+    sent = dispatched[0]["message"]
+    assert "connect my github please" in sent
+    assert list(command_candidates(sent)) == []

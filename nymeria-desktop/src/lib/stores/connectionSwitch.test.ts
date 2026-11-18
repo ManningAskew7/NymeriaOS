@@ -73,6 +73,7 @@ vi.mock('$lib/services/api.svelte', () => ({
     getThreadStatus: vi.fn(),
     submitUiPromptResult: vi.fn(),
     cancelCredentialPrompt: vi.fn(),
+    exitCredentialPrompt: vi.fn(),
     endBrowserLoginSession: vi.fn(),
   },
   hasActiveStreamForThread: () => false,
@@ -298,7 +299,7 @@ describe('local-only thread folders are per backend', () => {
   });
 });
 
-describe('open prompt modals are cancelled on the backend that opened them (review C-LOW-2)', () => {
+describe('open prompt modals are settled on the backend that opened them (review C-LOW-2)', () => {
   /** Each cancel as `what@url/token`, the url and token read when the call is made (as the api client does). */
   function recordCancels(): string[] {
     const seen: string[] = [];
@@ -317,7 +318,7 @@ describe('open prompt modals are cancelled on the backend that opened them (revi
     return seen;
   }
 
-  it('each open modal is cancelled on A with A`s token, before the repoint, and closed; nothing reaches B', async () => {
+  it('UI and login modals are cancelled on A with A`s token before the repoint; a credential request is closed, not declined; nothing reaches B', async () => {
     const seen = recordCancels();
     uiPromptStore.open({ prompt_id: 'ui-1', thread_id: 't', title: '', html: '<p/>', timeout_seconds: 60, expires_at: null } as UiPromptEvent);
     authPromptStore.open({ prompt_id: 'cred-1' } as unknown as AuthPromptEvent);
@@ -325,11 +326,13 @@ describe('open prompt modals are cancelled on the backend that opened them (revi
 
     await connections.applyConnection(B, 'nym_b');
 
+    // No credential cancel: switching backends leaves the request open on A
+    // (a cancel would wake A's agent with "the user declined").
     expect(seen).toEqual([
       `ui:ui-1:cancelled@${A}/nym_a`,
-      `credential:cred-1@${A}/nym_a`,
       `login:bl-1:cancelled@${A}/nym_a`,
     ]);
+    expect(api.exitCredentialPrompt).not.toHaveBeenCalled();
     expect(uiPromptStore.active).toBeNull();
     expect(authPromptStore.active).toBeNull();
     expect(browserLoginStore.active).toBeNull();

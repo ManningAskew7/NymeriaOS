@@ -113,6 +113,39 @@ commands above are matched first (with or without a leading `/`).
 
 Other text, button, and interactive-reply messages are sent to Nymeria as chat turns.
 
+### Credential requests
+
+When the assistant needs a credential it opens a request, and the bot sends
+it as a message of its own. Every WhatsApp conversation the bot has is with
+one person, so the request arrives complete: a request to be finished by link
+shows the one-time setup link and when it expires; a request to be finished
+by command shows the exact line to send (`/auth set <code> <value>`) and says
+the value goes to the credential vault, not to the assistant; an OAuth
+request shows the sign-in link or the device code. The one exception is a
+chat bound to a thread from another app: the request arrives without a link,
+and the bot asks you to send `/auth` to see it.
+
+The commands are served by the passthrough above and never reach the model:
+
+| Command | Description |
+|---------|-------------|
+| `/auth` | List the credential requests waiting on you. |
+| `/auth show <code>` | Show one request with a fresh setup link or sign-in step. |
+| `/auth set <code> <value>` | Supply the value (several fields: `name=value name2=value2`). |
+| `/auth test <code> <value>` | Check a value against the provider without saving it. |
+| `/auth deny <code>` | Decline the request. |
+
+The text after the command is forwarded exactly as typed. The WhatsApp Cloud
+API gives a bot no way to delete a user's message: after a command that
+carried a value, the reply ends with a line asking you to delete your message
+yourself. A value sent through WhatsApp passes through WhatsApp: where the
+instance has a public URL the setup link is the more private route (see
+`docs/agent-systems/credentials.md`).
+
+The WhatsApp bot renders a request only in the turn that opened it. It does
+not send the later confirmation (connected, expired), and a request opened by
+a scheduled or triggered turn does not appear here: `/auth` lists it.
+
 ## Limitations
 
 - Cloud API only: no personal WhatsApp Web session or QR login.

@@ -61,6 +61,9 @@ class ChatCog(commands.Cog):
             message=message_with_context,
             thread_id=thread_id,
             user_id=user_id,
+            # If the text turns out to be a command carrying a secret, the
+            # pending response is what shows the room it was sent.
+            delete_invocation=interaction.delete_original_response,
         )
 
     @app_commands.command(
