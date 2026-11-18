@@ -258,7 +258,14 @@ def _agent_message(
             )
 
     if not origin.shared_space and (oauth or capture == "link"):
-        parts.append(f"If the link or code runs out, `{fresh}` gives a fresh one.")
+        if oauth or rendered:
+            parts.append(f"If the link or code runs out, `{fresh}` gives a fresh one.")
+        else:
+            # Nothing posted a link on this surface, so say how to get one.
+            parts.append(
+                f"Sending `{fresh}` gives them a one-time link to a web form "
+                "instead, and a fresh one whenever it runs out."
+            )
     if not oauth and not origin.shared_space:
         if capture == "link":
             parts.append(

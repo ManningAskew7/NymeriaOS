@@ -153,6 +153,11 @@ def test_result_never_claims_a_prompt_is_on_screen_and_names_the_command(env, ev
     announced = _prompts_of("auth_prompt", events)[-1]
     assert announced["connect_url"].startswith("https://nymeria.example.test/connect/credentials/")
     assert "connect/credentials" not in json.dumps(result)
+    # Nothing on this surface posted that link, so the agent is told how the
+    # person gets one, not that an unseen link might "run out".
+    how = f"`/auth show {result['request_code']}` gives them a one-time link to a web form"
+    assert how in result["message"]
+    assert "runs out, `/auth show" not in result["message"]
 
 
 def test_private_chat_thread_is_told_the_chat_shows_the_link(env, events):
@@ -164,6 +169,10 @@ def test_private_chat_thread_is_told_the_chat_shows_the_link(env, events):
         "reason": "The telegram bot posts it into the chat.",
     }
     assert "setup link" in result["message"]
+    # The link is in the chat, so `/auth show` is only the way to renew it.
+    code = result["request_code"]
+    assert f"If the link or code runs out, `/auth show {code}` gives a fresh one." in result["message"]
+    assert "gives them a one-time link" not in result["message"]
     assert _prompts_of("auth_prompt", events)[-1]["connect_url"]
 
 
