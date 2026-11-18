@@ -178,6 +178,44 @@ def test_request_metadata_block_explains_the_reply_contract():
     assert prompt.rstrip().endswith("summarize the report")
 
 
+def test_shipped_system_prompt_agrees_with_the_request_contract():
+    """The shipped soul.md is in every thread's system prompt, so its guidance
+    on who receives a turn's output must match the request contract: a
+    thread-to-thread request is answered through the reply tool and the
+    callee's final message is NOT delivered (backlog #357). It once said the
+    reverse ("your final message is returned to the caller" for
+    `[Trigger: Callable Thread]`), contradicting the request block on every
+    request turn. Tied to the live block header, the reply-tool constant and
+    the MCP trigger label, so renaming any of them fails here instead of
+    leaving the soul stale. The "ordinary final message" phrase is a
+    deliberate pin: it mirrors the request block's own wording."""
+    from nymeria.config.settings import Settings
+    from nymeria.core.prompts import SOURCE_TRIGGER_LABELS
+    from nymeria.core.thread_requests import REPLY_TOOL_NAME, format_request_block
+
+    soul = Settings().soul_path.read_text(encoding="utf-8")
+    block_header = format_request_block(
+        ThreadRequest(
+            id="req-hdr",
+            caller_thread_id="thread-1",
+            caller_user_id="owner",
+            caller_name="Caller",
+            target_thread_id="thread-2",
+            callable_name="Callee",
+            task="t",
+            task_id="req-hdr-Callee",
+        )
+    ).splitlines()[0]
+
+    assert block_header in soul
+    assert f"`{REPLY_TOOL_NAME}`" in soul
+    assert "your ordinary final message is not" in soul
+    # The no-block case names a caller that really does read the final message.
+    assert f"[Trigger: {SOURCE_TRIGGER_LABELS['mcp']}]" in soul
+    # A revert guard for the exact stale claim.
+    assert "final message is returned to the caller" not in soul
+
+
 # The system prompt no longer takes a turn-source argument, so it is structurally
 # source-invariant. These tests guard that no mode rules and no embedded time/
 # trigger metadata leak into it (that signal lives in the message tail instead),
