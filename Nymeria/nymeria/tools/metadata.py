@@ -183,6 +183,7 @@ _CATEGORY_GROUPS: tuple[tuple[ToolCategory, tuple[str, ...]], ...] = (
             "CHAT_PLATFORM_SERVICE_TOOLS",
             "MICROSOFT_GRAPH_SERVICE_TOOLS",
             "GOOGLE_BUSINESS_PROFILE_SERVICE_TOOLS",
+            "SECURITY_LOG_TOOLS",
         ),
     ),
     (ToolCategory.MCP_SERVER, ("SEARCH_MCP_TOOLS",)),
@@ -366,6 +367,12 @@ _GOOGLE_DOCS_SAFE_TOOL_NAMES = frozenset(
 
 _INTEGRATION_SAFE_TOOL_NAMES = frozenset(
     {
+        # Read-only security log tools (tools/security_logs.py).
+        "security_signins",
+        "security_directory_audits",
+        "security_alert_detail",
+        "security_device_lookup",
+        "security_log_search",
         "calculator",
         "wikipedia_search",
         "wolfram_alpha_query",

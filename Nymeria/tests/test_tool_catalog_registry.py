@@ -39,7 +39,7 @@ def test_catalog_name_set_matches_baseline():
 
 
 def test_catalog_count_matches_baseline():
-    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1296
+    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1301
 
 
 def test_catalog_key_equals_tool_name():
@@ -53,7 +53,7 @@ def test_static_tool_catalog_name_set_matches_baseline():
 
 
 def test_static_tool_catalog_count_matches_baseline():
-    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1315
+    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1320
 
 
 def test_static_tool_catalog_is_seed_union_catalog():
@@ -1342,6 +1342,11 @@ BASELINE_CATALOG_NAMES = [
     "seatable_get_row",
     "seatable_list_rows",
     "seatable_update_row",
+    "security_alert_detail",
+    "security_device_lookup",
+    "security_directory_audits",
+    "security_log_search",
+    "security_signins",
     "securityscorecard_add_portfolio_company",
     "securityscorecard_get_company_history",
     "securityscorecard_get_company_scorecard",
@@ -2656,6 +2661,11 @@ BASELINE_STATIC_NAMES = [
     "seatable_get_row",
     "seatable_list_rows",
     "seatable_update_row",
+    "security_alert_detail",
+    "security_device_lookup",
+    "security_directory_audits",
+    "security_log_search",
+    "security_signins",
     "securityscorecard_add_portfolio_company",
     "securityscorecard_get_company_history",
     "securityscorecard_get_company_scorecard",

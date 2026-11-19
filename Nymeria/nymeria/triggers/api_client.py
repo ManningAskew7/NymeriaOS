@@ -305,6 +305,54 @@ class NymeriaAPIClient:
             timeout=_YOUTUBE_POLL_TIMEOUT,
         )
 
+    async def security_collect(
+        self,
+        *,
+        user_id: str,
+        sources: Optional[List[str]] = None,
+        cursors: Optional[Dict[str, Optional[str]]] = None,
+        max_events: int = 500,
+        initial_lookback_minutes: int = 60,
+    ) -> dict:
+        """One Microsoft security log collect pass as ``user_id`` (see core/security_graph.py).
+
+        The route budgets its Graph work at 75 s (``COLLECT_BUDGET_SECONDS``
+        in api/routers/security_logs.py): no request starts past it and each
+        request's timeout is capped at what is left, so a pass normally ends
+        by 75 s and returns partial results past that. httpx applies a
+        timeout per phase, so the request in flight at the deadline can, in
+        the pathological case, overrun by up to two 30 s request timeouts:
+        135 s worst case. The 180 s read timeout sits above that, so it only
+        fires on a hung API. Keep it above budget + 60 s if the budget moves.
+        """
+        body: Dict[str, Any] = {
+            "cursors": dict(cursors or {}),
+            "max_events": max_events,
+            "initial_lookback_minutes": initial_lookback_minutes,
+        }
+        if sources is not None:
+            body["sources"] = list(sources)
+        return await self._request(
+            "POST",
+            "/security/collect",
+            json_body=body,
+            act_as=user_id,
+            timeout=httpx.Timeout(connect=10, read=180, write=10, pool=10),
+        )
+
+    async def security_devices(self, user_id: str) -> dict:
+        """The Intune managed-device inventory as ``user_id`` (paged Graph reads).
+
+        Same 75 s route budget and 135 s worst case as :meth:`security_collect`,
+        so the same 180 s read timeout.
+        """
+        return await self._request(
+            "GET",
+            "/security/devices",
+            act_as=user_id,
+            timeout=httpx.Timeout(connect=10, read=180, write=10, pool=10),
+        )
+
     async def run_workflow(
         self,
         workflow_id: str,

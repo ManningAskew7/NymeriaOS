@@ -1836,6 +1836,39 @@ This batch includes:
 Credential providers and fallback env vars:
 - Microsoft Graph: provider `microsoft_graph`, fields `access_token`, `accessToken`, `token`, `bearer_token`, or `value`; env fallback `MICROSOFT_GRAPH_ACCESS_TOKEN`. Use `base_url` / `baseUrl` / `url` or `MICROSOFT_GRAPH_BASE_URL` for non-default Graph API roots.
 
+### Security Log Tools (5)
+
+Read-only investigation tools for the security log bot's analyst thread
+(`tools/security_logs.py`), all SAFE, catalog-only (never seeded). Four read
+Microsoft Graph APP-ONLY through `core/security_graph.py` with the
+`microsoft_security` vault credential (tenant, client id, and a client secret
+or certificate; see `credentials.md`), unrelated to the delegated Outlook
+login; the fifth reads the bot's local spool.
+
+- `security_signins(user, ip, hours, since, until, failures_only, limit)`:
+  Entra interactive sign-ins (user, device, IP, app, country, result, device
+  managed/compliant, risk on P2). Needs `AuditLog.Read.All` and Entra ID P1.
+- `security_directory_audits(actor, target, activity, hours, since, until, limit)`:
+  Entra directory changes; `actor` filters server-side, `target` and
+  `activity` after fetching. Escalation classes are marked `priority=high`.
+- `security_alert_detail(alert_id)`: one Defender `alerts_v2` alert in full,
+  with up to 25 evidence items (devices, users, IPs, files and hashes,
+  processes and command lines). Needs `SecurityAlert.Read.All`.
+- `security_device_lookup(name, user, limit)`: the Intune inventory (cached
+  five minutes) by device name (domain suffix ignored) or user; a host absent
+  from it is unmanaged. Needs `DeviceManagementManagedDevices.Read.All`.
+- `security_log_search(query, actor, host, source, hours, since, until, limit)`:
+  the CALLER's own spool (`<data>/security/<user>/`, written by the bot), the
+  only tool that sees NAS syslog events. No credential, no network.
+
+Output contract: a one-line trusted header, then the records inside
+`<untrusted_security_events>` with every field flattened to one line and
+braces turned into parentheses (log text is attacker-writable: a forged close
+marker or `{tag}` stays inert). Results cap at 200 records and 40,000
+characters. Failures are one line, `[Error] <status>: <detail>`, with the same
+statuses as `POST /security/collect` (`not_configured` carries the setup
+steps; `throttled` carries the wait).
+
 ### tool_manage
 
 Enable, disable, prune, or inspect current-thread tool bindings. This is

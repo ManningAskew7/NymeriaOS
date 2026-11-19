@@ -310,6 +310,26 @@ class ServerSettingsUpdate(BaseModel):
     twitch_chat_commands: Optional[bool] = None
     youtube_chat_enabled: Optional[bool] = None
     youtube_chat_poll_seconds: Optional[int] = Field(default=None, ge=10, le=300)
+    security_bot_nymeria_user_id: Optional[str] = None
+    security_bot_thread_id: Optional[str] = Field(default=None, max_length=200)
+    security_bot_analyst_tool: Optional[str] = Field(default=None, max_length=64)
+    security_bot_pulse_interval: Optional[int] = Field(default=None, ge=15, le=3600)
+    security_bot_alert_cooldown_seconds: Optional[int] = Field(default=None, ge=0, le=3600)
+    security_bot_max_lines: Optional[int] = Field(default=None, ge=20, le=1000)
+    security_bot_syslog_tcp_port: Optional[int] = Field(default=None, ge=0, le=65535)
+    security_bot_syslog_udp_port: Optional[int] = Field(default=None, ge=0, le=65535)
+    security_bot_syslog_allowed_senders: Optional[str] = None
+    security_bot_graph_sources: Optional[str] = None
+    security_bot_graph_poll_seconds: Optional[int] = Field(default=None, ge=60, le=3600)
+    security_bot_device_refresh_minutes: Optional[int] = Field(default=None, ge=5, le=1440)
+    security_bot_timezone: Optional[str] = None
+    security_bot_business_hours: Optional[str] = None
+    security_bot_allowlist_accounts: Optional[str] = None
+    security_bot_learning_days: Optional[int] = Field(default=None, ge=0, le=90)
+    security_bot_burst_destructive_count: Optional[int] = Field(default=None, ge=0, le=10000)
+    security_bot_burst_failed_login_count: Optional[int] = Field(default=None, ge=0, le=1000)
+    security_bot_silence_minutes: Optional[int] = Field(default=None, ge=10, le=10080)
+    security_bot_retention_days: Optional[int] = Field(default=None, ge=7, le=3650)
     twitch_respond_mode: Optional[str] = None
     twitch_system_prompt: Optional[str] = Field(default=None, max_length=50000)
 

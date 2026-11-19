@@ -618,6 +618,76 @@ detects again.
 {"state": "live", "video_id": "dQw4w9WgXcQ", "title": "Live!", "channel_id": "UC…", "attached_via": "broadcaster", "messages": [{"id": "LCC.…", "kind": "chat", "tag": null, "author_channel_id": "UC…", "author_name": "bob", "badges": ["mod"], "text": "hi", "published_at": "2026-10-03T09:41:10Z", "is_self": false}], "next_page_token": "…", "poll_after_seconds": 6.0, "retry_after_seconds": null, "detail": ""}
 ```
 
+### Security Log Collection
+
+```http
+POST /security/collect
+Authorization: Bearer <admin token>
+X-Nymeria-Act-As: <owner user id>
+Content-Type: application/json
+
+{"sources": ["entra_signins", "entra_audits", "defender_alerts"], "cursors": {"entra_signins": "…", "entra_audits": null}, "max_events": 500, "initial_lookback_minutes": 60}
+```
+
+The security log bot's Microsoft half (`core/security_graph.py`). Reads
+Microsoft Graph APP-ONLY with the effective user's `microsoft_security` vault
+record (read as consumer `native_tool:security_collect`; see
+`agent-systems/credentials.md`), never the delegated Outlook login. Admin
+tokens only: the bot sends the service token plus `X-Nymeria-Act-As`, and the
+act-as target is whose record is read; any non-admin token gets 403, with or
+without act-as. Sources: `entra_signins` (`/auditLogs/signIns`),
+`entra_audits` (`/auditLogs/directoryAudits`), `defender_alerts`
+(`/security/alerts_v2`), and the opt-in `risk_detections`
+(`/identityProtection/riskDetections`, Entra ID P2); omitting `sources` means
+the first three. `max_events` (1 to 5000) is per source;
+`initial_lookback_minutes` (1 to 43200) applies to a source with no cursor.
+
+Each source answers independently with a status, never a 5xx: `ok`,
+`partial` (stopped early; older events in the window follow next call),
+`throttled` (with `retry_after_seconds`), `unauthorized` (token mint
+refused or certificate expired; the detail carries the Entra reason),
+`forbidden` (missing application permission or licence; the detail names
+the permission), `not_configured`, `error`. Events are
+`SecurityEvent.to_dict()` rows, oldest first, with `source_id` as the Graph
+id (dedupe on it) and `priority` `high` for the escalation classes (Defender
+medium+, role grants, auth-method removal or reset, app consent, app
+credential added, Conditional Access change, user created or deleted, risky
+sign-ins). The cursor is opaque: send each source's `cursor` back unchanged.
+It trails "now" by ten minutes so late-published records are re-read (expect
+repeats) and, after a capped pass, encodes the undelivered part of the
+window so the next call fills it first. Events and cursor are usable under
+every status. The whole call has a 75 second budget, shared fairly across
+the requested sources: no Graph request starts once it is spent (a source
+that never got its first page returns `partial` with its cursor unchanged),
+and each request's timeout is capped at the budget left, so a call normally
+returns by about 75 seconds and in the pathological case (a request stalling
+in several connection phases at the deadline) by about 135 seconds. Use a
+client read timeout above that; the bot uses 180 seconds.
+
+**Response:**
+```json
+{"results": {"entra_signins": {"status": "ok", "detail": "", "events": [{"seq": 0, "source": "entra_signin", "kind": "signin_failure", "event_time": "2026-11-20T02:59:00+00:00", "received_time": null, "priority": "normal", "summary": "Sign-in by alice@contoso.com to Office 365 failed: Invalid username or password", "source_id": "66ea54eb-…", "actor": "alice@contoso.com", "host": "PC01", "ip": "203.0.113.5", "target": "Office 365", "detail": {"result": "failure 50126 Invalid username or password", "country": "AU", "device_managed": "true"}, "tags": []}], "cursor": "2026-11-20T02:50:00+00:00", "retry_after_seconds": null}}}
+```
+
+```http
+GET /security/devices
+Authorization: Bearer <admin token>
+X-Nymeria-Act-As: <owner user id>
+```
+
+The Intune managed-device inventory (`/deviceManagement/managedDevices`,
+`DeviceManagementManagedDevices.Read.All`) for the bot's device enrichment,
+same credential and auth as collect. Rows carry `deviceName`,
+`userPrincipalName`, `complianceState`, `isEncrypted`, `lastSyncDateTime`,
+`operatingSystem`, `osVersion`, `azureADDeviceId`, `managedDeviceOwnerType`.
+`status` is `ok`, `partial` (more than 20,000 devices), or one of the collect
+failure statuses.
+
+**Response:**
+```json
+{"status": "ok", "detail": "", "fetched_at": "2026-11-20T03:00:00+00:00", "devices": [{"deviceName": "PC01", "userPrincipalName": "alice@contoso.com", "complianceState": "compliant", "isEncrypted": true, "lastSyncDateTime": "2026-11-20T01:12:00Z", "operatingSystem": "Windows", "osVersion": "10.0.26100.1", "azureADDeviceId": "…", "managedDeviceOwnerType": "company"}]}
+```
+
 ### Chat (Streaming)
 
 ```http

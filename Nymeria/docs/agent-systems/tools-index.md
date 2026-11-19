@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1301 tools found.**
+**1306 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -997,6 +997,11 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `seatable_get_row` | `nymeria/tools/data_table_service_integrations.py` | Get a SeaTable row by ID. |
 | `seatable_list_rows` | `nymeria/tools/data_table_service_integrations.py` | List rows from a SeaTable table or view. |
 | `seatable_update_row` | `nymeria/tools/data_table_service_integrations.py` | Update a SeaTable row. |
+| `security_alert_detail` | `nymeria/tools/security_logs.py` | Read one Microsoft Defender alert in full (read-only, Microsoft Graph alerts_v2). |
+| `security_device_lookup` | `nymeria/tools/security_logs.py` | Look up devices in the Microsoft Intune managed-device inventory (read-only, Microsoft Graph). |
+| `security_directory_audits` | `nymeria/tools/security_logs.py` | Read Microsoft Entra directory audit logs for the tenant (read-only, Microsoft Graph). |
+| `security_log_search` | `nymeria/tools/security_logs.py` | Search the security bot's spooled events for this account (read-only, local). |
+| `security_signins` | `nymeria/tools/security_logs.py` | Read Microsoft Entra sign-in logs for the tenant (read-only, Microsoft Graph). |
 | `securityscorecard_add_portfolio_company` | `nymeria/tools/enrichment_security_service_integrations.py` | Add a company domain to a SecurityScorecard portfolio. |
 | `securityscorecard_get_company_history` | `nymeria/tools/enrichment_security_service_integrations.py` | Get SecurityScorecard company historical factor scores. |
 | `securityscorecard_get_company_scorecard` | `nymeria/tools/enrichment_security_service_integrations.py` | Get SecurityScorecard company information and scorecard summary. |

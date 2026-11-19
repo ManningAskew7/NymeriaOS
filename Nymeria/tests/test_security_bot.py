@@ -1,0 +1,936 @@
+"""Security log bot: delivery guarantees, fast path, enrichment, dead-man's switch.
+
+Behaviours from the security log bot plan:
+3 (no pulse without events), 4 (a failed relay keeps the batch and the retry
+says it is a redelivery), 5 (a landed batch never repeats, across a
+restart), 7 (high priority goes immediately, then a cooldown), 8 (device
+tags from the Intune inventory), 9 (destructive bursts synthesize one
+event), 12/13 (owner alerts without a model), 16 (the bot never writes
+thread config).
+"""
+
+from __future__ import annotations
+
+import inspect
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import nymeria.triggers.sse_consumer as sse_consumer
+from nymeria.core.security_events import (
+    FENCE,
+    PRIORITY_HIGH,
+    PRIORITY_LOW,
+    SecurityEvent,
+)
+from nymeria.triggers.security_bot import (
+    ALERT_REPEAT_SECONDS,
+    GRAPH_FAILING_MINUTES,
+    PAUSE_FILE,
+    BusinessHours,
+    DeadMansSwitch,
+    Enricher,
+    GraphPoller,
+    SecurityBotConfig,
+    SecurityLogBot,
+    build_config,
+    normalize_account,
+    normalize_device,
+)
+
+# Thursday 2026-11-19 16:00 in Sydney (UTC+11): business hours.
+BUSINESS = datetime(2026, 11, 19, 5, 0, 0, tzinfo=timezone.utc)
+# Thursday 23:30 in Sydney: off hours.
+NIGHT = datetime(2026, 11, 19, 12, 30, 0, tzinfo=timezone.utc)
+
+
+class _Clock:
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class _Wall:
+    def __init__(self, now: datetime = BUSINESS):
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+class _FakeAPI:
+    def __init__(self):
+        self.sync_chats: list[dict] = []
+        self.sync_fail = False
+        self.alerts: list[str] = []
+        self.alert_destinations: list[str] = ["owner-work-email"]
+        self.collect_calls: list[dict] = []
+        self.collect_response: dict = {"results": {}}
+        self.devices_response: dict = {"status": "ok", "devices": []}
+
+    async def chat(self, message, thread_id, user_id, platform_origin=None, **_):
+        if self.sync_fail:
+            raise RuntimeError("sync down")
+        self.sync_chats.append({"message": message, "thread_id": thread_id, "platform_origin": platform_origin})
+        return {"response": ""}
+
+    async def send_external_notification(self, user_id, message, *, thread_id=""):
+        self.alerts.append(message)
+        return list(self.alert_destinations)
+
+    async def security_collect(self, **kwargs):
+        self.collect_calls.append(kwargs)
+        return self.collect_response
+
+    async def security_devices(self, user_id):
+        return self.devices_response
+
+    async def health(self):
+        return True
+
+
+def _consume(monkeypatch, behavior=None):
+    """Replace the SSE consumer; returns the captured relay calls."""
+    calls: list[dict] = []
+
+    async def fake_consume(api, handler, *, message, thread_id, user_id, chat_kwargs=None):
+        calls.append({"message": message, "thread_id": thread_id, "user_id": user_id, "chat_kwargs": chat_kwargs})
+        if behavior is not None:
+            return await behavior(handler)
+        return "completed"
+
+    monkeypatch.setattr(sse_consumer, "consume_chat_stream_with_recovery", fake_consume)
+    return calls
+
+
+def _config(**kw) -> SecurityBotConfig:
+    fields = dict(
+        user_id="owner",
+        timezone_name="Australia/Sydney",
+        syslog_tcp_port=0,
+        syslog_udp_port=0,
+        learning_days=0,
+        graph_sources=(),
+    )
+    fields.update(kw)
+    return SecurityBotConfig(**fields)
+
+
+def _bot(tmp_path, api=None, clock=None, wall=None, **kw) -> SecurityLogBot:
+    return SecurityLogBot(
+        api or _FakeAPI(),
+        _config(**kw),
+        data_dir=tmp_path,
+        clock=clock or _Clock(),
+        wall_clock=wall or _Wall(),
+    )
+
+
+def _ev(summary="joe accessed COMPANY DATA", **kw) -> SecurityEvent:
+    fields = dict(source="dsm", kind="share_access", event_time=BUSINESS - timedelta(minutes=1))
+    fields.update(kw)
+    return SecurityEvent(summary=summary, **fields)
+
+
+# ── Delivery (behaviours 3, 4, 5) ───────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_nothing_pending_means_no_turn(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    bot = _bot(tmp_path)
+    assert await bot.deliver("pulse") == "empty"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_one_event_is_delivered_fenced_and_stamped(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    bot = _bot(tmp_path)
+    bot.ingest_now([_ev()])
+    assert await bot.deliver("pulse") == "delivered"
+    (call,) = calls
+    assert call["thread_id"] == "security-triage" and call["user_id"] == "owner"
+    assert FENCE.open in call["message"] and "joe accessed COMPANY DATA" in call["message"]
+    origin = call["chat_kwargs"]["platform_origin"]
+    assert origin["platform"] == "securitylog" and origin["message_id"] == "b1-1-a1"
+    assert bot.spool.committed_seq == 1 and bot.spool.pending == []
+
+
+@pytest.mark.asyncio
+async def test_failed_relay_keeps_the_batch_and_redelivers_with_a_note(tmp_path, monkeypatch):
+    async def boom(handler):
+        raise ConnectionError("api down")
+
+    api = _FakeAPI()
+    api.sync_fail = True
+    clock = _Clock()
+    calls = _consume(monkeypatch, boom)
+    bot = _bot(tmp_path, api=api, clock=clock)
+    bot.ingest_now([_ev(summary="first"), _ev(summary="second")])
+    assert await bot.deliver("pulse") == "failed"
+    assert bot.spool.committed_seq == 0
+    assert "relay failed" in bot.last_relay_error
+    # Backoff, not an immediate retry storm.
+    kind, wait = bot.next_action(clock.t)
+    assert kind is None and wait == pytest.approx(30)
+
+    _consume(monkeypatch)  # the API is back
+    second = _consume(monkeypatch)
+    assert await bot.deliver("pulse") == "delivered"
+    message = second[0]["message"]
+    assert "Redelivery (attempt 2)" in message
+    assert "first" in message and "second" in message
+    assert bot.spool.committed_seq == 2
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_turn_stream_failure_falls_back_to_one_sync_call(tmp_path, monkeypatch):
+    async def boom(handler):
+        raise ConnectionError("stream refused")
+
+    api = _FakeAPI()
+    _consume(monkeypatch, boom)
+    bot = _bot(tmp_path, api=api)
+    bot.ingest_now([_ev()])
+    assert await bot.deliver("pulse") == "delivered"
+    assert len(api.sync_chats) == 1
+    assert api.sync_chats[0]["platform_origin"]["platform"] == "securitylog"
+    assert bot.spool.committed_seq == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["lost", "weird"])
+async def test_ambiguous_outcomes_are_not_committed(tmp_path, monkeypatch, outcome):
+    async def ambiguous(handler):
+        return outcome
+
+    _consume(monkeypatch, ambiguous)
+    bot = _bot(tmp_path)
+    bot.ingest_now([_ev()])
+    assert await bot.deliver("pulse") == "failed"
+    assert bot.spool.committed_seq == 0
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_errored_is_not_counted_as_processed(tmp_path, monkeypatch):
+    async def errored(handler):
+        await handler.on_error("All model routes failed")
+        return "completed"
+
+    _consume(monkeypatch, errored)
+    bot = _bot(tmp_path)
+    bot.ingest_now([_ev()])
+    assert await bot.deliver("pulse") == "failed"
+    assert "All model routes failed" in bot.last_relay_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "recovered", "dispatched"])
+async def test_landed_batch_never_repeats_across_a_restart(tmp_path, monkeypatch, outcome):
+    async def landed(handler):
+        return outcome
+
+    calls = _consume(monkeypatch, landed)
+    bot = _bot(tmp_path)
+    bot.ingest_now([_ev(summary="once only")])
+    assert await bot.deliver("pulse") == "delivered"
+    restarted = _bot(tmp_path)
+    assert restarted.spool.pending == []
+    assert await restarted.deliver("pulse") == "empty"
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_backlog_drains_in_capped_batches(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, max_lines=20)
+    bot.ingest_now([_ev(summary=f"distinct {i}") for i in range(45)])
+    assert await bot.deliver("pulse") == "delivered"
+    assert "25 more events are pending" in calls[0]["message"]
+    # The rest follows soon rather than a full interval later.
+    assert bot.next_action(clock.t + 10) == ("pulse", 0.0)
+    await bot.deliver("pulse")
+    await bot.deliver("pulse")
+    assert bot.spool.pending == [] and len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_pause_file_holds_delivery_without_losing_events(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    bot = _bot(tmp_path)
+    bot.ingest_now([_ev()])
+    (bot.root / PAUSE_FILE).write_text("")
+    assert await bot.deliver("pulse") == "paused"
+    (bot.root / PAUSE_FILE).unlink()
+    assert await bot.deliver("pulse") == "delivered"
+    assert len(calls) == 1
+
+
+# ── Fast path (behaviour 7) ─────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_high_priority_fires_now_then_respects_the_cooldown(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, alert_cooldown_seconds=30, pulse_interval=300)
+    assert bot.next_action(clock.t)[0] is None
+    bot.ingest_now([_ev(summary="role granted", priority=PRIORITY_HIGH)])
+    assert bot.next_action(clock.t) == ("alert", 0.0)
+    assert await bot.deliver("alert") == "delivered"
+    assert calls[0]["message"].startswith("[Security alert: 1 new event")
+
+    clock.t += 5
+    bot.ingest_now([_ev(summary="another role", priority=PRIORITY_HIGH)])
+    kind, wait = bot.next_action(clock.t)
+    assert kind is None and wait == pytest.approx(25)
+    clock.t += 25
+    assert bot.next_action(clock.t) == ("alert", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_routine_events_wait_for_the_pulse(tmp_path):
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, pulse_interval=60)
+    bot.ingest_now([_ev()])
+    kind, wait = bot.next_action(clock.t)
+    assert kind is None and wait == pytest.approx(60)
+    assert bot.next_action(clock.t + 60) == ("pulse", 0.0)
+
+
+# ── Enrichment (behaviours 8, 9) ────────────────────────────────────────────
+
+
+def _enricher(**kw) -> Enricher:
+    return Enricher(_config(**kw))
+
+
+def test_device_tags_follow_the_intune_inventory():
+    enricher = _enricher()
+    unknown = _ev(host="MSI-JAMIE", actor="jamie.rivers")
+    enricher.enrich(unknown, now=BUSINESS)
+    assert "unmanaged-device" not in unknown.tags  # no inventory yet: no claim at all
+
+    enricher.set_devices([
+        {"deviceName": "PC00181", "complianceState": "compliant", "isEncrypted": True},
+        {"deviceName": "pc00263.corp.local", "complianceState": "noncompliant", "isEncrypted": False},
+    ])
+    managed = _ev(host="pc00181", actor="alex.lee")
+    risky = _ev(host="PC00263", actor="sam.patel")
+    stranger = _ev(host="MSI-JAMIE", actor="jamie.rivers")
+    for event in (managed, risky, stranger):
+        enricher.enrich(event, now=BUSINESS)
+    assert "managed" in managed.tags and "device-noncompliant" not in managed.tags
+    assert {"managed", "device-noncompliant", "not-encrypted"} <= set(risky.tags)
+    assert "unmanaged-device" in stranger.tags
+
+
+def test_graph_managed_hint_wins_over_the_inventory():
+    enricher = _enricher()
+    enricher.set_devices([])
+    event = _ev(source="entra_signin", host="LAPTOP1", detail={"device_managed": "true", "device_compliant": "false"})
+    enricher.enrich(event, now=BUSINESS)
+    assert "managed" in event.tags and "device-noncompliant" in event.tags
+
+
+def test_destructive_burst_synthesizes_one_high_event():
+    enricher = _enricher(burst_destructive_count=50)
+    bursts = []
+    for i in range(60):
+        event = _ev(kind="file_delete", actor="alex.lee", event_time=BUSINESS + timedelta(seconds=4 * i))
+        bursts.extend(enricher.enrich(event, now=BUSINESS))
+    assert len(bursts) == 1
+    burst = bursts[0]
+    assert burst.priority == PRIORITY_HIGH and burst.kind == "burst_destructive"
+    assert burst.source == "collector" and "50 delete/rename/move" in burst.summary
+    assert "burst" in burst.tags
+
+
+def test_slow_deletes_never_burst():
+    enricher = _enricher(burst_destructive_count=50)
+    bursts = []
+    for i in range(60):
+        event = _ev(kind="file_delete", actor="joe", event_time=BUSINESS + timedelta(minutes=i))
+        bursts.extend(enricher.enrich(event, now=BUSINESS))
+    assert bursts == []
+
+
+def test_failed_login_burst():
+    enricher = _enricher(burst_failed_login_count=5)
+    bursts = []
+    for i in range(5):
+        event = _ev(kind="login_failed", actor="admin", ip="203.0.113.9", event_time=BUSINESS + timedelta(seconds=i))
+        bursts.extend(enricher.enrich(event, now=BUSINESS))
+    assert [b.kind for b in bursts] == ["burst_failed_login"]
+
+
+def test_first_seen_tags_after_learning_and_failures_never_teach():
+    enricher = _enricher(learning_days=7)
+    start = BUSINESS
+    # Learning: a known subnet and host are learned silently.
+    learnt = _ev(actor="joe", host="PC00181", ip="192.168.2.178")
+    enricher.enrich(learnt, now=start)
+    assert not [t for t in learnt.tags if t.startswith("first-seen")]
+    # An attacker's failure during learning must not become "known".
+    enricher.enrich(_ev(kind="login_failed", actor="joe", ip="203.0.113.9"), now=start)
+
+    later = start + timedelta(days=8)
+    same = _ev(actor="joe", host="PC00181", ip="192.168.2.200", event_time=later)
+    enricher.enrich(same, now=later)
+    assert "first-seen-ip" in same.tags and "first-seen-subnet" not in same.tags
+    assert "first-seen-host" not in same.tags
+    attacker = _ev(kind="login_failed", actor="JOE@example.com", ip="203.0.113.9", event_time=later)
+    enricher.enrich(attacker, now=later)
+    assert "first-seen-subnet" in attacker.tags
+
+
+def test_allowlisted_accounts_are_low_priority_and_never_burst():
+    enricher = _enricher(allowlist_accounts="svc.backup", burst_destructive_count=2)
+    events = [_ev(kind="file_delete", actor="SVC.BACKUP", host="x") for _ in range(5)]
+    bursts = [b for e in events for b in enricher.enrich(e, now=BUSINESS)]
+    assert bursts == []
+    assert all(e.priority == PRIORITY_LOW and "allowlisted" in e.tags for e in events)
+
+
+def test_off_hours_tag_uses_the_business_zone():
+    enricher = _enricher()
+    night = _ev(actor="joe", event_time=NIGHT)
+    day = _ev(actor="joe", event_time=BUSINESS)
+    enricher.enrich(night, now=NIGHT)
+    enricher.enrich(day, now=BUSINESS)
+    assert "off-hours" in night.tags and "off-hours" not in day.tags
+
+
+def test_baseline_persists(tmp_path):
+    path = tmp_path / "baseline.json"
+    first = Enricher(_config(learning_days=0), baseline_path=path)
+    first.enrich(_ev(actor="joe", ip="192.168.2.1"), now=BUSINESS)
+    first.save_baseline()
+    second = Enricher(_config(learning_days=0), baseline_path=path)
+    event = _ev(actor="joe", ip="192.168.2.1")
+    second.enrich(event, now=BUSINESS)
+    assert not [t for t in event.tags if t.startswith("first-seen")]
+
+
+@pytest.mark.parametrize(
+    "spec, moment, inside",
+    [
+        ("mon-fri 07:00-19:00", BUSINESS, True),
+        ("mon-fri 07:00-19:00", NIGHT, False),
+        ("sat,sun 09:00-12:00", BUSINESS, False),
+        ("fri-mon 00:00-23:59", datetime(2026, 11, 22, 1, tzinfo=timezone.utc), True),  # Sunday
+    ],
+)
+def test_business_hours(spec, moment, inside):
+    from zoneinfo import ZoneInfo
+
+    assert BusinessHours.parse(spec).contains(moment, ZoneInfo("Australia/Sydney")) is inside
+
+
+def test_business_hours_rejects_garbage():
+    with pytest.raises(ValueError):
+        BusinessHours.parse("whenever")
+
+
+def test_name_normalisers():
+    assert normalize_account("CORP\\Alex.Lee") == "alex.lee"
+    assert normalize_account("alex.lee@example.com") == "alex.lee"
+    assert normalize_device("DESKTOP-AB12CD3-EXTRA-LONG.corp") == "desktop-ab12cd3"
+    assert normalize_device("192.168.2.10") == ""
+
+
+# ── Ingest ──────────────────────────────────────────────────────────────────
+
+
+def test_syslog_line_reaches_the_spool_enriched(tmp_path):
+    bot = _bot(tmp_path)
+    bot.enricher.set_devices([{"deviceName": "PC00181", "complianceState": "compliant"}])
+    bot.on_syslog(
+        "<30>Nov 19 15:57:51 OFFICE-NAS-1 Connection: User [alex.lee] from [PC00181(192.168.2.178)] "
+        "via [CIFS(SMB3)] accessed shared folder [COMPANY DATA].",
+        "192.168.2.10",
+    )
+    (event,) = bot.flush_inbox()
+    assert event.seq == 1 and event.actor == "alex.lee" and "managed" in event.tags
+    assert bot.spool.state.get("syslog_seen") is True
+
+
+# ── Graph polling ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_graph_events_are_spooled_before_the_cursor_moves(tmp_path):
+    order: list[str] = []
+    api = _FakeAPI()
+    api.collect_response = {
+        "results": {
+            "entra_audits": {
+                "status": "ok",
+                "cursor": "2026-11-19T05:00:00Z",
+                "events": [
+                    {"source": "entra_audit", "kind": "role_assigned", "event_time": "2026-11-19T04:59:00Z",
+                     "summary": "Global Administrator granted to eve", "source_id": "a1",
+                     "priority": "high", "tags": ["allowlisted"]},
+                ],
+            },
+            "defender_alerts": {"status": "throttled", "retry_after_seconds": 300, "events": []},
+        }
+    }
+    poller = GraphPoller(
+        api,
+        user_id="owner",
+        sources=("entra_audits", "defender_alerts"),
+        cursors={"entra_audits": "2026-11-19T04:00:00Z"},
+        on_events=lambda events: order.append(f"events:{len(events)}:{events[0].tags}"),
+        save_cursors=lambda cursors: order.append(f"cursor:{cursors['entra_audits']}"),
+        clock=_Clock(),
+    )
+    delay = await poller.poll_once()
+    assert api.collect_calls[0]["cursors"] == {"entra_audits": "2026-11-19T04:00:00Z"}
+    # Producer-supplied tags are stripped: only collector code may tag.
+    assert order == ["events:1:[]", "cursor:2026-11-19T05:00:00Z"]
+    assert delay == 300
+    assert poller.health["defender_alerts"].failing_since is not None
+    assert poller.health["entra_audits"].failing_since is None
+
+
+@pytest.mark.asyncio
+async def test_partial_and_throttled_passes_still_spool_what_they_read():
+    api = _FakeAPI()
+    page = [{"source": "entra_signin", "kind": "signin", "event_time": "2026-11-19T04:00:00Z",
+             "summary": "s", "source_id": "x1"}]
+    api.collect_response = {"results": {
+        "entra_signins": {"status": "partial", "cursor": "c-partial", "events": page},
+        "entra_audits": {"status": "throttled", "retry_after_seconds": 90, "cursor": "c-thr",
+                         "events": [{**page[0], "source": "entra_audit", "source_id": "y1"}]},
+    }}
+    got: list[str] = []
+    poller = GraphPoller(
+        api, user_id="u", sources=("entra_signins", "entra_audits"), cursors={},
+        on_events=lambda events: got.extend(e.source_id for e in events),
+        save_cursors=lambda c: None, clock=_Clock(),
+    )
+    await poller.poll_once()
+    assert got == ["x1", "y1"]
+    assert poller.cursors == {"entra_signins": "c-partial", "entra_audits": "c-thr"}
+    assert poller.health["entra_signins"].failing_since is None
+    assert poller.health["entra_audits"].failing_since is not None
+
+
+@pytest.mark.asyncio
+async def test_not_configured_graph_is_quiet_not_failing():
+    api = _FakeAPI()
+    api.collect_response = {"results": {"entra_signins": {"status": "not_configured", "events": []}}}
+    poller = GraphPoller(
+        api, user_id="u", sources=("entra_signins",), cursors={},
+        on_events=lambda e: None, save_cursors=lambda c: None, clock=_Clock(),
+    )
+    await poller.poll_once()
+    assert poller.health["entra_signins"].failing_since is None
+
+
+# ── Dead-man's switch (behaviours 12, 13) ───────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_graph_failure_alerts_once_then_resolves(tmp_path):
+    api = _FakeAPI()
+    clock = _Clock()
+    bot = _bot(tmp_path, api=api, clock=clock, graph_sources=("entra_signins",))
+    health = bot.graph.health["entra_signins"]
+    health.status, health.detail, health.failing_since = "unauthorized", "certificate expired", clock.t
+    await bot.check_health()
+    assert api.alerts == []  # not yet past the window
+    clock.t += GRAPH_FAILING_MINUTES * 60 + 1
+    await bot.check_health()
+    await bot.check_health()
+    assert len(api.alerts) == 1
+    assert "entra_signins" in api.alerts[0] and "certificate expired" in api.alerts[0]
+    clock.t += ALERT_REPEAT_SECONDS
+    await bot.check_health()
+    assert len(api.alerts) == 2  # still broken an hour later: repeat once
+    health.failing_since = None
+    await bot.check_health()
+    assert api.alerts[-1].startswith("[SECURITY BOT] Resolved")
+    await bot.check_health()
+    assert len(api.alerts) == 3
+
+
+@pytest.mark.asyncio
+async def test_alert_that_reached_no_destination_is_retried():
+    sent: list[str] = []
+    destinations: list[list[str]] = [[], ["email"]]
+
+    async def send(message):
+        sent.append(message)
+        return destinations.pop(0)
+
+    switch = DeadMansSwitch(send, clock=_Clock())
+    await switch.update("relay_failing", True, "[SECURITY BOT] relay down")
+    assert "no destination" in switch.last_error
+    await switch.update("relay_failing", True, "[SECURITY BOT] relay down")
+    assert len(sent) == 2 and switch.last_error == ""
+
+
+@pytest.mark.asyncio
+async def test_syslog_silence_alerts_only_in_business_hours(tmp_path):
+    api = _FakeAPI()
+    clock = _Clock()
+    wall = _Wall(BUSINESS)
+    bot = _bot(tmp_path, api=api, clock=clock, wall=wall, syslog_udp_port=5514, silence_minutes=120)
+    await bot.check_health()
+    assert api.alerts == []  # never heard a sender: not armed
+    assert bot.receiver.accept(b"<14>Nov 19 15:00:00 nas app: hi", "192.168.2.10")
+    clock.t += 121 * 60
+    wall.now = NIGHT
+    await bot.check_health()
+    assert api.alerts == []
+    wall.now = BUSINESS
+    await bot.check_health()
+    assert len(api.alerts) == 1 and "No syslog received" in api.alerts[0]
+
+
+@pytest.mark.asyncio
+async def test_relay_failing_for_long_alerts(tmp_path, monkeypatch):
+    async def boom(handler):
+        raise ConnectionError("down")
+
+    api = _FakeAPI()
+    api.sync_fail = True
+    clock = _Clock()
+    _consume(monkeypatch, boom)
+    bot = _bot(tmp_path, api=api, clock=clock)
+    bot.ingest_now([_ev()])
+    await bot.deliver("pulse")
+    clock.t += 16 * 60
+    await bot.check_health()
+    assert len(api.alerts) == 1 and "1 pending" in api.alerts[0]
+
+
+# ── Wiring and invariants (behaviour 16) ────────────────────────────────────
+
+
+def test_bot_calls_only_its_allowlisted_api_methods():
+    """Behaviour 16: the bot never writes thread config. Checked as an
+    allowlist over every API-client method the module calls (``self.api.X``
+    or a GraphPoller's ``self._api.X``), so a new config-writing call fails
+    here whatever its name."""
+    import ast
+
+    import nymeria.triggers.security_bot as module
+
+    allowed = {"chat", "security_collect", "security_devices", "send_external_notification", "health"}
+    called: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr in {"api", "_api"}
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id == "self"
+        ):
+            called.add(node.attr)
+    assert called and called <= allowed, sorted(called - allowed)
+    # The relay goes through the SSE consumer with the client object, which
+    # only ever POSTs /chat; nothing else receives ``self.api``.
+    passed = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, ast.Call)
+        for arg in node.args
+        if isinstance(arg, ast.Attribute) and arg.attr == "api"
+        and isinstance(arg.value, ast.Name) and arg.value.id == "self"
+    ]
+    assert {getattr(n.func, "id", getattr(n.func, "attr", "")) for n in passed} == {
+        "consume_chat_stream_with_recovery"
+    }
+
+
+def test_build_config_reads_settings():
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(
+        security_bot_nymeria_user_id="owner",
+        security_bot_thread_id="sec",
+        security_bot_analyst_tool="Analyst",
+        security_bot_pulse_interval=90,
+        security_bot_alert_cooldown_seconds=10,
+        security_bot_max_lines=99,
+        security_bot_syslog_tcp_port=6000,
+        security_bot_syslog_udp_port=0,
+        security_bot_syslog_allowed_senders="192.168.2.10",
+        security_bot_graph_sources="entra_audits, defender_alerts,",
+        security_bot_graph_poll_seconds=300,
+        security_bot_device_refresh_minutes=30,
+        security_bot_timezone="Australia/Sydney",
+        security_bot_business_hours="mon-sat 08:00-18:00",
+        security_bot_allowlist_accounts="svc",
+        security_bot_learning_days=3,
+        security_bot_burst_destructive_count=20,
+        security_bot_burst_failed_login_count=4,
+        security_bot_silence_minutes=60,
+        security_bot_retention_days=30,
+    )
+    config = build_config(settings)
+    assert config.graph_sources == ("entra_audits", "defender_alerts")
+    assert (config.user_id, config.thread_id, config.pulse_interval) == ("owner", "sec", 90)
+    assert (config.syslog_tcp_port, config.syslog_udp_port) == (6000, 0)
+    assert config.business_hours == "mon-sat 08:00-18:00" and config.retention_days == 30
+
+
+# ── Review fixes: delivery, fast path, trust, resilience ────────────────────
+
+
+@pytest.mark.asyncio
+async def test_queued_turn_is_resent_at_the_next_pulse_with_a_note(tmp_path, monkeypatch):
+    """The server's prompt queue is in memory: a queued batch is not landed."""
+    outcomes = ["queued", "completed"]
+
+    async def busy_then_free(handler):
+        return outcomes.pop(0)
+
+    clock = _Clock()
+    calls = _consume(monkeypatch, busy_then_free)
+    bot = _bot(tmp_path, clock=clock, pulse_interval=60)
+    bot.ingest_now([_ev(summary="kept until it lands")])
+    assert await bot.deliver("pulse") == "queued"
+    assert bot.spool.committed_seq == 0
+    # No failure backoff: the retry comes at the pulse interval.
+    assert bot.next_action(clock.t) == (None, pytest.approx(60))
+    assert bot._retry_seconds == 30
+    clock.t += 60
+    assert await bot.deliver("pulse") == "delivered"
+    assert "Redelivery (attempt 2)" in calls[1]["message"]
+    assert bot.spool.committed_seq == 1
+
+
+@pytest.mark.asyncio
+async def test_queued_alert_stays_an_alert(tmp_path, monkeypatch):
+    outcomes = ["queued", "completed"]
+
+    async def busy_then_free(handler):
+        return outcomes.pop(0)
+
+    clock = _Clock()
+    calls = _consume(monkeypatch, busy_then_free)
+    bot = _bot(tmp_path, clock=clock, pulse_interval=60, alert_cooldown_seconds=30)
+    bot.ingest_now([_ev(summary="role granted", priority=PRIORITY_HIGH)])
+    assert await bot.deliver("alert") == "queued"
+    assert bot.next_action(clock.t + 59)[0] is None
+    assert bot.next_action(clock.t + 60) == ("alert", 0.0)
+    clock.t += 60
+    assert await bot.deliver("alert") == "delivered"
+    assert calls[1]["message"].startswith("[Security alert")
+
+
+@pytest.mark.asyncio
+async def test_alert_jumps_a_routine_backlog_and_is_never_resent(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    bot = _bot(tmp_path, max_lines=5)
+    bot.ingest_now([_ev(summary=f"routine {i}") for i in range(20)])
+    bot.ingest_now([_ev(summary="Global Administrator granted to eve", priority=PRIORITY_HIGH)])
+    assert await bot.deliver("alert") == "delivered"
+    message = calls[0]["message"]
+    assert "Global Administrator granted to eve" in message and "routine 0" not in message
+    assert "sent ahead of older routine events" in message
+    assert calls[0]["chat_kwargs"]["platform_origin"]["message_id"].startswith("h21-21")
+    assert [e.seq for e in bot.spool.pending] == list(range(1, 21))
+
+    # A restart neither loses the backlog nor resends the alert.
+    restarted = _bot(tmp_path, max_lines=5)
+    assert [e.seq for e in restarted.spool.pending] == list(range(1, 21))
+    for _ in range(4):
+        assert await restarted.deliver("pulse") == "delivered"
+    sent = "".join(c["message"] for c in calls[1:])
+    assert "routine 19" in sent and "granted to eve" not in sent
+    # With the backlog delivered the cursor moves past the early seq.
+    assert restarted.spool.committed_seq == 21 and "early" not in restarted.spool.state
+    assert await restarted.deliver("pulse") == "empty"
+
+
+@pytest.mark.asyncio
+async def test_alert_inside_the_prefix_is_an_ordinary_in_order_batch(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    bot = _bot(tmp_path)
+    bot.ingest_now([_ev(summary="routine"), _ev(summary="urgent", priority=PRIORITY_HIGH)])
+    assert await bot.deliver("alert") == "delivered"
+    assert "routine" in calls[0]["message"] and "sent ahead" not in calls[0]["message"]
+    assert bot.spool.committed_seq == 2
+
+
+@pytest.mark.asyncio
+async def test_a_flood_backlog_drains_at_the_pulse_interval(tmp_path, monkeypatch):
+    _consume(monkeypatch)
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, max_lines=10, pulse_interval=60)
+    bot.ingest_now([_ev(summary=f"line {i}") for i in range(1200)])
+    await bot.deliver("pulse")
+    assert len(bot.spool.pending) > 1000
+    assert bot.next_action(clock.t) == (None, pytest.approx(60))
+
+
+@pytest.mark.asyncio
+async def test_paused_alert_keeps_its_urgency_without_spinning(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, alert_cooldown_seconds=30, pulse_interval=300)
+    bot.ingest_now([_ev(summary="urgent", priority=PRIORITY_HIGH)])
+    (bot.root / PAUSE_FILE).write_text("")
+    assert await bot.deliver("alert") == "paused"
+    kind, wait = bot.next_action(clock.t)
+    assert kind is None and wait == pytest.approx(30)
+    (bot.root / PAUSE_FILE).unlink()
+    clock.t += 30
+    assert bot.next_action(clock.t) == ("alert", 0.0)
+    assert await bot.deliver("alert") == "delivered"
+    assert calls[0]["message"].startswith("[Security alert")
+
+
+_BLOCK_LINE = "<2>Nov 19 15:00:00 OFFICE-NAS-1 System: Host [192.168.2.10] was blocked via [SSH]."
+
+
+@pytest.mark.parametrize(
+    "allowed, transport, verified",
+    [("", "tcp", False), ("192.168.2.0/24", "udp", False), ("192.168.2.0/24", "tcp", True)],
+)
+def test_syslog_urgency_counts_only_from_a_verified_sender(tmp_path, allowed, transport, verified):
+    bot = _bot(tmp_path, syslog_tcp_port=5514, syslog_allowed_senders=allowed)
+    bot.on_syslog(_BLOCK_LINE, "192.168.2.10", transport)
+    (event,) = bot.flush_inbox()
+    if verified:
+        assert event.priority == PRIORITY_HIGH and "claims-high" not in event.tags
+        assert bot._urgent
+    else:
+        assert event.priority != PRIORITY_HIGH and "claims-high" in event.tags
+        assert not bot._urgent
+
+
+def test_failed_spool_write_keeps_the_inbox_for_the_next_flush(tmp_path, monkeypatch):
+    bot = _bot(tmp_path)
+    bot.on_syslog("<14>Nov 19 15:00:00 nas app: first", "192.168.2.10")
+    real_append = bot.spool.append
+
+    def disk_full(events):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(bot.spool, "append", disk_full)
+    with pytest.raises(OSError):
+        bot.flush_inbox()
+    bot.on_syslog("<14>Nov 19 15:00:01 nas app: second", "192.168.2.10")
+    monkeypatch.setattr(bot.spool, "append", real_append)
+    spooled = bot.flush_inbox()
+    assert [e.summary for e in spooled] == ["app: first", "app: second"]
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_crash_before_the_relay_arms_the_relay_alert(tmp_path, monkeypatch):
+    import asyncio
+
+    _consume(monkeypatch)
+    api = _FakeAPI()
+    clock = _Clock()
+    bot = _bot(tmp_path, api=api, clock=clock)
+    bot.ingest_now([_ev()])
+
+    def disk_full(batch):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(bot.spool, "record_attempt", disk_full)
+    bot._next_pulse = clock.t
+    task = asyncio.create_task(bot._pulse_loop())
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if bot.last_relay_error:
+            break
+    bot._closing = True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "No space left" in bot.last_relay_error
+    clock.t += 16 * 60
+    await bot.check_health()
+    assert any("have not reached the triage thread" in a for a in api.alerts)
+
+
+@pytest.mark.asyncio
+async def test_housekeeping_survives_failing_steps(tmp_path, monkeypatch):
+    import nymeria.core.service_health as service_health
+
+    beats: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        service_health,
+        "write_service_heartbeat",
+        lambda name, status, details: beats.append((status, details)),
+    )
+    bot = _bot(tmp_path)
+
+    def broken():
+        raise OSError(28, "No space left on device")
+
+    async def broken_health():
+        raise RuntimeError("health check blew up")
+
+    monkeypatch.setattr(bot.spool, "save_state", broken)
+    monkeypatch.setattr(bot, "check_health", broken_health)
+    await bot.housekeep()  # must not raise
+    ((status, details),) = beats
+    assert status == "unhealthy"
+    assert any("health check blew up" in e for e in details["housekeeping_errors"])
+    assert any("No space left" in e for e in details["housekeeping_errors"])
+
+
+@pytest.mark.asyncio
+async def test_restart_in_business_hours_is_not_a_silence_alarm(tmp_path):
+    """Behaviour 13: syslog_seen persists, the receive time does not; silence
+    is measured from the restart, not from never."""
+    api = _FakeAPI()
+    first = _bot(tmp_path, api=api, syslog_tcp_port=5514)
+    assert first.receiver.accept(b"<14>Nov 19 15:00:00 nas app: hi", "192.168.2.10")
+    first.flush_inbox()
+    first.spool.save_state()
+
+    clock = _Clock(50_000.0)
+    restarted = _bot(tmp_path, api=api, clock=clock, syslog_tcp_port=5514, silence_minutes=120)
+    await restarted.check_health()
+    assert api.alerts == []
+    clock.t += 121 * 60
+    await restarted.check_health()
+    assert len(api.alerts) == 1 and "No syslog received" in api.alerts[0]
+
+
+@pytest.mark.asyncio
+async def test_partial_inventory_tags_known_devices_but_never_calls_one_unmanaged(tmp_path):
+    api = _FakeAPI()
+    api.devices_response = {
+        "status": "partial",
+        "devices": [{"deviceName": "PC00181", "complianceState": "compliant"}],
+    }
+    bot = _bot(tmp_path, api=api)
+    await bot.refresh_devices()
+    known = _ev(host="PC00181", actor="joe")
+    unknown = _ev(host="PC00999", actor="joe")
+    bot.enricher.enrich(known, now=BUSINESS)
+    bot.enricher.enrich(unknown, now=BUSINESS)
+    assert "managed" in known.tags
+    assert "unmanaged-device" not in unknown.tags
+
+
+def test_burst_counters_and_baseline_stay_bounded(monkeypatch):
+    import nymeria.triggers.security_bot as module
+
+    monkeypatch.setattr(module, "BURST_KEYS_CAP", 50)
+    monkeypatch.setattr(module, "BASELINE_ACTORS_CAP", 40)
+    enricher = _enricher(burst_failed_login_count=5)
+    for i in range(500):
+        when = BUSINESS + timedelta(seconds=i)
+        enricher.enrich(_ev(kind="login_failed", actor=f"user{i}", event_time=when), now=when)
+        enricher.enrich(_ev(actor=f"staff{i}", ip=f"10.0.{i % 250}.1", event_time=when), now=when)
+    assert len(enricher._bursts) <= 50 and len(enricher._burst_fired) <= 50
+    assert len(enricher.baseline["actors"]) <= 40
+    # The most recently active account is one that is kept.
+    assert "staff499" in enricher.baseline["actors"]

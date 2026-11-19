@@ -12,6 +12,7 @@ Usage:
     python run.py discord-bot     # Start Discord bot (gateway mode)
     python run.py telegram-bot    # Start Telegram bot (polling mode)
     python run.py slack-bot       # Start Slack bot (Socket Mode)
+    python run.py security-bot    # Start security log bot (syslog + Graph, pulses a triage thread)
     python run.py mcp              # Start MCP server (stdio mode)
     python run.py mcp --http       # Start MCP server (HTTP mode)
     python run.py mcp --port 8001  # MCP HTTP mode on custom port
@@ -216,6 +217,7 @@ _SERVICE_TOKEN_REQUIRED_COMMANDS = {
     "telegram-bot": "the Telegram bot",
     "slack-bot": "the Slack bot",
     "twitch-bot": "the Twitch bot",
+    "security-bot": "the security log bot",
     "mcp": "the MCP thin client",
 }
 
@@ -1517,6 +1519,51 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
     bot.run()
 
 
+def run_security_bot(args: argparse.Namespace) -> None:
+    """Run the security log bot (thin client).
+
+    Receives syslog, polls Microsoft Graph through the API (which holds the
+    app-only credential, so this process holds only the service token), and
+    pulses enriched, fenced batches to the triage thread. Setup:
+    docs/chat-apps/security-bot.md.
+    """
+    import asyncio
+
+    from nymeria.config import get_settings
+    from nymeria.triggers.security_bot import BusinessHours, SecurityLogBot, build_config
+
+    settings = get_settings()
+    try:
+        config = build_config(settings)
+        # Fail at startup on a malformed business-hours spec, not mid-pulse.
+        BusinessHours.parse(config.business_hours)
+    except ValueError as exc:
+        print(f"\n[Error] Security bot configuration: {exc}")
+        sys.exit(1)
+
+    api_url = _resolve_api_url(args)
+    api_key = _require_service_token(settings, "the security log bot")
+    api = _service_api_client(api_url, api_key, settings)
+
+    print("\nStarting Nymeria security log bot...")
+    print(f"  - API: {api_url}")
+    print(f"  - Thread: {config.thread_id} (as {config.user_id})")
+    print(f"  - Pulse: every {config.pulse_interval}s, high-priority events immediately")
+    ports = [
+        f"TCP {config.syslog_tcp_port}" if config.syslog_tcp_port else "",
+        f"UDP {config.syslog_udp_port}" if config.syslog_udp_port else "",
+    ]
+    print(f"  - Syslog: {', '.join(p for p in ports if p) or 'disabled'}")
+    print(f"  - Graph sources: {', '.join(config.graph_sources) or 'disabled'}")
+    print(f"  - Time zone: {config.timezone_name}, business hours {config.business_hours}")
+
+    bot = SecurityLogBot(api, config, data_dir=Path(settings.data_dir))
+    # Hard exit is safe: events are fsynced into the spool before they can be
+    # pulsed, and the committed cursor only moves after a delivery landed.
+    _install_exit_handlers("\nShutdown signal received, stopping security bot...")
+    asyncio.run(bot.run())
+
+
 def run_mcp(args: argparse.Namespace) -> None:
     """Run the MCP server."""
     from nymeria.mcp_server import run_stdio, run_http
@@ -2000,6 +2047,13 @@ Examples:
     )
     _add_api_url_arg(twitch_parser)
 
+    # Security log bot subcommand
+    security_parser = subparsers.add_parser(
+        "security-bot",
+        help="Start security log bot (syslog + Microsoft Graph, pulses a triage thread)",
+    )
+    _add_api_url_arg(security_parser)
+
     # MCP subcommand
     mcp_parser = subparsers.add_parser("mcp", help="Start MCP server for agent-to-agent communication")
     mcp_parser.add_argument(
@@ -2240,7 +2294,7 @@ def run_snapshot(args: argparse.Namespace) -> int:
 # CLI's console is the REPL, so it stays quiet.
 _BOOT_LOGGED_COMMANDS = frozenset({
     "api", "slim", "worker", "claude-code-runner",
-    "discord-bot", "telegram-bot", "slack-bot", "twitch-bot",
+    "discord-bot", "telegram-bot", "slack-bot", "twitch-bot", "security-bot",
 })
 
 
@@ -2281,6 +2335,7 @@ COMMANDS: dict[str, _Command] = {
     "telegram-bot": _Command(run_telegram_bot, full_validation=True, thin_client=True),
     "slack-bot": _Command(run_slack_bot, full_validation=True, thin_client=True),
     "twitch-bot": _Command(run_twitch_bot, full_validation=True, thin_client=True),
+    "security-bot": _Command(run_security_bot, full_validation=True, thin_client=True),
     "mcp": _Command(run_mcp, full_validation=True, thin_client=True),
     "claude-code-runner": _Command(run_claude_code_runner),
     "service": _Command(run_service),

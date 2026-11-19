@@ -53,6 +53,7 @@ def test_full_validation_set_matches_server_and_bot_commands():
             "telegram-bot",
             "slack-bot",
             "twitch-bot",
+            "security-bot",
         }
     )
     # The conditionally-validated commands are deliberately NOT in the set.
@@ -64,7 +65,7 @@ def test_thin_client_commands_are_the_relays():
     """Exactly the commands that relay to the API skip the server-dependency
     warnings; every agent-running command keeps them."""
     thin = {name for name, command in run.COMMANDS.items() if command.thin_client}
-    assert thin == {"mcp", "discord-bot", "telegram-bot", "slack-bot", "twitch-bot"}
+    assert thin == {"mcp", "discord-bot", "telegram-bot", "slack-bot", "twitch-bot", "security-bot"}
 
 
 @pytest.mark.parametrize(

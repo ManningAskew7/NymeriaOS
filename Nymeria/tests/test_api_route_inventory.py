@@ -175,6 +175,8 @@ EXPECTED_ROUTES = [
     ('/restart', ('POST',)),
     ('/scheduler/missed-work/run', ('POST',)),
     ('/scheduler/status', ('GET',)),
+    ('/security/collect', ('POST',)),
+    ('/security/devices', ('GET',)),
     ('/settings', ('GET',)),
     ('/settings', ('PATCH',)),
     ('/settings/dream-prompts', ('GET',)),

@@ -1199,6 +1199,27 @@ unset it runs Claude Code locally in-process. Full runbook:
 | `TWITCH_NYMERIA_USER_ID` | `default` | Nymeria account the bot relays as (thread, credential vault, memories, chat log); the service token must be an admin's |
 | `TWITCH_THREAD_ID` | `twitch_<channel>` | Thread the bot drives. Set it (keep the `twitch_` prefix: shared-channel thread semantics) for one ROAMING thread that follows the bot between channels (prompt headers then name the channel). The API-side tools act in the thread's `twitch_channel` binding, else `TWITCH_CHANNEL`; a thread bound elsewhere refuses the env credentials and needs the account's own vault record |
 | `TWITCH_CHAT_COMMANDS` | `true` | Serve the `!` commands and the `@mention` ask. `false`: a silent reader that acts only through the pulse, the reaction check, and the wake |
+| `SECURITY_BOT_NYMERIA_USER_ID` | `default` | Security bot (`docs/chat-apps/security-bot.md`): Nymeria account it relays as (threads, the `microsoft_security` vault credential, spool directory) |
+| `SECURITY_BOT_THREAD_ID` | `security-triage` | Security bot: the triage thread each batch goes to |
+| `SECURITY_BOT_ANALYST_TOOL` | `SecurityAnalyst` | Security bot: callable analyst named in the batch's action menu (empty omits the name) |
+| `SECURITY_BOT_PULSE_INTERVAL` | `60` | Security bot: seconds between pulses while events are pending (15 to 3600) |
+| `SECURITY_BOT_ALERT_COOLDOWN_SECONDS` | `30` | Security bot: minimum seconds between immediate turns for high-priority events |
+| `SECURITY_BOT_MAX_LINES` | `150` | Security bot: rendered lines per batch (identical routine events compress to one line); the rest follows about 10 s later, or at the pulse interval once over 1,000 are pending |
+| `SECURITY_BOT_SYSLOG_TCP_PORT` | `5514` | Security bot: syslog TCP listen port inside the container (0 disables). Compose publishes it on loopback at the same container port; LAN exposure goes in a local override |
+| `SECURITY_BOT_SYSLOG_UDP_PORT` | `0` | Security bot: syslog UDP listen port (0 disables). Off by default because a UDP source address can be forged: UDP senders are never treated as verified, and the sender allowlist is no control for them. Needs its own publish in an override |
+| `SECURITY_BOT_SYSLOG_HOST_PORT` | `5514` | Compose only: the host port the syslog listener is published on (loopback) |
+| `SECURITY_BOT_SYSLOG_ALLOWED_SENDERS` | - | Security bot: comma-separated sender addresses or CIDRs; empty accepts any. Only a TCP sender on this list is verified, so only its urgent lines take the fast path (others are tagged `claims-high`). Behind Docker Desktop NAT every sender may look like the gateway |
+| `SECURITY_BOT_GRAPH_SOURCES` | `entra_signins,entra_audits,defender_alerts` | Security bot: Graph sources polled through the API (`risk_detections` needs Entra ID P2). Empty disables Graph and the Intune inventory |
+| `SECURITY_BOT_GRAPH_POLL_SECONDS` | `120` | Security bot: seconds between Graph polls (60 to 3600) |
+| `SECURITY_BOT_DEVICE_REFRESH_MINUTES` | `60` | Security bot: minutes between Intune inventory refreshes |
+| `SECURITY_BOT_TIMEZONE` | `TZ`, else `UTC` | Security bot: IANA zone for business hours and for BSD syslog stamps (which carry no zone) |
+| `SECURITY_BOT_BUSINESS_HOURS` | `mon-fri 07:00-19:00` | Security bot: business hours; events outside them get `{off-hours}`, and syslog silence is judged only inside them |
+| `SECURITY_BOT_ALLOWLIST_ACCOUNTS` | - | Security bot: comma-separated service accounts tagged `{allowlisted}`, kept at low priority and out of baselines and bursts |
+| `SECURITY_BOT_LEARNING_DAYS` | `7` | Security bot: days of baseline learning before `{first-seen-*}` tags appear |
+| `SECURITY_BOT_BURST_DESTRUCTIVE_COUNT` | `50` | Security bot: delete, rename or move operations by one account within 5 minutes that raise a high-priority burst (0 disables) |
+| `SECURITY_BOT_BURST_FAILED_LOGIN_COUNT` | `5` | Security bot: failed sign-ins by one account within 10 minutes that raise a high-priority burst (0 disables) |
+| `SECURITY_BOT_SILENCE_MINUTES` | `120` | Security bot: business-hours syslog silence before the owner is alerted (armed once a sender has been heard) |
+| `SECURITY_BOT_RETENTION_DAYS` | `90` | Security bot: days of spooled events kept for `security_log_search` |
 | `TEAMS_BOT_APP_ID` | - | Bot Framework app ID for Teams webhook replies |
 | `TEAMS_BOT_APP_PASSWORD` | - | Bot Framework client secret for Teams webhook replies |
 | `TEAMS_BOT_TENANT_ID` | - | Optional Azure tenant ID used during setup |

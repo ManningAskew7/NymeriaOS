@@ -510,6 +510,10 @@ _OPERATIONAL_DIRS: dict[str, bool] = {
     # it, so a planted file is not a request. Never a usable link.
     "credential_requests/": False,
     "flags/": False,
+    # Security bot spool (``core/security_events.py``): per-user event files,
+    # the delivery cursor, Graph cursors and the enrichment baseline. Log text
+    # from monitored systems, read as fenced untrusted data; no credentials.
+    "security/": False,
     "hooks/approvals/": False,
     "llm/fallback_approvals/": False,   # ApprovalRecordStore; path composed at runtime (#385)
     "logs/": False,

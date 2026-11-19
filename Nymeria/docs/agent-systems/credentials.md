@@ -430,6 +430,65 @@ instead of silently resolving nothing. `tests/test_credential_registry.py` pins
 this integrity, so a spec that stops matching its call sites fails the suite
 rather than quietly reporting the wrong credential status.
 
+#### `microsoft_security`: the app-only Entra credential
+
+The security log bot (`POST /security/collect`, `GET /security/devices`) and
+the four Graph `security_*` analyst tools read Microsoft Graph with an
+APPLICATION credential, declared in `tools/security_logs.py`. It is a
+separate Entra app registration from the delegated Outlook login (provider
+`outlook`): no token, scope or consent is shared, so a lapsed mailbox login
+never blinds the monitor and the monitor's tenant-wide read grants never ride
+a user's mail session.
+
+One record per account, fields (all in `secret_fields`):
+
+- `tenant_id`: the tenant GUID or a verified domain.
+- `client_id`: the app registration's application (client) id.
+- Either `client_secret`, or `certificate_pem` plus `private_key_pem`
+  (unencrypted PEM, RSA; a single PEM holding both in `certificate_pem` also
+  works). The certificate wins when both are present. The client assertion is
+  an RS256 JWT with an `x5t#S256` header, signed in-process with PyJWT, so no
+  extra dependency.
+
+Who reads it: the routes read the EFFECTIVE user's record (the bot calls as
+the owner via `X-Nymeria-Act-As`) as consumer `native_tool:security_collect`;
+each tool reads the calling user's record as `native_tool:<tool name>`. Scope
+the record (the example below does): with the default `api_key` targets
+(`native_tool:*`) any of the owner's threads, including one bound to a shared
+chat channel, could bind `security_signins` and print staff sign-in history
+there, so list `native_tool:security_collect` plus the analyst's tools. The
+tools are read-only, so their own risk class is SAFE: the vault scope is the
+control. Every field
+must come from one record: a second, partial record makes the read fail
+rather than mix two apps' fields. Tokens are cached in-process per credential
+until 60 seconds before expiry.
+
+Setup (Entra admin centre, then one REST call as the owner):
+
+1. App registrations, New registration (single tenant, no redirect URI).
+2. Certificates and secrets: upload the certificate's public half (or add a
+   client secret and note its expiry).
+3. API permissions, Microsoft Graph, APPLICATION permissions:
+   `AuditLog.Read.All`, `SecurityAlert.Read.All`,
+   `DeviceManagementManagedDevices.Read.All` (plus `IdentityRiskEvent.Read.All`
+   for risk detections on Entra ID P2), then Grant admin consent.
+4. Save the record:
+
+```bash
+curl -X POST "$NYMERIA_API_URL/credentials" \
+  -H "Authorization: Bearer <owner token>" -H "Content-Type: application/json" \
+  -d '{"name": "Security log app", "provider": "microsoft_security", "kind": "api_key",
+       "secret_fields": {"tenant_id": "<tenant guid>", "client_id": "<app id>",
+                         "certificate_pem": "<cert PEM>", "private_key_pem": "<key PEM>"},
+       "allowed_targets": ["native_tool:security_collect", "native_tool:security_signins",
+                           "native_tool:security_directory_audits", "native_tool:security_alert_detail",
+                           "native_tool:security_device_lookup"]}'
+```
+
+Failures surface as statuses, not exceptions: an expired certificate or a
+refused secret is `unauthorized` with the Entra `AADSTS` reason, a missing
+permission or licence is `forbidden` naming the permission.
+
 ### Path 2: Custom HTTP Tools
 
 When a custom tool's URL, headers, or body contains `${credential:my_cred.api_key}`,

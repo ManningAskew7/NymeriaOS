@@ -106,7 +106,7 @@ def test_nymeria_services_use_expected_runtime_images() -> None:
     services = _load_compose("docker-compose.yml")["services"]
 
     full_services = {"api", "worker"}
-    slim_services = {"discord-bot", "telegram-bot", "twitch-bot", "twitch-chatter", "mcp"}
+    slim_services = {"discord-bot", "telegram-bot", "twitch-bot", "twitch-chatter", "security-bot", "mcp"}
 
     for service_name in full_services:
         service = services[service_name]
@@ -138,6 +138,7 @@ def test_non_api_services_use_runtime_health_checks() -> None:
         "telegram-bot",
         "twitch-bot",
         "twitch-chatter",
+        "security-bot",
         "mcp",
     ):
         healthcheck = services[service_name]["healthcheck"]["test"]
@@ -163,6 +164,7 @@ THIN_CLIENT_SERVICES = {
     "slack-bot",
     "twitch-bot",
     "twitch-chatter",
+    "security-bot",
 }
 INFRA_SERVICES = {"postgres", "redis"}
 # Services not subject to the standard hardening contract (operator-installed

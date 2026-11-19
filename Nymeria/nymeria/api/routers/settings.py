@@ -347,6 +347,28 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "youtube_chat_enabled",
         "youtube_chat_poll_seconds",
     ),
+    "Security bot": (
+        "security_bot_nymeria_user_id",
+        "security_bot_thread_id",
+        "security_bot_analyst_tool",
+        "security_bot_pulse_interval",
+        "security_bot_alert_cooldown_seconds",
+        "security_bot_max_lines",
+        "security_bot_syslog_tcp_port",
+        "security_bot_syslog_udp_port",
+        "security_bot_syslog_allowed_senders",
+        "security_bot_graph_sources",
+        "security_bot_graph_poll_seconds",
+        "security_bot_device_refresh_minutes",
+        "security_bot_timezone",
+        "security_bot_business_hours",
+        "security_bot_allowlist_accounts",
+        "security_bot_learning_days",
+        "security_bot_burst_destructive_count",
+        "security_bot_burst_failed_login_count",
+        "security_bot_silence_minutes",
+        "security_bot_retention_days",
+    ),
 }
 
 

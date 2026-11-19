@@ -1594,6 +1594,88 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Security log bot (run.py security-bot; docs/chat-apps/security-bot.md)
+    security_bot_nymeria_user_id: Optional[str] = Field(
+        default=None, description="Security bot: Nymeria user it relays as (default 'default')"
+    )
+    security_bot_thread_id: str = Field(
+        default="security-triage", max_length=200, description="Security bot: triage thread id"
+    )
+    security_bot_analyst_tool: str = Field(
+        default="SecurityAnalyst",
+        max_length=64,
+        description="Security bot: callable analyst tool named in the pulse's action menu (empty to omit)",
+    )
+    security_bot_pulse_interval: int = Field(
+        default=60, ge=15, le=3600, description="Security bot: seconds between pulses while events are pending"
+    )
+    security_bot_alert_cooldown_seconds: int = Field(
+        default=30, ge=0, le=3600, description="Security bot: minimum seconds between immediate high-priority turns"
+    )
+    security_bot_max_lines: int = Field(
+        default=150, ge=20, le=1000, description="Security bot: rendered lines per batch (repeats compress)"
+    )
+    security_bot_syslog_tcp_port: int = Field(
+        default=5514, ge=0, le=65535, description="Security bot: syslog TCP listen port (0 disables)"
+    )
+    security_bot_syslog_udp_port: int = Field(
+        default=0, ge=0, le=65535, description="Security bot: syslog UDP port (0, the default, disables)"
+    )
+    security_bot_syslog_allowed_senders: Optional[str] = Field(
+        default=None,
+        description="Security bot: comma-separated sender addresses or CIDRs (empty allows any)",
+    )
+    security_bot_graph_sources: str = Field(
+        default="entra_signins,entra_audits,defender_alerts",
+        description=(
+            "Security bot: Microsoft Graph sources polled through the API (comma list of "
+            "entra_signins, entra_audits, defender_alerts, risk_detections; empty disables "
+            "Graph and the device inventory)"
+        ),
+    )
+    security_bot_graph_poll_seconds: int = Field(
+        default=120, ge=60, le=3600, description="Security bot: seconds between Graph polls"
+    )
+    security_bot_device_refresh_minutes: int = Field(
+        default=60, ge=5, le=1440, description="Security bot: minutes between Intune inventory refreshes"
+    )
+    security_bot_timezone: Optional[str] = Field(
+        default=None,
+        description="Security bot: IANA zone for business hours and BSD syslog stamps (default TZ, else UTC)",
+    )
+    security_bot_business_hours: str = Field(
+        default="mon-fri 07:00-19:00",
+        description="Security bot: business hours ('mon-fri 07:00-19:00'); outside them events get {off-hours}",
+    )
+    security_bot_allowlist_accounts: Optional[str] = Field(
+        default=None,
+        description="Security bot: comma-separated service accounts tagged {allowlisted} and kept out of baselines",
+    )
+    security_bot_learning_days: int = Field(
+        default=7, ge=0, le=90, description="Security bot: days of baseline learning before first-seen tags appear"
+    )
+    security_bot_burst_destructive_count: int = Field(
+        default=50,
+        ge=0,
+        le=10000,
+        description="Security bot: delete/rename/move operations by one account in 5 minutes that raise a burst (0 disables)",
+    )
+    security_bot_burst_failed_login_count: int = Field(
+        default=5,
+        ge=0,
+        le=1000,
+        description="Security bot: failed sign-ins by one account in 10 minutes that raise a burst (0 disables)",
+    )
+    security_bot_silence_minutes: int = Field(
+        default=120,
+        ge=10,
+        le=10080,
+        description="Security bot: business-hours syslog silence before the owner is alerted",
+    )
+    security_bot_retention_days: int = Field(
+        default=90, ge=7, le=3650, description="Security bot: days of spooled events kept for search"
+    )
+
     # Messaging Platform Credentials - Slack
     slack_webhook_url: Optional[str] = Field(
         default=None,

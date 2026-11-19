@@ -777,6 +777,63 @@ services:
     networks:
       - edge
 
+  # Security log bot: receives syslog (the NAS's Log Center "Log Sending"),
+  # polls Microsoft Graph through the API (the app-only credential lives in
+  # the API's vault, never here), and pulses enriched batches to a triage
+  # thread. Events spool to the data volume before delivery.
+  # docs/chat-apps/security-bot.md
+  # The syslog port is published on loopback only; to let a NAS on the LAN
+  # send to it, publish it on the host's LAN address in a gitignored
+  # docker-compose.override.yml (and set SECURITY_BOT_SYSLOG_ALLOWED_SENDERS).
+  security-bot:
+    <<: [*security-hardening, *thin-client-fs, *limits-slim, *nymeria-slim-image]
+    container_name: nymeria-security-bot
+    restart: unless-stopped
+    command: ["python", "run.py", "security-bot", "--api-url", "http://nymeria-api:8000"]
+    profiles:
+      - security  # Only starts when explicitly enabled: docker compose --profile security up -d
+    environment:
+      <<: *thin-client-env
+      SECURITY_BOT_NYMERIA_USER_ID: ${SECURITY_BOT_NYMERIA_USER_ID:-}
+      SECURITY_BOT_THREAD_ID: ${SECURITY_BOT_THREAD_ID:-security-triage}
+      SECURITY_BOT_ANALYST_TOOL: ${SECURITY_BOT_ANALYST_TOOL:-SecurityAnalyst}
+      SECURITY_BOT_PULSE_INTERVAL: ${SECURITY_BOT_PULSE_INTERVAL:-60}
+      SECURITY_BOT_ALERT_COOLDOWN_SECONDS: ${SECURITY_BOT_ALERT_COOLDOWN_SECONDS:-30}
+      SECURITY_BOT_MAX_LINES: ${SECURITY_BOT_MAX_LINES:-150}
+      SECURITY_BOT_SYSLOG_TCP_PORT: ${SECURITY_BOT_SYSLOG_TCP_PORT:-5514}
+      SECURITY_BOT_SYSLOG_UDP_PORT: ${SECURITY_BOT_SYSLOG_UDP_PORT:-0}
+      SECURITY_BOT_SYSLOG_ALLOWED_SENDERS: ${SECURITY_BOT_SYSLOG_ALLOWED_SENDERS:-}
+      SECURITY_BOT_GRAPH_SOURCES: ${SECURITY_BOT_GRAPH_SOURCES:-entra_signins,entra_audits,defender_alerts}
+      SECURITY_BOT_GRAPH_POLL_SECONDS: ${SECURITY_BOT_GRAPH_POLL_SECONDS:-120}
+      SECURITY_BOT_DEVICE_REFRESH_MINUTES: ${SECURITY_BOT_DEVICE_REFRESH_MINUTES:-60}
+      SECURITY_BOT_TIMEZONE: ${SECURITY_BOT_TIMEZONE:-}
+      SECURITY_BOT_BUSINESS_HOURS: ${SECURITY_BOT_BUSINESS_HOURS:-mon-fri 07:00-19:00}
+      SECURITY_BOT_ALLOWLIST_ACCOUNTS: ${SECURITY_BOT_ALLOWLIST_ACCOUNTS:-}
+      SECURITY_BOT_LEARNING_DAYS: ${SECURITY_BOT_LEARNING_DAYS:-7}
+      SECURITY_BOT_BURST_DESTRUCTIVE_COUNT: ${SECURITY_BOT_BURST_DESTRUCTIVE_COUNT:-50}
+      SECURITY_BOT_BURST_FAILED_LOGIN_COUNT: ${SECURITY_BOT_BURST_FAILED_LOGIN_COUNT:-5}
+      SECURITY_BOT_SILENCE_MINUTES: ${SECURITY_BOT_SILENCE_MINUTES:-120}
+      SECURITY_BOT_RETENTION_DAYS: ${SECURITY_BOT_RETENTION_DAYS:-90}
+    # TCP only: a UDP sender address can be forged, so UDP is off by default
+    # (SECURITY_BOT_SYSLOG_UDP_PORT) and needs its own publish in an override.
+    ports:
+      - "127.0.0.1:${SECURITY_BOT_SYSLOG_HOST_PORT:-5514}:${SECURITY_BOT_SYSLOG_TCP_PORT:-5514}/tcp"
+    volumes:
+      - nymeria_data:/data
+      - ./nymeria:/app/nymeria:ro
+      - ./run.py:/app/run.py:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "nymeria.core.service_health", "check", "security-bot", "--api-url", "http://nymeria-api:8000"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    networks:
+      - edge
+
   # MCP Server for agent-to-agent communication
   mcp:
     <<: [*security-hardening, *thin-client-fs, *limits-slim, *nymeria-slim-image]
