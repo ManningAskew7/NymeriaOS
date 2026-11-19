@@ -39,7 +39,7 @@ def test_catalog_name_set_matches_baseline():
 
 
 def test_catalog_count_matches_baseline():
-    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1295
+    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1296
 
 
 def test_catalog_key_equals_tool_name():
@@ -53,7 +53,7 @@ def test_static_tool_catalog_name_set_matches_baseline():
 
 
 def test_static_tool_catalog_count_matches_baseline():
-    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1314
+    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1315
 
 
 def test_static_tool_catalog_is_seed_union_catalog():
@@ -800,6 +800,7 @@ BASELINE_CATALOG_NAMES = [
     "google_drive_create_folder",
     "google_drive_download_text",
     "google_drive_get_file",
+    "google_drive_move_file",
     "google_drive_search_files",
     "google_drive_trash_file",
     "google_drive_upload_text_file",
@@ -2103,6 +2104,7 @@ BASELINE_STATIC_NAMES = [
     "google_drive_create_folder",
     "google_drive_download_text",
     "google_drive_get_file",
+    "google_drive_move_file",
     "google_drive_search_files",
     "google_drive_trash_file",
     "google_drive_upload_text_file",

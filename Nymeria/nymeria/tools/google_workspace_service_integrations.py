@@ -801,7 +801,7 @@ def google_drive_create_folder(
     account_id: Optional[str] = None,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
-    """Create a Google Drive folder."""
+    """Create a Google Drive folder, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive."""
     user_id = get_user_id(config)
     if not name.strip():
         return "[Error]: name is required."
@@ -810,7 +810,11 @@ def google_drive_create_folder(
         body["parents"] = [parent_folder_id.strip()]
     success, result = _drive_request(
         user_id,
-        lambda s: s.files().create(body=body, fields="id,name,mimeType,webViewLink,parents").execute(),
+        lambda s: s.files().create(
+            body=body,
+            fields="id,name,mimeType,webViewLink,parents",
+            supportsAllDrives=True,
+        ).execute(),
         account_id=account_id,
     )
     return _render(success, result)
@@ -826,7 +830,7 @@ def google_drive_upload_text_file(
     account_id: Optional[str] = None,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
-    """Upload a UTF-8 text file to Google Drive."""
+    """Upload a UTF-8 text file to Google Drive, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. mime_type "application/vnd.google-apps.document" converts the text into a Google Doc."""
     user_id = get_user_id(config)
     if not name.strip():
         return "[Error]: name is required."
@@ -846,6 +850,7 @@ def google_drive_upload_text_file(
             body=metadata,
             media_body=media,
             fields="id,name,mimeType,webViewLink,parents,size",
+            supportsAllDrives=True,
         ).execute()
 
     success, result = _drive_request(user_id, operation, account_id=account_id)
@@ -874,6 +879,85 @@ def google_drive_trash_file(
         ).execute(),
         account_id=account_id,
     )
+    return _render(success, result)
+
+
+@tool
+@_workspace_tool("Google Drive move failed")
+def google_drive_move_file(
+    file_id: str,
+    folder_id: str,
+    account_id: Optional[str] = None,
+    config: Annotated[RunnableConfig, InjectedToolArg] = None,
+) -> str:
+    """Move a Google Drive file into another folder.
+
+    A Google Doc's document ID is its file ID. The file leaves every folder it
+    was in, so afterwards folder_id is its only parent. Works in My Drive and
+    in shared drives, and moves a file between the two.
+
+    Limits (Google's own error is returned as is):
+    - This connection can only change files it created or that were opened
+      with it. A document from google_docs_create or a file from
+      google_drive_upload_text_file moves; a file the user or a teammate made
+      in Drive itself is refused (403, the app has no write access to it), so
+      ask the user to move that one in Drive.
+    - Google never moves a FOLDER into a shared drive through the API
+      (teamDrivesFolderMoveInNotSupported): move the files inside it one by
+      one, or ask the user to do it in Drive.
+
+    Args:
+        file_id: ID of the file to move (a folder ID moves the folder)
+        folder_id: ID of the destination folder; "root" means My Drive
+        account_id: Google account ID (optional; defaults to the thread's bound or only connected account)
+
+    Returns:
+        The moved file's metadata as JSON (id, name, mimeType, parents,
+        driveId, webViewLink); an [Info] note when it was already only in that
+        folder; an [Error] when folder_id is not a folder.
+    """
+    user_id = get_user_id(config)
+    file_id = file_id.strip()
+    folder_id = folder_id.strip()
+    if not file_id:
+        return "[Error]: file_id is required."
+    if not folder_id:
+        return "[Error]: folder_id is required."
+
+    fields = "id,name,mimeType,parents,driveId,webViewLink"
+
+    def operation(service: Any) -> Any:
+        # Resolve the destination first: it must be a folder, and an alias
+        # such as "root" becomes the real id the file's parents list carries.
+        target = service.files().get(
+            fileId=folder_id, fields="id,name,mimeType", supportsAllDrives=True
+        ).execute()
+        if target.get("mimeType") != _DRIVE_FOLDER_MIME:
+            return {"not_folder": True, "target": target}
+        target_id = str(target.get("id") or folder_id)
+        current = service.files().get(fileId=file_id, fields=fields, supportsAllDrives=True).execute()
+        parents = list(current.get("parents") or [])
+        old_parents = [p for p in parents if p != target_id]
+        if target_id in parents and not old_parents:
+            return {"unchanged": True, "file": current}
+        update_kwargs: dict[str, Any] = {
+            "fileId": file_id,
+            "addParents": target_id,
+            "fields": fields,
+            "supportsAllDrives": True,
+        }
+        if old_parents:
+            update_kwargs["removeParents"] = ",".join(old_parents)
+        return service.files().update(**update_kwargs).execute()
+
+    success, result = _drive_request(user_id, operation, account_id=account_id)
+    if success and isinstance(result, dict) and result.get("not_folder"):
+        target = result.get("target", {})
+        kind = target.get("mimeType") or "unknown type"
+        return f"[Error]: folder_id {folder_id} is not a folder ({kind}); nothing moved."
+    if success and isinstance(result, dict) and result.get("unchanged"):
+        name = result.get("file", {}).get("name") or file_id
+        return f"[Info]: {name} is already in that folder; nothing moved."
     return _render(success, result)
 
 
@@ -1294,6 +1378,7 @@ GOOGLE_WORKSPACE_SERVICE_TOOLS = [
     google_drive_create_folder,
     google_drive_upload_text_file,
     google_drive_trash_file,
+    google_drive_move_file,
     google_slides_create_presentation,
     google_slides_get_presentation,
     google_slides_list_slides,

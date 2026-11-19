@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1300 tools found.**
+**1301 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -439,7 +439,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `google_docs_insert_page_break` | `nymeria/tools/google_docs.py` | Insert a page break into a Google Docs document. |
 | `google_docs_insert_table` | `nymeria/tools/google_docs.py` | Insert an empty table into a Google Docs document. |
 | `google_docs_insert_text` | `nymeria/tools/google_docs.py` | Insert text at a specific position in a Google Docs document. |
-| `google_docs_list` | `nymeria/tools/google_docs.py` | List or search Google Docs documents in your Drive. |
+| `google_docs_list` | `nymeria/tools/google_docs.py` | List or search Google Docs documents this account can see. |
 | `google_docs_read` | `nymeria/tools/google_docs.py` | Read a Google Docs document. |
 | `google_docs_replace_text` | `nymeria/tools/google_docs.py` | Find and replace all occurrences of text in a Google Docs document. |
 | `google_docs_table_append_row` | `nymeria/tools/google_docs.py` | Append a new row to the end of an existing table in a Google Docs document. |
@@ -447,12 +447,13 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `google_docs_update_paragraph_style` | `nymeria/tools/google_docs.py` | Update paragraph styling for a range of text in a Google Docs document. |
 | `google_docs_write` | `nymeria/tools/google_docs.py` | Write markdown-formatted content to a Google Docs document. |
 | `google_docs_write_table` | `nymeria/tools/google_docs.py` | Create a populated table in a Google Docs document in one step. |
-| `google_drive_create_folder` | `nymeria/tools/google_workspace_service_integrations.py` | Create a Google Drive folder. |
+| `google_drive_create_folder` | `nymeria/tools/google_workspace_service_integrations.py` | Create a Google Drive folder, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. |
 | `google_drive_download_text` | `nymeria/tools/google_workspace_service_integrations.py` | Download or export a Google Drive file as text. |
 | `google_drive_get_file` | `nymeria/tools/google_workspace_service_integrations.py` | Get Google Drive file metadata. |
+| `google_drive_move_file` | `nymeria/tools/google_workspace_service_integrations.py` | Move a Google Drive file into another folder. |
 | `google_drive_search_files` | `nymeria/tools/google_workspace_service_integrations.py` | Search Google Drive files and folders. |
 | `google_drive_trash_file` | `nymeria/tools/google_workspace_service_integrations.py` | Move a Google Drive file to or from trash. |
-| `google_drive_upload_text_file` | `nymeria/tools/google_workspace_service_integrations.py` | Upload a UTF-8 text file to Google Drive. |
+| `google_drive_upload_text_file` | `nymeria/tools/google_workspace_service_integrations.py` | Upload a UTF-8 text file to Google Drive, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. mime_type "application/vnd.google-apps.document" converts the text into a Google Doc. |
 | `google_sheets_append` | `nymeria/tools/google_sheets.py` | Append one or more rows to a Google Sheet. |
 | `google_sheets_search` | `nymeria/tools/google_sheets.py` | Search a Google Sheet for rows matching a query. |
 | `google_sheets_update` | `nymeria/tools/google_sheets.py` | Update cells in an existing row by finding it first via a search value. |

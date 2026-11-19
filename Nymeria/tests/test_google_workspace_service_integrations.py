@@ -526,10 +526,334 @@ def test_all_workspace_tools_preserve_schema_contract():
 
     # The decorator wraps every tool; confirm the whole set still exposes a
     # valid LangChain tool with the runtime config hidden from the LLM schema.
-    assert len(GOOGLE_WORKSPACE_SERVICE_TOOLS) == 34
+    assert len(GOOGLE_WORKSPACE_SERVICE_TOOLS) == 35
     for tool_obj in GOOGLE_WORKSPACE_SERVICE_TOOLS:
         assert isinstance(tool_obj, BaseTool)
         assert tool_obj.name.startswith("google_")
         assert tool_obj.description  # docstring survived functools.wraps
         props = tool_obj.args_schema.model_json_schema().get("properties", {})
         assert "config" not in props
+
+
+# ---------------------------------------------------------------------------
+# Shared drives (intake reports 0d1e, a003): Drive answers "404 File not found"
+# for any shared-drive item unless the call declares supportsAllDrives, so
+# every Drive call that names or lists a file must send it.
+# ---------------------------------------------------------------------------
+
+
+class _RecordingFiles:
+    """A Drive ``files()`` resource that records each call's kwargs.
+
+    ``get_results`` maps a fileId to what ``get`` returns; an exception value
+    is raised from ``execute()`` instead, as the real client raises HttpError.
+    """
+
+    def __init__(self, *, get_results=None, update_result=None, list_result=None):
+        self.calls: list[tuple[str, dict]] = []
+        self._get_results = get_results or {}
+        self._update_result = update_result or {}
+        self._list_result = list_result or {"files": []}
+
+    def create(self, **kwargs):
+        self.calls.append(("create", kwargs))
+        return _Executable({"id": "new-1", "name": kwargs["body"].get("name", "")})
+
+    def update(self, **kwargs):
+        self.calls.append(("update", kwargs))
+        return _Executable(self._update_result or {"id": kwargs.get("fileId")})
+
+    def get(self, **kwargs):
+        self.calls.append(("get", kwargs))
+        value = self._get_results.get(kwargs.get("fileId"), {})
+        if isinstance(value, Exception):
+
+            class _Raising:
+                def execute(self_inner):
+                    raise value
+
+            return _Raising()
+        return _Executable(value)
+
+    def list(self, **kwargs):
+        self.calls.append(("list", kwargs))
+        return _Executable(self._list_result)
+
+
+class _RecordingDrive:
+    def __init__(self, files: _RecordingFiles):
+        self._files = files
+
+    def files(self):
+        return self._files
+
+
+def _patch_docs_drive(monkeypatch, files: _RecordingFiles):
+    """Route both google_docs request helpers to a recording Drive service."""
+    from nymeria.tools import google_docs
+
+    def fake_request(user_id, provider, scopes, operation, **kwargs):
+        if kwargs.get("service_name") == "docs":
+
+            class _Docs:
+                def documents(self):
+                    class _D:
+                        def get(self, **kw):
+                            return _Executable({"title": "Brief"})
+
+                    return _D()
+
+            return True, operation(_Docs())
+        return True, operation(_RecordingDrive(files))
+
+    monkeypatch.setattr(google_docs.auth_utils, "google_api_request", fake_request)
+
+
+_CFG = {"configurable": {"user_id": "alice"}}
+
+
+def test_google_docs_create_in_shared_drive_folder_declares_all_drives(monkeypatch):
+    from nymeria.tools import google_docs
+
+    files = _RecordingFiles()
+    _patch_docs_drive(monkeypatch, files)
+
+    result = google_docs.google_docs_create.func(title="Video Brief", folder_id="shared-folder-1", config=_CFG)
+
+    assert result.startswith("[Success]")
+    (op, kwargs), = files.calls
+    assert op == "create"
+    assert kwargs["body"]["parents"] == ["shared-folder-1"]
+    assert kwargs["supportsAllDrives"] is True
+
+
+def test_google_docs_delete_trashes_shared_drive_doc_with_all_drives(monkeypatch):
+    from nymeria.tools import google_docs
+
+    files = _RecordingFiles()
+    _patch_docs_drive(monkeypatch, files)
+
+    result = google_docs.google_docs_delete.func(document_id="doc-1", config=_CFG)
+
+    assert result == "[Success]: Moved **Brief** to trash."
+    (op, kwargs), = files.calls
+    assert op == "update"
+    assert kwargs["body"] == {"trashed": True}
+    assert kwargs["supportsAllDrives"] is True
+
+
+def test_google_docs_list_includes_shared_drive_docs(monkeypatch):
+    from nymeria.tools import google_docs
+
+    files = _RecordingFiles(list_result={"files": [{"id": "d1", "name": "Shared brief"}]})
+    _patch_docs_drive(monkeypatch, files)
+
+    result = google_docs.google_docs_list.func(query="brief", config=_CFG)
+
+    assert "Shared brief" in result
+    (op, kwargs), = files.calls
+    assert op == "list"
+    assert kwargs["supportsAllDrives"] is True
+    assert kwargs["includeItemsFromAllDrives"] is True
+
+
+def test_google_drive_upload_text_file_declares_all_drives(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_upload_text_file.func(
+        name="brief", content="hi", parent_folder_id="shared-folder-1", config=_CFG
+    )
+
+    (op, kwargs), = files.calls
+    assert op == "create"
+    assert kwargs["body"]["parents"] == ["shared-folder-1"]
+    assert kwargs["supportsAllDrives"] is True
+
+
+def test_google_drive_create_folder_declares_all_drives(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_create_folder.func(name="Briefs", parent_folder_id="shared-folder-1", config=_CFG)
+
+    (op, kwargs), = files.calls
+    assert op == "create"
+    assert kwargs["body"]["parents"] == ["shared-folder-1"]
+    assert kwargs["supportsAllDrives"] is True
+
+
+_FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def _target(folder_id="target-1"):
+    return {"id": folder_id, "name": "Briefs", "mimeType": _FOLDER_MIME}
+
+
+def test_google_drive_move_file_swaps_every_old_parent_for_the_target(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    moved = {"id": "file-1", "name": "Video Brief", "parents": ["target-1"]}
+    files = _RecordingFiles(
+        get_results={
+            "target-1": _target(),
+            "file-1": {"id": "file-1", "name": "Video Brief", "parents": ["my-drive-root", "other-folder"]},
+        },
+        update_result=moved,
+    )
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    result = json.loads(tools.google_drive_move_file.func(file_id=" file-1 ", folder_id=" target-1 ", config=_CFG))
+
+    assert result == moved
+    (t_op, t_kwargs), (f_op, f_kwargs), (u_op, u_kwargs) = files.calls
+    assert (t_op, t_kwargs["fileId"], t_kwargs["supportsAllDrives"]) == ("get", "target-1", True)
+    assert (f_op, f_kwargs["fileId"], f_kwargs["supportsAllDrives"]) == ("get", "file-1", True)
+    assert "parents" in f_kwargs["fields"]
+    assert u_op == "update"
+    assert u_kwargs["fileId"] == "file-1"
+    assert u_kwargs["addParents"] == "target-1"
+    assert u_kwargs["removeParents"] == "my-drive-root,other-folder"
+    assert u_kwargs["supportsAllDrives"] is True
+    assert "parents" in u_kwargs["fields"]
+
+
+def test_google_drive_move_file_keeps_target_when_it_is_already_a_parent(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles(
+        get_results={"target-1": _target(), "file-1": {"id": "file-1", "parents": ["target-1", "old-1"]}}
+    )
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_move_file.func(file_id="file-1", folder_id="target-1", config=_CFG)
+
+    (u_op, u_kwargs) = files.calls[-1]
+    assert u_op == "update"
+    assert u_kwargs["removeParents"] == "old-1"
+
+
+def test_google_drive_move_file_with_no_visible_parent_only_adds(monkeypatch):
+    """A shared-with-me file, or one whose parent the user cannot see, lists
+    no parents: the move adds the target and sends no empty removeParents."""
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles(get_results={"target-1": _target(), "file-1": {"id": "file-1", "name": "Shared"}})
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_move_file.func(file_id="file-1", folder_id="target-1", config=_CFG)
+
+    (u_op, u_kwargs) = files.calls[-1]
+    assert u_op == "update"
+    assert u_kwargs["addParents"] == "target-1"
+    assert "removeParents" not in u_kwargs
+
+
+def test_google_drive_move_file_resolves_the_root_alias(monkeypatch):
+    """files.get answers "root" with the real My Drive id, and a file already
+    at the top of My Drive lists that real id as its parent: no write."""
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles(
+        get_results={
+            "root": {"id": "0AReal", "name": "My Drive", "mimeType": _FOLDER_MIME},
+            "file-1": {"id": "file-1", "name": "Brief", "parents": ["0AReal"]},
+            "file-2": {"id": "file-2", "name": "Elsewhere", "parents": ["folder-9"]},
+        }
+    )
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    already = tools.google_drive_move_file.func(file_id="file-1", folder_id="root", config=_CFG)
+    tools.google_drive_move_file.func(file_id="file-2", folder_id="root", config=_CFG)
+
+    assert already.startswith("[Info]")
+    (u_op, u_kwargs) = files.calls[-1]
+    assert u_op == "update"
+    assert u_kwargs["addParents"] == "0AReal"
+    assert u_kwargs["removeParents"] == "folder-9"
+    assert [op for op, _ in files.calls].count("update") == 1
+
+
+def test_google_drive_move_file_refuses_a_destination_that_is_not_a_folder(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles(
+        get_results={"doc-9": {"id": "doc-9", "mimeType": "application/vnd.google-apps.document"}}
+    )
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    result = tools.google_drive_move_file.func(file_id="file-1", folder_id="doc-9", config=_CFG)
+
+    assert result == (
+        "[Error]: folder_id doc-9 is not a folder (application/vnd.google-apps.document); nothing moved."
+    )
+    assert [op for op, _ in files.calls] == ["get"]
+
+
+def test_google_drive_move_file_already_in_folder_makes_no_change(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles(
+        get_results={"target-1": _target(), "file-1": {"id": "file-1", "name": "Video Brief", "parents": ["target-1"]}}
+    )
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    result = tools.google_drive_move_file.func(file_id="file-1", folder_id="target-1", config=_CFG)
+
+    assert result == "[Info]: Video Brief is already in that folder; nothing moved."
+    assert [op for op, _ in files.calls] == ["get", "get"]
+
+
+def test_google_drive_move_file_requires_both_ids(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    no_file = tools.google_drive_move_file.func(file_id="  ", folder_id="target-1", config=_CFG)
+    no_folder = tools.google_drive_move_file.func(file_id="file-1", folder_id="", config=_CFG)
+
+    assert no_file == "[Error]: file_id is required."
+    assert no_folder == "[Error]: folder_id is required."
+    assert files.calls == []
+
+
+def test_google_drive_move_file_stops_when_the_file_lookup_fails(monkeypatch):
+    """The file's own lookup raising (as HttpError does) sends no update and
+    returns the API error the shared request helper formats."""
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _RecordingFiles(
+        get_results={"target-1": _target(), "file-1": RuntimeError("File not found: file-1.")}
+    )
+
+    def request_like_helper(user_id, provider, scopes, operation, **kwargs):
+        try:
+            return True, operation(_RecordingDrive(files))
+        except Exception as e:  # the real helper turns HttpError into (False, text)
+            return False, f"Google Drive API error (404): {e}"
+
+    monkeypatch.setattr(tools.auth_utils, "google_api_request", request_like_helper)
+
+    result = tools.google_drive_move_file.func(file_id="file-1", folder_id="target-1", config=_CFG)
+
+    assert result == "[Error]: Google Drive API error (404): File not found: file-1."
+    assert [op for op, _ in files.calls] == ["get", "get"]
+
+
+def test_google_drive_move_file_is_a_cataloged_moderate_drive_tool():
+    from nymeria.tools import CATALOG_TOOLS, google_drive_move_file
+    from nymeria.tools.metadata import SecurityLevel, ToolCategory, get_tool_metadata
+
+    assert "google_drive_move_file" in CATALOG_TOOLS
+    metadata = get_tool_metadata("google_drive_move_file")
+    assert metadata is not None
+    assert metadata.category == ToolCategory.GOOGLE_DOCS
+    assert metadata.security_level == SecurityLevel.MODERATE
+    props = google_drive_move_file.args_schema.model_json_schema()["properties"]
+    assert "config" not in props
+    assert {"file_id", "folder_id"} <= set(props)

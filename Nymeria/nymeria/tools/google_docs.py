@@ -406,11 +406,12 @@ def google_docs_create(
     Create a new Google Docs document.
 
     Creates an empty document with the given title. Optionally place it in a
-    specific Google Drive folder.
+    specific Google Drive folder, in My Drive or a shared drive.
 
     Args:
         title: Title for the new document
         folder_id: Optional Google Drive folder ID to place the document in
+            (a My Drive or shared-drive folder); omitted, it lands in My Drive
         account_id: Google account ID (optional; defaults to the thread's bound or only connected account)
 
     Returns:
@@ -429,6 +430,7 @@ def google_docs_create(
     success, result = _drive_request(user_id, lambda s: s.files().create(
             body=file_metadata,
             fields="id,name,webViewLink",
+            supportsAllDrives=True,
         ).execute(),
         account_id=account_id,
     )
@@ -475,10 +477,11 @@ def google_docs_delete(
     )
     title = doc.get("title", "(untitled)") if success else "(unknown)"
 
-    # Trash the file via Drive API (not permanent delete — recoverable from trash)
+    # Trash the file via Drive API (not permanent delete: recoverable from trash)
     success, result = _drive_request(user_id, lambda s: s.files().update(
             fileId=document_id,
             body={"trashed": True},
+            supportsAllDrives=True,
         ).execute(),
         account_id=account_id,
     )
@@ -496,7 +499,11 @@ def google_docs_list(
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """
-    List or search Google Docs documents in your Drive.
+    List or search Google Docs documents this account can see.
+
+    Covers My Drive, files shared with you, and shared-drive documents this
+    account has opened. To list everything in one folder (a shared-drive
+    folder included), use google_drive_search_files with its folder_id.
 
     Returns document titles, IDs, URLs, and last modified dates, ordered by
     most recently modified first.
@@ -524,6 +531,8 @@ def google_docs_list(
             pageSize=max_results,
             orderBy="modifiedTime desc",
             fields="files(id,name,modifiedTime,webViewLink)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
         ).execute(),
         account_id=account_id,
     )
