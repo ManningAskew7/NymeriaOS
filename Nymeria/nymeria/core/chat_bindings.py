@@ -81,7 +81,7 @@ class BindCodeClaim:
 class UserTelegramBot:
     """A user-owned Telegram bot (BYO bot via @BotFather token paste).
 
-    The token itself is **never** put on this dataclass — it lives only in
+    The token itself is **never** put on this dataclass: it lives only in
     ciphertext on ``user_telegram_bots.bot_token_ciphertext``. The
     supervisor uses :meth:`ChatBindingsRepo.list_user_telegram_bots_with_ciphertext`
     to fetch (metadata, decrypted_token) pairs explicitly.
@@ -480,12 +480,31 @@ class ChatBindingsRepo:
             ).fetchall()
             return [_row_to_binding(r) for r in rows]
 
+    def linked_telegram_ids(self, user_id: str) -> List[str]:
+        """The Telegram user ids linked to ``user_id``, oldest link first.
+
+        Reads ``platform_identities``, which ``AccountsRepo`` owns in this same
+        database. A database without that table (a bindings-only test
+        fixture) has no links.
+        """
+        with self._lock, self._connect() as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT provider_user_id FROM platform_identities "
+                    "WHERE provider = 'telegram' AND user_id = ? "
+                    "ORDER BY created_at ASC",
+                    (user_id,),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+            return [str(r["provider_user_id"]) for r in rows]
+
     def delete_thread_binding(self, binding_id: int, *, user_id: str) -> bool:
         """Delete a binding the caller owns. Returns True if a row was deleted.
 
         Returns False if no row matched (either the id doesn't exist or it
         belongs to a different user). The caller is expected to surface a 404
-        in either case — we don't distinguish, by design.
+        in either case; we don't distinguish, by design.
         """
         with self._lock, self._connect() as conn:
             cur = conn.execute(
@@ -697,7 +716,7 @@ class ChatBindingsRepo:
         self, bot_id: int, *, owner_user_id: Optional[str] = None
     ) -> Optional[UserTelegramBot]:
         """Single-bot fetch. ``owner_user_id`` scopes the lookup to a user
-        (returns None if the bot exists but belongs to someone else) — pass
+        (returns None if the bot exists but belongs to someone else); pass
         None for admin / supervisor paths."""
         with self._lock, self._connect() as conn:
             if owner_user_id is None:
@@ -740,7 +759,7 @@ class ChatBindingsRepo:
             ]
 
     def update_user_telegram_bot_seen(self, bot_id: int) -> None:
-        """Heartbeat — supervisor calls this after each successful poll/refresh
+        """Heartbeat: the supervisor calls this after each successful poll/refresh
         of this bot so the UI can show last-active time."""
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -766,6 +785,56 @@ class ChatBindingsRepo:
 # ---------------------------------------------------------------------------
 # Row helpers
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Process-wide accessor
+# ---------------------------------------------------------------------------
+
+
+_shared_repo: Optional[ChatBindingsRepo] = None
+_shared_repo_lock = threading.Lock()
+
+
+def _default_db_path() -> Path:
+    from ..config import get_settings
+
+    return Path(get_settings().data_dir) / "accounts.db"
+
+
+def get_chat_bindings_repo() -> ChatBindingsRepo:
+    """The bindings repo for this process, whatever its shape.
+
+    The API process (and slim) owns one on the agent
+    (``NymeriaAgent.chat_bindings_repo``); a process with no agent, such as
+    the Docker worker, where the ticker polls triggers and runs the TODO
+    failure policy, gets a lazily built one over the same ``accounts.db``.
+    Reading bindings only through the agent made every agent-less caller see
+    "no binding" for every thread: owner alerts sent from the worker never
+    reached a Telegram-bound thread (2026-10-19 incident, a trigger paused
+    for a month with its alert undelivered).
+
+    The agent module is consulted only when something already imported it:
+    no import means no agent, and a worker should not pay for loading the
+    harness to learn that.
+    """
+    import sys
+
+    agent_module = sys.modules.get("nymeria.core.agent")
+    if agent_module is not None:
+        try:
+            agent = agent_module.get_current_agent()
+        except Exception:  # noqa: BLE001 - fall through to the shared repo
+            agent = None
+        repo = getattr(agent, "chat_bindings_repo", None) if agent is not None else None
+        if repo is not None:
+            return repo
+    global _shared_repo
+    if _shared_repo is None:
+        with _shared_repo_lock:
+            if _shared_repo is None:
+                _shared_repo = ChatBindingsRepo(_default_db_path())
+    return _shared_repo
 
 
 def _row_to_binding(row: sqlite3.Row) -> ThreadPlatformBinding:

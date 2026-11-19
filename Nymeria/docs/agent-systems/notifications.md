@@ -60,10 +60,10 @@ Built-in types:
 
 | Name | Description | Notable secrets |
 |------|-------------|-----------------|
-| `telegram` | Telegram bot. Preserves thread-binding routing -- if the current thread is bound to a Telegram chat, the message is queued via the event bus for the Telegram bot to deliver; otherwise falls back to the destination's configured chat. | `bot_token` |
+| `telegram` | Telegram bot. Route order, first that applies wins: (1) the current thread's own Telegram chat (a `telegram_<chat>` thread or a bound thread), queued via the event bus for the bot serving that chat; (2) an explicit default chat (the destination's `chat_id`, else `TELEGRAM_DEFAULT_CHAT_ID`), sent directly; (3) the user's own Telegram chat, only when the account has exactly one linked Telegram identity (an account two people share gets no guess): the thread bound to that DM when the user owns the binding and its bot is enabled, else (shared bot configured) the per-sender `telegram_<linked id>` thread. Route 3 never picks a group or another account's chat. So a trigger or TODO alert from a thread with no Telegram route still reaches its owner with no default chat set. Routes 1 and 3 are best-effort: "queued" means published to the bus, and a bus-queued thread route resolves bindings in every process (the Docker worker included). | `bot_token` |
 | `discord` | Discord incoming webhook. | `webhook_url` |
 | `slack` | Slack incoming webhook. | `webhook_url` |
-| `teams` | Microsoft Teams Graph API. Uses the user's authenticated Outlook OAuth token. | (none -- uses OAuth token cache) |
+| `teams` | Microsoft Teams Graph API. Uses the user's authenticated Outlook OAuth token. | (none: uses OAuth token cache) |
 | `webhook` | Generic JSON POST. Payload: `{message, summary, user_id, thread_id, task_id}`. Use for ntfy.sh, Home Assistant, IFTTT, custom backends. | `bearer_token`, `extra_headers_json` |
 | `fcm` | Firebase Cloud Messaging push. Either to a specific device or broadcast to all the user's registered devices. | `device_token` |
 | `email_outlook` | Email via the user's authenticated Outlook (Microsoft Graph) account. Reuses the same OAuth token cache as the `outlook_*` tools. Config: `to`, optional `subject_prefix` (for example `[Nymeria]`), optional `account_id`. The body is always the full message; the subject is described under "Subjects" below. | (none: uses OAuth token cache) |
@@ -182,7 +182,7 @@ does NOT already exist, a destination is created and added to the
 `"default"` profile.
 
 This means users with existing `.env.docker` webhook config experience
-zero behavioural change after the upgrade -- their first `notify` call
+zero behavioural change after the upgrade: their first `notify` call
 still reaches every platform that had its env vars set.
 
 Auto-seed is idempotent; subsequent calls do nothing if all expected

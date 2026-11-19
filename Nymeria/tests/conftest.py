@@ -349,6 +349,27 @@ def _hermetic_custom_tool_retirements(
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_chat_bindings_repo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Point the agent-less chat-bindings repo at a per-test SQLite file.
+
+    ``chat_bindings.get_chat_bindings_repo`` builds a singleton over
+    ``<data_dir>/accounts.db`` whenever no agent is live, and under the suite
+    that is the checkout's own database: any notification test that reaches
+    the Telegram route check would otherwise create tables in, and read
+    bindings from, the developer's real accounts. Lazy, like the retirement
+    pin above: nothing is created unless a test touches the repo.
+    """
+    from nymeria.core import chat_bindings as chat_bindings_module
+
+    monkeypatch.setattr(chat_bindings_module, "_shared_repo", None)
+    monkeypatch.setattr(
+        chat_bindings_module, "_default_db_path", lambda: tmp_path / "accounts.db",
+    )
+
+
+@pytest.fixture(autouse=True)
 def _offline_server_browser_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the server-browser launcher off the network and off this host's rig.
 

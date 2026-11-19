@@ -127,6 +127,18 @@ class SendResult:
         return cls(ok=False, detail=detail)
 
 
+def _queued_result(routed: str, detail: str = "") -> SendResult:
+    """A Telegram event-bus queue attempt as a send outcome.
+
+    ``publish_telegram_thread_notification`` answers "Queued ..." when the
+    event went out and an error string when publishing raised; only the first
+    is a delivery (the error used to be recorded as a success).
+    """
+    if routed.startswith("Queued"):
+        return SendResult.success(detail or routed)
+    return SendResult.error(routed)
+
+
 # ---------------------------------------------------------------------------
 # Subject lines
 # ---------------------------------------------------------------------------
@@ -281,23 +293,34 @@ class _BaseChannel:
 
 
 class TelegramChannel(_BaseChannel):
-    """Telegram. Preserves the thread-binding routing: if the current thread
-    is bound to a Telegram chat, the message is queued via the event bus so
-    the Telegram bot delivers it to the right chat; otherwise it falls back
-    to the configured default chat for the destination.
+    """Telegram. Route order, first that applies wins:
+
+    1. The current thread's own Telegram chat (a ``telegram_<chat>`` thread
+       or a bound thread): queued on the event bus, and the bot serving that
+       chat delivers it.
+    2. An explicit default chat (the destination's ``chat_id`` or
+       ``TELEGRAM_DEFAULT_CHAT_ID``): sent directly with the bot token.
+    3. The user's OWN Telegram chat, when the account has exactly one linked
+       Telegram identity
+       (:func:`~.notification_dispatch.own_telegram_chat_thread`), queued
+       like 1. Without it, a trigger or TODO alert from a thread with no
+       Telegram route went nowhere whenever no default chat was set, even
+       though the user talks to the bot every day (2026-10-19: a trigger
+       paused for a month, its alert undelivered).
     """
 
     name = "telegram"
     description = "Send via the Telegram Bot API"
     config_fields = [
         {"key": "chat_id", "label": "Chat ID", "secret": False, "required": False,
-         "help": "Optional default chat. Leave blank to route through thread bindings only."},
+         "help": "Optional default chat. Leave blank to use the thread's own Telegram chat, else your own chat with the bot."},
         {"key": "bot_token", "label": "Bot Token", "secret": True, "required": False,
          "help": "Override TELEGRAM_BOT_TOKEN for this destination."},
     ]
 
     def send(self, message, destination, ctx, repo):
         from .notification_dispatch import (
+            own_telegram_chat_thread,
             publish_telegram_thread_notification,
             send_telegram_default,
         )
@@ -306,11 +329,19 @@ class TelegramChannel(_BaseChannel):
             message, ctx.user_id, ctx.thread_id,
         )
         if routed is not None:
-            return SendResult.success(routed)
+            return _queued_result(routed)
 
         chat_id = destination.config.get("chat_id") or getattr(
             ctx.settings, "telegram_default_chat_id", None,
         )
+        if not chat_id:
+            own_thread = own_telegram_chat_thread(ctx.user_id, ctx.settings)
+            if own_thread:
+                routed = publish_telegram_thread_notification(
+                    message, ctx.user_id, own_thread,
+                )
+                if routed is not None:
+                    return _queued_result(routed, "Queued to your own Telegram chat")
         bot_token = repo.get_secret_field(
             dest_id=destination.id, field_name="bot_token",
         ) or getattr(ctx.settings, "telegram_bot_token", None)

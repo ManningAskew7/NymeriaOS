@@ -92,21 +92,70 @@ def send_telegram_default(message: str, settings) -> Optional[str]:
 
 
 def thread_has_telegram_route(thread_id: str) -> bool:
-    """Return True if *thread_id* can be delivered through the Telegram bot."""
+    """Return True if *thread_id* can be delivered through the Telegram bot.
+
+    Works in every process shape (the binding lookup no longer needs an
+    in-process agent, so the Docker worker's owner alerts see bindings too).
+    """
     if not thread_id:
         return False
     if thread_id.startswith("telegram_"):
         return True
     try:
-        from .agent import get_current_agent
+        from .chat_bindings import get_chat_bindings_repo
 
-        agent = get_current_agent()
-        if agent is None:
-            return False
-        return agent.chat_bindings_repo.lookup_thread_binding_by_thread("telegram", thread_id) is not None
+        repo = get_chat_bindings_repo()
+        return repo.lookup_thread_binding_by_thread("telegram", thread_id) is not None
     except Exception as e:
         logger.debug("Could not resolve Telegram route for %s: %s", thread_id, e)
         return False
+
+
+def own_telegram_chat_thread(user_id: str, settings) -> Optional[str]:
+    """The thread that reaches *user_id*'s own Telegram chat, or None.
+
+    The fallback for a notification aimed at the user from a thread with no
+    Telegram route of its own (a trigger's or a TODO's thread) when no
+    default chat id is configured. Best-effort like every bus-queued
+    Telegram send: "queued" means published, not seen.
+
+    Only an account with EXACTLY ONE linked Telegram identity has an "own"
+    chat. Several identities on one account (a deployment where two people
+    share the owner account) give no basis for choosing, and a guess would
+    send one person's alerts to the other, so there is no fallback then.
+
+    A Telegram private chat's id IS the user's Telegram id, so the DM is the
+    chat whose id is that identity. Its bound thread is used when the user
+    owns the binding and the bot serving it (shared, or a user-owned bot
+    that is enabled) can deliver; otherwise, when the shared bot is
+    configured, the legacy per-sender thread ``telegram_<id>``, which only
+    the shared bot serves. A group chat never qualifies (its id is never a
+    user id). Never raises.
+    """
+    if not user_id:
+        return None
+    try:
+        from .chat_bindings import get_chat_bindings_repo
+
+        repo = get_chat_bindings_repo()
+        linked = repo.linked_telegram_ids(user_id)
+        if len(linked) != 1:
+            return None
+        telegram_id = linked[0]
+        binding = repo.lookup_thread_binding_by_chat("telegram", telegram_id)
+        if binding is not None and binding.user_id == user_id:
+            bot_id = binding.user_telegram_bot_id
+            if bot_id is None:
+                return binding.thread_id
+            bot = repo.get_user_telegram_bot(bot_id)
+            if bot is not None and bot.enabled:
+                return binding.thread_id
+        if not getattr(settings, "telegram_bot_token", None):
+            return None
+        return f"telegram_{telegram_id}"
+    except Exception as e:
+        logger.debug("Could not resolve an own Telegram chat for %s: %s", user_id, e)
+        return None
 
 
 def publish_telegram_thread_notification(
