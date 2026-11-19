@@ -2,6 +2,8 @@
 
 Nymeria's Slack integration runs as a stateless Socket Mode client. It receives Slack Events API payloads, resolves Slack users to Nymeria accounts, and streams chat turns through the Nymeria REST API. No agent instance runs inside the Slack bot container.
 
+Each reply arrives in order as the turn runs: text the agent writes before a tool call is posted as its own message when that tool starts (so a long turn shows its progress), and the last text segment carries the tool-count footer. A failed mid-turn send is retried with the next segment rather than aborting the turn.
+
 ## Architecture
 
 ```

@@ -521,3 +521,219 @@ def test_non_capacity_stream_error_still_falls_back_to_sync() -> None:
         assert cloud.sent == [("15551234567", "fallback")]
 
     asyncio.run(run())
+
+
+# -- Mid-turn text segments (harness report #2) ------------------------------
+#
+# A turn's text between tool calls must reach WhatsApp as its own message, in
+# order, the moment the next tool call starts (Telegram's discipline), never
+# glued onto the next segment at `done` or posted after the tool marker it
+# preceded. Skipped edge, named: the sync fallback (final text only, and a
+# re-run on stream failure) is a separate deferred item.
+
+
+def _tool_call(name: str, call_id: str) -> dict[str, Any]:
+    return {"type": "tool_call", "name": name, "id": call_id, "args": {}}
+
+
+def _tool_result(call_id: str, result: str = "ok") -> dict[str, Any]:
+    return {"type": "tool_result", "id": call_id, "result": result}
+
+
+def _run_scripted_turn(
+    events: list[dict[str, Any]], *, show_tool_events: bool = False
+) -> tuple[list[str], list[list[str]]]:
+    """Run one turn over *events* through the bot's stream path.
+
+    Returns the texts WhatsApp received, plus (per consumed event) the texts
+    received by then, so a test can see what the user had mid-turn.
+    """
+    from nymeria.triggers.whatsapp_bot import WhatsAppReplyTarget
+
+    api = FakeNymeriaAPI()
+    cloud = FakeWhatsAppCloud()
+    bot = NymeriaWhatsAppBot(
+        api,  # type: ignore[arg-type]
+        cloud,  # type: ignore[arg-type]
+        show_tool_events=show_tool_events,
+    )
+    seen_after: list[list[str]] = []
+
+    def chat_stream(message: str, thread_id: str, user_id: str):
+        async def stream():
+            for event in events:
+                yield event
+                seen_after.append([body for _to, body in cloud.sent])
+
+        return stream()
+
+    api.chat_stream = chat_stream  # type: ignore[method-assign]
+    asyncio.run(
+        bot._stream_to_whatsapp(
+            message="what's on today?",
+            thread_id="whatsapp_15551234567",
+            user_id="owner",
+            target=WhatsAppReplyTarget(to="15551234567"),
+        )
+    )
+    # Every message went to the sender; no stray recipient.
+    assert {to for to, _body in cloud.sent} <= {"15551234567"}
+    assert api.chat_calls == []  # the stream path delivered; no sync re-run
+    return [body for _to, body in cloud.sent], seen_after
+
+
+def test_mid_turn_segment_posts_when_tool_starts_tools_hidden() -> None:
+    texts, seen_after = _run_scripted_turn(
+        [
+            {"type": "response", "content": "Checking your calendar."},
+            _tool_call("calendar_list", "c1"),
+            _tool_result("c1", "3 events"),
+            {"type": "response", "content": "You have 3 events today."},
+            {"type": "done"},
+        ]
+    )
+
+    assert texts == [
+        "Checking your calendar.",
+        "You have 3 events today.\n\nTool calls: 1",
+    ]
+    # The preamble was already in the user's hands while the tool ran.
+    assert seen_after[1] == ["Checking your calendar."]
+
+
+def test_mid_turn_segment_precedes_its_tool_marker_tools_shown() -> None:
+    texts, seen_after = _run_scripted_turn(
+        [
+            {"type": "response", "content": "Checking your calendar."},
+            _tool_call("calendar_list", "c1"),
+            _tool_result("c1", "3 events"),
+            {"type": "response", "content": "You have 3 events today."},
+            {"type": "done"},
+        ],
+        show_tool_events=True,
+    )
+
+    assert texts == [
+        "Checking your calendar.",
+        "Tool #1: calendar_list",
+        "Tool result: 3 events",
+        "You have 3 events today.\n\nTool calls: 1",
+    ]
+    assert seen_after[1] == texts[:2]
+
+
+def test_tool_call_with_nothing_buffered_posts_no_text_message() -> None:
+    # Parallel calls (second call finds the buffer empty) and a
+    # whitespace-only segment must not become empty WhatsApp messages; and a
+    # turn that ends on a tool call sends no footer-only message, because its
+    # text already went out when the tool started (Telegram parity).
+    texts, _ = _run_scripted_turn(
+        [
+            {"type": "response", "content": "Let me look."},
+            _tool_call("search", "c1"),
+            _tool_call("fetch", "c2"),
+            _tool_result("c1"),
+            _tool_result("c2"),
+            {"type": "response", "content": "\n\n"},
+            _tool_call("memory_add", "c3"),
+            _tool_result("c3"),
+            {"type": "done"},
+        ]
+    )
+
+    assert texts == ["Let me look."]
+
+
+def test_single_segment_turn_is_one_message_with_footer() -> None:
+    texts, _ = _run_scripted_turn(
+        [
+            _tool_call("calendar_list", "c1"),
+            _tool_result("c1"),
+            {"type": "response", "content": "All "},
+            {"type": "response", "content": "done."},
+            {"type": "done"},
+        ]
+    )
+
+    assert texts == ["All done.\n\nTool calls: 1"]
+
+
+def test_oversized_mid_turn_segment_still_splits_at_whatsapp_limit() -> None:
+    from nymeria.triggers.whatsapp_bot import WHATSAPP_TEXT_LIMIT
+
+    # Enough ~800-char paragraphs that the limit flush fires mid-segment
+    # (sending more than one message's worth) and one paragraph is still
+    # buffered when the tool call starts.
+    body = "word " * 160
+    count = WHATSAPP_TEXT_LIMIT // len(body) + 2
+    paragraphs = [f"Paragraph {i} " + body for i in range(count)]
+    texts, seen_after = _run_scripted_turn(
+        [
+            *({"type": "response", "content": p.strip() + "\n\n"} for p in paragraphs),
+            _tool_call("search", "c1"),
+            _tool_result("c1"),
+            {"type": "response", "content": "Second segment."},
+            {"type": "done"},
+        ]
+    )
+
+    before_tool = seen_after[len(paragraphs)]  # one response event per paragraph
+    assert all(len(text) <= WHATSAPP_TEXT_LIMIT for text in texts)
+    # The whole first segment went out (split across messages) before the
+    # tool ran, and none of it is glued onto the second segment.
+    assert len(before_tool) >= 2
+    assert " ".join(" ".join(before_tool).split()) == " ".join(
+        " ".join(p.strip() for p in paragraphs).split()
+    )
+    assert texts[len(before_tool):] == ["Second segment.\n\nTool calls: 1"]
+
+
+def test_a_failed_mid_turn_send_keeps_the_segment_and_never_reruns_the_turn() -> None:
+    # A segment whose send fails when the tool starts must not abort the
+    # stream: the stream-error fallback would re-POST and run the whole turn
+    # again (backlog #536). The segment goes out with the next one instead.
+    from nymeria.triggers.whatsapp_bot import WhatsAppReplyTarget
+
+    api = FakeNymeriaAPI()
+    cloud = FakeWhatsAppCloud()
+    bot = NymeriaWhatsAppBot(api, cloud)  # type: ignore[arg-type]
+    events = [
+        {"type": "response", "content": "Checking your calendar."},
+        _tool_call("calendar_list", "c1"),
+        _tool_result("c1", "3 events"),
+        {"type": "response", "content": "You have 3 events today."},
+        {"type": "done"},
+    ]
+
+    def chat_stream(message: str, thread_id: str, user_id: str):
+        async def stream():
+            for event in events:
+                yield event
+
+        return stream()
+
+    api.chat_stream = chat_stream  # type: ignore[method-assign]
+    real_send = bot._send_text
+    failed: list[str] = []
+
+    async def flaky_send(target: Any, content: str) -> None:
+        if not failed:
+            failed.append(content)
+            raise RuntimeError("platform 503")
+        await real_send(target, content)
+
+    bot._send_text = flaky_send  # type: ignore[method-assign]
+    asyncio.run(
+        bot._stream_to_whatsapp(
+            message="what's on today?",
+            thread_id="whatsapp_15551234567",
+            user_id="owner",
+            target=WhatsAppReplyTarget(to="15551234567"),
+        )
+    )
+
+    assert failed == ["Checking your calendar."]
+    assert [body for _to, body in cloud.sent] == [
+        "Checking your calendar.\n\nYou have 3 events today.\n\nTool calls: 1",
+    ]
+    assert api.chat_calls == []

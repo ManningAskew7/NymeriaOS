@@ -2,6 +2,8 @@
 
 Nymeria's Microsoft Teams integration is an API-hosted Bot Framework webhook. It receives Teams message activities at `/integrations/teams/webhook`, resolves the Teams sender to a Nymeria account, streams the turn through the in-process agent, and replies through the Bot Connector REST API.
 
+Each reply arrives in order as the turn runs: text the agent writes before a tool call is posted as its own message when that tool starts (so a long turn shows its progress), and the last text segment carries the tool-count footer. A failed mid-turn send is retried with the next segment rather than aborting the turn.
+
 There is no standalone `run.py teams-bot` command and no Docker Compose bot service. The API service hosts the webhook.
 
 ## Setup

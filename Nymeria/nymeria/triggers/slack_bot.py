@@ -899,6 +899,22 @@ class _SlackStreamHandler:
         call_id: str,
         count: int,
     ) -> None:
+        # Close the text segment before the tool runs (Telegram's
+        # discipline): the preamble posts now, ahead of any tool marker,
+        # and the next segment starts its own message instead of gluing on.
+        # A failed send must not abort the stream: the caller's fallback
+        # would re-run the whole turn (backlog #536). The segment is kept
+        # and goes out with the next one instead.
+        segment = self._buffer
+        try:
+            await self.flush_text(final=True)
+        except Exception:  # noqa: BLE001 - containment, see above
+            logger.warning(
+                "Slack: a mid-turn text segment failed to send; "
+                "it will go out with the next one",
+                exc_info=True,
+            )
+            self._buffer = segment.rstrip() + "\n\n" + self._buffer
         if not self._bot.show_tool_events:
             return
         args_text = ""

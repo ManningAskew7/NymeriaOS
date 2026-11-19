@@ -323,3 +323,37 @@ def test_watchdog_nudge_uses_current_tool_names_and_no_silence_language():
     assert "an unscheduled recurrence never fires" in message
     assert "remain silent" not in message.lower()
     assert "stay silent" not in message.lower()
+
+
+def test_shipped_system_prompt_says_thinking_is_never_shown():
+    """2026-11-10 incident (intake a737): the model wrote a draft and its
+    "reminder set" note inside an interleaved thinking block, sent only a
+    closing line, and later told the user the text was "in my message
+    above". The soul now says thinking is invisible. The claim is tied to the
+    behavior it describes: chat-app bots receive a thinking event with no
+    content, so a future thinking relay fails here and the sentence gets
+    revisited instead of going quietly false."""
+    import asyncio
+
+    from nymeria.config.settings import Settings
+    from nymeria.triggers.sse_consumer import dispatch_event
+
+    soul = Settings().soul_path.read_text(encoding="utf-8")
+    flat = " ".join(soul.split())
+    assert "Your thinking is never shown to the user" in flat
+    assert "goes in visible text" in flat
+
+    seen: list[tuple] = []
+
+    class _Handler:
+        async def on_thinking(self, *args, **kwargs):
+            seen.append((args, kwargs))
+
+    asyncio.run(
+        dispatch_event(
+            {"type": "thinking", "content": "I've drafted a reply to Jordan"},
+            _Handler(),  # type: ignore[arg-type]
+            0,
+        )
+    )
+    assert seen == [((), {})]

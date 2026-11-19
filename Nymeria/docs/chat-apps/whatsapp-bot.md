@@ -2,6 +2,8 @@
 
 Nymeria's WhatsApp integration is hosted by the API service as a WhatsApp Business Cloud API webhook client. It receives Meta webhook payloads, resolves WhatsApp senders to Nymeria users, streams chat turns through the in-process agent, and sends replies through the Graph API.
 
+Each reply arrives in order as the turn runs: text the agent writes before a tool call is posted as its own message when that tool starts (so a long turn shows its progress), and the last text segment carries the tool-count footer. A failed mid-turn send is retried with the next segment rather than aborting the turn.
+
 This client uses the official Cloud API. It does not use WhatsApp Web, QR login, Baileys, or a personal-account bridge.
 
 ## Architecture

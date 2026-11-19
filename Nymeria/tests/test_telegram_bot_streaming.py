@@ -1201,3 +1201,175 @@ def test_telegram_plain_message_from_unlinked_sender_gets_consumer_copy():
     assert "isn't linked to this assistant" in reply
     assert "5559876543" in reply
     assert "run.py" not in reply and "link-platform" not in reply
+
+
+# -- Flood control on progressive edits (harness report #2) ------------------
+#
+# A segment's final flush is an EDIT of the bubble that streamed it. When
+# Telegram answers that edit with RetryAfter, the edit is retried once after
+# the advertised wait, so the bubble ends on the full text instead of its
+# last progressive snapshot. The wait itself is faked (only the advertised
+# value), never slept for real.
+
+_FLOOD_WAIT = 7
+
+
+class _FloodingMessage(_FakeMessage):
+    """A bubble whose next ``floods`` edits are refused with RetryAfter."""
+
+    def __init__(self, *args, floods: int = 0, journal: list[str], **kwargs):
+        super().__init__(*args, **kwargs)
+        self.floods = floods
+        self.journal = journal
+
+    async def edit_text(self, text: str, **kwargs) -> None:
+        from telegram.error import RetryAfter
+
+        if self.floods:
+            self.floods -= 1
+            self.journal.append(f"edit refused: {text}")
+            raise RetryAfter(_FLOOD_WAIT)
+        self.journal.append(f"edit: {text}")
+        await super().edit_text(text, **kwargs)
+
+
+class _FloodingBot(_FakeBot):
+    def __init__(self, floods: int = 0):
+        super().__init__()
+        # RetryAfter refusals each SENT bubble starts with.
+        self.floods = floods
+        self.journal: list[str] = []
+
+    async def send_message(self, chat_id: int, text: str, **kwargs) -> _FakeMessage:
+        msg = _FloodingMessage(
+            self,
+            text,
+            reply_markup=kwargs.get("reply_markup"),
+            chat_id=chat_id,
+            floods=self.floods,
+            journal=self.journal,
+        )
+        self.messages.append(msg)
+        return msg
+
+
+def _fake_flood_wait(monkeypatch, journal: list[str]) -> None:
+    """Record the advertised flood wait instead of sleeping it; any other
+    sleep (the typing loop's) stays real and is cancelled at stream end."""
+    from nymeria.triggers import telegram_bot as tg
+
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay, *args, **kwargs):
+        if delay == _FLOOD_WAIT:
+            journal.append(f"wait {delay:g}")
+            return None
+        return await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(tg.asyncio, "sleep", sleep)
+
+
+def test_telegram_edit_retries_once_after_flood_wait(monkeypatch):
+    fake_bot = _FloodingBot()
+    _fake_flood_wait(monkeypatch, fake_bot.journal)
+    bot = NymeriaTelegramBot(api=_FakeAPI(""), bot_token="test-token")  # type: ignore[arg-type]
+    msg = _FloodingMessage(fake_bot, "Hello", floods=1, journal=fake_bot.journal)
+
+    asyncio.run(bot._edit_html(msg, "Hello world"))
+
+    assert msg.text == "Hello world"
+    # The retry came only after the advertised wait.
+    assert fake_bot.journal == [
+        "edit refused: Hello world",
+        "wait 7",
+        "edit: Hello world",
+    ]
+
+
+def test_telegram_edit_gives_up_after_second_flood(monkeypatch):
+    # Retried ONCE: a second refusal is absorbed (no exception into the
+    # stream) and the bubble keeps its last good text. Two refusals only, so
+    # a third attempt WOULD land: the old text proves there was none.
+    fake_bot = _FloodingBot()
+    _fake_flood_wait(monkeypatch, fake_bot.journal)
+    bot = NymeriaTelegramBot(api=_FakeAPI(""), bot_token="test-token")  # type: ignore[arg-type]
+    msg = _FloodingMessage(fake_bot, "Hello", floods=2, journal=fake_bot.journal)
+
+    asyncio.run(bot._edit_html(msg, "Hello world"))
+
+    assert msg.text == "Hello"
+    assert [e for e in fake_bot.journal if e.startswith("edit")] == [
+        "edit refused: Hello world",
+        "edit refused: Hello world",
+    ]
+
+
+def test_telegram_edit_retry_keeps_the_plain_text_parse_fallback(monkeypatch):
+    # The retried edit still goes through the HTML parse-error fallback.
+    fake_bot = _FloodingBot()
+    _fake_flood_wait(monkeypatch, fake_bot.journal)
+    bot = NymeriaTelegramBot(api=_FakeAPI(""), bot_token="test-token")  # type: ignore[arg-type]
+
+    class _UnparseableHtmlMessage(_FloodingMessage):
+        async def edit_text(self, text: str, **kwargs) -> None:
+            if not self.floods and kwargs.get("parse_mode"):
+                self.journal.append("edit refused: can't parse")
+                raise BadRequest("Can't parse entities: unclosed tag")
+            await super().edit_text(text, **kwargs)
+
+    msg = _UnparseableHtmlMessage(fake_bot, "Hello", floods=1, journal=fake_bot.journal)
+
+    asyncio.run(bot._edit_html(msg, "<b>Hello world"))
+
+    assert msg.text == "Hello world"
+    assert fake_bot.journal == [
+        "edit refused: <b>Hello world",
+        "wait 7",
+        "edit refused: can't parse",
+        "edit: Hello world",
+    ]
+
+
+def test_telegram_final_flush_lands_after_flood_control(monkeypatch):
+    """End to end: the segment's tail arrives by the final edit; flood
+    control on that edit must not leave the bubble on its first snapshot."""
+    from nymeria.triggers import telegram_bot as tg
+
+    class _FrozenClock:
+        # Frozen so the second chunk is always inside the edit interval
+        # (buffered, delivered only by the final edit), whatever the load.
+        def monotonic(self) -> float:
+            return 1000.0
+
+        def __getattr__(self, name):
+            import time
+
+            return getattr(time, name)
+
+    monkeypatch.setattr(tg, "time", _FrozenClock())
+    fake_bot = _FloodingBot(floods=1)
+    _fake_flood_wait(monkeypatch, fake_bot.journal)
+    bot = NymeriaTelegramBot(
+        api=_FakeEventAPI([  # type: ignore[arg-type]
+            {"type": "response", "content": "Draft sent to Jordan."},
+            {"type": "response", "content": " Reminder set for 9am."},
+            {"type": "done"},
+        ]),
+        bot_token="test-token",
+    )
+
+    asyncio.run(
+        bot._stream_to_chat(
+            chat_id=123,
+            message="prompt",
+            thread_id="telegram_123",
+            user_id="user-1",
+            context=SimpleNamespace(bot=fake_bot),
+        )
+    )
+
+    assert [m.text for m in fake_bot.messages] == [
+        "Draft sent to Jordan. Reminder set for 9am."
+    ]
+    final = "Draft sent to Jordan. Reminder set for 9am."
+    assert fake_bot.journal == [f"edit refused: {final}", "wait 7", f"edit: {final}"]

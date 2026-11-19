@@ -582,3 +582,224 @@ def test_slack_markdown_leaves_a_link_exactly_as_written():
     rendered = slack_markdown(f"__Open__ this: {link} then **reply**")
 
     assert rendered == f"*Open* this: {link} then *reply*"
+
+
+# -- Mid-turn text segments (harness report #2) ------------------------------
+#
+# A turn's text between tool calls must reach Slack as its own message, in
+# order, the moment the next tool call starts (Telegram's discipline), never
+# glued onto the next segment at `done` or posted after the tool marker it
+# preceded. Skipped edge, named: the sync fallback (final text only) is a
+# separate deferred item, not this handler's contract.
+
+
+def _tool_call(name: str, call_id: str, args: dict | None = None) -> dict:
+    return {"type": "tool_call", "name": name, "id": call_id, "args": args or {}}
+
+
+def _tool_result(call_id: str, result: str = "ok") -> dict:
+    return {"type": "tool_result", "id": call_id, "result": result}
+
+
+def _script_stream(api: FakeAPI, client: FakeSlackClient, events: list[dict]):
+    """Serve *events* as the turn's SSE stream.
+
+    Returns a list that receives, after each event is consumed, the texts
+    Slack has received so far, so a test can see what the user had in hand
+    while the turn was still running.
+    """
+    seen_after: list[list[str]] = []
+
+    async def chat_stream(message, thread_id, user_id, **kwargs):
+        for event in events:
+            yield event
+            seen_after.append([post["text"] for post in client.posts])
+
+    api.chat_stream = chat_stream  # type: ignore[method-assign]
+    return seen_after
+
+
+def _run_dm_turn(bot: NymeriaSlackBot) -> None:
+    asyncio.run(bot.handle_slack_event(_dm_event("what's on today?"), source="message"))
+
+
+def test_mid_turn_segment_posts_when_tool_starts_tools_hidden():
+    bot, api, client = make_bot()
+    seen_after = _script_stream(
+        api,
+        client,
+        [
+            {"type": "response", "content": "Checking your calendar."},
+            _tool_call("calendar_list", "c1"),
+            _tool_result("c1", "3 events"),
+            {"type": "response", "content": "You have 3 events today."},
+            {"type": "done"},
+        ],
+    )
+
+    _run_dm_turn(bot)
+
+    assert [post["text"] for post in client.posts] == [
+        "Checking your calendar.",
+        "You have 3 events today.\n\n_Tool calls: 1_",
+    ]
+    # The preamble was already in the user's hands while the tool ran.
+    assert seen_after[1] == ["Checking your calendar."]
+
+
+def test_mid_turn_segment_precedes_its_tool_marker_tools_shown():
+    bot, api, client = make_bot()
+    bot.show_tool_events = True
+    seen_after = _script_stream(
+        api,
+        client,
+        [
+            {"type": "response", "content": "Checking your calendar."},
+            _tool_call("calendar_list", "c1", {"day": "today"}),
+            _tool_result("c1", "3 events"),
+            {"type": "response", "content": "You have 3 events today."},
+            {"type": "done"},
+        ],
+    )
+
+    _run_dm_turn(bot)
+
+    texts = [post["text"] for post in client.posts]
+    assert len(texts) == 4, texts
+    assert texts[0] == "Checking your calendar."
+    assert texts[1].startswith("*Tool:* `calendar_list`")
+    assert '"day": "today"' in texts[1]
+    assert texts[2].startswith("*Result:*") and "3 events" in texts[2]
+    assert texts[3] == "You have 3 events today.\n\n_Tool calls: 1_"
+    assert seen_after[1] == texts[:2]
+
+
+def test_tool_call_with_nothing_buffered_posts_no_text_message():
+    # Parallel calls (second call finds the buffer empty) and a
+    # whitespace-only segment must not become empty Slack posts; and a turn
+    # that ends on a tool call sends no footer-only message, because its text
+    # already went out when the tool started (Telegram parity).
+    bot, api, client = make_bot()
+    _script_stream(
+        api,
+        client,
+        [
+            {"type": "response", "content": "Let me look."},
+            _tool_call("search", "c1"),
+            _tool_call("fetch", "c2"),
+            _tool_result("c1"),
+            _tool_result("c2"),
+            {"type": "response", "content": "\n\n"},
+            _tool_call("memory_add", "c3"),
+            _tool_result("c3"),
+            {"type": "done"},
+        ],
+    )
+
+    _run_dm_turn(bot)
+
+    assert [post["text"] for post in client.posts] == ["Let me look."]
+
+
+def test_single_segment_turn_is_one_message_with_footer():
+    bot, api, client = make_bot()
+    _script_stream(
+        api,
+        client,
+        [
+            _tool_call("calendar_list", "c1"),
+            _tool_result("c1"),
+            {"type": "response", "content": "All "},
+            {"type": "response", "content": "done."},
+            {"type": "done"},
+        ],
+    )
+
+    _run_dm_turn(bot)
+
+    assert [post["text"] for post in client.posts] == ["All done.\n\n_Tool calls: 1_"]
+
+
+def test_oversized_mid_turn_segment_still_splits_at_slack_limit(monkeypatch):
+    from nymeria.triggers import slack_bot as slack_module
+
+    waits: list[float] = []
+
+    async def no_wait(delay, *args, **kwargs):
+        waits.append(delay)
+
+    monkeypatch.setattr(slack_module.asyncio, "sleep", no_wait)
+    bot, api, client = make_bot()
+    # Enough ~800-char paragraphs that the limit flush fires mid-segment
+    # (sending more than one message's worth) and one paragraph is still
+    # buffered when the tool call starts.
+    body = "word " * 160
+    count = slack_module.SLACK_TEXT_LIMIT // len(body) + 2
+    paragraphs = [f"Paragraph {i} " + body for i in range(count)]
+    seen_after = _script_stream(
+        api,
+        client,
+        [
+            *({"type": "response", "content": p.strip() + "\n\n"} for p in paragraphs),
+            _tool_call("search", "c1"),
+            _tool_result("c1"),
+            {"type": "response", "content": "Second segment."},
+            {"type": "done"},
+        ],
+    )
+
+    _run_dm_turn(bot)
+
+    texts = [post["text"] for post in client.posts]
+    tool_index = len(paragraphs)  # one response event per paragraph
+    before_tool = seen_after[tool_index]
+    assert all(len(text) <= slack_module.SLACK_TEXT_LIMIT for text in texts)
+    # The whole first segment went out (split across messages) before the
+    # tool ran, and none of it is glued onto the second segment.
+    assert len(before_tool) >= 2
+    assert " ".join(" ".join(before_tool).split()) == " ".join(
+        " ".join(p.strip() for p in paragraphs).split()
+    )
+    assert texts[len(before_tool):] == ["Second segment.\n\n_Tool calls: 1_"]
+
+
+def test_a_failed_mid_turn_send_keeps_the_segment_and_never_reruns_the_turn():
+    # A segment whose send fails when the tool starts must not abort the
+    # stream: the stream-error fallback would re-POST and run the whole turn
+    # again (backlog #536). The segment goes out with the next one instead.
+    bot, api, client = make_bot()
+    _script_stream(
+        api,
+        client,
+        [
+            {"type": "response", "content": "Checking your calendar."},
+            _tool_call("calendar_list", "c1"),
+            _tool_result("c1", "3 events"),
+            {"type": "response", "content": "You have 3 events today."},
+            {"type": "done"},
+        ],
+    )
+    reruns: list[tuple] = []
+
+    async def chat(*args, **kwargs):
+        reruns.append(args)
+        return {"response": "fallback", "tool_call_count": 0}
+
+    api.chat = chat  # type: ignore[method-assign]
+    real_send = bot._send_text
+    failed: list[str] = []
+
+    async def flaky_send(target, content):
+        if not failed:
+            failed.append(content)
+            raise RuntimeError("platform 503")
+        await real_send(target, content)
+
+    bot._send_text = flaky_send  # type: ignore[method-assign]
+    _run_dm_turn(bot)
+
+    assert failed == ["Checking your calendar."]
+    assert [post["text"] for post in client.posts] == [
+        "Checking your calendar.\n\nYou have 3 events today.\n\n_Tool calls: 1_",
+    ]
+    assert reruns == []

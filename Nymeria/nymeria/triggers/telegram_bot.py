@@ -1339,25 +1339,34 @@ class NymeriaTelegramBot:
     async def _edit_html(
         self, msg: Message, text: str, **kwargs
     ) -> None:
-        """Edit a message with HTML parse mode, falling back to plain text."""
-        try:
-            await msg.edit_text(text=text, parse_mode=ParseMode.HTML, **kwargs)
-        except BadRequest as e:
-            if "message is not modified" in str(e).lower():
-                return
-            if "can't parse" in str(e).lower():
-                plain = re.sub(r"<[^>]+>", "", text)
-                try:
-                    await msg.edit_text(text=plain or text, **kwargs)
-                except BadRequest:
-                    pass  # HTML fallback to plain text already handled above
-            # Other BadRequest (message too old, etc.) — ignore
-        except RetryAfter as e:
-            _retry_value: Any = e.retry_after
-            _retry_secs = _retry_value.total_seconds() if hasattr(_retry_value, "total_seconds") else _retry_value
-            await asyncio.sleep(float(_retry_secs))
-        except TimedOut:
-            pass  # timeout during retry-after wait is benign
+        """Edit a message with HTML parse mode, falling back to plain text.
+
+        Flood control (``RetryAfter``) is retried ONCE after the advertised
+        wait: a segment's final flush is an edit carrying its tail, so
+        dropping it would leave the bubble at its last progressive snapshot.
+        """
+        for attempt in range(2):
+            try:
+                await msg.edit_text(text=text, parse_mode=ParseMode.HTML, **kwargs)
+            except BadRequest as e:
+                if "message is not modified" in str(e).lower():
+                    return
+                if "can't parse" in str(e).lower():
+                    plain = re.sub(r"<[^>]+>", "", text)
+                    try:
+                        await msg.edit_text(text=plain or text, **kwargs)
+                    except BadRequest:
+                        pass  # HTML fallback to plain text already handled above
+                # Other BadRequest (message too old, etc.): ignore
+            except RetryAfter as e:
+                _retry_value: Any = e.retry_after
+                _retry_secs = _retry_value.total_seconds() if hasattr(_retry_value, "total_seconds") else _retry_value
+                await asyncio.sleep(float(_retry_secs))
+                if attempt == 0:
+                    continue
+            except TimedOut:
+                pass  # timeout during retry-after wait is benign
+            return
 
     async def _send_file_attachment(
         self,
