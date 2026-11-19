@@ -16,6 +16,10 @@ MCPInstallStatus = Literal[
     "ready",
     "failed",
     "needs_config",
+    # Remote server that requires a per-user OAuth sign-in: its authorization
+    # endpoints are pinned and a client is registered, but no user has signed
+    # in yet, so no tool list exists (core/mcp_oauth.py).
+    "needs_auth",
     "disabled",
     # Backwards-compatible value used by older managed-installer drafts.
     "draft",
@@ -28,6 +32,39 @@ class MCPDiscoveredTool(BaseModel):
     name: str
     description: str = ""
     input_schema: Dict[str, Any] = {}
+
+
+MCPCredentialScope = Literal["per_user", "shared"]
+
+
+class MCPOAuthConfig(BaseModel):
+    """Pinned OAuth settings of a remote MCP server (``core/mcp_oauth.py``).
+
+    Discovered once, when an admin's install or retry follows the server's 401
+    (RFC 9728 protected-resource metadata, then RFC 8414 / OIDC metadata), and
+    written only through ``save_server``. Every endpoint here is part of the
+    execution approval hash (``core/mcp_execution_gate.py``): a token endpoint
+    decides where a grant proof is sent, so it must come from an approved
+    record and never from data a caller can write (root ``SECURITY.md`` 2.5).
+    Tokens themselves are per user, in the credential vault, under provider id
+    ``mcp:<server id>``.
+    """
+
+    resource: str
+    issuer: str
+    authorization_endpoint: str
+    token_endpoint: str
+    registration_endpoint: str = ""
+    scopes: List[str] = []
+    # "dcr": registered by RFC 7591 dynamic client registration at install.
+    # "preregistered": an admin supplied the client id (and maybe a secret).
+    registration: Literal["dcr", "preregistered"] = "dcr"
+    client_id: str
+    # Vault reference (``${credential:<id>.value}``) to a confidential client's
+    # secret. Empty for public clients (PKCE, ``token_endpoint_auth_method``
+    # ``none``), which is what dynamic registration requests.
+    client_secret_ref: str = ""
+    redirect_uris: List[str] = []
 
 
 class MCPServerDefinition(BaseModel):
@@ -74,6 +111,14 @@ class MCPServerDefinition(BaseModel):
     registered_tool_names: List[str] = []
     risk_level: str = "low"
     confirmation_required: bool = False
+    # Per-user OAuth (remote servers only). None for header/env-credential and
+    # unauthenticated servers.
+    auth: Optional[MCPOAuthConfig] = None
+    # Who may call a server whose headers or env reference vault credentials:
+    # "per_user" (default) lets only the owner of every referenced credential
+    # call it; "shared" (an admin's explicit choice) lets every user call it
+    # with those credentials. OAuth servers are always per user.
+    credential_scope: MCPCredentialScope = "per_user"
     # Execution-trust gate (core/mcp_execution_gate.py): content hash over the
     # launch surface, stamped on every save_server persist. A raw on-disk edit
     # that never calls save_server leaves this stale and the server inert.
@@ -160,6 +205,13 @@ class MCPToolConfig(BaseModel):
         ...,
         description="Name of the tool exposed by the MCP server",
     )
+    oauth: bool = Field(
+        default=False,
+        description=(
+            "Per-user OAuth server: each call carries the calling user's own "
+            "access token (core/mcp_oauth.py); headers hold no credential."
+        ),
+    )
     server_id: str = Field(
         default="",
         description="Nymeria MCP server id, used for credential-vault target checks",
@@ -206,7 +258,9 @@ class MCPToolConfig(BaseModel):
 
 
 __all__ = [
+    "MCPCredentialScope",
     "MCPDiscoveredTool",
+    "MCPOAuthConfig",
     "MCPInstallStatus",
     "MCPServerDefinition",
     "MCPToolConfig",

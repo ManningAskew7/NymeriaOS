@@ -101,11 +101,11 @@ def test_runtime_gate_blocks_tool_edited_after_wrap(tmp_path: Path, monkeypatch)
     calls: list = []
 
     class _FakeManager:
-        def call_tool_sync(self, config, kwargs):
+        def call_tool_sync(self, config, kwargs, principal=None):
             calls.append((config.server_id, kwargs))
             return "OK"
 
-        async def call_tool(self, config, kwargs):  # pragma: no cover - unused here
+        async def call_tool(self, config, kwargs, principal=None):  # pragma: no cover - unused here
             calls.append((config.server_id, kwargs))
             return "OK"
 

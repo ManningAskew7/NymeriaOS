@@ -171,6 +171,7 @@ def _install_mcp_server_impl(
     auto_enable: bool = True,
     confirmed: bool = False,
     confirmed_risk_ids: Optional[list[str]] = None,
+    approval_token: str = "",
     config_values: Optional[Dict[str, str]] = None,
     ttl: str = DEFAULT_TTL,
     auto_enable_thread: bool = True,
@@ -195,6 +196,18 @@ def _install_mcp_server_impl(
       5. Refreshes the agent's tool registry so the new mcp__<id>__<tool>
          entries become callable on the next user turn.
 
+    Risky installs (a stdio command that is not a known launcher, a Git
+    repository, a bundle, a local path, shell metacharacters) need the
+    user's approval in chat, in two turns. The first call installs nothing:
+    it returns {requires_confirmation, risk_explanation, approval_token,
+    message}. Relay the risk in plain language, END YOUR TURN and wait. If
+    the user approves in their next message, call again with the same
+    source, confirmed=true and that approval_token. The token is refused in
+    the turn that minted it, in any turn not started by the user on an
+    interactive surface (a TODO, trigger, dream, callable-thread or nested
+    call), on another thread or by another user, for a changed plan, after
+    30 minutes, and after one use. Low-risk installs run at once.
+
     Args:
         source: Any of the accepted install forms above.
         name: Optional display name for the server. Defaults to a name derived
@@ -202,12 +215,12 @@ def _install_mcp_server_impl(
         auto_enable: If True (default), the server is saved with enabled=True
             so its tools are immediately available. Set False to save but not
             activate.
-        confirmed: Retained for API compatibility. High-risk installs (Git,
-            bundle, local-path, or unknown command) can NO LONGER be approved by
-            the agent: whatever this is set to, the tool returns the install
-            plan without running it and a human admin must confirm via the
-            desktop app (Settings -> MCP) or POST /mcp-servers/install. Only
-            low-risk installs run directly from the agent.
+        confirmed: True on the second call of a risky install, together with
+            approval_token. True without a token installs nothing.
+        confirmed_risk_ids: Accepted for parity with the REST request body;
+            the agent path keys on approval_token, not on risk ids.
+        approval_token: The token the first call returned, redeemable only
+            in a later user-started turn on this thread.
         config_values: Optional required config values. Sensitive values are
             encrypted with NYMERIA_SECRETS_KEY before saving.
 
@@ -259,31 +272,33 @@ def _install_mcp_server_impl(
         logger.exception("install_mcp_server parse failed")
         return f"[error] {type(e).__name__}: {e}"
 
-    # A high-risk install must be confirmed by a HUMAN out of band, never by the
-    # acting agent. `confirmed`/`confirmed_risk_ids` are LLM-supplied tool args,
-    # so honoring them here would let a prompt-injected admin thread self-approve
-    # an arbitrary stdio launch (the role gate only ever blocks a NON-admin, not
-    # the acting agent). For a confirmation-required plan we therefore ALWAYS
-    # return the plan without running it and route the human to the authenticated
-    # REST/UI approve path (POST /mcp-servers/install or Settings -> MCP), whose
-    # `confirmed` comes from an admin's own request rather than the model. This
-    # holds regardless of `nymeria_allow_unsandboxed_mcp_install`. Low-risk
-    # installs (confirmation_required=False) still run directly from the agent.
+    # A high-risk install must be approved by a HUMAN, never by the acting
+    # agent. `confirmed`/`confirmed_risk_ids` are LLM-supplied tool args, so
+    # honoring them on their own would let a prompt-injected admin thread
+    # self-approve an arbitrary stdio launch (the role gate only ever blocks a
+    # NON-admin, not the acting agent). The approval therefore rides a token
+    # that is redeemable only in a LATER turn a human started on this thread
+    # (`core/mcp_install_approval.py`: same-turn, autonomous, nested, other
+    # thread/user, changed plan, expiry and reuse all refuse). This holds
+    # regardless of `nymeria_allow_unsandboxed_mcp_install`; the REST/UI path
+    # (POST /mcp-servers/install, Settings -> MCP) keeps its own human-confirmed
+    # rule. Low-risk installs (confirmation_required=False) run directly.
     if plan.confirmation_required:
-        return json.dumps(
-            {
-                "requires_confirmation": True,
-                "message": (
-                    "This MCP install is high-risk and cannot be approved by the "
-                    "agent itself. A human admin must review and confirm it in the "
-                    "desktop app (Settings -> MCP) or via POST /mcp-servers/install."
-                ),
-                "server_id": defn.id,
-                "plan": plan.to_dict(),
-                "risk_signals": plan.risk_signals,
-            },
-            indent=2,
+        from ..core.mcp_install_approval import approve_risky_install
+
+        outcome = approve_risky_install(
+            action="install",
+            user_id=user_id,
+            thread_id=thread_id,
+            config=config,
+            server_id=defn.id,
+            defn=defn,
+            plan=plan.to_dict(),
+            confirmed=confirmed,
+            approval_token=approval_token,
         )
+        if not outcome.approved:
+            return json.dumps(outcome.payload(server_id=defn.id, plan=plan.to_dict()), indent=2)
 
     registry = get_mcp_server_registry()
     if registry.get_server(defn.id):
@@ -323,8 +338,18 @@ def _install_mcp_server_impl(
     defn.risk_signals = plan.risk_signals
     registry.save_server(defn)
 
+    from ..core.mcp_oauth import MCPCallPrincipal, MCPNeedsAuth
+
     try:
-        discovered = registry.discover_tools(defn.id)
+        discovered = registry.discover_tools(
+            defn.id, principal=MCPCallPrincipal(user_id=user_id, thread_id=thread_id)
+        )
+    except MCPNeedsAuth as e:
+        # A remote server that signs in per user: installed, endpoints pinned,
+        # client registered. Not a failure; the text names the sign-in step.
+        if preview_token:
+            consume_preview(preview_token)
+        return f"{e}\nParsed as: {plan.parsed_summary}"
     except Exception as e:
         failed = make_failed_draft(defn, plan, str(e), logs)
         registry.save_server(failed)
@@ -398,6 +423,7 @@ def install_mcp_server(
     auto_enable: bool = True,
     confirmed: bool = False,
     confirmed_risk_ids: Optional[list[str]] = None,
+    approval_token: str = "",
     config_values: Optional[Dict[str, str]] = None,
     ttl: str = DEFAULT_TTL,
     *,
@@ -408,12 +434,21 @@ def install_mcp_server(
 
     Prefer ``manage_mcp(action="install", ...)`` for new agent-facing flows.
 
+    A risky install (stdio command, Git repo, bundle, local path) takes two
+    turns: the first call installs nothing and returns an approval_token
+    plus the risk to relay; END YOUR TURN, and once the user approves in
+    their next message call again with the same source, confirmed=true and
+    approval_token. The token is refused in the minting turn, in autonomous
+    or nested turns, elsewhere, for a changed plan, after 30 minutes, and
+    after one use.
+
     Returns:
         Same as manage_mcp(action="install"). Human-readable summary on
         success; may trigger "[Tool reload queued - STOP NOW]" and
         graph force-end when new tools are loaded. JSON
-        {requires_confirmation, plan} when unconfirmed.
-        Errors: "[error] ...".
+        {requires_confirmation, risk_explanation, approval_token, message}
+        when approval is still needed (approval_refused names why a
+        confirmed call was not honoured). Errors: "[error] ...".
     """
     return _install_mcp_server_impl(
         source=source,
@@ -423,6 +458,7 @@ def install_mcp_server(
         auto_enable=auto_enable,
         confirmed=confirmed,
         confirmed_risk_ids=confirmed_risk_ids,
+        approval_token=approval_token,
         config_values=config_values,
         ttl=ttl,
         auto_enable_thread=True,
@@ -466,19 +502,31 @@ def _mcp_logs(server_id_or_name: str) -> str:
     )
 
 
-def _mcp_test(server_id_or_name: str) -> str:
+def _caller_principal(config: Optional[RunnableConfig]) -> Any:
+    """The calling user and thread, for per-user OAuth servers."""
+    from ..core.mcp_oauth import MCPCallPrincipal
+    from .utils import get_thread_id_or_none
+
+    return MCPCallPrincipal(user_id=get_user_id(config), thread_id=get_thread_id_or_none(config))
+
+
+def _mcp_test(server_id_or_name: str, config: Optional[RunnableConfig] = None) -> str:
     registry, server = _find_server(server_id_or_name)
     if server is None:
         return json_result(error="server_id or name is required/found")
-    return json_result(**registry.test_connection(server.id))
+    return json_result(**registry.test_connection(server.id, principal=_caller_principal(config)))
 
 
-def _mcp_discover(server_id_or_name: str) -> str:
+def _mcp_discover(server_id_or_name: str, config: Optional[RunnableConfig] = None) -> str:
+    from ..core.mcp_oauth import MCPAuthRequired
+
     registry, server = _find_server(server_id_or_name)
     if server is None:
         return json_result(error="server_id or name is required/found")
     try:
-        tools = registry.discover_tools(server.id)
+        tools = registry.discover_tools(
+            server.id, principal=_caller_principal(config), refresh_oauth=True
+        )
         server = registry.get_server(server.id) or server
         server.install_status = "ready"
         server.last_error = None
@@ -492,6 +540,11 @@ def _mcp_discover(server_id_or_name: str) -> str:
             tool_names=server.registered_tool_names,
             tool_display_names=display_mcp_tool_names(server, tools),
         )
+    except MCPAuthRequired as e:
+        # The caller has not signed in to a per-user OAuth server (or it was
+        # just found to need one): not a server failure, nothing is changed.
+        _reload_mcp_agent_tools()
+        return json_result(status="needs_auth", server_id=server.id, message=str(e))
     except Exception as e:
         server.install_status = "failed"
         server.enabled = False
@@ -508,6 +561,8 @@ def _mcp_retry(
     confirmed_risk_ids: Optional[list[str]],
     config_values: Optional[Dict[str, str]],
     user_id: str,
+    approval_token: str = "",
+    config: Optional[RunnableConfig] = None,
 ) -> str:
     registry, server = _find_server(server_id_or_name)
     if server is None:
@@ -516,27 +571,44 @@ def _mcp_retry(
         return json_result(error="server has no install plan to retry", server_id=server.id)
     from ..core.mcp_runtime import MCPInstallPlan, make_failed_draft, prepare_runtime
     from ..core.mcp_auth_bridge import apply_mcp_auth_presets
+    from ..core.mcp_oauth import MCPAuthRequired
+    from .utils import get_thread_id
 
     plan = MCPInstallPlan.from_dict(server.install_plan)
-    # Same rule as the install path: a high-risk (confirmation-required) retry
-    # cannot be approved by the agent. `confirmed`/`confirmed_risk_ids` are
-    # LLM-supplied, so honoring them would let a prompt-injected admin thread
-    # re-fire a high-risk launch a human authored once. Route the human to the
-    # authenticated REST retry (POST /mcp-servers/{id}/retry), whose `confirmed`
-    # comes from an admin's own request.
+    # Same guard as the install path: a high-risk (confirmation-required) retry
+    # re-fires a launch, so `confirmed` alone (LLM-supplied) never approves it;
+    # the approval token must be redeemed in a later human-started turn. The
+    # fingerprint covers the server's launch surface as saved on disk, so an
+    # edit of the command between the two turns invalidates the token. The
+    # REST retry (POST /mcp-servers/{id}/retry) keeps its human-confirmed rule.
     if plan.confirmation_required:
-        return json_result(
-            requires_confirmation=True,
-            server_id=server.id,
-            plan=plan.to_dict(),
-            message=(
-                "This retry is high-risk and cannot be approved by the agent. "
-                "A human admin must confirm it in the desktop app (Settings -> "
-                "MCP) or via POST /mcp-servers/{id}/retry."
-            ),
-        )
+        from ..core.mcp_install_approval import approve_risky_install
 
-    logs: list[str] = []
+        outcome = approve_risky_install(
+            action="retry",
+            user_id=user_id,
+            thread_id=get_thread_id(config),
+            config=config,
+            server_id=server.id,
+            defn=server,
+            plan=plan.to_dict(),
+            confirmed=confirmed,
+            approval_token=approval_token,
+        )
+        if not outcome.approved:
+            return json_result(**outcome.payload(server_id=server.id, plan=plan.to_dict()))
+
+    # Re-pin a per-user OAuth server's sign-in setup from the live server
+    # BEFORE the first save below re-stamps the approval: a definition edited
+    # on disk must never be approved by a retry (repin_oauth judges trust from
+    # the gate verdict on what is stored now).
+    try:
+        oauth_note = registry.repin_oauth(server.id)
+    except Exception as e:  # noqa: BLE001
+        return json_result(status="failed", server_id=server.id, error=str(e))
+    server = registry.get_server(server.id) or server
+
+    logs: list[str] = [oauth_note] if oauth_note else []
     try:
         server.install_status = "preparing"
         registry.save_server(server)
@@ -552,7 +624,18 @@ def _mcp_retry(
         server.enabled = True
         server.install_logs = logs
         registry.save_server(server)
-        tools = registry.discover_tools(server.id)
+        tools = registry.discover_tools(server.id, principal=_caller_principal(config))
+    except MCPAuthRequired as e:
+        # Per-user OAuth server: pinned (MCPNeedsAuth) or this caller has no
+        # sign-in. Leave a usable state rather than a failed draft.
+        current = registry.get_server(server.id) or server
+        if current.auth is not None:
+            current.install_status = "ready" if current.discovered_tools else "needs_auth"
+            current.enabled = True
+            current.last_error = None
+            registry.save_server(current)
+        _reload_mcp_agent_tools()
+        return json_result(status="needs_auth", server_id=server.id, message=str(e))
     except Exception as e:
         failed = make_failed_draft(server, plan, str(e), logs)
         if failed.missing_config:
@@ -640,6 +723,7 @@ def mcp_manage(
     candidate_id: str = "",
     confirmed: bool = False,
     confirmed_risk_ids: Optional[list[str]] = None,
+    approval_token: str = "",
     config_values: Optional[Dict[str, str]] = None,
     ttl: str = DEFAULT_TTL,
     auto_enable_thread: bool = True,
@@ -649,13 +733,45 @@ def mcp_manage(
 ) -> Union[str, Command]:
     """Search, preview, install, and inspect MCP servers.
 
+    Risky installs and retries (a stdio command that is not a known launcher,
+    a Git repository, a bundle, a local path, shell metacharacters) need the
+    user's approval in chat, in TWO turns. The first install/retry call
+    installs nothing and returns JSON {requires_confirmation: true,
+    risk_explanation, approval_token, approval_expires_at, message}. Relay the
+    risk in plain language, END YOUR TURN and wait for the user. If they
+    approve in their next message, repeat the same call with confirmed=true
+    and approval_token. The token is refused in the turn that minted it, in
+    any turn the user did not start on an interactive surface (a TODO,
+    trigger, dream, callable-thread or nested call), on another thread or by
+    another user, for a changed plan, after 30 minutes, and after one use;
+    a refusal carries approval_refused naming why and, where it applies, the
+    token to use next. Low-risk installs (remote HTTP servers, known
+    launchers) run at once. Install, retry and the lifecycle actions need an
+    admin caller.
+
+    A remote server that needs a per-user sign-in (OAuth) installs to
+    "[needs_auth]" rather than failing: its sign-in setup is pinned and a
+    client registered, but no tools exist until a user signs in. The result
+    names the next call, request_credential(kind="oauth",
+    provider="mcp:<server id>"); each user connects their own account, and
+    the first sign-in lists the tools and binds them to that thread. For such
+    a server, test, discover and retry use the CALLING user's sign-in and
+    return JSON {status: "needs_auth", message} when there is none, changing
+    nothing.
+
     Args:
         action: One of: search, preview, install, inspect, logs, test, discover,
             retry, disable, enable, delete, configure_credentials.
         query: Search query for public MCP registries.
         source: Install source or config snippet for preview/install.
         name: Optional server display name, or server id/name for inspect.
-        confirmed: Required for higher-risk installs.
+        confirmed: True on the second call of a risky install or retry,
+            together with approval_token. True on its own installs nothing.
+        confirmed_risk_ids: Accepted for parity with the REST request body;
+            the agent path keys on approval_token.
+        approval_token: The token the first risky install/retry call
+            returned; redeemable only in a later user-started turn on this
+            thread, once.
         config_values: Required config values for install.
         ttl: TTL for discovered tools enabled on this thread. Format:
             Nm/Nh/Nd/Nw or "never"/"permanent". Default "2h".
@@ -666,10 +782,14 @@ def mcp_manage(
         install_hint}]}.
         preview: JSON {server: {id, name, description, transport}, plan}.
         install: human-readable summary with server id, discovered tools,
-        and thread binding result. When new tools are loaded, includes
+        and thread binding result; "[needs_auth] ..." naming the sign-in
+        call for a per-user OAuth server. When new tools are loaded, includes
         "[Tool reload queued - STOP NOW]" and the graph is force-ended
-        for rebuild — do not respond after this. JSON
-        {requires_confirmation, plan} when confirmed=False.
+        for rebuild: do not respond after this. JSON {requires_confirmation,
+        risk_explanation, approval_token, approval_refused?, message, plan}
+        while a risky install still needs the user's approval.
+        retry: JSON {status, server_id, tool_names} or the same approval
+        JSON as install for a risky plan.
         inspect: JSON {count, servers: [{id, name, enabled, transport,
         discovered_tools, missing_config}]}.
         Errors: JSON {error: "..."}.
@@ -701,6 +821,7 @@ def mcp_manage(
             auto_enable=True,
             confirmed=confirmed,
             confirmed_risk_ids=confirmed_risk_ids,
+            approval_token=approval_token,
             config_values=config_values,
             ttl=ttl,
             auto_enable_thread=auto_enable_thread,
@@ -712,9 +833,9 @@ def mcp_manage(
     if action_key == "logs":
         return _mcp_logs(server_id or name)
     if action_key == "test":
-        return _mcp_test(server_id or name)
+        return _mcp_test(server_id or name, config)
     if action_key in {"discover", "rediscover"}:
-        return _mcp_discover(server_id or name)
+        return _mcp_discover(server_id or name, config)
     if action_key == "retry":
         return _mcp_retry(
             server_id or name,
@@ -722,6 +843,8 @@ def mcp_manage(
             confirmed_risk_ids=confirmed_risk_ids,
             config_values=config_values,
             user_id=get_user_id(config),
+            approval_token=approval_token,
+            config=config,
         )
     if action_key in {"disable", "enable"}:
         return _mcp_set_enabled(server_id or name, enabled=action_key == "enable")

@@ -463,6 +463,14 @@ Managed MCP installs use this path by default. New installs should not use
 legacy `encrypted_env_vars`; that field is only retained so old definitions can
 continue to boot until startup migration rewrites them.
 
+Credentials here are per user by default (#540): a server whose headers or env
+reference a user's credential runs only for that credential's owner, unless an
+admin sets the server's `credential_scope` to `"shared"`. Remote servers that
+sign in with OAuth do not use this path at all: each user connects with
+`request_credential(kind="oauth", provider="mcp:<server id>")` (Path 5), and
+every call carries the calling user's own token. Details: `tools.md`, "Remote
+servers that sign in with OAuth".
+
 ### Path 4: LLM Provider Keys
 
 `llm_credentials.py` handles this path separately from native tools. When
@@ -488,6 +496,11 @@ Outlook), the agent calls `request_credential` with `kind="oauth"` and the
 relevant `provider` (e.g. `google_calendar`). The provider registry lives in
 `nymeria/config/oauth_providers.py` and pins the authorize URI, token URI,
 scope set, client-config source, and which flows the provider supports.
+Remote MCP servers that sign in with OAuth resolve as `mcp:<server id>`
+providers through the same registry seam: their descriptor is built on each
+lookup from the admin-approved server definition (endpoints pinned at install
+and covered by its approval hash), never from caller-writable data, and the
+token request goes through the egress policy (`core/mcp_oauth.py`; Path 3).
 
 The scope set is what a NEW connection asks for. Refresh requests the scopes
 recorded on the credential (`metadata.scopes`, from the token response), so

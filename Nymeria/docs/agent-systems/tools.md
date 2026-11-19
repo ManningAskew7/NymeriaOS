@@ -1112,9 +1112,11 @@ Managed MCP results (the `mcp__<server>__<tool>` namespace) also carry origin
 provenance: a `Server: <name> (MCP)` line in the agent-facing text and
 `server_id`/`server_name`/`display_name` fields on the REST payload. Their
 `auth_status` is reused as a setup axis mapped from the server's install
-status (`ready` -> `connected`, `needs_config` -> `needs_setup`), rendered as
-a `Setup:` line rather than the credential `Auth:` line, with `auth_provider`
-`null` (MCP has no credential provider). The tool name stays the clean
+status (`ready` -> `connected`, `needs_config` and `needs_auth` ->
+`needs_setup`), rendered as a `Setup:` line rather than the credential `Auth:`
+line, with `auth_provider` `null`. It is the server's state, not the caller's:
+a per-user OAuth server reads `connected` even for a user who has not signed
+in yet (backlog #547). The tool name stays the clean
 `mcp__server__tool` the model calls; desktop and mobile chat cards render the
 server as an `MCP - <server>` badge parsed from that name.
 
@@ -1902,15 +1904,24 @@ Successful installs reload MCP server tools, enable discovered
 `source="mcp_install"`. Installing MCP servers remains admin-only at execution
 time because stdio servers can launch local commands.
 
-A high-risk install or retry (Git, bundle, local-path, or unknown command)
-cannot be approved by the agent itself: `confirmed`/`confirmed_risk_ids` are
-model-supplied arguments, so honoring them would let a prompt-injected admin
-thread self-approve an arbitrary launch. For a confirmation-required plan both
-the `install` and `retry` actions always return the plan without running it, and
-a human admin confirms out of band via the desktop app (Settings > MCP) or the
-authenticated `POST /mcp-servers/install` and `POST /mcp-servers/{id}/retry`
-(whose `confirmed` comes from the admin's own request). Low-risk installs still
-run directly from the agent. The direct `POST /mcp-servers` create route is the
+A high-risk install or retry (Git, bundle, local-path, or unknown command) is
+approved by the user in chat, in two turns (2026-11-19, decided by the
+developer; `core/mcp_install_approval.py`). `confirmed` is a model-supplied
+argument, so it never approves on its own. The first call installs nothing and
+returns the risk explanation plus a single-use `approval_token` bound to the
+thread, the user and a fingerprint of the exact plan (including the launch
+surface the execution gate hashes). The agent relays the risk and ends its turn.
+The token is redeemed only by the same call with `confirmed=true` in a LATER
+turn that a human started on an interactive surface (`hook_is_autonomous` false
+and holder kind `user`; a TODO, trigger, dream, self-invoke relay,
+callable-thread or nested call cannot), on an admin's thread, within 30 minutes.
+Text inside a tool result cannot satisfy that; injected content inside the
+user's own reply still could, which is what backlog #545 (an approval button or
+command judged outside the model) closes. Turns from the sync chat door
+(WhatsApp, Teams) carry no turn identity and are refused. The desktop app
+(Settings > MCP) and the authenticated `POST /mcp-servers/install` and
+`POST /mcp-servers/{id}/retry` keep their human-confirmed path. Low-risk installs
+still run directly from the agent. The direct `POST /mcp-servers` create route is the
 deliberate trusted-admin path: the admin authors the launch command themselves,
 so it skips the risk/preview pipeline and is not reachable through agent act-as
 delegation.
@@ -3353,7 +3364,8 @@ MCP tools connect to external MCP servers via JSON-RPC over stdio or HTTP.
 
 The MCP paste installer accepts Claude Desktop/Cursor/Windsurf-style JSON,
 raw server objects, multi-server JSON, fenced commands, README prose,
-env-prefixed commands, HTTP/SSE URLs, npm package pages, PyPI package pages,
+env-prefixed commands, HTTP URLs (Streamable HTTP; there is no legacy
+HTTP+SSE client, so an SSE-only server fails at `initialize`), npm package pages, PyPI package pages,
 Git repository URLs, registry ids, bundle URLs, and uploaded
 `.mcpb`/`.dxt`/`.zip` bundles. Preview is the UI entrypoint and does not run
 anything. It returns candidate server definitions, risk signals, install
@@ -3371,7 +3383,76 @@ installs do not write plaintext tokens/API keys/passwords or legacy
 Managed MCP servers and their discovered tools are configured from the dedicated **Settings → MCP** tab on desktop and mobile. Legacy user-created MCP custom tools remain under **Settings → Tools** with the other custom tools.
 
 Managed server definitions track install phases: `previewed`, `approved`,
-`preparing`, `discovering`, `ready`, `failed`, `needs_config`, and `disabled`.
+`preparing`, `discovering`, `ready`, `failed`, `needs_config`, `needs_auth`,
+and `disabled`.
+
+#### Remote servers that sign in with OAuth (per user)
+
+A remote server that answers 401 during install is an OAuth server
+(`core/mcp_oauth.py`, backlog #539). The install follows the
+`WWW-Authenticate` challenge to the server's protected-resource metadata
+(RFC 9728) and its authorization server's RFC 8414 / OpenID metadata, checks
+the issuer, requires PKCE `S256`, and fetches everything through the egress
+policy. It then registers a client: an admin-supplied pre-registered client
+(`oauth_client_id` / `oauth_client_secret` on the install; GitHub and Asana
+need one), else dynamic client registration (RFC 7591) as a public PKCE
+client with this instance's two OAuth callbacks (the `NYMERIA_PUBLIC_URL` one
+and the localhost one). The endpoints and client are PINNED into the
+definition's `auth` block and covered by the execution approval hash, so a
+raw edit of any of them leaves the server inert. The server is saved
+`needs_auth` with no tool list.
+
+Each user then signs in with their own account:
+`request_credential(kind="oauth", provider="mcp:<server id>")`, the same
+flow and surfaces as every other OAuth provider (`credentials.md`). The
+provider id resolves only for an approved, OAuth, Streamable HTTP server, so
+start, `/auth show`, callback and refresh all fail closed for a missing or
+edited one. The tokens are stored in a vault row owned by the user who signed
+in (account from the token's claims, else one `default` account per user per
+server). The first sign-in lists the tools with that user's token, marks the
+server `ready`, and binds the tools to the requesting thread.
+
+Every call to such a server carries the CALLING user's own token: the
+wrapper reads the user and thread from the tool call's runnable config before
+the call leaves the event loop, account selection is the thread-bound,
+fail-closed one the Outlook tools use, and each signed-in account has its own
+pooled connection and session. Tokens are refreshed before expiry (with the
+RFC 8707 `resource` parameter) under a per-credential lock; a 401 gets one
+refresh and one retry; an `insufficient_scope` 403 and an unconnected user
+both get an `[Error]` naming the `request_credential` call (the scopes the
+403 named are added to the next sign-in's request). Nobody else's token is
+ever tried. While listing tools, a refused sign-in is the caller's problem,
+never the server's: discover and retry answer `needs_auth` and leave the
+server running for everyone else. A 401 from a server whose headers carry an
+API key means the key was rejected; it is never taken for an OAuth server.
+
+Retry, update and rediscover re-run the OAuth discovery against the live
+server BEFORE they save anything (a save re-approves the definition). An
+approved definition keeps its sign-in setup through an outage, and gets a new
+client registered when this instance's public URL (so its redirect URIs)
+changed; a definition edited on disk since an admin last saved it reuses
+nothing, and is rebuilt with a fresh client or, when that is impossible,
+cleared and disabled so no later save can approve the edit. A sign-in that
+completes after such an edit stores the user's token but changes nothing
+else, and the thread is told an admin must retry the install.
+
+#### Who may call a server that holds a stored credential
+
+A server whose headers or env reference vault credentials (an API key) is
+`credential_scope: "per_user"` by default (#540): only the owner of every
+referenced credential may call it, because the call runs with that key. An
+admin who means one key to serve every user sets `credential_scope: "shared"`
+at install or with `PUT /mcp-servers/{id}`; a non-default scope is part of
+the approval hash. System-owned credentials (such as a pre-registered OAuth
+client secret) never block a call.
+
+#### Output
+
+Every MCP result is fenced as untrusted third-party content
+(`<untrusted_mcp_output>`, naming the server and tool; #541). A tool-level
+failure (`result.isError`) comes back as `[Error]`. HTTP requests after
+`initialize` carry the negotiated `MCP-Protocol-Version`, and a paged
+`tools/list` is read to the end (#542).
 Logs and last errors are saved with secret redaction so failed installs can be
 inspected and retried.
 

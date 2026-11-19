@@ -144,7 +144,7 @@ Pick by what you know of the user. If they say the first way does not suit ("I c
 Pass `resume=False` when the user only wants the credential set up for later and no task is waiting on it.
 
 ### Requesting OAuth
-OAuth providers must be in the registry: `google_analytics`, `google_business_profile`, `google_calendar`, `google_docs`, `google_gmail`, `outlook`.
+OAuth providers must be in the registry: `google_analytics`, `google_business_profile`, `google_calendar`, `google_docs`, `google_gmail`, `google_youtube`, `google_youtube_readonly`, `google_youtube_creator`, `outlook`, plus every installed MCP server that signs in with OAuth, as `mcp:<server id>` (see "MCP servers that sign in with OAuth" below).
 ```
 request_credential(
     provider="outlook",
@@ -157,6 +157,22 @@ request_credential(
 - `flow="auth_code"`: Browser redirect. Requires NYMERIA_PUBLIC_URL or `use_localhost=True`.
 - If `auth_code` fails with `missing_public_url`, switch to `device_code`, or retry with `use_localhost=True` after the user agrees. With `use_localhost` a user whose browser is on the Nymeria machine just signs in. A remote user approves, lands on a page that does not load, and sends that page's full address with the `command_line` from the result (`/auth set <code> <address>`); the harness finishes the sign-in from it.
 - A sign-in link lasts 15 minutes, a device code as long as the provider allows; the request itself stays open. `/auth show <code>` gives the user a fresh one and voids the one before it.
+
+### MCP servers that sign in with OAuth (`mcp:<server id>`)
+A remote MCP server that needs a sign-in (Fyxer, Notion, Linear, Atlassian, and so on) is installed once with `manage_mcp` (mcp-management kit); its install result says `needs_auth` and names the exact call. Each user then connects their OWN account:
+```
+request_credential(
+    provider="mcp:fyxer",      # mcp:<server id>, from the install result or manage_mcp inspect
+    kind="oauth",
+    display_name="Fyxer"
+)
+```
+- Browser sign-in only (`auth_code`; no `device_code`). It needs NYMERIA_PUBLIC_URL or `use_localhost=True`, as above.
+- Credentials are per user: the tokens are stored for the user who signed in and used only for that user's calls. Another user who wants the server connects their own account. Never offer one user's connection to another.
+- When the first user signs in, the server's tools are listed and bound to the requesting thread; you are woken with a message naming them. Later users just get connected.
+- Do NOT pass `bind_target` for these: the token is not a header value and needs no binding.
+- An MCP tool that answers "You have not connected ... yet" or "needs permissions your sign-in did not grant" names this same call: make it (the user signs in again), then retry the tool.
+- `redirect_not_registered`: the instance's public URL changed since install. An admin re-runs the server's install (`manage_mcp(action="retry")`), or retry with `use_localhost=True`.
 
 ### Auto-Binding with `bind_target`
 To automatically bind the credential to a target when the user saves:
@@ -203,7 +219,8 @@ Errors (ok=false):
 | status | meaning |
 |--------|---------|
 | `missing_public_url` | OAuth auth_code needs NYMERIA_PUBLIC_URL or use_localhost; or `method="link"` was asked with no public URL (use `method="command"`) |
-| `unknown_provider` | Provider not in OAuth registry (use api_key instead) |
+| `unknown_provider` | Provider not in the OAuth registry. For `mcp:<id>`: no installed, approved MCP server with that id signs in with OAuth (check `manage_mcp(action="inspect")`). Otherwise an API-key service: use `kind="api_key"` |
+| `redirect_not_registered` | MCP server's OAuth client was registered for another address: an admin re-runs its install, or retry with `use_localhost=True` |
 | `unsupported_flow` | Provider doesn't support that flow |
 | `client_config_missing` | OAuth client credentials not configured |
 | `device_code_request_failed` | Device code request failed at provider |
@@ -314,7 +331,7 @@ auth_bindings(operation="unbind", binding_id="cbind_abc123")
 Returns `{ok: true, deleted: true, allowed_target_removed: true/false}`. Removes the binding record. If no other binding exists for the same credential+target, also removes the `allowed_targets` entry (revoking runtime access).
 
 ### When to Bind
-- OAuth tokens auto-bind to `native_tool:*` on creation. Usually no manual binding needed.
+- OAuth tokens auto-bind to `native_tool:*` on creation. Usually no manual binding needed (that includes `mcp:<id>` sign-ins, which are read per calling user).
 - API keys have empty `allowed_targets` by default. Bind them to the tool or MCP server that needs them.
 - Use `bind_target` on `request_credential` to auto-bind on save instead of binding manually after.
 
@@ -427,8 +444,11 @@ request_credential(kind="oauth")
 4. Suggest the user delete or edit the message containing the pasted key if the platform allows it
 
 ### Pattern: Connect an MCP server
-1. `request_credential(provider="the_api", kind="api_key", bind_target="mcp_server:server-id", ...)`
-2. The credential auto-binds to the MCP server and force-restarts the connection on save
+- **It signs in with OAuth** (install said `needs_auth`, or a tool says "You have not connected ... yet"): `request_credential(provider="mcp:<server id>", kind="oauth", display_name="...")`. Per user, no `bind_target`. When you are woken, the tools are ready (bound to this thread on the first sign-in).
+- **It takes an API key** (install listed `credential_requirements`):
+  1. `request_credential(provider="the_api", kind="api_key", bind_target="mcp_server:server-id", ...)`
+  2. The credential auto-binds to the MCP server and force-restarts the connection on save
+  3. Such a key is per user by default: only its owner's threads can call the server. If the admin wants every user to share that one key, the server must be marked `credential_scope="shared"` (an admin decision, made at install or in the MCP settings); tell the user rather than working around it.
 
 ### Pattern: Clean up credential clutter
 1. `auth_cleanup(operation="stale_oauth")` to preview stale OAuth

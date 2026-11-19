@@ -5246,9 +5246,19 @@ class _CommandExecutor(
         if server is None:
             return command_error(f"MCP server '{server_id}' not found.")
 
+        from ..core.mcp_oauth import MCPAuthRequired, MCPCallPrincipal
+
         agent = self._agent()
         try:
-            discovered = registry.discover_tools(server_id)
+            discovered = registry.discover_tools(
+                server_id,
+                principal=MCPCallPrincipal(user_id=self.user_id),
+                refresh_oauth=True,
+            )
+        except MCPAuthRequired as exc:
+            # A per-user OAuth server this caller has not signed in to: not a
+            # server failure, so the definition is left as it is.
+            return command_error(str(exc))
         except Exception as exc:  # noqa: BLE001 - discovery errors surface as markdown
             server.install_status = "failed"
             server.enabled = False
@@ -5282,7 +5292,11 @@ class _CommandExecutor(
             return command_error(f"MCP server '{server_id}' not found.")
 
         try:
-            result = registry.test_connection(server_id)
+            from ..core.mcp_oauth import MCPCallPrincipal
+
+            result = registry.test_connection(
+                server_id, principal=MCPCallPrincipal(user_id=self.user_id)
+            )
         except Exception as exc:  # noqa: BLE001
             return command_error(f"MCP test failed for `{server_id}`: {exc}")
 
@@ -5325,8 +5339,16 @@ class _CommandExecutor(
         # Surface a guidance message rather than re-implementing it half-way
         # here; the desktop UI exposes the rich retry flow.
         plan = MCPInstallPlan.from_dict(server.install_plan)
+        from ..core.mcp_oauth import MCPAuthRequired, MCPCallPrincipal
+
         try:
-            discovered = registry.discover_tools(server_id)
+            discovered = registry.discover_tools(
+                server_id,
+                principal=MCPCallPrincipal(user_id=self.user_id),
+                refresh_oauth=True,
+            )
+        except MCPAuthRequired as exc:
+            return command_error(str(exc))
         except Exception as exc:  # noqa: BLE001
             return command_error(f"Retry failed for `{server_id}`: {exc}")
         server.install_status = "ready" if discovered else "draft"

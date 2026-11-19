@@ -7,10 +7,11 @@ objects that route execution through the existing MCPServerManager.
 
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Union, cast
+from typing import Any, Dict, List, Literal, NoReturn, Optional, Union, cast
 
 from langchain_core.tools import BaseTool, StructuredTool
 
@@ -22,6 +23,16 @@ from ..tools.definitions.mcp_schema import (
 )
 from .mcp_execution_gate import mcp_execution_gate, stamp_mcp_approval
 from .mcp_manager import get_mcp_manager
+from .mcp_oauth import (
+    MCPAuthRequired,
+    MCPCallPrincipal,
+    MCPHTTPStatusError,
+    MCPNeedsAuth,
+    MCPOAuthSetupError,
+    needs_auth_message,
+    prepare_server_oauth,
+    refresh_pinned_oauth,
+)
 from .mcp_tool_names import format_mcp_tool_name, registered_mcp_tool_names
 from .storage_paths import (
     FileFingerprint,
@@ -31,6 +42,101 @@ from .storage_paths import (
 from .time_utils import utc_now
 
 logger = logging.getLogger(__name__)
+
+_CREDENTIAL_REF_RE = re.compile(r"\$\{credential:([A-Za-z0-9_\-]+)\.")
+
+
+def _ambient_principal() -> Optional[MCPCallPrincipal]:
+    """The calling user and thread, read from the tool call's runnable config.
+
+    Read in the wrapper itself, BEFORE ``call_tool`` hops to the MCP thread
+    pool (``run_in_executor`` does not carry context variables). Harness-set
+    ``configurable`` keys, never model arguments.
+    """
+    try:
+        from langchain_core.runnables.config import var_child_runnable_config
+
+        cfg = var_child_runnable_config.get()
+    except Exception:
+        return None
+    configurable = (cfg or {}).get("configurable") or {}
+    user_id = str(configurable.get("user_id") or "").strip()
+    if not user_id:
+        return None
+    from ..tools.utils import ambient_thread_id
+
+    return MCPCallPrincipal(user_id=user_id, thread_id=ambient_thread_id())
+
+
+def _referenced_credential_ids(defn: MCPServerDefinition) -> set[str]:
+    refs: set[str] = set()
+    for value in [*defn.headers.values(), *defn.env_vars.values()]:
+        refs.update(_CREDENTIAL_REF_RE.findall(str(value or "")))
+    return refs
+
+
+_CREDENTIAL_HEADER_HINTS = ("auth", "key", "token", "secret", "cookie", "session")
+
+
+def _credential_header_names(headers: Dict[str, str]) -> List[str]:
+    """Header names that carry a credential: a stored-credential reference in
+    the value, or a name that reads as one (Authorization, X-Api-Key, ...)."""
+    found = []
+    for name, value in (headers or {}).items():
+        lowered = str(name).lower()
+        if _CREDENTIAL_REF_RE.search(str(value or "")) or any(
+            hint in lowered for hint in _CREDENTIAL_HEADER_HINTS
+        ):
+            found.append(str(name))
+    return sorted(found)
+
+
+def credential_scope_refusal(
+    defn: MCPServerDefinition, principal: Optional[MCPCallPrincipal]
+) -> Optional[str]:
+    """Refusal text when ``principal`` may not ride this server's stored
+    credentials, else ``None`` (#540).
+
+    A server whose headers or env reference vault credentials is ``per_user``
+    by default: only the owner of every referenced credential may call it,
+    because the call runs with that owner's key. An admin who means to share
+    one key with every user sets ``credential_scope="shared"`` (part of the
+    approval hash, so a raw edit cannot widen it). System-owned credentials
+    (no owner) are instance credentials and never block. Fails closed when the
+    caller is unknown or a referenced credential cannot be looked up.
+    """
+    if defn.auth is not None or defn.credential_scope == "shared":
+        return None
+    refs = _referenced_credential_ids(defn)
+    if not refs:
+        return None
+    caller = principal.user_id if principal else ""
+    try:
+        from .credential_vault import get_credential_vault_repo
+
+        repo = get_credential_vault_repo()
+        owners = set()
+        for cred_id in refs:
+            record = repo.get_credential(cred_id)
+            if record is None:
+                continue  # resolution reports the missing credential itself
+            if getattr(record, "owner_user_id", None):
+                owners.add(str(record.owner_user_id))
+    except Exception:
+        logger.warning("MCP credential scope check failed for %s", defn.id, exc_info=True)
+        return (
+            f"[Error]: MCP server '{defn.id}' uses stored credentials and their owner "
+            "could not be checked, so the call was not made."
+        )
+    if not owners or owners == {caller}:
+        return None
+    return (
+        f"[Error]: MCP server '{defn.id}' runs with credentials that belong to another "
+        "user, and it is not shared. Credentials are per user: ask an admin to mark "
+        "this server shared (credential_scope=\"shared\") if everyone should use that "
+        "key, or have the server installed with your own credential."
+    )
+
 
 # Cap a third-party MCP tool description before it enters the model context.
 # Long enough for a genuine multi-sentence description, short enough that a
@@ -302,12 +408,36 @@ class MCPServerRegistry:
 
     # ---- Discovery ----
 
-    def discover_tools(self, server_id: str) -> List[MCPDiscoveredTool]:
+    def discover_tools(
+        self,
+        server_id: str,
+        *,
+        principal: Optional[MCPCallPrincipal] = None,
+        oauth_client_id: str = "",
+        oauth_client_secret: str = "",
+        refresh_oauth: bool = False,
+    ) -> List[MCPDiscoveredTool]:
         """Connect to a server, call tools/list, update discovered_tools.
 
         Returns the list of discovered tools.
         Raises RuntimeError if connection or discovery fails.
+
+        A remote server with no pinned ``auth`` that answers 401 is an OAuth
+        server: its authorization setup is discovered and a client registered
+        (``core/mcp_oauth.py``; ``oauth_client_id`` / ``oauth_client_secret``
+        supply a pre-registered client, the secret vaulted as an instance
+        credential bound to this server), the definition is saved
+        ``needs_auth`` with those pinned, and :class:`MCPNeedsAuth` is raised
+        naming the sign-in step. A server that HAS ``auth`` is listed with
+        ``principal``'s own token (``MCPAuthRequired`` when that user has none).
+
+        ``refresh_oauth`` (retry and rediscover) first re-runs the OAuth
+        discovery against the live server and re-pins whatever changed, so a
+        retry never re-approves sign-in endpoints edited on disk and picks up a
+        changed public URL (``refresh_pinned_oauth``).
         """
+        if refresh_oauth:
+            self.repin_oauth(server_id)
         # Snapshot the launch surface under the lock; the network/subprocess
         # round trip below must NOT hold it (it would serialize every reader of
         # the cache behind a slow server). Build a temporary MCPToolConfig to
@@ -324,6 +454,7 @@ class MCPServerRegistry:
                 headers=defn.headers,
                 tool_name="__discovery__",  # placeholder
                 server_id=defn.id,
+                oauth=defn.auth is not None,
                 env_vars=defn.env_vars,
                 encrypted_env_vars=defn.encrypted_env_vars,
                 working_directory=defn.working_directory,
@@ -336,13 +467,34 @@ class MCPServerRegistry:
 
         # Connect and fetch full tool records (name/description/inputSchema) via the
         # manager's public discovery API rather than reaching into its connection internals.
+        try:
+            tool_infos = manager.list_tools_detailed(config, principal=principal)
+        except MCPHTTPStatusError as e:
+            if e.status != 401 or defn.transport != "http" or defn.auth is not None:
+                raise
+            credential_headers = _credential_header_names(defn.headers)
+            if credential_headers:
+                # The definition sends its own credentials (an API key header,
+                # say): a 401 means they were rejected (rotated, expired), not
+                # that the server signs in with OAuth. Never convert it.
+                raise RuntimeError(
+                    "HTTP 401: the server rejected the configured credentials "
+                    f"({', '.join(credential_headers)}); check or replace the key. "
+                    f"Server detail: {e.body[:200] or '(none)'}"
+                ) from e
+            self._pin_oauth(
+                server_id,
+                e.www_authenticate,
+                oauth_client_id=oauth_client_id,
+                oauth_client_secret=oauth_client_secret,
+            )
         discovered = [
             MCPDiscoveredTool(
                 name=tool_info.get("name", ""),
                 description=tool_info.get("description", ""),
                 input_schema=tool_info.get("inputSchema", {}),
             )
-            for tool_info in manager.list_tools_detailed(config)
+            for tool_info in tool_infos
         ]
 
         # Re-acquire the lock to mutate + persist. Re-fetch the definition: a
@@ -358,23 +510,143 @@ class MCPServerRegistry:
         logger.info(f"Discovered {len(discovered)} tools from MCP server '{server_id}'")
         return discovered
 
-    def test_connection(self, server_id: str) -> Dict[str, Any]:
+    def repin_oauth(self, server_id: str) -> str:
+        """Re-pin a pinned server's OAuth setup from the live server.
+
+        Call it BEFORE anything saves the definition (a save re-stamps the
+        approval hash): trust is judged from the gate verdict on what is
+        stored now. A trusted definition whose service cannot be reached keeps
+        its approved pins (logged, no error), so an outage never disables a
+        server. An untrusted one (edited on disk) is rebuilt from the live
+        server with a fresh client, or refused with ``RuntimeError``, and in
+        that case nothing is saved, so the edit stays inert.
+
+        Returns the install-log line for what changed ("" when nothing did),
+        so a caller that rebuilds the install log can keep it.
+        """
+        with self._lock:
+            defn = self._definitions.get(server_id)
+            if not defn:
+                raise ValueError(f"MCP server not found: {server_id}")
+            if defn.auth is None or defn.transport != "http":
+                return ""
+            url, current = defn.url, defn.auth
+            trusted = mcp_execution_gate(defn) is None
+        try:
+            auth, note = refresh_pinned_oauth(url, current, trusted=trusted)
+        except MCPOAuthSetupError as e:
+            if trusted:
+                logger.warning(
+                    "MCP server %s: OAuth refresh skipped, keeping the approved setup: %s",
+                    server_id,
+                    e,
+                )
+                return ""
+            message = f"The server's sign-in setup could not be refreshed: {e}"
+            # Untrusted and not rebuildable: neutralise the edit rather than
+            # leave it for a later save to approve. The cached object is shared
+            # with callers, so a failure draft saved after this carries no
+            # sign-in setup either; a later retry re-discovers from scratch.
+            with self._lock:
+                live = self._definitions.get(server_id) or defn
+                live.auth = None
+                live.install_status = "failed"
+                live.enabled = False
+                live.last_error = message
+                live.discovered_tools = []
+                live.registered_tool_names = []
+                self.save_server(live)
+            raise RuntimeError(message) from e
+        if auth is current:
+            return ""
+        with self._lock:
+            live = self._definitions.get(server_id) or defn
+            live.auth = auth
+            if note:
+                live.install_logs = [*(live.install_logs or []), f"OAuth: {note}"]
+            self.save_server(live)
+        logger.info("MCP server %s OAuth refreshed: %s", server_id, note)
+        return f"OAuth: {note}" if note else ""
+
+    def _pin_oauth(
+        self,
+        server_id: str,
+        www_authenticate: str,
+        *,
+        oauth_client_id: str = "",
+        oauth_client_secret: str = "",
+    ) -> NoReturn:
+        """Discover + register, persist ``needs_auth``, raise ``MCPNeedsAuth``.
+
+        Raises ``RuntimeError`` (via ``MCPOAuthSetupError``) when the server's
+        authorization setup is unusable; the caller then saves a failed draft
+        with that reason, as for any discovery failure.
+        """
+        with self._lock:
+            defn = self._definitions.get(server_id)
+            if not defn:
+                raise ValueError(f"MCP server not found: {server_id}")
+            url = defn.url
+        if oauth_client_secret.strip() and not oauth_client_id.strip():
+            raise RuntimeError(
+                "The server requires OAuth, but an OAuth client secret was given "
+                "without its client id; pass both."
+            )
+        try:
+            auth = prepare_server_oauth(url, www_authenticate, client_id=oauth_client_id)
+        except MCPOAuthSetupError as e:
+            raise RuntimeError(f"The server requires OAuth, but: {e}") from e
+        if oauth_client_secret.strip():
+            from .mcp_runtime import _credential_ref_for_secret
+
+            # Vaulted only once discovery validated the server. System-owned:
+            # the client secret identifies this INSTANCE to the service, not a
+            # user; readable only by mcp_server:<id>.
+            auth.client_secret_ref = _credential_ref_for_secret(
+                defn=defn,
+                source="oauth",
+                field="client_secret",
+                value=oauth_client_secret.strip(),
+                user_id=None,
+                actor_user_id=None,
+                missing=[],
+            )
+        with self._lock:
+            current = self._definitions.get(server_id) or defn
+            current.auth = auth
+            current.install_status = "needs_auth"
+            current.enabled = True
+            current.last_error = None
+            current.discovered_tools = []
+            current.registered_tool_names = []
+            self.save_server(current)
+            name = current.name
+        logger.info("MCP server %s requires per-user OAuth (issuer %s)", server_id, auth.issuer)
+        raise MCPNeedsAuth(needs_auth_message(server_id, name, auth.issuer), server_id=server_id)
+
+    def test_connection(
+        self, server_id: str, *, principal: Optional[MCPCallPrincipal] = None
+    ) -> Dict[str, Any]:
         """Test connectivity to a server.
 
-        Returns a dict with status info.
+        Returns a dict with status info. A per-user OAuth server is tested with
+        ``principal``'s own sign-in; without one the status is ``needs_auth``
+        and ``error`` names the sign-in step.
         """
         with self._lock:
             if server_id not in self._definitions:
                 raise ValueError(f"MCP server not found: {server_id}")
 
         try:
-            tools = self.discover_tools(server_id)
+            tools = self.discover_tools(server_id, principal=principal)
             return {
                 "status": "ok",
                 "server_id": server_id,
                 "tools_count": len(tools),
                 "tool_names": [t.name for t in tools],
             }
+        except MCPAuthRequired as e:
+            return {"status": "needs_auth", "server_id": server_id, "error": str(e)}
         except Exception as e:
             return {
                 "status": "error",
@@ -448,6 +720,7 @@ class MCPServerRegistry:
             headers=defn.headers,
             tool_name=discovered.name,
             server_id=defn.id,
+            oauth=defn.auth is not None,
             env_vars=defn.env_vars,
             encrypted_env_vars=defn.encrypted_env_vars,
             working_directory=defn.working_directory,
@@ -459,13 +732,16 @@ class MCPServerRegistry:
         manager = get_mcp_manager()
         server_id = defn.id
 
-        def _runtime_gate() -> Optional[str]:
+        def _runtime_gate(principal: Optional[MCPCallPrincipal]) -> Optional[str]:
             """Re-check the live definition's approval right before dispatch.
 
             The closure above captured a config snapshot; re-reading the live
             definition here makes an edit-after-wrap (or a hot-loaded raw edit)
-            inert. Fails open only on an infra error (the wrap-time filter
-            already vetted approval), closed on an actual gate verdict.
+            inert. The approval check fails open only on an infra error (the
+            wrap-time filter already vetted approval), closed on an actual gate
+            verdict. The per-user credential rule (``credential_scope_refusal``)
+            never fails open: on a lookup failure it is judged against the
+            wrap-time definition.
             """
             try:
                 live = get_mcp_server_registry().get_server(server_id)
@@ -475,23 +751,32 @@ class MCPServerRegistry:
                     server_id,
                     exc_info=True,
                 )
-                return None
+                return credential_scope_refusal(defn, principal)
             if live is None:
                 return f"[Error]: MCP server '{server_id}' is no longer available."
             reason = mcp_execution_gate(live)
-            return f"[Error]: {reason}" if reason else None
+            if reason:
+                return f"[Error]: {reason}"
+            if (live.auth is not None) != config.oauth:
+                return (
+                    f"[Error]: MCP server '{server_id}' changed how it signs in since its "
+                    "tools were loaded; reload tools or retry the install."
+                )
+            return credential_scope_refusal(live, principal)
 
         async def execute_mcp(**kwargs: Any) -> str:
-            blocked = _runtime_gate()
+            principal = _ambient_principal()
+            blocked = _runtime_gate(principal)
             if blocked:
                 return blocked
-            return await manager.call_tool(config, kwargs)
+            return await manager.call_tool(config, kwargs, principal)
 
         def execute_mcp_sync(**kwargs: Any) -> str:
-            blocked = _runtime_gate()
+            principal = _ambient_principal()
+            blocked = _runtime_gate(principal)
             if blocked:
                 return blocked
-            return manager.call_tool_sync(config, kwargs)
+            return manager.call_tool_sync(config, kwargs, principal)
 
         # Build args schema from discovered input_schema
         args_schema = self._create_args_schema(tool_name, discovered.input_schema)

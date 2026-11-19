@@ -237,6 +237,25 @@ not on the other. State both when reasoning about it.
   check: a server definition that simply names such a credential fails closed at
   spawn. Reaching it takes an explicit bind, and binding is admin-only.
 
+  WHO may make an MCP call is a second gate, for the tools of installed
+  servers (custom tools of type MCP do not carry it yet, backlog #552). A
+  server whose definition references a user's credential runs only for that
+  credential's owner unless an admin marks it shared, and a remote server that signs in with OAuth
+  carries the calling user's own token, never another user's. Its token
+  endpoint and client are pinned in the admin-approved server definition
+  (covered by the approval hash), not read from metadata at call time, the
+  same rule as for every other OAuth token endpoint. A retry or rediscover
+  re-pins them from the live server rather than re-approving what is on disk.
+
+  An admin's agent may install a high-risk MCP source (a stdio command, a git
+  repository, a bundle) after the user approves it in chat: the first call
+  installs nothing and returns the risk plus a single-use token bound to the
+  thread, the user and the exact plan, and only a later turn that a human
+  started on an interactive surface can redeem it (`core/mcp_install_approval.py`).
+  Text inside a tool result cannot approve; injected content inside the
+  user's own message still could, and closing that needs an approval judged
+  outside the model (backlog #545).
+
   Two residuals to keep in view. A row explicitly set to `["*"]` is readable by
   any target including MCP, and that is what a credential of an unrecognised
   kind gets, because narrowing a kind whose readers were never enumerated fails

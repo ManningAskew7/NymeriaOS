@@ -23,8 +23,10 @@ this gate makes naive raw edits inert and keeps parity with the other
 managed-code surfaces. A ``bash_execute``-capable caller already has code
 execution regardless.
 
-The hash covers the *launch command* surface only: ``transport``/
-``server_command``/``server_args``/``url``/``working_directory``. It excludes
+The hash covers the *launch command* surface: ``transport``/
+``server_command``/``server_args``/``url``/``working_directory``, plus, when
+set, the pinned OAuth endpoints and client (``auth``) and a non-default
+``credential_scope`` (#539/#540; see ``compute_mcp_revision_hash``). It excludes
 ``env_vars``/``headers`` for two reasons: credential vaulting rewrites those
 into ``${credential:}`` refs after install (hashing them would invalidate a
 freshly-approved server), and the ``migrate_mcp_encrypted_env_vars`` startup
@@ -68,14 +70,39 @@ def compute_mcp_revision_hash(defn: Any) -> str:
     Accepts either an ``MCPServerDefinition`` or the raw JSON dict (the startup
     backfill hashes the on-disk dict directly).
     """
+    surface: dict[str, Any] = {
+        "transport": _launch_field(defn, "transport") or "",
+        "server_command": _launch_field(defn, "server_command") or "",
+        "server_args": [str(a) for a in (_launch_field(defn, "server_args") or [])],
+        "url": _launch_field(defn, "url") or "",
+        "working_directory": _launch_field(defn, "working_directory") or "",
+    }
+    # Added only when set, so every definition approved before these fields
+    # existed keeps its hash. The pinned OAuth endpoints and client decide where
+    # a user's grant proof and tokens go; "shared" widens who may ride a stored
+    # credential. Both are security decisions an admin's save approves, so a
+    # raw edit of either leaves the server inert like a changed command.
+    auth = _launch_field(defn, "auth")
+    if auth:
+        if hasattr(auth, "model_dump"):
+            auth = auth.model_dump()
+        surface["auth"] = {
+            key: auth.get(key)
+            for key in (
+                "resource",
+                "issuer",
+                "authorization_endpoint",
+                "token_endpoint",
+                "registration_endpoint",
+                "client_id",
+                "client_secret_ref",
+                "registration",
+            )
+        }
+    if (_launch_field(defn, "credential_scope") or "per_user") != "per_user":
+        surface["credential_scope"] = _launch_field(defn, "credential_scope")
     canonical = json.dumps(
-        {
-            "transport": _launch_field(defn, "transport") or "",
-            "server_command": _launch_field(defn, "server_command") or "",
-            "server_args": [str(a) for a in (_launch_field(defn, "server_args") or [])],
-            "url": _launch_field(defn, "url") or "",
-            "working_directory": _launch_field(defn, "working_directory") or "",
-        },
+        surface,
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),

@@ -1,6 +1,6 @@
 """MCP server API request schemas."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -46,6 +46,7 @@ class MCPServerUpdateRequest(BaseModel):
     idle_timeout_seconds: Optional[int] = None
     startup_timeout_seconds: Optional[int] = None
     enabled: Optional[bool] = None
+    credential_scope: Optional[Literal["per_user", "shared"]] = None
 
 
 class MCPServerInstallRequest(BaseModel):
@@ -63,6 +64,16 @@ class MCPServerInstallRequest(BaseModel):
     credential_bindings: Dict[str, Any] = Field(default_factory=dict)
     auto_enable: bool = True
     thread_id: Optional[str] = None
+    # Remote servers that sign in with OAuth (core/mcp_oauth.py): a
+    # pre-registered client for authorization servers without dynamic
+    # registration (GitHub, Asana). The secret is vaulted as an instance
+    # credential bound to the server and never returned.
+    oauth_client_id: str = ""
+    oauth_client_secret: str = ""
+    # "shared" lets every user call a server that holds stored credentials
+    # (an API key in a header or env var); "per_user" (default) limits it to
+    # the credential's owner. OAuth servers are always per user.
+    credential_scope: Optional[Literal["per_user", "shared"]] = None
 
 
 class MCPServerInstallPreviewRequest(BaseModel):
@@ -76,3 +87,13 @@ class MCPServerInstallRetryRequest(BaseModel):
     config_values: Dict[str, str] = Field(default_factory=dict)
     credential_values: Dict[str, str] = Field(default_factory=dict)
     credential_bindings: Dict[str, Any] = Field(default_factory=dict)
+    # Remote servers that sign in with OAuth (core/mcp_oauth.py): a
+    # pre-registered client for authorization servers without dynamic
+    # registration (GitHub, Asana). The secret is vaulted as an instance
+    # credential bound to the server and never returned.
+    oauth_client_id: str = ""
+    oauth_client_secret: str = ""
+    # "shared" lets every user call a server that holds stored credentials
+    # (an API key in a header or env var); "per_user" (default) limits it to
+    # the credential's owner. OAuth servers are always per user.
+    credential_scope: Optional[Literal["per_user", "shared"]] = None

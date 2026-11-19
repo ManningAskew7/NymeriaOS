@@ -70,13 +70,13 @@ class _FakeMCPRegistry:
         self.saved.append(defn)
         self.servers[defn.id] = defn
 
-    def discover_tools(self, server_id: str):
+    def discover_tools(self, server_id: str, **_kwargs):
         self.discover_calls.append(server_id)
         if self.discover_error is not None:
             raise self.discover_error
         return self.discover_result if self.discover_result is not None else []
 
-    def test_connection(self, server_id: str) -> dict[str, Any]:
+    def test_connection(self, server_id: str, **_kwargs) -> dict[str, Any]:
         self.test_calls.append(server_id)
         return dict(self.test_result)
 

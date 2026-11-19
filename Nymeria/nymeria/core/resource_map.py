@@ -513,6 +513,10 @@ _OPERATIONAL_DIRS: dict[str, bool] = {
     "hooks/approvals/": False,
     "llm/fallback_approvals/": False,   # ApprovalRecordStore; path composed at runtime (#385)
     "logs/": False,
+    # Pending chat approvals of risky MCP installs (ApprovalRecordStore; path
+    # composed at runtime). The in-process map is the authority; a planted
+    # file is never a token (core/mcp_install_approval.py).
+    "mcp_install_approvals/": False,
     "mcp_install_previews/": False,
     "mcp_runtimes/": False,
     "notifications/": False,

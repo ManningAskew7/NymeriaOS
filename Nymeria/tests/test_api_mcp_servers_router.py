@@ -38,12 +38,12 @@ class FakeMCPServerRegistry:
     def delete_server(self, server_id: str) -> bool:
         return self.servers.pop(server_id, None) is not None
 
-    def discover_tools(self, server_id: str):
+    def discover_tools(self, server_id: str, **_kwargs):
         self.discover_calls.append(server_id)
         self.servers[server_id].discovered_tools = list(self.discovered)
         return list(self.discovered)
 
-    def test_connection(self, server_id: str):
+    def test_connection(self, server_id: str, **_kwargs):
         return {
             "status": "ok",
             "server_id": server_id,

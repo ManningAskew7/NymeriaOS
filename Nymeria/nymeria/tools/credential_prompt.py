@@ -346,7 +346,13 @@ async def request_credential(
             (``google_calendar``, ``google_gmail``, ``google_docs``,
             ``google_analytics``, ``google_business_profile``,
             ``google_youtube``, ``google_youtube_readonly``,
-            ``google_youtube_creator``, ``outlook``).
+            ``google_youtube_creator``, ``outlook``), or ``mcp:<server id>``
+            for an installed remote MCP server that signs in with OAuth (its
+            install result says ``needs_auth``, or its tools say "You have not
+            connected ... yet"). An ``mcp:`` sign-in is per user: the tokens
+            serve only the user who signs in, the browser flow (``auth_code``)
+            is the only one, and no ``bind_target`` is needed; the first
+            sign-in lists the server's tools and binds them to this thread.
             For API-key modes any lowercase identifier works.
         kind: ``"api_key"`` (default), ``"pat"``, ``"oauth"``, or ``"form"``.
         account_label: Optional label for multi-account scenarios

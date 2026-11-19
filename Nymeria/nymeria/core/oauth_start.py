@@ -114,6 +114,29 @@ def _resolve_client_config(
     here, the way ``auth_uri`` above is honoured, was already dead code; it is
     removed rather than left as a seam a future refactor could re-wire.
     """
+    if descriptor.client_config_resolver is not None:
+        try:
+            resolved = descriptor.client_config_resolver() or {}
+        except Exception as exc:  # noqa: BLE001 - reported to the agent, never raised
+            logger.warning("OAuth client config resolver failed for %s", descriptor.provider_id, exc_info=True)
+            return OAuthStartError(
+                status="client_config_missing",
+                message=f"{descriptor.display_name}'s OAuth client could not be loaded: {exc}",
+            )
+        if not resolved.get("client_id"):
+            return OAuthStartError(
+                status="client_config_missing",
+                message=(
+                    f"{descriptor.display_name} has no registered OAuth client. An admin "
+                    "re-runs its install to register one."
+                ),
+            )
+        return {
+            "client_id": str(resolved["client_id"]),
+            "client_secret": str(resolved.get("client_secret") or ""),
+            "auth_uri": str(resolved.get("auth_uri") or descriptor.auth_uri),
+        }
+
     if descriptor.client_config_file_env:
         creds = _load_google_oauth_client_config(descriptor.client_config_file_env)
         if not creds.get("client_id"):
@@ -293,6 +316,16 @@ async def start_oauth_flow(
     asyncio task; the poller resolves the coordinator future on completion.
     """
     descriptor = get_oauth_provider(provider_id)
+    if descriptor is None and str(provider_id or "").strip().lower().startswith("mcp:"):
+        return OAuthStartError(
+            status="unknown_provider",
+            message=(
+                f"'{provider_id}' is not an installed, approved MCP server that signs "
+                "in with OAuth. Check manage_mcp(action=\"inspect\"): the server must "
+                "exist with install_status needs_auth or ready; an admin re-runs its "
+                "install if it changed on disk."
+            ),
+        )
     if descriptor is None:
         return OAuthStartError(
             status="unknown_provider",
@@ -331,6 +364,23 @@ async def start_oauth_flow(
                 "Nymeria machine. A remote user copies that address after "
                 "approving and sends it back with the command_line in the "
                 "tool result."
+            ),
+        )
+
+    if (
+        flow == "auth_code"
+        and descriptor.allowed_redirect_uris
+        and redirect_uri not in descriptor.allowed_redirect_uris
+    ):
+        return OAuthStartError(
+            status="redirect_not_registered",
+            message=(
+                f"This instance's sign-in address ({redirect_uri}) is not one "
+                f"{descriptor.display_name}'s OAuth client was registered with "
+                f"({', '.join(descriptor.allowed_redirect_uris)}). The public URL "
+                "probably changed since install: an admin re-runs the server's "
+                "install (manage_mcp retry) to register again, or retry with "
+                "use_localhost=True if the localhost address is registered."
             ),
         )
 
@@ -379,9 +429,12 @@ def _build_auth_code_result(
         "client_id": client_config["client_id"],
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(descriptor.scopes),
         "state": state_token,
     }
+    if descriptor.scopes:
+        # Omitted when empty: an MCP server that names no scopes gets none
+        # rather than an empty ``scope=`` some servers reject.
+        params["scope"] = " ".join(descriptor.scopes)
     if code_challenge:
         params["code_challenge"] = code_challenge
         params["code_challenge_method"] = "S256"

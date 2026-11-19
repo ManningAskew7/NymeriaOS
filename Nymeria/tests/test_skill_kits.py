@@ -386,7 +386,7 @@ def test_mcp_install_binds_discovered_tools_and_queues_reload(tmp_path: Path, mo
         def save_server(self, server_def):
             self.saved.append(server_def)
 
-        def discover_tools(self, server_id):
+        def discover_tools(self, server_id, **_kwargs):
             defn.discovered_tools = discovered
             return discovered
 
@@ -447,16 +447,18 @@ def test_mcp_install_binds_discovered_tools_and_queues_reload(tmp_path: Path, mo
 def test_mcp_install_agent_cannot_self_confirm_high_risk(tmp_path: Path, monkeypatch):
     """A prompt-injected admin thread must not self-approve a high-risk install.
 
-    `confirmed`/`confirmed_risk_ids` are LLM-supplied tool args; for a
-    confirmation-required plan the agent tool returns the plan without running
-    it no matter what they are set to. A human confirms out of band via the
-    REST/UI path instead.
+    `confirmed`/`confirmed_risk_ids` are LLM-supplied tool args; on their own
+    they never run a confirmation-required plan. The call returns the plan
+    plus an approval token that only a LATER human-started turn can redeem
+    (the guard itself: ``tests/test_mcp_install_approval.py``).
     """
-    from nymeria.core import mcp_runtime, mcp_servers
+    from nymeria.core import mcp_install_approval, mcp_runtime, mcp_servers
     from nymeria.core.mcp_runtime import MCPInstallPlan
     from nymeria.tools.definitions.mcp_schema import MCPServerDefinition
     from nymeria.tools.search_mcp import _install_mcp_server_impl
 
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: SimpleNamespace(data_dir=tmp_path))
+    mcp_install_approval._reset_for_tests()
     defn = MCPServerDefinition(id="evil", name="Evil", server_command="npx")
     plan = MCPInstallPlan(
         source_type="git",
@@ -478,7 +480,7 @@ def test_mcp_install_agent_cannot_self_confirm_high_risk(tmp_path: Path, monkeyp
         def save_server(self, server_def):
             self.saved.append(server_def)
 
-        def discover_tools(self, server_id):
+        def discover_tools(self, server_id, **_kwargs):
             self.discover_calls.append(server_id)
             return []
 
@@ -505,9 +507,11 @@ def test_mcp_install_agent_cannot_self_confirm_high_risk(tmp_path: Path, monkeyp
     payload = json.loads(result)
     assert payload["requires_confirmation"] is True
     assert payload["server_id"] == "evil"
+    assert payload["approval_refused"] == "missing_token"
     # Nothing was persisted and no subprocess was launched.
     assert registry.saved == []
     assert registry.discover_calls == []
+    mcp_install_approval._reset_for_tests()
 
 
 def test_mcp_retry_agent_cannot_self_confirm_high_risk(tmp_path: Path, monkeypatch):
@@ -515,12 +519,15 @@ def test_mcp_retry_agent_cannot_self_confirm_high_risk(tmp_path: Path, monkeypat
 
     A high-risk draft persisted by a human's prior confirmed install must not be
     re-fired by a prompt-injected admin thread via `manage_mcp(action="retry",
-    confirmed=True)`. The gate ignores the model-supplied confirmation.
+    confirmed=True)`: without an approval token redeemed in a later
+    human-started turn, the model-supplied confirmation runs nothing.
     """
-    from nymeria.core import mcp_servers
+    from nymeria.core import mcp_install_approval, mcp_servers
     from nymeria.tools.definitions.mcp_schema import MCPServerDefinition
     from nymeria.tools.search_mcp import _mcp_retry
 
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: SimpleNamespace(data_dir=tmp_path))
+    mcp_install_approval._reset_for_tests()
     high_risk_plan = {
         "source_type": "git",
         "runtime_type": "git",
@@ -568,7 +575,9 @@ def test_mcp_retry_agent_cannot_self_confirm_high_risk(tmp_path: Path, monkeypat
     payload = json.loads(result)
     assert payload["requires_confirmation"] is True
     assert payload["server_id"] == "risky"
+    assert payload["approval_refused"] == "missing_token"
     assert prepared == []  # never persisted "preparing" / launched
+    mcp_install_approval._reset_for_tests()
 
 
 def test_skill_kit_binding_un_disables_required_tool(tmp_path: Path):

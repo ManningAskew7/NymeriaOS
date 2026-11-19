@@ -79,7 +79,23 @@ class OAuthProviderDescriptor:
     # Extra query parameters to merge into the authorize URL (e.g. Google's
     # ``access_type=offline`` and ``prompt=consent`` to force a refresh token).
     extra_authorize_params: dict[str, str] = field(default_factory=dict)
-    account_id_strategy: Literal["email", "userinfo_sub"] = "email"
+    # "token_claims": no userinfo endpoint (MCP servers); the account comes from
+    # the token response's ``id_token`` / JWT claims (``core/mcp_oauth.py``).
+    account_id_strategy: Literal["email", "userinfo_sub", "token_claims"] = "email"
+    # Extra form fields on the code exchange and refresh grants (RFC 8707
+    # ``resource`` for MCP servers).
+    extra_token_params: dict[str, str] = field(default_factory=dict)
+    # Client config from a callable instead of env vars: returns
+    # ``{client_id, client_secret, auth_uri}``. Used by runtime descriptors
+    # (``mcp:<server id>``) whose client was registered at install.
+    client_config_resolver: Optional[Callable[[], dict[str, str]]] = None
+    # The endpoints came from a remote server's metadata (pinned at an admin's
+    # approval), so every request to them goes through the egress policy.
+    egress_policy: bool = False
+    # When non-empty, the only redirect URIs the client was registered with:
+    # a sign-in whose redirect is not one of them is refused before the
+    # provider rejects it with a less helpful page.
+    allowed_redirect_uris: tuple[str, ...] = ()
     # Optional callback fired *after* the token is written to the vault
     # (e.g. gmail's MCP credential export). Receives (user_id, account_id)
     # and may return a user-facing message to append to the success result.
@@ -87,6 +103,12 @@ class OAuthProviderDescriptor:
     # Optional callback fired when a user disconnects this provider's account
     # (mirror of post_save_hook for cleanup).
     post_clear_hook: Optional[Callable[[str, Optional[str]], Optional[str]]] = None
+    # Fired after ``post_save_hook`` with ``(user_id, account_id, thread_id,
+    # provider_id)``: the requesting thread is known here, which a per-thread
+    # follow-up (binding an MCP server's tools) needs. May return a message.
+    post_connect_hook: Optional[
+        Callable[[str, str, Optional[str], str], Optional[str]]
+    ] = None
     # Human-readable label for documentation and the modal's scope list.
     notes: str = ""
 
@@ -445,7 +467,15 @@ def get_oauth_provider(provider_id: str | None) -> Optional[OAuthProviderDescrip
     """
     if not provider_id:
         return None
-    descriptor = OAUTH_PROVIDERS.get(provider_id.strip().lower())
+    normalized = provider_id.strip().lower()
+    if normalized.startswith("mcp:"):
+        # Runtime descriptor for a remote MCP server's per-user OAuth, built
+        # from its APPROVED, pinned definition (None when missing, unapproved
+        # or edited on disk), so every OAuth path fails closed alike.
+        from ..core.mcp_oauth import descriptor_for_provider
+
+        return descriptor_for_provider(normalized)
+    descriptor = OAUTH_PROVIDERS.get(normalized)
     return _with_microsoft_tenant(descriptor) if descriptor is not None else None
 
 

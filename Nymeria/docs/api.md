@@ -4742,8 +4742,9 @@ Managed MCP results (`tool_type` `mcp_server`) additionally carry
 `server_id`, `server_name`, and `display_name` (a compact `server / tool`
 label; the `name` stays the clean internal `mcp__server__tool`), and reuse
 `auth_status` as a setup axis mapped from the server's install status
-(`ready` -> `connected`, `needs_config` -> `needs_setup`) with
-`auth_provider` `null` (MCP has no credential provider). These same MCP
+(`ready` -> `connected`, `needs_config` and `needs_auth` -> `needs_setup`)
+with `auth_provider` `null`. This is the server's state, not the caller's: a
+per-user OAuth server reads `connected` for a user who has not signed in yet. These same MCP
 fields appear on `GET /tools/defaults` items and unified-tool responses.
 
 ---
@@ -4969,10 +4970,12 @@ Manage MCP server definitions, install from pasted sources, trigger tool discove
 
 Paste install is now a preview-first flow:
 
-- `POST /mcp-servers/install/preview` parses text without running anything. Accepted text includes Claude Desktop `mcpServers` JSON, bare stdio commands, HTTP/SSE URLs, npm package pages, PyPI package pages, GitHub/GitLab/Bitbucket repository URLs, bundle URLs, and registry ids.
+- `POST /mcp-servers/install/preview` parses text without running anything. Accepted text includes Claude Desktop `mcpServers` JSON, bare stdio commands, Streamable HTTP URLs (the client does not speak the legacy SSE transport), npm package pages, PyPI package pages, GitHub/GitLab/Bitbucket repository URLs, bundle URLs, and registry ids.
 - `POST /mcp-servers/install/preview-upload` accepts a multipart `file` field for `.mcpb`, `.dxt`, or `.zip` bundles and returns the same preview shape.
 - `POST /mcp-servers/install` accepts either `source` or a `preview_token`. Safe package/HTTP installs can run after preview; Git/local-path/bundle installs require `confirmed: true`.
 - `POST /mcp-servers/{server_id}/retry` reruns setup/discovery for a disabled draft or failed server.
+- A remote server that answers `401` with OAuth metadata installs to `install_status: "needs_auth"` (install and retry return `status: "needs_auth"` with a `message` naming the sign-in call): its sign-in endpoints are discovered and pinned, a client is registered, and no tools exist until a user signs in with `request_credential(kind="oauth", provider="mcp:<server id>")` or `/auth`. `install` and `retry` also accept `oauth_client_id` and `oauth_client_secret` (a pre-registered OAuth app, for services without dynamic registration; the secret is vaulted, never stored in the definition) and `credential_scope` (`per_user`, the default, or `shared`); `PUT /mcp-servers/{server_id}` accepts `credential_scope`. Retry, update and discover re-run the OAuth discovery against the live server and re-pin whatever changed (a new client is registered when this instance's redirect URIs changed).
+- For a per-user OAuth server, `discover` and `test` run with the CALLING admin's own sign-in: `discover` answers `409` when that admin has not signed in (nothing is changed), and `test` returns `status: "needs_auth"`.
 
 Failed setup or discovery is not rolled back. Nymeria saves a disabled draft with `install_status`, `last_error`, `missing_config`, and `install_logs` so the frontend can show the failure and retry later. Sensitive install values are encrypted with `NYMERIA_SECRETS_KEY` before being written to disk.
 

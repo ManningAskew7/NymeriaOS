@@ -321,7 +321,7 @@ def test_call_tool_sync_passes_effective_timeout(mcp_manager_instance, monkeypat
     captured = {}
 
     conn = SimpleNamespace(available_tools=["t"], next_request_id=lambda: 1)
-    monkeypatch.setattr(manager, "_get_or_create_connection", lambda cfg: conn)
+    monkeypatch.setattr(manager, "_get_or_create_connection", lambda cfg, **_kw: conn)
 
     def fake_send(c, request, timeout):
         captured["timeout"] = timeout
@@ -332,7 +332,9 @@ def test_call_tool_sync_passes_effective_timeout(mcp_manager_instance, monkeypat
         server_command=sys.executable, server_args=["s.py"], tool_name="t",
         call_timeout_seconds=50,
     )
-    assert manager.call_tool_sync(config, {}) == "ok"
+    result = manager.call_tool_sync(config, {})
+    # Results are fenced as untrusted third-party output (#541).
+    assert "<untrusted_mcp_output>\nok\n</untrusted_mcp_output>" in result
     assert captured["timeout"] == 50
 
 
@@ -373,7 +375,7 @@ async def test_call_tool_cancel_triggers_abort(mcp_manager_instance, monkeypatch
     aborted = []
     monkeypatch.setattr(manager, "_abort_in_flight", lambda cfg: aborted.append(cfg))
 
-    def blocking_call(cfg, params):
+    def blocking_call(cfg, params, principal=None):
         # Runs on the dedicated MCP call pool. Cancelling the task cannot stop
         # this thread; released explicitly so it does not linger post-test.
         started.set()

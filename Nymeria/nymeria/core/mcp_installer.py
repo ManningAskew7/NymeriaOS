@@ -58,7 +58,8 @@ def parse_mcp_source(
     Accepted forms:
       1. Claude-Desktop-style JSON: `{"mcpServers": {"fs": {"command": "npx", "args": [...]}}}`
       2. Bare stdio command string: `npx -y @modelcontextprotocol/server-filesystem /tmp`
-      3. HTTP/SSE URL: `http://localhost:8811/mcp`
+      3. Streamable HTTP URL: `http://localhost:8811/mcp` (the client does not
+         speak the legacy SSE transport)
       4. Registry ID (namespace/name): `io.github.modelcontextprotocol/server-filesystem`
 
     The optional `resolver` is called for registry IDs and must return a ready

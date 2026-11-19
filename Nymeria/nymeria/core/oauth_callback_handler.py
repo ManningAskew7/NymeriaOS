@@ -39,6 +39,7 @@ from .credential_vault import (
     get_credential_vault_repo,
 )
 from .event_bus import publish_autonomous_event
+from .http_policy import HTTPPolicyRedirectLimit, HTTPPolicyViolation, httpx_request_with_policy
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,11 @@ def _fetch_userinfo(
 def _account_id(descriptor: OAuthProviderDescriptor, email: str, sub: Optional[str]) -> str:
     if descriptor.account_id_strategy == "userinfo_sub" and sub:
         return str(sub)
+    if descriptor.account_id_strategy == "token_claims" and (not email or email == "unknown"):
+        # No userinfo endpoint and no email claim: the subject, else one
+        # account per user per server ("default"), so a reconnect replaces
+        # the earlier row instead of piling up "unknown" accounts.
+        return str(sub) if sub else "default"
     safe = (email or "unknown").lower().replace("@", "_at_").replace(".", "_")
     return safe or "unknown"
 
@@ -284,7 +290,12 @@ def finalize_oauth_credential(
     else:
         granted_scopes = list(descriptor.scopes)
 
-    email, name, sub = _fetch_userinfo(descriptor, access_token)
+    if descriptor.account_id_strategy == "token_claims" or not descriptor.userinfo_uri:
+        from .mcp_oauth import identity_from_token_data
+
+        email, name, sub = identity_from_token_data(token_data)
+    else:
+        email, name, sub = _fetch_userinfo(descriptor, access_token)
     account_id = _account_id(descriptor, email, sub)
     _expires_wall, expires_at_iso = _now_plus_seconds_iso(expires_in)
 
@@ -415,6 +426,25 @@ def finalize_oauth_credential(
                 f"Connected, but provider-specific post-save step failed for {descriptor.display_name}."
             )
 
+    if descriptor.post_connect_hook is not None and current.owner_user_id:
+        try:
+            connect_message = descriptor.post_connect_hook(
+                current.owner_user_id,
+                account_id,
+                prompt.thread_id or None,
+                descriptor.provider_id,
+            )
+        except Exception:
+            logger.warning(
+                "OAuth post_connect_hook failed for provider=%s", descriptor.provider_id,
+                exc_info=True,
+            )
+            connect_message = None
+        if connect_message:
+            hook_message = (
+                f"{hook_message}\n{connect_message}" if hook_message else connect_message
+            )
+
     connected_msg = (
         f"Connected {descriptor.display_name} as {email}."
         if email and email != "unknown"
@@ -509,6 +539,19 @@ def fail_oauth_prompt(
 
 
 _TOKEN_EXCHANGE_TIMEOUT_SECONDS = 30.0
+
+
+def _policy_token_post(url: str, data: dict[str, Any]) -> Any:
+    """Code exchange through the egress policy (runtime MCP descriptors)."""
+    response, _chain, _decision = httpx_request_with_policy(
+        "POST",
+        url,
+        data=data,
+        headers={"Accept": "application/json"},
+        timeout=_TOKEN_EXCHANGE_TIMEOUT_SECONDS,
+        follow_redirects=False,
+    )
+    return response
 
 
 def _configured_client_secret(descriptor: OAuthProviderDescriptor) -> str:
@@ -690,10 +733,32 @@ async def handle_auth_code_callback(
         data["client_secret"] = client_secret
     if code_verifier:
         data["code_verifier"] = code_verifier
+    for key, value in descriptor.extra_token_params.items():
+        data.setdefault(key, value)
 
     try:
-        async with httpx.AsyncClient(timeout=_TOKEN_EXCHANGE_TIMEOUT_SECONDS) as client:
-            response = await client.post(descriptor.token_uri, data=data)
+        if descriptor.egress_policy:
+            # Endpoint from a remote server's metadata (pinned at approval):
+            # checked against the egress policy, DNS-pinned, no redirects.
+            response = await asyncio.to_thread(
+                _policy_token_post, descriptor.token_uri, data
+            )
+        else:
+            async with httpx.AsyncClient(timeout=_TOKEN_EXCHANGE_TIMEOUT_SECONDS) as client:
+                response = await client.post(descriptor.token_uri, data=data)
+    except (HTTPPolicyViolation, HTTPPolicyRedirectLimit) as exc:
+        fail_leg(
+            prompt,
+            f"{descriptor.display_name}'s token endpoint is blocked by the egress policy. "
+            + still_open,
+            last_error=str(exc),
+        )
+        return AuthCodeCallbackResult(
+            ok=False,
+            title="Authentication Failed",
+            message="The token endpoint is blocked by this server's egress policy. " + still_open,
+            status_code=502,
+        )
     except httpx.HTTPError as exc:
         fail_leg(
             prompt,

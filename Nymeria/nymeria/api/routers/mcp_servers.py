@@ -1,5 +1,6 @@
 """MCP server management and install routes."""
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from ...core.mcp_tool_names import (
     format_mcp_tool_name,
     registered_mcp_tool_names,
 )
+from ...core.mcp_oauth import MCPAuthRequired, MCPCallPrincipal
 from ...core.mcp_servers import get_mcp_server_registry
 from ...tools.definitions.mcp_schema import MCPServerDefinition
 from ..schemas.mcp_servers import (
@@ -106,6 +108,7 @@ def _attach_mcp_tools_to_thread(
 
 async def _run_mcp_install(
     *,
+    initial_logs: Optional[List[str]] = None,
     defn,
     plan,
     registry,
@@ -119,7 +122,11 @@ async def _run_mcp_install(
     credential_bindings: Dict[str, Any],
     get_agent_fn: Callable[[], Any],
     require_thread_access_fn: Callable[[AuthenticatedUser, str], None],
+    oauth_client_id: str = "",
+    oauth_client_secret: str = "",
+    credential_scope: Optional[str] = None,
 ):
+    from ...core.mcp_oauth import MCPNeedsAuth
     from ...core.mcp_runtime import make_failed_draft, prepare_runtime
     from ...core.mcp_auth_bridge import apply_mcp_auth_presets
 
@@ -140,7 +147,7 @@ async def _run_mcp_install(
             },
         )
 
-    logs: List[str] = []
+    logs: List[str] = list(initial_logs or [])
     defn.install_status = "approved"
     defn.enabled = False
     defn.install_logs = ["Install approved."]
@@ -182,10 +189,30 @@ async def _run_mcp_install(
     defn.missing_config = []
     defn.credential_requirements = plan.credential_requirements
     defn.risk_signals = plan.risk_signals
+    if credential_scope:
+        defn.credential_scope = credential_scope  # type: ignore[assignment]
     registry.save_server(defn)
 
     try:
-        discovered = registry.discover_tools(defn.id)
+        discovered = registry.discover_tools(
+            defn.id,
+            principal=MCPCallPrincipal(user_id=user.id, thread_id=thread_id),
+            oauth_client_id=oauth_client_id,
+            oauth_client_secret=oauth_client_secret,
+            refresh_oauth=True,
+        )
+    except MCPNeedsAuth as e:
+        # Installed up to each user's own sign-in: endpoints pinned, client
+        # registered, no tool list yet. Not a failed draft.
+        return _mcp_install_response(
+            registry=registry,
+            defn=registry.get_server(defn.id) or defn,
+            parsed_summary=plan.parsed_summary,
+            discovered=[],
+            thread_id=thread_id,
+            status="needs_auth",
+            discovery_error=str(e),
+        )
     except Exception as e:
         failed = make_failed_draft(defn, plan, str(e), logs)
         registry.save_server(failed)
@@ -319,7 +346,11 @@ def create_mcp_servers_router(
         discovered = []
         discovery_error = None
         try:
-            discovered = registry.discover_tools(request.id)
+            discovered = registry.discover_tools(
+                request.id, principal=MCPCallPrincipal(user_id=user.id, thread_id=thread_id)
+            )
+        except MCPAuthRequired as e:
+            discovery_error = str(e)
         except Exception as e:
             discovery_error = str(e)
             defn.install_status = "failed"
@@ -385,6 +416,14 @@ def create_mcp_servers_router(
     ):
         """Update an MCP server config. Admin-only — re-discovers tools after update."""
         registry = get_mcp_server_registry()
+        if not registry.get_server(server_id):
+            raise HTTPException(404, detail=f"MCP server '{server_id}' not found")
+        # Re-pin OAuth BEFORE the save below re-stamps the approval, so an
+        # on-disk edit of the sign-in setup is rebuilt or refused, never approved.
+        try:
+            await asyncio.to_thread(registry.repin_oauth, server_id)
+        except RuntimeError as e:
+            raise HTTPException(409, detail=str(e)) from e
         defn = registry.get_server(server_id)
         if not defn:
             raise HTTPException(404, detail=f"MCP server '{server_id}' not found")
@@ -410,7 +449,13 @@ def create_mcp_servers_router(
         discovered = []
         discovery_error = None
         try:
-            discovered = registry.discover_tools(server_id)
+            discovered = registry.discover_tools(
+                server_id,
+                principal=MCPCallPrincipal(user_id=user.id),
+                refresh_oauth=True,
+            )
+        except MCPAuthRequired as e:
+            discovery_error = str(e)
         except Exception as e:
             discovery_error = str(e)
             defn.install_status = "failed"
@@ -463,7 +508,15 @@ def create_mcp_servers_router(
             raise HTTPException(404, detail=f"MCP server '{server_id}' not found")
 
         try:
-            discovered = registry.discover_tools(server_id)
+            discovered = registry.discover_tools(
+                server_id,
+                principal=MCPCallPrincipal(user_id=user.id),
+                refresh_oauth=True,
+            )
+        except MCPAuthRequired as e:
+            # Not a server failure: this admin has not signed in to a per-user
+            # OAuth server (or it was just found to need one).
+            raise HTTPException(409, detail=str(e)) from e
         except Exception as e:
             defn = registry.get_server(server_id)
             if defn:
@@ -499,7 +552,9 @@ def create_mcp_servers_router(
         if not registry.get_server(server_id):
             raise HTTPException(404, detail=f"MCP server '{server_id}' not found")
 
-        result = registry.test_connection(server_id)
+        result = registry.test_connection(
+            server_id, principal=MCPCallPrincipal(user_id=user.id)
+        )
         return result
 
     @router.post("/mcp-servers/install/preview")
@@ -648,6 +703,9 @@ def create_mcp_servers_router(
             credential_bindings=request.credential_bindings,
             get_agent_fn=get_agent_fn,
             require_thread_access_fn=require_thread_access_fn,
+            oauth_client_id=request.oauth_client_id,
+            oauth_client_secret=request.oauth_client_secret,
+            credential_scope=request.credential_scope,
         )
         if request.preview_token:
             consume_preview(request.preview_token)
@@ -670,7 +728,15 @@ def create_mcp_servers_router(
             raise HTTPException(400, detail="MCP server has no install plan to retry")
 
         plan = MCPInstallPlan.from_dict(defn.install_plan)
+        # Re-pin OAuth BEFORE _run_mcp_install saves (a save re-stamps the
+        # approval); an on-disk edit is rebuilt or refused, never approved.
+        try:
+            oauth_note = await asyncio.to_thread(registry.repin_oauth, server_id)
+        except RuntimeError as e:
+            raise HTTPException(409, detail=str(e)) from e
+        defn = registry.get_server(server_id) or defn
         return await _run_mcp_install(
+            initial_logs=[oauth_note] if oauth_note else None,
             defn=defn,
             plan=plan,
             registry=registry,
@@ -684,6 +750,9 @@ def create_mcp_servers_router(
             credential_bindings=request.credential_bindings,
             get_agent_fn=get_agent_fn,
             require_thread_access_fn=require_thread_access_fn,
+            oauth_client_id=request.oauth_client_id,
+            oauth_client_secret=request.oauth_client_secret,
+            credential_scope=request.credential_scope,
         )
 
     return router

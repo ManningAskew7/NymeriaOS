@@ -1242,6 +1242,7 @@ def create_api_app(
     _register_workflow_approval_sweep_lifecycle(app)
     _register_hook_approval_sweep_lifecycle(app)
     _register_fallback_approval_sweep_lifecycle(app)
+    _register_mcp_install_approval_sweep_lifecycle(app)
 
     # Nudge a thread whose request to another thread got no reply, and expire
     # stale requests (backlog #357). Unconditional for the same reason: the
@@ -1724,6 +1725,36 @@ def _register_fallback_approval_sweep_lifecycle(app: FastAPI) -> None:
         startup_delay_seconds=180,
         start_log="Fallback approval sweep task started",
         error_label="Fallback approval sweep",
+    )
+
+
+def _register_mcp_install_approval_sweep_lifecycle(app: FastAPI) -> None:
+    """Purge expired risky-MCP-install approval records (hygiene only).
+
+    The in-process map is the authority and a token expires in-band; this
+    sweep only removes record files left past their expiry (an approval never
+    redeemed, or a process that restarted while one was pending).
+    """
+
+    async def _run_pass() -> None:
+        import asyncio as _asyncio
+
+        from ..core.mcp_install_approval import sweep_stale_records
+
+        removed = await _asyncio.to_thread(sweep_stale_records)
+        if removed:
+            logger.info("MCP install approval sweep removed %d stale record(s)", removed)
+
+    from ..core.workflows.approvals import APPROVAL_SWEEP_INTERVAL_SECONDS
+
+    _register_periodic_task(
+        app,
+        state_prefix="mcp_install_approval_sweep",
+        run_pass=_run_pass,
+        interval_seconds=APPROVAL_SWEEP_INTERVAL_SECONDS,
+        startup_delay_seconds=180,
+        start_log="MCP install approval sweep task started",
+        error_label="MCP install approval sweep",
     )
 
 

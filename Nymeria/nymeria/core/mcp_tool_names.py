@@ -100,14 +100,18 @@ def format_mcp_tool_name(server_id: str, tool_name: str) -> str:
 
 # Map an MCP server's install status onto the shared credential-axis
 # vocabulary (connected / pending / needs_setup / optional) that the tool
-# surfaces already render. MCP has no credential provider; its "auth" is
-# really "is the server configured and reachable", so a server missing
-# required config reads as needs_setup and a live one as connected. Statuses
-# absent here (draft/preparing/disabled/approved) contribute no axis signal.
+# surfaces already render. This is the SERVER's state, not a user's: its
+# "auth" is "is the server configured and reachable", so a server missing
+# required config, or a per-user OAuth server nobody has signed in to yet
+# (needs_auth), reads as needs_setup and a live one as connected. Whether the
+# CALLING user has their own sign-in to a per-user OAuth server is not shown
+# here (backlog #547). Statuses absent here (draft/preparing/disabled/
+# approved) contribute no axis signal.
 _MCP_INSTALL_STATUS_AUTH = {
     "ready": "connected",
     "discovering": "connected",
     "needs_config": "needs_setup",
+    "needs_auth": "needs_setup",
     "failed": "needs_setup",
 }
 

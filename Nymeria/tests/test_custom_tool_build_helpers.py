@@ -185,9 +185,15 @@ def test_build_http_transport_mcp_without_a_url_is_refused():
 
 def test_client_field_list_covers_the_core_model_except_the_ciphertext():
     """The drift #124 was: a core field the REST model could not express. The
-    pin: every core field is client-settable except the server-owned
-    ciphertext, and the REST model declares exactly those."""
-    assert set(MCPToolConfig.model_fields) - set(MCP_CLIENT_FIELDS) == {"encrypted_env_vars"}
+    pin: every core field is client-settable except the server-owned ones
+    (the ciphertext, and ``oauth``, which the MCP registry sets from an
+    approved server's pinned sign-in setup; a client-set flag would let a
+    custom tool claim a per-user OAuth server, backlog #552), and the REST
+    model declares exactly those."""
+    assert set(MCPToolConfig.model_fields) - set(MCP_CLIENT_FIELDS) == {
+        "encrypted_env_vars",
+        "oauth",
+    }
     assert set(MCPToolConfigModel.model_fields) == set(MCP_CLIENT_FIELDS)
 
 
