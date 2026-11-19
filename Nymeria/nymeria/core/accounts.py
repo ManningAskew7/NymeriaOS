@@ -1066,14 +1066,28 @@ def _row_to_user(row: sqlite3.Row) -> UserRecord:
 # ---------------------------------------------------------------------------
 # Backward-compatible re-exports from chat_bindings (same DB, separate repo)
 # ---------------------------------------------------------------------------
-from .chat_bindings import (  # noqa: E402, F401
-    BindCodeInvalid,
-    BindCodeKind,
-    BindingAlreadyExists,
-    BotAlreadyRegistered,
-    ThreadPlatformBinding,
-    BindCodeClaim,
-    UserTelegramBot,
-    ChatBindingsRepo,
-    generate_bind_code,
+# Resolved on first access (PEP 562), never at import: ``chat_bindings``
+# imports this module, so an eager import here made ``chat_bindings``
+# unimportable whenever it loaded first. The Docker worker loads it first,
+# and the owner-alert route check there failed silently (2026-11-19).
+_CHAT_BINDINGS_EXPORTS = frozenset(
+    {
+        "BindCodeInvalid",
+        "BindCodeKind",
+        "BindingAlreadyExists",
+        "BotAlreadyRegistered",
+        "ThreadPlatformBinding",
+        "BindCodeClaim",
+        "UserTelegramBot",
+        "ChatBindingsRepo",
+        "generate_bind_code",
+    }
 )
+
+
+def __getattr__(name: str):
+    if name in _CHAT_BINDINGS_EXPORTS:
+        from . import chat_bindings
+
+        return getattr(chat_bindings, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

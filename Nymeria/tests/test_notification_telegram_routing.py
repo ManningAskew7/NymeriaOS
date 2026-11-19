@@ -439,3 +439,49 @@ def test_owner_alert_from_an_unbound_thread_reaches_the_owners_chat(
     [row] = store.get_all("owner")
     assert row.delivered_to == ["telegram-default"]
     assert row.errors in ({}, None)
+
+
+# -- the worker's cold import order ------------------------------------------
+
+
+def test_route_check_works_when_nothing_imported_accounts_first(tmp_path):
+    """The Docker worker never imports ``core.accounts`` before the route
+    check does, and ``accounts`` re-exported ``chat_bindings`` names at its
+    bottom: importing ``chat_bindings`` first raised a circular ImportError,
+    which the never-raise guard turned into "no route" (measured live on the
+    worker, 2026-11-19, after the first fix shipped). Every in-process test
+    imports ``accounts`` first, so only a fresh interpreter sees the order."""
+    import os
+    import subprocess
+
+    from nymeria.core.accounts import AccountsRepo
+
+    data = tmp_path / "data"
+    data.mkdir()
+    db = data / "accounts.db"
+    AccountsRepo(db).create_user("owner", "owner@test.com", "Owner")
+    ChatBindingsRepo(db).create_thread_binding(
+        thread_id="useragent", provider="telegram",
+        platform_chat_id="111", user_id="owner",
+    )
+    code = (
+        "import sys\n"
+        "from nymeria.core.notification_dispatch import thread_has_telegram_route\n"
+        "print('PRELOADED:', 'nymeria.core.accounts' in sys.modules)\n"
+        "print('ROUTE:', thread_has_telegram_route('useragent'))\n"
+    )
+    env = dict(os.environ)
+    env["NYMERIA_PROJECT_ROOT"] = str(tmp_path)
+    env["NYMERIA_DATA_DIR"] = str(data)
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "PRELOADED: False" in result.stdout, result.stdout
+    assert "ROUTE: True" in result.stdout, result.stdout + result.stderr
