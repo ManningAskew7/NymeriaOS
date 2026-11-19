@@ -899,3 +899,108 @@ def test_rest_retry_and_put_answer_409_on_an_untrusted_setup_without_dcr(
     assert get_oauth_provider(f"mcp:{defn.id}") is None
     assert len(auth.registrations) == 1
     assert env.net.calls_to(EVIL_TOKEN) == []
+
+
+# ---------------------------------------------------------------------------
+# L: a service that accepts only localhost redirects (Fyxer, found live
+# 2026-11-20): register localhost-only, sign in through paste-back
+# ---------------------------------------------------------------------------
+
+
+def _local_only_world(env):
+    mcp = FakeMCPServer(env.net, tokens={})
+    auth = FakeAuthServer(env.net, mcp=mcp, local_redirects_only=True)
+    return mcp, auth
+
+
+def test_a_service_refusing_the_public_callback_gets_a_localhost_only_client(env):
+    """Given registration answers 400 to the public callback, the install
+    registers again with the localhost callback alone, pins exactly that,
+    and the needs_auth text names the paste-back step."""
+    _mcp, auth = _local_only_world(env)
+
+    text = manage("install", source=MCP_URL, name="Notes")
+
+    assert "[needs_auth]" in text, text
+    assert "localhost sign-in address" in text
+    assert [r["redirect_uris"] for r in auth.registrations] == [
+        [PUBLIC_CALLBACK, LOCAL_CALLBACK],
+        [LOCAL_CALLBACK],
+    ]
+    stored = _from_disk(env, "notes")
+    assert stored.install_status == "needs_auth"
+    assert stored.auth.client_id == "dcr-client-2"
+    assert stored.auth.redirect_uris == [LOCAL_CALLBACK]
+    assert mcp_execution_gate(stored) is None
+
+
+def test_a_registration_refused_for_every_callback_is_a_draft(env):
+    """Given registration refuses the localhost callback too, nothing is
+    pinned: the install is a disabled draft naming the refusal."""
+    mcp = FakeMCPServer(env.net, tokens={})
+    auth = FakeAuthServer(env.net, mcp=mcp)
+    env.net.route(
+        "POST",
+        REGISTER,
+        lambda call: (
+            auth.registrations.append(call["json"]),
+            response(400, json_body={"message": "registration closed"}, method="POST", url=REGISTER),
+        )[1],
+    )
+
+    text = manage("install", source=MCP_URL, name="Notes")
+
+    assert "[needs_auth]" not in text
+    assert "registration closed" in text
+    assert len(auth.registrations) == 2
+    stored = _from_disk(env, "notes")
+    assert stored.auth is None
+    assert stored.enabled is False
+
+
+def test_sign_in_on_a_localhost_only_client_uses_the_localhost_callback(env):
+    """Given the client is registered with the localhost callback only and the
+    instance HAS a public URL, a sign-in uses the localhost callback (never
+    the public one the service refused), so the flow is paste-back."""
+    from urllib.parse import parse_qs, urlparse
+
+    from nymeria.core.credential_requests import is_paste_back
+    from nymeria.core.oauth_start import OAuthStartResult, start_oauth_flow
+
+    _local_only_world(env)
+    manage("install", source=MCP_URL, name="Notes")
+    assert env.settings.nymeria_public_url
+
+    started = asyncio.run(
+        start_oauth_flow(
+            provider_id="mcp:notes",
+            flow_override=None,
+            use_localhost=False,
+            prompt_id="p-local",
+            public_url=env.settings.nymeria_public_url,
+            api_port=8000,
+        )
+    )
+
+    assert isinstance(started, OAuthStartResult), started
+    qs = parse_qs(urlparse(started.event_extras["auth_url"]).query)
+    assert qs["redirect_uri"] == [LOCAL_CALLBACK]
+    assert qs["client_id"] == ["dcr-client-2"]
+    assert is_paste_back(started.prompt_state)
+
+
+@pytest.mark.parametrize("action", ["retry", "discover"])
+def test_a_localhost_only_client_is_current_and_not_registered_again(env, action):
+    """Given a localhost-only client and an unchanged localhost callback, a
+    retry or rediscover registers nothing (the public callback the service
+    refused is not "missing"), even after the public URL moved."""
+    _local_only_world(env)
+    manage("install", source=MCP_URL, name="Notes")
+    before = _from_disk(env, "notes").auth.model_dump()
+    registrations_before = len(env.net.calls_to(REGISTER))
+    env.settings.nymeria_public_url = NEW_PUBLIC
+
+    manage(action, server_id="notes")
+
+    assert len(env.net.calls_to(REGISTER)) == registrations_before
+    assert _from_disk(env, "notes").auth.model_dump() == before

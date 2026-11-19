@@ -372,6 +372,19 @@ async def start_oauth_flow(
         and descriptor.allowed_redirect_uris
         and redirect_uri not in descriptor.allowed_redirect_uris
     ):
+        # A client registered with the localhost callback only (the service
+        # refused the public one): use it; a remote user then hands the
+        # landing address back (paste-back). Built without the public URL,
+        # which _build_redirect_uri otherwise prefers even for use_localhost.
+        local = _build_redirect_uri(None, api_port, True)
+        if local in descriptor.allowed_redirect_uris:
+            redirect_uri = local
+
+    if (
+        flow == "auth_code"
+        and descriptor.allowed_redirect_uris
+        and redirect_uri not in descriptor.allowed_redirect_uris
+    ):
         return OAuthStartError(
             status="redirect_not_registered",
             message=(
@@ -379,8 +392,8 @@ async def start_oauth_flow(
                 f"{descriptor.display_name}'s OAuth client was registered with "
                 f"({', '.join(descriptor.allowed_redirect_uris)}). The public URL "
                 "probably changed since install: an admin re-runs the server's "
-                "install (manage_mcp retry) to register again, or retry with "
-                "use_localhost=True if the localhost address is registered."
+                "install (manage_mcp retry), which registers this instance's "
+                "current addresses."
             ),
         )
 

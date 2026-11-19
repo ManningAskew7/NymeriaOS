@@ -83,15 +83,24 @@ class MCPNeedsAuth(MCPAuthRequired):
     install is done up to the user's own sign-in, which ``str(exc)`` names."""
 
 
-def needs_auth_message(server_id: str, server_name: str, issuer: str) -> str:
+def needs_auth_message(
+    server_id: str, server_name: str, issuer: str, *, localhost_only: bool = False
+) -> str:
     name = server_name or server_id
+    paste_back = (
+        " This service accepts only a localhost sign-in address: the sign-in page "
+        "redirects to localhost, which will not load in a remote browser, and the "
+        "user sends that address back as the request explains (paste-back)."
+        if localhost_only
+        else ""
+    )
     return (
         f"[needs_auth] MCP server '{server_id}' is installed and requires each user to "
         f"sign in with their own {name} account (OAuth, authorization server {issuer}). "
         "Its tools appear after the first sign-in. Next step: "
         f'request_credential(kind="oauth", provider="{provider_id_for(server_id)}", '
         f'display_name="{name}") (credential-management kit); when the user has signed '
-        "in, the tools are listed and bound to the requesting thread."
+        "in, the tools are listed and bound to the requesting thread." + paste_back
     )
 
 
@@ -501,6 +510,47 @@ def register_client(registration_endpoint: str, redirect_uris: list[str]) -> str
     return client_id
 
 
+def _is_localhost_uri(uri: str) -> bool:
+    return str(uri).startswith("http://localhost")
+
+
+def register_client_for_instance(
+    registration_endpoint: str, redirect_uris: list[str]
+) -> tuple[str, list[str]]:
+    """Register with every callback; if the server refuses them (HTTP 400),
+    register again with the localhost callback alone.
+
+    Some services (Fyxer) accept only pre-approved, localhost or Raycast
+    redirect URIs from dynamic registration. A localhost-only client still
+    works for a remote user: the sign-in redirects to localhost and the user
+    hands the landing address back (paste-back, ``core/credential_requests.py``).
+    Returns ``(client_id, the redirect URIs actually registered)``.
+    """
+    try:
+        return register_client(registration_endpoint, redirect_uris), list(redirect_uris)
+    except MCPOAuthSetupError as exc:
+        local_only = [u for u in redirect_uris if _is_localhost_uri(u)]
+        if "(HTTP 400)" not in str(exc) or not local_only or local_only == list(redirect_uris):
+            raise
+        logger.info(
+            "MCP OAuth: %s refused the public callback; registering the localhost one only",
+            registration_endpoint,
+        )
+        return register_client(registration_endpoint, local_only), local_only
+
+
+def _redirects_current(registered: list[str], instance: list[str]) -> bool:
+    """Is a client registered with ``registered`` still right for this instance?
+
+    True when it carries every current callback, or exactly the current
+    localhost one (a service that refused the public callback)."""
+    have = set(registered or [])
+    if have == set(instance):
+        return True
+    local = {u for u in instance if _is_localhost_uri(u)}
+    return bool(local) and have == local
+
+
 def prepare_server_oauth(
     server_url: str,
     www_authenticate: Optional[str],
@@ -524,7 +574,9 @@ def prepare_server_oauth(
         final_client_id = client_id.strip()
     elif found["registration_endpoint"]:
         registration = "dcr"
-        final_client_id = register_client(found["registration_endpoint"], redirect_uris)
+        final_client_id, redirect_uris = register_client_for_instance(
+            found["registration_endpoint"], redirect_uris
+        )
     else:
         raise MCPOAuthSetupError(
             f"The authorization server {found['issuer']} offers no dynamic client "
@@ -617,6 +669,9 @@ def refresh_pinned_oauth(
                 "offers no dynamic client registration to replace it; reinstall the "
                 "server from Settings > MCP with its client id."
             )
+        fresh_id, accepted = register_client_for_instance(
+            found["registration_endpoint"], redirect_uris
+        )
         rebuilt = MCPOAuthConfig(
             resource=found["resource"],
             issuer=found["issuer"],
@@ -625,16 +680,16 @@ def refresh_pinned_oauth(
             registration_endpoint=found["registration_endpoint"],
             scopes=found["scopes"],
             registration="dcr",
-            client_id=register_client(found["registration_endpoint"], redirect_uris),
+            client_id=fresh_id,
             client_secret_ref="",
-            redirect_uris=redirect_uris,
+            redirect_uris=accepted,
         )
         return rebuilt, (
             "sign-in setup rebuilt from the live server and a new client registered "
             "(the stored one did not match its approval); users sign in again"
         )
     endpoints_same = all(found[f] == getattr(current, f) for f in _PINNED_FIELDS)
-    redirects_same = set(redirect_uris) == set(current.redirect_uris or [])
+    redirects_same = _redirects_current(list(current.redirect_uris or []), redirect_uris)
     if endpoints_same and redirects_same:
         if list(found["scopes"]) != list(current.scopes):
             updated = current.model_copy(update={"scopes": list(found["scopes"])})
@@ -649,7 +704,9 @@ def refresh_pinned_oauth(
                 f"service to allow: {', '.join(redirect_uris)}"
             )
     elif found["registration_endpoint"]:
-        client_id = register_client(found["registration_endpoint"], redirect_uris)
+        client_id, redirect_uris = register_client_for_instance(
+            found["registration_endpoint"], redirect_uris
+        )
         note = "sign-in endpoints re-pinned and a new client registered; users sign in again"
     else:
         raise MCPOAuthSetupError(
@@ -1122,6 +1179,7 @@ __all__ = [
     "record_step_up_scopes",
     "probe_www_authenticate",
     "redirect_uris_for_instance",
+    "register_client_for_instance",
     "refresh_pinned_oauth",
     "register_client",
     "server_id_from_provider",

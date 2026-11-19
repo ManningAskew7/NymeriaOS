@@ -3397,7 +3397,12 @@ policy. It then registers a client: an admin-supplied pre-registered client
 (`oauth_client_id` / `oauth_client_secret` on the install; GitHub and Asana
 need one), else dynamic client registration (RFC 7591) as a public PKCE
 client with this instance's two OAuth callbacks (the `NYMERIA_PUBLIC_URL` one
-and the localhost one). The endpoints and client are PINNED into the
+and the localhost one). A service whose registration refuses the public
+callback with HTTP 400 (Fyxer accepts only pre-approved, localhost or Raycast
+redirect URIs; found live 2026-11-20) is registered again with the localhost
+callback alone; its sign-ins then always use that callback, and a remote user
+finishes them with the paste-back step (`/auth set <code> <address>`). The
+endpoints and client are PINNED into the
 definition's `auth` block and covered by the execution approval hash, so a
 raw edit of any of them leaves the server inert. The server is saved
 `needs_auth` with no tool list.

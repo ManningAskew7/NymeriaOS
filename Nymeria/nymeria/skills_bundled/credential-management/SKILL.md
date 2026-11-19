@@ -168,11 +168,12 @@ request_credential(
 )
 ```
 - Browser sign-in only (`auth_code`; no `device_code`). It needs NYMERIA_PUBLIC_URL or `use_localhost=True`, as above.
+- Some services (Fyxer) accept only a localhost sign-in address; the install result says so. Their sign-in always redirects to localhost, even on an instance with a public URL: a remote user approves, lands on a page that does not load, and sends that page's full address back with the `command_line` from the result. Tell the user this up front so the dead page does not look like a failure.
 - Credentials are per user: the tokens are stored for the user who signed in and used only for that user's calls. Another user who wants the server connects their own account. Never offer one user's connection to another.
 - When the first user signs in, the server's tools are listed and bound to the requesting thread; you are woken with a message naming them. Later users just get connected.
 - Do NOT pass `bind_target` for these: the token is not a header value and needs no binding.
 - An MCP tool that answers "You have not connected ... yet" or "needs permissions your sign-in did not grant" names this same call: make it (the user signs in again), then retry the tool.
-- `redirect_not_registered`: the instance's public URL changed since install. An admin re-runs the server's install (`manage_mcp(action="retry")`), or retry with `use_localhost=True`.
+- `redirect_not_registered`: the instance's addresses changed since install. An admin re-runs the server's install (`manage_mcp(action="retry")`), which registers the current ones.
 
 ### Auto-Binding with `bind_target`
 To automatically bind the credential to a target when the user saves:

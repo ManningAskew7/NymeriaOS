@@ -262,8 +262,12 @@ class FakeAuthServer:
         prm: Optional[dict] = None,
         meta: Optional[dict] = None,
         registration: bool = True,
+        local_redirects_only: bool = False,
     ) -> None:
         self.net = net
+        # Fyxer's shape: dynamic registration refuses any redirect URI that is
+        # not pre-approved, localhost or Raycast, with HTTP 400.
+        self.local_redirects_only = local_redirects_only
         self.mcp = mcp
         self.prm = prm if prm is not None else {
             "resource": MCP_URL,
@@ -298,6 +302,18 @@ class FakeAuthServer:
 
     def _register(self, call: dict) -> httpx.Response:
         self.registrations.append(call["json"])
+        uris = (call["json"] or {}).get("redirect_uris") or []
+        if self.local_redirects_only and any(not u.startswith("http://localhost") for u in uris):
+            bad = ", ".join(u for u in uris if not u.startswith("http://localhost"))
+            return response(
+                400,
+                json_body={
+                    "message": f"Invalid redirect_uris: {bad}. Only pre-approved URIs, "
+                    "localhost, or Raycast URIs are allowed."
+                },
+                method="POST",
+                url=REGISTER,
+            )
         # A fresh id per registration, so a re-registration is observable.
         client_id = f"dcr-client-{len(self.registrations)}"
         return response(201, json_body={"client_id": client_id}, method="POST", url=REGISTER)

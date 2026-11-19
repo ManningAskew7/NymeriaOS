@@ -622,7 +622,13 @@ class MCPServerRegistry:
             self.save_server(current)
             name = current.name
         logger.info("MCP server %s requires per-user OAuth (issuer %s)", server_id, auth.issuer)
-        raise MCPNeedsAuth(needs_auth_message(server_id, name, auth.issuer), server_id=server_id)
+        localhost_only = bool(auth.redirect_uris) and all(
+            str(u).startswith("http://localhost") for u in auth.redirect_uris
+        )
+        raise MCPNeedsAuth(
+            needs_auth_message(server_id, name, auth.issuer, localhost_only=localhost_only),
+            server_id=server_id,
+        )
 
     def test_connection(
         self, server_id: str, *, principal: Optional[MCPCallPrincipal] = None

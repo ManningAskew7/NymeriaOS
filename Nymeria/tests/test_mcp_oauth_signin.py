@@ -121,17 +121,27 @@ def test_start_omits_scope_when_none_is_pinned(env):
 
 
 def test_start_refuses_a_redirect_the_client_was_not_registered_with(env):
-    save_oauth_server(env.registry, auth=oauth_config(redirect_uris=[LOCAL_CALLBACK]))
+    # Registered under an old public URL only: neither the current public
+    # callback nor the localhost one is registered, so the start refuses.
+    old_callback = "https://old.example.test/connect/credentials/oauth/callback"
+    save_oauth_server(env.registry, auth=oauth_config(redirect_uris=[old_callback]))
 
     refused = _start()
     assert isinstance(refused, OAuthStartError)
     assert refused.status == "redirect_not_registered"
     assert PUBLIC_CALLBACK in refused.message
+    assert "manage_mcp retry" in refused.message
 
-    # The localhost callback it WAS registered with still works.
-    local = _start(public_url=None, use_localhost=True)
-    assert isinstance(local, OAuthStartResult), local
-    assert _query(local.event_extras["auth_url"])["redirect_uri"] == [LOCAL_CALLBACK]
+
+def test_start_on_a_localhost_only_client_switches_to_the_localhost_callback(env):
+    # A service that refused the public callback at registration (Fyxer):
+    # the start uses the registered localhost callback even though this
+    # instance has a public URL, never the refused public one.
+    save_oauth_server(env.registry, auth=oauth_config(redirect_uris=[LOCAL_CALLBACK]))
+
+    started = _start()
+    assert isinstance(started, OAuthStartResult), started
+    assert _query(started.event_extras["auth_url"])["redirect_uri"] == [LOCAL_CALLBACK]
 
 
 def test_start_with_an_empty_registered_list_does_not_refuse(env):
