@@ -105,6 +105,16 @@ BASELINE_ACTORS_CAP = 5000
 #: Burst counters tracked at once; past this, counters idle for a window go.
 BURST_KEYS_CAP = 5000
 
+#: Non-interactive sign-in failures worth a line: attack-shaped Entra error
+#: codes (bad password, locked or malicious IP, disabled or unknown account,
+#: bad domain, blocked by Conditional Access or security defaults). Every
+#: other non-interactive failure is a token refresh, an MFA prompt or an
+#: expiry: thousands a day, so they are dropped before enrichment and never
+#: feed a failed-login burst.
+NONINTERACTIVE_ATTACK_CODES = frozenset(
+    {"50126", "50053", "50057", "50034", "50128", "53003", "530032"}
+)
+
 PAUSE_FILE = "paused"
 BASELINE_FILE = "baseline.json"
 
@@ -175,6 +185,7 @@ class SecurityBotConfig:
     timezone_name: str = "UTC"
     business_hours: str = "mon-fri 07:00-19:00"
     allowlist_accounts: str = ""
+    home_countries: str = ""
     learning_days: int = 7
     burst_destructive_count: int = 50
     burst_failed_login_count: int = 5
@@ -355,10 +366,15 @@ class Enricher:
 
         if actor and not allowlisted and event.source in {"dsm", "entra_signin", "syslog"}:
             learn = not _is_failure(event)
+            # A non-interactive sign-in teaches only its country. It is spooled
+            # only when its country is new or foreign, so a token replayed from
+            # a domestic address is dropped; learning that address would hide
+            # the attacker's later interactive sign-in from it.
+            learn_address = learn and event.detail.get("signin_type") != "nonInteractiveUser"
             learning = self.learning(now)
-            new_host = self._first_seen(actor, "hosts", normalize_device(event.host), learn=learn, now=now)
-            new_subnet = self._first_seen(actor, "subnets", _subnet(event.ip), learn=learn, now=now)
-            new_ip = self._first_seen(actor, "ips", event.ip, learn=learn, now=now)
+            new_host = self._first_seen(actor, "hosts", normalize_device(event.host), learn=learn_address, now=now)
+            new_subnet = self._first_seen(actor, "subnets", _subnet(event.ip), learn=learn_address, now=now)
+            new_ip = self._first_seen(actor, "ips", event.ip, learn=learn_address, now=now)
             country = (event.detail.get("country") or "").strip().upper()
             new_country = self._first_seen(actor, "countries", country, learn=learn, now=now)
             if not learning:
@@ -754,7 +770,7 @@ class SecurityLogBot:
             user_id=config.user_id,
             sources=config.graph_sources,
             cursors=cursors if isinstance(cursors, dict) else {},
-            on_events=self.ingest_now,
+            on_events=self.ingest_graph,
             save_cursors=self._save_cursors,
             poll_seconds=config.graph_poll_seconds,
             lookback_minutes=config.graph_lookback_minutes,
@@ -764,8 +780,15 @@ class SecurityLogBot:
         self._syslog_seen = bool(self.spool.state.get("syslog_seen"))
         self._reported_rate_drops = 0
         self.inbox_dropped = 0
+        self.home_countries = {
+            c.strip().upper() for c in (config.home_countries or "").split(",") if c.strip()
+        }
         self.housekeeping_errors: list[str] = []
         self._hk_last = {"health": float("-inf"), "save": float("-inf"), "prune": float("-inf")}
+        # Events a keep filter passed in a batch whose spool write failed:
+        # the baseline has already learned from them, so on the re-fetch the
+        # filter could drop what it kept; these keys keep the first verdict.
+        self._kept_unwritten: dict[str, None] = {}
 
     # -- ingest ------------------------------------------------------------
 
@@ -805,15 +828,72 @@ class SecurityLogBot:
                 self.inbox_dropped += overflow
             raise
 
-    def ingest_now(self, events: list[SecurityEvent]) -> list[SecurityEvent]:
-        """Enrich, spool (fsynced), and wake the pulse for anything urgent."""
+    def ingest_graph(self, events: list[SecurityEvent]) -> list[SecurityEvent]:
+        """Graph events, with the high-volume non-interactive sign-ins filtered.
+
+        Non-interactive sign-ins run to thousands an hour. A failure is kept
+        only for an attack-shaped error code, and the rest are dropped BEFORE
+        enrichment (they must not feed failed-login bursts). A success is
+        enriched first, so the baseline learns its address and country, and
+        kept only when its country is new for the account or outside
+        ``home_countries``: a stolen token replayed from abroad shows here.
+        """
+        candidates = [
+            e
+            for e in events
+            if not (
+                e.detail.get("signin_type") == "nonInteractiveUser"
+                and _is_failure(e)
+                and e.detail.get("error_code") not in NONINTERACTIVE_ATTACK_CODES
+            )
+        ]
+        return self.ingest_now(candidates, keep=self._keep_noninteractive_success)
+
+    def _keep_noninteractive_success(self, event: SecurityEvent) -> bool:
+        if event.detail.get("signin_type") != "nonInteractiveUser" or _is_failure(event):
+            return True
+        if "first-seen-country" in event.tags:
+            return True
+        country = (event.detail.get("country") or "").strip().upper()
+        return bool(country and self.home_countries and country not in self.home_countries)
+
+    def ingest_now(
+        self,
+        events: list[SecurityEvent],
+        *,
+        keep: Optional[Callable[[SecurityEvent], bool]] = None,
+    ) -> list[SecurityEvent]:
+        """Enrich, spool (fsynced), and wake the pulse for anything urgent.
+
+        ``keep``, when given, decides after enrichment whether an event is
+        spooled; one it rejects has still taught the baseline. A kept event
+        whose spool write fails stays kept when the batch is fetched again.
+        """
         now = self._wall()
         enriched: list[SecurityEvent] = []
+        kept_keys: list[str] = []
         for event in events:
             extra = self.enricher.enrich(event, now=now)
-            enriched.append(event)
+            if keep is None:
+                enriched.append(event)
+            else:
+                key = f"{event.source}:{event.source_id}" if event.source_id else ""
+                if (key and key in self._kept_unwritten) or keep(event):
+                    enriched.append(event)
+                    if key:
+                        kept_keys.append(key)
             enriched.extend(extra)
-        accepted = self.spool.append(enriched)
+        try:
+            accepted = self.spool.append(enriched)
+        except Exception:
+            for key in kept_keys:
+                self._kept_unwritten[key] = None
+            overflow = len(self._kept_unwritten) - INBOX_RETRY_CAP
+            for key in list(self._kept_unwritten)[: max(overflow, 0)]:
+                del self._kept_unwritten[key]
+            raise
+        for key in kept_keys:
+            self._kept_unwritten.pop(key, None)
         if any(e.priority == PRIORITY_HIGH for e in accepted):
             self._urgent = True
             self._wake.set()
@@ -1253,6 +1333,7 @@ def build_config(settings: Any) -> SecurityBotConfig:
         timezone_name=settings.security_bot_timezone or os.environ.get("TZ") or "UTC",
         business_hours=settings.security_bot_business_hours or "mon-fri 07:00-19:00",
         allowlist_accounts=settings.security_bot_allowlist_accounts or "",
+        home_countries=settings.security_bot_home_countries or "",
         learning_days=settings.security_bot_learning_days,
         burst_destructive_count=settings.security_bot_burst_destructive_count,
         burst_failed_login_count=settings.security_bot_burst_failed_login_count,

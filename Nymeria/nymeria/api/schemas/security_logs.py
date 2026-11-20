@@ -4,7 +4,17 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-SecuritySource = Literal["entra_signins", "entra_audits", "defender_alerts", "risk_detections"]
+#: Kept equal to ``core.security_graph.SOURCE_NAMES`` (a test pins it).
+SecuritySource = Literal[
+    "entra_signins",
+    "entra_audits",
+    "defender_alerts",
+    "risk_detections",
+    "signins_noninteractive",
+    "signins_service_principal",
+    "defender_incidents",
+    "m365_audit",
+]
 
 SecurityCollectStatus = Literal[
     "ok",
@@ -20,9 +30,10 @@ SecurityCollectStatus = Literal[
 
 class SecurityCollectRequest(BaseModel):
     """One collection pass. Omitted ``sources`` means the three default
-    collectors (``risk_detections`` is opt-in: it needs Entra ID P2)."""
+    collectors; the rest are opt-in (``risk_detections`` needs Entra ID P2,
+    the others extra application permissions)."""
 
-    sources: Optional[List[SecuritySource]] = Field(default=None, max_length=8)
+    sources: Optional[List[SecuritySource]] = Field(default=None, max_length=16)
     cursors: Dict[SecuritySource, Optional[str]] = Field(
         default_factory=dict,
         description="Per-source opaque cursor from the previous response; null or absent starts fresh",

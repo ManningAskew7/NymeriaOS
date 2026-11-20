@@ -1836,24 +1836,54 @@ This batch includes:
 Credential providers and fallback env vars:
 - Microsoft Graph: provider `microsoft_graph`, fields `access_token`, `accessToken`, `token`, `bearer_token`, or `value`; env fallback `MICROSOFT_GRAPH_ACCESS_TOKEN`. Use `base_url` / `baseUrl` / `url` or `MICROSOFT_GRAPH_BASE_URL` for non-default Graph API roots.
 
-### Security Log Tools (5)
+### Security Log Tools (10)
 
 Read-only investigation tools for the security log bot's analyst thread
-(`tools/security_logs.py`), all SAFE, catalog-only (never seeded). Four read
+(`tools/security_logs.py`), all SAFE, catalog-only (never seeded). Nine read
 Microsoft Graph APP-ONLY through `core/security_graph.py` with the
 `microsoft_security` vault credential (tenant, client id, and a client secret
 or certificate; see `credentials.md`), unrelated to the delegated Outlook
-login; the fifth reads the bot's local spool.
+login; the tenth reads the bot's local spool. Each Graph tool reads the
+credential as `native_tool:<its own name>`, so a scoped record lists the
+tools it serves.
 
-- `security_signins(user, ip, hours, since, until, failures_only, limit)`:
-  Entra interactive sign-ins (user, device, IP, app, country, result, device
-  managed/compliant, risk on P2). Needs `AuditLog.Read.All` and Entra ID P1.
+- `security_signins(user, ip, hours, since, until, failures_only, include_non_interactive, limit)`:
+  Entra interactive sign-ins (user, device, IP, app, country, result and
+  `error_code`, device managed/compliant, risk on P2); with
+  `include_non_interactive` the beta endpoint adds non-interactive sign-ins
+  (`signin_type=nonInteractiveUser`). Needs `AuditLog.Read.All` and Entra ID P1.
 - `security_directory_audits(actor, target, activity, hours, since, until, limit)`:
   Entra directory changes; `actor` filters server-side, `target` and
   `activity` after fetching. Escalation classes are marked `priority=high`.
 - `security_alert_detail(alert_id)`: one Defender `alerts_v2` alert in full,
   with up to 25 evidence items (devices, users, IPs, files and hashes,
-  processes and command lines). Needs `SecurityAlert.Read.All`.
+  processes and command lines). `alert_id` is the plain id (`alert_id=` on
+  an event line; the line's `id=` also carries severity and status). Needs
+  `SecurityAlert.Read.All`.
+- `security_incidents(incident_id, days, min_severity, status, limit)`: Defender
+  incidents updated in the window (title, severity, status, alert count and
+  severities, assignee, classification), or one incident with its alerts and
+  up to five evidence items each. Needs `SecurityIncident.Read.All`.
+- `security_user_profile(user)`: one user by UPN or object id: account fields,
+  last sign-in times, transitive groups, directory roles (privileged ones
+  marked), MFA registration, ten most recent risk detections; a section the
+  app cannot read becomes a note. Needs `Directory.Read.All`,
+  `AuditLog.Read.All`, `UserAuthenticationMethod.Read.All`,
+  `IdentityRiskEvent.Read.All`.
+- `security_tenant_posture()`: Conditional Access policies (scope, conditions,
+  grant and session controls, state), named locations, security defaults,
+  holders of the thirteen privileged directory roles, and MFA registration
+  coverage (members and admins without MFA). Needs `Policy.Read.All`,
+  `RoleManagement.Read.Directory`, `UserAuthenticationMethod.Read.All`.
+- `security_audit_search(operations, user, days, since, until, query_id, limit)`:
+  the Microsoft 365 unified audit log through the Graph audit log query API,
+  a JOB: the tool creates the query and waits about a minute; if it is still
+  running it returns a `query_id` to call again with (queries take two to
+  three minutes). Needs `AuditLogsQuery.Read.All`; about 200 queries a day.
+- `security_hunting_query(query, timespan_days, limit)`: Defender XDR advanced
+  hunting (KQL, `runHuntingQuery`), rows capped; a table the tenant's
+  licences do not include is a `[Error]` naming it, not an exception. Needs
+  `ThreatHunting.Read.All`.
 - `security_device_lookup(name, user, limit)`: the Intune inventory (cached
   five minutes) by device name (domain suffix ignored) or user; a host absent
   from it is unmanaged. Needs `DeviceManagementManagedDevices.Read.All`.

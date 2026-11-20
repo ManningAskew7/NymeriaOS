@@ -637,9 +637,15 @@ tokens only: the bot sends the service token plus `X-Nymeria-Act-As`, and the
 act-as target is whose record is read; any non-admin token gets 403, with or
 without act-as. Sources: `entra_signins` (`/auditLogs/signIns`),
 `entra_audits` (`/auditLogs/directoryAudits`), `defender_alerts`
-(`/security/alerts_v2`), and the opt-in `risk_detections`
-(`/identityProtection/riskDetections`, Entra ID P2); omitting `sources` means
-the first three. `max_events` (1 to 5000) is per source;
+(`/security/alerts_v2`, windowed on `lastUpdateDateTime`), and five opt-in
+sources: `risk_detections` (`/identityProtection/riskDetections`, Entra ID
+P2), `signins_noninteractive` and `signins_service_principal` (beta
+`/auditLogs/signIns` filtered by `signInEventTypes`; the credential's own
+app is excluded from the service-principal feed), `defender_incidents`
+(`/security/incidents` with `$expand=alerts`, `SecurityIncident.Read.All`)
+and `m365_audit` (the unified audit log through
+`/security/auditLog/queries`, `AuditLogsQuery.Read.All`). Omitting
+`sources` means the first three. `max_events` (1 to 5000) is per source;
 `initial_lookback_minutes` (1 to 43200) applies to a source with no cursor.
 
 Each source answers independently with a status, never a 5xx: `ok`,
@@ -652,11 +658,29 @@ the permission), `not_configured`, `error`. Events are
 id (dedupe on it) and `priority` `high` for the escalation classes (Defender
 medium+, role grants, auth-method removal or reset, app consent, app
 credential added, Conditional Access change, user created or deleted, risky
-sign-ins). The cursor is opaque: send each source's `cursor` back unchanged.
-It trails "now" by ten minutes so late-published records are re-read (expect
-repeats) and, after a capped pass, encodes the undelivered part of the
-window so the next call fills it first. Events and cursor are usable under
-every status. The whole call has a 75 second budget, shared fairly across
+sign-ins, inbox rules or mailbox settings that forward, redirect or delete,
+transport rules, mailbox permission grants). Defender alerts and incidents
+use `source_id` `<id>:<severity>:<status>` and are timed by their last
+update, so a severity rise or status change comes back as a new event (the
+plain id is `detail.alert_id` or `detail.incident_id`). Sign-in events from
+the beta feeds keep source `entra_signin` and add `detail.signin_type`
+(`nonInteractiveUser` or `servicePrincipal`; absent on the interactive
+feed) and `detail.error_code` (a string, `"0"` on success). The cursor is
+opaque: send each source's `cursor` back unchanged. For the window-paged
+sources it trails "now" by ten minutes so late-published records are re-read
+(expect repeats) and, after a capped pass, encodes the undelivered part of
+the window so the next call fills it first. `m365_audit` is asynchronous
+across calls: a call creates an audit log query (cursor `q:<id>|<start>|<end>`,
+no events) for the window `[last end - 180 min, now - 15 min]` once that
+window adds at least 30 minutes past the last end (about one query every 30
+minutes; the overlap tolerates records Microsoft publishes up to about three
+hours late), later calls only check it (`ok`, no events, cursor unchanged
+while it runs; `error` and cursor `t:<end>|<not before>` if it fails or
+vanishes, so the same window is queried again after 30 minutes), and once it
+succeeds return its records (deduped by record id) with cursor `t:<end>`;
+queries take two to three minutes. Events and
+cursor are usable under every status. The whole call has a 75 second
+budget, shared fairly across
 the requested sources: no Graph request starts once it is spent (a source
 that never got its first page returns `partial` with its cursor unchanged),
 and each request's timeout is capped at the budget left, so a call normally

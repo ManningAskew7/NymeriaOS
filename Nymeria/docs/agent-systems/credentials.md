@@ -433,7 +433,7 @@ rather than quietly reporting the wrong credential status.
 #### `microsoft_security`: the app-only Entra credential
 
 The security log bot (`POST /security/collect`, `GET /security/devices`) and
-the four Graph `security_*` analyst tools read Microsoft Graph with an
+the nine Graph `security_*` analyst tools read Microsoft Graph with an
 APPLICATION credential, declared in `tools/security_logs.py`. It is a
 separate Entra app registration from the delegated Outlook login (provider
 `outlook`): no token, scope or consent is shared, so a lapsed mailbox login
@@ -468,11 +468,22 @@ Setup (Entra admin centre, then one REST call as the owner):
 1. App registrations, New registration (single tenant, no redirect URI).
 2. Certificates and secrets: upload the certificate's public half (or add a
    client secret and note its expiry).
-3. API permissions, Microsoft Graph, APPLICATION permissions:
-   `AuditLog.Read.All`, `SecurityAlert.Read.All`,
-   `DeviceManagementManagedDevices.Read.All` (plus `IdentityRiskEvent.Read.All`
-   for risk detections on Entra ID P2), then Grant admin consent.
-4. Save the record:
+3. API permissions, Microsoft Graph, APPLICATION permissions, then Grant
+   admin consent. The bot's default sources and the first four tools need
+   `AuditLog.Read.All`, `SecurityAlert.Read.All` and
+   `DeviceManagementManagedDevices.Read.All`. The opt-in sources and the
+   other tools each name what they need, all read-only:
+   `IdentityRiskEvent.Read.All` (risk detections, the profile's risk
+   section; Entra ID P2 for full detail), `SecurityIncident.Read.All`
+   (incidents), `AuditLogsQuery.Read.All` (the unified audit log),
+   `Directory.Read.All` (user profile: account, groups, roles),
+   `UserAuthenticationMethod.Read.All` (MFA registration), `Policy.Read.All`
+   (Conditional Access, named locations, security defaults),
+   `RoleManagement.Read.Directory` (privileged role holders) and
+   `ThreatHunting.Read.All` (advanced hunting). A source or tool whose
+   permission is missing answers `forbidden` naming it; nothing else fails.
+4. Save the record, scoped to the bot plus every analyst tool it should
+   serve (drop the tools you do not grant permissions for):
 
 ```bash
 curl -X POST "$NYMERIA_API_URL/credentials" \
@@ -482,7 +493,9 @@ curl -X POST "$NYMERIA_API_URL/credentials" \
                          "certificate_pem": "<cert PEM>", "private_key_pem": "<key PEM>"},
        "allowed_targets": ["native_tool:security_collect", "native_tool:security_signins",
                            "native_tool:security_directory_audits", "native_tool:security_alert_detail",
-                           "native_tool:security_device_lookup"]}'
+                           "native_tool:security_device_lookup", "native_tool:security_incidents",
+                           "native_tool:security_user_profile", "native_tool:security_tenant_posture",
+                           "native_tool:security_audit_search", "native_tool:security_hunting_query"]}'
 ```
 
 Failures surface as statuses, not exceptions: an expired certificate or a

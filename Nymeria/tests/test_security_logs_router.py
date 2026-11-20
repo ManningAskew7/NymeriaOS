@@ -217,6 +217,49 @@ def test_a_slow_graph_keeps_the_whole_collect_inside_the_budget(api, graph, monk
     assert risk["cursor"] == RECENT and risk["events"] == []
 
 
+def test_opt_in_v2_sources_collect_through_the_route(api, graph):
+    """Each new source answers by name: the beta sign-in feed keeps the bot's
+    detail contract, incidents carry the change id, and the audit log source
+    hands back its pending query as the cursor."""
+    client, tokens, auth = api
+    an_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    graph["replies"]["/beta/auditLogs/signIns"] = httpx.Response(
+        200,
+        json={"value": [{"id": "si-9", "createdDateTime": an_hour_ago, "userPrincipalName": "alice@contoso.com",
+                         "signInEventTypes": ["nonInteractiveUser"], "status": {"errorCode": 50126, "failureReason": "Invalid password"},
+                         "location": {"countryOrRegion": "RU"}}]},
+    )
+    graph["replies"]["/v1.0/security/incidents"] = httpx.Response(
+        200,
+        json={"value": [{"id": "41", "displayName": "Multi-stage incident", "severity": "medium", "status": "active",
+                         "lastUpdateDateTime": an_hour_ago, "alerts": [{"id": "da-1", "severity": "medium", "status": "new"}]}]},
+    )
+    graph["replies"]["/v1.0/security/auditLog/queries"] = httpx.Response(201, json={"id": "q1", "status": "notStarted"})
+    resp = client.post(
+        "/security/collect",
+        json={"sources": ["signins_noninteractive", "defender_incidents", "m365_audit"], "cursors": {"signins_noninteractive": RECENT}},
+        headers=auth(tokens["admin"], **{"X-Nymeria-Act-As": "owner"}),
+    )
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    assert set(results) == {"signins_noninteractive", "defender_incidents", "m365_audit"}
+
+    [signin] = results["signins_noninteractive"]["events"]
+    assert (signin["source"], signin["kind"], signin["actor"]) == ("entra_signin", "signin_failure", "alice@contoso.com")
+    assert (signin["detail"]["signin_type"], signin["detail"]["error_code"], signin["detail"]["country"]) == ("nonInteractiveUser", "50126", "RU")
+    beta_calls = [kw for _m, url, kw in graph["calls"] if url.startswith(sg.GRAPH_ROOT + "/beta/auditLogs/signIns")]
+    assert beta_calls and "signInEventTypes/any(t: t eq 'nonInteractiveUser')" in beta_calls[0]["params"]["$filter"]
+
+    [incident] = results["defender_incidents"]["events"]
+    assert (incident["source"], incident["source_id"], incident["priority"], incident["detail"]["alerts"]) == ("incident", "41:medium:active", "high", "1")
+
+    audit = results["m365_audit"]
+    assert audit["status"] == "ok" and audit["events"] == [] and audit["cursor"].startswith("q:q1|")
+    [(method, _url, kw)] = [c for c in graph["calls"] if "auditLog/queries" in c[1]]
+    assert method == "POST" and kw["json"]["operationFilters"] == list(sg.AUDIT_OPERATIONS)
+    assert not any("/v1.0/auditLogs/signIns" in url for _m, url, _k in graph["calls"])  # the defaults were not implied
+
+
 def test_a_user_with_no_credential_gets_not_configured_and_no_graph_call(api, graph):
     client, tokens, auth = api
     resp = client.post(

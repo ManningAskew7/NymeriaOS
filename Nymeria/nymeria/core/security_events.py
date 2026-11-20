@@ -56,6 +56,8 @@ SOURCE_LABELS = {
     "entra_signin": "SIGNIN",
     "entra_audit": "AUDIT",
     "defender": "DEFENDER",
+    "incident": "INCIDENT",
+    "m365_audit": "M365",
     "identity_risk": "RISK",
     "collector": "COLLECTOR",
 }

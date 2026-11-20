@@ -1651,6 +1651,10 @@ class Settings(BaseSettings):
         default=None,
         description="Security bot: comma-separated service accounts tagged {allowlisted} and kept out of baselines",
     )
+    security_bot_home_countries: Optional[str] = Field(
+        default=None,
+        description="Security bot: comma-separated ISO country codes; a non-interactive sign-in from elsewhere is kept",
+    )
     security_bot_learning_days: int = Field(
         default=7, ge=0, le=90, description="Security bot: days of baseline learning before first-seen tags appear"
     )

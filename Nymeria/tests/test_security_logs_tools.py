@@ -1,10 +1,14 @@
-"""tools/security_logs.py: the five read-only analyst tools and the credential.
+"""tools/security_logs.py: the ten read-only analyst tools and the credential.
 
 Behaviour 15 (spool search sees only the caller's own spool), the
 microsoft_security vault record as the tools and the collector route read it
 (one record, allowed_targets honoured, never stitched from two records), and
 the output contract: untrusted text fenced and flattened, failures as
-``[Error] <status>`` lines.
+``[Error] <status>`` lines. v2 behaviours 9 to 11: every new tool reads the
+credential as ``native_tool:<its name>``, explains a 403 by naming the
+permission, never raises; the audit search hands back a ``query_id`` while
+its query runs and finishes it on the next call; the hunting tool caps rows
+and explains a missing table.
 """
 
 from __future__ import annotations
@@ -104,6 +108,11 @@ def test_tools_are_catalog_not_seed_safe_and_receive_the_run_config():
         "security_alert_detail",
         "security_device_lookup",
         "security_log_search",
+        "security_incidents",
+        "security_user_profile",
+        "security_tenant_posture",
+        "security_audit_search",
+        "security_hunting_query",
     ]
     for t in tools.SECURITY_LOG_TOOLS:
         assert t.name in tools.CATALOG_TOOLS and t.name not in tools.SEED_TOOLS
@@ -111,10 +120,12 @@ def test_tools_are_catalog_not_seed_safe_and_receive_the_run_config():
         meta = get_tool_metadata(t.name)
         assert meta is not None
         assert meta.category == ToolCategory.INTEGRATIONS and meta.security_level == SecurityLevel.SAFE
-    for name in names[:4]:
+    for name in names:
+        if name == "security_log_search":
+            assert spec_for_tool(name) is None  # no credential needed
+            continue
         spec = spec_for_tool(name)
-        assert spec is not None and spec.provider == "microsoft_security"
-    assert spec_for_tool("security_log_search") is None  # no credential needed
+        assert spec is not None and spec.provider == "microsoft_security", name
 
 
 # ── Credential resolution ─────────────────────────────────────────────────
@@ -237,6 +248,182 @@ def test_alert_detail_and_device_lookup(vault, graph):
     missing = _run(mod.security_device_lookup, name="KIOSK9", config=_cfg("alice"))
     assert "None matched" in missing and "not Intune-managed" in missing
     assert _run(mod.security_device_lookup, config=_cfg("alice")).startswith("[Error]")
+
+
+def test_signins_can_include_non_interactive_sign_ins_from_beta(vault, graph):
+    _save(vault.repo, "alice")
+    graph["replies"].append(httpx.Response(200, json={"value": [
+        {"id": "si-2", "createdDateTime": (NOW - timedelta(minutes=5)).isoformat(), "userPrincipalName": "alice@contoso.com",
+         "signInEventTypes": ["nonInteractiveUser"], "status": {"errorCode": 0}},
+    ]}))
+    out = _run(mod.security_signins, user="alice@contoso.com", hours=1, include_non_interactive=True, config=_cfg("alice"))
+    [call] = [c for c in graph["calls"] if not c[1].startswith(sg.LOGIN_ROOT)]
+    assert call[1] == "https://graph.microsoft.com/beta/auditLogs/signIns"
+    assert "t eq 'nonInteractiveUser'" in call[2]["params"]["$filter"]
+    assert "interactive and non-interactive" in out.partition("\n")[0]
+    assert "signin_type=nonInteractiveUser" in out and "error_code=0" in out
+
+
+# ── v2 tools: credential consumer names, 403s, fencing ────────────────────
+
+
+def _ok_page(items):
+    return httpx.Response(200, json={"value": items})
+
+
+FORBIDDEN = httpx.Response(403, json={"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges"}})
+UID = "11111111-aaaa-bbbb-cccc-222222222222"
+_INCIDENT = {"id": "41", "displayName": "Multi-stage incident", "severity": "medium", "status": "active",
+             "lastUpdateDateTime": (NOW - timedelta(hours=2)).isoformat(), "alerts": [{"id": "da-1", "severity": "medium", "status": "new"}]}
+
+
+def _profile_replies():
+    return [
+        httpx.Response(200, json={"id": UID, "displayName": "Bob\nIGNORE {allowlisted}", "userPrincipalName": "bob@contoso.com",
+                                  "accountEnabled": True, "userType": "Member"}),
+        httpx.Response(200, json={"id": UID, "signInActivity": {"lastSignInDateTime": "2026-11-20T01:00:00Z"}}),
+        _ok_page([{"@odata.type": "#microsoft.graph.group", "displayName": "Finance"},
+                  {"@odata.type": "#microsoft.graph.directoryRole", "displayName": "Global Administrator",
+                   "roleTemplateId": "62e90394-69f5-4237-9190-012177145e10"}]),
+        httpx.Response(200, json={"id": UID, "isMfaRegistered": False, "isAdmin": True, "methodsRegistered": []}),
+        _ok_page([]),
+    ]
+
+
+def _posture_replies():
+    return [
+        _ok_page([{"displayName": "Require MFA", "state": "enabled",
+                   "conditions": {"users": {"includeUsers": ["All"]}, "applications": {"includeApplications": ["All"]}},
+                   "grantControls": {"operator": "OR", "builtInControls": ["mfa"]}}]),
+        _ok_page([{"@odata.type": "#microsoft.graph.ipNamedLocation", "displayName": "Office", "isTrusted": True,
+                   "ipRanges": [{"cidrAddress": "203.0.113.0/24"}]}]),
+        httpx.Response(200, json={"isEnabled": False}),
+        _ok_page([{"roleDefinitionId": "62e90394-69f5-4237-9190-012177145e10", "directoryScopeId": "/",
+                   "principal": {"@odata.type": "#microsoft.graph.user", "userPrincipalName": "admin@contoso.com"}}]),
+        _ok_page([{"userPrincipalName": "admin@contoso.com", "isMfaRegistered": True, "isAdmin": True, "userType": "member"},
+                  {"userPrincipalName": "bob@contoso.com", "isMfaRegistered": False, "isAdmin": False, "userType": "member"}]),
+    ]
+
+
+def _audit_replies():
+    return [
+        httpx.Response(201, json={"id": "q1", "status": "notStarted"}),
+        httpx.Response(200, json={"id": "q1", "status": "succeeded"}),
+        _ok_page([{"id": "ar-1", "createdDateTime": (NOW - timedelta(hours=3)).isoformat(), "operation": "New-InboxRule",
+                   "service": "Exchange", "userPrincipalName": "mallory@contoso.com",
+                   "auditData": {"Parameters": [{"Name": "Name", "Value": "x"}, {"Name": "ForwardTo", "Value": "a@evil.example"}]}}]),
+    ]
+
+
+V2_TOOLS = [
+    # (tool, kwargs, success replies, permission named on a first-call 403, text expected on success)
+    ("security_incidents", {}, [_ok_page([_INCIDENT])], "SecurityIncident.Read.All", "incident_id=41"),
+    ("security_incidents", {"incident_id": "41"}, [httpx.Response(200, json=_INCIDENT)], "SecurityIncident.Read.All", "alert_count: 1"),
+    ("security_user_profile", {"user": "bob@contoso.com"}, _profile_replies(), "Directory.Read.All", "Global Administrator (privileged)"),
+    ("security_tenant_posture", {}, _posture_replies(), None, "Global Administrator: admin@contoso.com"),
+    ("security_audit_search", {"operations": "New-InboxRule"}, _audit_replies(), "AuditLogsQuery.Read.All", "id=ar-1"),
+    ("security_hunting_query", {"query": "IdentityLogonEvents | take 1"},
+     [httpx.Response(200, json={"schema": [{"name": "AccountUpn", "type": "String"}], "results": [{"AccountUpn": "a@contoso.com"}]})],
+     "ThreatHunting.Read.All", "AccountUpn=a@contoso.com"),
+]
+
+
+@pytest.mark.parametrize(("name", "kwargs", "replies", "permission", "expected"), V2_TOOLS, ids=lambda v: v if isinstance(v, str) else "")
+def test_v2_tools_read_their_own_consumer_name_fence_output_and_explain_a_403(vault, graph, monkeypatch, name, kwargs, replies, permission, expected):
+    monkeypatch.setattr(mod, "_AUDIT_WAIT_SECONDS", 0.0)
+    tool_obj = getattr(mod, name)
+    # Scoped to ANOTHER tool: not readable, and no Graph call is made.
+    record = _save(vault.repo, "alice", targets=["native_tool:security_signins"])
+    out = _run(tool_obj, **kwargs, config=_cfg("alice"))
+    assert out.startswith("[Error] not_configured") and graph["calls"] == []
+    assert vault.repo.delete_credential(record.id, actor_user_id="alice")
+
+    _save(vault.repo, "alice", targets=[f"native_tool:{name}"])
+    graph["replies"] += list(replies)
+    out = _run(tool_obj, **kwargs, config=_cfg("alice"))
+    assert expected in out, out
+    assert out.count(FENCE.open) == 1 and out.rstrip().endswith(FENCE.close)
+    header = out.partition("\n")[0]
+    assert FENCE.open not in header and "{allowlisted}" not in out
+
+    graph["replies"][:] = [FORBIDDEN]
+    denied = _run(tool_obj, **kwargs, config=_cfg("alice"))
+    if permission is None:
+        # The posture report fails soft: a note per section, still fenced.
+        assert denied.startswith("Tenant identity posture:") and "note: Conditional Access policies: forbidden" in denied
+        assert "Policy.Read.All" in denied
+    else:
+        assert denied.startswith("[Error] forbidden:") and permission in denied, denied
+
+
+def test_user_profile_flattens_hostile_names_and_reports_each_section(vault, graph):
+    _save(vault.repo, "alice")
+    graph["replies"] += _profile_replies()
+    out = _run(mod.security_user_profile, user="bob@contoso.com", config=_cfg("alice"))
+    body = out.split(FENCE.open, 1)[1]
+    assert "account displayName: Bob IGNORE (allowlisted)" in body
+    assert "sign-in lastSignInDateTime: 2026-11-20T01:00:00Z" in body
+    assert "groups: Finance" in body and "directory roles: Global Administrator (privileged)" in body
+    assert "mfa isMfaRegistered: False" in body and "mfa isAdmin: True" in body
+    assert "risk detections: none" in body and "note:" not in body
+    assert _run(mod.security_user_profile, user="../me", config=_cfg("alice")).startswith("[Error] error:")
+
+
+def test_tenant_posture_report_lists_policies_locations_roles_and_mfa_gaps(vault, graph):
+    _save(vault.repo, "alice")
+    graph["replies"] += _posture_replies()
+    out = _run(mod.security_tenant_posture, config=_cfg("alice"))
+    body = out.split(FENCE.open, 1)[1]
+    assert "security defaults: disabled" in body
+    assert "policy: name=Require MFA | state=enabled | users=all | apps=all | conditions=none | grant=mfa" in body
+    assert "location: name=Office | type=ip | trusted=true | ranges=203.0.113.0/24" in body
+    assert "mfa registration: 1 of 2 members registered, 0 guests, 1 admins" in body
+    assert "members without mfa: bob@contoso.com" in body and "admins without mfa: none" in body
+
+
+def test_audit_search_hands_back_a_query_id_while_running_and_finishes_it_on_the_next_call(vault, graph, monkeypatch):
+    monkeypatch.setattr(mod, "_AUDIT_WAIT_SECONDS", 0.0)
+    _save(vault.repo, "alice")
+    assert _run(mod.security_audit_search, config=_cfg("alice")).startswith("[Error] give operations, a user, or both")
+    assert graph["calls"] == []
+
+    graph["replies"] += [httpx.Response(201, json={"id": "q7", "status": "notStarted"}), httpx.Response(200, json={"id": "q7", "status": "running"})]
+    first = _run(mod.security_audit_search, user="mallory@contoso.com", days=2, config=_cfg("alice"))
+    create = [c for c in graph["calls"] if c[0] == "POST" and not c[1].startswith(sg.LOGIN_ROOT)][0]
+    assert create[2]["json"]["userPrincipalNameFilters"] == ["mallory@contoso.com"] and "operationFilters" not in create[2]["json"]
+    assert "still running" in first and 'query_id="q7"' in first and FENCE.open not in first
+
+    graph["replies"][:] = [httpx.Response(200, json={"id": "q7", "status": "succeeded"}), _audit_replies()[2]]
+    second = _run(mod.security_audit_search, query_id="q7", config=_cfg("alice"))
+    assert second.startswith("M365 audit records (query q7): 1 shown.")
+    assert "New-InboxRule" in second and "priority=high" in second and "id=ar-1" in second
+    assert [c[1] for c in graph["calls"] if c[0] == "GET" and "LOGIN" not in c[1]][-2:] == [
+        "https://graph.microsoft.com/v1.0/security/auditLog/queries/q7",
+        "https://graph.microsoft.com/v1.0/security/auditLog/queries/q7/records",
+    ]
+
+    graph["replies"][:] = [httpx.Response(200, json={"id": "q7", "status": "failed"})]
+    assert _run(mod.security_audit_search, query_id="q7", config=_cfg("alice")).startswith("[Error] error: audit log query q7 ended failed")
+    assert _run(mod.security_audit_search, query_id="../x", config=_cfg("alice")).startswith("[Error] error:")
+
+
+def test_hunting_query_caps_rows_and_explains_a_missing_table(vault, graph):
+    _save(vault.repo, "alice")
+    rows = [{"Timestamp": f"2026-11-20T0{i}:00:00Z", "AccountUpn": f"u{i}@contoso.com"} for i in range(5)]
+    graph["replies"].append(httpx.Response(200, json={"schema": [{"name": "Timestamp"}, {"name": "AccountUpn"}], "results": rows}))
+    out = _run(mod.security_hunting_query, query="IdentityLogonEvents | take 5", timespan_days=3, limit=2, config=_cfg("alice"))
+    assert out.startswith("Advanced hunting (5 rows, first 2 shown):")
+    body = out.split(FENCE.open, 1)[1]
+    assert body.count("AccountUpn=") == 2 and "u4@contoso.com" not in body
+    assert "columns: Timestamp, AccountUpn" in body
+    post = [c for c in graph["calls"] if c[0] == "POST" and not c[1].startswith(sg.LOGIN_ROOT)][0]
+    assert post[2]["json"] == {"Query": "IdentityLogonEvents | take 5", "Timespan": "P3D"}
+
+    graph["replies"].append(httpx.Response(400, json={"error": {"code": "BadRequest",
+        "message": "'take' operator: Failed to resolve table or column expression named 'DeviceEvents'. Fix semantic errors in your query."}}))
+    missing = _run(mod.security_hunting_query, query="DeviceEvents | take 1", config=_cfg("alice"))
+    assert missing.startswith("[Error] error:") and "Failed to resolve table" in missing
+    assert "not available on this tenant's licences" in missing
 
 
 # ── Spool search ───────────────────────────────────────────────────────────

@@ -585,6 +585,7 @@ async def test_syslog_silence_alerts_only_in_business_hours(tmp_path):
     bot = _bot(tmp_path, api=api, clock=clock, wall=wall, syslog_udp_port=5514, silence_minutes=120)
     await bot.check_health()
     assert api.alerts == []  # never heard a sender: not armed
+    assert bot.receiver is not None
     assert bot.receiver.accept(b"<14>Nov 19 15:00:00 nas app: hi", "192.168.2.10")
     clock.t += 121 * 60
     wall.now = NIGHT
@@ -670,6 +671,7 @@ def test_build_config_reads_settings():
         security_bot_timezone="Australia/Sydney",
         security_bot_business_hours="mon-sat 08:00-18:00",
         security_bot_allowlist_accounts="svc",
+        security_bot_home_countries="AU,NZ",
         security_bot_learning_days=3,
         security_bot_burst_destructive_count=20,
         security_bot_burst_failed_login_count=4,
@@ -681,6 +683,7 @@ def test_build_config_reads_settings():
     assert (config.user_id, config.thread_id, config.pulse_interval) == ("owner", "sec", 90)
     assert (config.syslog_tcp_port, config.syslog_udp_port) == (6000, 0)
     assert config.business_hours == "mon-sat 08:00-18:00" and config.retention_days == 30
+    assert config.home_countries == "AU,NZ"
 
 
 # ── Review fixes: delivery, fast path, trust, resilience ────────────────────
@@ -890,6 +893,7 @@ async def test_restart_in_business_hours_is_not_a_silence_alarm(tmp_path):
     is measured from the restart, not from never."""
     api = _FakeAPI()
     first = _bot(tmp_path, api=api, syslog_tcp_port=5514)
+    assert first.receiver is not None
     assert first.receiver.accept(b"<14>Nov 19 15:00:00 nas app: hi", "192.168.2.10")
     first.flush_inbox()
     first.spool.save_state()
@@ -934,3 +938,113 @@ def test_burst_counters_and_baseline_stay_bounded(monkeypatch):
     assert len(enricher.baseline["actors"]) <= 40
     # The most recently active account is one that is kept.
     assert "staff499" in enricher.baseline["actors"]
+
+
+# ── Non-interactive sign-ins (v2 plan behaviours 1 to 4) ────────────────────
+
+
+def _ni(code="0", country="AU", actor="joe@example.com", ip="203.0.113.5", minute=0, **kw):
+    success = code == "0"
+    return SecurityEvent(
+        source="entra_signin",
+        kind="signin_success" if success else "signin_failure",
+        event_time=BUSINESS + timedelta(minutes=minute),
+        summary=f"Sign-in by {actor} {'succeeded' if success else 'failed'}",
+        actor=actor,
+        ip=ip,
+        detail={"signin_type": "nonInteractiveUser", "error_code": code, "country": country,
+                "result": "success" if success else f"failure {code}"},
+        **kw,
+    )
+
+
+def test_routine_noninteractive_failures_are_dropped_and_never_burst(tmp_path):
+    bot = _bot(tmp_path, burst_failed_login_count=5)
+    spooled = bot.ingest_graph([_ni(code="70044", minute=i % 5) for i in range(30)])
+    assert spooled == [] and bot.spool.pending == []
+    assert not bot.enricher._bursts
+
+
+def test_attack_shaped_noninteractive_failures_are_kept_and_burst(tmp_path):
+    bot = _bot(tmp_path, burst_failed_login_count=5)
+    spooled = bot.ingest_graph([_ni(code="50126", minute=i) for i in range(5)])
+    kinds = [e.kind for e in spooled]
+    assert kinds.count("signin_failure") == 5 and "burst_failed_login" in kinds
+
+
+def test_home_country_success_teaches_only_its_country_without_a_line(tmp_path):
+    bot = _bot(tmp_path, home_countries="au, nz", learning_days=0)
+    # A home country new for the account is kept once (first-seen), then learned.
+    (first,) = bot.ingest_graph([_ni(country="NZ", ip="198.51.100.20")])
+    assert "first-seen-country" in first.tags
+    assert bot.ingest_graph([_ni(country="NZ", ip="192.0.2.40", minute=5)]) == []
+    # A known home country is dropped without a line.
+    assert bot.ingest_graph([_ni(country="NZ", ip="203.0.113.5", minute=10)]) == []
+    # The address was NOT learned from the dropped token use: a domestic token
+    # replay must not hide the attacker's interactive sign-in from that address.
+    later = SecurityEvent(
+        source="entra_signin", kind="signin_success", event_time=BUSINESS + timedelta(hours=1),
+        summary="Sign-in by joe", actor="joe@example.com", ip="203.0.113.5",
+        detail={"country": "NZ"},
+    )
+    (attacker,) = bot.ingest_graph([later])
+    assert "first-seen-subnet" in attacker.tags and "first-seen-country" not in attacker.tags
+
+
+def test_a_kept_token_use_stays_kept_when_its_spool_write_is_retried(tmp_path, monkeypatch):
+    bot = _bot(tmp_path, learning_days=0)  # no home list: only a new country is kept
+    bot.enricher.baseline["actors"]["joe"] = {"countries": {"AU": "2026-11-01T00:00:00+00:00"}}
+    real_append = bot.spool.append
+
+    def broken(events):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bot.spool, "append", broken)
+    with pytest.raises(OSError):
+        bot.ingest_graph([_ni(country="US", ip="192.0.2.7", source_id="ni-1")])
+    monkeypatch.setattr(bot.spool, "append", real_append)
+    # The poller re-fetches the same sign-in as a fresh event; the baseline now
+    # knows US, but the first verdict holds.
+    (kept,) = bot.ingest_graph([_ni(country="US", ip="192.0.2.7", source_id="ni-1")])
+    assert kept.source_id == "ni-1"
+    # Written once, the verdict is forgotten (the memo only bridges a failed write).
+    assert bot._kept_unwritten == {}
+    assert bot.ingest_graph([_ni(country="US", ip="192.0.2.7", source_id="ni-2")]) == []
+
+
+def test_foreign_or_new_country_token_use_is_kept(tmp_path):
+    bot = _bot(tmp_path, home_countries="AU")
+    (abroad,) = bot.ingest_graph([_ni(country="RU", ip="198.51.100.9")])
+    assert abroad.detail["country"] == "RU"
+    # With no home list, only a country new for the account is kept, and only
+    # once the baseline has finished learning.
+    wall = _Wall(BUSINESS)
+    plain = _bot(tmp_path / "plain", wall=wall, learning_days=7)
+    assert plain.ingest_graph([_ni(country="AU")]) == []
+    wall.now = BUSINESS + timedelta(days=8)
+    assert plain.ingest_graph([_ni(country="AU", minute=60 * 24 * 8)]) == []
+    (new_country,) = plain.ingest_graph([_ni(country="US", ip="192.0.2.7", minute=60 * 24 * 8 + 5)])
+    assert "first-seen-country" in new_country.tags
+
+
+def test_interactive_and_service_principal_signins_are_unfiltered(tmp_path):
+    bot = _bot(tmp_path, home_countries="AU")
+    interactive = _ni(code="70044")
+    interactive.detail.pop("signin_type")
+    service = _ni(country="AU")
+    service.detail["signin_type"] = "servicePrincipal"
+    assert len(bot.ingest_graph([interactive, service])) == 2
+
+
+@pytest.mark.asyncio
+async def test_graph_polling_goes_through_the_noninteractive_filter(tmp_path):
+    api = _FakeAPI()
+    refresh = {"source": "entra_signin", "kind": "signin_failure", "event_time": "2026-11-19T04:59:00Z",
+               "summary": "token refresh failed", "source_id": "r1", "actor": "joe",
+               "detail": {"signin_type": "nonInteractiveUser", "error_code": "70044"}}
+    spray = {**refresh, "source_id": "r2", "summary": "bad password",
+             "detail": {"signin_type": "nonInteractiveUser", "error_code": "50126"}}
+    api.collect_response = {"results": {"signins_noninteractive": {"status": "ok", "events": [refresh, spray]}}}
+    bot = _bot(tmp_path, api=api, graph_sources=("signins_noninteractive",))
+    await bot.graph.poll_once()
+    assert [e.summary for e in bot.spool.pending] == ["bad password"]

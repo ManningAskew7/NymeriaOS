@@ -325,6 +325,7 @@ class ServerSettingsUpdate(BaseModel):
     security_bot_timezone: Optional[str] = None
     security_bot_business_hours: Optional[str] = None
     security_bot_allowlist_accounts: Optional[str] = None
+    security_bot_home_countries: Optional[str] = None
     security_bot_learning_days: Optional[int] = Field(default=None, ge=0, le=90)
     security_bot_burst_destructive_count: Optional[int] = Field(default=None, ge=0, le=10000)
     security_bot_burst_failed_login_count: Optional[int] = Field(default=None, ge=0, le=1000)

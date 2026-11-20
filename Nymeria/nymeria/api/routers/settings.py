@@ -363,6 +363,7 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "security_bot_timezone",
         "security_bot_business_hours",
         "security_bot_allowlist_accounts",
+        "security_bot_home_countries",
         "security_bot_learning_days",
         "security_bot_burst_destructive_count",
         "security_bot_burst_failed_login_count",
