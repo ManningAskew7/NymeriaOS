@@ -673,6 +673,126 @@ def test_google_drive_upload_text_file_declares_all_drives(monkeypatch):
     assert kwargs["supportsAllDrives"] is True
 
 
+class _CapturingUploadFiles(_RecordingFiles):
+    """Records the create call plus the media's content type and bytes."""
+
+    def create(self, **kwargs):
+        media = kwargs.get("media_body")
+        kwargs = dict(kwargs, _media_type=media.mimetype() if media else None,
+                      _media_bytes=media.getbytes(0, media.size()) if media else None)
+        self.calls.append(("create", kwargs))
+        return _Executable({"id": "new-1", "name": kwargs["body"].get("name", "")})
+
+
+def test_google_drive_upload_text_file_converts_text_into_a_google_doc(monkeypatch):
+    """Drive converts by the TARGET type in the metadata and the SOURCE type
+    on the media; sending the Google type as the media's type is a 400
+    "Invalid MIME type provided for the uploaded content" (measured live on
+    Silk's instance, 2026-11-19, intake a003's exact call)."""
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _CapturingUploadFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_upload_text_file.func(
+        name="Video Brief", content="Hook: line one", parent_folder_id="shared-folder-1",
+        mime_type=" application/vnd.google-apps.document ", config=_CFG,
+    )
+
+    (op, kwargs), = files.calls
+    assert op == "create"
+    assert kwargs["body"]["mimeType"] == "application/vnd.google-apps.document"
+    assert kwargs["_media_type"] == "text/plain"
+    assert kwargs["_media_bytes"] == b"Hook: line one"
+
+
+def test_google_drive_upload_text_file_converts_csv_into_a_google_sheet(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _CapturingUploadFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_upload_text_file.func(
+        name="Stats", content="a,b\n1,2\n", mime_type="application/vnd.google-apps.spreadsheet", config=_CFG,
+    )
+
+    (op, kwargs), = files.calls
+    assert kwargs["body"]["mimeType"] == "application/vnd.google-apps.spreadsheet"
+    assert kwargs["_media_type"] == "text/csv"
+
+
+def test_google_drive_upload_text_file_refuses_a_google_type_text_cannot_become(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _CapturingUploadFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    result = tools.google_drive_upload_text_file.func(
+        name="Deck", content="x", mime_type="application/vnd.google-apps.presentation", config=_CFG,
+    )
+
+    assert result.startswith("[Error]: ")
+    assert "application/vnd.google-apps.presentation" in result
+    assert "application/vnd.google-apps.document" in result
+    assert files.calls == []
+
+
+def test_google_drive_upload_text_file_keeps_a_plain_type_as_is(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _CapturingUploadFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_upload_text_file.func(name="notes.md", content="# hi", mime_type="text/markdown", config=_CFG)
+
+    (op, kwargs), = files.calls
+    assert "mimeType" not in kwargs["body"]
+    assert kwargs["_media_type"] == "text/markdown"
+
+
+def test_google_drive_upload_text_file_blank_type_falls_back_to_plain_text(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    for blank in ("", "   "):
+        files = _CapturingUploadFiles()
+        _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+        tools.google_drive_upload_text_file.func(name="n.txt", content="x", mime_type=blank, config=_CFG)
+
+        (op, kwargs), = files.calls
+        assert "mimeType" not in kwargs["body"]
+        assert kwargs["_media_type"] == "text/plain"
+
+
+def test_google_drive_upload_text_file_google_type_match_ignores_case(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _CapturingUploadFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    tools.google_drive_upload_text_file.func(
+        name="Brief", content="x", mime_type="Application/VND.Google-Apps.Document", config=_CFG
+    )
+
+    (op, kwargs), = files.calls
+    assert kwargs["body"]["mimeType"] == "application/vnd.google-apps.document"
+    assert kwargs["_media_type"] == "text/plain"
+
+
+def test_google_drive_upload_text_file_points_a_folder_type_at_create_folder(monkeypatch):
+    from nymeria.tools import google_workspace_service_integrations as tools
+
+    files = _CapturingUploadFiles()
+    _patch_google_request(monkeypatch, _RecordingDrive(files))
+
+    result = tools.google_drive_upload_text_file.func(
+        name="Briefs", content="", mime_type="application/vnd.google-apps.folder", config=_CFG
+    )
+
+    assert result == "[Error]: a folder cannot be uploaded; use google_drive_create_folder."
+    assert files.calls == []
+
+
 def test_google_drive_create_folder_declares_all_drives(monkeypatch):
     from nymeria.tools import google_workspace_service_integrations as tools
 

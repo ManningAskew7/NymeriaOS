@@ -453,7 +453,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `google_drive_move_file` | `nymeria/tools/google_workspace_service_integrations.py` | Move a Google Drive file into another folder. |
 | `google_drive_search_files` | `nymeria/tools/google_workspace_service_integrations.py` | Search Google Drive files and folders. |
 | `google_drive_trash_file` | `nymeria/tools/google_workspace_service_integrations.py` | Move a Google Drive file to or from trash. |
-| `google_drive_upload_text_file` | `nymeria/tools/google_workspace_service_integrations.py` | Upload a UTF-8 text file to Google Drive, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. mime_type "application/vnd.google-apps.document" converts the text into a Google Doc. |
+| `google_drive_upload_text_file` | `nymeria/tools/google_workspace_service_integrations.py` | Upload a UTF-8 text file to Google Drive, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. mime_type is the stored file's type (default text/plain); "application/vnd.google-apps.document" converts the text into a Google Doc (as plain text: markdown symbols stay literal; for a formatted doc use google_docs_create then google_docs_write) and "application/vnd.google-apps.spreadsheet" converts CSV text into a Google Sheet. No other Google type can be made from text. |
 | `google_sheets_append` | `nymeria/tools/google_sheets.py` | Append one or more rows to a Google Sheet. |
 | `google_sheets_search` | `nymeria/tools/google_sheets.py` | Search a Google Sheet for rows matching a query. |
 | `google_sheets_update` | `nymeria/tools/google_sheets.py` | Update cells in an existing row by finding it first via a search value. |

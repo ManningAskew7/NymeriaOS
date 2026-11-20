@@ -26,6 +26,12 @@ _MAX_JSON_CHARS = 80_000
 _CONTACT_FIELDS = "names,emailAddresses,phoneNumbers,organizations,biographies,metadata,photos"
 _DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 _GOOGLE_APP_PREFIX = "application/vnd.google-apps."
+# Google type a text upload converts into -> the source type Drive imports it
+# from (Drive's about.importFormats, read live 2026-11-19).
+_TEXT_IMPORT_SOURCE = {
+    "application/vnd.google-apps.document": "text/plain",
+    "application/vnd.google-apps.spreadsheet": "text/csv",
+}
 
 
 def _dump_json(data: Any, *, max_chars: int = _MAX_JSON_CHARS) -> str:
@@ -830,10 +836,27 @@ def google_drive_upload_text_file(
     account_id: Optional[str] = None,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
-    """Upload a UTF-8 text file to Google Drive, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. mime_type "application/vnd.google-apps.document" converts the text into a Google Doc."""
+    """Upload a UTF-8 text file to Google Drive, inside parent_folder_id (a My Drive or shared-drive folder) when given, else in My Drive. mime_type is the stored file's type (default text/plain); "application/vnd.google-apps.document" converts the text into a Google Doc (as plain text: markdown symbols stay literal; for a formatted doc use google_docs_create then google_docs_write) and "application/vnd.google-apps.spreadsheet" converts CSV text into a Google Sheet. No other Google type can be made from text."""
     user_id = get_user_id(config)
     if not name.strip():
         return "[Error]: name is required."
+    target_type = mime_type.strip() or "text/plain"
+    convert_to: Optional[str] = None
+    media_type = target_type
+    google_type = target_type.lower()  # MIME types are case-insensitive
+    if google_type.startswith(_GOOGLE_APP_PREFIX):
+        # Drive converts by the target type in the METADATA and the source
+        # type on the media; the Google type on the media is a 400.
+        source = _TEXT_IMPORT_SOURCE.get(google_type)
+        if google_type == _DRIVE_FOLDER_MIME:
+            return "[Error]: a folder cannot be uploaded; use google_drive_create_folder."
+        if source is None:
+            supported = " or ".join(sorted(_TEXT_IMPORT_SOURCE))
+            return (
+                f"[Error]: text cannot be converted into {target_type}; use {supported}, "
+                "or a plain type such as text/plain."
+            )
+        convert_to, media_type = google_type, source
 
     def operation(service: Any) -> Any:
         from googleapiclient.http import MediaInMemoryUpload
@@ -841,9 +864,11 @@ def google_drive_upload_text_file(
         metadata: dict[str, Any] = {"name": name.strip()}
         if parent_folder_id.strip():
             metadata["parents"] = [parent_folder_id.strip()]
+        if convert_to:
+            metadata["mimeType"] = convert_to
         media = MediaInMemoryUpload(
             content.encode("utf-8"),
-            mimetype=mime_type.strip() or "text/plain",
+            mimetype=media_type,
             resumable=False,
         )
         return service.files().create(
