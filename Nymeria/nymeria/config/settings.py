@@ -1581,7 +1581,8 @@ class Settings(BaseSettings):
         description=(
             "Twitch bot: also read the streamer's live YouTube chat into every prompt "
             "as a separate section (needs the google_youtube vault grant, plus "
-            "google_youtube_readonly from the streamer for auto-detection)"
+            "google_youtube_readonly or google_youtube_creator from the streamer "
+            "for auto-detection)"
         ),
     )
     youtube_chat_poll_seconds: int = Field(

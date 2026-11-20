@@ -70,6 +70,7 @@ from .storage_paths import quarantine_corrupt_file, safe_path_segment, write_tex
 from .untrusted_fence import UntrustedFence
 from .youtube_live import (
     API_BASE,
+    CREATOR_PROVIDER,
     VIDEO_ID_RE,
     error_reason,
     parse_timestamp,
@@ -83,7 +84,6 @@ logger = logging.getLogger(__name__)
 DATA_API = API_BASE  # the Data API host, shared with core/youtube_live.py
 ANALYTICS_API = "https://youtubeanalytics.googleapis.com/v2"
 
-CREATOR_PROVIDER = "google_youtube_creator"
 _LABEL = "YouTube creator grant"
 SCOPE_DATA = "https://www.googleapis.com/auth/youtube.force-ssl"
 SCOPE_ANALYTICS = "https://www.googleapis.com/auth/yt-analytics.readonly"

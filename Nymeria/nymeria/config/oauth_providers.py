@@ -165,7 +165,8 @@ GOOGLE_BUSINESS_PROFILE_SCOPES: tuple[str, ...] = (
 # YouTube Live chat (the Twitch bot's YouTube half, ``core/youtube_live.py``).
 # Two grants by design: the BOT channel's full ``youtube`` scope (read chat,
 # post, delete, ban; ``youtube.force-ssl`` would also do), and the
-# BROADCASTER's read-only grant, used only to find the live broadcast. Both
+# BROADCASTER's read-only grant, used only to find the live broadcast (the
+# creator grant below can stand in for it, for that lookup alone). Both
 # are Google "sensitive" scopes: a consent screen left in Testing status
 # issues refresh tokens that die after 7 days, so the operator's project
 # must be In production.
@@ -365,7 +366,9 @@ OAUTH_PROVIDERS: dict[str, OAuthProviderDescriptor] = {
         notes=(
             "The streamer's read-only grant: lets the YouTube chat reader find "
             "their live broadcast. Grants no write access. Send the link to "
-            "the streamer, who signs in with the channel they stream on."
+            "the streamer, who signs in with the channel they stream on. Not "
+            "needed when the streamer already signed google_youtube_creator: "
+            "the reader finds the broadcast on that grant."
         ),
     ),
     "google_youtube_creator": OAuthProviderDescriptor(
@@ -386,7 +389,8 @@ OAUTH_PROVIDERS: dict[str, OAuthProviderDescriptor] = {
             "search terms, and title/description/tag edits (previewed, "
             "snapshotted, revertible; nothing else is ever written). Send the "
             "link to the creator, who signs in and picks their channel on "
-            "Google's channel picker."
+            "Google's channel picker. The YouTube chat reader also uses it, "
+            "for one thing only: finding the creator's live broadcast."
         ),
     ),
     "outlook": OAuthProviderDescriptor(

@@ -28,6 +28,7 @@ MALLORY_CH = "UC" + "mallory".ljust(22, "m")
 _SCOPES = {
     "google_youtube": ("https://www.googleapis.com/auth/youtube",),
     "google_youtube_readonly": ("https://www.googleapis.com/auth/youtube.readonly",),
+    "google_youtube_creator": ("https://www.googleapis.com/auth/youtube.force-ssl",),
 }
 
 
@@ -125,15 +126,25 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(service_integration_base, "request_with_policy", api)
     grants: dict[tuple[str, str], str] = {("alice", yt.BOT_PROVIDER): "tok-bot"}
     connected: set[tuple[str, str]] = set()  # stored accounts that yield no token
+    narrowed: dict[tuple[str, str], tuple[str, ...]] = {}  # granted scopes, when fewer than asked at consent
+    ambiguous: set[tuple[str, str]] = set()  # several accounts stored, none selectable
+
+    def granted(user_id, provider):
+        return narrowed.get((user_id, provider), _SCOPES[provider])
 
     def fake_credentials(user_id, provider, scopes, account_id=None, **kwargs):
         assert tuple(scopes) == _SCOPES[provider], (provider, scopes)
+        if (user_id, provider) in ambiguous:
+            raise auth_cache_utils.OAuthAccountSelectionError("Several accounts are connected: one, two.")
+        if not set(scopes) <= set(granted(user_id, provider)):
+            return None  # the real scope-subset check
         token = grants.get((user_id, provider))
         return SimpleNamespace(token=token) if token else None
 
     def fake_cache(user_id, provider, **kwargs):
         stored = (user_id, provider) in grants or (user_id, provider) in connected
-        return SimpleNamespace(accounts={"acct": {}} if stored else {})
+        account = {"scopes": list(granted(user_id, provider))}
+        return SimpleNamespace(accounts={"acct": account} if stored else {})
 
     monkeypatch.setattr(auth_cache_utils, "get_google_credentials", fake_credentials)
     monkeypatch.setattr(auth_cache_utils, "resolve_oauth_cache", fake_cache)
@@ -141,6 +152,8 @@ def fake(monkeypatch, tmp_path):
     yt._reset_for_tests()
     api.grants = grants  # type: ignore[attr-defined]
     api.connected = connected  # type: ignore[attr-defined]
+    api.narrowed = narrowed  # type: ignore[attr-defined]
+    api.ambiguous = ambiguous  # type: ignore[attr-defined]
     api.data_dir = tmp_path  # type: ignore[attr-defined]
     yield api
     yt._reset_for_tests()
@@ -241,6 +254,149 @@ def test_a_refused_streamer_grant_falls_back_to_the_bot_channel_and_says_so(fake
 
     fake.errors[("GET", "liveBroadcasts")] = (403, "quotaExceeded")
     assert _poll(fake).state == "quota_exhausted"
+
+
+def test_the_creator_grant_finds_the_streamers_broadcast_when_the_read_only_one_is_absent(fake):
+    """A creator who signed the Studio grant signs nothing more for detection."""
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH, "Silk live")]
+    fake.broadcasts["tok-bot"] = [_broadcast("botvideo001", "chat-bot", BOT_CH, "Bot test")]
+    result = _poll(fake)
+    assert (result.state, _att(result).video_id, _att(result).source) == ("live", "silkvideo01", "broadcaster")
+    assert _att(result).channel_id == STREAMER_CH
+    assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-creator"]
+    # The chat itself is read as the bot channel, never on the creator grant.
+    assert {c["token"] for c in fake.calls if c["path"] != "liveBroadcasts"} == {"tok-bot"}
+
+    # Connected and answering "nothing live": no connect prompt for a second grant.
+    yt.clear_attachment("alice")
+    fake.broadcasts["tok-creator"] = []
+    fake.broadcasts["tok-bot"] = []
+    nothing = _poll(fake)
+    assert nothing.state == "not_live" and "request_credential" not in nothing.detail
+
+
+def test_a_read_only_grant_that_answers_settles_the_streamers_side_without_the_creator_grant(fake):
+    fake.grants[("alice", yt.BROADCASTER_PROVIDER)] = "tok-streamer"
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.broadcasts["tok-creator"] = [_broadcast("othervideo1", "chat-other", ALICE_CH)]
+    fake.broadcasts["tok-bot"] = [_broadcast("botvideo001", "chat-bot", BOT_CH)]
+    # The read-only grant says "not live": one streamer lookup, then the bot channel.
+    result = _poll(fake)
+    assert (_att(result).video_id, _att(result).source) == ("botvideo001", "bot")
+    assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-streamer", "tok-bot"]
+
+    yt.clear_attachment("alice")
+    fake.calls.clear()
+    fake.broadcasts["tok-streamer"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    live = _poll(fake)
+    assert _att(live).video_id == "silkvideo01"
+    assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-streamer"]
+
+
+def test_a_refused_read_only_grant_moves_on_to_the_creator_grant(fake):
+    fake.grants[("alice", yt.BROADCASTER_PROVIDER)] = "tok-streamer"
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    fake.errors[("GET", "liveBroadcasts")] = (401, "authError")  # the read-only lookup runs first
+    result = _poll(fake)
+    assert (result.state, _att(result).video_id, _att(result).source) == ("live", "silkvideo01", "broadcaster")
+    assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-streamer", "tok-creator"]
+
+    # The creator grant answering "not live" means detection works: nothing to reconnect.
+    yt.clear_attachment("alice")
+    fake.broadcasts["tok-creator"] = []
+    fake.errors[("GET", "liveBroadcasts")] = (401, "authError")
+    nothing = _poll(fake)
+    assert nothing.state == "not_live" and nothing.detail == "No live YouTube broadcast found."
+
+
+def test_both_streamer_grants_refused_names_each_with_its_own_reconnect_hint(fake, monkeypatch):
+    fake.grants[("alice", yt.BROADCASTER_PROVIDER)] = "tok-streamer"
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    real = fake.__call__
+
+    def refuse_streamer_lookups(client, method, url, **kwargs):
+        token = (kwargs.get("headers") or {}).get("Authorization", "")
+        if url.endswith("/liveBroadcasts") and token != "Bearer tok-bot":
+            fake.calls.append({"method": method, "path": "liveBroadcasts", "token": token.removeprefix("Bearer ")})
+            return fake._error(401, "authError")
+        return real(client, method, url, **kwargs)
+
+    from nymeria.tools import service_integration_base
+
+    monkeypatch.setattr(service_integration_base, "request_with_policy", refuse_streamer_lookups)
+    nothing = _poll(fake)
+    assert nothing.state == "not_live"
+    assert "read-only grant was refused" in nothing.detail and "creator grant was refused" in nothing.detail
+    assert 'provider="google_youtube_readonly"' in nothing.detail
+    assert 'provider="google_youtube_creator"' in nothing.detail
+    assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-streamer", "tok-creator", "tok-bot"]
+
+
+def test_a_streamer_grant_that_yields_no_token_is_skipped_not_a_failed_poll(fake):
+    """A vault or Google blip on a streamer grant must not stop the reader."""
+    fake.connected.add(("alice", yt.BROADCASTER_PROVIDER))
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    result = _poll(fake)
+    assert (result.state, _att(result).video_id) == ("live", "silkvideo01")
+
+    yt.clear_attachment("alice")
+    del fake.grants[("alice", yt.CREATOR_PROVIDER)]
+    nothing = _poll(fake)
+    assert nothing.state == "not_live"
+    assert "read-only grant could not be checked" in nothing.detail
+    assert "is not connected" not in nothing.detail  # stored, so no fresh consent link
+
+
+def test_a_creator_grant_without_the_youtube_permission_counts_as_absent(fake):
+    """An Analytics-only creator grant (the box unticked at consent) cannot find a broadcast."""
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.narrowed[("alice", yt.CREATOR_PROVIDER)] = ("https://www.googleapis.com/auth/yt-analytics.readonly",)
+    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    nothing = _poll(fake)
+    assert nothing.state == "not_live"
+    assert "creator" not in nothing.detail
+    assert 'request_credential(provider="google_youtube_readonly"' in nothing.detail
+    assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-bot"]
+
+
+def test_several_accounts_on_a_streamer_grant_are_named_as_that_not_as_a_refusal(fake):
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.ambiguous.add(("alice", yt.CREATOR_PROVIDER))
+    fake.broadcasts["tok-bot"] = [_broadcast("botvideo001", "chat-bot", BOT_CH)]
+    assert _att(_poll(fake)).source == "bot"  # the bot channel is still tried
+
+    yt.clear_attachment("alice")
+    fake.broadcasts["tok-bot"] = []
+    nothing = _poll(fake)
+    assert nothing.state == "not_live"
+    assert "creator grant has several accounts connected" in nothing.detail
+    assert "refused" not in nothing.detail and "request_credential" not in nothing.detail
+
+
+def test_a_refused_creator_grant_is_named_with_its_own_reconnect_hint(fake):
+    fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.errors[("GET", "liveBroadcasts")] = (401, "authError")
+    nothing = _poll(fake)
+    assert nothing.state == "not_live" and "creator grant was refused" in nothing.detail
+    assert 'provider="google_youtube_creator"' in nothing.detail
+    # Neither the read-only connect prompt nor the bot's reconnect hint.
+    assert "google_youtube_readonly" not in nothing.detail
+    assert 'provider="google_youtube"' not in nothing.detail
+
+    fake.errors[("GET", "liveBroadcasts")] = (403, "quotaExceeded")
+    assert _poll(fake).state == "quota_exhausted"
+
+
+def test_the_creator_grant_alone_never_stands_in_for_the_bot_channel(fake):
+    fake.grants[("bob", yt.CREATOR_PROVIDER)] = "tok-creator"
+    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    result = _poll(fake, user="bob")
+    assert result.state == "unauthorized"
+    assert 'request_credential(provider="google_youtube"' in result.detail
+    assert fake.calls == []
 
 
 def test_a_bot_channel_that_cannot_stream_is_not_live_rather_than_an_error(fake):

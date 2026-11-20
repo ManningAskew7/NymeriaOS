@@ -8,7 +8,7 @@ call the same functions. Both run in the API process, so the live-chat
 ATTACHMENT, the bot channel's own id, and the ban ledger are shared state:
 whatever video the reader is attached to is the chat the tools act in.
 
-Two vault grants, both on the account the bot relays as (Google OAuth through
+The vault grants, all on the account the bot relays as (Google OAuth through
 ``request_credential(kind="oauth")``, descriptors in
 ``config/oauth_providers.py``):
 
@@ -20,6 +20,11 @@ Two vault grants, both on the account the bot relays as (Google OAuth through
   without it the reader falls back to the bot channel's own broadcast (a
   streamer who uses one channel, or a dry run on the bot channel) and to a
   video the bot pins (the ``!youtube <url>`` mod command).
+- ``google_youtube_creator`` (scope ``youtube.force-ssl``): the creator grant
+  the ``youtube_studio_*`` tools run on. Its scope also covers the broadcast
+  lookup, so a streamer who already signed it signs nothing more: detection
+  uses it when the read-only grant is absent or failing. Used for that one
+  lookup only: the bot never reads, posts, or moderates on it.
 
 Quota is the binding constraint (10,000 units/day per Google Cloud project,
 reset at midnight Pacific): reads cost 1 unit (documented; budget 5 until
@@ -58,14 +63,28 @@ API_BASE = "https://www.googleapis.com/youtube/v3"
 
 BOT_PROVIDER = "google_youtube"
 BROADCASTER_PROVIDER = "google_youtube_readonly"
+#: Owned by ``core/youtube_studio.py`` (which imports this module, hence the
+#: constant living here): detection borrows the grant for one lookup.
+CREATOR_PROVIDER = "google_youtube_creator"
+#: The grants that can find the STREAMER's broadcast, in the order tried.
+_STREAMER_PROVIDERS = (BROADCASTER_PROVIDER, CREATOR_PROVIDER)
 # Checked as a SUBSET of the granted scopes by get_google_credentials, so only
 # the scope each call needs is named (email/profile ride along at consent).
-_BOT_SCOPES = ("https://www.googleapis.com/auth/youtube",)
-_BROADCASTER_SCOPES = ("https://www.googleapis.com/auth/youtube.readonly",)
+_SCOPES = {
+    BOT_PROVIDER: ("https://www.googleapis.com/auth/youtube",),
+    BROADCASTER_PROVIDER: ("https://www.googleapis.com/auth/youtube.readonly",),
+    CREATOR_PROVIDER: ("https://www.googleapis.com/auth/youtube.force-ssl",),
+}
 _LABELS = {
     BOT_PROVIDER: "YouTube bot channel",
     BROADCASTER_PROVIDER: "YouTube streamer (read-only)",
+    CREATOR_PROVIDER: "YouTube streamer (creator)",
 }
+#: How a failing streamer grant is named in the ``not_live`` detail.
+_STREAMER_GRANT_NAMES = {BROADCASTER_PROVIDER: "read-only", CREATOR_PROVIDER: "creator"}
+#: ``YouTubeLiveError.reason`` when a grant holds several accounts and none
+#: could be chosen (reconnecting does not fix that, so it gets its own text).
+_AMBIGUOUS_ACCOUNT = "ambiguousAccount"
 
 #: YouTube's own chat limits (Help Center): 200 chars per message.
 MAX_MESSAGE_CHARS = 200
@@ -305,8 +324,8 @@ def _grant_connected(user_id: str, provider: str) -> bool:
 
 
 def _token(user_id: str, provider: str) -> Optional[str]:
-    """A fresh access token for one of the two grants (refreshing as needed),
-    or None when no such grant is connected.
+    """A fresh access token for one of the grants (refreshing as needed), or
+    None when no such grant is connected.
 
     A grant that IS connected but yields no token (a vault or Google
     token-endpoint failure, or a revoked or narrowed grant) raises ``error``
@@ -315,12 +334,12 @@ def _token(user_id: str, provider: str) -> Optional[str]:
     """
     from ..tools.auth_cache_utils import OAuthAccountSelectionError, get_google_credentials
 
-    scopes = _BOT_SCOPES if provider == BOT_PROVIDER else _BROADCASTER_SCOPES
+    scopes = _SCOPES[provider]
     label = _LABELS[provider]
     try:
         creds = get_google_credentials(user_id, provider, scopes, provider_display_name=label)
     except OAuthAccountSelectionError as exc:
-        raise YouTubeLiveError("unauthorized", f"{label}: {exc}") from exc
+        raise YouTubeLiveError("unauthorized", f"{label}: {exc}", reason=_AMBIGUOUS_ACCOUNT) from exc
     except Exception as exc:
         logger.warning("Could not load the %s grant for %s", label, user_id, exc_info=True)
         raise YouTubeLiveError(
@@ -337,6 +356,22 @@ def _token(user_id: str, provider: str) -> Optional[str]:
             f'persists, reconnect it with request_credential(provider="{provider}", kind="oauth").',
         )
     return None
+
+
+def _grant_lacks_scope(user_id: str, provider: str) -> bool:
+    """Whether the grant is stored but NO account of it carries the scope this
+    module needs from it: a creator who unticked "manage your YouTube" at
+    consent kept an Analytics-only grant, which is no detection grant at all.
+    """
+    from ..tools.auth_cache_utils import resolve_oauth_cache
+    from ..tools.utils import ambient_thread_id
+
+    try:
+        accounts = resolve_oauth_cache(user_id, provider, thread_id=ambient_thread_id()).accounts
+    except Exception:
+        return False
+    needed = set(_SCOPES[provider])
+    return bool(accounts) and not any(needed <= set(account.get("scopes") or ()) for account in accounts.values())
 
 
 def _require_token(user_id: str, provider: str = BOT_PROVIDER) -> str:
@@ -494,34 +529,51 @@ def _active_broadcast(token: str, source: str) -> Optional[Attachment]:
 
 
 def _detect(user_id: str, bot_token: str) -> Attachment:
-    """Broadcaster grant first (the streamer's own live broadcast), then the
+    """A streamer grant first (the streamer's own live broadcast), then the
     bot channel's own; ``not_live`` when neither is live.
 
-    A failing streamer lookup (a revoked grant, a Google blip) falls through
-    to the bot channel and is named in the ``not_live`` detail; a bot channel
-    not enabled for live streaming (a fresh brand account) simply has no
-    broadcast. Quota exhaustion always propagates.
+    The streamer grants are tried in ``_STREAMER_PROVIDERS`` order and the
+    first one that ANSWERS settles the streamer's side, live or not, so a
+    check spends one streamer lookup however many grants are connected. A
+    failing lookup (a revoked grant, a Google blip) moves on to the next
+    grant, then to the bot channel, and is named in the ``not_live`` detail
+    unless a later grant answered (detection works, so nothing needs
+    reconnecting). A grant stored without the lookup's scope counts as
+    absent. A bot channel not enabled for live streaming (a fresh brand
+    account) simply has no broadcast. Quota exhaustion always propagates.
     """
     attachment = None
     connected = False
     note = ""
-    try:
-        broadcaster_token = _token(user_id, BROADCASTER_PROVIDER)
-        connected = broadcaster_token is not None
-        if broadcaster_token:
-            attachment = _active_broadcast(broadcaster_token, "broadcaster")
-    except YouTubeLiveError as exc:
-        if exc.state == "quota_exhausted":
-            raise
-        connected = True
-        logger.warning("YouTube: the streamer grant lookup for %s failed: %s", user_id, exc)
-        if exc.state == "unauthorized":
-            note = (
-                " The streamer's read-only grant was refused: reconnect it with "
-                f'request_credential(provider="{BROADCASTER_PROVIDER}", kind="oauth").'
-            )
-        else:
-            note = f" The streamer's read-only grant could not be checked: {exc}"
+    for provider in _STREAMER_PROVIDERS:
+        try:
+            streamer_token = _token(user_id, provider)
+            if streamer_token is None:
+                continue
+            connected = True
+            attachment = _active_broadcast(streamer_token, "broadcaster")
+            note = ""
+            break
+        except YouTubeLiveError as exc:
+            if exc.state == "quota_exhausted":
+                raise
+            if exc.state == "error" and _grant_lacks_scope(user_id, provider):
+                continue
+            connected = True
+            name = _STREAMER_GRANT_NAMES[provider]
+            logger.warning("YouTube: the streamer's %s grant lookup for %s failed: %s", name, user_id, exc)
+            if exc.reason == _AMBIGUOUS_ACCOUNT:
+                note += (
+                    f" The streamer's {name} grant has several accounts connected and the "
+                    "reader cannot choose between them: keep one (Settings > Connections)."
+                )
+            elif exc.state == "unauthorized":
+                note += (
+                    f" The streamer's {name} grant was refused: reconnect it with "
+                    f'request_credential(provider="{provider}", kind="oauth").'
+                )
+            else:
+                note += f" The streamer's {name} grant could not be checked: {exc}"
     if attachment is None:
         try:
             attachment = _active_broadcast(bot_token, "bot")

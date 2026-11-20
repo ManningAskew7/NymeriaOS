@@ -664,17 +664,27 @@ pulse pace.
 
 **Identity.** The bot posts and moderates as its OWN YouTube channel (a
 brand account, say), which the streamer adds as a moderator of their chat.
-Two Google grants live in the credential vault of the account the bot relays
+The Google grants live in the credential vault of the account the bot relays
 as (`TWITCH_NYMERIA_USER_ID`, default the owner):
 
 | Grant (OAuth provider) | Scope | Who authorizes | Used for |
 |---|---|---|---|
 | `google_youtube` | `youtube` | The bot channel's owner, picking the bot channel on Google's channel picker | Reading chat, posting, deleting, timeouts, bans |
 | `google_youtube_readonly` | `youtube.readonly` | The streamer (send them the link) | Finding their live broadcast (one 1-unit call) |
+| `google_youtube_creator` | `youtube.force-ssl` | The streamer, if they use the `youtube_studio_*` tools | Stands in for the read-only grant: the same one lookup, nothing else |
 
-Without the streamer's grant the reader can still attach to a video a mod
-pins with `!youtube <url>`, or to a broadcast on the bot channel itself (a
-dry run, or a streamer who uses one channel).
+The streamer needs only ONE of the last two. A streamer who already signed
+`google_youtube_creator` for the Studio tools signs nothing more: the reader
+finds their broadcast on that grant when the read-only one is absent or
+failing, and never reads chat, posts, or moderates on it. Mind whose it is:
+ANY creator grant on the relay account is used this way, so one signed for a
+different channel's Studio work attaches the reader to that channel when it
+goes live (connect the streamer's read-only grant to pin detection to them;
+it is asked first). A creator grant with several accounts cannot serve
+detection, since the reader has no thread to choose by. Without either
+streamer grant the reader can still attach to a video a mod pins with
+`!youtube <url>`, or to a broadcast on the bot channel itself (a dry run, or
+a streamer who uses one channel).
 
 **Setup.**
 
@@ -691,7 +701,8 @@ dry run, or a streamer who uses one channel).
    `request_credential(provider="google_youtube", kind="oauth")` and open
    the link signed in as the bot's Google account; then
    `request_credential(provider="google_youtube_readonly", kind="oauth")`
-   and send that link to the streamer. Both need `NYMERIA_PUBLIC_URL`.
+   and send that link to the streamer (skip it when they already signed
+   `google_youtube_creator`). Both need `NYMERIA_PUBLIC_URL`.
 4. Set `YOUTUBE_CHAT_ENABLED=true` (and optionally
    `YOUTUBE_CHAT_POLL_SECONDS`) in `.env.docker` and recreate the bot
    (`up -d twitch-bot`).
@@ -720,8 +731,11 @@ the Twitch stream is known live (a multistreamer goes live on both) and
 every 5 minutes otherwise. With the reader on, the bot subscribes to
 Twitch's stream.online/offline (listener or not), and a Twitch go-live
 searches YouTube at once. Detection order: a pinned video, else the
-streamer's active broadcast, else the bot channel's own; a failing streamer
-grant falls through to the bot channel and is named in the status detail.
+streamer's active broadcast, else the bot channel's own. The streamer's
+side is one lookup per check: the first streamer grant that answers
+(read-only, then creator) settles it, live or not; a failing one moves on
+to the next grant, then the bot channel, and is named in the status detail
+when no later grant answered.
 When the chat ends, or cannot be read (the bot is not a moderator yet, a
 members-only chat), the reader detaches and detects again; a chat is never
 reused across videos. Attaching mid-stream delivers only the last 2 minutes

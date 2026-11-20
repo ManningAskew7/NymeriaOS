@@ -598,8 +598,8 @@ Content-Type: application/json
 
 The Twitch bot's YouTube reader (multistreamers; `chat-apps/twitch-bot.md`,
 YouTube chat). Reads the CALLER's live YouTube chat with the caller's own
-vault grants (`google_youtube`, plus `google_youtube_readonly` for
-detection): attaches to `pinned_video_id` when given, else the streamer's or
+vault grants (`google_youtube`, plus `google_youtube_readonly` or
+`google_youtube_creator` for detection): attaches to `pinned_video_id` when given, else the streamer's or
 the bot channel's active broadcast, and returns one page. `page_token` is
 honored only when `video_id` names the current attachment (a token from an
 earlier chat starts the new one fresh); a fresh page returns only its last

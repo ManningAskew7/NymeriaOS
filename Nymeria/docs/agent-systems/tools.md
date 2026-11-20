@@ -3286,7 +3286,9 @@ the scope it needs, so a grant with one scope unticked still serves the other
 half). Needs `GOOGLE_OAUTH_CREDENTIALS`, the YouTube Data API v3 and YouTube
 Analytics API enabled in that Google Cloud project, a consent screen In
 production (Testing grants die after 7 days), and `NYMERIA_PUBLIC_URL` when
-the creator signs in from another machine.
+the creator signs in from another machine. The Twitch bot's YouTube chat
+reader borrows this grant for one lookup, finding the creator's live
+broadcast (`public/chat-apps/twitch-bot.md`, YouTube chat).
 - `youtube_studio_videos(video_ids?, limit?, include_descriptions?)`: uploads including private, unlisted, and scheduled, with the editable metadata and saved snapshot counts.
 - `youtube_studio_analytics(report?, video_id?, days?, limit?)`: reports `search_terms` (the YouTube searches that brought viewers, top 25), `traffic_sources`, `suggested_from`, `top_videos`, `video_summary`. No impressions or CTR: the Analytics API does not expose them.
 - `youtube_studio_transcript(video_id, start?, end?, max_chars?, refresh?)`: timestamped transcript from the video's caption track (uploaded first, else automatic); 250 units per fetch, then cached 30 days.
