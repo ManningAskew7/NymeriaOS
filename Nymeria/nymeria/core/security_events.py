@@ -403,7 +403,10 @@ def compose_prompt(
     The header is trusted (counts, seq range, ``now``, redelivery and backlog
     notes); the fenced body is not. The closing action menu is tone-free and
     states no default, as the Twitch pulse learned: a "usually do nothing"
-    steer is obeyed so reliably that it makes the other options moot.
+    steer is obeyed so reliably that it makes the other options moot. With
+    ``analyst_tool`` set, the menu offers the analyst as the only escalation
+    (no ``notify``); empty means there is no analyst and triage alerts the
+    owner itself.
     """
     now = now.astimezone(timezone.utc)
     sources = sorted({source_label(e.source) for e in events})
@@ -437,14 +440,17 @@ def compose_prompt(
     if remaining:
         note_lines.append(f"{remaining} more events are pending and follow in the next pulse.")
     body = "\n".join(render_lines(events, now=now, late_after=late_after))
-    menu_tools = (
-        f"escalate to the analyst with {analyst_tool}"
+    # With an analyst, it is the triage thread's only way out: the analyst
+    # judges routine from suspicious and alerts the owner itself. Offering
+    # notify as well invites the triage model to page the owner directly.
+    escalate = (
+        f"escalate to the analyst with {analyst_tool} (it alerts the owner when needed)"
         if analyst_tool
-        else "escalate to the analyst"
+        else "alert the owner with notify"
     )
     menu = (
-        f"Decide what this batch warrants: {menu_tools}, alert the owner with "
-        "notify, record context for later batches in your notepad, or take no action."
+        f"Decide what this batch warrants: {escalate}, record context for later "
+        "batches in your notepad, or take no action."
     )
     return f"{header}\n" + "\n".join(note_lines) + "\n" + FENCE.wrap(body) + f"\n\n{menu}"
 

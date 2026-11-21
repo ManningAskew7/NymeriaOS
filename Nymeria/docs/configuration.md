@@ -1201,7 +1201,7 @@ unset it runs Claude Code locally in-process. Full runbook:
 | `TWITCH_CHAT_COMMANDS` | `true` | Serve the `!` commands and the `@mention` ask. `false`: a silent reader that acts only through the pulse, the reaction check, and the wake |
 | `SECURITY_BOT_NYMERIA_USER_ID` | `default` | Security bot (`docs/chat-apps/security-bot.md`): Nymeria account it relays as (threads, the `microsoft_security` vault credential, spool directory) |
 | `SECURITY_BOT_THREAD_ID` | `security-triage` | Security bot: the triage thread each batch goes to |
-| `SECURITY_BOT_ANALYST_TOOL` | `SecurityAnalyst` | Security bot: callable analyst named in the batch's action menu (empty omits the name) |
+| `SECURITY_BOT_ANALYST_TOOL` | `SecurityAnalyst` | Security bot: callable analyst, the triage thread's only escalation in the batch's action menu (empty: no analyst, the menu offers `notify` instead) |
 | `SECURITY_BOT_PULSE_INTERVAL` | `60` | Security bot: seconds between pulses while events are pending (15 to 3600) |
 | `SECURITY_BOT_ALERT_COOLDOWN_SECONDS` | `30` | Security bot: minimum seconds between immediate turns for high-priority events |
 | `SECURITY_BOT_MAX_LINES` | `150` | Security bot: rendered lines per batch (identical routine events compress to one line); the rest follows about 10 s later, or at the pulse interval once over 1,000 are pending |

@@ -118,8 +118,21 @@ def test_prompt_header_is_trusted_metadata_and_menu_has_no_default():
     assert "3 older events were not delivered" in header
     assert "12 more events are pending" in header
     menu = prompt.rsplit(FENCE.close, 1)[1]
-    assert "SecurityAnalyst" in menu and "notify" in menu
+    assert "SecurityAnalyst" in menu
     assert "usually" not in menu.lower()
+
+
+def test_menu_offers_the_analyst_as_the_only_escalation_when_configured():
+    events = [_event()]
+    with_analyst = compose_prompt(events, now=NOW, analyst_tool="SecurityAnalyst")
+    menu = with_analyst.rsplit(FENCE.close, 1)[1]
+    assert "escalate to the analyst with SecurityAnalyst" in menu
+    assert "notify" not in menu
+    assert "alert the owner with" not in menu
+    alone = compose_prompt(events, now=NOW, kind="alert", analyst_tool="")
+    menu = alone.rsplit(FENCE.close, 1)[1]
+    assert "alert the owner with notify" in menu
+    assert "analyst" not in menu
 
 
 def test_alert_prompt_says_why_it_was_sent_now():

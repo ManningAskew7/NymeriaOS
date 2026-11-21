@@ -1605,7 +1605,10 @@ class Settings(BaseSettings):
     security_bot_analyst_tool: str = Field(
         default="SecurityAnalyst",
         max_length=64,
-        description="Security bot: callable analyst tool named in the pulse's action menu (empty to omit)",
+        description=(
+            "Security bot: callable analyst tool, the triage thread's only escalation in the pulse's "
+            "action menu (empty: no analyst, the menu offers notify instead)"
+        ),
     )
     security_bot_pulse_interval: int = Field(
         default=60, ge=15, le=3600, description="Security bot: seconds between pulses while events are pending"
