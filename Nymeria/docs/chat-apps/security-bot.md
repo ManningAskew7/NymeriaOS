@@ -281,7 +281,8 @@ three lines, so the triage thread can record it.
 
 **Triage** (`PATCH /threads/security-triage/config`): a fast model (for
 example `claude-haiku-5-5`), tools `SecurityAnalyst`, `reply_to_thread`,
-`wait_for_reply` and `memory_add` (its notepad); disable `notify` (it is a
+`wait_for_reply`, `memory_add` and `memory_edit` (its notepad: without
+`memory_edit` it is append-only and stops taking notes once full); disable `notify` (it is a
 default thread tool, so list it in `disabled_tools`) and the shell, file-write,
 web, credential and self-modification tools. Keeping `notify` away from triage
 is deliberate: a cheap model reading every batch pages the owner over routine
