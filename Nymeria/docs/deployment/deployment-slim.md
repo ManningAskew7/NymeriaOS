@@ -186,8 +186,9 @@ What it does:
   written into Nymeria's code, and installs only the binary under
   `<root>/cliproxy/bin/`. Upstream publishes checksums but no signatures, so
   the in-code pin is the integrity check.
-- Writes `<root>/cliproxy/config.yaml` (the same cloak settings as the Docker
-  shape; listener and management API on `127.0.0.1:8318` only) and the
+- Writes `<root>/cliproxy/native-config.yaml` (the same cloak settings as the
+  Docker shape, in its own file so a Docker proxy's `config.yaml` is never
+  touched; listener and management API on `127.0.0.1:8318` only) and the
   plaintext management secret beside it, then starts the proxy for the login
   step.
 - Writes `CLIPROXY_NATIVE=true` to `config.env`. From then on `nymeria slim`
