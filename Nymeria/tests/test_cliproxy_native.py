@@ -42,8 +42,12 @@ from nymeria.cliproxy.native import (
 
 FAKE_PROXY = textwrap.dedent(
     r'''
-    import json, os, re, sys
+    import json, os, re, sys, threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    # A lifetime cap: a crashed test or a mutation run (job object disabled)
+    # must never strand a stand-in holding a port for the rest of the day.
+    threading.Timer(600, lambda: os._exit(0)).start()
 
     config = open(sys.argv[sys.argv.index("-config") + 1], encoding="utf-8").read()
     port = int(re.search(r"^port: (\d+)", config, re.M).group(1))
@@ -129,7 +133,10 @@ def _start_foreign(script: Path, tmp_path: Path, port: int, secret: str) -> subp
         cwd=str(other),
         env=dict(os.environ),
     )
-    assert _wait_for(lambda: _alive(port)), "the stand-in proxy did not come up"
+    if not _wait_for(lambda: _alive(port)):
+        proc.kill()
+        proc.wait(timeout=10)
+        raise AssertionError("the stand-in proxy did not come up")
     return proc
 
 
