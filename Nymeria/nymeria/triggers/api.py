@@ -303,15 +303,23 @@ def _register_frontend_routes(app: FastAPI, frontend_dir: str) -> None:
 
     # SPA entry point and browser-route fallback. These are registered after
     # all API routers so concrete API routes still win.
+    # The entry HTML names one build's content-hashed chunks, so it must be
+    # revalidated on every load: with no directive a browser may reuse a stale
+    # copy (heuristic freshness off Last-Modified) and keep running the
+    # previous build after a deploy. The file is a few KB, so the refetch is
+    # cheap; the hashed chunks under /_app stay cacheable.
+    def _entry_html() -> FileResponse:
+        return FileResponse(str(index_path), headers={"Cache-Control": "no-cache"})
+
     @app.get("/", include_in_schema=False)
     async def serve_spa_root():
-        return FileResponse(str(index_path))
+        return _entry_html()
 
     @app.get("/{path:path}", include_in_schema=False)
     async def serve_spa_fallback(path: str, request: Request):
         if not _request_accepts_html(request) or _is_api_like_frontend_miss(path, api_prefixes):
             raise HTTPException(status_code=404, detail="Not found")
-        return FileResponse(str(index_path))
+        return _entry_html()
 
 
 # ============================================================================

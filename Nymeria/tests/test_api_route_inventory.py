@@ -678,6 +678,35 @@ def test_frontend_spa_fallback_serves_browser_routes(
     assert "Skipping frontend asset that conflicts with an API route: /_app" not in caplog.text
 
 
+def test_frontend_entry_html_is_always_revalidated(
+    tmp_path: Path, monkeypatch, api_client_builder
+):
+    """A deployed UI fix must reach a browser on its next page load.
+
+    The entry HTML names the content-hashed chunks of one build. Served with
+    no cache directive, a browser may reuse a stale copy (heuristic
+    freshness off Last-Modified) and keep running the previous build, so it
+    is marked ``no-cache`` on both routes that serve it. The hashed chunks
+    stay cacheable: forcing them to revalidate would cost every page load.
+    """
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    (frontend_dir / "index.html").write_text("<main>Nymeria SPA</main>", encoding="utf-8")
+    (frontend_dir / "_app").mkdir()
+    (frontend_dir / "_app" / "chunk.abc123.js").write_text("export {}", encoding="utf-8")
+    monkeypatch.setattr(api_module, "_frontend_static_dir", lambda: str(frontend_dir))
+    client, _agent = _client(tmp_path, api_client_builder)
+
+    root = client.get("/")
+    fallback = client.get("/dashboard", headers={"accept": "text/html"})
+    chunk = client.get("/_app/chunk.abc123.js")
+
+    assert root.headers["cache-control"] == "no-cache"
+    assert fallback.headers["cache-control"] == "no-cache"
+    assert chunk.status_code == 200
+    assert "no-cache" not in chunk.headers.get("cache-control", "")
+
+
 def test_frontend_spa_fallback_preserves_api_and_asset_404s(
     tmp_path: Path, monkeypatch, api_client_builder
 ):
