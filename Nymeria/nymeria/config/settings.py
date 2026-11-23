@@ -2018,6 +2018,16 @@ class Settings(BaseSettings):
             "bcrypt hash at rest). Sent as a Bearer token to /v0/management."
         ),
     )
+    cliproxy_native: bool = Field(
+        default=False,
+        description=(
+            "Run the pinned native (no-Docker) CLIProxy build from "
+            "<root>/cliproxy/ as a child of `nymeria slim`: started with the "
+            "backend, restarted if it crashes, stopped with it. Written by "
+            "the setup wizard's no-Docker CLIProxy option; needs "
+            "CLIPROXY_MANAGEMENT_KEY. Applies on restart"
+        ),
+    )
     cliproxy_login_check_minutes: int = Field(
         default=15,
         ge=0,

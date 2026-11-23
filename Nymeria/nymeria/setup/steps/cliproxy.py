@@ -48,6 +48,8 @@ from ..cliproxy_deploy import (
     generate_cliproxy_deployment,
     mint_gatekeeper_key,
     mint_management_secret,
+    native_supported,
+    provision_native_cliproxy,
     read_existing_secrets,
 )
 
@@ -153,13 +155,35 @@ def make_cliproxy_disclaimer_step() -> Step:
 # --- endpoint (detect or generate the proxy) -----------------------------------
 
 
+ENDPOINT_EXISTING = "existing"
+ENDPOINT_DOCKER = "docker"
+ENDPOINT_NATIVE = "native"
+
+
+def native_option_offered(state: WizardState) -> bool:
+    """The no-Docker option: bare-metal hosting on a platform upstream builds for.
+
+    Never for Docker hosting: the native proxy listens on the host's loopback
+    only, which a backend container cannot reach.
+    """
+    from ...onboarding import HostingOption
+
+    return state.hosting is not HostingOption.DOCKER and native_supported()
+
+
 class CLIProxyEndpointStep(FormStep):
-    """Point at an existing CLIProxy or generate-and-start a new deployment."""
+    """Point at an existing CLIProxy, or generate-and-start one (Docker or native)."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._deploying = False
         self._deploy_done = False
+
+    def _modes(self) -> list[str]:
+        modes = [ENDPOINT_EXISTING, ENDPOINT_DOCKER]
+        if native_option_offered(self.state):
+            modes.append(ENDPOINT_NATIVE)
+        return modes
 
     def compose_body(self) -> ComposeResult:
         url, _key = management_credentials(self.state)
@@ -181,12 +205,22 @@ class CLIProxyEndpointStep(FormStep):
             password=True,
             id="cliproxy-key",
         )
+        labels = {
+            ENDPOINT_EXISTING: "Use the CLIProxy at the URL above",
+            ENDPOINT_DOCKER: "Set up a new CLIProxy container here (Docker required)",
+            ENDPOINT_NATIVE: "Set up CLIProxy natively here (no Docker)",
+        }
+        # A reconfigure of a native install comes back to the native option.
+        initial = (
+            ENDPOINT_NATIVE
+            if self.state.cliproxy_native and ENDPOINT_NATIVE in self._modes()
+            else ENDPOINT_EXISTING
+        )
         with Vertical(classes="radio-group"):
-            yield CircleRadioButton("Use the CLIProxy at the URL above", value=True)
-            yield CircleRadioButton(
-                "Set up a new CLIProxy container here (Docker required)",
-                value=False,
-            )
+            for mode in self._modes():
+                yield CircleRadioButton(
+                    labels[mode], value=mode == initial, id=f"cliproxy-mode-{mode}"
+                )
         yield Static("", id="cliproxy-endpoint-status")
 
     def on_mount(self) -> None:
@@ -203,10 +237,10 @@ class CLIProxyEndpointStep(FormStep):
             async with httpx.AsyncClient(timeout=3.0) as client:
                 await client.get(url + "/")
         except httpx.TransportError:
-            if docker_available():
+            if ENDPOINT_NATIVE in self._modes() or docker_available():
                 self._status(
                     "Nothing answered at that URL. You can set up a new "
-                    "CLIProxy container below."
+                    "CLIProxy below."
                 )
             return
         if self.is_mounted:
@@ -219,30 +253,40 @@ class CLIProxyEndpointStep(FormStep):
                 code_markup(message)
             )
 
-    def _deploy_selected(self) -> bool:
-        buttons = list(self.query_one(".radio-group").query(CircleRadioButton))
-        return len(buttons) > 1 and bool(buttons[1].value)
+    def _selected_mode(self) -> str:
+        for button in self.query_one(".radio-group").query(CircleRadioButton):
+            if button.value and button.id:
+                return button.id.removeprefix("cliproxy-mode-")
+        return ENDPOINT_EXISTING
 
     def collect(self) -> bool:
         url = self.query_one("#cliproxy-url", Input).value.strip().rstrip("/")
         key = self.query_one("#cliproxy-key", Input).value.strip()
+        mode = self._selected_mode()
 
-        if self._deploy_selected():
+        if mode in (ENDPOINT_DOCKER, ENDPOINT_NATIVE):
             if self._deploy_done:
                 return True
             if self._deploying:
-                self.show_error("Still starting the CLIProxy container...")
+                self.show_error("Still starting CLIProxy...")
                 return False
-            if not docker_available():
+            if mode == ENDPOINT_DOCKER and not docker_available():
                 self.show_error(
-                    "docker is not on PATH. Install Docker or point at an "
+                    "docker is not on PATH. Install Docker, set CLIProxy up "
+                    "natively, or point at an existing CLIProxy instead."
+                    if ENDPOINT_NATIVE in self._modes()
+                    else "docker is not on PATH. Install Docker or point at an "
                     "existing CLIProxy instead."
                 )
                 return False
             self._deploying = True
-            self._provision()
             self.show_error("")
-            self._status("Generating and starting the CLIProxy container...")
+            if mode == ENDPOINT_NATIVE:
+                self._provision_native()
+                self._status("Downloading and starting CLIProxy (no Docker)...")
+            else:
+                self._provision()
+                self._status("Generating and starting the CLIProxy container...")
             return False
 
         if not url:
@@ -264,6 +308,7 @@ class CLIProxyEndpointStep(FormStep):
         self.state.cliproxy_management_url = url
         self.state.cliproxy_management_key = key
         self.state.cliproxy_deploy = False
+        self.state.cliproxy_native = False
         return True
 
     @work(exclusive=True)
@@ -316,29 +361,100 @@ class CLIProxyEndpointStep(FormStep):
         )
         if not ok:
             self._deploying = False
-            self.show_error(f"Could not start CLIProxy: {detail}")
+            native_hint = (
+                " Or pick the no-Docker option to run CLIProxy natively."
+                if ENDPOINT_NATIVE in self._modes()
+                else ""
+            )
+            self.show_error(f"Could not start CLIProxy: {detail}{native_hint}")
             self._status("")
             return
-        client = CLIProxyManagementClient(deployment.management_url, secret)
+        if not await self._await_management(
+            deployment.management_url, secret, "check `docker logs nymeria-cliproxy`"
+        ):
+            return
+        state.cliproxy_deploy = True
+        state.cliproxy_native = False
+        self._finish_provision(deployment.management_url)
+
+    async def _await_management(self, url: str, secret: str, hint: str) -> bool:
+        """Wait up to 90s for the proxy's management API to answer our secret."""
+        client = CLIProxyManagementClient(url, secret)
         deadline = asyncio.get_event_loop().time() + 90.0
         while True:
             try:
                 await client.list_auth_files()
-                break
+                return True
+            except CLIProxyAuthError:
+                # Never retried: the proxy bans an IP after 5 bad secrets.
+                self._deploying = False
+                self.show_error(
+                    "The proxy answering there rejected this install's "
+                    "management secret; it is not the one setup started."
+                )
+                return False
             except CLIProxyManagementError:
                 if asyncio.get_event_loop().time() > deadline:
                     self._deploying = False
                     self.show_error(
                         "CLIProxy started but its management API did not "
-                        "answer within 90s; check `docker logs nymeria-cliproxy`."
+                        f"answer within 90s; {hint}."
                     )
-                    return
+                    return False
                 await asyncio.sleep(2.0)
-        state.cliproxy_deploy = True
+
+    def _finish_provision(self, management_url: str) -> None:
         self._deploy_done = True
         self._deploying = False
-        self._status(f"CLIProxy is running at {deployment.management_url}.")
+        self._status(f"CLIProxy is running at {management_url}.")
         self._wizard.advance()
+
+    @work(exclusive=True)
+    async def _provision_native(self) -> None:
+        """Download the pinned build, write its config, and start it (no Docker).
+
+        The proxy started here serves the login step and finalize's login
+        check; finalize stops it before starting the backend, which then runs
+        its own (`CLIPROXY_NATIVE=true`).
+        """
+        from .. import finalize as finalize_mod
+
+        state = self.state
+        root = finalize_mod.resolve_runtime_root(state, for_docker=False)
+        directory = root / "cliproxy"
+        # Same reuse rule as the container: a proxy that already ran from this
+        # directory hashed the original secret, so a fresh one would lock the
+        # wizard out of it.
+        existing_secret, existing_gatekeeper = read_existing_secrets(directory)
+        secret = existing_secret or mint_management_secret()
+        gatekeeper = existing_gatekeeper or mint_gatekeeper_key()
+        state.cliproxy_management_key = secret
+        state.cliproxy_gatekeeper_key = gatekeeper
+
+        def progress(message: str) -> None:
+            # Called from the provisioning thread; hop back onto the UI loop.
+            self.app.call_from_thread(self._status, message)
+
+        ok, detail, deployment = await asyncio.to_thread(
+            provision_native_cliproxy,
+            directory,
+            management_secret=secret,
+            gatekeeper_key=gatekeeper,
+            log=progress,
+        )
+        state.cliproxy_management_url = deployment.management_url
+        if not ok:
+            self._deploying = False
+            self.show_error(f"Could not start CLIProxy: {detail}")
+            self._status("")
+            return
+        if not await self._await_management(
+            deployment.management_url, secret, f"see {directory / 'logs'}"
+        ):
+            return
+        state.cliproxy_deploy = True
+        state.cliproxy_native = True
+        self._finish_provision(deployment.management_url)
 
 
 def make_cliproxy_endpoint_step() -> Step:
@@ -350,9 +466,11 @@ def make_cliproxy_endpoint_step() -> Step:
             step_id="cliproxy_endpoint",
             title="Where is CLIProxy?",
             note=(
-                "CLIProxy is a small separate container that holds the "
+                "CLIProxy is a small separate program that holds the "
                 "subscription logins. Point at one you already run, or let "
-                "setup generate and start a pinned deployment here."
+                "setup start a pinned one here: in a Docker container, or "
+                "(on this machine, no Docker) as a plain process that "
+                "Nymeria starts and stops with itself."
             ),
         )
 

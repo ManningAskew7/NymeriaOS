@@ -35,6 +35,7 @@ from .._runtime_paths import (
     default_user_project_root,
     find_project_root,
 )
+from ..cliproxy.native import CLIPROXY_NATIVE_ENV
 from ..config.env_file import EnvValueError, format_env_value, write_env_file
 from ..config.llm_providers import LLMProviderSpec
 from ..core import secrets as nymeria_secrets
@@ -1341,8 +1342,11 @@ def write_config(
             # interpolate it); when a pin IS produced this run it wins anyway.
             drop_env = drop_env + ("NYMERIA_VERSION",)
     # Both shapes: re-ticking every core tool retires the declined record (a
-    # produced line wins over the drop when some stay unticked).
-    drop_env = drop_env + (INIT_DECLINED_CORE_TOOLS_ENV,)
+    # produced line wins over the drop when some stay unticked). The native
+    # CLIProxy flag follows the same rule: only a native run produces it, and
+    # hydrate restores it, so an untouched reconfigure keeps it while a switch
+    # to another proxy, another auth method or Docker hosting retires it.
+    drop_env = drop_env + (INIT_DECLINED_CORE_TOOLS_ENV, CLIPROXY_NATIVE_ENV)
     if drop_cliproxy_management:
         # Leaving the subscription branch retires the management endpoint
         # lines; keeping them would leave the backend's /cliproxy routes wired
@@ -1966,6 +1970,11 @@ def _resolve_extra_env(state: WizardState) -> dict[str, str]:
             extra["CLIPROXY_MANAGEMENT_URL"] = backend_url
         if state.cliproxy_management_key.strip():
             extra["CLIPROXY_MANAGEMENT_KEY"] = state.cliproxy_management_key.strip()
+        if state.cliproxy_native and state.hosting is not HostingOption.DOCKER:
+            # The backend (slim) supervises the native proxy from this flag.
+            # Never for Docker hosting: a container cannot reach the native
+            # proxy's loopback-only listener. Every other run drops the line.
+            extra[CLIPROXY_NATIVE_ENV] = "true"
     # Embedder/reranker choices -> EMBEDDING_* / RAG_RERANK_* env vars (the API
     # keys ride in optional_env). Empty when no embedder was chosen.
     extra.update(rag_env_for_state(state))
@@ -3513,6 +3522,14 @@ def run_next_action(
     def chat_apps() -> None:
         if config_path is not None:
             print_chat_apps_hint(state, console, config_path=config_path)
+
+    # The native CLIProxy the wizard started for the login step has done its
+    # job (login, finalize's check). Hand off BEFORE any backend start so
+    # slim spawns, and so owns, its own; on the print-only path the user's
+    # later `nymeria slim` starts it.
+    from .cliproxy_deploy import stop_wizard_native_proxy
+
+    stop_wizard_native_proxy()
 
     if state.next_action is NextAction.START_API_OPEN_FRONTEND:
         handoff_token = (

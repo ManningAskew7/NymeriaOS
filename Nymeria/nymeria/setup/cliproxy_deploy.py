@@ -1,26 +1,42 @@
 """Generate and start a self-contained CLIProxy deployment.
 
-Used by the wizard's CLIProxy endpoint step when no proxy is reachable: writes
-a minimal `cliproxy/` directory (digest-pinned compose + config.yaml + the
-plaintext management secret at 0600) under the install root and brings it up
-with `docker compose up -d`. The proxy is an external prod dependency pulled
-from Docker Hub; nothing here builds from or depends on a vendored source
-tree.
+Used by the wizard's CLIProxy endpoint step when no proxy is reachable, in one
+of two shapes under the install root's `cliproxy/` directory:
+
+- Docker: a digest-pinned compose + config.yaml + the plaintext management
+  secret at 0600, brought up with `docker compose up -d`. The proxy is an
+  external prod dependency pulled from Docker Hub; nothing here builds from or
+  depends on a vendored source tree.
+- Native (bare-metal installs, no Docker): the same upstream release as a
+  pinned, hash-checked binary (`nymeria.cliproxy.native`), started here for
+  the login step and handed to the backend before it starts
+  (`stop_wizard_native_proxy`); `nymeria slim` then supervises its own.
 """
 
 from __future__ import annotations
 
+import atexit
 import re
 import secrets
 import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
-# Re-exported for the module's historical import surface; the mint itself
-# lives with the management client so the REST apply-route fallback can use
-# it without importing setup.
 from ..cliproxy.management_client import mint_gatekeeper_key
+from ..cliproxy.native import (
+    MANAGEMENT_SECRET_FILENAME,
+    NATIVE_CONFIG_FILENAME,
+    NATIVE_PORT,
+    NativeProxyError,
+    NativeProxySupervisor,
+    install_binary,
+    native_supported,
+    render_config_yaml,
+    write_management_secret,
+    write_native_config,
+)
 from ..subprocess_env import (
     DOCKER_CLI_PASSTHROUGH,
     NETWORK_RUNTIME_PASSTHROUGH,
@@ -47,10 +63,9 @@ CLIPROXY_PINNED_IMAGE = (
 # may carry it single-quoted or bare.
 _GATEKEEPER_LINE = re.compile(r"""^-\s+(["']?)(cpx-[^"'\s#]+)\1\s*(?:#.*)?$""")
 
-# Host port for a generated deployment (container always listens on 8317).
-CLIPROXY_HOST_PORT = 8318
-
-MANAGEMENT_SECRET_FILENAME = "MANAGEMENT_SECRET.txt"
+# Host port for a generated deployment (container always listens on 8317; a
+# native deployment listens here directly).
+CLIPROXY_HOST_PORT = NATIVE_PORT
 
 
 def mint_management_secret() -> str:
@@ -65,13 +80,18 @@ class CLIProxyDeployment:
     gatekeeper_key: str
 
 
-def read_existing_secrets(directory: Path) -> tuple[str | None, str | None]:
+def read_existing_secrets(
+    directory: Path,
+    config_names: tuple[str, ...] = ("config.yaml", NATIVE_CONFIG_FILENAME),
+) -> tuple[str | None, str | None]:
     """Recover (management_secret, gatekeeper_key) from a prior deployment.
 
     A re-run must reuse the original plaintext secret: the running container
     already bcrypt-hashed it, so regenerating config.yaml with a fresh one
     would lock the wizard out of its own proxy. The gatekeeper is read back
-    from the generated config.yaml's api-keys block.
+    from the generated config's api-keys block: the Docker shape's
+    config.yaml first, else the native shape's own file, so a switch between
+    shapes on one root keeps the same keys (and the shared auths/).
     """
     secret = None
     gatekeeper = None
@@ -87,15 +107,18 @@ def read_existing_secrets(directory: Path) -> tuple[str | None, str | None]:
     except OSError:
         # No prior deployment (or unreadable): caller mints fresh secrets.
         pass
-    try:
-        for line in (directory / "config.yaml").read_text(encoding="utf-8").splitlines():
-            match = _GATEKEEPER_LINE.match(line.strip())
-            if match:
-                gatekeeper = match.group(2)
-                break
-    except OSError:
-        # Same: a missing config.yaml just means nothing to reuse.
-        pass
+    for name in config_names:
+        try:
+            for line in (directory / name).read_text(encoding="utf-8").splitlines():
+                match = _GATEKEEPER_LINE.match(line.strip())
+                if match:
+                    gatekeeper = match.group(2)
+                    break
+        except OSError:
+            # Same: a missing config just means nothing to reuse from it.
+            continue
+        if gatekeeper:
+            break
     return secret, gatekeeper
 
 
@@ -126,47 +149,22 @@ def generate_cliproxy_deployment(
     (directory / "auths").mkdir(exist_ok=True)
     (directory / "logs").mkdir(exist_ok=True)
 
-    config_lines = [
-        'host: "0.0.0.0"',
-        "port: 8317",
-        "",
-        'auth-dir: "/root/.cli-proxy-api"',
-        "",
-        "# Data-plane gatekeeper keys: what Nymeria sends as its LLM API key.",
-        "api-keys:",
-        f'  - "{gatekeeper_key}"',
-        "",
-        "request-retry: 1",
-        "",
-        "# Keep Nymeria's Claude requests UNCLOAKED. From v7.2 the proxy cloaks",
-        "# every OAuth caller that is not a confirmed native Claude Code client:",
-        "# it rewrites the system prompt and billing block, renames every tool",
-        "# and injects context management. Nymeria sends its own billing",
-        "# fingerprint and must reach Anthropic as sent.",
-        "disable-claude-cloak-mode: true",
-        "",
-        "# Serve real model ids on the Claude-format /v1/models list (v7.2+",
-        "# otherwise disguises every non-Claude id there).",
-        "claude-code:",
-        "  disable-cloaking-model-list: true",
-        "",
-        "# Management API (/v0/management). The proxy bcrypt-hashes secret-key",
-        f"# on first start; the plaintext lives in {MANAGEMENT_SECRET_FILENAME} (0600).",
-        "remote-management:",
-        f'  secret-key: "{management_secret}"',
-        "  allow-remote: true",
-        "  disable-control-panel: false",
-        "",
-    ]
-    (directory / "config.yaml").write_text("\n".join(config_lines), encoding="utf-8")
-
-    secret_path = directory / MANAGEMENT_SECRET_FILENAME
-    secret_path.write_text(
-        "# CLIProxy remote-management secret (plaintext; config.yaml holds a "
-        "bcrypt hash after first start).\n" + management_secret + "\n",
+    # Container-side paths; the management API takes remote callers because
+    # the host's (and other containers') requests arrive over the Docker
+    # network, not loopback. The shared writer keeps the cloak keys identical
+    # to the native shape's.
+    (directory / "config.yaml").write_text(
+        render_config_yaml(
+            host="0.0.0.0",
+            port=8317,
+            auth_dir="/root/.cli-proxy-api",
+            gatekeeper_key=gatekeeper_key,
+            management_secret=management_secret,
+            allow_remote=True,
+        ),
         encoding="utf-8",
     )
-    secret_path.chmod(0o600)
+    write_management_secret(directory, management_secret)
 
     network_lines: list[str] = []
     if join_network:
@@ -324,8 +322,132 @@ def compose_up(
         return False, f"docker compose up timed out after {int(timeout)}s"
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
-        return False, detail[-400:] or "docker compose up failed"
+        return False, clip_detail(detail) or "docker compose up failed"
     return True, ""
+
+
+def clip_detail(detail: str, limit: int = 400) -> str:
+    """Shorten a tool's error output, keeping its START and its end.
+
+    Docker leads with the sentence that matters ("unable to get image ...:
+    error during connect ... dockerDesktopLinuxEngine ...") and buries it
+    under the request path, so keeping only the tail showed users a message
+    that began mid-word ("ble to get image").
+    """
+    if len(detail) <= limit:
+        return detail
+    half = (limit - 5) // 2
+    return detail[:half].rstrip() + " ... " + detail[-half:].lstrip()
+
+
+# --- native (no Docker) ------------------------------------------------------------
+
+# The proxy the wizard started for the login step. Process-scoped: it is tied
+# to the wizard's lifetime (job object / parent-death signal), handed off
+# before any backend start, and stopped at exit as a last resort.
+_WIZARD_PROXY: NativeProxySupervisor | None = None
+
+
+def _docker_proxy_running(directory: Path) -> bool:
+    """True when this root's Docker-shape proxy container is up.
+
+    Asked only when a generated compose exists here and the port is held:
+    that container shares this install's secret, so the native start would
+    otherwise ADOPT it, and the two would then fight over the port at every
+    boot (the container restarts unless stopped).
+    """
+    if not (directory / "docker-compose.yml").is_file() or not docker_available():
+        return False
+    try:
+        probe = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", "nymeria-cliproxy"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=scrubbed_subprocess_env(DOCKER_CLI_PASSTHROUGH),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0 and probe.stdout.strip() == "true"
+
+
+def provision_native_cliproxy(
+    directory: Path,
+    *,
+    management_secret: str,
+    gatekeeper_key: str,
+    log: Callable[[str], None] = lambda _message: None,
+    port: int = CLIPROXY_HOST_PORT,
+) -> tuple[bool, str, CLIProxyDeployment]:
+    """Install the pinned binary, write its config, and start it; (ok, detail, deployment).
+
+    Safe to repeat, and it looks before it writes. The proxy hot-reloads its
+    config, so nothing here rewrites a file a running proxy reads:
+
+    - The native config is its own file (never the Docker shape's
+      config.yaml) and is only written when missing or carrying other keys,
+      so a re-run keeps knobs saved through the management API.
+    - A Docker-shape container of this root still holding the port is
+      refused with the command that stops it, rather than adopted.
+    - A proxy of this install already answering (slim's, on a reconfigure)
+      is adopted as is; one that rejects the secret is refused, once.
+    """
+    global _WIZARD_PROXY
+    deployment = CLIProxyDeployment(
+        directory=directory,
+        management_url=f"http://localhost:{port}",
+        management_secret=management_secret,
+        gatekeeper_key=gatekeeper_key,
+    )
+    stop_wizard_native_proxy()
+    supervisor = NativeProxySupervisor(
+        directory, management_secret=management_secret, port=port, monitor=False
+    )
+    if supervisor.listening() and _docker_proxy_running(directory):
+        return False, (
+            "the CLIProxy container from an earlier Docker setup is still "
+            f"running on port {port}. Stop it first (`docker compose down` in "
+            f"{directory}), then pick this option again"
+        ), deployment
+    try:
+        install_binary(directory, log=log)
+    except NativeProxyError as exc:
+        return False, str(exc), deployment
+    on_disk = read_existing_secrets(directory, config_names=(NATIVE_CONFIG_FILENAME,))
+    if on_disk != (management_secret, gatekeeper_key):
+        write_native_config(
+            directory,
+            management_secret=management_secret,
+            gatekeeper_key=gatekeeper_key,
+            port=port,
+        )
+    log("Starting CLIProxy...")
+    result = supervisor.start(wait=True)
+    if result is None or not result.ok:
+        supervisor.stop()
+        return False, result.detail if result else "CLIProxy did not start", deployment
+    _WIZARD_PROXY = supervisor
+    return True, result.mode, deployment
+
+
+def stop_wizard_native_proxy() -> None:
+    """End the wizard's own proxy (an adopted one keeps running). Never raises.
+
+    Called before any backend start so `nymeria slim` spawns, and so owns,
+    its own proxy; a proxy the wizard merely adopted belongs to whoever
+    started it and is left alone.
+    """
+    global _WIZARD_PROXY
+    supervisor, _WIZARD_PROXY = _WIZARD_PROXY, None
+    if supervisor is None:
+        return
+    try:
+        supervisor.stop()
+    except Exception:  # noqa: BLE001 - a handoff must never fail the wizard
+        pass
+
+
+atexit.register(stop_wizard_native_proxy)
 
 
 __all__ = [
@@ -334,11 +456,15 @@ __all__ = [
     "CLIPROXY_PINNED_IMAGE",
     "CLIProxyDeployment",
     "MANAGEMENT_SECRET_FILENAME",
+    "clip_detail",
     "compose_up",
     "docker_available",
     "ensure_external_network",
     "generate_cliproxy_deployment",
     "mint_gatekeeper_key",
     "mint_management_secret",
+    "native_supported",
     "network_create_command",
+    "provision_native_cliproxy",
+    "stop_wizard_native_proxy",
 ]

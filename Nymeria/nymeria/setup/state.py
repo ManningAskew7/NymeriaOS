@@ -77,6 +77,9 @@ class WizardState:
     cliproxy_gatekeeper_key: str = ""
     # True when the wizard generated and started <root>/cliproxy/ itself.
     cliproxy_deploy: bool = False
+    # True when that proxy is the native (no-Docker) build the backend
+    # supervises: finalize writes CLIPROXY_NATIVE=true, hydrate restores it.
+    cliproxy_native: bool = False
     # Set by the login step once an active auth file exists for the pick.
     cliproxy_logged_in: bool = False
     # Set by the headless CLIProxy preparation: True when this run sets up or

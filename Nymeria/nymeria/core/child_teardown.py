@@ -19,7 +19,7 @@ to cover it: children are spawned with ``start_new_session=True``, so a
 terminal Ctrl-C never reaches them.
 
 Scope, honestly stated. This kills what a registry can name: tracked background
-bash jobs and MCP stdio servers. Claude Code bridge runs, foreground bash and
+bash jobs, MCP stdio servers, and slim's native CLIProxy. Claude Code bridge runs, foreground bash and
 hook ``run_command`` children have no durable handle to kill, but all three are
 pipe-based, so replacing or exiting this process closes their pipes and they
 take EPIPE/EOF; the reap sweep then collects them. Giving those a registry is
@@ -69,6 +69,16 @@ def terminate_owned_children() -> dict[str, int]:
     except Exception:  # noqa: BLE001
         logger.warning("MCP server teardown failed", exc_info=True)
 
+    try:
+        # The native CLIProxy slim supervises (CLIPROXY_NATIVE). On the
+        # in-place restart the new image starts a fresh one; an adopted proxy
+        # (someone else's) is left running.
+        from ..cliproxy.native import stop_for_backend
+
+        stop_for_backend()
+    except Exception:  # noqa: BLE001
+        logger.warning("Native CLIProxy teardown failed", exc_info=True)
+
     summary["reaped"] = _reap(killed)
 
     if summary["bash_jobs"] or summary["reaped"]:
@@ -104,7 +114,9 @@ def _reap(pids: list[int]) -> int:
     reaped = 0
     for pid in pids:
         try:
-            collected, _status = os.waitpid(pid, os.WNOHANG)
+            # getattr: POSIX-only constant (guarded above); keeps a Windows
+            # type check from flagging it.
+            collected, _status = os.waitpid(pid, getattr(os, "WNOHANG", 1))
         except ChildProcessError:
             continue  # already reaped by its own watcher
         except OSError:

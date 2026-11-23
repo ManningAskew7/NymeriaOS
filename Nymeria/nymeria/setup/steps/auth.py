@@ -41,6 +41,14 @@ def _capability_warning(method: ProviderAuthMethod, state: WizardState) -> str:
         # A known management endpoint (hydrated reconfigure or a
         # --cliproxy-management-url flag) means no local deploy is needed.
         if not docker_available() and not state.cliproxy_management_url:
+            from ...cliproxy.native import native_supported
+            from ...onboarding import HostingOption
+
+            # The no-Docker option covers bare-metal hosting (the endpoint
+            # step's native_option_offered); only Docker hosting, or a host
+            # upstream builds nothing for, still needs an existing proxy.
+            if state.hosting is not HostingOption.DOCKER and native_supported():
+                return ""
             return (
                 "No Docker detected here: you will need an existing "
                 "CLIProxy endpoint URL."

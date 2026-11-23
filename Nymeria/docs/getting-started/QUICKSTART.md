@@ -147,7 +147,9 @@ it), and remote access. The LLM step offers three equal paths: paste a
 provider API key (the picker shows where to get each key, including the free
 tiers: Google AI Studio, OpenRouter `:free` models, NVIDIA NIM), log in with
 an existing AI subscription through CLIProxy (behind a terms-of-service
-disclaimer), or run a free local model with Ollama (no account at all; the
+disclaimer; on a bare-metal install setup can run CLIProxy natively, with no
+Docker, see [deployment-slim.md](../deployment/deployment-slim.md)), or run a
+free local model with Ollama (no account at all; the
 wizard lists your installed models and checks the server is running).
 Everything
 else gets free, keyless defaults you can change later in the app: local

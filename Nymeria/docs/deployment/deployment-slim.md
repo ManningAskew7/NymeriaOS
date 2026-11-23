@@ -169,6 +169,43 @@ Every Slim store is WAL and writes atomically, so a hard logoff
 is no `nymeria service` backend on Windows yet; the scheduled task is the
 supervision mechanism (for crash-restart supervision see WinSW).
 
+## Subscription logins without Docker (native CLIProxy)
+
+Subscription OAuth (Claude Max/Pro, ChatGPT, and the other CLIs) runs through
+CLIProxy, a separate proxy program. On a bare-metal install the setup wizard's
+"Where is CLIProxy?" step offers a third option besides pointing at an
+existing proxy or starting a Docker container: **Set up CLIProxy natively here
+(no Docker)**. It is shown for local and background-service hosting on Windows,
+Linux and macOS (amd64 and arm64), and never for Docker hosting, because a
+backend container cannot reach the native proxy's loopback-only listener.
+
+What it does:
+
+- Downloads the pinned upstream release (`router-for-me/CLIProxyAPI`, the same
+  version as the Docker image pin) for this OS, checks it against a SHA-256
+  written into Nymeria's code, and installs only the binary under
+  `<root>/cliproxy/bin/`. Upstream publishes checksums but no signatures, so
+  the in-code pin is the integrity check.
+- Writes `<root>/cliproxy/config.yaml` (the same cloak settings as the Docker
+  shape; listener and management API on `127.0.0.1:8318` only) and the
+  plaintext management secret beside it, then starts the proxy for the login
+  step.
+- Writes `CLIPROXY_NATIVE=true` to `config.env`. From then on `nymeria slim`
+  (and the slim background service) runs the proxy as its own child: started
+  at boot, restarted if it crashes, stopped on shutdown and on `/restart api`.
+  The child is tied to the backend's lifetime (a Windows job object, Linux
+  `PR_SET_PDEATHSIG`), so a hard-killed backend never strands a proxy holding
+  the port. A proxy already answering with this install's management secret
+  (for example one left running on macOS, which has no parent-death hook) is
+  used as is rather than started twice; a server on the port that rejects the
+  secret is refused rather than retried, because the proxy bans an IP after
+  five bad secrets.
+
+Logs go to `<root>/cliproxy/logs/cliproxy.log` (rotated once past 10 MB at
+each start). Logins live in `<root>/cliproxy/auths/` and survive a re-run of
+the wizard. To stop using it, re-run `nymeria init` and pick another option
+(the line is dropped), or set `CLIPROXY_NATIVE=false`.
+
 ## Verifying the launch
 
 ```bash

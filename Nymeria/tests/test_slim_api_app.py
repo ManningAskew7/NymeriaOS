@@ -147,6 +147,33 @@ def test_create_api_app_registers_no_watchdog_lifecycle(
         assert not hasattr(app.state, "slim_watchdog_client")
 
 
+def test_only_a_slim_app_starts_the_native_cliproxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLIPROXY_NATIVE is a slim feature: the slim app registers the startup
+    hook (which itself checks the flag); the plain API app never does."""
+    settings = _slim_settings(tmp_path)
+    monkeypatch.setattr(api_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        api_module, "_register_frontend_routes", lambda app, frontend_dir: None
+    )
+    _patch_slim_mcp_lifecycle(monkeypatch)
+    monkeypatch.setattr(
+        "nymeria.mcp_server.create_mcp_asgi_app", lambda **kwargs: (lambda *a: None)
+    )
+
+    slim = api_module.create_api_app(
+        _FakeAgent(tmp_path), slim_mode=True, slim_base_url="http://127.0.0.1:8000"
+    )
+    plain = api_module.create_api_app(_FakeAgent(tmp_path))
+
+    def startup_names(app):
+        return [getattr(fn, "__name__", "") for fn in app.router.on_startup]
+
+    assert "_start_native_cliproxy" in startup_names(slim)
+    assert "_start_native_cliproxy" not in startup_names(plain)
+
+
 def test_child_teardown_is_the_apps_last_shutdown_handler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

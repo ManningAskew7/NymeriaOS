@@ -964,6 +964,8 @@ def create_api_app(
 
     app.router.add_event_handler("startup", _resize_default_executor)
     app.router.add_event_handler("startup", _log_runtime_settings_file)
+    if slim_mode:
+        _register_native_cliproxy_lifecycle(app)
     from ..core.turn_runner import open_turn_runner, shutdown_turns
 
     app.router.add_event_handler("startup", open_turn_runner)
@@ -2002,6 +2004,27 @@ def _register_resource_map_startup(app: FastAPI) -> None:
             )
 
     app.router.add_event_handler("startup", _write_map)
+
+
+def _register_native_cliproxy_lifecycle(app: FastAPI) -> None:
+    """Slim only: start the native CLIProxy when this install uses one.
+
+    Gated on ``CLIPROXY_NATIVE`` inside ``start_for_backend``; non-blocking
+    (its own supervisor thread spawns, health-checks and restarts it). The
+    stop rides ``terminate_owned_children``, so the clean shutdown and the
+    in-place restart both end it.
+    """
+
+    async def _start_native_cliproxy() -> None:
+        from .._runtime_paths import configure_project_root
+        from ..cliproxy.native import start_for_backend
+
+        try:
+            start_for_backend(get_settings(), configure_project_root())
+        except Exception:  # noqa: BLE001 - never block the API from booting
+            logger.exception("Could not start the native CLIProxy")
+
+    app.router.add_event_handler("startup", _start_native_cliproxy)
 
 
 def _register_child_teardown_lifecycle(app: FastAPI) -> None:

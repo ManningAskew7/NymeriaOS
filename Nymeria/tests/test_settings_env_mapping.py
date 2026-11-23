@@ -181,7 +181,11 @@ _UNREACHABLE_SETTINGS_EXEMPT = frozenset({
     "account_server_browser_token_ttl_days",
     "account_token_ttl_days", "allow_unbound_tool_calls",
     "api_host", "api_port", "audit_log_enabled", "bash_env_passthrough",
-    "checkpoint_executor_max_workers", "cors_origins", "database_backend",
+    "checkpoint_executor_max_workers",
+    # cliproxy_native: deployment shape (slim supervises <root>/cliproxy/ from
+    # boot), written by the init wizard; a runtime PATCH would start nothing.
+    "cliproxy_native",
+    "cors_origins", "database_backend",
     "default_executor_max_workers",
     "discord_default_account", "discord_default_account_guilds",
     "discord_mode", "discord_reaction_trigger_enabled", "discord_respond_mode",

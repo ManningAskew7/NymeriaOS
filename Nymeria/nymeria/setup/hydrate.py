@@ -444,6 +444,16 @@ def is_cliproxy_route(base_url: str, management_url: str = "") -> bool:
     return host_says_cliproxy or bool((management_url or "").strip())
 
 
+def _is_native_endpoint(url: str) -> bool:
+    """The management URL a native deployment writes (loopback, its port)."""
+    from ..cliproxy.native import NATIVE_PORT
+
+    return (url or "").strip().rstrip("/") in {
+        f"http://localhost:{NATIVE_PORT}",
+        f"http://127.0.0.1:{NATIVE_PORT}",
+    }
+
+
 def _hydrate_cliproxy(state: WizardState, values: dict[str, str]) -> None:
     """Recover the CLIProxy subscription branch from a routed install.
 
@@ -461,6 +471,14 @@ def _hydrate_cliproxy(state: WizardState, values: dict[str, str]) -> None:
     base_url = _get(values, "LLM_BASE_URL") or ""
     if not state.cliproxy_management_url and _get(values, "CLIPROXY_MANAGEMENT_URL"):
         state.cliproxy_management_url = _get(values, "CLIPROXY_MANAGEMENT_URL") or ""
+    native_on_disk = (_get(values, "CLIPROXY_NATIVE") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if native_on_disk and _is_native_endpoint(state.cliproxy_management_url):
+        # Keeps an untouched reconfigure native (finalize drops the line
+        # unless this run produces it again). Not when a flag points the
+        # install at another proxy: slim would supervise one nothing uses.
+        state.cliproxy_native = True
     if state.auth_method_explicit or not is_cliproxy_route(
         base_url, _get(values, "CLIPROXY_MANAGEMENT_URL") or ""
     ):
