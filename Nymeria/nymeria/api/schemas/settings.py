@@ -934,6 +934,9 @@ class ServerSettingsUpdate(BaseModel):
     trigger_failure_alert_cooldown_minutes: Optional[int] = Field(
         default=None, ge=0, le=10080
     )
+    trigger_busy_alert_after_minutes: Optional[int] = Field(
+        default=None, ge=0, le=10080
+    )
     activity_retention_hours: Optional[int] = None
     max_concurrent_interactive: Optional[int] = Field(default=None, ge=0)
     interactive_admission_wait_seconds: Optional[float] = Field(

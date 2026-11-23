@@ -185,6 +185,9 @@ def stream_and_collect(
             )
             error = RuntimeError(message)
             error.fanout_observed = collection.fanout_observed  # type: ignore[attr-defined]
+            # The chunk's error code (``thread_busy``, the turn classifier
+            # codes), so a sync caller can tell a deferral from a failure.
+            error.code = chunk.get("code")  # type: ignore[attr-defined]
             return error
         return None
 

@@ -221,16 +221,23 @@ def test_triggers_list_shows_failed_events_waiting_for_a_retry(
     patched_manager,
 ) -> None:
     """#265: events whose action failed are kept for a retry; the owner's
-    listing says how many, on both a paused and a running trigger."""
+    listing says how many, on both a paused and a running trigger. An event
+    that was never attempted (deferred on a busy thread, or held by a pause)
+    is not called failed: it is deliverable, and "failed" invites a discard."""
+    from nymeria.core.trigger_manager import ParkedTriggerEvent
+
+    def failed(attempts: int = 1) -> ParkedTriggerEvent:
+        return ParkedTriggerEvent(event={}, attempts=attempts)
+
     patched_manager(_FakeTriggerManager(triggers=[
         _make_trigger("fine1", name="Fine"),
-        _make_trigger("flaky1", name="Flaky", failed_events=["e1", "e2"]),
+        _make_trigger("flaky1", name="Flaky", failed_events=[failed(), failed(3)]),
         _make_trigger(
             "stopped1",
             name="Stopped",
             action_failures=5,
             auto_paused_at=datetime(2026, 8, 31, 9, 0, tzinfo=timezone.utc),
-            failed_events=["e1", "e2", "e3"],
+            failed_events=[failed(), failed(), failed(0)],
         ),
     ]))
 
@@ -242,7 +249,7 @@ def test_triggers_list_shows_failed_events_waiting_for_a_retry(
     }
     assert "failed event" not in rows["Fine"]
     assert "2 failed event(s) waiting" in rows["Flaky"]
-    assert "3 failed event(s) waiting" in rows["Stopped"]
+    assert "3 event(s) (2 failed, 1 not yet attempted) waiting" in rows["Stopped"]
 
 
 def test_triggers_resume_clears_the_pause(patched_manager) -> None:

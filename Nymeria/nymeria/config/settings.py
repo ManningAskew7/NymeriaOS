@@ -1271,9 +1271,10 @@ class Settings(BaseSettings):
     harness_report_instance_label: Optional[str] = Field(
         default=None,
         description=(
-            "Deployment label stamped into harness_report files so multi-"
-            "instance operators can tell reports apart. Defaults to the "
-            "hostname when unset."
+            "Deployment label stamped into harness_report files and appended "
+            "to every owner alert so multi-instance operators can tell them "
+            "apart. harness_report files default to the hostname when unset; "
+            "owner alerts carry no label then (a single instance needs none)."
         ),
     )
     server_browser_home: Optional[str] = Field(
@@ -2913,6 +2914,19 @@ class Settings(BaseSettings):
             "every time and so never reaches the pause threshold, which "
             "without this would alert once per episode forever. The PAUSE "
             "alert is never suppressed. 0 disables the cooldown."
+        ),
+    )
+    trigger_busy_alert_after_minutes: int = Field(
+        default=30,
+        ge=0,
+        le=10080,
+        description=(
+            "Minutes a trigger may keep finding its thread busy (every fire "
+            "deferred because the thread's lock could not be taken) before "
+            "the owner is alerted once, naming the busy thread. A deferral "
+            "is not an action failure: it counts toward no threshold and "
+            "never auto-pauses. The run ends with the next fire that "
+            "actually runs, or a resume. 0 disables the alert."
         ),
     )
     # Context Management Settings

@@ -19,6 +19,7 @@ from ..core.trigger_manager import (
     TriggerCondition,
     TriggerManager,
     _safe_format,
+    describe_parked,
     describe_resume,
     summarize_event,
 )
@@ -292,9 +293,7 @@ def _trigger_list(
         if t.pending_events:
             lines.append(f"    Pending: {len(t.pending_events)} deferred event(s)")
         if t.failed_events:
-            lines.append(
-                f"    Failed, awaiting retry: {len(t.failed_events)} event(s)"
-            )
+            lines.append(f"    Awaiting retry: {describe_parked(t.failed_events)}")
         if t.last_error:
             lines.append(f"    Last error: {t.last_error[:100]}")
     return "\n".join(lines)
@@ -606,16 +605,19 @@ def _inspect_detail(manager: TriggerManager, user_id: str, trigger_id: str) -> s
         lines.append(f"  Pending events: {len(trigger.pending_events)}")
     if trigger.failed_events:
         lines.append(
-            f"  Failed events awaiting retry: {len(trigger.failed_events)} "
-            f"(oldest failed {trigger.failed_events[0].first_failed_at.isoformat()}; "
+            f"  Awaiting retry: {describe_parked(trigger.failed_events)} "
+            f"(oldest kept since {trigger.failed_events[0].first_failed_at.isoformat()}; "
             f'trigger_config(action="discard_failed") drops them)'
         )
         shown = trigger.failed_events[:_PARKED_SHOWN]
         for parked in shown:
-            lines.append(
-                f"    - {parked.attempts} failed attempt(s): "
-                f"{summarize_event(parked.event)}"
+            attempts = (
+                f"{parked.attempts} failed attempt(s)"
+                if parked.attempts
+                # Deferred on a busy thread or held by a pause: deliverable.
+                else "not yet attempted"
             )
+            lines.append(f"    - {attempts}: {summarize_event(parked.event)}")
         if len(trigger.failed_events) > len(shown):
             lines.append(f"    ... and {len(trigger.failed_events) - len(shown)} more")
     if trigger.last_error:

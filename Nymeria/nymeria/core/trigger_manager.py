@@ -61,6 +61,33 @@ _trigger_locks = KeyedRLockMap()
 
 MAX_EXECUTION_LOG = 200
 
+# The error code ``NymeriaAgent.astream`` yields when a turn could not take
+# its thread's lock within ``lock_timeout`` (``core/stream_bridge.py`` hands
+# it to sync callers as ``RuntimeError.code``). To a trigger that is a
+# DEFERRAL, never an action failure: see ``TriggerManager._defer_busy_fire``.
+THREAD_BUSY_ERROR_CODE = "thread_busy"
+# The other way ``astream`` refuses a prompt because its thread is busy: the
+# running turn's queue was open, but a queued prompt cannot carry image
+# attachments. Parking strips attachments, so the kept event queues next time.
+IMAGE_QUEUE_BUSY_ERROR_CODE = "queue_image_attachments_unsupported"
+# Both are yielded BEFORE the prompt is queued or the lock is taken, so
+# nothing ran and nothing is waiting to run: sending the events again cannot
+# deliver them twice. (``queue_wait_timeout`` is deliberately absent: that
+# prompt is still queued.)
+BUSY_DEFERRAL_ERROR_CODES = frozenset({THREAD_BUSY_ERROR_CODE, IMAGE_QUEUE_BUSY_ERROR_CODE})
+
+
+def _is_thread_busy(exc: BaseException) -> bool:
+    """Did this fire fail only because its thread was busy, with nothing run?
+
+    A fire that saw ``prompt_queued`` (``fanout_observed``) is never one: its
+    prompt went into the running turn, so whatever error followed, deferring
+    it would hand the same events over a second time.
+    """
+    return getattr(exc, "code", None) in BUSY_DEFERRAL_ERROR_CODES and not getattr(
+        exc, "fanout_observed", False
+    )
+
 
 # ---------------------------------------------------------------------------
 # Models
@@ -166,6 +193,15 @@ class TriggerDefinition(BaseModel):
     # because that gate is `count == alert_after` exactly, the alert would be
     # DROPPED rather than delayed. Nothing clears either stamp on recovery.
     last_source_alert_at: Optional[datetime] = Field(default=None)
+    # A run of fires deferred because the bound thread's lock could not be
+    # taken (the turn answered ``thread_busy``). Not a failure plane: a
+    # deferral moves no counter above and never pauses. ``busy_since`` is
+    # the run's first deferral; ``busy_alerted_at`` says this run's one
+    # ``[TRIGGER WAITING]`` alert went out. Both are cleared by the next fire
+    # that actually ran (success or genuine failure) and by resume_trigger(),
+    # which is what lets a later run alert again.
+    busy_since: Optional[datetime] = Field(default=None)
+    busy_alerted_at: Optional[datetime] = Field(default=None)
     # Pending events deferred because the thread was busy
     pending_events: List[dict] = Field(default_factory=list)
     # Events whose ACTION failed (#265), kept for the next poll instead of
@@ -181,6 +217,8 @@ class TriggerDefinition(BaseModel):
         "last_fired", "created_at", "last_error_at", "auto_paused_at",
         "last_source_alert_at",
         "last_policy_alert_at",
+        "busy_since",
+        "busy_alerted_at",
     )
     @classmethod
     def _datetimes_as_utc(cls, value: Optional[datetime]) -> Optional[datetime]:
@@ -255,6 +293,22 @@ class _RetriedEvent(dict):
     def __init__(self, parked: ParkedTriggerEvent):
         super().__init__(parked.event)
         self.parked = parked
+
+
+def describe_parked(parked: Sequence[ParkedTriggerEvent]) -> str:
+    """How a listing words a trigger's kept events: ``"3 failed event(s)"``,
+    or ``"3 event(s) (1 failed, 2 not yet attempted)"`` when some never had
+    a delivery attempt.
+
+    ``failed_events`` also holds events that never failed: a fire deferred on
+    a busy thread, or one held back by a pause. Calling those failed invites
+    whoever reads the listing to discard deliverable events as poison.
+    """
+    total = len(parked)
+    unattempted = sum(1 for item in parked if item.attempts == 0)
+    if not unattempted:
+        return f"{total} failed event(s)"
+    return f"{total} event(s) ({total - unattempted} failed, {unattempted} not yet attempted)"
 
 
 def _split_retry(event: dict) -> Tuple[dict, Optional[ParkedTriggerEvent]]:
@@ -340,6 +394,11 @@ def _retry_note(parked: Optional[ParkedTriggerEvent]) -> str:
     if note:
         lines.append(note)
     return "\n".join(lines)
+
+
+def _deferred_summary(event_count: int) -> str:
+    """The history row's text for a fire deferred on a busy thread."""
+    return f"Deferred: thread busy; {event_count} event(s) kept for the next poll"
 
 
 def _agent_prompt_vars(trigger: "TriggerDefinition", event: dict) -> dict:
@@ -448,6 +507,28 @@ def describe_resume(trigger_id: str, summary: dict) -> str:
         # than let the caller assume the trigger is now running.
         head += " It is still DISABLED, so it will not run until enabled."
     return head
+
+
+def _thread_label(user_id: str, thread_id: str) -> str:
+    """How an owner alert names a trigger's bound thread: ``"<title>" (<id>)``
+    when the thread list has a title for it, else the bare id.
+
+    Read from the on-disk thread list rather than through a live agent:
+    polled fires run in the Docker worker, which has none. Never raises; the
+    alert goes out whatever state the thread list is in.
+    """
+    try:
+        from ..config import get_settings
+        from .thread_metadata import ThreadMetadataManager
+
+        meta = ThreadMetadataManager(get_settings().data_dir).get_thread(user_id, thread_id)
+        title = " ".join(str(getattr(meta, "title", "") or "").split())
+    except Exception:  # noqa: BLE001 - see docstring
+        logger.debug("Could not resolve a title for thread %s", thread_id, exc_info=True)
+        title = ""
+    if not title:
+        return thread_id
+    return f'"{title[:100]}" ({thread_id})'
 
 
 def _source_accepts_thread_id(source: Any) -> bool:
@@ -846,9 +927,16 @@ class TriggerManager:
                     trigger.source_config,
                 )
 
+            was_enabled = trigger.enabled
             for key, value in kwargs.items():
                 if hasattr(trigger, key) and key not in ("id", "created_at"):
                     setattr(trigger, key, value)
+            if trigger.enabled != was_enabled:
+                # Switched off or on: a busy run does not span the gap, or
+                # the first deferral after re-enabling would alert at once,
+                # counting the hours the trigger was off as time spent busy.
+                trigger.busy_since = None
+                trigger.busy_alerted_at = None
 
         return True
 
@@ -894,6 +982,10 @@ class TriggerManager:
             trigger.last_error = None
             trigger.last_error_at = None
             trigger.last_error_kind = None
+            # A fresh start for the busy run too: its next deferral opens a
+            # new run that may alert again.
+            trigger.busy_since = None
+            trigger.busy_alerted_at = None
         logger.info(
             "Trigger %s resumed (was_paused=%s, cleared %d action failures)",
             trigger_id,
@@ -1419,21 +1511,22 @@ class TriggerManager:
                 # trigger as working.
                 self._record_action_health(user_id, trigger.id, None)
         except Exception as e:
-            execution.status = "error"
-            execution.error_message = str(e)[:200]
-            logger.error(
-                f"[TRIGGER] Action failed for trigger '{trigger.name}' ({trigger.id}): {e}",
-                exc_info=True,
-            )
-            self._record_action_health(
-                user_id, trigger.id, str(e), park=[original_event]
-            )
-            self._publish_trigger_error(
-                trigger,
-                user_id,
-                str(e),
-                fanout=bool(getattr(e, "fanout_observed", False)),
-            )
+            fanout = bool(getattr(e, "fanout_observed", False))
+            if _is_thread_busy(e):
+                execution.status = "deferred"
+                execution.response_summary = _deferred_summary(1)
+                self._defer_busy_fire(user_id, trigger, [original_event])
+            else:
+                execution.status = "error"
+                execution.error_message = str(e)[:200]
+                logger.error(
+                    f"[TRIGGER] Action failed for trigger '{trigger.name}' ({trigger.id}): {e}",
+                    exc_info=True,
+                )
+                self._record_action_health(
+                    user_id, trigger.id, str(e), park=[original_event]
+                )
+                self._publish_trigger_error(trigger, user_id, str(e), fanout=fanout)
         finally:
             execution.duration_seconds = round(_time.monotonic() - start, 2)
             self.log_execution(user_id, execution)
@@ -1591,19 +1684,20 @@ class TriggerManager:
                 f"elapsed={_elapsed:.1f}s"
             )
         except Exception as e:
-            execution.status = "error"
-            execution.error_message = str(e)[:200]
-            logger.error(
-                f"[TRIGGER] Batched action failed for trigger '{trigger.name}' ({trigger.id}): {e}",
-                exc_info=True,
-            )
-            self._record_action_health(user_id, trigger.id, str(e), park=events)
-            self._publish_trigger_error(
-                trigger,
-                user_id,
-                str(e),
-                fanout=bool(getattr(e, "fanout_observed", False)),
-            )
+            fanout = bool(getattr(e, "fanout_observed", False))
+            if _is_thread_busy(e):
+                execution.status = "deferred"
+                execution.response_summary = _deferred_summary(len(events))
+                self._defer_busy_fire(user_id, trigger, events)
+            else:
+                execution.status = "error"
+                execution.error_message = str(e)[:200]
+                logger.error(
+                    f"[TRIGGER] Batched action failed for trigger '{trigger.name}' ({trigger.id}): {e}",
+                    exc_info=True,
+                )
+                self._record_action_health(user_id, trigger.id, str(e), park=events)
+                self._publish_trigger_error(trigger, user_id, str(e), fanout=fanout)
         finally:
             execution.duration_seconds = round(_time.monotonic() - _start, 2)
             self.log_execution(user_id, execution)
@@ -1709,10 +1803,19 @@ class TriggerManager:
             # and prompt_absorbed arrive on this stream before any
             # response chunks; firing task_started on those would publish
             # an empty trigger completion. See pending_prompt_queue.py.
+            # Nor does a busy refusal start anything: the fire is deferred
+            # (``_defer_busy_fire``) and nothing ran, so opening a task here
+            # would have every client show, and then close, a turn that never
+            # existed (and mark the thread unread for it).
+            busy_refusal = (
+                chunk.get("type") == "error"
+                and chunk.get("code") in BUSY_DEFERRAL_ERROR_CODES
+            )
             if (
                 not started_published
                 and task_started_data is not None
                 and chunk.get("type") not in PENDING_QUEUE_META_EVENT_TYPES
+                and not busy_refusal
             ):
                 publish_autonomous_event(
                     event_type="task_started",
@@ -1744,10 +1847,17 @@ class TriggerManager:
             if chunk_type == "error":
                 error_content = chunk.get("content", "")
                 error_code = chunk.get("code", "unknown")
-                logger.error(
-                    f"[TRIGGER] Stream error on thread {thread_id}: "
-                    f"code={error_code}, content={error_content}"
-                )
+                if busy_refusal:
+                    # Contention, not a broken fire: the caller defers it.
+                    logger.warning(
+                        f"[TRIGGER] Thread {thread_id} is busy; this fire will "
+                        f"be deferred to the next poll"
+                    )
+                else:
+                    logger.error(
+                        f"[TRIGGER] Stream error on thread {thread_id}: "
+                        f"code={error_code}, content={error_content}"
+                    )
 
             elif chunk_type == "iteration_limit":
                 logger.warning(
@@ -1905,6 +2015,9 @@ class TriggerManager:
 
         ``park``: the events of a failed fire, kept on the trigger in the
         SAME write for the next poll to retry (#265).
+
+        Either outcome is a fire that RAN, so it ends a busy run
+        (``_defer_busy_fire``): the next deferral starts a new one.
         """
         try:
             verdict: Optional[str] = None
@@ -1922,6 +2035,8 @@ class TriggerManager:
                     return
                 now = utc_now()
                 _apply_health_outcome(trigger, error, now, kind="action")
+                trigger.busy_since = None
+                trigger.busy_alerted_at = None
 
                 if error is None:
                     # A successful fire ends the episode. The pause marker is
@@ -2058,6 +2173,148 @@ class TriggerManager:
                 exc_info=True,
             )
 
+    def _defer_busy_fire(
+        self,
+        user_id: str,
+        trigger: TriggerDefinition,
+        events: List[dict],
+    ) -> None:
+        """A fire refused because its thread was busy, with nothing run
+        (``BUSY_DEFERRAL_ERROR_CODES``): keep its events for the next poll
+        and mark the busy run, touching neither health nor the #264 counter.
+
+        Contention is not a broken action. On 2026-11-23 two lock timeouts
+        behind one long post-turn compaction were scored as two action
+        failures and alerted the owner about a trigger with nothing wrong
+        with it. The events go back UNATTEMPTED (a retried event keeps its
+        count, a new one is delivered as a first try), so the next poll fires
+        them again once the thread is free. A run of deferrals that lasts
+        ``trigger_busy_alert_after_minutes`` earns ONE owner alert naming
+        the busy thread, the thing to go and look at, and never a pause.
+        The run ends with the next fire that actually ran
+        (``_record_action_health``), a resume, or the trigger being switched
+        off or on. Never raises.
+
+        Nothing is published: ``_stream_live`` opens no task for a busy
+        refusal, so there is no lifecycle to close and no client shows a turn
+        that never happened.
+
+        Known limit (backlog #564): with no pause, a run that never ends
+        keeps taking events from the source, and past ``MAX_FAILED_EVENTS``
+        the oldest kept ones are dropped with only the WARNING below.
+        """
+        thread_id = trigger.thread_id or f"trigger-{trigger.id}"
+        logger.info(
+            "[TRIGGER] %s: thread %s is busy; %d event(s) kept for the next poll",
+            trigger.id,
+            thread_id,
+            len(events),
+        )
+        alert: Optional[Tuple[str, int, int]] = None  # (name, waited minutes, parked)
+        try:
+            with self.atomic_update(user_id) as store:
+                live = store.get_trigger(trigger.id)
+                if live is None:
+                    logger.info(
+                        "Trigger %s no longer exists; dropping %d deferred event(s)",
+                        trigger.id,
+                        len(events),
+                    )
+                else:
+                    now = utc_now()
+                    dropped = _park_events(live, events, None, now, attempted=False)
+                    if live.busy_since is None:
+                        live.busy_since = now
+                    waited = (now - ensure_aware_utc(live.busy_since)).total_seconds()
+                    # A fire already in flight can land here after the
+                    # trigger was paused or disabled; it is then not firing
+                    # on each poll, and the alert would say it is.
+                    firing = live.enabled and live.auto_paused_at is None
+                    if (
+                        firing
+                        and live.busy_alerted_at is None
+                        and self._busy_alert_due(waited)
+                    ):
+                        live.busy_alerted_at = now
+                        alert = (live.name, int(waited // 60), len(live.failed_events))
+                    thread_id = live.thread_id or thread_id
+                    if dropped:
+                        logger.warning(
+                            "Trigger %s dropped its %d oldest kept event(s): "
+                            "its thread has stayed busy past the %d-event cap",
+                            trigger.id,
+                            dropped,
+                            MAX_FAILED_EVENTS,
+                        )
+            # After the store lock releases, as every alert here does, and
+            # only once the stamp that makes it one-per-run has persisted
+            # (a failed save raises out of atomic_update before this line).
+            if alert is not None:
+                name, waited_minutes, parked = alert
+                self._send_busy_alert(
+                    user_id, trigger.id, name, thread_id, waited_minutes, parked
+                )
+        except Exception:  # noqa: BLE001 - bookkeeping must never break a fire
+            logger.error(
+                "Failed to keep %d deferred event(s) for trigger %s: they are lost",
+                len(events),
+                trigger.id,
+                exc_info=True,
+            )
+
+    @staticmethod
+    def _busy_alert_due(waited_seconds: float) -> bool:
+        """Has a busy run gone on long enough for its one alert? 0 disables."""
+        from ..config import get_settings
+
+        minutes = max(
+            0, int(getattr(get_settings(), "trigger_busy_alert_after_minutes", 30))
+        )
+        return bool(minutes) and waited_seconds >= minutes * 60
+
+    def _send_busy_alert(
+        self,
+        user_id: str,
+        trigger_id: str,
+        trigger_name: str,
+        thread_id: str,
+        waited_minutes: int,
+        parked: int,
+    ) -> None:
+        """The one owner alert of a long busy run. Never raises.
+
+        Verdict and remedy lead (#406); the remedy is about the THREAD, not
+        the trigger, because that is where the problem is: a turn that never
+        ends, or a backlog of turns. No resume: nothing is paused. It
+        promises only what holds: events are kept up to the cap, not forever.
+        """
+        try:
+            from ..config import get_settings
+            from .notification_dispatch import send_owner_alert
+            from .notifications import alert_subject
+
+            subject, full_name = alert_subject(trigger_name, label="Full name")
+            message = (
+                f"[TRIGGER WAITING] Trigger \"{subject}\" ({trigger_id}) has "
+                f"found its thread busy on every fire for {waited_minutes} "
+                f"minutes; if that thread looks stuck, send /stop in it. The "
+                f"trigger is not paused: its {parked} waiting event(s) are "
+                f"kept (the newest {MAX_FAILED_EVENTS} at most) and fired "
+                f"again on each poll until the thread is free. "
+                f"Thread: {_thread_label(user_id, thread_id)}.{full_name}"
+            )
+            send_owner_alert(
+                message,
+                get_settings(),
+                user_id=user_id,
+                thread_id=thread_id,
+                task_id=f"trigger-{trigger_id}",
+            )
+        except Exception:
+            logger.warning(
+                "Busy-thread alert failed for trigger %s", trigger_id, exc_info=True
+            )
+
     @staticmethod
     def _action_failure_verdict(
         trigger: TriggerDefinition, count: int
@@ -2109,8 +2366,8 @@ class TriggerManager:
 
         Verdict and remedy lead, with the name clipped (#406): the in-app row
         keeps only ``NOTIFICATION_SUMMARY_MAX_CHARS``, and a name may be 200
-        characters. The error and the full name close the message, which
-        external destinations receive whole.
+        characters. The error, the bound thread and the full name close the
+        message, which external destinations receive whole.
         """
         try:
             from ..config import get_settings
@@ -2118,6 +2375,7 @@ class TriggerManager:
             from .notifications import alert_subject
 
             subject, full_name = alert_subject(trigger_name, label="Full name")
+            thread = _thread_label(user_id, thread_id)
             if paused:
                 message = (
                     f"[TRIGGER PAUSED] Trigger \"{subject}\" ({trigger_id}) "
@@ -2132,7 +2390,7 @@ class TriggerManager:
                         else ""
                     )
                     + " Until then it neither runs nor consumes events. Last "
-                    f"error: {last_error}.{full_name}"
+                    f"error: {last_error}. Thread: {thread}.{full_name}"
                 )
             else:
                 settings = get_settings()
@@ -2148,7 +2406,7 @@ class TriggerManager:
                     f"[TRIGGER ALERT] Trigger \"{subject}\" ({trigger_id}) "
                     f"failed its action {count} times in a row{pause_note}. "
                     f"Manage it with /triggers. Last error: "
-                    f"{last_error}.{full_name}"
+                    f"{last_error}. Thread: {thread}.{full_name}"
                 )
 
             send_owner_alert(
@@ -2196,20 +2454,21 @@ class TriggerManager:
             from .notifications import alert_subject
 
             subject, full_name = alert_subject(trigger_name, label="Full name")
+            thread = _thread_label(user_id, thread_id)
             if repeat:
                 message = (
                     f"[TRIGGER STILL FAILING] Trigger \"{subject}\" "
                     f"({trigger_id}) still fails its source checks. Fix the "
                     f"cause or disable it with /triggers; this reminder "
                     f"repeats until then. It is polling at a reduced rate. "
-                    f"Last error: {last_error}.{full_name}"
+                    f"Last error: {last_error}. Thread: {thread}.{full_name}"
                 )
             else:
                 message = (
                     f"[TRIGGER FAILING] Trigger \"{subject}\" ({trigger_id}) "
                     f"keeps erroring and is now marked failing (checks back "
                     f"off). Manage it with /triggers. Last error: "
-                    f"{last_error}.{full_name}"
+                    f"{last_error}. Thread: {thread}.{full_name}"
                 )
 
             send_owner_alert(

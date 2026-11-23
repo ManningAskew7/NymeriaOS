@@ -3194,7 +3194,11 @@ class NymeriaAgent:
             acquired = await async_lock_acquire(lock, self.settings.lock_timeout)
             if not acquired:
                 logger.warning(f"Thread {thread_id}: Lock acquisition timed out in astream()")
-                yield {"type": "error", "content": "Thread is busy. Please try again."}
+                yield {
+                    "type": "error",
+                    "code": "thread_busy",
+                    "content": "Thread is busy. Please try again.",
+                }
                 return
         if not acquired and _resume_halted_turn:
             # A resume must never queue: absorbing "/resume" into a RUNNING
@@ -3261,7 +3265,11 @@ class NymeriaAgent:
                 acquired = await async_lock_acquire(lock, self.settings.lock_timeout)
                 if not acquired:
                     logger.warning(f"Thread {thread_id}: Lock acquisition timed out in astream()")
-                    yield {"type": "error", "content": "Thread is busy. Please try again."}
+                    yield {
+                        "type": "error",
+                        "code": "thread_busy",
+                        "content": "Thread is busy. Please try again.",
+                    }
                     return
             else:
                 acquired = False
@@ -3342,8 +3350,14 @@ class NymeriaAgent:
                                 "Thread %s: queued prompt wait timed out in astream()",
                                 thread_id,
                             )
+                            # NOT ``thread_busy``: that code means nothing
+                            # was queued and nothing ran, so the caller may
+                            # send the prompt again. This prompt is still in
+                            # the queue and the holder will run it; a caller
+                            # that retried would deliver it twice.
                             yield {
                                 "type": "error",
+                                "code": "queue_wait_timeout",
                                 "content": "Thread is busy. Please try again.",
                             }
                             return
@@ -4311,6 +4325,10 @@ class NymeriaAgent:
                     schedule_embedding_job(
                         self._index_conversation_turn, site="astream.turn", thread_key=thread_id,
                         start_after=index_ready,
+                        # This turn is still in context: a rag_search on the
+                        # thread does not wait for it (only a pre-compact
+                        # flush is a write readers wait for).
+                        readers_wait=False,
                         chunk_count=len(index_after_turn["messages"]), **index_after_turn,
                     )
             except Exception:

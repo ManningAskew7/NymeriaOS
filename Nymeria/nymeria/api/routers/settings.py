@@ -188,6 +188,7 @@ _RESTART_REQUIRED_KEYS: frozenset[str] = frozenset({
     "trigger_failure_alert_after",
     "trigger_failure_pause_after",
     "trigger_failure_alert_cooldown_minutes",
+    "trigger_busy_alert_after_minutes",
 })
 
 
@@ -286,6 +287,7 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "trigger_failure_alert_after",
         "trigger_failure_pause_after",
         "trigger_failure_alert_cooldown_minutes",
+        "trigger_busy_alert_after_minutes",
         "activity_retention_hours",
     ),
     "Voice": (

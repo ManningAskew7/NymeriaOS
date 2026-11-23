@@ -13,6 +13,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as _wait_futures
 from dataclasses import dataclass, field
 from typing import Any, Callable, TypeVar
 
@@ -83,6 +84,10 @@ def run_embedding_job_sync(
 class _EmbeddingJob:
     thread_key: str | None
     start_after: threading.Event | None = None
+    # This write holds content its thread can no longer see in context (a
+    # pre-compact flush), so a reader of that thread waits for it. A per-turn
+    # index job does not: its turn is still in the model's context.
+    readers_wait: bool = False
     lock: Any = field(default_factory=threading.Lock)
     cancelled: bool = False
     future: Future[Any] | None = None
@@ -98,14 +103,17 @@ class _EmbeddingJob:
 
 def schedule_embedding_job(
     fn: Callable[..., Any], *args: Any, site: str, chunk_count: int = 0,
-    thread_key: str | None = None, start_after: threading.Event | None = None, **kwargs: Any,
+    thread_key: str | None = None, start_after: threading.Event | None = None,
+    readers_wait: bool = False, **kwargs: Any,
 ) -> Future[Any]:
     """Submit a tail job whose lifetime belongs to the worker, not its loop.
 
     Cancellation of an async observer cannot erase its completion or error.
     Thread deletion cancels queued writes and waits out a write already running.
+    ``readers_wait`` marks a write that ``wait_for_thread_embedding_jobs``
+    holds a reader of ``thread_key`` for.
     """
-    job = _EmbeddingJob(thread_key, start_after)
+    job = _EmbeddingJob(thread_key, start_after, readers_wait)
     context = contextvars.copy_context()
     with _PENDING_LOCK:
         future = _EMBED_EXECUTOR.submit(
@@ -139,6 +147,39 @@ def cancel_thread_embedding_jobs(thread_id: str) -> None:
     for job in jobs:
         with job.lock:
             job.cancelled = True
+
+
+def wait_for_thread_embedding_jobs(thread_key: str, timeout: float) -> int:
+    """Wait for the writes one thread's readers must not miss; return how
+    many are still pending.
+
+    The read side of scheduling a write without waiting for it: compaction
+    queues its pre-compact flush and moves on (it must not hold the thread
+    lock on this worker's backlog), so a search that follows can run before
+    the content it is looking for has been indexed. A reader that needs the
+    thread's own history calls this first. 0 means caught up.
+
+    Only writes queued with ``readers_wait`` count. The per-turn index job
+    is deliberately not one: its turn is still in the model's context, and
+    waiting on it would make every search on an active thread sit out the
+    worker's whole backlog for nothing. Only jobs already queued when this
+    is called are waited for, and only this thread's: another thread's
+    backlog delays the wait (one worker,
+    first in first out) but is never the thing waited on. Blocking, so never
+    call it on an event loop. On the embedding worker itself it returns 0 at
+    once, since waiting there for a job queued behind the caller cannot end.
+    """
+    if not thread_key or getattr(_WORKER, "active", False):
+        return 0
+    with _PENDING_LOCK:
+        settled = [
+            job.settled for job in _PENDING
+            if job.thread_key == thread_key and job.readers_wait and not job.cancelled
+        ]
+    if not settled:
+        return 0
+    _, unsettled = _wait_futures(settled, timeout=max(0.0, timeout))
+    return len(unsettled)
 
 
 async def wait_for_pending_embedding_jobs() -> None:

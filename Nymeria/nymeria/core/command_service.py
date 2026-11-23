@@ -5404,6 +5404,8 @@ class _CommandExecutor(
             "| ID | Status | Health | Source | Action | Name |",
             "|---|---|---|---|---|---|",
         ]
+        from .trigger_manager import describe_parked
+
         paused_ids: list[str] = []
         for t in sorted(triggers, key=lambda item: item.id):
             # "paused" outranks enabled/disabled: an auto-paused trigger is
@@ -5418,7 +5420,7 @@ class _CommandExecutor(
                 health = t.health_status
             if t.failed_events:
                 # #265: kept for a retry; say so where the owner looks.
-                health += f", {len(t.failed_events)} failed event(s) waiting"
+                health += f", {describe_parked(t.failed_events)} waiting"
             action_type = getattr(t.action, "type", "?") if t.action else "?"
             lines.append(
                 f"| `{t.id}` | {status} | {health} | {t.source_type} "

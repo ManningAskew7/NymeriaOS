@@ -22,7 +22,7 @@ Event-driven automations that react to external events  -  webhooks, emails, RSS
 
 **Failed events are kept**: every poll source consumes an event before its action runs, so an event whose action FAILS is parked on the trigger (`failed_events`) and fired again on a later poll, ahead of new events, instead of being lost. See "Failed events: kept and retried" under Health Monitoring.
 
-**Busy-thread deferral**: for `agent_prompt` actions, poll-sourced triggers check if the target thread is busy (non-blocking lock check; slim only, since the Docker worker passes no agent and the API's own queue handles contention). If busy, new events go into the thread's pending-prompt queue, so the running turn absorbs them at its next sub-turn boundary; only when that queue is unavailable are they stored in `pending_events` for the next cycle. Retried failed events never take either route: they wait on the trigger for an idle thread. No thread-pool slots are blocked. Webhook `agent_prompt` triggers bypass this: they POST to `/chat`, which queues on the lock naturally.
+**Busy-thread deferral**: for `agent_prompt` actions, poll-sourced triggers check if the target thread is busy (non-blocking lock check; slim only, since the Docker worker passes no agent and the API's own queue handles contention). If busy, new events go into the thread's pending-prompt queue, so the running turn absorbs them at its next sub-turn boundary; only when that queue is unavailable are they stored in `pending_events` for the next cycle. Retried failed events never take either route: they wait on the trigger for an idle thread. No thread-pool slots are blocked. Webhook `agent_prompt` triggers bypass this: they POST to `/chat`, which queues on the lock naturally. A fire whose turn then still cannot take the thread's lock within `LOCK_TIMEOUT` (the thread stayed busy past the queue, as during a long post-turn compaction) is DEFERRED, not failed: its events are kept unattempted and nothing counts against the trigger (see "A busy thread is a deferral, not a failure").
 
 ## Available Sources
 
@@ -391,7 +391,7 @@ curl "http://localhost:8000/triggers/executions/recent?user_id=default&limit=50"
   -H "Authorization: Bearer $API_KEY"
 ```
 
-Statuses: `success`, `error`, `partial`, `deferred` (thread was busy).
+Statuses: `success`, `error`, `partial`, `deferred` (thread was busy: either the slim pre-fire check above, or a fire whose turn could not take the thread's lock; `response_summary` says how many events were kept for the next poll).
 
 Both poll-source and webhook fires log `TriggerExecution` records. Webhook fires log from the background thread that drives the internal `/chat` POST (success when the stream drains cleanly, error with `error_message` on any exception).
 
@@ -437,6 +437,67 @@ counter, `action_failures`:
 shared counter also counts backed-off polls while failing (that is what
 makes the backoff lapse), so it reads far higher than the real failure
 count and no honest threshold can sit on it.
+
+Every trigger owner alert (the two above, the source alerts below and the
+busy alert) closes with the bound thread, `Thread: "<title>" (<thread id>)`,
+or the bare id when the thread list has no title for it, and, when
+`HARNESS_REPORT_INSTANCE_LABEL` is set, with `Instance: <label>` (appended to
+every owner alert, not only trigger ones; unset, nothing is appended). The
+verdict and the remedy still lead, since the in-app row keeps only the first
+200 characters.
+
+### A busy thread is a deferral, not a failure
+
+A fire whose turn could not take the bound thread's lock within
+`LOCK_TIMEOUT` (the agent answers the error `thread_busy`) has not run, so
+it is not scored by the policy above. The same holds for a fire carrying
+image attachments into a thread that is mid-turn (a queued prompt cannot
+carry images, so the agent refuses it with
+`queue_image_attachments_unsupported`; the kept event loses its attachments
+and queues normally on the next poll). Instead the fire:
+
+- parks its events on `failed_events` UNATTEMPTED (a new event is later
+  delivered as a first try, a retried one keeps its attempt count),
+- leaves `action_failures`, `consecutive_errors` and the health label alone,
+- sends no policy alert and never auto-pauses,
+- logs a `deferred` execution row and publishes nothing: no `task_started`,
+  no `task_completed`, no activity-feed error, so no client shows a turn that
+  never happened.
+
+An error that arrives AFTER the prompt was queued into the running turn is
+never a deferral, whatever its code: the events may already be delivered, so
+that fire is scored as a failure as before.
+
+The next poll fires the kept events again once the thread is free. What is
+tracked is the RUN of deferrals: `busy_since` is stamped on the first one and
+cleared by the next fire that actually ran (success or genuine failure), by
+`/triggers resume`, and by switching the trigger off or on. A run that lasts
+`TRIGGER_BUSY_ALERT_AFTER_MINUTES` (default 30, 0 disables) sends ONE
+`[TRIGGER WAITING]` alert per run, naming the busy thread, because the thread
+is the thing to look at: a turn that never ends, or a backlog of turns. A
+later run can alert again. A trigger that was paused or disabled while a fire
+was in flight sends none.
+
+Limits worth knowing:
+
+- **Docker only, in practice.** In the slim shape the pre-fire busy check
+  above handles a busy thread before any turn is attempted (new events go
+  into the running turn's queue), and that path does not stamp `busy_since`,
+  so a slim instance sends the `[TRIGGER WAITING]` alert only for the rare
+  fire that found the thread idle at the check and busy at the lock.
+- **A busy run is not bounded by a pause.** The source keeps being polled, so
+  on a thread that stays busy the kept events grow to the 200-event cap and
+  the oldest are then dropped with a log warning; each deferred fire also
+  holds one autonomous executor slot for `LOCK_TIMEOUT` while it waits
+  (backlog #564).
+- Listings word kept events by whether they ever failed: `3 failed event(s)`,
+  or `3 event(s) (1 failed, 2 not yet attempted)`. An unattempted event is
+  deliverable; `discard_failed` is for an event that is itself what fails.
+
+Before 2026-11-23 the two lock timeouts behind one six-minute post-turn
+compaction were counted as two action failures, which is exactly
+`TRIGGER_FAILURE_ALERT_AFTER`, and the owner was told a trigger was broken
+that had nothing wrong with it.
 
 An auto-paused trigger is skipped by the poll loop entirely, so its source
 is never checked and it consumes nothing, and its webhook fire endpoint
@@ -523,6 +584,9 @@ same store write that records the failure:
 - On a busy thread (slim) a retry waits for the thread to go idle rather
   than joining the pending-prompt queue, whose turn could fail after the
   trigger had already let go of it.
+- A fire whose turn could not take the thread's lock parks its events here
+  too, but unattempted and without counting a failure (see "A busy thread is
+  a deferral, not a failure" above).
 - Webhook triggers with a non-agent action park too: the fire route runs
   them through the same code, and the parked event is retried on the
   trigger's next poll cycle.

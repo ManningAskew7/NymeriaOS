@@ -30,7 +30,7 @@ from ..config.model_capabilities import (
 )
 from .checkpoint_cleanup import prune_checkpoints_before
 from .checkpoint_history import aiter_thread_states, config_thread_id, iter_thread_states
-from .embedding_jobs import run_embedding_job, run_embedding_job_sync
+from .embedding_jobs import schedule_embedding_job
 from .time_utils import utc_now
 
 if TYPE_CHECKING:
@@ -879,13 +879,7 @@ class CompactionManager:
         await _notify_compaction_started(on_started)
         logger.info(f"Thread {thread_id}: Manual compact starting ({msg_count_before} messages)")
 
-        try:
-            await run_embedding_job(
-                agent._flush_memories_before_trim, user_id, thread_id, messages,
-                site="compaction.flush", thread_key=thread_id, chunk_count=len(messages),
-            )
-        except Exception as e:
-            logger.warning(f"Pre-compact RAG flush failed for {thread_id}: {e}")
+        self._queue_pre_compact_flush(user_id, thread_id, messages, site="compaction.flush")
 
         # Manual /compact: build the retained tail but do NOT auto-resume; the
         # user's next message continues naturally after it.
@@ -1029,13 +1023,7 @@ class CompactionManager:
         await _notify_compaction_started(on_started)
         logger.info(f"Thread {thread_id}: Auto-compact starting ({msg_count_before} messages)")
 
-        try:
-            await run_embedding_job(
-                agent._flush_memories_before_trim, user_id, thread_id, messages,
-                site="compaction.flush", thread_key=thread_id, chunk_count=len(messages),
-            )
-        except Exception as e:
-            logger.warning(f"Pre-compact RAG flush failed for {thread_id}: {e}")
+        self._queue_pre_compact_flush(user_id, thread_id, messages, site="compaction.flush")
 
         result = await self._run_compact_turn_and_prune(
             thread_id, user_id, auto_resumed=True,
@@ -1112,13 +1100,9 @@ class CompactionManager:
         _notify_compaction_started_sync(on_started)
         logger.info(f"Thread {thread_id}: Sync auto-compact starting ({msg_count} messages)")
 
-        try:
-            run_embedding_job_sync(
-                agent._flush_memories_before_trim, user_id, thread_id, messages,
-                site="compaction.flush.sync", thread_key=thread_id, chunk_count=len(messages),
-            )
-        except Exception as e:
-            logger.warning(f"Pre-compact RAG flush failed for {thread_id}: {e}")
+        self._queue_pre_compact_flush(
+            user_id, thread_id, messages, site="compaction.flush.sync"
+        )
 
         result = self._run_compact_turn_and_prune_sync(
             thread_id, user_id, auto_resumed=False,
@@ -1433,9 +1417,8 @@ class CompactionManager:
                 thread_id,
                 msg_count_before,
             )
-            await run_embedding_job(
-                self._flush_recovery_messages, user_id, thread_id, messages,
-                site="overflow.flush", thread_key=thread_id, chunk_count=len(messages),
+            self._queue_pre_compact_flush(
+                user_id, thread_id, messages, site="overflow.flush"
             )
 
             rewound = await self._rewind_to_older_checkpoint(
@@ -1538,7 +1521,9 @@ class CompactionManager:
                 thread_id,
                 msg_count_before,
             )
-            self._flush_recovery_messages(user_id, thread_id, messages)
+            self._queue_pre_compact_flush(
+                user_id, thread_id, messages, site="overflow.flush.sync"
+            )
 
             rewound = self._rewind_to_older_checkpoint_sync(
                 graph,
@@ -1608,24 +1593,44 @@ class CompactionManager:
             )
             return {"success": False, "reason": str(e)}
 
-    def _flush_recovery_messages(
+    def _queue_pre_compact_flush(
         self,
         user_id: str,
         thread_id: str,
         messages: List[Any],
+        *,
+        site: str,
     ) -> None:
-        """Flush the current oversized state to RAG before any rewind/trim."""
+        """Queue the RAG flush of messages about to be compacted; never wait.
+
+        Every compaction path runs under the thread's turn lock, with the
+        pending-prompt queue already closed on the post-turn path. Awaiting
+        the flush there tied that lock to the embedding worker's backlog: one
+        worker serves every thread, so another thread's slow index job held
+        this thread's lock for minutes while its own flush sat queued, and
+        anything arriving for the thread timed out as "Thread is busy" (the
+        2026-11-23 trigger false alarm). Waiting is not an error, so the
+        flush's own catch-alls never ended it.
+
+        The job gets its own copy of the message list, so it does not care
+        that the checkpoint is summarised and pruned before it runs. What it
+        costs is ordering: a search can now run before the flush has landed.
+        ``rag_search`` closes that by waiting for the thread's queued writes
+        first (``embedding_jobs.wait_for_thread_embedding_jobs``). Thread
+        deletion still cancels the queued job by its ``thread_key``.
+
+        Never raises: a flush that cannot be queued must not stop compaction.
+        """
         try:
-            run_embedding_job_sync(
-                self._agent._flush_memories_before_trim, user_id, thread_id, messages,
-                site="overflow.flush.sync", thread_key=thread_id, chunk_count=len(messages),
+            schedule_embedding_job(
+                self._agent._flush_memories_before_trim, user_id, thread_id, list(messages),
+                site=site, thread_key=thread_id, chunk_count=len(messages),
+                # The content leaves the context with this compaction, so a
+                # rag_search on the thread waits for this write.
+                readers_wait=True,
             )
         except Exception as e:
-            logger.warning(
-                "Thread %s: Overflow recovery RAG flush failed: %s",
-                thread_id,
-                e,
-            )
+            logger.warning(f"Pre-compact RAG flush could not be queued for {thread_id}: {e}")
 
     async def _rewind_to_older_checkpoint(
         self,

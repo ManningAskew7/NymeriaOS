@@ -17,11 +17,65 @@ from typing import Annotated, Callable, Optional
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
+from ..core.embedding_jobs import wait_for_thread_embedding_jobs
 from ..core.memory_index import parse_anchor_string
 from ..core.time_utils import utc_now
-from .utils import get_user_id
+from .utils import get_effective_thread_id, get_user_id
 
 logger = logging.getLogger(__name__)
+
+# How long rag_search waits for the searched thread's queued pre-compact
+# flushes.
+# Compaction queues its pre-compact flush and moves on, so the turn that
+# resumes after a compaction can search before that flush has been indexed.
+# The wait has to END before the tool-call kill timeout (``tool_timeout``,
+# 300 s by default) so the agent gets the "still indexing" answer instead of
+# a generic timeout; the margin is what the search itself may need after it.
+_INDEX_WAIT_MAX_SECONDS = 270.0
+_INDEX_WAIT_MARGIN_SECONDS = 30.0
+
+
+def _index_wait_budget() -> float:
+    """Seconds rag_search may wait for pending index writes. Never raises."""
+    try:
+        from ..config import get_settings
+
+        tool_timeout = float(get_settings().tool_timeout)
+    except Exception:
+        tool_timeout = 300.0
+    return max(
+        0.0, min(_INDEX_WAIT_MAX_SECONDS, tool_timeout - _INDEX_WAIT_MARGIN_SECONDS)
+    )
+
+
+def _await_thread_indexing(searched_thread: str) -> Optional[str]:
+    """Wait for ``searched_thread``'s queued pre-compact flushes to land.
+
+    Returns None once they have (or when none were queued), else the notice
+    to hand back in place of results. Never raises: a fault here must not
+    cost the agent its search.
+    """
+    budget = _index_wait_budget()
+    try:
+        pending = wait_for_thread_embedding_jobs(searched_thread, budget)
+    except Exception as e:
+        logger.warning("rag_search: index wait failed for %s: %s", searched_thread, e)
+        return None
+    if not pending:
+        return None
+    logger.info(
+        "rag_search: %d index job(s) for thread %s still pending after %.0fs",
+        pending, searched_thread, budget,
+    )
+    return (
+        f"[Indexing Pending]: No search was run. Earlier conversation from "
+        f"thread {searched_thread} is still being indexed ({pending} index "
+        f"job(s) outstanding after waiting {budget:.0f}s), so a search now "
+        f"could miss information that exists. Do not conclude anything is "
+        f"absent. Call rag_search again later; if you need the answer to "
+        f"continue and cannot wait, schedule a follow-up for yourself (for "
+        f"example a TODO) to retry."
+    )
 
 
 def _humanize_age(delta_seconds: float) -> str:
@@ -385,6 +439,15 @@ def rag_search(
         configured embedder/reranker can be confirmed working. "[No Results]:
         ..." when empty. "[RAG Disabled]: ..." if RAG is off. Errors: "[Error]:
         <reason>".
+
+        "[Indexing Pending]: ..." means NO search was run: recent conversation
+        from the thread being searched (this thread, or the one named by
+        thread_id) is still being written to the index, typically just after
+        a compaction, so results could miss things that exist. The call waits
+        for that indexing first and can therefore take a few minutes; it
+        returns this notice only if indexing has not finished by then. Treat
+        it as "not ready", never as "not found": retry later, or schedule a
+        follow-up (a TODO) to retry.
     """
     from .memory import _get_memory_index, _get_profile_manager
 
@@ -403,6 +466,18 @@ def rag_search(
     memory_index = _get_memory_index(user_id)
     if not memory_index:
         return "[Error]: Could not access memory index."
+
+    # The thread whose own history this query can be about: the filter when
+    # one is given, else the calling thread (a dream shadow acts for its
+    # parent). Other threads' queued writes are not waited for: the search is
+    # user-wide and their backlog is unbounded, while a thread's own
+    # just-compacted context is the case that turns "not indexed yet" into a
+    # false "it does not exist".
+    pending_notice = _await_thread_indexing(
+        thread_id or get_effective_thread_id(config)
+    )
+    if pending_notice:
+        return pending_notice
 
     # Search phase: preparing and running retrieval. Any exception here is a
     # genuine retrieval failure and keeps the "[Error]: Search failed" contract.

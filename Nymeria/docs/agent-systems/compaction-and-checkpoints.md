@@ -36,8 +36,9 @@ Compaction is a **retained-turn rebuild** (`_run_compact_turn_and_prune` / `_run
 2.   _flush_memories_before_trim()  -  full pre-compact message list is indexed into
                                     the per-user RAG store (sqlite-vec + FTS5 at
                                     data/users/{uid}/memory.db). Defensive backup
-                                    of the per-turn indexer; failures are logged
-                                    and never block compaction.
+                                    of the per-turn indexer. QUEUED on the
+                                    embedding worker, never awaited: compaction
+                                    goes straight on to step 3.
 3.   _generate_summary()           -  runs the real compaction turn: the agent
                                     persists durable facts -> global memory and
                                     working state (+ key file paths) -> the thread
@@ -71,7 +72,7 @@ There is no pending-summary stash and no restart-recovery step: the carried cont
 
 The `memory_seed_marker` opener is projected by `/history` as a visible `system` message with `kind="compaction_notice"` so desktop/mobile can show "Context compacted" with a collapsible summary. (Legacy threads compacted before this redesign may still carry a single `compaction_marker` HumanMessage; the history projection handles both.)
 
-The pre-compact RAG flush (step 2) runs on the dedicated embedding worker and finishes before pruning, so the conversation remains queryable via `rag_search` after the in-context messages are cleared. Turn-end indexing runs in the background after the thread lock is released; slow embedding no longer extends the streamed answer. Tool results from each turn are embedded in one batch. See `tools.md` → `rag_search` for the full list of indexing hooks.
+The pre-compact RAG flush (step 2) is queued on the dedicated embedding worker with its own copy of the message list, and compaction does not wait for it. Every compaction path runs under the thread's turn lock, and that worker is one thread shared by every thread on the instance, so waiting tied the lock to other threads' index jobs (measured 2026-11-23: a 1 ms flush waited 6 minutes, and prompts arriving for the thread failed with "Thread is busy"). The flush therefore lands some time AFTER the in-context messages are cleared. `rag_search` covers the gap: it waits for the searched thread's queued pre-compact flushes before searching, and answers `[Indexing Pending]` instead of results when they have not landed within its budget (`tools.md` → `rag_search`). Thread deletion cancels a still-queued flush. Two flushes are still awaited under the thread lock: the clear-history flush (user-initiated and rare), and the legacy `sliding_window` trim, which runs whole on the embedding worker and so keeps the backlog hazard described here. The cost of not waiting is durability: the checkpoint is now pruned BEFORE the flush lands, so a process killed in between (Docker's default 10 s stop grace cuts a long backlog short) loses whatever the per-turn indexer had not already indexed. The flush is a backup of that indexer, not the only writer. Turn-end indexing runs in the background after the thread lock is released; slow embedding no longer extends the streamed answer. Tool results from each turn are embedded in one batch. See `tools.md` → `rag_search` for the full list of indexing hooks.
 
 The summary prompt requires these exact sections:
 
@@ -130,7 +131,7 @@ If a provider rejects a turn because the request is already over the context win
 ```
 1. Detect context-overflow provider errors such as context_length_exceeded,
    maximum context length, too many tokens, input is too long, or prompt is too long.
-2. Flush the full current oversized state to RAG before mutating checkpoints.
+2. Queue a RAG flush of the full current oversized state (not awaited, as above) before mutating checkpoints.
 3. Walk up to 50 checkpoints back and select a checkpoint roughly four user turns earlier.
 4. Fork the active thread state from that checkpoint and add an internal context_rewind marker.
 5. Run the normal compact_now() / _do_compact_sync() flow on the shorter state.

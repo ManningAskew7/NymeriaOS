@@ -400,10 +400,28 @@ def send_owner_alert(
     clipped by ``notifications.alert_subject`` (its tail repeats the full
     subject at the end), the verdict and the remedy with its exact command;
     put the variable detail (task text, full names, errors, paths) last.
+    The instance label, when one is configured, is appended after all of it
+    by :func:`_dispatch_owner_alert`; callers never add their own.
     """
     _dispatch_owner_alert(
         message, settings, user_id=user_id, thread_id=thread_id, task_id=task_id
     )
+
+
+def with_instance_label(message: str, settings) -> str:
+    """``message`` with ``Instance: <label>.`` appended when the deployment
+    has one (``harness_report_instance_label``).
+
+    An operator running several instances against one notification
+    destination cannot otherwise tell which one is alerting (the 2026-11-23
+    trigger alert that was chased on the wrong box). Deliberately no
+    hostname fallback here, unlike the harness_report file stamp: a single
+    instance gains nothing from "Instance: nymeria-api" on every alert.
+    """
+    label = str(getattr(settings, "harness_report_instance_label", None) or "").strip()
+    if not label:
+        return message
+    return f"{message} Instance: {label}."
 
 
 def _dispatch_owner_alert(
@@ -422,6 +440,7 @@ def _dispatch_owner_alert(
     operator can find nowhere is the failure this path exists to prevent,
     and the row needs nothing the dispatch needs. Never raises.
     """
+    message = with_instance_label(message, settings)
     try:
         return send_via_profile(
             message=message,
@@ -476,7 +495,8 @@ def send_owner_alert_with_push(
 
         send_to_all_devices(
             data_dir=str(settings.data_dir),
-            text=message,
+            # The same text the profile destinations got, label included.
+            text=with_instance_label(message, settings),
             thread_id=thread_id or "",
             task_id=task_id or "",
             user_id=user_id,

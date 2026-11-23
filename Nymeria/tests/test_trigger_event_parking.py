@@ -422,7 +422,11 @@ def test_trigger_views_show_the_parked_count(tmp_path, monkeypatch):
     monkeypatch.setattr(trigger_tools, "_get_trigger_manager", lambda: manager)
     _add(
         manager,
-        failed_events=[ParkedTriggerEvent(event={"subject": "a"}), ParkedTriggerEvent(event={"subject": "b"})],
+        failed_events=[
+            ParkedTriggerEvent(event={"subject": "a"}, attempts=1),
+            # Never attempted (deferred on a busy thread, or held by a pause).
+            ParkedTriggerEvent(event={"subject": "b"}),
+        ],
     )
     config = {"configurable": {"user_id": USER, "thread_id": "trig-thread"}}
 
@@ -431,8 +435,12 @@ def test_trigger_views_show_the_parked_count(tmp_path, monkeypatch):
         trigger_id="trig-1", action="detail", limit=10, config=config
     )
 
-    assert "Failed, awaiting retry: 2 event(s)" in listing
-    assert "Failed events awaiting retry: 2" in detail
+    # Not all of them failed, and the listing must not say they did: a
+    # deliverable event called "failed" invites a discard.
+    assert "Awaiting retry: 2 event(s) (1 failed, 1 not yet attempted)" in listing
+    assert "Awaiting retry: 2 event(s) (1 failed, 1 not yet attempted) (oldest kept since" in detail
+    assert "- 1 failed attempt(s): subject: a" in detail
+    assert "- not yet attempted: subject: b" in detail
     assert TriggerResponse.from_definition(_stored(tmp_path)).failed_events == 2
 
 

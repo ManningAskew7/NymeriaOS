@@ -216,12 +216,16 @@ def test_flush_surfaces_preserve_history_off_loop(surface, tmp_path, monkeypatch
             manager = CompactionManager(host)
 
             async def prune(*args, **kwargs):
-                assert stored(), "compaction must flush before trimming history"
                 return {"success": True, "summary": "meeting retained"}
 
             manager._run_compact_turn_and_prune = prune
             method = manager.compact_now if surface == "compact" else manager._do_auto_compact
-            return await method("thread-a", "user-a")
+            result = await method("thread-a", "user-a")
+            # Compaction QUEUES its flush and returns (it must not hold the
+            # thread lock on the embedding worker's backlog), so the write
+            # lands on the worker afterwards. Drain before reading the index.
+            await wait_for_pending_embedding_jobs()
+            return result
         monkeypatch.setattr("nymeria.core.checkpoint_cleanup.delete_thread_checkpoints", lambda *args: None)
         if surface == "clear_command":
             client = CommandBackendClient(host, user=SimpleNamespace(id="user-a"), settings_fn=lambda: host.settings)
@@ -253,6 +257,161 @@ def test_flush_surfaces_preserve_history_off_loop(surface, tmp_path, monkeypatch
             assert cleared == [("user-a", "thread-a")]
     finally:
         index.close()
+
+
+@pytest.mark.parametrize(
+    "surface", ["compact", "auto_compact", "sync_compact", "overflow", "overflow_sync"]
+)
+def test_compaction_never_waits_for_the_embedding_worker(surface):
+    """A compaction that runs while ANOTHER thread's index job occupies the
+    one embedding worker finishes anyway, and its flush still lands afterwards
+    with the messages it was given.
+
+    Every compaction path runs under the thread's turn lock. Awaiting the
+    flush there held that lock for as long as the worker's backlog lasted
+    (measured: 6 minutes behind other threads' jobs for a flush that took
+    1 ms), and prompts arriving for the thread timed out as "Thread is busy".
+    """
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from nymeria.core.agent_compaction import CompactionManager
+
+    messages = [HumanMessage(content="remember the meeting"), AIMessage(content="Tuesday at noon")]
+    flushed = []
+    occupied = threading.Event()
+    release = threading.Event()
+
+    async def aget_state(config):
+        return SimpleNamespace(values={"messages": messages})
+
+    host = SimpleNamespace(
+        settings=SimpleNamespace(compact_keep_messages=2),
+        _default_async_graph=SimpleNamespace(aget_state=aget_state),
+        _default_graph=SimpleNamespace(
+            get_state=lambda config: SimpleNamespace(values={"messages": messages})
+        ),
+        _flush_memories_before_trim=lambda user, thread, msgs: flushed.append(
+            (user, thread, [m.content for m in msgs])
+        ),
+    )
+    manager = CompactionManager(host)
+    done = {"success": True, "summary": "meeting retained"}
+
+    async def compacted(*args, **kwargs):
+        return dict(done)
+
+    manager._run_compact_turn_and_prune = compacted
+    manager._run_compact_turn_and_prune_sync = lambda *args, **kwargs: dict(done)
+    if surface == "overflow":
+        # Isolate the overflow path's OWN flush: the rewind and the compaction
+        # it hands over to are covered by their own surfaces above.
+        async def rewound(*args, **kwargs):
+            return True
+
+        manager._rewind_to_older_checkpoint = rewound
+        manager.compact_now = compacted
+    elif surface == "overflow_sync":
+        manager._rewind_to_older_checkpoint_sync = lambda *args, **kwargs: True
+        manager._do_compact_sync = lambda *args, **kwargs: dict(done)
+
+    def occupy_worker():
+        occupied.set()
+        assert release.wait(30), "the test never released the embedding worker"
+
+    async def exercise():
+        schedule_embedding_job(occupy_worker, site="test.other_thread", thread_key="other-thread")
+        try:
+            assert await asyncio.to_thread(occupied.wait, 5)
+            calls = {
+                "compact": lambda: manager.compact_now("thread-a", "user-a"),
+                "auto_compact": lambda: manager._do_auto_compact("thread-a", "user-a"),
+                "sync_compact": lambda: asyncio.to_thread(
+                    manager._do_compact_sync, "thread-a", "user-a"
+                ),
+                "overflow": lambda: manager.rewind_and_compact("thread-a", "user-a"),
+                "overflow_sync": lambda: asyncio.to_thread(
+                    manager.rewind_and_compact_sync, "thread-a", "user-a"
+                ),
+            }
+            # The worker stays occupied for this whole await: a compaction
+            # that waits for its flush cannot return here.
+            result = await asyncio.wait_for(calls[surface](), 5)
+            assert result["success"] is True
+            assert flushed == [], "the flush ran inline instead of on the worker"
+            # ...and it is a write the thread's readers wait for: its content
+            # has just left the context (rag_search's half of the contract).
+            from nymeria.core.embedding_jobs import wait_for_thread_embedding_jobs
+
+            assert await asyncio.to_thread(wait_for_thread_embedding_jobs, "thread-a", 0) == 1
+            # The checkpoint is summarised and pruned before the queued flush
+            # runs, so the job must hold its own copy of the messages.
+            messages.clear()
+        finally:
+            release.set()
+        await wait_for_pending_embedding_jobs()
+
+    asyncio.run(exercise())
+    assert flushed == [("user-a", "thread-a", ["remember the meeting", "Tuesday at noon"])]
+
+
+def test_thread_wait_covers_that_threads_queued_writes_and_no_other():
+    """``wait_for_thread_embedding_jobs`` is what lets a reader follow a write
+    that was queued without being awaited: it reports the thread's
+    ``readers_wait`` writes as pending until they land, and is not held up on
+    behalf of another thread, nor by the thread's own per-turn index job
+    (that turn is still in context; waiting on it would make every search on
+    an active thread sit out the worker's backlog)."""
+    from nymeria.core.embedding_jobs import wait_for_thread_embedding_jobs
+
+    occupied = threading.Event()
+    release = threading.Event()
+    order = []
+
+    def occupy_worker():
+        occupied.set()
+        assert release.wait(30), "the test never released the embedding worker"
+        order.append("other thread's job")
+
+    schedule_embedding_job(occupy_worker, site="test.other", thread_key="thread-b")
+    schedule_embedding_job(
+        order.append, "thread-a flush", site="test.flush", thread_key="thread-a",
+        readers_wait=True,
+    )
+    schedule_embedding_job(order.append, "thread-d turn", site="test.turn", thread_key="thread-d")
+    try:
+        assert occupied.wait(5)
+        # thread-a's flush is queued behind thread-b's running job: pending.
+        assert wait_for_thread_embedding_jobs("thread-a", 0) == 1
+        # thread-d has only a per-turn index job queued: nothing to wait for.
+        assert wait_for_thread_embedding_jobs("thread-d", 0) == 0
+        # A thread with nothing queued is caught up, whatever else is queued.
+        assert wait_for_thread_embedding_jobs("thread-c", 0) == 0
+        assert order == []
+    finally:
+        release.set()
+    assert wait_for_thread_embedding_jobs("thread-a", 10) == 0
+    asyncio.run(wait_for_pending_embedding_jobs())
+    assert order == ["other thread's job", "thread-a flush", "thread-d turn"]
+
+
+def test_thread_wait_on_the_worker_itself_returns_instead_of_deadlocking():
+    """A job that asks about its own thread's queue from the worker thread
+    would wait for work queued behind itself, which cannot start until it
+    returns. It must answer at once."""
+    from nymeria.core.embedding_jobs import wait_for_thread_embedding_jobs
+
+    answers = []
+
+    def asks_from_the_worker():
+        answers.append(wait_for_thread_embedding_jobs("thread-a", 20))
+
+    first = schedule_embedding_job(asks_from_the_worker, site="test.asks", thread_key="thread-a")
+    second = schedule_embedding_job(lambda: None, site="test.behind", thread_key="thread-a")
+    first.result(timeout=10)
+    second.result(timeout=10)
+    assert answers == [0]
 
 
 @pytest.mark.parametrize("cancel", [False, True])

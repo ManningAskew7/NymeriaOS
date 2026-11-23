@@ -1461,6 +1461,11 @@ _CLAUDE_CONTEXT_GROUND_TRUTH = {
     "claude-opus-4-20250514": 200000,
     "claude-sonnet-4-20250514": 200000,
     "claude-haiku-4-5-20251001": 200000,
+    # Haiku crossed to 1M at 5.5, later than Opus/Sonnet (4.6). The rule used
+    # to say "every Haiku is 200k", which clamped a configured 250k compaction
+    # threshold on claude-haiku-5-5 to about 100k (2026-11-23).
+    "claude-haiku-5-5": 1000000,
+    "claude-haiku-4-5": 200000,
     # Unreleased siblings of curated families. These are the shape that matters:
     # the substring pass matches the bare "claude-opus-4" / "claude-sonnet-4"
     # rows by prefix and answers 200k for them, so if the family rule is ordered

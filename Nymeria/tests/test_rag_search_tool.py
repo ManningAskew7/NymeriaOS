@@ -411,3 +411,169 @@ def test_render_rag_results_format():
     # relevance is normalized to the top score (0.8): 0.8/0.8 and 0.4/0.8.
     assert "relevance 1.00" in text
     assert "relevance 0.50" in text
+
+
+# --- pending index writes (compaction queues its flush without waiting) -------
+#
+# Compaction no longer waits for its pre-compact RAG flush (that wait held the
+# thread lock on the embedding worker's backlog), so the turn that resumes
+# after a compaction can search before the flushed history is indexed. The
+# search waits for the searched thread's queued writes; if they do not land in
+# time it says so instead of answering from a partial index.
+
+class _RecordingIndex:
+    def __init__(self, results, order):
+        self.results = results
+        self.order = order
+        self.calls = 0
+
+    def search(self, **kw):
+        self.calls += 1
+        self.order.append("search")
+        return self.results
+
+
+def _patch_recording_index(monkeypatch, order):
+    from nymeria.tools import memory as mem
+
+    index = _RecordingIndex(_fake_results(), order)
+    monkeypatch.setattr(
+        mem, "_get_profile_manager",
+        lambda: types.SimpleNamespace(get_profile=lambda uid: _rag_profile()),
+    )
+    monkeypatch.setattr(mem, "_get_memory_index", lambda uid: index)
+    return index
+
+
+def _hold_index_job(thread_key, order):
+    """Queue an index write for ``thread_key`` that stays unfinished until the
+    returned event is set. Returns (release, started)."""
+    import threading
+
+    from nymeria.core.embedding_jobs import schedule_embedding_job
+
+    release = threading.Event()
+    started = threading.Event()
+
+    def write():
+        started.set()
+        assert release.wait(30), "the test never released the index write"
+        order.append(f"indexed {thread_key}")
+
+    schedule_embedding_job(write, site="test.flush", thread_key=thread_key, readers_wait=True)
+    return release, started
+
+
+def _config(thread_id):
+    return {"configurable": {"user_id": "u1", "thread_id": thread_id}}
+
+
+def test_search_runs_only_after_the_calling_threads_queued_writes_land(monkeypatch):
+    import threading
+
+    from nymeria.tools import rag_search_tool as rst
+
+    order: list[str] = []
+    index = _patch_recording_index(monkeypatch, order)
+    release, started = _hold_index_job("t-calling", order)
+    out: list[str] = []
+    caller = threading.Thread(
+        target=lambda: out.append(
+            rst.rag_search.invoke({"query": "budget"}, config=_config("t-calling"))
+        )
+    )
+    try:
+        assert started.wait(5)
+        caller.start()
+        caller.join(0.5)
+        assert caller.is_alive(), "the search did not wait for the pending write"
+        assert index.calls == 0
+    finally:
+        release.set()
+    caller.join(10)
+    assert not caller.is_alive()
+    assert order == ["indexed t-calling", "search"]
+    assert "[conversation]" in out[0] and "[Indexing Pending]" not in out[0]
+
+
+def test_search_reports_indexing_pending_and_searches_nothing_when_the_wait_lapses(
+    monkeypatch,
+):
+    import nymeria.config as config_pkg
+    from nymeria.tools import rag_search_tool as rst
+
+    # A tool timeout inside the safety margin leaves no time to wait: the
+    # lapsed-wait branch without a slow test.
+    monkeypatch.setattr(config_pkg, "get_settings", lambda: _fake_settings(tool_timeout=30))
+    order: list[str] = []
+    index = _patch_recording_index(monkeypatch, order)
+    release, started = _hold_index_job("t-calling", order)
+    try:
+        assert started.wait(5)
+        out = rst.rag_search.invoke({"query": "budget"}, config=_config("t-calling"))
+    finally:
+        release.set()
+    assert out.startswith("[Indexing Pending]: No search was run.")
+    assert "t-calling" in out
+    assert index.calls == 0, "a search over a partial index must not run"
+    # Results are what would tempt the agent to conclude "not found".
+    assert "[conversation]" not in out and "[No Results]" not in out
+
+
+def test_another_threads_pending_writes_do_not_hold_the_search(monkeypatch):
+    import nymeria.config as config_pkg
+    from nymeria.tools import rag_search_tool as rst
+
+    monkeypatch.setattr(config_pkg, "get_settings", lambda: _fake_settings(tool_timeout=30))
+    order: list[str] = []
+    index = _patch_recording_index(monkeypatch, order)
+    release, started = _hold_index_job("t-other", order)
+    try:
+        assert started.wait(5)
+        out = rst.rag_search.invoke({"query": "budget"}, config=_config("t-calling"))
+        assert order == ["search"], "another thread's backlog must not gate this search"
+    finally:
+        release.set()
+    assert index.calls == 1
+    assert "[conversation]" in out
+
+
+def test_thread_filter_decides_whose_pending_writes_matter(monkeypatch):
+    import nymeria.config as config_pkg
+    from nymeria.tools import rag_search_tool as rst
+
+    monkeypatch.setattr(config_pkg, "get_settings", lambda: _fake_settings(tool_timeout=30))
+    order: list[str] = []
+    index = _patch_recording_index(monkeypatch, order)
+    release, started = _hold_index_job("t-filtered", order)
+    try:
+        assert started.wait(5)
+        # Searching INTO the thread that is still indexing: not ready.
+        blocked = rst.rag_search.invoke(
+            {"query": "budget", "thread_id": "t-filtered"}, config=_config("t-calling")
+        )
+        assert blocked.startswith("[Indexing Pending]") and "t-filtered" in blocked
+        assert index.calls == 0
+        # Searching FROM it but into another thread: its own backlog is not
+        # what the query reads.
+        elsewhere = rst.rag_search.invoke(
+            {"query": "budget", "thread_id": "t-123"}, config=_config("t-filtered")
+        )
+        assert "[conversation]" in elsewhere
+        assert index.calls == 1
+    finally:
+        release.set()
+
+
+def test_index_wait_budget_ends_before_the_tool_kill_timeout(monkeypatch):
+    import nymeria.config as config_pkg
+    from nymeria.tools import rag_search_tool as rst
+
+    for tool_timeout, expected in ((300, 270.0), (120, 90.0), (30, 0.0), (10, 0.0), (3600, 270.0)):
+        monkeypatch.setattr(
+            config_pkg, "get_settings",
+            lambda tool_timeout=tool_timeout: _fake_settings(tool_timeout=tool_timeout),
+        )
+        budget = rst._index_wait_budget()
+        assert budget == expected
+        assert budget < tool_timeout, "the notice must beat the generic tool timeout"

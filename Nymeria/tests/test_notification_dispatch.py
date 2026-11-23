@@ -496,3 +496,120 @@ def test_a_cluster_wholly_before_the_cut_is_kept():
 
     name = "x" * 30 + "e\u0301" + "y" * 20
     assert clip_alert_subject(name) == "x" * 30 + "e\u0301" + "y" * 5 + "..."
+
+
+# ── The instance label on owner alerts ───────────────────────────────────────
+#
+# An operator running several instances against one notification destination
+# cannot otherwise tell which one is alerting (a 2026-11-23 trigger alert was
+# chased on the wrong box). The label is appended once, by the one dispatch
+# seam every owner alert passes through, and only when one is configured.
+
+
+@pytest.mark.parametrize(
+    "label", [None, "", "   "], ids=["unset", "empty", "whitespace"]
+)
+def test_owner_alert_text_is_unchanged_without_an_instance_label(monkeypatch, label):
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.send_via_profile",
+        lambda **kw: calls.append(kw),
+    )
+
+    send_owner_alert(
+        "[TAG] verdict.",
+        _settings(harness_report_instance_label=label),
+        user_id="owner",
+        thread_id="t",
+    )
+
+    assert [c["message"] for c in calls] == ["[TAG] verdict."]
+
+
+def test_owner_alert_text_ends_with_the_configured_instance_label(monkeypatch):
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.send_via_profile",
+        lambda **kw: calls.append(kw),
+    )
+
+    send_owner_alert(
+        "[TAG] verdict.",
+        _settings(harness_report_instance_label=" docker-work "),
+        user_id="owner",
+        thread_id="t",
+    )
+
+    assert [c["message"] for c in calls] == ["[TAG] verdict. Instance: docker-work."]
+
+
+def test_a_settings_object_without_the_label_field_sends_plain_text(monkeypatch):
+    """The test doubles across the suite are bare namespaces: no attribute
+    means no label, never an AttributeError that costs the alert."""
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.send_via_profile",
+        lambda **kw: calls.append(kw),
+    )
+
+    send_owner_alert("[TAG] verdict.", _settings(), user_id="owner", thread_id="t")
+
+    assert [c["message"] for c in calls] == ["[TAG] verdict."]
+
+
+def test_the_in_app_fallback_row_carries_the_instance_label_too(monkeypatch):
+    """When the profile machinery itself fails, the row written here is the
+    only copy the operator gets, so it must say which instance as well."""
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    def boom(**kw):
+        raise RuntimeError("destinations store unreadable")
+
+    rows: list[tuple] = []
+    monkeypatch.setattr("nymeria.core.notification_dispatch.send_via_profile", boom)
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.create_in_app_notification",
+        lambda message, user_id, thread_id, task_id=None: rows.append(
+            (message, user_id, thread_id, task_id)
+        ),
+    )
+
+    send_owner_alert(
+        "[TAG] verdict.",
+        _settings(harness_report_instance_label="docker-work"),
+        user_id="owner",
+        thread_id="t",
+        task_id="x",
+    )
+
+    assert rows == [("[TAG] verdict. Instance: docker-work.", "owner", "t", "x")]
+
+
+def test_the_push_of_an_owner_alert_carries_the_instance_label(monkeypatch):
+    """send_owner_alert_with_push: the phone reads the same text the profile
+    destinations got."""
+    import nymeria.core.fcm as fcm_module
+    from nymeria.core.notification_dispatch import send_owner_alert_with_push
+
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.send_via_profile", lambda **kw: None
+    )
+    pushed: list[str] = []
+    monkeypatch.setattr(
+        fcm_module, "send_to_all_devices", lambda **kw: pushed.append(kw["text"])
+    )
+
+    send_owner_alert_with_push(
+        "[TAG] verdict.",
+        _settings(harness_report_instance_label="docker-work", fcm_enabled=True),
+        user_id="owner",
+        thread_id="t",
+    )
+
+    assert pushed == ["[TAG] verdict. Instance: docker-work."]

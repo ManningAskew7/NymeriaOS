@@ -2123,6 +2123,11 @@ _ANTHROPIC_STANDARD_CONTEXT = 200000
 _ANTHROPIC_LONG_CONTEXT = 1000000
 # First family-first version shipping the 1M window (opus/sonnet 4.6 and up).
 _ANTHROPIC_LONG_CONTEXT_MIN_VERSION = (4, 6)
+# Haiku crossed to 1M later than its siblings: 4.5 shipped at 200k beside 1M
+# Opus/Sonnet, and 5.5 is the first Haiku at 1M (Anthropic's models overview,
+# read 2026-11-23). No Haiku was published between the two, so an id that
+# parses below this is treated as 200k: the under-claiming direction.
+_ANTHROPIC_HAIKU_LONG_CONTEXT_MIN_VERSION = (5, 5)
 # Bare-id prefixes Anthropic itself ships. CLIProxy spells the research models
 # claude-fable-5 / claude-mythos-5, but accept the unprefixed forms too.
 _ANTHROPIC_FIRST_PARTY_PREFIXES = ("claude-", "fable-", "mythos-")
@@ -2164,14 +2169,24 @@ def _anthropic_family_context_limit(model_id: str) -> Optional[int]:
     bare = _without_provider_prefix((model_id or "").strip().lower())
 
     if "haiku" in bare:
-        # Every Haiku to date is 200k, including the 4.5 generation that shipped
-        # alongside 1M Opus/Sonnet, so the ordinal rule below must not claim it.
-        # The asymmetry is mild but real: under-claiming just compacts early,
-        # while over-claiming defers compaction until the provider rejects the
-        # turn, which agent.py recovers from (is_context_overflow_error ->
-        # rewind_and_compact) at the cost of a wasted round trip. The same
-        # asymmetry applies to the >= (4, 6) rule below if a future opus or
-        # sonnet ever ships at 200k.
+        # Haiku has its OWN threshold: the 4.5 generation shipped at 200k
+        # alongside 1M Opus/Sonnet, so the sibling rule below must not claim
+        # it. This used to return 200k for every Haiku, which went stale when
+        # Haiku 5.5 shipped at 1M: a thread on claude-haiku-5-5 had a
+        # configured 250k compaction threshold clamped to about 100k and
+        # compacted some 25 times a day (2026-11-23). The asymmetry between
+        # the two error directions is mild but real: under-claiming just
+        # compacts early, while over-claiming defers compaction until the
+        # provider rejects the turn, which agent.py recovers from
+        # (is_context_overflow_error -> rewind_and_compact) at the cost of a
+        # wasted round trip. The same asymmetry applies to the >= (4, 6) rule
+        # below if a future opus or sonnet ever ships at 200k.
+        haiku_version = anthropic_model_version(bare)
+        if (
+            haiku_version is not None
+            and haiku_version >= _ANTHROPIC_HAIKU_LONG_CONTEXT_MIN_VERSION
+        ):
+            return _ANTHROPIC_LONG_CONTEXT
         return _ANTHROPIC_STANDARD_CONTEXT
     if "fable" in bare or "mythos" in bare:
         return _ANTHROPIC_LONG_CONTEXT
@@ -2649,10 +2664,10 @@ def _is_anthropic_hires_image_model(model_id: str) -> bool:
     property of the model, so it travels with a gateway-hosted copy, unlike the
     context window a gateway may truncate.
 
-    Note this does NOT carve out haiku, unlike the context rule above: haiku is
-    a distinct context tier but not a distinct image tier, so a hypothetical
-    4.7+ haiku would correctly read as hi-res here while still resolving 200k
-    there.
+    Note this does NOT carve out haiku, unlike the context rule above: haiku
+    crosses to the long context window at its own version but is not a
+    distinct image tier, so a haiku between the two thresholds would correctly
+    read as hi-res here while still resolving 200k there.
 
     Known imprecision: github_copilot spells Opus 4.1 "claude-opus-41", which
     parses as major 41 and reads as hi-res. The error direction is safe (an
