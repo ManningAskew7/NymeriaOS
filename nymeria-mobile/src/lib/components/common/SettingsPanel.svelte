@@ -10,6 +10,7 @@
   import { modelsStore } from '$lib/stores/models.svelte';
   import { serverSettingsStore } from '$lib/stores/serverSettings.svelte';
   import { modelOptions } from '$lib/utils/modelOptions';
+  import { formatNumberField } from '$lib/utils/numberField';
   import {
     REASONING_EFFORT_LEVELS,
     effortExceedsModelMax,
@@ -167,7 +168,8 @@
   let contextManagement = $state<string>('auto_compact');
   let compactThreshold = $state(0.8);
   let compactThresholdMode = $state<'percentage' | 'tokens'>('percentage');
-  let compactThresholdTokens = $state(100000);
+  // number | null: an emptied number input binds null (saved as "no change").
+  let compactThresholdTokens = $state<number | null>(100000);
   let slidingWindowCycles = $state(5);
   let logLevel = $state<LogLevel>('INFO');
   let watchdogEnabled = $state(true);
@@ -448,7 +450,7 @@
         context_management: contextManagement,
         compact_threshold: compactThreshold,
         compact_threshold_mode: compactThresholdMode,
-        compact_threshold_tokens: compactThresholdTokens,
+        compact_threshold_tokens: compactThresholdTokens ?? undefined,
         sliding_window_cycles: slidingWindowCycles,
         log_level: logLevel,
         watchdog_enabled: watchdogEnabled,
@@ -1033,7 +1035,7 @@
               </div>
             {:else}
               <div class="setting-group">
-                <label class="setting-label" for="compact-threshold-tokens">Auto-Compact Token Threshold: {compactThresholdTokens.toLocaleString()} tokens</label>
+                <label class="setting-label" for="compact-threshold-tokens">Auto-Compact Token Threshold: {formatNumberField(compactThresholdTokens, 'tokens')}</label>
                 <input
                   id="compact-threshold-tokens"
                   type="number"

@@ -115,6 +115,9 @@ EXACT_MATCH: set[str] = {
     "lib/utils/ids.ts",
     "lib/utils/inputTips.ts",
     "lib/utils/modelOptions.ts",
+    # Null-safe label for a bound number input (an emptied field is null).
+    "lib/utils/numberField.ts",
+    "lib/utils/numberField.test.ts",
     "lib/utils/providerRoutes.ts",
     # The model-ref split and the Background quick-pick route fields.
     "lib/utils/providerRoutes.test.ts",

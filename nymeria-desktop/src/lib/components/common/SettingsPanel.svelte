@@ -25,6 +25,7 @@
   } from '$lib/types';
   import { getThemeList, getThemePreviewColors } from '$lib/themes';
   import { modelOptions } from '$lib/utils/modelOptions';
+  import { formatNumberField } from '$lib/utils/numberField';
   import {
     REASONING_EFFORT_LEVELS,
     effortExceedsModelMax,
@@ -143,7 +144,8 @@
   let contextManagement = $state<string>('auto_compact');
   let compactThreshold = $state(0.8);
   let compactThresholdMode = $state<'percentage' | 'tokens'>('percentage');
-  let compactThresholdTokens = $state(100000);
+  // number | null: an emptied number input binds null (saved as "no change").
+  let compactThresholdTokens = $state<number | null>(100000);
   let compactProactiveEnabled = $state(false);
   let compactProactiveIdleSeconds = $state(210);
   let compactProactiveMinPct = $state(85);
@@ -1207,7 +1209,7 @@
           context_management: contextManagement,
           compact_threshold: compactThreshold,
           compact_threshold_mode: compactThresholdMode,
-          compact_threshold_tokens: compactThresholdTokens,
+          compact_threshold_tokens: compactThresholdTokens ?? undefined,
           compact_proactive_enabled: compactProactiveEnabled,
           compact_proactive_idle_seconds: compactProactiveIdleSeconds,
           compact_proactive_min_pct: compactProactiveMinPct,
@@ -2394,7 +2396,7 @@
             </div>
           {:else}
             <div class="field">
-              <label for="compact-threshold-tokens">Auto-Compact Token Threshold: {compactThresholdTokens.toLocaleString()} tokens</label>
+              <label for="compact-threshold-tokens">Auto-Compact Token Threshold: {formatNumberField(compactThresholdTokens, 'tokens')}</label>
               <input
                 id="compact-threshold-tokens"
                 type="number"
