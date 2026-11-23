@@ -987,6 +987,18 @@ def status_text(
         f'Call {WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N) again to '
         "keep waiting, or end your turn: the reply arrives as a prompt when it is sent."
     )
+    if waited:
+        # A wait that ran out is the moment the caller decides what to do next.
+        # It is deliberately NOT ended early when the target goes idle: idle is
+        # normal mid-task (the target handed off to a third thread, or parked
+        # on a background job that will wake it), so only the caller can judge
+        # "too long", and asking the target is how it finds out.
+        lines.append(
+            f"If {name} is taking longer than this task should, consider calling "
+            f"{name} again with a short prompt asking for a status update: a "
+            "thread can be idle with its task unfinished, and its answer tells "
+            "you whether to keep waiting, re-send the task, or move on."
+        )
     return "\n".join(lines)
 
 

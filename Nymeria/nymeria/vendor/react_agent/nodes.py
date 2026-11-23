@@ -5426,25 +5426,36 @@ def route_after_tools(state: AgentState, config=None) -> str:
             # Function-local import keeps the vendored fork independent
             # of ``nymeria.core.*`` at module load time -- see
             # [[feedback_extraction_circular_imports]].
+            from ...core.agent import get_current_agent
             from ...core.pending_prompt_queue import get_pending_queue
+            agent = get_current_agent()
             backend = get_pending_queue()
-            # A kit whose TTL lapsed during this turn is announced here, as a
-            # queued system prompt, so the size check below halts for it.
-            _enqueue_tool_expiry_notice(
-                thread_id, str(configurable.get("user_id") or ""), backend
+            # A compaction SUMMARY turn runs on this same graph and saves
+            # memories before it writes the summary, so it passes through
+            # here too. It must reach its final answer: halted for a queued
+            # prompt it leaves a tool-call preamble where the summary should
+            # be, and that preamble then replaces the thread's history. The
+            # queue is not lost, only deferred: the drive that follows the
+            # compaction halts on it at its own first boundary.
+            compacting = agent is not None and thread_id in (
+                getattr(agent, "_compacting_threads", None) or ()
             )
-            pending = backend.size(thread_id)
-            if pending > 0:
-                backend.mark_halt_observed(thread_id, pending)
-                return "end"
+            if not compacting:
+                # A kit whose TTL lapsed during this turn is announced here, as
+                # a queued system prompt, so the size check below halts for it.
+                _enqueue_tool_expiry_notice(
+                    thread_id, str(configurable.get("user_id") or ""), backend
+                )
+                pending = backend.size(thread_id)
+                if pending > 0:
+                    backend.mark_halt_observed(thread_id, pending)
+                    return "end"
 
             # Sub-turn auto-compaction: if the running context crossed the
             # auto-compact trigger, halt here so astream()/chat() can compact
             # and re-drive. This is a genuine mid-task boundary -- the agent has
             # a pending LLM call to process these tool results, so it is never
             # "done" here (a final no-tool-call response routes via END instead).
-            from ...core.agent import get_current_agent
-            agent = get_current_agent()
             if agent is not None and agent.should_halt_for_subturn_compaction(
                 thread_id, state["messages"]
             ):

@@ -38,6 +38,7 @@ from .agent_turn_loops import (
     run_subturn_compact_loop_sync,
     run_tool_reload_loop,
     run_tool_reload_loop_sync,
+    warn_if_turn_stranded,
 )
 from .agent_compaction import CompactionManager
 from .agent_prune import PruneManager
@@ -2735,7 +2736,22 @@ class NymeriaAgent:
                             content=f"Failed to inject queued prompt: {e}",
                         )
                         break
-                    notify_batch_absorbed(pending_batch)
+                    # The re-invoke can cross the auto-compact trigger too; an
+                    # unserviced halt ends the turn on unprocessed tool results.
+                    # Outside the inject try, absorb in a finally: see the
+                    # astream drain loop.
+                    try:
+                        compacted_messages = run_subturn_compact_loop_sync(
+                            self,
+                            graph=graph,
+                            thread_id=thread_id,
+                            user_id=user_id,
+                            config=config,
+                        )
+                        if compacted_messages is not None:
+                            messages = compacted_messages
+                    finally:
+                        notify_batch_absorbed(pending_batch)
                     backend.consume_halt_observation(thread_id)
 
                 # Extract the final AI response
@@ -2922,11 +2938,37 @@ class NymeriaAgent:
                                 "post-inject-failure queue clear failed", exc_info=True
                             )
                         break
-                    notify_batch_absorbed(pending_batch)
+                    # Same halt, same servicing as the first drain loop: this
+                    # is the loop the DONE continuation and the turn-end
+                    # [Unreplied request] reminder re-invoke through.
+                    try:
+                        compacted_messages = run_subturn_compact_loop_sync(
+                            self,
+                            graph=graph,
+                            thread_id=thread_id,
+                            user_id=user_id,
+                            config=config,
+                        )
+                        if compacted_messages is not None:
+                            messages = compacted_messages
+                    finally:
+                        notify_batch_absorbed(pending_batch)
                     for msg in reversed(messages):
                         if isinstance(msg, AIMessage) and msg.content:
                             response, _ = _extract_content_parts(msg.content)
                             break
+
+                # Tripwire, after the LAST loop that can re-invoke. A safety
+                # halt reports itself above. chat() never clears the abort
+                # flag (astream does, at turn start), so a stale stop from an
+                # earlier turn silences this; that errs toward quiet.
+                if not safety.should_stop:
+                    warn_if_turn_stranded(
+                        messages,
+                        thread_id=thread_id,
+                        aborted=self._thread_locks.get_abort_event(thread_id).is_set(),
+                        path="CHAT",
+                    )
 
                 # DONE lifecycle hooks (observe plane, sync path). Fires once the
                 # continuation loop settles, on normal completion.
@@ -3951,10 +3993,34 @@ class NymeriaAgent:
                         )
                         raise
                     else:
-                        # Signal absorption: sentinel into each mailbox (so
-                        # fanout consumers exit), then wake any
-                        # notify_event waiters.
-                        notify_batch_absorbed(pending_batch)
+                        # The re-drive can cross the auto-compact trigger just
+                        # as the first pass can. Service that halt here too:
+                        # left alone it ends the turn on unprocessed tool
+                        # results (the callee that went quiet mid-task,
+                        # 2026-11-23). It runs OUTSIDE the inject try: the
+                        # batch is already in history, so a failure in here is
+                        # the turn's, and reporting it as inject_failed would
+                        # make must-deliver senders deliver a second copy.
+                        _drain_compact_graphs: List[Any] = []
+                        try:
+                            async for evt in run_subturn_compact_loop(
+                                self,
+                                stream_processor=stream_processor,
+                                thread_id=thread_id,
+                                user_id=user_id,
+                                abort_event=abort_event,
+                                graph_sink=_drain_compact_graphs,
+                                pending_batch=pending_batch,
+                            ):
+                                yield evt
+                        finally:
+                            # Signal absorption: sentinel into each mailbox
+                            # (so fanout consumers exit), then wake any
+                            # notify_event waiters. In a finally so a failed
+                            # or cancelled continuation still releases them.
+                            notify_batch_absorbed(pending_batch)
+                        if _drain_compact_graphs:
+                            graph = _drain_compact_graphs[-1]
 
                     # Another batch may have piled up during the
                     # re-drive; the halt counter will hold any new
@@ -4011,6 +4077,13 @@ class NymeriaAgent:
                             resumable=self._is_resumable_halt(
                                 result_messages, max_iterations
                             ),
+                        )
+                    else:
+                        warn_if_turn_stranded(
+                            result_messages,
+                            thread_id=thread_id,
+                            aborted=abort_event.is_set(),
+                            path="ASTREAM",
                         )
                 except Exception as e:
                     logger.warning(f"Failed to extract token usage: {e}")

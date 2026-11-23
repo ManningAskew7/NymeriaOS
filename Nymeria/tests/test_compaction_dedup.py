@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import patch
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from nymeria.core.agent_compaction import CompactionManager
 from nymeria.core.token_tracker import TokenTracker
@@ -142,6 +142,33 @@ class TestSummaryHelpers:
         ]
         result = CompactionManager._extract_summary_from_result(messages)
         assert result == "good content"
+
+    def test_extract_summary_rejects_a_summary_turn_halted_before_its_answer(self):
+        # The summary turn saved memories and was halted there: its preamble
+        # is not a summary, and neither is the last real answer behind the
+        # compaction prompt. Either would replace the thread's history.
+        prompt = HumanMessage(
+            content="compact now", additional_kwargs={"internal_type": "compact_prompt"}
+        )
+        saving = AIMessage(
+            content="Saving what matters first.",
+            tool_calls=[{"id": "a", "name": "memory_add", "args": {}, "type": "tool_call"}],
+        )
+        halted: List[Any] = [
+            AIMessage(content="the last real answer"),
+            prompt,
+            saving,
+            ToolMessage(content="saved", tool_call_id="a"),
+        ]
+        assert CompactionManager._extract_summary_from_result(halted) is None
+        # No answer at all after the prompt: still not the conversation's own text.
+        assert CompactionManager._extract_summary_from_result(halted[:2]) is None
+        # The finished turn is unaffected.
+        finished = halted + [AIMessage(content="<summary>all of it</summary>")]
+        assert (
+            CompactionManager._extract_summary_from_result(finished)
+            == "<summary>all of it</summary>"
+        )
 
     def test_extract_summary_returns_none_for_no_ai_messages(self):
         messages: List[Any] = [HumanMessage(content="only human")]

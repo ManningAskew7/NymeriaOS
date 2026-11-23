@@ -162,3 +162,50 @@ def test_route_after_tools_continues_when_not_flagged(monkeypatch):
     config = {"configurable": {"thread_id": "t1"}}
 
     assert vendor_nodes.route_after_tools(state, config) == "agent"
+
+
+def _queued_route(monkeypatch, *, compacting):
+    """route_after_tools on a thread with one prompt queued; returns (route, backend)."""
+    from nymeria.core.pending_prompt_queue import (
+        InMemoryPendingPromptQueue,
+        make_pending_prompt,
+        set_pending_queue,
+    )
+
+    fake_agent = SimpleNamespace(
+        should_halt_for_subturn_compaction=lambda *a: False,
+        _compacting_threads={"t1"} if compacting else set(),
+        _max_iterations_for_thread=lambda thread_id: 50,
+    )
+    monkeypatch.setattr("nymeria.core.agent.get_current_agent", lambda: fake_agent)
+    backend = InMemoryPendingPromptQueue()
+    set_pending_queue(backend)
+    backend.enqueue("t1", make_pending_prompt(
+        message="while you were summarizing", source="user", source_id=None,
+        source_label="u", user_id="u1", is_autonomous=False, fanout_mailbox=None,
+    ))
+    state = {"messages": [
+        AIMessage(content="Saving what matters first.", tool_calls=[
+            {"id": "a", "name": "memory_add", "args": {}, "type": "tool_call"},
+        ]),
+        ToolMessage(content="saved", tool_call_id="a", name="memory_add"),
+    ]}
+    return vendor_nodes.route_after_tools(state, {"configurable": {"thread_id": "t1"}}), backend
+
+
+def test_route_after_tools_never_halts_a_summary_turn_for_a_queued_prompt(monkeypatch):
+    from nymeria.core.pending_prompt_queue import reset_pending_queue_for_tests
+
+    try:
+        route, backend = _queued_route(monkeypatch, compacting=True)
+        # The summary turn goes on to its final answer; the prompt is deferred,
+        # not lost, and no halt was recorded against the turn.
+        assert route == "agent"
+        assert backend.size("t1") == 1
+        assert backend.consume_halt_observation("t1") == 0
+
+        route, backend = _queued_route(monkeypatch, compacting=False)
+        assert route == "end"
+        assert backend.consume_halt_observation("t1") == 1
+    finally:
+        reset_pending_queue_for_tests()

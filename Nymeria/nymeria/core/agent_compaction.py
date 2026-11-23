@@ -923,10 +923,25 @@ class CompactionManager:
     def _extract_summary_from_result(
         messages: List[Any],
     ) -> Optional[str]:
-        """Find the last AIMessage in a graph result and extract the summary."""
+        """The summary turn's FINAL answer, or None when it never gave one.
+
+        ``messages`` is the whole thread, so the walk back must not accept
+        anything that is not that answer: a message still carrying tool calls
+        means the summary turn was halted before answering (its preamble is
+        not a summary), and anything behind the compaction prompt is the
+        conversation being summarized. Either one, taken as the summary, would
+        replace the thread's history with it.
+        """
         for msg in reversed(messages):
-            if isinstance(msg, AIMessage) and msg.content:
-                return CompactionManager.extract_summary(msg)
+            if isinstance(msg, AIMessage):
+                if getattr(msg, "tool_calls", None):
+                    return None
+                if msg.content:
+                    return CompactionManager.extract_summary(msg)
+            elif (
+                getattr(msg, "additional_kwargs", None) or {}
+            ).get("internal_type") == "compact_prompt":
+                return None
         return None
 
     async def _generate_summary(

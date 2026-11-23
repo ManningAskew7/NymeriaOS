@@ -1325,3 +1325,445 @@ def test_sync_chat_queuer_reports_withdrawal_without_reading_an_unrelated_answer
     finally:
         agent._thread_locks.lock.release()
         reset_pending_queue_for_tests()
+
+
+# ---------------------------------------------------------------------------
+# A sub-turn compaction halt can be raised by ANY drive, the queued-prompt
+# re-drives included. Unserviced, it ends the turn on tool results the model
+# never saw (2026-11-23: a callable thread went quiet mid-task and its caller
+# waited on it for nothing).
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedAsyncGraph(_FakeAsyncGraph):
+    """One scripted run per drive; a callable in a script is a mid-stream side
+    effect (here: what ``route_after_tools`` does when it halts the graph)."""
+
+    def __init__(self, *runs):
+        self.runs = [list(run) for run in runs]
+        self.stream_inputs = []
+        self.state_updates = []
+
+    async def astream_events(self, input_state, config=None, version=None):
+        self.stream_inputs.append((input_state, config, version))
+        for event in self.runs.pop(0):
+            if callable(event):
+                event()
+                continue
+            yield event
+
+
+def _answer(text: str) -> dict:
+    return {"event": "on_chat_model_end", "data": {"output": AIMessage(content=text)}}
+
+
+def test_async_subturn_loop_mirrors_its_events_to_the_queuers():
+    agent = _compact_agent(results=[{"success": True, "messages_removed": 2, "summary": "s"}])
+    mailbox: Any = _RecMailbox()
+    queued = _prompt(fanout_mailbox=mailbox)
+
+    async def _run():
+        events = []
+        async for evt in run_subturn_compact_loop(
+            agent,
+            stream_processor=_fake_sp(),
+            thread_id="t1",
+            user_id="u1",
+            abort_event=threading.Event(),
+            graph_sink=[],
+            pending_batch=[queued],
+        ):
+            events.append(evt)
+        return events
+
+    events = asyncio.run(_run())
+    assert [e["type"] for e in events] == ["compacting", "compacted", "response"]
+    # The queuer watching its own prompt being answered sees the same stream.
+    assert mailbox.events == events
+
+
+def test_astream_services_a_compaction_halt_raised_by_a_queued_prompt_redrive():
+    thread_id = "turn-loops-drain-compact"
+    agent = _resume_agent(thread_id)
+    compacted_threads = []
+
+    async def _compact(tid, uid):
+        compacted_threads.append(tid)
+        return {"success": True, "messages_removed": 7, "summary": "so far"}
+
+    agent._do_auto_compact = _compact
+
+    def _halt_for_compaction():
+        agent._subturn_compact_requested.add(thread_id)
+
+    first = _ScriptedAsyncGraph(
+        [_answer("first pass")],
+        # The re-drive for the queued prompt crosses the trigger mid-task.
+        [_answer("working on the follow up"), _halt_for_compaction],
+    )
+    resumed = _ScriptedAsyncGraph([_answer("finished after compaction")])
+    graphs = [first, resumed]
+    agent._get_async_graph_for_user = lambda *args, **kwargs: graphs.pop(0)
+
+    backend = InMemoryPendingPromptQueue()
+    set_pending_queue(backend)
+    mailbox: Any = _RecMailbox()
+    backend.enqueue(
+        thread_id, _prompt(user_id="user-a", message="follow up", fanout_mailbox=mailbox)
+    )
+    try:
+
+        async def collect():
+            return [
+                event
+                async for event in agent.astream("hi", thread_id=thread_id, user_id="user-a")
+            ]
+
+        events = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+
+    # The halt was serviced: compacted once, then the model got its pending call.
+    assert compacted_threads == [thread_id]
+    assert len(resumed.stream_inputs) == 1
+    assert resumed.stream_inputs[0][0] == {"messages": []}
+    assert [e["content"] for e in events if e["type"] == "response"] == [
+        "first pass",
+        "working on the follow up",
+        "finished after compaction",
+    ]
+    types = [e["type"] for e in events]
+    assert types.index("compacting") < types.index("compacted")
+    compacted = next(e for e in events if e["type"] == "compacted")
+    assert compacted["subturn"] is True and compacted["messages_removed"] == 7
+    # The queuer's own stream carries the compaction and the continuation,
+    # and only then the absorbed sentinel.
+    queuer_types = [e["type"] for e in mailbox.events]
+    assert queuer_types == [
+        "prompt_injected",
+        "response",
+        "compacting",
+        "compacted",
+        "response",
+        _SENTINEL_PROMPT_ABSORBED,
+    ]
+    assert mailbox.events[4]["content"] == "finished after compaction"
+
+
+def test_warn_if_turn_stranded_fires_only_on_an_unstopped_tool_tail(caplog):
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from nymeria.core.agent_turn_loops import warn_if_turn_stranded
+
+    tool_tail = _graceful_halt_tail(1)
+    answered = tool_tail + [AIMessage(content="done")]
+    with caplog.at_level("WARNING", logger="nymeria.core.agent_turn_loops"):
+        assert warn_if_turn_stranded(tool_tail, thread_id="t9", aborted=False, path="ASTREAM")
+        assert "t9" in caplog.text and "never saw" in caplog.text
+        caplog.clear()
+        # A stopped turn legitimately ends on (patched-in) tool results.
+        assert not warn_if_turn_stranded(tool_tail, thread_id="t9", aborted=True, path="ASTREAM")
+        assert not warn_if_turn_stranded(answered, thread_id="t9", aborted=False, path="ASTREAM")
+        assert not warn_if_turn_stranded([], thread_id="t9", aborted=False, path="ASTREAM")
+        assert not warn_if_turn_stranded(
+            [HumanMessage(content="hi")], thread_id="t9", aborted=False, path="ASTREAM"
+        )
+        assert caplog.text == ""
+    assert isinstance(tool_tail[-1], ToolMessage)
+
+
+def test_astream_logs_a_turn_that_ends_on_unprocessed_tool_results(caplog):
+    thread_id = "turn-loops-stranded"
+    agent = _resume_agent(thread_id)
+
+    async def model_events():
+        yield _answer("calling a tool")
+
+    # The checkpoint ends on tool results: some halt was never re-driven.
+    graph = _StatefulAsyncGraph(model_events, _graceful_halt_tail(2))
+    agent._get_async_graph_for_user = lambda *args, **kwargs: graph
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+
+        async def collect():
+            return [e async for e in agent.astream("hi", thread_id=thread_id, user_id="user-a")]
+
+        with caplog.at_level("WARNING", logger="nymeria.core.agent_turn_loops"):
+            asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+    assert f"Thread {thread_id}: turn ended with tool results the model never saw" in caplog.text
+
+
+class _ScriptedSyncGraph:
+    """Sync twin of _ScriptedAsyncGraph: one ``(messages, side_effect)`` per invoke."""
+
+    def __init__(self, *runs):
+        self.runs = list(runs)
+        self.invocations = []
+        self.state_updates = []
+
+    def invoke(self, input_state, config=None):
+        self.invocations.append(input_state)
+        messages, side_effect = self.runs.pop(0)
+        if side_effect is not None:
+            side_effect()
+        return {"messages": messages}
+
+    def update_state(self, config, values):
+        self.state_updates.append(values)
+
+    def get_state(self, config):
+        return SimpleNamespace(values={"messages": []})
+
+
+def test_chat_services_a_compaction_halt_raised_by_a_queued_prompt_reinvoke():
+    thread_id = "turn-loops-sync-drain-compact"
+    agent = _resume_agent(thread_id)
+    agent._chat_turn_local = threading.local()
+    agent._count_current_turn_tool_calls = lambda messages: 0
+    agent._maybe_done_continuation_sync = lambda **kwargs: None
+    agent._fire_done_observe_sync = lambda **kwargs: None
+    agent._unreplied_request_reminder = lambda thread_id, user_id: None
+    compacted_threads = []
+
+    def _compact(tid, uid):
+        compacted_threads.append(tid)
+        return {"success": True}
+
+    agent._compaction = SimpleNamespace(
+        _do_compact_sync=_compact,
+        check_and_compact_sync=lambda *args, **kwargs: None,
+        note_turn_end=lambda *args, **kwargs: None,
+    )
+
+    def _halt_for_compaction():
+        agent._subturn_compact_requested.add(thread_id)
+
+    graph = _ScriptedSyncGraph(
+        ([AIMessage(content="first pass")], None),
+        # The re-invoke for the queued prompt crosses the trigger mid-task.
+        (_graceful_halt_tail(1), _halt_for_compaction),
+        ([AIMessage(content="finished after compaction")], None),
+    )
+    agent._get_graph_for_user = lambda *args, **kwargs: graph
+    backend = InMemoryPendingPromptQueue()
+    set_pending_queue(backend)
+    backend.enqueue(thread_id, _prompt(user_id="user-a", message="follow up"))
+    try:
+        answer = agent.chat("hi", thread_id=thread_id, user_id="user-a")
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert compacted_threads == [thread_id]
+    assert graph.invocations[-1] == {"messages": []}
+    assert len(graph.invocations) == 3
+    assert answer == "finished after compaction"
+
+
+def test_chat_services_a_compaction_halt_raised_by_the_turn_end_reminder_reinvoke():
+    """The incident's exact shape, on the sync path: the callee is re-driven by
+    the turn-end ``[Unreplied request]`` reminder, and THAT drive crosses the
+    compaction trigger."""
+    thread_id = "turn-loops-sync-reminder-compact"
+    agent = _resume_agent(thread_id)
+    agent._chat_turn_local = threading.local()
+    agent._count_current_turn_tool_calls = lambda messages: 0
+    agent._maybe_done_continuation_sync = lambda **kwargs: None
+    agent._fire_done_observe_sync = lambda **kwargs: None
+    reminders = [
+        _prompt(user_id="user-a", message="[Unreplied request] ...", source="request_reminder", is_autonomous=True)
+    ]
+    agent._unreplied_request_reminder = (
+        lambda thread_id, user_id: reminders.pop(0) if reminders else None
+    )
+    compacted_threads = []
+
+    def _compact(tid, uid):
+        compacted_threads.append(tid)
+        return {"success": True}
+
+    agent._compaction = SimpleNamespace(
+        _do_compact_sync=_compact,
+        check_and_compact_sync=lambda *args, **kwargs: None,
+        note_turn_end=lambda *args, **kwargs: None,
+    )
+
+    def _halt_for_compaction():
+        agent._subturn_compact_requested.add(thread_id)
+
+    graph = _ScriptedSyncGraph(
+        ([AIMessage(content="work done, no reply sent")], None),
+        (_graceful_halt_tail(1), _halt_for_compaction),
+        ([AIMessage(content="replied after compaction")], None),
+    )
+    agent._get_graph_for_user = lambda *args, **kwargs: graph
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        answer = agent.chat("hi", thread_id=thread_id, user_id="user-a")
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert compacted_threads == [thread_id]
+    assert len(graph.invocations) == 3 and graph.invocations[-1] == {"messages": []}
+    assert answer == "replied after compaction"
+
+
+def test_astream_adopts_the_resumed_graph_after_a_drain_loop_compaction():
+    """A prompt queued while the post-compaction continuation runs is injected
+    into the graph that continuation ran on, not the pre-compaction one."""
+    thread_id = "turn-loops-drain-compact-adopt"
+    agent = _resume_agent(thread_id)
+
+    async def _compact(tid, uid):
+        return {"success": True}
+
+    agent._do_auto_compact = _compact
+    backend = InMemoryPendingPromptQueue()
+    set_pending_queue(backend)
+
+    def _halt_for_compaction():
+        agent._subturn_compact_requested.add(thread_id)
+
+    def _queue_another():
+        backend.enqueue(thread_id, _prompt(user_id="user-a", message="one more thing"))
+
+    first = _ScriptedAsyncGraph(
+        [_answer("first pass")],
+        [_answer("working on the follow up"), _halt_for_compaction],
+    )
+    resumed = _ScriptedAsyncGraph(
+        [_answer("finished after compaction"), _queue_another],
+        [_answer("and the other thing")],
+    )
+    graphs = [first, resumed]
+    agent._get_async_graph_for_user = lambda *args, **kwargs: graphs.pop(0)
+    backend.enqueue(thread_id, _prompt(user_id="user-a", message="follow up"))
+    try:
+
+        async def collect():
+            return [e async for e in agent.astream("hi", thread_id=thread_id, user_id="user-a")]
+
+        events = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert [e["content"] for e in events if e["type"] == "response"][-1] == "and the other thing"
+    assert len(first.state_updates) == 1  # only the first queued prompt
+    assert len(resumed.state_updates) == 1
+    assert resumed.state_updates[0][1]["messages"][0].content.endswith("one more thing")
+
+
+def test_astream_a_failed_continuation_releases_the_batch_as_absorbed_not_inject_failed():
+    """The batch is in history before the compaction loop runs. A failure in
+    there is the turn's: reported as inject_failed it would make a
+    must-deliver sender (a thread reply, a bash completion) deliver twice."""
+    thread_id = "turn-loops-drain-compact-raise"
+    agent = _resume_agent(thread_id)
+
+    async def _compact(tid, uid):
+        raise RuntimeError("summarizer exploded")
+
+    agent._do_auto_compact = _compact
+
+    def _halt_for_compaction():
+        agent._subturn_compact_requested.add(thread_id)
+
+    graph = _ScriptedAsyncGraph(
+        [_answer("first pass")],
+        [_answer("working on the follow up"), _halt_for_compaction],
+    )
+    agent._get_async_graph_for_user = lambda *args, **kwargs: graph
+    backend = InMemoryPendingPromptQueue()
+    set_pending_queue(backend)
+    mailbox: Any = _RecMailbox()
+    queued = _prompt(user_id="user-a", message="follow up", fanout_mailbox=mailbox)
+    backend.enqueue(thread_id, queued)
+    try:
+
+        async def collect():
+            return [e async for e in agent.astream("hi", thread_id=thread_id, user_id="user-a")]
+
+        events = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert queued.error_code is None
+    assert queued.notify_event.is_set()
+    assert mailbox.events[-1] == {"type": _SENTINEL_PROMPT_ABSORBED}
+    assert not any(e.get("code") == "inject_failed" for e in mailbox.events)
+    # The turn itself reports the failure.
+    errors = [e for e in events if e["type"] == "error"]
+    assert errors and "summarizer exploded" in errors[-1]["content"]
+
+
+def _sync_chat_agent(thread_id: str, compact=None) -> Any:
+    agent = _resume_agent(thread_id)
+    agent._chat_turn_local = threading.local()
+    agent._count_current_turn_tool_calls = lambda messages: 0
+    agent._maybe_done_continuation_sync = lambda **kwargs: None
+    agent._fire_done_observe_sync = lambda **kwargs: None
+    agent._unreplied_request_reminder = lambda thread_id, user_id: None
+    agent._compaction = SimpleNamespace(
+        _do_compact_sync=compact or (lambda tid, uid: {"success": True}),
+        check_and_compact_sync=lambda *args, **kwargs: None,
+        note_turn_end=lambda *args, **kwargs: None,
+    )
+    return agent
+
+
+def test_chat_logs_a_turn_stranded_by_its_last_reinvoke(caplog):
+    """The sync tripwire watches the LAST loop that can re-invoke: here the
+    turn-end reminder's drive ends on tool results and nothing re-drives it."""
+    thread_id = "turn-loops-sync-stranded"
+    agent = _sync_chat_agent(thread_id)
+    reminders = [_prompt(user_id="user-a", message="[Unreplied request] ...", is_autonomous=True)]
+    agent._unreplied_request_reminder = (
+        lambda thread_id, user_id: reminders.pop(0) if reminders else None
+    )
+    graph = _ScriptedSyncGraph(
+        ([AIMessage(content="work done, no reply sent")], None),
+        (_graceful_halt_tail(1), None),  # a halt nobody services
+    )
+    agent._get_graph_for_user = lambda *args, **kwargs: graph
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        with caplog.at_level("WARNING", logger="nymeria.core.agent_turn_loops"):
+            agent.chat("hi", thread_id=thread_id, user_id="user-a")
+    finally:
+        reset_pending_queue_for_tests()
+    assert f"[CHAT] Thread {thread_id}: turn ended with tool results the model never saw" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["astream", "chat"])
+def test_a_safety_halt_is_not_reported_as_a_stranded_turn(path, caplog):
+    """An iteration-cap halt also ends on tool results, and reports itself."""
+    thread_id = f"turn-loops-safety-not-stranded-{path}"
+    agent = _sync_chat_agent(thread_id)
+    agent._analyze_turn_safety = lambda messages, max_iterations, **kwargs: SimpleNamespace(
+        should_stop=True, reason="max_iterations", tool_call_count=6, max_iterations=5
+    )
+    agent._turn_safety_event = lambda safety, resumable: {"type": "iteration_limit"}
+    agent._turn_safety_content = lambda safety, resumable: "limit reached"
+    agent._is_resumable_halt = lambda messages, max_iterations: True
+    tail = _graceful_halt_tail(6)
+
+    async def model_events():
+        yield _answer("calling tools")
+
+    agent._get_async_graph_for_user = lambda *a, **k: _StatefulAsyncGraph(model_events, tail)
+    agent._get_graph_for_user = lambda *a, **k: _ScriptedSyncGraph((tail, None))
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        with caplog.at_level("WARNING", logger="nymeria.core.agent_turn_loops"):
+            if path == "astream":
+
+                async def collect():
+                    return [e async for e in agent.astream("hi", thread_id=thread_id, user_id="user-a")]
+
+                asyncio.run(collect())
+            else:
+                agent.chat("hi", thread_id=thread_id, user_id="user-a")
+    finally:
+        reset_pending_queue_for_tests()
+    assert "never saw" not in caplog.text

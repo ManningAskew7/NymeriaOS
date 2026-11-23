@@ -403,6 +403,19 @@ def test_wait_timing_out_returns_a_status_and_a_later_reply_is_delivered_once(mo
 
     assert status.startswith("[Waiting]") and "waited 1s" in status
     assert req.waiter is None  # the wait deregistered itself before returning
+    # The target was idle for the whole wait and the wait still ran its time
+    # ("waited 1s"): idle is normal mid-task (a hand-off to a third thread, a
+    # background job), so the wait is never cut short for it. What the caller
+    # gets when it runs out is the suggestion to ask.
+    assert "Helper is idle" in status and req.state == tr.STATE_OPEN
+    assert (
+        "consider calling Helper again with a short prompt asking for a status update"
+        in status
+    )
+    assert "a thread can be idle with its task unfinished" in status
+    # A check that did not wait is a status read, not a decision point.
+    check = tr.wait_for_reply(request_id=req.id, timeout=0, waiter_thread_id=CALLER, agent=agent)
+    assert check.startswith("[Waiting]") and "status update" not in check
     tr.reply(request_id=req.id, content="late answer", final=True, replier_thread_id=CALLEE, agent=agent)
     _wait_until(lambda: len(seen) == 1)
     assert "late answer" in seen[0].prompt_text

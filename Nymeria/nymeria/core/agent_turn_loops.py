@@ -183,7 +183,8 @@ def run_subturn_compact_loop_sync(
     continue on the SAME graph. Capped per turn by
     ``should_halt_for_subturn_compaction``. Returns the last re-drive's
     message list, or ``None`` when no compaction ran (gate on
-    ``is not None``).
+    ``is not None``). Like its async twin, it must follow EVERY drive,
+    the queued-prompt re-invokes included.
     """
     messages: Optional[List[Any]] = None
     while thread_id in agent._subturn_compact_requested:
@@ -213,6 +214,7 @@ async def run_subturn_compact_loop(
     user_id: str,
     abort_event: threading.Event,
     graph_sink: List[Any],
+    pending_batch: Optional[List[PendingPrompt]] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Async sub-turn auto-compaction halt loop (the ``astream()`` flavor).
 
@@ -223,13 +225,27 @@ async def run_subturn_compact_loop(
     may cross the trigger again; the loop repeats until it doesn't, capped
     by ``should_halt_for_subturn_compaction`` (MAX_COMPACTIONS_PER_TURN).
     Each resume graph is appended to ``graph_sink``.
+
+    ``route_after_tools`` can raise this halt on ANY drive, so every drive
+    site must run this loop afterwards, the queued-prompt re-drives included:
+    a halt nobody services ends the turn on unprocessed tool results. At the
+    drain-inject site ``pending_batch`` mirrors every event into the queuers'
+    fanout mailboxes, as ``run_tool_reload_loop`` does.
     """
+    fanout = pending_batch or []
+
+    def _mirror(evt: Dict[str, Any]) -> Dict[str, Any]:
+        for prompt in fanout:
+            if prompt.fanout_mailbox is not None:
+                prompt.fanout_mailbox.put(evt)
+        return evt
+
     while (
         thread_id in agent._subturn_compact_requested
         and not abort_event.is_set()
     ):
         agent._subturn_compact_requested.discard(thread_id)
-        yield {"type": "compacting", "message": COMPACTING_MESSAGE}
+        yield _mirror({"type": "compacting", "message": COMPACTING_MESSAGE})
         compact_result = await agent._do_auto_compact(thread_id, user_id)
         if not (compact_result and compact_result.get("success")):
             logger.warning(
@@ -241,18 +257,44 @@ async def run_subturn_compact_loop(
         agent._compactions_this_turn[thread_id] = (
             agent._compactions_this_turn.get(thread_id, 0) + 1
         )
-        yield {
+        yield _mirror({
             "type": "compacted",
             "messages_removed": compact_result.get("messages_removed", 0),
             "auto_resumed": True,
             "summary": compact_result.get("summary"),
             "subturn": True,
-        }
+        })
         resume_graph = agent._get_async_graph_for_user(user_id, thread_id=thread_id)
-        async for evt in stream_processor.drive(resume_graph, {"messages": []}):
+        async for evt in drive_with_fanout(
+            stream_processor, resume_graph, {"messages": []}, fanout
+        ):
             yield evt
         graph_sink.append(resume_graph)
     agent._subturn_compact_requested.discard(thread_id)
+
+
+def warn_if_turn_stranded(
+    messages: List[Any], *, thread_id: str, aborted: bool, path: str
+) -> bool:
+    """Tripwire: a turn that ends with tool results as its last message, with
+    no stop and no safety halt, ended on a model call that never ran (a graph
+    halt some loop above failed to re-drive). Logs it; returns whether it fired.
+
+    Callers skip this on a safety halt, which reports itself. A stopped turn
+    legitimately ends there (its dangling calls are patched in), hence
+    ``aborted``.
+    """
+    if aborted or not messages:
+        return False
+    if getattr(messages[-1], "type", None) != "tool":
+        return False
+    logger.warning(
+        "[%s] Thread %s: turn ended with tool results the model never saw "
+        "(a halted graph was not re-driven); the task is likely unfinished",
+        path,
+        thread_id,
+    )
+    return True
 
 
 def build_queued_prompt_messages(
