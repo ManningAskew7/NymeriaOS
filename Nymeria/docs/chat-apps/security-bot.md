@@ -304,7 +304,13 @@ three lines, so the triage thread can record it.
 **Triage** (`PATCH /threads/security-triage/config`): a fast model (for
 example `claude-haiku-5-5`), tools `SecurityAnalyst`, `reply_to_thread`,
 `wait_for_reply`, `memory_add` and `memory_edit` (its notepad: without
-`memory_edit` it is append-only and stops taking notes once full); disable `notify` (it is a
+`memory_edit` it is append-only and stops taking notes once full), plus the
+read-only lookups that let it close what they explain without an analyst round
+trip: `security_log_search`, `security_signins`, `security_directory_audits`,
+`security_alert_detail`, `security_device_lookup`, `security_user_profile` and
+`security_incidents`. Keep `security_audit_search` (it shares the audit log's
+roughly 200 queries a day with the bot's own `m365_audit` collection),
+`security_hunting_query` and `security_tenant_posture` with the analyst. Disable `notify` (it is a
 default thread tool, so list it in `disabled_tools`) and the shell, file-write,
 web, credential and self-modification tools. Keeping `notify` away from triage
 is deliberate: a cheap model reading every batch pages the owner over routine
@@ -346,6 +352,17 @@ audit logging switched off), start the request with URGENT so it is looked at
 first. Keep notes in your notepad so you do not escalate the same thing every
 batch. A batch marked as a redelivery may repeat events you already handled:
 check your notes and do not escalate twice.
+
+Before you escalate, check what you can yourself with the read-only lookups:
+security_user_profile (whether the account is enabled, its roles and MFA),
+security_signins and security_directory_audits (what else that user or address
+did), security_device_lookup (whether a host is a managed company device),
+security_alert_detail and security_incidents (a Defender alert or incident in
+full), and security_log_search (the spool: the operations behind a NAS folder
+line, and events a pulse did not show). Escalate when a check leaves something
+unexplained or confirms a risk; when it explains the event (for example failures
+by a disabled account from a known managed device), note that in your notepad
+and take no action. Keep each check short: a new batch arrives every few minutes.
 ```
 
 ### 5. Alerts
