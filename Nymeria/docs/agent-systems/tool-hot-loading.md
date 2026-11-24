@@ -88,10 +88,12 @@ Without that front-loaded rule, models pattern-match `tool_invoke` to the
 generic dispatch idiom they are trained on and guess arguments by tool name
 (observed in dogfooding, 2026-07-31).
 
-- Same gates as binding: the management denylist
-  (`PROTECTED_MANAGEMENT_TOOL_NAMES`), admin/developer role gates, and the
-  thread's authoritative `disabled_tools`, resolving credentials as the calling
-  user. The deferred path is never a gate bypass. Gate
+- Stricter than binding: on top of the admin/developer role gates that a
+  bind also applies, the by-name gate refuses the protected management tools
+  (`PROTECTED_MANAGEMENT_TOOL_NAMES`, which a kit bind or `tool_manage` enable
+  CAN bind) and any tool in the thread's authoritative `disabled_tools` (which
+  a bind un-disables). It resolves credentials as the calling user. The
+  deferred path is never a gate bypass. Gate
   (`core/tool_execution.py::by_name_gate_reason`), resolver
   (`resolve_by_name`, the dispatch superset) and execution envelope
   (`run_tool_envelope` / `arun_tool_envelope`) are all shared with every other
@@ -115,8 +117,11 @@ generic dispatch idiom they are trained on and guess arguments by tool name
   as a plain failure, not as a misleading "fix your arguments" echo.
 - Excluded from the deferred path: `Skill` (its own resident tool; returns a
   `Command`), `run_tools_in_order` (an inert ordering marker), `tool_invoke`
-  itself (no self-nesting), and `install_skill` / `install_mcp_server` (their job
-  is to bind and reload the tool set, so they belong on the binding surface).
+  itself (no self-nesting), `self_invoke_tool` (itself a by-name dispatcher),
+  `install_mcp_server` (it binds the server's tools and returns a reload
+  `Command` a nested invoke cannot apply), and `install_skill` (it installs
+  to disk and rebuilds the graphs; reach it bound, or through
+  `skill_manage(action="install")`).
 - `Skill(name=..., defer=true)` is the kit-level expression: it loads the kit's
   instructions plus its tools' argument schemas and binds none of the kit's
   tools, for use via `tool_invoke`. `ttl` stays required by the schema and is
@@ -124,12 +129,13 @@ generic dispatch idiom they are trained on and guess arguments by tool name
   schema and recipe: already-bound tools are named as callable directly,
   protected management tools as bind-only, role-blocked or thread-disabled
   ones as unavailable with the gate's reason, and a kit with nothing runnable
-  or bound is refused up front with no body, pointing at the `ttl` bind when
+  or bound (and no thread templates or nested skills) is refused up front
+  with no body, pointing at the `ttl` bind when
   that bind would work (never with a role-blocked tool in the kit)
   (backlog #417; the partition and the steer rules are described in
   [skills.md](./skills.md#deferred-skill-kits-defertrue)). One exception to
-  "binds nothing" (backlog #170): when a runnable tool needs `tool_invoke`
-  and the thread cannot call it (e.g. an account whose curated
+  "binds nothing" (backlog #170): when a runnable tool or a thread template
+  needs `tool_invoke` and the thread cannot call it (e.g. an account whose curated
   `default_thread_tools` predates the tool, #164), the activation binds just
   `tool_invoke` on a self-cleaning 7-day TTL and announces it in the result.
   Under dynamic binding it is callable on the next model step; on the legacy
@@ -392,8 +398,11 @@ the emitted `tool_reload` event may have `tools: []` with
 `source="skill_write"` or `source="skill_edit"`, `skill_name`, and a matching
 reason.
 
-`skill_manage(action="install"|"enable", activate_current_thread=true)` queues
-`source="skill_install"`.
+`skill_manage(action="enable")`, or `action="install"` with
+`activate_current_thread=true`, queues `source="skill_install"` (legacy
+rebuild mode only; under dynamic binding the next model step rebuilds the
+`Skill` index and nothing is queued). Enabling is index visibility: it never
+binds a kit's tools.
 
 ## TTL (Time-to-Live) Enablements
 
@@ -423,7 +432,7 @@ No background scheduler. `resolve_temporary_tools()` (`core/agent_tools.py`) fil
 
 ### Expiry Notices
 
-A lapse reaches the model three ways, all fed by `expired_tools`:
+A lapse reaches the model four ways, all fed by `expired_tools`:
 
 - **Next prompt.** The turn-input build (`agent_streaming_input._apply_tool_expiry_notice`) folds a one-line `[System: Skill Kit <kit>'s tools expired at <time> (<ttl> TTL) and are no longer bound: <names>. Re-activate it with Skill(name="<kit>", ttl="<lapsed window>") (or /kit <kit>) for a fresh window. ...]` directly under the `[Time:]/[Trigger:]` block (kits first, then direct binds). It persists in the checkpoint like that block and is stripped from history views by the same reader (`agent_history.SYSTEM_NOTICE_PATTERN`), the raw message carrying it on `additional_kwargs["tool_expiry_notice"]`.
 - **Mid-turn.** An eviction inside a running turn flags the thread (`agent._tool_expiry_signal`); `route_after_tools` turns the flag into a `source="system"` pending prompt at the next sub-turn boundary, so the same text arrives through the queued-prompt absorb path (halt, drain, one internal `[Trigger: System Notice]` HumanMessage, re-drive). The `notified` flag on each record is the single once-only truth across both deliveries, and it flips at ABSORB (`build_queued_prompt_messages`), not at enqueue: a queued notice dropped before delivery (user stop, abort, inject failure, closing queue) is simply carried by the next prompt instead.

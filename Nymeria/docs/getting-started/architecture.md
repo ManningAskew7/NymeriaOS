@@ -159,12 +159,12 @@ Any thread with `callable=True` in its thread config becomes a directly invocabl
 **How it works:**
 1. User marks a thread as callable via thread settings and gives it a name (e.g., "ResearchAgent")
 2. `tool_factory.create_callable_thread_tool()` creates a LangChain `BaseTool` wrapper
-3. The tool appears as `ResearchAgent(task="...")` in other threads' tool lists
+3. The tool appears as `ResearchAgent(task="...")` in the tool lists of the owner's other threads in the same callable-team bubble
 4. Callable threads are configured entirely through thread config (system prompt, LLM overrides, enabled/disabled tools)
 
 **Title/Name Sync:**
-- The thread's sidebar title always equals its `callable_name` (the LLM-visible tool name)
-- Renaming a callable thread in the sidebar updates `callable_name` in thread config and rebuilds the tool registry via `sync_agent_tools()`
+- A callable thread's listed title is DERIVED from its `callable_name` (the LLM-visible tool name)
+- Renaming it in the sidebar changes only the stored title, not the tool name. Rename the tool with `PATCH /threads/{id}/config` (`callable_name`), which also rebuilds the tool registry via `sync_agent_tools()`
 - Name collisions with core tools or other callables are rejected
 
 Built-in callable behavior is configured through thread config and tool-factory wiring, rather than a separate hard-coded callable registry in this doc layer.
@@ -175,14 +175,19 @@ User: "Research Python tutorials"
     ↓
 LLM calls: ResearchAgent(task="Find Python tutorials")
     ↓
-thread_agent_executor delegates to callable thread's NymeriaAgent.astream()
-through stream_and_collect() / iter_agent_astream()
+thread_agent_executor.request() opens a ledger record and returns a
+[Requested] receipt at once
     ↓
-Callable thread runs with its own system prompt, tools, and LLM settings
+Callable thread's turn runs on a worker (NymeriaAgent.astream() through
+stream_and_collect() / iter_agent_astream()) with its own system prompt,
+tools, and LLM settings
     ↓
 SSE events published live (thinking, tool_call, tool_result, response)
     ↓
-Result returned to parent thread
+Callable thread answers with reply_to_thread
+    ↓
+Reply reaches the parent inline (wait_seconds / wait_for_reply) or as a new
+prompt on the parent thread
 ```
 
 ---
@@ -549,7 +554,7 @@ Credential tools (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `request_cred
 1. Start with the user's `default_thread_tools` if set, otherwise `SEED_TOOLS`.
 2. Add callable-thread tools owned by the same user and in the caller's callable-team bubble (teams are isolated both directions; unteamed threads see only unteamed callables).
 3. Remove any names in `ThreadConfig.disabled_tools`.
-4. Add live `ThreadConfig.enabled_tools` and non-expired `temporary_tools`, including optional tools, MCP registry tools, and allowed callables.
+4. Add live `ThreadConfig.enabled_tools` and non-expired `temporary_tools`, including optional tools and MCP registry tools. A callable-thread name in these lists is skipped: callables bind only through step 2's team-scoped list.
 5. Strip admin-only and developer-only tools when the calling user role is not allowed.
 6. Add the synthetic `Skill(name)` meta-tool when thread or global skills are active.
 
@@ -634,7 +639,7 @@ Input interfaces and event-driven adapters that route messages to the agent:
   settings/model catalog, thread config/callable-team routes, command routes,
   and Chat SSE.
 - Key endpoints: `/chat` (SSE), `/commands`, `/commands/execute`, `/autonomous/stream`, `/threads`, `/todos`, `/tools`, `/agents/threads`, `/triggers`
-- Thread metadata management: `PATCH /threads/{id}/metadata` syncs titles, pins, and platform across surfaces. Renaming a callable thread also updates its `callable_name` and rebuilds the tool registry.
+- Thread metadata management: `PATCH /threads/{id}/metadata` syncs titles, pins, and platform across surfaces. It never changes a callable thread's `callable_name`; that goes through `PATCH /threads/{id}/config`, which rebuilds the tool registry.
 - CRUD for threads, TODOs, custom tools, callable threads, and triggers
 - Hot-reload settings via `PATCH /settings` (clears `@lru_cache`, rebuilds agent graphs)
 
@@ -734,9 +739,13 @@ User-facing skills and Skill Kits also use this pattern through fixed
 
 ```python
 activate_skill_kit(*, agent, thread_id, user_id, skill_name, reason, ttl_override=None)
-    # → adds to ThreadConfig.enabled_skills
-    # → bind_tools_for_thread(kit.required_tools, source="slash_command")
-    # → graph rebuild queued via agent._pending_tool_reload
+    # → resolve required_skills one level (strict: a missing one aborts)
+    # → bind_tools_for_thread(kit + nested kits' required_tools,
+    #     ttl_override or kit.tool_ttl, source="slash_command")
+    # → then adds to ThreadConfig.enabled_skills (bound tools rolled back
+    #     if that write fails)
+    # → legacy rebuild mode only: graph rebuild queued via
+    #     agent._pending_tool_reload
 
 deactivate_skill_kit(*, agent, thread_id, user_id, skill_name)
     # → removes from enabled_skills, evicts bound tools from temporary_tools

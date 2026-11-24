@@ -92,7 +92,7 @@ Any thread with `callable=True` becomes a directly invocable tool. The old sub-a
 
 Callable threads are configured entirely through per-thread config (system prompt, LLM overrides, enabled/disabled tools), with built-in presets/tooling layered on top where available.
 
-**Thread metadata sync:** Thread titles are server-authoritative via `thread_metadata.py`. For callable threads, the title always equals `callable_name`; renaming in the sidebar updates the tool name and rebuilds the tool registry.
+**Thread metadata sync:** Thread titles are server-authoritative via `thread_metadata.py`. For callable threads, the listed title is derived from `callable_name`; renaming in the sidebar does not change the tool name (that goes through `PATCH /threads/{id}/config`, which rebuilds the tool registry).
 
 ## Autonomy Model
 

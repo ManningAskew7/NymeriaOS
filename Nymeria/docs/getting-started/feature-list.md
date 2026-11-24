@@ -9,11 +9,11 @@ Comprehensive feature inventory for comparison with other AI agent platforms.
 The core differentiating feature. Any conversation thread can be made "callable", turning it into a tool that other threads can invoke. This enables stateful, multi-agent orchestration where each agent maintains its own persistent conversation history, knowledge, tools, and personality.
 
 ### How It Works
-- **Any thread becomes a tool**  -  Set `callable=True` on any thread, and it appears as `thread_name(task: str) → str` in other threads' tool lists
+- **Any thread becomes a tool**  -  Set `callable=True` on any thread, and it appears as `thread_name(task, wait_seconds=0, scheduled_for=None, if_busy="queue")` in the tool lists of your other threads in the same callable-team bubble. Each call is a request: a receipt now, the thread's `reply_to_thread` answer later
 - **Fully stateful**  -  Each callable thread has its own persistent conversation history (SQLite/PostgreSQL checkpoints). When invoked again, it remembers everything from previous calls
 - **Independent configuration**  -  Each thread has its own system prompt, tools, LLM model, skills, and iteration limits
-- **Hierarchical invocation**  -  Threads can call other threads, forming multi-level agent hierarchies (max depth 3)
-- **Circular call prevention**  -  BFS ancestry check prevents deadlocks (thread A → B → A blocked)
+- **Hierarchical invocation**  -  Threads can call other threads, forming multi-level agent hierarchies (`spawn_thread` chains are capped at depth 3)
+- **Deadlock-free calls**  -  A callable call is a non-blocking request; a self-call is refused, and an inline wait on a thread that is itself waiting on you returns a status instead of blocking. The `nym.thread` ask verb, which does block, keeps a BFS ancestry check
 
 ### Per-Thread Configuration
 - **System prompt**: Append instructions to base prompt (5000 chars) OR replace entirely (50,000 chars)
@@ -29,7 +29,7 @@ The core differentiating feature. Any conversation thread can be made "callable"
 - Threads can dynamically create new callable threads via `spawn_thread` tool
 - Created with full config: title, instructions, tools, LLM model, skills, initial message
 - Rate-limited: 10 spawns/hour per parent, max depth 3
-- Initial message support: spawner blocks until child responds
+- Initial message support: the first prompt is a request; the spawner gets a receipt at once, or waits inline with `wait_seconds`
 - Only the spawning parent can delete spawned threads
 
 ### Learning & Improvement
@@ -39,7 +39,7 @@ Each thread improves as it's used through two knowledge systems:
 
 ### Concurrency & Safety
 - **Per-thread locking**  -  `ThreadLockManager` prevents concurrent access to the same thread
-- **Cascading abort**  -  Aborting a parent recursively aborts all active child threads
+- **Cascading abort**  -  Aborting a parent also aborts the child threads it is waiting on inline; a request nobody waits on keeps running as the child's own work
 - **Callback isolation**  -  Child thread LLM tokens don't leak into parent's event stream
 - **Parent-child tracking**  -  Active invocations registered for abort cascade and hierarchy queries
 
@@ -104,14 +104,15 @@ NymeriaOS adapts its capabilities at runtime without code changes. The agent dis
 - Core tools always available; optional tools curated per user preference
 
 ### Runtime Capability Expansion (`self-improve` + focused kits)
-- **Guidance**  -  `self-improve` is a text-only guidance skill (binds no tools) holding the operating philosophy and a router to the focused, default-on management kits below (the default-on set also includes `trigger-management`, `hook-management`, and `callable-thread-builder`)
+- **Guidance**  -  `self-improve` is a text-only guidance skill (binds no tools) holding the operating philosophy and a router to the focused, default-on management kits below (the default-on set also includes `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, `browser-control`, and the guidance skill `nymeria-resources`; full list: `DEFAULT_GLOBAL_SKILLS`)
 - **Search/Build** (`tool-management` kit)  -  `tool_search` finds tools by keyword/category, `tool_manage` activates, disables, prunes, and inspects optional tools per-thread with flexible TTL (`Nm`, `Nh`, `Nd`, `Nw`, or `never`), `tool_create` publishes reusable HTTP or Python helper tools, and `api_discover`/`http_request` probe and call documented API endpoints
 - **MCP** (`mcp-management` kit)  -  `manage_mcp` searches, previews, installs, inspects, and same-turn enables discovered MCP tools
 - **Skills/Skill Kits** (`skill-management` kit)  -  `skill_manage` lists, searches, installs, enables, disables, prunes, and inspects Agent Skills; `skill_write` writes full SKILL.md packages; `skill_edit` edits existing SKILL.md metadata/body/tool bindings
-- **Credentials** (`credential-management` kit)  -  binds the `auth_inspect`, `auth_cleanup`, `auth_bindings`, and `request_credential` tools on activation (these moved out of the always-on seed set into this default-on kit)
+- **Credentials** (`credential-management` kit)  -  binds `auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools on activation (these moved out of the always-on seed set into this default-on kit)
 
 ### In-Turn Hot-Loading
-- **Mid-stream graph rebuild**  -  Enable a tool and use it in the same turn (up to 3 reloads per turn)
+- **Dynamic binding (default)**  -  A tool enabled mid-turn, or bound by a Skill Kit, is callable on the next model step with no rebuild
+- **Mid-stream graph rebuild (legacy mode, `DYNAMIC_TOOL_BINDING=false`)**  -  Enable a tool and use it in the same turn (up to 3 reloads per turn)
 - Agent calls `tool_manage(action="enable")` → graph ends → fresh graph compiled with new tool → agent continues in same SSE stream
 - Skill Kit activation uses the same path when `metadata.nymeria.required_tools` declares required tool schemas
 - `skill_write`, `skill_edit`, `skill_manage`, and `manage_mcp(action="install")` use reload metadata to refresh the right schemas/indexes in the same turn
@@ -127,9 +128,9 @@ NymeriaOS adapts its capabilities at runtime without code changes. The agent dis
 - **Security scanning**  -  Detects curl|bash pipes, rm -rf, eval base64, fork bombs before install
 - **Progressive disclosure**  -  Only name + description loaded; full body on activation
 - **Skill Kits**  -  Skills may declare exact NymeriaOS `required_tools`; activation strictly binds them with TTL
-- **Self-improve Skill Kit**  -  Bundled workflow seeded into user global skills by default; users can untick "Enable globally" while generated Skill Kits activate only on the current thread unless explicitly made global
+- **Self-improve guidance skill**  -  Bundled, binds no tools, seeded into user global skills by default; users can untick "Enable globally" while generated Skill Kits activate only on the current thread unless explicitly made global
 - **`skill_write` / `skill_edit`**  -  Validated agent-facing writer/editor for generated Skill packages; strict dependency checks, user scope by default, global scope admin-only
-- **Per-thread control**  -  Enable/disable skills per thread; four scopes (thread > user > global > bundled)
+- **Per-thread control**  -  Enable/disable skills per thread; three install scopes (user > global > bundled) plus per-thread enablement
 
 ---
 
@@ -186,7 +187,7 @@ NymeriaOS adapts its capabilities at runtime without code changes. The agent dis
 | **TODOs** | `nym_todo` (create/update with scheduling + recurrence), `nym_todo_delete`, `nym_todo_list` |
 | **Notifications** | `notify` (Telegram/Discord/Slack/Teams, auto mode) |
 | **Credentials** | `auth_inspect`, `auth_cleanup`, `auth_bindings`, `request_credential` |
-| **Capability Expansion** | `Skill(name="self-improve", ttl="1h")` is text-only guidance (binds no tools) and routes to its four capability kits, default-on alongside `trigger-management`, `hook-management`, and `callable-thread-builder`, each binding its tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `request_credential`) |
+| **Capability Expansion** | `Skill(name="self-improve", ttl="1h")` is text-only guidance (binds no tools) and routes to its capability kits, default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, and `browser-control`, each binding its tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools) |
 
 The code-owned source of truth is `nymeria/tools/__init__.py`: ~16 seed tools in
 `SEED_TOOLS` (the default for new threads) and roughly 1,260 catalog tools in
@@ -203,7 +204,7 @@ land; read `SEED_TOOLS` and regenerate `tools-index.md` for the live totals).
 | **Triggers** | 6 | Create, list, update, delete, inspect, source catalog |
 | **Image Generation** | 5 | Per-provider prompt-to-image tools (OpenAI GPT Image, Gemini Nano Banana, Black Forest Labs FLUX, plus Replicate and fal.ai budget hosts) with workspace artifacts |
 | **Watchdog** | 4 | Activity feed, cross-thread dispatch, cross-thread notepad, TODO overview |
-| **Thread Spawning** | 1 | Dynamic callable thread creation with full config |
+| **Thread Spawning** | 1 | Dynamic callable thread creation with full config (`spawn_thread`; a seed tool since 2026-08-30, optional only on profiles saved before then) |
 | **Self-Modification** | 8 | (Legacy) Direct code editing with backups and validation |
 
 ### Dynamic Tools

@@ -40,7 +40,8 @@ text + an advisory whitelist over Nymeria's *existing* tools. The body typically
 tells the agent to `file_read` a reference file or, when an admin has enabled it, `bash_execute` a script.
 
 In the UI, **Skill** means instructions only. **Skill Kit** means a Skill that
-also declares Nymeria tool dependencies in `metadata.nymeria.required_tools`.
+also declares a dependency under `metadata.nymeria`: `required_tools`,
+`required_skills`, or `thread_templates`.
 
 ## Skill Kits
 
@@ -93,8 +94,10 @@ metadata:
   `required_skills`) while hiding it from user-facing `/skill`, `/kit`,
   and `/skills list` surfaces.
 - `allowed-tools` remains advisory/portable and never auto-binds tools.
-- Required tools already present in the current graph are treated as a no-op
-  and listed in the activation result as skipped already-enabled tools.
+- A required tool that is already default-bound or permanently enabled is a
+  no-op, listed in the activation result as "Already bound" or "Already
+  permanent". One already held on a TTL is re-stamped to this activation's
+  window (which can SHORTEN a longer one), and `ttl="permanent"` promotes it.
 - The activation result lists newly added/un-disabled required tools separately
   from tools skipped because they were already enabled.
 - Binding is strict. If any required tool is unknown, unloadable, or blocked
@@ -102,10 +105,11 @@ metadata:
 - Activation may remove required tools from `disabled_tools`, matching
   `tool_manage(action="enable")`; admin-only restrictions still apply.
 
-If a Skill Kit binds a new tool, the current graph invocation ends with
-`Command(goto=END)`, Nymeria rebuilds the graph, emits a `tool_reload` event
-with `source="skill_kit"` and `skill_name`, then resumes the same user turn
-with the new tools callable.
+Under dynamic tool binding (the default) a kit's newly bound tools are
+callable on the next model step, with no rebuild. Only in legacy rebuild mode
+(`DYNAMIC_TOOL_BINDING=false`) does the current graph invocation end with
+`Command(goto=END)`: Nymeria rebuilds the graph, emits a `tool_reload` event
+with `source="skill_kit"` and `skill_name`, then resumes the same user turn.
 
 ### Nested skills and kits (`required_skills`)
 
@@ -127,8 +131,9 @@ metadata:
     activate. Each nested skill's full body is appended to the activation
     result (`Skill()` only; `/kit` injects the outer body and leaves nested
     bodies loadable on demand), and any nested KIT's `required_tools` bind
-    too, in ONE strict transaction with the outer kit's tools. One TTL (the
-    kit's `tool_ttl` or the per-activation override) governs the whole union.
+    too, in ONE strict transaction with the outer kit's tools. One TTL governs
+    the whole union: the `ttl` passed to `Skill()`, or for `/kit` the kit's
+    `tool_ttl` unless the command gives an override.
   - **defer=true**: nothing binds or activates; nested skills are listed as
     name + description, loadable on demand via `Skill(name=..., ttl=...)`.
 - Strict, no-partial-activation semantics extend to nesting: a
@@ -138,7 +143,9 @@ metadata:
 - Nesting is exactly one level deep for auto-activation: a nested kit's own
   `required_skills` are listed in the result, never expanded, so dependency
   cycles cannot occur.
-- Deactivation (`/kit <name> off`) evicts the same expanded tool union.
+- Deactivation (`/kit <name> off`) evicts the same expanded tool union's TTL
+  entries. Tools bound with `permanent` are not TTL entries and stay bound
+  until `tool_manage(action="disable")` or `/tools disable`.
 - `skill_write`/`skill_edit` validate `required_skills` strictly: names must
   be kebab-case, installed, and visible to the author, and a kit cannot
   require itself.
@@ -180,10 +187,16 @@ metadata:
   depth/rate caps, role gates, and ownership apply to the caller), delivers
   that call's `task` as its first turn, and prepends a
   `[Materialized]: thread_id=...` receipt. The spawned thread is renamed so
-  its callable name equals the template tool name; subsequent calls route to
-  it like any callable thread (a request: `task`, optional `wait_seconds`,
-  `scheduled_for`, `if_busy`; see the request model in `tools.md`). Concurrent first
-  calls are serialized in-process: exactly one spawn.
+  its callable name equals the template tool name. The template tool itself
+  takes `task` and optional `wait_seconds`; once the thread exists, its
+  ordinary callable tool (`task`, `wait_seconds`, `scheduled_for`, `if_busy`;
+  see the request model in `tools.md`) shadows the template tool for threads
+  in its team bubble. Concurrent first calls are serialized in-process:
+  exactly one spawn.
+- **Teams.** The materialized thread joins the FIRST caller's callable team
+  (spawn inheritance), and there is one thread per template, not one per
+  team. A thread in a different bubble with the kit active still sees the
+  template tool, and its call is refused by the team gate (backlog #578).
 - **Lifecycle.** Materialized threads are ordinary spawned threads: they live
   in the Spawned folder, honor the template's `ttl_hours` idle lifetime, and
   survive kit deactivation (only the template TOOL disappears; an existing
@@ -207,8 +220,9 @@ cannot collide with built-in commands:
 - `/skill <name> off` deactivates a markdown-only skill on the current thread.
 - `/kit <name>` activates a Skill Kit on the current thread using the kit's
   `tool_ttl`: it binds the required tools first and only then enables the kit
-  (a binding failure leaves the kit fully inactive, matching the `Skill()`
-  order), then sends the kit body into the current model turn.
+  (a binding failure leaves the kit fully inactive), then sends the kit body
+  into the current model turn. `/kit` always enables the kit on the thread;
+  `Skill()` does so only for a kit that declares thread templates.
 - `/kit <name> <ttl>` activates it with a one-time TTL override such as `30m`,
   `1h`, `24h`, or `permanent`.
 - `/kit <name> <ttl> <prompt>` uses the TTL override and appends the prompt
@@ -216,9 +230,12 @@ cannot collide with built-in commands:
 - `/kit <name> <prompt>` uses the kit's default TTL and treats the tail as the
   prompt when the first tail token is not a valid TTL.
 - `/kit <name> off` deactivates it on the current thread, removing the skill
-  from `ThreadConfig.enabled_skills` and evicting the kit's temporary tools.
-- `/skills` or `/skills list` lists visible skills and kits with
-  active/inactive status for the current thread.
+  from `ThreadConfig.enabled_skills` and evicting the kit's temporary (TTL)
+  tools; a `permanent` bind is left in place.
+- `/skills` or `/skills list` lists visible skills and kits with their
+  thread-level status: "active" means the name is in this thread's
+  `enabled_skills`, so a globally enabled skill, and a kit whose tools were
+  bound only through `Skill()`, both read "inactive".
 - `/skills show <name>` returns the installed skill body without activating it.
 - `/skills off all` deactivates every visible active skill or kit on the
   current thread.
@@ -240,7 +257,7 @@ debugging.
 `self-improve` ships as a bundled, text-only guidance skill: it binds no tools
 (`required_tools` is empty). Its body holds the capability-expansion operating
 philosophy plus the safety rules and a "which kit when" router. The
-capability-expansion tools themselves live in four focused, bundled Skill Kits
+capability-expansion tools themselves live in five focused, bundled Skill Kits
 that each bind their tools (ttl 2h) only when activated:
 
 | Skill Kit | Binds | Use for |
@@ -248,7 +265,7 @@ that each bind their tools (ttl 2h) only when activated:
 | `tool-management` | `tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request` | find/enable/build tools, including HTTP or API-backed custom tools |
 | `skill-management` | `skill_manage`, `skill_write`, `skill_edit` | find/install/create/edit Skills and Skill Kits |
 | `mcp-management` | `manage_mcp` | find/install/test/manage MCP servers (ships with the single `manage_mcp` tool today) |
-| `credential-management` | `auth_inspect`, `auth_cleanup`, `auth_bindings`, `request_credential` | request/inspect/clean up credentials (binds these auth tools on activation, like the other capability kits) |
+| `credential-management` | `auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, `chrome_request_login`, `chrome_await_login`, `chrome_cancel_login` | request/inspect/clean up credentials (binds these auth tools on activation, like the other capability kits) |
 | `workflow-authoring` | `tool_create`, `workflow_info` | author/test/publish nym-SDK workflow tools (the cookbook: economics, the approve/continuation idiom, delivery targets, cross-run state). Default-on since 2026-08-30 (authoring is safe to surface; execution stays behind the admin approval gate) |
 
 Nymeria initializes the default set (`DEFAULT_GLOBAL_SKILLS` in
@@ -298,7 +315,9 @@ Three layers:
    ttl="30m")`) is the lifetime of the kit's bound tools for this activation
    (ignored, with a note, for a skill that binds none); it does not change
    how long the body stays in context. The listing marks kits with
-   `binds="N tools" suggested_ttl="..."` so a cold model can tell a tool-
+   `binds="..." suggested_ttl="..."` (the value names what the kit brings:
+   "N tools", "nested kits", "thread templates", joined with " + ") so a
+   cold model can tell a tool-
    binding kit from an instruction-only skill, and the tool's preamble tells
    it to activate a kit FIRST when a task falls in its area.
 3. **On demand:** `references/*.md` load only if the skill's body tells the
@@ -316,7 +335,9 @@ which controls whose name/description the agent sees every turn. It does NOT
 gate loading: `Skill(name=...)` loads the body of ANY installed skill by exact
 name, including one the agent found via `search_skills` that is not enabled on
 this thread. This is deliberate: thread enablement decides visibility (which
-frontmatter rides in context), not reachability. A skill that is not installed
+frontmatter rides in context), not reachability; a thread's
+`disabled_skills` likewise only hides a skill from the index, and `Skill()`
+still loads it by exact name. A skill that is not installed
 at all (e.g. a marketplace result) must be `install_skill`'d first;
 `search_skills` results carry a `next_step` hint saying which case applies.
 
@@ -381,7 +402,8 @@ nothing binds. See
 
 ## Where skills live on disk
 
-Four scope layers, in precedence order (name collisions: user > global > bundled):
+Three install scopes (name collisions: user > global > bundled), plus
+per-thread enablement, which is a reference by name and not a storage scope:
 
 | Scope | Location | Installed by |
 |-------|----------|--------------|
@@ -391,11 +413,10 @@ Four scope layers, in precedence order (name collisions: user > global > bundled
 | Bundled | `Nymeria/nymeria/skills_bundled/<skill-name>/` | ships with the repo |
 
 `enabled_global_skills` on the user profile contains skills active by default
-on every thread. Nymeria seeds new and unmigrated profiles with `self-improve`
-plus the `tool-management`, `skill-management`, `mcp-management`, and
-`credential-management` kits (`DEFAULT_GLOBAL_SKILLS` in
-`nymeria/core/user_profile.py`), but after that the list is fully
-user-controlled. Per-thread
+on every thread. Nymeria seeds new and unmigrated profiles with
+`DEFAULT_GLOBAL_SKILLS` (`nymeria/core/user_profile.py`; the set is listed
+under "Bundled self-improve skill and the focused management kits" above),
+but after that the list is fully user-controlled. Per-thread
 `enabled_skills` extends that set; per-thread `disabled_skills` subtracts from
 both global defaults and thread-local enables.
 
@@ -425,13 +446,24 @@ Implementation: the Skills HTTP routes are mounted from
 ## Agent-facing tools
 
 Capability-expansion tools are optional and normally arrive through the focused
-management kits, not through the default tool list. The skill tools below arrive
-through `Skill(name="skill-management", ttl="2h")`:
+management kits, not through the default tool list.
+`Skill(name="skill-management", ttl="2h")` binds `skill_manage`, `skill_write`,
+and `skill_edit`:
 
-- `skill_manage(action='list'|'search'|'install'|'enable'|'disable'|'inspect'|'status'|'prune', ...)`
+- `skill_manage(action='list'|'search'|'install'|'enable'|'disable'|'inspect'|'status'|'prune', ...)`.
+  `list` defaults to `scope="user"`, which shows only user-installed skills;
+  pass `scope="all"` to include bundled and global ones. `inspect` returns a
+  skill's metadata (required tools and skills, thread templates, TTL, kit
+  flag), not its body. `enable` adds the skill to the thread's index only; a
+  kit's tools still bind on `Skill()` activation.
+
+Three low-level catalog tools exist that no bundled kit binds and that are
+not seed tools; `skill_manage` fronts all three (`list`, `search`, `install`):
+
 - `list_installed_skills(scope='all'|'user'|'global'|'bundled')`
 - `search_skills(query, source='installed'|'anthropic', top_k=8)`
-- `install_skill(name, source='anthropic', scope='user'|'global')`
+- `install_skill(name, source='anthropic', scope='user'|'global')` (refused
+  by name through `tool_invoke`)
 
 `skill_write` and `skill_edit` are the preferred authoring facades exposed by
 the `skill-management` kit; `skill_write` accepts full SKILL.md markdown plus
@@ -553,12 +585,15 @@ publish/edit requires admin. Both tools strictly validate Skill Kit
 `required_tools` and refuse to publish a user skill that would shadow an
 existing bundled/global skill.
 
-When `activate_current_thread=true`, `skill_write`, `skill_edit`, and
-`skill_manage(action="enable")` update `ThreadConfig.enabled_skills`, reload
-the skill manager as needed, invalidate graph caches, and queue a same-turn
+`skill_write` and `skill_edit` with `activate_current_thread=true`, and
+`skill_manage(action="enable")` always, add the skill to
+`ThreadConfig.enabled_skills`, reload the skill manager as needed, and
+invalidate graph caches. That is index visibility only: a kit's tools still
+bind on `Skill()` activation. Under dynamic binding the next model step picks
+up the refreshed index; in legacy rebuild mode they also queue a same-turn
 reload with `source="skill_write"`, `source="skill_edit"`, or
-`source="skill_install"` and a matching reason. The emitted `tool_reload` may
-carry an empty `tools` list because the refreshed capability is the `Skill`
+`source="skill_install"` and a matching reason, whose `tool_reload` may carry
+an empty `tools` list because the refreshed capability is the `Skill`
 meta-tool index, not a newly bound normal tool.
 
 Marketplace installs or thread enables through `skill_manage` use

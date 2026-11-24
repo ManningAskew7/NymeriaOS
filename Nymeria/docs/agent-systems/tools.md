@@ -41,9 +41,9 @@ Nymeria has a three-tier tool system: **seed tools** (the code-level default for
 | 20 | `reply_to_thread` | General | SAFE | On | Answer a request another thread made to this one (`request_id` from the `[Request Metadata]` block, `final=false` for a progress note). The only thing delivered back to the requester. See "Thread Requests and Replies" |
 | 21 | `wait_for_reply` | General | SAFE | On | Wait inline for, or check on, the reply to a request this thread made (`timeout_seconds=0` is a pure status check). See "Thread Requests and Replies" |
 
-> **Skill meta-tool:** A single `Skill(name)` tool is synthesized per-thread at graph-build time when any skills are active  -  it's not in `SEED_TOOLS`. Its description carries an `<available_skills>` index of `(name, description)` pairs; calling it returns that skill's full SKILL.md body. Skill Kits can additionally declare `metadata.nymeria.required_tools`; activation strictly binds those tools with a TTL before resuming the same turn. Users can activate non-internal markdown skills with `/skill <name> [prompt]` and Skill Kits with `/kit <name> [ttl] [prompt]`. See `docs/skills.md`.
+> **Skill meta-tool:** A single `Skill(name)` tool is synthesized per-thread at graph-build time when any skills are active  -  it's not in `SEED_TOOLS`. Its description carries an `<available_skills>` index of `(name, description)` pairs; calling it returns that skill's full SKILL.md body. Skill Kits can additionally declare `metadata.nymeria.required_tools`; activation strictly binds those tools for the call's `ttl` (callable on the next model step under dynamic binding, the default). Users can activate non-internal markdown skills with `/skill <name> [prompt]` and Skill Kits with `/kit <name> [ttl] [prompt]`. See `docs/skills.md`.
 
-> **Capability expansion:** Tool discovery/enabling, MCP management, skill management, API probing, and Skill/Skill Kit authoring are no longer default tools. The bundled `self-improve` skill is a text-only guidance skill (it binds no tools); it holds the capability-expansion operating philosophy plus a router to focused Skill Kits (default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, `browser-control`, and the guidance skill `nymeria-resources`; the full default set is `DEFAULT_GLOBAL_SKILLS` in `core/user_profile.py`) that each bind their tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `request_credential`). The credential tools used to be seeded always-on; they are now delivered by this kit like the other three, so the agent activates the kit when it needs to request or manage a credential.
+> **Capability expansion:** Tool discovery/enabling, MCP management, skill management, API probing, and Skill/Skill Kit authoring are no longer default tools. The bundled `self-improve` skill is a text-only guidance skill (it binds no tools); it holds the capability-expansion operating philosophy plus a router to focused Skill Kits (default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, `browser-control`, and the guidance skill `nymeria-resources`; the full default set is `DEFAULT_GLOBAL_SKILLS` in `core/user_profile.py`) that each bind their tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools). The credential tools used to be seeded always-on; they are now delivered by this kit like the other three, so the agent activates the kit when it needs to request or manage a credential.
 
 > **Note:** `bash_execute` is a core tool for personal-assistant effectiveness and relies on the backend deployment boundary for sandboxing. `claude_code`, `reload_all`, and `self_modify_rollback` live in `CATALOG_TOOLS` and are admin-only optional tools. See `nymeria/tools/__init__.py` for the canonical lists.
 
@@ -139,13 +139,13 @@ never withholds a report to avoid "spamming" the developer.
 |---|------|----------|----------|-------------|
 | 1 | `harness_report` | General | MODERATE | Report a platform issue or pain point to the operator's backlog-intake directory |
 
-### Optional: Thread Spawning (1)
+### Core: Thread Spawning (1)
 
-Not loaded by default. Enable per-thread to let the agent create new conversation threads with scoped config.
+A seed tool since 2026-08-30: on by default for fresh profiles. A profile saved before then keeps its own list until the tool is enabled (see the backlog #164 note at the top). It lets the agent create new conversation threads with scoped config.
 
 | # | Tool | Category | Security | Description |
 |---|------|----------|----------|-------------|
-| 1 | `spawn_thread` | Subagent | MODERATE | Create or delete a sidebar thread with custom instructions, tool selection, optional TTL, and LLM overrides. New threads are callable (globally invocable) by default. Create mode optionally sends an initial `prompt` as a request (receipt at once, the child's `reply_to_thread` answer later, or inline with `wait_seconds`); delete mode cleans up a previously-spawned thread. |
+| 1 | `spawn_thread` | Subagent | MODERATE | Create or delete a sidebar thread with custom instructions, tool selection, optional TTL, and LLM overrides. New threads are callable by default (by the owner's threads in the child's callable-team bubble). Create mode optionally sends an initial `prompt` as a request (receipt at once, the child's `reply_to_thread` answer later, or inline with `wait_seconds`); delete mode cleans up a previously-spawned thread. |
 
 #### `spawn_thread` ergonomic params
 
@@ -154,7 +154,7 @@ Four knobs sit on top of the raw thread config to make spawning fast and intentf
 - `tool_queries: List[str]`: free-text intents (e.g. `["research", "browser automation"]`) resolved via the semantic tool search index. The top matches for each query are merged into the child's enabled tools. Faster than enumerating exact tool names; mix freely with `optional_tools` and `tool_categories`.
 - `tool_query_top_k: int = 8`: max matches kept per query before deduping across queries.
 - `include_core_tools: bool = True`: when `False`, the child skips `SEED_TOOLS` and gets only the explicitly resolved/selected set. Useful for focused sub-agents that should not have memory writes, sub-spawning, file IO, or other broad capabilities.
-- `ttl_hours: Optional[int] = None`: single TTL knob. `None` is a permanent thread; any positive integer marks the thread temporary so the worker ticker auto-deletes it after that many hours without activity. Activity is refreshed on each turn and each callable invocation.
+- `ttl_hours: Optional[int] = None`: single TTL knob. `None` is a permanent thread; any positive integer marks the thread temporary; a 30-minute idle sweep (the in-process ticker in slim, an API-side task in Docker) deletes it once it has been inactive that many hours. Activity is refreshed on each turn and each callable invocation.
 
 `instructions` (system-prompt text appended to soul.md) and `prompt` (initial message sent to the child as a request; `wait_seconds` optionally waits for its reply) are unchanged. The return preamble includes a `[Resolved tools]: name (score <- "query"), ...` line when `tool_queries` was used so the parent can verify what was actually attached.
 
@@ -173,20 +173,15 @@ spawn_thread(
 
 Note: `include_core_tools=False` also drops `reply_to_thread` from the child, so a child spawned that way cannot answer a `prompt` request until the tool is enabled on it. The `[Requested]` receipt says so.
 
-### Callable Thread Tools (Dynamic)
+### Callable Thread Tools (overview)
 
-Any thread with `callable=True` in its thread config becomes a tool that other threads can invoke. There are no hardcoded agents  -  callable threads are fully configurable via the UI:
+Any thread with `callable=True` in its thread config becomes a tool that the same owner's other threads in its callable-team bubble can invoke. There are no hardcoded agents: model, tools, system prompt and name are all per-thread config (configuration, creation and the full call contract: "Callable Thread Tools (reference)" below).
 
-- **Model**: Set per-thread via `llm_config.model` in thread settings (inherits global default if not set)
-- **Tools**: Enable/disable any optional tools per-thread
-- **System prompt**: Custom `system_prompt` or `instructions` per-thread
-- **Name**: The tool name equals the thread's sidebar title (synced via `callable_name` in thread config)
+Callables are scoped to their owner: the `thread_owners` table plus the callable-team bubble determine visibility. Two users can independently create callables with the same `callable_name`; each user's graph binds their own version, and the runtime ownership gate in `agents/tool_factory.py` blocks cross-user invocation, including admin-as-admin. Admins must use `X-Nymeria-Act-As` for the callable owner when testing or triggering another user's callable.
 
-Create a callable thread: open thread settings → Agent → check "Make Callable" → set a name and description. On desktop, the thread row's Agent shortcut opens this tab directly. The thread becomes available as a tool to **the creator's own threads** after `sync_agent_tools()` runs  -  callables are scoped to their owner (the user who created them) and the `_thread_owners` table determines visibility. Two users can independently create callables with the same `callable_name`; each user's graph binds their own version, and the runtime ownership gate in `agents/tool_factory.py` blocks cross-user invocation, including admin-as-admin. Admins must use `X-Nymeria-Act-As` for the callable owner when testing or triggering another user's callable.
+Every call to a callable thread is a REQUEST (backlog #357, 2026-09-08; the old blocking `mode="ask"` and its `[StillWorking]` detach are gone). The tool returns a `[Requested]` receipt naming a `request_id` at once, without waiting; the target gets the task under a `[Request Metadata]` block and answers ONLY by calling `reply_to_thread(request_id, content)`, which routes the reply back through the ledger exactly once. Nothing the target says outside that tool is delivered to the caller. Pass `wait_seconds` on the call to also wait inline for the reply (capped per call by `CALLABLE_WAIT_MAX_SECONDS`, default 600), or wait later with `wait_for_reply(request_id, timeout_seconds)`. The full contract, the delivery rules, and the no-reply safety net are in "Callable Thread Tools (reference)" and "Thread Requests and Replies" below.
 
-Every call to a callable thread is a REQUEST (backlog #357, 2026-09-08; the old blocking `mode="ask"` and its `[StillWorking]` detach are gone). The tool returns a `[Requested]` receipt naming a `request_id` at once, without waiting; the target gets the task under a `[Request Metadata]` block and answers ONLY by calling `reply_to_thread(request_id, content)`, which routes the reply back through the ledger exactly once. Nothing the target says outside that tool is delivered to the caller. Pass `wait_seconds` on the call to also wait inline for the reply (capped per call by `CALLABLE_WAIT_MAX_SECONDS`, default 600), or wait later with `wait_for_reply(request_id, timeout_seconds)`. The full contract, the delivery rules, and the no-reply safety net are in "Callable Thread Tools (Dynamic)" and "Thread Requests and Replies" below.
-
-Callable teams scope which callable threads a thread sees, in both directions: graph building includes only the owner's callable threads in the SAME team bubble, where "no team" is itself a bubble (a teamed thread sees only same-team callables, an unteamed thread sees only unteamed callables). Threads created by `spawn_thread` and kit template materialization inherit the spawning thread's team; the `nym.thread` workflow verb is deliberately exempt (admin-approved workflows keep owner-wide reach for cross-team orchestration). Teams are entities in a per-user store (`data/teams/<user>.json`, `core/team_manager.py`) carrying name and description; membership stays on each thread's config as `callable_team_id`, and display names resolve from the store (a rename is one store write, no member configs touched). The desktop sidebar has a folder/team organization toggle and a bulk Team action for creating teams from selected threads. The agent manages its own teams with the `team_manage` catalog tool (list/show/create/rename/describe/add_thread/remove_thread/delete, own-user scope, team refs by id or name, thread refs by id or callable name), overrides inheritance with `team=` on `spawn_thread` ("none" spawns an unteamed child from a teamed parent) and on the `nym.threads.configure` verb, and reads teams via `/team list` and `/team show`. Every mutation surface (REST included) runs through the shared services in `core/team_manager.py`, so legacy-name banking, the cross-thread graph fan-out, the search-index re-tag, and the `thread_teams_changed` sync event cannot drift between surfaces.
+Callable teams scope which callable threads a thread sees, in both directions: graph building includes only the owner's callable threads in the SAME team bubble, where "no team" is itself a bubble (a teamed thread sees only same-team callables, an unteamed thread sees only unteamed callables). Threads created by `spawn_thread` and kit template materialization inherit the spawning thread's team; the `nym.thread` workflow verb is deliberately exempt (admin-approved workflows keep owner-wide reach for cross-team orchestration). Teams are entities in a per-user store (`data/teams/<user>.json`, `core/team_manager.py`) carrying name and description; membership stays on each thread's config as `callable_team_id`, and display names resolve from the store (a rename is one store write, no member configs touched). The desktop sidebar has a folder/team organization toggle and a bulk Team action for creating teams from selected threads. The agent manages its own teams with the `team_manage` catalog tool (list/show/create/rename/describe/add_thread/remove_thread/delete, own-user scope, team refs by id or name, thread refs by id or callable name), overrides inheritance with `team=` on `spawn_thread` ("none" spawns an unteamed child from a teamed parent) and on the `nym.threads.configure` verb, and reads teams via `/team list` and `/team show`. Every membership, name or description change (REST included) runs through the shared services in `core/team_manager.py`, so legacy-name banking, the cross-thread graph fan-out, the search-index re-tag, and the `thread_teams_changed` sync event cannot drift between surfaces (team-memory writes publish no event). The reply path is not team-gated: `reply_to_thread` routes by request id through the ledger, so a thread can always answer a request it was sent, whatever the two threads' teams.
 
 The frontend header count uses `GET /threads/{thread_id}/callable-tools`, which mirrors runtime visibility for that caller thread: ownership, team scoping, self-exclusion, disabled tools, and name conflicts.
 
@@ -791,7 +786,7 @@ Three unified primitives  -  `memory_add`, `memory_edit`, `memory_read`  -  cove
 
 - `scope="global"`  -  keyed entries in the user's profile, **automatically injected** into Nymeria's system prompt across every future thread as explicitly untrusted JSONL data records. Storage: `data/users/{user_id}/profile.json` (a corrupt file is salvaged memory by memory and the original kept in `quarantine/`, never reset: `resource-filesystem.md`).
 - `scope="thread"`  -  free-form markdown notepad for the active thread, re-injected after context compaction. Storage: `data/thread_notes/{thread_id}.md`.
-- `scope="team"`  -  keyed entries shared by every thread in the acting thread's callable team (backlog #100 phase 3). Storage: the team entity in `data/teams/{user_id}.json`. The full `memory_read(scope="team")` also renders the team's identity header (name, description, teammate roster), which is how a thread learns its team: identity rides tool results, never prompt content, so team changes cannot bust the provider prompt cache. Teamed threads get this read in their session-start seed and every post-compaction reseed; unteamed threads get a clear error. Teammates see each other's writes on their next read or reseed, not mid-turn.
+- `scope="team"`  -  keyed entries shared by every thread in the acting thread's callable team (backlog #100 phase 3). Storage: the team entity in `data/teams/{user_id}.json`. The full `memory_read(scope="team")` also renders the team's identity header (name, description, teammate roster), which is how a thread learns its team: identity rides tool results, never prompt content, so team changes cannot bust the provider prompt cache. Teamed threads get this read in their session-start seed and every post-compaction reseed; unteamed threads get a clear error. Teammates see each other's writes on their next explicit read or reseed; nothing is pushed into a running turn.
 
 `memory_add` is additive only: empty `content` is a no-op. All deletion and clearing lives in `memory_edit` - an empty `replace` whose result empties the entry deletes cleanly (profile rows are popped, notepad files are unlinked, team entries are removed), and an empty `find` operates on the whole target (rewrite or clear the notepad, or delete just the named global or team key). There is no separate `memory_forget` because edit-to-blank leaves no zombie entries. Global and team edits always require a `key`, so neither tool can wipe a whole store in one call; that stays the explicit `memory_clear_all` (which clears global memory only, never notepads or team memory).
 
@@ -1133,7 +1128,8 @@ case tokens, categories, descriptions, tags, and implementation/type fields.
 ### tool_invoke
 
 Run one tool by name WITHOUT binding it to the thread (cache-safe deferred
-execution). A resident seed tool, always available.
+execution). A resident seed tool (absent where permissive direct calls replace
+it, on curated defaults that predate it, #164, or where the thread disabled it).
 
 ```python
 tool_invoke(name: str, arguments: dict | str | None = None)
@@ -1152,14 +1148,17 @@ first-class (the validation-miss schema echo is a recovery path, not a discovery
 mechanism). Prefer
 `tool_manage(action="enable")` for repeated use or when arguments must be exactly
 right (a bound tool's arguments are grammar-constrained). It resolves any tool in
-the dispatch superset (catalog, MCP, custom, workflow) and enforces the SAME
-gates as binding (management denylist, admin/developer role gates, and the
-thread's authoritative `disabled_tools`), resolving credentials as the calling
-user. Arguments are validated against the target's real schema server-side; on a
+the dispatch superset (catalog, MCP, custom, workflow, the thread's reachable
+callable threads and kit thread templates) and is STRICTER than binding: on
+top of the admin/developer role gates a bind also applies, it refuses the
+protected management tools (which a kit bind can bind) and anything in the
+thread's authoritative `disabled_tools` (which a bind un-disables). It
+resolves credentials as the calling user. Arguments are validated against the target's real schema server-side; on a
 mismatch it echoes the correct schema so the model self-corrects. `Skill`,
-`run_tools_in_order`, `install_skill`, `install_mcp_server`, and `tool_invoke`
-itself cannot be called through it (the installers bind + reload, so they belong
-on the binding surface). See
+`run_tools_in_order`, `install_skill`, `install_mcp_server`, `self_invoke_tool`,
+and `tool_invoke` itself cannot be called through it (`install_mcp_server`
+binds and returns a reload `Command`; `install_skill` installs to disk and
+rebuilds the graphs, reach it through `skill_manage(action="install")`). See
 [tool-hot-loading.md](./tool-hot-loading.md) for the full deferred-execution and
 unbound-call-enforcement model.
 
@@ -2027,6 +2026,8 @@ is needed, reload metadata uses `source="skill_install"`.
 
 #### In-turn auto-continue
 
+This flow is LEGACY REBUILD MODE (`DYNAMIC_TOOL_BINDING=false`). Under dynamic binding, the default, a newly bound tool is callable on the next model step with no stop, rebuild or resume (see [tool-hot-loading.md](./tool-hot-loading.md)).
+
 When the agent calls `tool_manage(action="enable", tools=[...])` during a turn, the enable result explicitly tells the agent to stop after that tool result. It should not write a final answer, explain the enablement, or attempt to call the newly enabled tool in the same graph invocation. The harness then:
 
 1. Persists the enablement to the thread config (with TTL) and invalidates the cached graph.
@@ -2233,7 +2234,7 @@ slash_command(command: str)
 - `/tools enable github` / `/tools enable productivity`  -  turn on one integration service or group (keys from `/tools list integrations`; `/tools list <key>` previews it)
 - `/tools enable harness_report global`  -  add it to `default_thread_tools`, so every thread of the account inherits it
 - `/tools enable <custom tool id>`  -  bind a published custom tool definition on this thread (definitions never take `global`)
-- `/skill <name> [prompt]`  -  activate a markdown-only skill for this turn
+- `/skill <name> [prompt]`  -  activate a markdown-only skill on the thread (it stays enabled until `/skill <name> off`) and send its body with this turn
 - `/kit <name> [ttl] [prompt]`  -  activate a visible Skill Kit and bind tools
 - `/skills list`  -  show skill and Skill Kit activation status on the current thread
 - `/todos add Check logs | 2h | daily`  -  scheduled repeating TODO
@@ -2571,7 +2572,7 @@ watchdog_todo_overview()
 
 ---
 
-## Thread Spawning (Optional)
+## Thread Spawning
 
 ### spawn_thread
 
@@ -2594,6 +2595,8 @@ spawn_thread(
     llm_max_tokens: Optional[int] = None,
     llm_extended_thinking: Optional[bool] = None,
     llm_reasoning_effort: Optional[str] = None,
+    kit: Optional[str] = None,
+    team: Optional[str] = None,
     prompt: Optional[str] = None,
     wait_seconds: int = 0,
     action: str = "create",
@@ -2615,8 +2618,10 @@ spawn_thread(
 - `tool_categories`: List of categories (e.g. `["email", "browser"]`) to bulk-enable every optional tool in that category. Merged with `optional_tools` and `tool_queries`.
 - `disabled_tools`: List of core tool names to EXCLUDE from the new thread.
 - `include_core_tools` (default `True`): If `False`, disables every core tool so the child gets only explicitly resolved or selected tools.
-- `make_callable` (default `True`): If `True`, the new thread is registered as a callable tool with an auto-derived name (`spawned_{slug}_{rand8}`) and ownership is **claimed for the spawning user** in `thread_owners`. Threads owned by that same user (including the parent) can invoke it; threads owned by any other user cannot  -  the runtime gate in `agents/tool_factory.py` rejects cross-user invocations. Set `False` for a single-use thread.
+- `make_callable` (default `True`): If `True`, the new thread is registered as a callable tool with an auto-derived name (`spawned_{slug}_{rand8}`) and ownership is **claimed for the spawning user** in `thread_owners`. That user's threads in the child's callable-team bubble (the parent's, by inheritance, unless `team=` overrides it) can invoke it; threads owned by any other user cannot  -  the runtime gate in `agents/tool_factory.py` rejects cross-user invocations. Set `False` for a single-use thread.
 - `llm_*`: Optional LLM overrides. Omit to inherit global settings. `llm_model` also accepts the model roles `"main"` (the global primary model) and `"background"` (the user's optional cheap or local model, which may route to a different provider, and carries the background base URL override when one is set), so the agent can pick a model without naming an exact id. A background thread suits a narrow, fully specified task with everything it needs in the prompt. With no background model set, `llm_model="background"` is refused before anything is created. Legacy spellings still resolve: `"default"` and `"smart"` mean `main`, `"fast"` means `background`. Roles always resolve against the global provider, whatever the calling thread's provider.
+- `kit`: Optional skill or Skill Kit activated on the child (a kit's required tools bind with its `tool_ttl`). An unknown kit or a failed bind aborts the spawn.
+- `team`: Callable-team override. Omit to inherit the spawning thread's team; `"none"` (or `""`) spawns an unteamed child; a team id or name spawns into that team. An unknown ref errors before anything is created, and in branched mode the value overrides the cloned team.
 - `prompt`: If provided, sends this message to the child as a REQUEST, the same contract a callable-thread call uses (see "Callable Thread Tools"): the child receives it under a `[Request Metadata]` block naming the spawning thread as the source and answers with `reply_to_thread`, and the tool returns the `[Spawned]` preamble plus a `[Requested]` receipt carrying the `request_id`. The reply reaches the parent exactly once, as a new prompt on the parent thread. Nothing else the child says comes back. Without a parent thread (no turn context) there is nobody to reply to, so the child's first turn runs synchronously and its text is returned as before.
 - `wait_seconds` (default `0`): With `prompt`, also wait up to this many seconds for the child's reply and return it inline when it lands in time, else a `[Waiting]` status (the request stays open, and the reply arrives as a prompt later). Clamped to `CALLABLE_WAIT_MAX_SECONDS` (default 600). Ignored without `prompt`.
 - `mode` (default `"fresh"`): `"fresh"` builds an empty thread. `"branched"` forks the calling thread's full checkpoint history and configuration via `branch_thread()`; the new thread starts with the parent's conversation context, then the spawn-thread overrides are layered on top. Requires a parent thread.
@@ -2652,16 +2657,16 @@ spawn_thread(
 
 ---
 
-## Callable Thread Tools (Dynamic)
+## Callable Thread Tools (reference)
 
 Any thread with `callable=True` in its thread config becomes a callable tool  -  there are no hardcoded agent names or fixed configurations. Each callable thread is fully configurable via the UI:
 
-- **Name**: The tool name equals the thread's sidebar title (synced via `callable_name` in thread config)
+- **Name**: The tool name is the thread's `callable_name`. A callable thread's listed title is DERIVED from it; renaming the thread in the sidebar changes only the stored title, not the tool name (rename the tool in thread settings, or with `PATCH /threads/{id}/config`)
 - **Model**: Set per-thread via `llm_config.model` (inherits global default if not set)
 - **Tools**: Enable/disable any optional tools per-thread
 - **System prompt**: Custom `system_prompt` or `instructions` per-thread
 
-Create a callable thread: open thread settings → Agent → check "Make Callable" → set a name and description. On desktop, the thread row's Agent shortcut opens this tab directly. The callable becomes available as a tool to **threads owned by the same user** after `sync_agent_tools()` runs. Other users do not see the callable in their tool list, and the runtime ownership gate rejects invocation by any non-owner, including admin-as-admin. Admins can act-as the owning user via `X-Nymeria-Act-As` to test or trigger another user's callable.
+Create a callable thread: open thread settings → Agent → check "Make Callable" → set a name and description. On desktop, the thread row's Agent shortcut opens this tab directly. The callable becomes available as a tool to **threads owned by the same user in the same callable-team bubble** (no team is itself a bubble; see the overview's team paragraph) after `sync_agent_tools()` runs. Other users do not see the callable in their tool list, and the runtime ownership gate rejects invocation by any non-owner, including admin-as-admin. Admins can act-as the owning user via `X-Nymeria-Act-As` to test or trigger another user's callable.
 
 The tool signature for any callable thread is:
 
@@ -2680,9 +2685,9 @@ The `task` parameter is the instruction, and every call is a REQUEST (backlog #3
 
 A final reply reaches the caller exactly once: inline when a waiter is registered on that request, otherwise as a wake-up prompt through `core/completion_delivery.py` (`source="thread_reply"`, label "Thread Reply"), which enqueues a pending prompt when the caller is mid-turn (absorbed at its next tool-round boundary) and fires an autonomous turn when the caller is idle. Delivery is must-deliver, as the old callable result was: a set abort flag is not a drop, and a queued reply that a stop cleared before the turn absorbed it is re-delivered as a wake-up turn once the thread is free. The prompt names the request id, when the request was made, how long the target ran, its tool-call count and a preview of the original task, and frames the reply as data from the target rather than as instructions. Progress replies (`final=false`) never wake the caller: they are recorded on the ledger and shown by its next status check. Two callers of one target each receive only their own reply, whether or not the target answered both in the same turn, because routing is by request id and never by thread id.
 
-`scheduled_for` delays the request with a relative duration such as `"30s"`, `"17m"`, `"1h"`, `"1d"`, `"1w"`, or an absolute/ISO datetime; the request becomes a scheduled TODO on the target thread. Its ledger record is written at scheduling time but CLOCKED FROM THE DUE TIME: nothing is owed, reminded, nudged or expired before the TODO fires, and the caller's status check reports it as scheduled with the time remaining. The TODO's own task text carries the task and its note carries the `[Request Metadata]` block, so neither truncates the other inside the note's cap. `scheduled_for` cannot be combined with `wait_seconds` (a scheduled request replies when its schedule fires). For an immediate request, `if_busy="queue"` (the default) queues the task behind the target's current turn, while `if_busy="error"` returns `[Busy]` instead.
+`scheduled_for` delays the request with a relative duration such as `"30s"`, `"17m"`, `"1h"`, `"1d"`, `"1w"`, or an absolute/ISO datetime; the request becomes a scheduled TODO on the target thread. Its ledger record is written at scheduling time but CLOCKED FROM THE DUE TIME: nothing is owed, reminded, nudged or expired before the TODO fires. A status check before then reads as an ordinary open request (asked 0s ago, target idle); only the post-compaction `[Open requests]` block says "scheduled, due in ...". The TODO's own task text carries the task and its note carries the `[Request Metadata]` block, so neither truncates the other inside the note's cap. `scheduled_for` cannot be combined with `wait_seconds` (a scheduled request replies when its schedule fires). For an immediate request, `if_busy="queue"` (the default) queues the task behind the target's current turn, while `if_busy="error"` returns `[Busy]` instead.
 
-Called with NO thread context (a one-shot through `tool_invoke`, for instance) there is nowhere for a reply to land, so the call keeps the older synchronous form and returns the target's text directly. On that path `scheduled_for` is an error, and `if_busy="error"` is still honoured.
+Called with NO thread context (no `thread_id` in the call's config) there is nowhere for a reply to land, so the call keeps the older synchronous form and returns the target's text directly. A `tool_invoke` call from a thread carries that thread's context and is an ordinary request. On that path `scheduled_for` is an error, and `if_busy="error"` is still honoured.
 
 The no-reply safety net is split by what the harness knows. A target that reaches the end of a turn still owing a reply is re-driven ONCE with an `[Unreplied request]` prompt (pending-prompt source `request_reminder`) at the same turn-end seam where DONE-hook continuations run, so no timer is involved and a target that replied during the turn is never reminded. A reminder fires only for a request the target has actually SEEN: an immediate one once its prompt reached the target's turn (streamed, or queued behind the turn already running, which absorbs it before that turn ends), a scheduled one 300 seconds after its due time (grace for ticker lag). Before that, a turn ending on the target has nothing to do with the request and a reminder would spend itself on a task preview.
 
@@ -2703,7 +2708,7 @@ Two seed tools carry the request contract (`nymeria/tools/thread_requests.py`, b
 | `reply_to_thread` | `(request_id, content, final=True)` | Answers a request another thread made to this one. The target is resolved from the ledger, so there is no thread-id argument and a thread can only reach threads that actually asked it. `final=True` closes the request and delivers `content` to the caller exactly once; `final=False` records a progress status, keeps the request open and does not wake the caller. An unknown id, an id whose target is not the calling thread, a second final reply, or a reply to a request already closed (replied, failed or expired) all return an error and deliver nothing. |
 | `wait_for_reply` | `(request_id, timeout_seconds=0, steps=5)` | Waits for, or checks on, the reply to a request this thread made. `timeout_seconds > 0` blocks up to that long (clamped to `CALLABLE_WAIT_MAX_SECONDS`) and returns the reply inline if it lands, else a `[Waiting]` status. `timeout_seconds=0` is a pure status check. On a request that has already closed, either form returns the closed text instead: the reply and how it was delivered, the failure reason, or the expiry notice. A wait on a request this thread did not make is an error, and a wait on a target that is itself blocked waiting on this thread returns a status at once rather than deadlocking. |
 
-A status line reports the request state (open, replied, expired), whether the target is idle, running or queued, the elapsed time, any progress replies, and the target's `steps` most recent steps as tool NAMES plus its own preamble text. Tool ARGUMENTS and tool RESULTS are never included: a status check is a progress view, not a window into another thread's data.
+An open request's status line reports whether the target is idle, running or queued, the elapsed time, any progress replies, and the target's `steps` most recent steps as tool NAMES plus its own preamble text. Tool ARGUMENTS and tool RESULTS are never included: a status check is a progress view, not a window into another thread's data.
 
 Disabling either tool is allowed and warned about, never blocked (`tools/metadata.py::CAPABILITY_LOSS_NOTES`). Every disable surface (`/tools disable` at both scopes, `PUT /users/{user_id}/tools/unified/{tool_id}/enable`, `PUT /tools/defaults`, `PATCH /threads/{thread_id}/config`, and the `tool_manage` tool) appends a "Capability lost: ..." line naming what the thread can no longer do: without `reply_to_thread` a thread cannot answer requests at all (its callers' receipts say so up front), and without `wait_for_reply` a thread cannot wait inline for or check on a reply, though `wait_seconds` on the calling tool still works and replies still arrive as prompts. Adding a tool to `SEED_TOOLS` does NOT retrofit it onto existing users: the seed list only ever seeds an UNSET `default_thread_tools`, so a profile created before 2026-09-08 keeps its saved list and carries neither tool until someone enables it, per thread with `/tools enable reply_to_thread` (or the thread's tool settings) and account-wide with `PUT /tools/defaults` or the unified enable endpoint. The `[Warning]` on a request receipt is what makes that gap visible instead of silent.
 

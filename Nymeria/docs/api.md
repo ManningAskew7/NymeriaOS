@@ -3056,8 +3056,9 @@ POST /threads/{thread_id}/stop
 Authorization: Bearer <token>
 ```
 
-Aborts a running stream on the thread. Cascades to any active callable child
-threads. Any prompts still waiting on the sub-turn queue are handled by
+Aborts a running stream on the thread. Cascades to the callable or spawned
+threads this thread is waiting on inline; a request nobody is waiting on
+keeps running as the child's own work. Any prompts still waiting on the sub-turn queue are handled by
 source: queued user prompts are returned to the caller unprocessed
 (restore-to-composer semantics, never auto-resent), while programmatic
 queuers (callable threads, MCP, triggers, ticker) are woken with an abandon
@@ -4137,7 +4138,7 @@ thread (the agent-facing `tool_create(action="install_template")` does both).
 
 Callable threads replace the old sub-agent system. Any thread marked `callable=True` becomes a directly invocable tool  -  but only within threads owned by the **same user** that owns the callable. The tool registry is global, but `_build_graph_with_prompt` filters callables by ownership when building each user's graph, and the runtime gate in `agents/tool_factory.py` rejects cross-user invocations even on cache stale paths. Admins can route through another user's callables via `X-Nymeria-Act-As`.
 
-Callable teams partition that owner-wide list into isolated bubbles (both directions since 2026-07-23, backlog #97). A caller thread receives only callable tools whose thread configs carry the SAME `callable_team_id`, where "no team" is itself a bubble: a teamed thread sees only same-team callables, and an unteamed thread sees only unteamed callables. A blocked invocation returns a clear error naming the fix (put both threads in the same team, or both outside teams). Threads spawned via `spawn_thread` (fresh and branched modes, including kit template-thread materialization) inherit the spawning thread's team, so a teamed thread can always invoke what it spawns. One deliberate exemption: the `nym.thread` workflow verb keeps owner-wide reach (workflows are admin-approved per revision and serve as the sanctioned cross-team orchestration surface).
+Callable teams partition that owner-wide list into isolated bubbles (both directions since 2026-07-23, backlog #97). A caller thread receives only callable tools whose thread configs carry the SAME `callable_team_id`, where "no team" is itself a bubble: a teamed thread sees only same-team callables, and an unteamed thread sees only unteamed callables. A blocked invocation returns a clear error naming the fix (put both threads in the same team, or both outside teams). Threads spawned via `spawn_thread` (fresh and branched modes, including kit template-thread materialization) inherit the spawning thread's team unless `team=` overrides it, so by default a teamed thread can invoke the callable children it spawns. One deliberate exemption: the `nym.thread` workflow verb keeps owner-wide reach (workflows are admin-approved per revision and serve as the sanctioned cross-team orchestration surface).
 
 ### List Agent Templates
 
@@ -4194,9 +4195,11 @@ the `team_manage` catalog tool (full CRUD on the acting user's own teams,
 team refs by id or name, thread refs by id or callable name), `team=` on the
 `spawn_thread` tool ("none" opts a child out of the inherited team) and on
 the `nym.threads.configure` workflow verb, and the read-only `/team list` and
-`/team show` slash commands. Every mutation surface shares the same service
-functions in `core/team_manager.py` and publishes the `thread_teams_changed`
-sync event (see the sync-events table) so open clients refetch the team list.
+`/team show` slash commands. Every membership, name or description change
+shares the same service functions in `core/team_manager.py` and publishes the
+`thread_teams_changed` sync event (see the sync-events table) so open clients
+refetch the team list. Team-memory writes publish no event (surfaces that
+show memory refetch on open).
 
 Teams also carry a shared key-value memory (backlog #100 phase 3), stored on
 the team entity and read/written by the team's threads through the standard
@@ -4307,7 +4310,8 @@ not activity). Key fields for callable threads:
 | `callable_name` | string | Tool name visible to the LLM (must be unique) |
 | `callable_description` | string | Tool description shown to the LLM |
 | `callable_team_id` | string | Optional callable visibility team id (`""` unteams). Membership source of truth; the store adopts unknown ids as new entities |
-| `callable_team_name` | string | DEPRECATED write field: ignored on PATCH (renames go through the teams API). Config responses still SERVE it, derived from the team store |
+| `callable_team_name` | string | DEPRECATED write field: never stored on the config and never renames a team (renames go through the teams API). It is used only as the display name when the same PATCH's `callable_team_id` names an id the store does not know yet. Config responses still SERVE it, derived from the team store |
+| `callable_max_iterations` | int | Tool-call cap for this callable thread's turns (1-1000); omit to use `CALLABLE_DEFAULT_MAX_ITERATIONS` |
 | `custom_instructions` | string | System prompt for this thread |
 | `disabled_tools` | array | Tool names to exclude |
 | `enabled_tools` | array | Optional tool names to include |
