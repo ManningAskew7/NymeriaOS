@@ -107,7 +107,7 @@ def wait_for_reply(
     if agent is None:
         return "[Error]: NymeriaAgent not initialized."
     req = tr.get_request((request_id or "").strip())
-    seconds = tr.clamp_wait(timeout_seconds)
+    seconds = tr.clamp_wait(timeout_seconds, waiter_thread_id=thread_id)
     registered = False
     if req is not None and seconds > 0 and req.caller_thread_id == thread_id:
         # The caller is actively waiting on the target: a /stop on the caller

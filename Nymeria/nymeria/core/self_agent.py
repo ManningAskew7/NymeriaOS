@@ -328,6 +328,11 @@ def self_invoke_tool(
     Use this after self_reload() to verify a newly created tool works correctly.
     If the tool fails, fix the code and repeat the create->reload->test cycle.
 
+    The call is limited to the standard tool timeout (300 seconds by default):
+    a wait on another thread's reply is shortened to fit, and any other call
+    that runs past the limit returns an error while the tool may still finish
+    in the background.
+
     Args:
         tool_name: Name of the tool to test (e.g., "my_new_tool")
         arguments_json: JSON string of arguments to pass (e.g., '{"param": "value"}')
@@ -337,6 +342,7 @@ def self_invoke_tool(
     """
     from ..tools.utils import caller_role, get_thread_id, get_user_id
     from .agent import get_current_agent
+    from .thread_requests import by_name_wait_ceiling
     from .tool_execution import (
         ToolDenied,
         by_name_gate_reason,
@@ -391,13 +397,16 @@ def self_invoke_tool(
         # Without it, callable closures default to user_id="default", which is
         # admin, so any user with self_invoke_tool enabled could invoke another
         # user's callable as the bootstrap admin.
-        result = run_tool_envelope(
-            call={"name": tool_name, "args": args, "id": f"self-invoke-{tool_name}"},
-            config=config,
-            execute=lambda effective: tool_obj.invoke(
-                effective.get("args") or {}, config=config
-            ),
-        )
+        # A by-name call is killed at the default tool timeout, so a target
+        # that waits on another thread gives up before it (tool_invoke's rule).
+        with by_name_wait_ceiling(thread_id):
+            result = run_tool_envelope(
+                call={"name": tool_name, "args": args, "id": f"self-invoke-{tool_name}"},
+                config=config,
+                execute=lambda effective: tool_obj.invoke(
+                    effective.get("args") or {}, config=config
+                ),
+            )
         return f"[Test result]: {result}"
 
     except ToolDenied as denied:

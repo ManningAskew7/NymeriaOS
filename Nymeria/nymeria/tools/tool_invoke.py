@@ -112,6 +112,7 @@ async def _tool_invoke_impl(
     tool_call_id: str,
     config: RunnableConfig,
 ) -> str:
+    from ..core.thread_requests import by_name_wait_ceiling
     from ..core.workflows.verbs_tools import invoke_resolved_tool
 
     name = (name or "").strip()
@@ -159,21 +160,27 @@ async def _tool_invoke_impl(
         )
 
     try:
-        result = await invoke_resolved_tool(
-            tool=target,
-            tool_name=name,
-            user_id=user_id,
-            thread_id=thread_id,
-            args=args,
-            tool_call_id=tool_call_id,
-            workflow_depth=0,
-            # The turn's own config, so the envelope inside fires THIS thread's
-            # hooks against the effective tool. The graph tool node suppresses
-            # its outer fire for tool_invoke (TRANSPORT_TOOL_NAMES), so the call
-            # is seen once, under the target's real name, instead of once as
-            # "tool_invoke" and never as what it actually ran.
-            base_config=config,
-        )
+        # The tool node kills THIS call at the default tool timeout whatever
+        # the target would get when called directly, so a target that waits on
+        # another thread is told to give up before that (the ceiling's own
+        # comment in core/thread_requests.py has the failure it prevents).
+        with by_name_wait_ceiling(thread_id):
+            result = await invoke_resolved_tool(
+                tool=target,
+                tool_name=name,
+                user_id=user_id,
+                thread_id=thread_id,
+                args=args,
+                tool_call_id=tool_call_id,
+                workflow_depth=0,
+                # The turn's own config, so the envelope inside fires THIS
+                # thread's hooks against the effective tool. The graph tool
+                # node suppresses its outer fire for tool_invoke
+                # (TRANSPORT_TOOL_NAMES), so the call is seen once, under the
+                # target's real name, instead of once as "tool_invoke" and
+                # never as what it actually ran.
+                base_config=config,
+            )
     except ToolDenied as denied:
         # A PRE hook vetoed the effective tool. Structured refusal, not an
         # exception the model never sees: the turn continues and it can react.
@@ -272,6 +279,14 @@ async def tool_invoke(
     validation miss echoes the correct schema back, but that is a recovery
     path, not a discovery mechanism. The same gates as binding apply (role,
     disabled, and management-tool limits).
+
+    A call made through tool_invoke is limited to the standard tool timeout
+    (300 seconds by default), whatever the target allows when called directly.
+    A target that waits on another thread's reply (wait_seconds,
+    wait_for_reply) has that wait shortened to fit and returns its usual
+    [Waiting] status: call wait_for_reply directly to keep waiting. Any other
+    call that runs past the limit returns an error while the tool may still
+    finish in the background, so ask for less work or a shorter wait per call.
 
     Args:
         name: The exact tool name to run (as shown by tool_search).

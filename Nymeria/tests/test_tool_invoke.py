@@ -273,3 +273,40 @@ async def test_unbound_registry_tool_reachable_and_gate_refusal_passes_through(m
     _wire(monkeypatch, agent)
     result = await _invoke("wf_like_tool", {"topic": "x"})
     assert result == "[Workflow blocked]: revision not approved; an admin must approve it."
+
+
+# --- #571: a call made by name stays inside the default tool timeout -------
+
+
+@tool
+def ti_stub_wait_probe() -> str:
+    """Reports the inline wait a thread-wait tool would be granted here."""
+    from nymeria.core import thread_requests as tr
+
+    mine = tr.clamp_wait(540, waiter_thread_id="t")
+    another_threads = tr.clamp_wait(540, waiter_thread_id="callee-thread")
+    return f"{mine}|{another_threads}"
+
+
+async def test_a_target_run_through_tool_invoke_waits_no_longer_than_the_by_name_limit(monkeypatch):
+    """The node kills a tool_invoke call at the default tool timeout, so a
+    target that waits on another thread must give up first. The probe is a
+    SYNC tool, as the real waits are: it runs on an executor thread, which is
+    where the ceiling has to reach."""
+    from nymeria.core import thread_requests as tr
+
+    monkeypatch.setattr(tr, "wait_cap", lambda: 600.0)
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 240.0)
+    _wire(monkeypatch, _FakeAgent([ti_stub_wait_probe]))
+
+    # The caller's own wait is shortened; another thread's is not.
+    assert await _invoke("ti_stub_wait_probe") == "240.0|540.0"
+    # And the ceiling ends with the dispatch: a direct wait afterwards is whole.
+    assert tr.clamp_wait(540, waiter_thread_id="t") == 540.0
+
+
+async def test_the_description_states_the_by_name_time_limit():
+    description = ti.tool_invoke.description
+    assert "limited to the standard tool timeout" in description
+    assert "300 seconds by default" in description
+    assert "call wait_for_reply directly to keep waiting" in description

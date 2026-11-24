@@ -11,6 +11,7 @@ reminder for the callee plus a stale-request sweep for the caller.
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from types import SimpleNamespace
@@ -569,6 +570,121 @@ def test_wait_cap_reads_the_setting(monkeypatch):
     assert tr.wait_cap() == 900.0
     monkeypatch.setattr("nymeria.config.get_settings", lambda: SimpleNamespace())
     assert tr.wait_cap() == float(tr.DEFAULT_WAIT_MAX_SECONDS)
+
+
+# --- #571: a wait reached by name fits under the transport's kill ----------------------------
+
+
+def test_a_by_name_ceiling_shortens_only_the_calling_threads_own_waits(monkeypatch):
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: SimpleNamespace(tool_timeout=300))
+    assert tr.by_name_wait_limit() == 300.0 - tr.WAIT_KILL_MARGIN_SECONDS == 240.0
+
+    assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 540.0  # a direct call
+    with tr.by_name_wait_ceiling(CALLER):
+        assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 240.0
+        assert tr.clamp_wait(120, waiter_thread_id=CALLER) == 120.0  # already fits
+        assert tr.clamp_wait(0, waiter_thread_id=CALLER) == 0.0  # still "no wait"
+        # The callee's turn runs in a COPY of this context (the request worker
+        # copies it): its own direct waits belong to another thread and keep
+        # their full length.
+        callee = contextvars.copy_context()
+        assert callee.run(lambda: tr.clamp_wait(540, waiter_thread_id=CALLEE)) == 540.0
+        # The tool node's per-call hooks size a call made directly.
+        assert tr.clamp_wait(540) == 540.0
+        assert tr.wait_kill_timeout(540) == 540.0 + tr.WAIT_KILL_MARGIN_SECONDS
+        assert tr.wait_display_budget(540) == 540.0
+    assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 540.0  # gone with the dispatch
+    with tr.by_name_wait_ceiling(None):  # nothing to key on: no ceiling
+        assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 540.0
+
+
+def test_the_ceiling_dies_with_the_dispatch_in_every_copy_of_its_context(monkeypatch):
+    """The request worker copies the dispatch context into the callee's turn,
+    the callee's reply copies it into the delivery worker, and an idle caller's
+    wake-up turn runs there under the CALLER's own thread id. A direct wait in
+    that later turn must be whole, so the ceiling cannot merely be reset in
+    the context that set it."""
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 240.0)
+
+    with tr.by_name_wait_ceiling(CALLER):
+        travelling = contextvars.copy_context()
+        # While the dispatch is live the copy is the dispatch: still shortened.
+        assert travelling.run(lambda: tr.clamp_wait(540, waiter_thread_id=CALLER)) == 240.0
+
+    assert travelling.run(lambda: tr.clamp_wait(540, waiter_thread_id=CALLER)) == 540.0
+    # And a status rendered there claims no limit.
+    agent = _Agent()
+    req = _open()
+    late = travelling.run(
+        lambda: tr.wait_for_reply(request_id=req.id, timeout=1, waiter_thread_id=CALLER, agent=agent)
+    )
+    assert "waited 1s" in late and "limited to" not in late
+
+
+def test_the_ceiling_is_a_deadline_so_time_spent_before_the_wait_counts(monkeypatch):
+    """PRE hooks run inside the dispatch (an approval can hold a call for
+    minutes) while the node's kill clock is already running."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tr.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 240.0)
+
+    with tr.by_name_wait_ceiling(CALLER):
+        assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 240.0
+        clock["now"] += 200.0  # a hook held the call
+        assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 40.0
+        assert tr.clamp_wait(30, waiter_thread_id=CALLER) == 30.0  # still fits
+        clock["now"] += 39.5
+        assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 1.0  # whole seconds
+        clock["now"] += 100.0  # past the deadline: a wait still blocks its minimum
+        assert tr.clamp_wait(540, waiter_thread_id=CALLER) == 1.0
+
+
+def test_the_by_name_limit_never_drops_below_a_second(monkeypatch):
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: SimpleNamespace(tool_timeout=30))
+    assert tr.by_name_wait_limit() == 1.0
+
+
+def test_a_wait_cut_short_by_the_ceiling_says_so_and_frees_the_request(monkeypatch):
+    agent = _Agent()
+    seen = _capture_deliveries(monkeypatch)
+    set_current_agent(agent)
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 1.0)
+    req = _open()
+
+    started = time.monotonic()
+    with tr.by_name_wait_ceiling(CALLER):
+        status = wait_for_reply.invoke(
+            {"request_id": req.id, "timeout_seconds": 30}, config=_config(CALLER)
+        )
+    assert time.monotonic() - started < 10  # one second, not thirty
+
+    assert status.startswith("[Waiting]") and "waited 1s" in status
+    assert "This wait was limited to 1s because the call was made by name instead of directly" in status
+    assert "wait_for_reply called directly allows up to 600s per call" in status
+    # The waiter slot is free again, so the reply is not swallowed: it reaches
+    # the caller as a prompt, and a direct wait would be accepted.
+    assert req.waiter is None and req.state == tr.STATE_OPEN
+    tr.reply(request_id=req.id, content="late answer", final=True, replier_thread_id=CALLEE, agent=agent)
+    _wait_until(lambda: len(seen) == 1)
+    assert seen[0].thread_id == CALLER and "late answer" in seen[0].prompt_text
+
+
+def test_a_by_name_wait_that_already_fits_carries_no_limit_note(monkeypatch):
+    agent = _Agent()
+    _capture_deliveries(monkeypatch)
+    set_current_agent(agent)
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 5.0)
+    req = _open()
+
+    with tr.by_name_wait_ceiling(CALLER):
+        status = wait_for_reply.invoke(
+            {"request_id": req.id, "timeout_seconds": 1}, config=_config(CALLER)
+        )
+
+    assert "waited 1s" in status and "limited to" not in status
+    # Nor does a wait made directly, however long it ran.
+    direct = tr.wait_for_reply(request_id=req.id, timeout=1, waiter_thread_id=CALLER, agent=agent)
+    assert "waited 1s" in direct and "limited to" not in direct
 
 
 # --- 18: compaction seam --------------------------------------------------------------------

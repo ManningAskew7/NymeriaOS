@@ -3820,6 +3820,21 @@ def _thread_has_running_loop() -> bool:
     return True
 
 
+def _by_name_target(call: Any) -> Optional[str]:
+    """The tool a TRANSPORT call (``TRANSPORT_TOOL_NAMES``) dispatches, or
+    None when the call names a tool directly or names no target."""
+    from ...core.tool_execution import TRANSPORT_TOOL_NAMES
+
+    if not isinstance(call, dict) or str(call.get("name") or "") not in TRANSPORT_TOOL_NAMES:
+        return None
+    args = call.get("args")
+    if not isinstance(args, dict):
+        return None
+    # tool_invoke spells it ``name``; self_invoke_tool spells it ``tool_name``.
+    target = str(args.get("name") or args.get("tool_name") or "").strip()
+    return target or None
+
+
 def _declared_call_seconds(metadata: Any, key: str, args: Any) -> Optional[float]:
     """What a tool's ``metadata[key]`` callable answers for one call's
     arguments, or None when it is absent, fails, or answers a non-number."""
@@ -5081,17 +5096,38 @@ class SafeToolNode(ToolNode):
     def _timeout_message(self, call, timeout: Optional[float] = None) -> ToolMessage:
         name = call.get("name", "unknown")
         seconds = int(self._tool_timeout if timeout is None else timeout)
+        target = _by_name_target(call)
         logger.error(
-            "Tool '%s' timed out after %ss (per-call timeout).",
+            "Tool '%s' timed out after %ss (per-call timeout)%s.",
             name,
             seconds,
+            f", dispatching '{target}'" if target else "",
         )
-        return ToolMessage(
-            content=(
+        if target:
+            # A by-name call is capped at the default tool timeout whatever its
+            # target would get when called directly, so the generic "do not
+            # retry this tool" would retire the transport for a limit that
+            # belongs to one call. Say which call, and what to change.
+            # Every clause has to hold for each way this fires: the target
+            # may never have started (a PRE hook held the call), and a sync
+            # target is NOT stopped, it runs on to its own end.
+            content = (
+                f"[Error]: '{target}', called through {name}, did not finish "
+                f"within the {seconds} second limit for a call made through "
+                f"{name}, so the call was abandoned. The tool may still be "
+                "running or may already have taken effect, so check before "
+                "repeating anything that changes state. If it was waiting on "
+                "something, try again with a much shorter wait, or with less "
+                "work in one call; otherwise report the issue to the user."
+            )
+        else:
+            content = (
                 f"[Error]: Tool '{name}' timed out after {seconds} seconds. "
                 "The operation took too long and was stopped to prevent the agent from hanging. "
                 "Do NOT retry this tool. Report the timeout to the user."
-            ),
+            )
+        return ToolMessage(
+            content=content,
             name=name,
             tool_call_id=call.get("id", "unknown"),
             status="error",

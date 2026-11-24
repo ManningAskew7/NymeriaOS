@@ -505,7 +505,7 @@ def request(
     # A call that waits registers its waiter before the callee is dispatched:
     # a reply landing in the gap is then handed inline, not sent as a wake-up
     # prompt the caller would meet twice.
-    seconds = clamp_wait(wait_seconds)
+    seconds = clamp_wait(wait_seconds, waiter_thread_id=caller_thread_id)
     waiter = begin_wait(req, caller_thread_id, agent) if seconds > 0 else None
 
     # Context copy: the hook engine's re-entrance depth is a ContextVar and a

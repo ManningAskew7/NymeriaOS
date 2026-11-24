@@ -115,6 +115,25 @@ generic dispatch idiom they are trained on and guess arguments by tool name
   mismatch, returns that compact schema so the model self-corrects in one retry.
   A validation error raised inside the tool's own body (not by the args) surfaces
   as a plain failure, not as a misleading "fix your arguments" echo.
+- A call made by name is limited to the default tool timeout (`TOOL_TIMEOUT`,
+  300 s), whatever the target gets when called directly: the tool node sizes a
+  call's kill from the tool the call NAMES, which is the transport, and that
+  stays a flat rule on purpose. Two consequences are handled. A target that
+  waits on another thread's reply (`wait_for_reply`, a callable thread's
+  `wait_seconds`, `spawn_thread(prompt=, wait_seconds=)`) has that wait
+  shortened to end 60 s before the kill
+  (`core/thread_requests.by_name_wait_ceiling`, held by `tool_invoke` and
+  `self_invoke_tool` for the duration of the dispatch; it is a deadline, so
+  time a PRE hook holds the call comes out of the wait), so it returns its
+  usual `[Waiting]` status with a line saying why, instead of lingering past
+  the kill on its executor thread and swallowing a reply nobody is listening
+  for. Any other call that overruns is abandoned with an error that names the
+  target, says the tool may still be running or may already have taken effect
+  (a sync target is not stopped by the kill), and suggests a shorter wait or
+  less work per call, in place of the generic "do not retry this tool" (which
+  would retire the transport for one call's limit). The description states
+  the limit. Workflow `nym.tools.*` calls are a third by-name spelling with
+  the same per-call cut and do NOT hold the ceiling yet (backlog #582).
 - Excluded from the deferred path: `Skill` (its own resident tool; returns a
   `Command`), `run_tools_in_order` (an inert ordering marker), `tool_invoke`
   itself (no self-nesting), `self_invoke_tool` (itself a by-name dispatcher),

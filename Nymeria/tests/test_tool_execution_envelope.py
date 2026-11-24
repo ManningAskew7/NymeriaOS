@@ -595,3 +595,29 @@ def test_every_transport_tool_fires_its_own_envelope():
             f"{module_path} calls none of {expected_calls}: its targets would "
             "run with NO hooks at all."
         )
+
+
+# --- #571: self_invoke_tool is a by-name call, under the same time limit ---
+
+
+@tool
+def env_stub_wait_probe() -> str:
+    """Reports the inline wait a thread-wait tool would be granted here."""
+    from nymeria.core import thread_requests as tr
+
+    mine = tr.clamp_wait(540, waiter_thread_id="t")
+    another_threads = tr.clamp_wait(540, waiter_thread_id="callee-thread")
+    return f"{mine}|{another_threads}"
+
+
+def test_a_target_run_through_self_invoke_waits_no_longer_than_the_by_name_limit(monkeypatch):
+    from nymeria.core import thread_requests as tr
+    from nymeria.core.self_agent import self_invoke_tool
+
+    monkeypatch.setattr(tr, "wait_cap", lambda: 600.0)
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 240.0)
+    _wire_self_invoke(monkeypatch, _FakeAgent([env_stub_wait_probe]))
+
+    assert _self_invoke("env_stub_wait_probe") == "[Test result]: 240.0|540.0"
+    assert tr.clamp_wait(540, waiter_thread_id="t") == 540.0
+    assert "limited to the standard tool timeout" in self_invoke_tool.description

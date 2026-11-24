@@ -1515,7 +1515,11 @@ def _invoke_spawned(
     # stream.
     # A spawn that waits registers its waiter before the child is dispatched,
     # so a reply landing at once is still handed inline.
-    seconds = tr.clamp_wait(wait_seconds) if req is not None else 0.0
+    seconds = (
+        tr.clamp_wait(wait_seconds, waiter_thread_id=parent_thread_id)
+        if req is not None
+        else 0.0
+    )
     waiter = None
     if req is not None and parent_thread_id and seconds > 0:
         waiter = tr.begin_wait(req, parent_thread_id, agent)

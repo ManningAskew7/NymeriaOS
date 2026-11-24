@@ -233,6 +233,24 @@ def test_wait_seconds_lapsing_leaves_the_request_open_and_the_reply_wakes_the_ca
     assert len(seen) == 1
 
 
+def test_a_waited_call_made_by_name_gives_up_under_the_transports_limit(agent, helper_tool, monkeypatch):
+    """#571: a by-name call is killed at the default tool timeout, so its
+    inline wait must end first or it lingers and swallows the reply."""
+    _fake_callee(monkeypatch)
+    _capture_deliveries(monkeypatch)
+    monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 1.0)
+
+    started = time.monotonic()
+    with tr.by_name_wait_ceiling(CALLER):
+        result = helper_tool.invoke({"task": "slow task", "wait_seconds": 30}, config=_config())
+    assert time.monotonic() - started < 10
+
+    assert "[Requested]" in result and "waited 1s" in result
+    assert "This wait was limited to 1s because the call was made by name instead of directly" in result
+    req = tr.requests_awaited_by(CALLER)[0]
+    assert req.state == tr.STATE_OPEN and req.waiter is None
+
+
 def test_a_callee_whose_turn_dies_gives_the_caller_a_failure_notice_now(agent, helper_tool, monkeypatch):
     calls: list[dict] = []
 

@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import math
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Union
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -96,15 +98,99 @@ def wait_cap() -> float:
     return max(1.0, cap)
 
 
-def clamp_wait(requested: Any) -> float:
-    """Seconds an inline wait actually blocks: 0 for "no wait", else 1..cap."""
+# A call made BY NAME (``tool_invoke``, ``self_invoke_tool``) is killed at the
+# default tool timeout whatever the target asked for: the tool node derives a
+# call's kill from the tool the call NAMES, which is the transport. A wait that
+# outlived that kill would keep running on its executor thread with nobody
+# listening, hold the request's one waiter slot, and swallow a reply that
+# landed before its own deadline. So the transports publish a ceiling for the
+# duration of the dispatch and the wait gives up under it.
+#
+# Three properties, each of which a plain ContextVar value would lack:
+#
+# - Keyed by the CALLING thread id. The callable-thread and spawn workers copy
+#   the caller's context into the callee's turn (the hook engine needs it), so
+#   an unkeyed value would shorten the callee's own direct waits.
+# - Dead once the dispatch returns, in EVERY copy. That same copy travels on:
+#   the callee's ``reply_to_thread`` copies it into the delivery worker, and an
+#   idle caller's wake-up turn runs there, under the caller's own thread id. A
+#   reset only restores the context it ran in, so the holder flips ``live`` on
+#   the shared object instead and every copy sees it.
+# - A DEADLINE, not a duration. PRE hooks run inside the dispatch (an approval
+#   can hold a call for minutes) while the node's clock is already running.
+@dataclass
+class _ByNameCeiling:
+    thread_id: str
+    deadline: float  # time.monotonic()
+    live: bool = True
+    # Seconds a wait was cut to, when one was: the status says so.
+    cut_to: Optional[float] = None
+
+
+_by_name_ceiling: contextvars.ContextVar[Optional[_ByNameCeiling]] = contextvars.ContextVar(
+    "nymeria_by_name_wait_ceiling", default=None
+)
+
+
+def by_name_wait_limit() -> float:
+    """Longest inline wait a call made by name gets: the tool timeout less the
+    margin a wait needs to return before the kill."""
+    try:
+        from ..config import get_settings
+
+        tool_timeout = float(get_settings().tool_timeout)
+    except Exception:  # noqa: BLE001 - settings unavailable in some test paths
+        tool_timeout = 300.0
+    return max(1.0, tool_timeout - WAIT_KILL_MARGIN_SECONDS)
+
+
+@contextmanager
+def by_name_wait_ceiling(thread_id: Optional[str]) -> Iterator[None]:
+    """Hold the by-name ceiling for ``thread_id``'s waits while a transport
+    dispatches its target. No thread id means nothing to key on, so no ceiling."""
+    if not thread_id:
+        yield
+        return
+    ceiling = _ByNameCeiling(str(thread_id), time.monotonic() + by_name_wait_limit())
+    token = _by_name_ceiling.set(ceiling)
+    try:
+        yield
+    finally:
+        ceiling.live = False
+        _by_name_ceiling.reset(token)
+
+
+def _live_ceiling_for(thread_id: Optional[str]) -> Optional[_ByNameCeiling]:
+    held = _by_name_ceiling.get()
+    if held is None or not held.live or not thread_id or held.thread_id != thread_id:
+        return None
+    return held
+
+
+def clamp_wait(requested: Any, *, waiter_thread_id: Optional[str] = None) -> float:
+    """Seconds an inline wait actually blocks: 0 for "no wait", else 1..cap.
+
+    ``waiter_thread_id`` is the thread about to block. The wait sites pass it
+    so a wait reached by name fits under the transport's kill
+    (``by_name_wait_ceiling``); the tool node's per-call hooks do not, because
+    they size the kill and the shown budget of a call made directly."""
     try:
         seconds = float(requested)
     except (TypeError, ValueError):
         return 0.0
     if seconds <= 0:
         return 0.0
-    return min(max(1.0, seconds), wait_cap())
+    seconds = min(max(1.0, seconds), wait_cap())
+    ceiling = _live_ceiling_for(waiter_thread_id)
+    if ceiling is None:
+        return seconds
+    # Whole seconds, at least one: a wait that asked to block still blocks, and
+    # the status reads "waited 240s", not 239.
+    remaining = max(1.0, float(math.ceil(ceiling.deadline - time.monotonic())))
+    if remaining < seconds:
+        ceiling.cut_to = remaining
+        return remaining
+    return seconds
 
 
 def wait_kill_timeout(requested: Any) -> Optional[float]:
@@ -850,7 +936,7 @@ def wait_for_reply(
         return f"[Error]: Request {req.id} was not made by this thread."
     if req.state != STATE_OPEN:
         return _closed_text(req)
-    seconds = clamp_wait(timeout)
+    seconds = clamp_wait(timeout, waiter_thread_id=waiter_thread_id)
     if seconds <= 0:
         return status_text(req, agent, steps=steps)
     waiter = begin_wait(req, waiter_thread_id, agent, steps=steps)
@@ -995,6 +1081,16 @@ def status_text(
         f'Call {WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N) again to '
         "keep waiting, or end your turn: the reply arrives as a prompt when it is sent."
     )
+    ceiling = _live_ceiling_for(req.caller_thread_id)
+    if waited and ceiling is not None and ceiling.cut_to is not None:
+        # The caller asked for longer and got less: say why, or it reads as
+        # the server ignoring the argument.
+        lines.append(
+            f"This wait was limited to {int(ceiling.cut_to)}s because the call was "
+            "made by name instead of directly, and a call made by name is capped "
+            f"at the tool timeout. Wait again to keep waiting; {WAIT_TOOL_NAME} "
+            f"called directly allows up to {int(wait_cap())}s per call."
+        )
     if waited:
         # A wait that ran out is the moment the caller decides what to do next.
         # It is deliberately NOT ended early when the target goes idle: idle is
@@ -1399,6 +1495,8 @@ __all__ = [
     "ThreadRequest",
     "wait_cap",
     "clamp_wait",
+    "by_name_wait_limit",
+    "by_name_wait_ceiling",
     "wait_kill_timeout",
     "new_request_id",
     "open_request",

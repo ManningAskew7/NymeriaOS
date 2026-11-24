@@ -732,6 +732,42 @@ class TestInvokeSpawnedInternals:
         assert registered == [("parent-1", "child-1")]
         assert unregistered == [("parent-1", "child-1")]
 
+    def test_a_waited_spawn_made_by_name_gives_up_under_the_transports_limit(self, monkeypatch):
+        """#571: a by-name call is killed at the default tool timeout, so the
+        spawn's inline wait ends first and leaves the request open."""
+        self._patch_publishers(monkeypatch, [], [])
+
+        class FakeStreamResult:
+            iteration_limit_hit = False
+
+            def response_text(self, *, fallback_to_thinking: bool = True) -> str:
+                return "still working"
+
+        monkeypatch.setattr(
+            "nymeria.core.stream_bridge.stream_and_collect",
+            lambda agent_arg, **kwargs: FakeStreamResult(),  # the child never replies
+        )
+        monkeypatch.setattr(tr, "by_name_wait_limit", lambda: 1.0)
+        agent = self._spawn_agent(register=lambda p, c: None, unregister=lambda p, c: None)
+
+        started = time.monotonic()
+        with tr.by_name_wait_ceiling("parent-1"):
+            result = _invoke_spawned(
+                agent,
+                child_thread_id="child-1",
+                parent_thread_id="parent-1",
+                title="ResponderBot",
+                task="do the thing",
+                user_id="u1",
+                wait_seconds=30,
+            )
+        assert time.monotonic() - started < 10
+
+        assert "[Requested]" in result and "waited 1s" in result
+        assert "This wait was limited to 1s because the call was made by name instead of directly" in result
+        req = tr.requests_awaited_by("parent-1")[0]
+        assert req.state == tr.STATE_OPEN and req.waiter is None
+
     def test_a_workflow_spawn_under_a_parent_stays_synchronous(self, monkeypatch):
         """``nym.thread`` spawns fresh threads with the workflow's thread as the
         parent but reads the child's text itself (``schema=`` extracts from
