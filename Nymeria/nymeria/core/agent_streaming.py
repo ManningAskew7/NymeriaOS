@@ -18,6 +18,7 @@ from typing import (
 )
 
 from ..vendor.react_agent.nodes import (
+    call_display_timeout,
     is_retryable_llm_error,
     llm_activate_next_fallback,
     llm_active_candidate_descriptor,
@@ -194,8 +195,9 @@ class GraphStreamProcessor:
         self.tool_result_extra_events = tool_result_extra_events
         self.logger = stream_logger or logger
         self.llm_config = llm_config
-        # Per-tool timeout budget (seconds) surfaced on tool_call events so
-        # clients can render elapsed/max. Same value SafeToolNode enforces.
+        # Default per-tool budget (seconds) surfaced on tool_call events so
+        # clients can render elapsed/max. A call whose tool declares its own
+        # wait or kill budget is shown that instead (call_display_timeout).
         self.tool_timeout = tool_timeout
 
         self._reset_graph_state()
@@ -360,6 +362,9 @@ class GraphStreamProcessor:
         # run_id -> (monotonic start, wall-clock ISO start) for server-side
         # tool timing on the live stream.
         self._tool_call_started: dict[Any, tuple[float, str]] = {}
+        # run_id -> the budget shown for that call, so a call nested under
+        # another (a by-name dispatch) is capped by the enclosing one.
+        self._tool_call_budgets: dict[Any, float] = {}
         # server_id -> resolved human server name, so an MCP tool's start and
         # end events share a single registry lookup for provenance.
         self._mcp_server_names: dict[str, str] = {}
@@ -522,7 +527,17 @@ class GraphStreamProcessor:
             "started_at": started_at,
         }
         if self.tool_timeout:
-            chunk["timeout_seconds"] = int(self.tool_timeout)
+            budget = call_display_timeout(event.get("metadata"), tool_input, self.tool_timeout)
+            # A call dispatched BY NAME (tool_invoke, self_invoke_tool) starts
+            # inside the transport's own run, and the tool node kills on the
+            # TRANSPORT's budget, so a nested call is never shown more time
+            # than the call enclosing it has.
+            for parent_id in event.get("parent_ids") or ():
+                enclosing = self._tool_call_budgets.get(parent_id)
+                if enclosing is not None:
+                    budget = min(budget, enclosing)
+            self._tool_call_budgets[run_id] = budget
+            chunk["timeout_seconds"] = int(budget)
         chunk.update(self._mcp_provenance(tool_name))
         return [chunk]
 

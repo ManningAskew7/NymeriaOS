@@ -1114,6 +1114,19 @@ def _template_fixture(tmp_path: Path):
     return manager, agent, tool
 
 
+def test_template_thread_tool_declares_its_wait_like_a_callable_thread(tmp_path: Path):
+    # A waiting call is killed at its wait plus the margin and SHOWN its wait,
+    # the same as the ordinary callable tool that later shadows this one.
+    from nymeria.vendor.react_agent.nodes import call_display_timeout, call_kill_timeout
+
+    _manager, _agent, tool = _template_fixture(tmp_path)
+    waiting = {"task": "x", "wait_seconds": 500}
+
+    assert call_kill_timeout(tool.metadata, waiting, 300) == 560.0
+    assert call_display_timeout(tool.metadata, waiting, 300) == 500.0
+    assert call_display_timeout(tool.metadata, {"task": "x"}, 300) == 300.0
+
+
 def _fake_spawn_factory(agent: _TemplateAgent, spawn_calls: list, *, delay: float = 0.0):
     """Fake for the module-level _spawn_template_thread seam: registers a
     fresh callable thread on the fake agent and returns a spawn receipt."""

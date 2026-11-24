@@ -105,6 +105,20 @@ def _inline_wait_timeout(args: Dict[str, Any]) -> Optional[float]:
     return wait_kill_timeout((args or {}).get("wait_seconds"))
 
 
+def _inline_wait_budget(args: Dict[str, Any]) -> Optional[float]:
+    """The budget shown on the call's tool card: the clamped ``wait_seconds``
+    itself (when the call returns), None for a call that does not wait."""
+    from ..core.thread_requests import wait_display_budget
+
+    return wait_display_budget((args or {}).get("wait_seconds"))
+
+
+_INLINE_WAIT_METADATA = {
+    "inline_wait_timeout": _inline_wait_timeout,
+    "inline_wait_budget": _inline_wait_budget,
+}
+
+
 def _resolve_parent_name_and_trigger(
     agent, user_id, parent_thread_id
 ) -> Tuple[Optional[str], Optional[str]]:
@@ -291,7 +305,7 @@ call with a new task while one is open is a second, separate request.
     callable_thread_tool_func.description = tool_description
     # SafeToolNode reads this per call: a waiting call is killed at its own
     # wait plus a margin, never at the plain tool_timeout.
-    callable_thread_tool_func.metadata = {"inline_wait_timeout": _inline_wait_timeout}
+    callable_thread_tool_func.metadata = dict(_INLINE_WAIT_METADATA)
     return callable_thread_tool_func
 
 
@@ -567,7 +581,7 @@ arrives as a prompt on your thread; pass wait_seconds to wait inline for it.
         return materialized_receipt + response
 
     template_thread_tool.description = tool_description
-    template_thread_tool.metadata = {"inline_wait_timeout": _inline_wait_timeout}
+    template_thread_tool.metadata = dict(_INLINE_WAIT_METADATA)
     return template_thread_tool
 
 

@@ -93,8 +93,8 @@
     return s < 10 ? `${s.toFixed(1)}s` : `${Math.round(s)}s`;
   });
 
-  // Live elapsed clock while the tool runs; paired with the backend's kill
-  // budget (tool_call.timeout_seconds) as "12s/300s" when known.
+  // Live elapsed clock while the tool runs; paired with the backend's budget
+  // for this call (tool_call.timeout_seconds) as "12s/300s" when known.
   let elapsedSeconds = $state(0);
   $effect(() => {
     if (toolCall.status !== 'running' || !toolCall.startTime) return;

@@ -117,6 +117,14 @@ def wait_kill_timeout(requested: Any) -> Optional[float]:
     return seconds + WAIT_KILL_MARGIN_SECONDS
 
 
+def wait_display_budget(requested: Any) -> Optional[float]:
+    """The budget a client is shown for a tool call that waits inline
+    (``metadata["inline_wait_budget"]``): the clamped wait itself, which is
+    when the call returns, or None when the call does not wait."""
+    seconds = clamp_wait(requested)
+    return seconds if seconds > 0 else None
+
+
 # --- records ------------------------------------------------------------------
 
 

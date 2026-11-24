@@ -53,7 +53,14 @@ class _RetryableStreamError(RuntimeError):
 
 
 def _collect_processor_events(
-    events, *, abort_event=None, response_parts=None, extra_events=None, tool_timeout=None
+    events,
+    *,
+    abort_event=None,
+    response_parts=None,
+    extra_events=None,
+    tool_timeout=None,
+    graph=None,
+    graph_input=None,
 ):
     response_parts = response_parts if response_parts is not None else []
     abort_event = abort_event or threading.Event()
@@ -75,11 +82,11 @@ def _collect_processor_events(
             stream_retry_max_delay=0.0,
         ),
     )
-    graph = _FakeGraph(events)
+    graph = graph if graph is not None else _FakeGraph(events)
 
     async def collect():
         chunks = []
-        async for chunk in processor.drive(graph, {"messages": ["input"]}):
+        async for chunk in processor.drive(graph, graph_input or {"messages": ["input"]}):
             chunks.append(chunk)
         return chunks
 
@@ -321,6 +328,172 @@ def test_tool_call_event_carries_timeout_budget_when_configured():
     assert chunks[0]["type"] == "tool_call"
     assert chunks[0]["timeout_seconds"] == 300
     assert isinstance(chunks[0]["started_at"], str) and chunks[0]["started_at"]
+
+
+def _tool_call_budget(metadata, args, *, tool_timeout=300):
+    """The budget a client is shown for one tool call (elapsed/BUDGET)."""
+    chunks, _, _ = _collect_processor_events(
+        [
+            {
+                "event": "on_tool_start",
+                "run_id": "call-1",
+                "name": "some_tool",
+                "data": {"input": args},
+                "metadata": metadata,
+            },
+        ],
+        tool_timeout=tool_timeout,
+    )
+    return chunks[0]["timeout_seconds"]
+
+
+def test_tool_call_event_shows_a_waits_own_budget_not_the_default(monkeypatch):
+    """A call that waits a caller-chosen time is shown THAT time.
+
+    The owner watched `wait_for_reply(timeout_seconds=540)` count up as
+    "330s/300s": the card showed the default tool timeout while the call was
+    in fact allowed its 540 seconds. The budget shown is the wait the call
+    asked for (clamped like the wait itself), which is when it returns.
+    """
+    from nymeria.agents.tool_factory import create_callable_thread_tool
+    from nymeria.core import thread_requests as tr
+    from nymeria.core.thread_config import ThreadConfig
+    from nymeria.tools.spawn_thread import spawn_thread
+    from nymeria.tools.thread_requests import wait_for_reply
+
+    # Pinned: the cap is an operator setting (CALLABLE_WAIT_MAX_SECONDS).
+    monkeypatch.setattr(tr, "wait_cap", lambda: 600)
+    helper = create_callable_thread_tool(
+        ThreadConfig(thread_id="t", callable=True, callable_name="Helper")
+    )
+
+    assert _tool_call_budget(wait_for_reply.metadata, {"request_id": "r", "timeout_seconds": 540}) == 540
+    # Shorter than the default too: the card says when THIS call returns.
+    assert _tool_call_budget(helper.metadata, {"task": "x", "wait_seconds": 60}) == 60
+    assert _tool_call_budget(
+        spawn_thread.metadata, {"title": "t", "prompt": "p", "wait_seconds": 500}
+    ) == 500
+    # Clamped exactly as the wait is.
+    assert _tool_call_budget(
+        wait_for_reply.metadata, {"request_id": "r", "timeout_seconds": 50_000}
+    ) == 600
+    # Calls that do not wait keep the default budget.
+    assert _tool_call_budget(wait_for_reply.metadata, {"request_id": "r"}) == 300
+    assert _tool_call_budget(helper.metadata, {"task": "x"}) == 300
+    assert _tool_call_budget(spawn_thread.metadata, {"title": "t", "wait_seconds": 500}) == 300
+    # A blank prompt delivers nothing, so that spawn returns at once.
+    assert _tool_call_budget(
+        spawn_thread.metadata, {"title": "t", "prompt": "  ", "wait_seconds": 500}
+    ) == 300
+
+
+def test_a_call_dispatched_by_name_is_never_shown_more_than_its_enclosing_call():
+    """`tool_invoke(name="wait_for_reply", ...)` runs the wait INSIDE the
+    transport's call, and the tool node kills on the transport's budget (the
+    default). The nested card must not promise the wait's 540 seconds; a
+    nested wait shorter than the enclosing budget is still shown as itself."""
+    from nymeria.tools.thread_requests import wait_for_reply
+
+    def nested_budget(wait_seconds):
+        chunks, _, _ = _collect_processor_events(
+            [
+                {
+                    "event": "on_tool_start",
+                    "run_id": "outer",
+                    "parent_ids": ["graph"],
+                    "name": "tool_invoke",
+                    "data": {"input": {"name": "wait_for_reply"}},
+                    "metadata": {},
+                },
+                {
+                    "event": "on_tool_start",
+                    "run_id": "inner",
+                    "parent_ids": ["graph", "outer"],
+                    "name": "wait_for_reply",
+                    "data": {"input": {"request_id": "r", "timeout_seconds": wait_seconds}},
+                    "metadata": wait_for_reply.metadata,
+                },
+            ],
+            tool_timeout=300,
+        )
+        by_name = {chunk["name"]: chunk["timeout_seconds"] for chunk in chunks}
+        assert by_name["tool_invoke"] == 300
+        return by_name["wait_for_reply"]
+
+    assert nested_budget(540) == 300
+    assert nested_budget(60) == 60
+
+
+def test_tool_call_event_shows_the_kill_budget_a_tool_derives_for_the_call():
+    """A tool with no wait of its own is shown the kill budget that applies
+    to this call: the one the tool node enforces, never less than the default."""
+
+    def boom(args):
+        raise RuntimeError("bad derivation")
+
+    assert _tool_call_budget({"inline_wait_timeout": lambda args: 900.0}, {}) == 900
+    assert _tool_call_budget({"inline_wait_timeout": lambda args: 100.0}, {}) == 300
+    assert _tool_call_budget({"inline_wait_timeout": lambda args: None}, {}) == 300
+    assert _tool_call_budget({"inline_wait_timeout": boom}, {}) == 300
+    # A broken or empty wait declaration falls back to the kill budget.
+    assert _tool_call_budget(
+        {"inline_wait_budget": boom, "inline_wait_timeout": lambda args: 900.0}, {}
+    ) == 900
+    assert _tool_call_budget({"inline_wait_budget": lambda args: 0}, {}) == 300
+    assert _tool_call_budget({"inline_wait_budget": lambda args: True}, {}) == 300
+    assert _tool_call_budget({}, {}) == 300
+    assert _tool_call_budget(None, {}) == 300
+
+
+def test_a_tools_budget_reaches_the_event_through_the_real_tool_node():
+    """The stream reads a tool's declaration off the tool-start event's run
+    metadata, which LangChain fills from the tool's own ``metadata``. This
+    drives the real tool node in a real graph, so a runtime upgrade that
+    stops forwarding it fails here, not silently in the UI."""
+    from langchain_core.tools import tool
+    from langgraph.graph import END, START, MessagesState, StateGraph
+
+    from nymeria.vendor.react_agent.nodes import SafeToolNode
+
+    @tool
+    def waits(timeout_seconds: int = 0) -> str:
+        """Returns at once; only its declared budget is under test."""
+        return "ok"
+
+    waits.metadata = {
+        "inline_wait_timeout": lambda args: float(args["timeout_seconds"]) + 60.0,
+        "inline_wait_budget": lambda args: float(args["timeout_seconds"]),
+    }
+
+    @tool
+    async def dispatcher(seconds: int = 0) -> str:
+        """Dispatches `waits` from inside its own call, as a by-name transport does."""
+        return await waits.ainvoke({"timeout_seconds": seconds})
+
+    def shown(call):
+        builder = StateGraph(MessagesState)
+        builder.add_node("tools", SafeToolNode([waits, dispatcher], tool_timeout=300))
+        builder.add_edge(START, "tools")
+        builder.add_edge("tools", END)
+        chunks, _, _ = _collect_processor_events(
+            [],
+            tool_timeout=300,
+            graph=builder.compile(),
+            graph_input={"messages": [AIMessage(content="", tool_calls=[call])]},
+        )
+        return [
+            (chunk["name"], chunk["timeout_seconds"])
+            for chunk in chunks
+            if chunk.get("type") == "tool_call"
+        ]
+
+    direct = {"name": "waits", "args": {"timeout_seconds": 540}, "id": "c1", "type": "tool_call"}
+    nested = {"name": "dispatcher", "args": {"seconds": 540}, "id": "c2", "type": "tool_call"}
+
+    assert shown(direct) == [("waits", 540)]
+    # The nested start really does arrive under the dispatcher's run, so it
+    # is capped by the dispatcher's own (default) budget.
+    assert shown(nested) == [("dispatcher", 300), ("waits", 300)]
 
 
 def test_tool_result_carries_stream_measured_timing():

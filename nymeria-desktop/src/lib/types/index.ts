@@ -103,7 +103,8 @@ export interface MessageStep {
   // Server-authoritative execution time (tool_result.duration_ms); preferred
   // over endTime-startTime, which includes network/queue latency.
   durationMs?: number;
-  // Backend kill budget for the call (tool_call.timeout_seconds); lets the
+  // Backend budget for THIS call (tool_call.timeout_seconds: its own wait,
+  // else the seconds before the backend kills it); lets the
   // card render elapsed/max while running.
   timeoutSeconds?: number;
   pendingApproval?: ToolApprovalRequest | null;

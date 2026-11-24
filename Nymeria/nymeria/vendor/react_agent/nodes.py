@@ -3820,6 +3820,45 @@ def _thread_has_running_loop() -> bool:
     return True
 
 
+def _declared_call_seconds(metadata: Any, key: str, args: Any) -> Optional[float]:
+    """What a tool's ``metadata[key]`` callable answers for one call's
+    arguments, or None when it is absent, fails, or answers a non-number."""
+    derive = metadata.get(key) if isinstance(metadata, dict) else None
+    if not callable(derive):
+        return None
+    try:
+        value = derive(args if isinstance(args, dict) else {})
+    except Exception as exc:  # noqa: BLE001 - a bad derivation is the default
+        logger.debug("%s derivation failed: %s", key, exc)
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return float(value)
+
+
+def call_kill_timeout(metadata: Any, args: Any, default: float) -> float:
+    """Seconds after which the tool node kills ONE call: ``default`` unless the
+    tool's ``metadata["inline_wait_timeout"]`` derives a longer one for these
+    arguments. Never below ``default``."""
+    declared = _declared_call_seconds(metadata, "inline_wait_timeout", args)
+    return max(float(default), declared) if declared is not None else float(default)
+
+
+def call_display_timeout(metadata: Any, args: Any, default: float) -> float:
+    """The budget to SHOW for one call (a client renders elapsed/budget).
+
+    A call that waits a caller-chosen time declares it in
+    ``metadata["inline_wait_budget"]`` and is shown that: it is the longest
+    the call blocks, and may be shorter than ``default``. Every other call is
+    shown its kill timeout. ``metadata`` is the tool's own, which LangChain also
+    puts on the tool-start event, so the stream needs no tool registry.
+    """
+    waits = _declared_call_seconds(metadata, "inline_wait_budget", args)
+    if waits is not None and waits > 0:
+        return waits
+    return call_kill_timeout(metadata, args, default)
+
+
 class SafeToolNode(ToolNode):
     """
     A ToolNode wrapper that catches exceptions and returns them as tool results,
@@ -4900,19 +4939,8 @@ class SafeToolNode(ToolNode):
         """
         name = call.get("name") if isinstance(call, dict) else None
         tool = self.tools_by_name.get(name) if isinstance(name, str) else None
-        meta = getattr(tool, "metadata", None) or {}
-        derive = meta.get("inline_wait_timeout") if isinstance(meta, dict) else None
-        if not callable(derive):
-            return float(self._tool_timeout)
-        try:
-            args = call.get("args") if isinstance(call.get("args"), dict) else {}
-            value = derive(args)
-        except Exception as exc:  # noqa: BLE001 - a bad derivation is the default
-            logger.debug("inline_wait_timeout for %s failed: %s", name, exc)
-            return float(self._tool_timeout)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            return float(self._tool_timeout)
-        return max(float(self._tool_timeout), float(value))
+        args = call.get("args") if isinstance(call, dict) else None
+        return call_kill_timeout(getattr(tool, "metadata", None), args, self._tool_timeout)
 
     async def _arun_one_with_timeout(self, call, input_type, tool_runtime, config):
         """Run one call with its own timeout (the outer batch timeout is bypassed

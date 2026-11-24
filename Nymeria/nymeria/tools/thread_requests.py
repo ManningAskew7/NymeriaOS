@@ -142,7 +142,16 @@ def _wait_inline_timeout(args: Dict[str, Any]) -> Optional[float]:
     return wait_kill_timeout((args or {}).get("timeout_seconds"))
 
 
-wait_for_reply.metadata = {"inline_wait_timeout": _wait_inline_timeout}
+def _wait_inline_budget(args: Dict[str, Any]) -> Optional[float]:
+    from ..core.thread_requests import wait_display_budget
+
+    return wait_display_budget((args or {}).get("timeout_seconds"))
+
+
+wait_for_reply.metadata = {
+    "inline_wait_timeout": _wait_inline_timeout,
+    "inline_wait_budget": _wait_inline_budget,
+}
 
 # Seed tools (tools/__init__.py SEED_TOOLS); no ToolGroup, so seed and catalog
 # stay disjoint.

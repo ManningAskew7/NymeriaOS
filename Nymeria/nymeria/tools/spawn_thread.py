@@ -1554,18 +1554,36 @@ def _invoke_spawned(
             agent.unregister_callable_invocation(parent_thread_id, child_thread_id)
 
 
+def _spawn_delivers_a_prompt(args: Dict[str, Any]) -> bool:
+    """Only a spawn that delivers a first prompt can wait inline; a blank
+    ``prompt`` delivers nothing, exactly as the tool body reads it."""
+    return bool(str((args or {}).get("prompt") or "").strip())
+
+
 def _spawn_inline_wait_timeout(args: Dict[str, Any]) -> Optional[float]:
     """SafeToolNode's per-call kill for a spawn that waits inline for the
     child's reply (``prompt=`` with ``wait_seconds``): the clamped wait plus a
     margin. Other spawns keep the node's default."""
-    if not (args or {}).get("prompt"):
+    if not _spawn_delivers_a_prompt(args):
         return None
     from ..core.thread_requests import wait_kill_timeout
 
     return wait_kill_timeout((args or {}).get("wait_seconds"))
 
 
-spawn_thread.metadata = {"inline_wait_timeout": _spawn_inline_wait_timeout}
+def _spawn_inline_wait_budget(args: Dict[str, Any]) -> Optional[float]:
+    """The budget shown on the call's tool card when the spawn waits inline."""
+    if not _spawn_delivers_a_prompt(args):
+        return None
+    from ..core.thread_requests import wait_display_budget
+
+    return wait_display_budget((args or {}).get("wait_seconds"))
+
+
+spawn_thread.metadata = {
+    "inline_wait_timeout": _spawn_inline_wait_timeout,
+    "inline_wait_budget": _spawn_inline_wait_budget,
+}
 
 
 # Kept as a named list for the category metadata mapping
