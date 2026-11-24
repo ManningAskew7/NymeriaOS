@@ -1212,7 +1212,7 @@ unset it runs Claude Code locally in-process. Full runbook:
 | `SECURITY_BOT_ANALYST_TOOL` | `SecurityAnalyst` | Security bot: callable analyst, the triage thread's only escalation in the batch's action menu (empty: no analyst, the menu offers `notify` instead) |
 | `SECURITY_BOT_PULSE_INTERVAL` | `60` | Security bot: seconds between pulses while events are pending (15 to 3600) |
 | `SECURITY_BOT_ALERT_COOLDOWN_SECONDS` | `30` | Security bot: minimum seconds between immediate turns for high-priority events |
-| `SECURITY_BOT_MAX_LINES` | `500` | Security bot: rendered lines per batch (identical routine events, and routine NAS file operations by one account in one folder, share a line); the rest follows about 10 s later, or at the pulse interval once over 1,000 are pending |
+| `SECURITY_BOT_MAX_LINES` | `500` | Security bot: rendered lines per batch (identical routine events, and routine NAS file operations by one account in one folder, share a line); the rest rides the next pulse (nothing routine is sent between pulses) |
 | `SECURITY_BOT_MAX_EVENTS` | `10000` | Security bot: events per batch however few lines they render to (100 to 20,000, the backlog cap) |
 | `SECURITY_BOT_SYSLOG_TCP_PORT` | `5514` | Security bot: syslog TCP listen port inside the container (0 disables). Compose publishes it on loopback at the same container port; LAN exposure goes in a local override |
 | `SECURITY_BOT_SYSLOG_UDP_PORT` | `0` | Security bot: syslog UDP listen port (0 disables). Off by default because a UDP source address can be forged: UDP senders are never treated as verified, and the sender allowlist is no control for them. Needs its own publish in an override |

@@ -83,11 +83,6 @@ DELIVERED_OUTCOMES = frozenset({"completed", "recovered", "dispatched"})
 
 RETRY_INITIAL_SECONDS = 30
 RETRY_MAX_SECONDS = 600
-#: After a delivery that left a backlog, the next batch follows this soon, as
-#: long as the backlog is modest. A larger one (a flood) drains at the pulse
-#: interval instead, so attacker-chosen lines cannot buy a turn every 10 s.
-DRAIN_SECONDS = 10
-DRAIN_BACKLOG_LIMIT = 1000
 #: Inbox lines kept for a retry after a failed spool write.
 INBOX_RETRY_CAP = 20000
 INGEST_FLUSH_SECONDS = 1.0
@@ -1151,17 +1146,14 @@ class SecurityLogBot:
                     # the backlog follows in later pulses.
                     batch = select_batch(highs, **caps)
                     early = True
+            while batch and not early and all(is_noise(e) for e in batch):
+                # Nothing in it would render: no turn spent on an empty fence.
+                # The events are spooled; they count as delivered, and this
+                # pulse moves on to whatever follows them.
+                self.spool.commit(batch[-1].seq)
+                batch = select_batch(self.spool.pending, **caps)
             if not batch:
                 self._next_pulse = now + self.config.pulse_interval
-                return "empty"
-            if not early and all(is_noise(e) for e in batch):
-                # Nothing in it would render: no turn spent on an empty fence.
-                # The events are spooled; they count as delivered.
-                self.spool.commit(batch[-1].seq)
-                backlog = len(self.spool.pending)
-                self._next_pulse = now + (
-                    DRAIN_SECONDS if 0 < backlog <= DRAIN_BACKLOG_LIMIT else self.config.pulse_interval
-                )
                 return "empty"
             if kind == "alert" and not any(e.priority == PRIORITY_HIGH for e in batch):
                 kind = "pulse"
@@ -1170,7 +1162,7 @@ class SecurityLogBot:
                 batch_key = "h" + batch_key[1:]
             attempt = self.spool.record_attempt(batch_key)
             dropped = self.spool.dropped
-            remaining = len(pending) - len(batch)
+            remaining = len(self.spool.pending) - len(batch)
             notes = []
             if early:
                 notes.append(
@@ -1213,10 +1205,10 @@ class SecurityLogBot:
                 self._relay_failing_since = None
                 self.last_relay_error = ""
                 self._retry_seconds = RETRY_INITIAL_SECONDS
-                backlog = len(self.spool.pending)
-                self._next_pulse = now + (
-                    DRAIN_SECONDS if 0 < backlog <= DRAIN_BACKLOG_LIMIT else self.config.pulse_interval
-                )
+                # Every routine batch waits the full pulse interval, leftovers
+                # from a capped batch included: they ride the next pulse. Only
+                # the high-priority alert path sends between pulses.
+                self._next_pulse = now + self.config.pulse_interval
                 return "delivered"
             self.last_relay_error = detail
             if self._relay_failing_since is None:

@@ -123,9 +123,9 @@ with notify" instead.
   says the older events follow.
 - **Batch size**: at most `SECURITY_BOT_MAX_LINES` rendered lines (default
   500) and `SECURITY_BOT_MAX_EVENTS` events (default 10,000). The header says
-  how many are still pending; the rest follows about ten seconds later while
-  the backlog is under 1,000 events, and at the pulse interval above that (a
-  flood buys one turn a pulse, not six). The model is not the limit (the
+  how many are still pending; the rest rides the next pulse, so routine
+  events only ever arrive at the pulse interval (a flood buys one turn a
+  pulse). Only the high-priority alert path sends between pulses. The model is not the limit (the
   triage thread's context is far larger): the caps exist so a flood cannot
   build one unreadable prompt, and with folder lines a busy 5-minute pulse is
   tens of lines.

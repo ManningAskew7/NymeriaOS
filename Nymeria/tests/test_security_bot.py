@@ -264,18 +264,41 @@ async def test_landed_batch_never_repeats_across_a_restart(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_backlog_drains_in_capped_batches(tmp_path, monkeypatch):
+async def test_a_capped_backlog_rides_the_following_pulses(tmp_path, monkeypatch):
     calls = _consume(monkeypatch)
     clock = _Clock()
-    bot = _bot(tmp_path, clock=clock, max_lines=20)
+    bot = _bot(tmp_path, clock=clock, max_lines=20, pulse_interval=300)
     bot.ingest_now([_ev(summary=f"distinct {i}") for i in range(45)])
     assert await bot.deliver("pulse") == "delivered"
     assert "25 more events are pending" in calls[0]["message"]
-    # The rest follows soon rather than a full interval later.
-    assert bot.next_action(clock.t + 10) == ("pulse", 0.0)
-    await bot.deliver("pulse")
-    await bot.deliver("pulse")
+    # Nothing is sent between pulses: the leftover waits the full interval.
+    assert bot.next_action(clock.t + 10) == (None, pytest.approx(290))
+    for _ in range(2):
+        clock.t += 300
+        assert bot.next_action(clock.t) == ("pulse", 0.0)
+        assert await bot.deliver("pulse") == "delivered"
     assert bot.spool.pending == [] and len(calls) == 3
+    assert "distinct 44" in calls[2]["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_noise_only_stretch_does_not_delay_the_events_behind_it(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, max_events=100, pulse_interval=300)
+    noise = [
+        _ev(kind="file_read", summary=f"joe read file /DATA/x/{i}/Thumbs.db via SMB3",
+            target=f"/DATA/x/{i}/Thumbs.db", event_time=BUSINESS - timedelta(seconds=1000 - i))
+        for i in range(250)
+    ]
+    bot.spool.append(noise)
+    bot.spool.append([_ev(summary="joe read file /DATA/x/report.xlsx via SMB3")])
+    # Two capped batches of pure noise are committed unseen, and the same
+    # pulse delivers the real event that follows them.
+    assert await bot.deliver("pulse") == "delivered"
+    assert len(calls) == 1 and "report.xlsx" in calls[0]["message"]
+    assert bot.spool.pending == []
+    assert bot.next_action(clock.t) == (None, pytest.approx(300))
 
 
 @pytest.mark.asyncio
@@ -1002,6 +1025,29 @@ async def test_alert_inside_the_prefix_is_an_ordinary_in_order_batch(tmp_path, m
     assert await bot.deliver("alert") == "delivered"
     assert "routine" in calls[0]["message"] and "sent ahead" not in calls[0]["message"]
     assert bot.spool.committed_seq == 2
+
+
+@pytest.mark.asyncio
+async def test_events_arriving_during_the_turn_wait_for_the_pulse_interval(tmp_path, monkeypatch):
+    # The relay lasts as long as the triage turn, and new events keep
+    # arriving meanwhile. They are not a leftover backlog: the next batch
+    # must keep the pulse cadence instead of following 10 s after each turn.
+    bot_ref: list[SecurityLogBot] = []
+
+    async def arrivals(handler):
+        bot_ref[0].ingest_now([_ev(summary=f"arrived mid-turn {i}") for i in range(5)])
+        return "completed"
+
+    calls = _consume(monkeypatch, arrivals)
+    clock = _Clock()
+    bot = _bot(tmp_path, clock=clock, pulse_interval=300)
+    bot_ref.append(bot)
+    bot.ingest_now([_ev(summary="first")])
+    assert await bot.deliver("pulse") == "delivered"
+    assert len(bot.spool.pending) == 5
+    assert bot.next_action(clock.t + 10) == (None, pytest.approx(290))
+    assert bot.next_action(clock.t + 300) == ("pulse", 0.0)
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
