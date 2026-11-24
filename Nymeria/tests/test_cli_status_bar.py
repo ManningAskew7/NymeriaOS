@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
 from cli_fixtures import FakeTerminalCapabilities
 from rich.cells import cell_len
 
@@ -190,6 +191,27 @@ def test_waiting_and_processing_results_labels_match_activity_indicator() -> Non
 
     results = renderer.render_text(state, capabilities=caps, now=1.4)
     assert "Processing results..." in results
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        ("Compacting thread context...", False),
+        ("", False),
+        ("Summarising 40 messages", True),
+    ],
+)
+def test_compacting_status_does_not_restate_its_label(message, shown) -> None:
+    renderer = StatusBarRenderer()
+    caps = FakeTerminalCapabilities(supports_unicode=False, width=120)
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(state, {"type": "compacting", "message": message}, now=1.1)
+
+    text = renderer.render_text(state, capabilities=caps, now=8.3)
+
+    assert text.count("Compacting") == 1
+    assert ("Summarising 40 messages" in text) is shown
 
 
 def test_queued_status_keeps_the_thread_lock_holder() -> None:

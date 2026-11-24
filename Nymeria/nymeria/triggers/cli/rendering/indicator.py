@@ -189,7 +189,7 @@ def activity_state_from_ui_state(
     if state.is_compacting:
         return ActivityState(
             phase="compacting",
-            detail=detail if detail is not None else state.compacting_message,
+            detail=detail if detail is not None else _compacting_detail(state),
             started_at=state.updated_at,
             updated_at=state.updated_at,
         )
@@ -284,6 +284,16 @@ def _phase_detail(
             label = f"{label} {int(now - call.started_at)}s"
         parts.append(label)
     return ", ".join(parts)
+
+
+def _compacting_detail(state: CLIUIState) -> str:
+    # The backend's stock message ("Compacting thread context...") only
+    # restates the "Compacting..." label beside it, so it is dropped; any other
+    # message still shows.
+    message = normalize_detail(state.compacting_message)
+    if message.lower().startswith("compacting"):
+        return ""
+    return message
 
 
 def _queue_detail(state: CLIUIState) -> str:

@@ -126,7 +126,9 @@ def test_compacting_state_renders_compacting_label() -> None:
     assert rendered is not None
     assert rendered.phase == "compacting"
     assert rendered.label == "Compacting..."
-    assert "Compacting context..." in rendered.text
+    # The stock message only restates the label, so it is not shown twice.
+    assert "Compacting context..." not in rendered.text
+    assert rendered.text.count("Compacting") == 1
 
 
 def test_typing_phase_renders_animated_streaming_indicator() -> None:
