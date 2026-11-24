@@ -404,17 +404,31 @@ def test_auth_method_choices_are_flat_and_ordered(monkeypatch):
 def test_auth_choices_append_capability_warnings(monkeypatch):
     import shutil
 
-    from nymeria.onboarding import ProviderAuthMethod
+    from nymeria.cliproxy import native
+    from nymeria.onboarding import HostingOption, ProviderAuthMethod
     from nymeria.setup.steps.auth import _auth_choices
     from nymeria.setup.state import WizardState
 
     monkeypatch.setattr("nymeria.setup.environment.docker_available", lambda: False)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    by_value = {c.value: c for c in _auth_choices(WizardState())}
 
+    def choices(state, *, native_ok):
+        # Pinned: whether upstream ships a binary for the host running the
+        # suite must not decide the outcome.
+        monkeypatch.setattr(native, "native_supported", lambda: native_ok)
+        return {c.value: c for c in _auth_choices(state)}
+
+    # No Docker and no native build for this host: only an existing proxy works.
+    by_value = choices(WizardState(), native_ok=False)
     cliproxy = by_value[ProviderAuthMethod.CLIPROXY_OAUTH]
     assert "existing CLIProxy endpoint" in cliproxy.description
     assert not cliproxy.disabled  # selectable: the endpoint step takes a URL
+    # Bare-metal hosting can run the proxy natively, so nothing to warn about.
+    bare_metal = choices(WizardState(hosting=HostingOption.LOCAL), native_ok=True)
+    assert "Warning" not in bare_metal[ProviderAuthMethod.CLIPROXY_OAUTH].description
+    # Docker hosting without Docker cannot, native build or not.
+    docker_hosted = choices(WizardState(hosting=HostingOption.DOCKER), native_ok=True)
+    assert "existing CLIProxy endpoint" in docker_hosted[ProviderAuthMethod.CLIPROXY_OAUTH].description
     local = by_value[ProviderAuthMethod.LOCAL_MODEL]
     assert "ollama.com" in local.description
     assert not local.disabled
