@@ -1794,7 +1794,15 @@ class _RichReplPromptToolkitShell:
                     self.runtime.save_follow_footer_transcript_cursor()
 
                 pre_run = pre_run_follow_footer
-            await app.run_async(pre_run=pre_run)
+            loop = asyncio.get_running_loop()
+            previous_handler = loop.get_exception_handler()
+            loop.set_exception_handler(partial(_loop_exception_handler, app))
+            try:
+                # Our handler replaces prompt_toolkit's, which it still calls
+                # for every exception that is not a peer's connection reset.
+                await app.run_async(pre_run=pre_run, set_exception_handler=False)
+            finally:
+                loop.set_exception_handler(previous_handler)
         finally:
             await self.runtime.stop_autonomous_listener_async()
             await self.runtime.stop_reconnect_watcher_async()
@@ -2019,6 +2027,42 @@ def _repl_prompt_style_dict(theme: CLITheme) -> dict[str, str]:
         "queued-panel.index": ptk_style(theme, "prompt_busy", bold=True),
         "queued-panel.more": ptk_style(theme, "separator"),
     }
+
+
+_PEER_RESET_ERRORS = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+
+
+def _is_peer_connection_reset(context: Mapping[str, Any]) -> bool:
+    """Whether a loop exception is only a peer closing a socket under us.
+
+    On Windows the proactor loop's ``_call_connection_lost`` calls
+    ``sock.shutdown()`` on a socket the server already reset and lets the
+    ``WinError 10054`` escape to the loop handler (CPython gh-83413). It
+    happens when the backend drops an idle keep-alive or stream connection,
+    and the transport layer already handles the drop itself, so nothing is
+    lost by staying quiet.
+    """
+
+    return isinstance(context.get("exception"), _PEER_RESET_ERRORS)
+
+
+def _loop_exception_handler(
+    app: Any, loop: asyncio.AbstractEventLoop, context: dict[str, Any]
+) -> None:
+    """Drop peer connection resets; hand everything else to prompt_toolkit.
+
+    prompt_toolkit's own handler prints the traceback over the transcript and
+    blocks on "Press ENTER to continue...", which a harmless reset should
+    never trigger mid-turn.
+    """
+
+    if _is_peer_connection_reset(context):
+        return
+    handle = getattr(app, "_handle_exception", None)
+    if callable(handle):
+        handle(loop, context)
+    else:
+        loop.default_exception_handler(context)
 
 
 def _can_retry_connection(client: Any) -> bool:
