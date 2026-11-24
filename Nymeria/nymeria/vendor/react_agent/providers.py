@@ -13,6 +13,7 @@ import asyncio
 import atexit
 import copy
 import hashlib
+import importlib
 import inspect
 import json
 import logging
@@ -1657,6 +1658,56 @@ def create_llm(config: LLMConfig) -> BaseChatModel:
         return config.custom_llm
     else:
         raise ValueError(f"Unknown provider: {config.provider}")
+
+
+# Client libraries the factories above import lazily (langchain_openai is a
+# module-level import, so the OpenAI-shaped routes are warm already).
+_LAZY_CLIENT_MODULES = {
+    "google": "langchain_google_genai",
+    "bedrock": "langchain_aws",
+    "ollama": "langchain_ollama",
+}
+
+
+def lazy_client_module(
+    provider: Optional[str], provider_route: Optional[str] = None
+) -> Optional[str]:
+    """The lazily imported client library ``create_llm`` would load, or None.
+
+    Mirrors ``create_llm``'s dispatch so a startup warm imports exactly what
+    the first turn on the default provider would.
+    """
+    try:
+        name = normalize_llm_provider(provider or "")
+        route = resolve_provider_route(name, route_override=provider_route)
+    except Exception:  # noqa: BLE001 - an unknown provider has nothing to warm.
+        return None
+    if name == "anthropic" or (
+        route == "anthropic_messages" and provider_supports_route(name, "anthropic_messages")
+    ):
+        return "langchain_anthropic"
+    if route == "openai_compat" and provider_supports_route(name, "openai_compat"):
+        return None
+    return _LAZY_CLIENT_MODULES.get(name)
+
+
+def warm_provider_client(
+    provider: Optional[str], provider_route: Optional[str] = None
+) -> Optional[str]:
+    """Import the default provider's client library ahead of the first turn.
+
+    The LLM is built on the API's event loop, so a cold import there stalls
+    every request. The first one after an install or upgrade is the worst
+    case: ``uv tool install`` does not precompile bytecode, and compiling the
+    anthropic SDK's ~870 modules on import was measured at 30s on Windows
+    (2026-11-24). Blocking; callers run it off the loop. Returns the module
+    imported, or None when there was nothing to warm.
+    """
+    module = lazy_client_module(provider, provider_route)
+    if module is None:
+        return None
+    importlib.import_module(module)
+    return module
 
 
 # The Anthropic SDK refuses a NON-streaming request whose max_tokens implies

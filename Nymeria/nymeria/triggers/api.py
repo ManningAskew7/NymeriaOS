@@ -962,8 +962,40 @@ def create_api_app(
         if warning:
             logger.warning(warning)
 
+    async def _warm_provider_client() -> None:
+        # The first turn builds its LLM on the event loop, so a cold client
+        # import there stalls every request (30s measured right after an
+        # install, while the SDK's bytecode compiled). Import it on a daemon
+        # thread instead; startup does not wait for it, and a turn that lands
+        # mid-import only waits on the module lock, as it would have anyway.
+        import threading
+        import time
+
+        from ..vendor.react_agent.providers import warm_provider_client
+
+        provider = getattr(settings, "llm_provider", None)
+        route = getattr(settings, "llm_provider_route", None)
+        if not provider:
+            return
+
+        def _run() -> None:
+            started = time.monotonic()
+            try:
+                module = warm_provider_client(provider, route)
+            except Exception as exc:  # noqa: BLE001 - the first turn reports a real failure.
+                logger.debug(f"Provider client warm import skipped: {exc}")
+                return
+            if module:
+                logger.info(
+                    f"Provider client {module} warmed in "
+                    f"{time.monotonic() - started:.1f}s"
+                )
+
+        threading.Thread(target=_run, name="warm-provider-client", daemon=True).start()
+
     app.router.add_event_handler("startup", _resize_default_executor)
     app.router.add_event_handler("startup", _log_runtime_settings_file)
+    app.router.add_event_handler("startup", _warm_provider_client)
     if slim_mode:
         _register_native_cliproxy_lifecycle(app)
     from ..core.turn_runner import open_turn_runner, shutdown_turns
