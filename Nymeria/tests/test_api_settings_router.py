@@ -1461,6 +1461,43 @@ def test_patch_settings_hot_reloads_env_and_rebuilds_graphs(
     assert agent.graph_rebuilds == ["sync", "async"]
 
 
+def test_patch_settings_asks_for_a_restart_only_when_a_boot_captured_key_moved(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # The settings GUI sends a whole tab on every save, so the Agent tab always
+    # carries the watchdog keys (boot-captured) beside the compaction ones
+    # (hot-applied). Re-sending a boot-captured key at its current value moves
+    # nothing, so there is nothing for a restart to apply: only a save that
+    # actually changes one may say "restart". setenv registers the written
+    # vars for teardown (the applier exports them to os.environ).
+    for name, value in (
+        ("COMPACT_THRESHOLD_TOKENS", "100000"),
+        ("WATCHDOG_ENABLED", "true"),
+        ("WATCHDOG_INTERVAL_MINUTES", "5"),
+        ("TODO_STALENESS_MINUTES", "20"),
+    ):
+        monkeypatch.setenv(name, value)
+    client, agent, token, _provider = _client(monkeypatch, tmp_path)
+    tab = {
+        "compact_threshold_tokens": 300_000,
+        "watchdog_enabled": True,
+        "watchdog_interval_minutes": 5,
+        "todo_staleness_minutes": 20,
+    }
+
+    unchanged = client.patch("/settings", headers=_auth(token), json=tab).json()
+    moved = client.patch(
+        "/settings", headers=_auth(token), json={**tab, "todo_staleness_minutes": 45}
+    ).json()
+
+    assert unchanged["restart_required"] is False
+    assert unchanged["message"] == "Settings updated and applied"
+    assert agent.settings.compact_threshold_tokens == 300_000
+    assert moved["restart_required"] is True
+    assert "/restart api" in moved["message"]
+
+
 def test_patch_settings_leaves_env_vars_the_request_did_not_name(
     tmp_path: Path,
     monkeypatch,

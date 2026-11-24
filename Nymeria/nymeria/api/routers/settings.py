@@ -197,6 +197,28 @@ def _restart_required_keys() -> frozenset[str]:
     return _RESTART_REQUIRED_KEYS
 
 
+_UNSET: Any = object()
+
+
+def _restart_keys_moved(updates: dict[str, Any], before: Any) -> set[str]:
+    """Boot-captured keys in ``updates`` whose value differs from ``before``.
+
+    A caller may re-send a key at its current value (the settings GUI saves a
+    whole tab at a time), and that moves nothing, so there is nothing for a
+    restart to apply. A key ``before`` cannot answer for counts as moved: a
+    false "restart" is an annoyance, a missing one leaves a save silently
+    half-applied. ``before`` is the last LOADED settings, not what each
+    subsystem captured at boot, so once a restart has been asked for, a later
+    save that re-sends the same value does not ask again.
+    """
+    moved: set[str] = set()
+    for key in _restart_required_keys() & set(updates):
+        current = getattr(before, key, _UNSET)
+        if current is _UNSET or current != updates[key]:
+            moved.add(key)
+    return moved
+
+
 _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
     "LLM": (
         "llm_provider",
@@ -912,7 +934,7 @@ def apply_server_settings_update(
         agent._rebuild_default_graphs()
         logger.info("Hot-reloaded graph settings: %s", rebuild)
 
-    needs_restart = bool(_restart_required_keys() & set(updates_dict.keys()))
+    needs_restart = bool(_restart_keys_moved(updates_dict, settings))
     warnings: list[str] = []
     public_url = updates_dict.get("nymeria_public_url")
     if isinstance(public_url, str) and public_url.strip():

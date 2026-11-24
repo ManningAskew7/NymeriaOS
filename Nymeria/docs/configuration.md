@@ -195,9 +195,17 @@ full effect:
 - `POSTGRES_URI`, `NYMERIA_DATA_DIR`
 - `DISCORD_BOT_TOKEN`, `DISCORD_WEBHOOK_URL`
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_DEFAULT_CHAT_ID`
+- `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`
+- `TICKER_POLL_INTERVAL`, `MAX_CONCURRENT_AUTONOMOUS`, `TODO_AUTO_ARCHIVE_DAYS`
+- `WATCHDOG_ENABLED`, `WATCHDOG_INTERVAL_MINUTES`, `TODO_STALENESS_MINUTES`
+- `TRIGGER_FAILURE_ALERT_AFTER`, `TRIGGER_FAILURE_PAUSE_AFTER`,
+  `TRIGGER_FAILURE_ALERT_COOLDOWN_MINUTES`, `TRIGGER_BUSY_ALERT_AFTER_MINUTES`
 
-When any of those keys are patched, the API response includes
-`"restart_required": true`.
+When a patch CHANGES the value of any of those keys, the API response
+includes `"restart_required": true`. Re-sending one at its current value does
+not (the settings GUI saves a whole tab at a time, so every Agent-tab save
+carries the watchdog keys beside the hot-applied compaction ones). The
+register is `_RESTART_REQUIRED_KEYS` in `nymeria/api/routers/settings.py`.
 
 ## Environment Variables
 
