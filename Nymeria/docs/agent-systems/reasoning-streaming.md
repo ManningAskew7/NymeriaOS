@@ -389,7 +389,8 @@ because the API process is the only agent runtime.
 Some Claude models bind each replayed `thinking` block to the exact request
 prefix it was written after: the top-level `system`, the `tools` array, and
 every earlier message (measured 2026-10-15: Opus 5.5, Fable 5.1 and Haiku 5.5
-bind; Opus 4.8, Opus 5, Fable 5, Sonnet 5 and Haiku 4.5 do not). If that
+bind; Opus 4.8, Opus 5, Fable 5, Sonnet 5 and Haiku 4.5 do not; Sonnet 5.5
+binds too, seen in the 2026-11 proxy logs). If that
 prefix changes under a live thread (a deploy that re-renders a tool
 description or `soul.md`, a mid-turn tool rebind, `/prune`), the API either
 silently drops the stale blocks, reporting each in the response's
@@ -405,9 +406,13 @@ thinking, drops nothing; editing a middle user message drops only the blocks
 after it; editing the first message or one word of `system` drops all of them.
 `tools` and `system` precede every message, so a tool bind, unbind or TTL
 expiry stales every block in the thread, while an image-window slide or
-`/prune` stales only the blocks after the rewritten message. A dropped block
-never comes back; passback resumes with the next block written after the
-change.
+`/prune` stales only the blocks after the rewritten message. Passback resumes
+with the next block written after the change. A dropped block is not gone for
+good: the verdict follows the request, so when the `system` and `tools` a
+block was written under come back (a hot-loaded tool unloads, a TTL lapses),
+the API accepts it again (measured 2026-11-24: 86 of 606 blocks reported
+stale in eight days of proxy logs were later accepted, and a live thread
+toggling one tool showed the same).
 
 Nymeria's handling (`vendor/react_agent/thinking_binding.py`, wired in
 `nodes.py`):
@@ -424,6 +429,19 @@ Nymeria's handling (`vendor/react_agent/thinking_binding.py`, wired in
   persisted message, and is re-emitted live as a trailing `response` chunk
   alongside the `thinking_reasoning_dropped` SSE event. Dream turns and
   compaction calls never carry it.
+- That note is for the person reading the thread and is never sent back to a
+  model: it stays in the stored message (history, every frontend), and the
+  agent node removes it from the copy of history it replays. Replayed, it
+  reads as the assistant talking about its own lost private reasoning, and
+  Opus 5.5 refused the next turn with `stop_details.category:
+  reasoning_extraction`. Measured 2026-11-24 over eight days of proxy logs:
+  all 37 refusals had the note in the replayed history (36 of 100
+  turn-opening requests), and none of the 1,346 requests without it was
+  refused, stale blocks or not. The stale blocks themselves are harmless
+  beyond the lost reasoning: the API drops them before the model reads them.
+  A stored note is matched by its text, so threads written before the fix
+  are covered without a migration; rewording a note means ADDING the new
+  wording to the pattern in `thinking_binding.py`, never replacing the old.
 - "Newly dropped" is judged by block path against the report stored on the
   newest assistant message by the same model, so a restart or a fallback
   round trip does not repeat the note, and a rewind before it is shown does

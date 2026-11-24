@@ -56,6 +56,7 @@ from .thinking_binding import (
     strip_thinking_blocks,
     take_notice as take_thinking_notice,
     with_notice as with_thinking_notice,
+    without_notices as thinking_content_without_notices,
 )
 
 logger = logging.getLogger(__name__)
@@ -1559,6 +1560,19 @@ def _refusal_swap_next_index(
     return next_index
 
 
+def _refusal_category(metadata: dict) -> Optional[str]:
+    """The provider's stated category for a refusal, when it gave one.
+
+    Anthropic's ``stop_details.category`` (``cyber``, ``bio``,
+    ``reasoning_extraction``, ...; lifted into response_metadata by the model
+    wrapper). Informational and often absent: branch on the stop reason, never
+    on this.
+    """
+    details = metadata.get("stop_details")
+    category = details.get("category") if isinstance(details, dict) else None
+    return category if isinstance(category, str) and category else None
+
+
 def _refusal_swap_telemetry(
     response: Any, payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1571,6 +1585,9 @@ def _refusal_swap_telemetry(
             "output_tokens"
         ),
         "model": payload.get("from_model") or "",
+        "category": _refusal_category(
+            getattr(response, "response_metadata", None) or {}
+        ),
         "swapped": True,
     }
 
@@ -2612,6 +2629,22 @@ def _sanitize_messages_for_anthropic(
     return sanitized
 
 
+def _without_thinking_notices(messages: List[BaseMessage]) -> List[BaseMessage]:
+    """Keep the "earlier reasoning could not be reused" notices out of the
+    replay: they are for the reader, and a model that reads them back refuses
+    (``thinking_binding.without_notices`` has the measurements). Stored
+    history keeps them, so every surface still shows them.
+    """
+    cleaned: List[BaseMessage] = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            content, removed = thinking_content_without_notices(message.content)
+            if removed:
+                message = _copy_message_with_content(message, content)
+        cleaned.append(message)
+    return cleaned
+
+
 def _window_images_for_llm(
     messages: List[BaseMessage],
     llm_config: Optional[LLMConfig],
@@ -2696,6 +2729,7 @@ def create_agent_node(
         thread_id = _thread_id_from_config(config)
         messages = _window_images_for_llm(state["messages"], llm_config, thread_id)
         messages = _sanitize_messages_for_anthropic(messages, llm_config, thread_id)
+        messages = _without_thinking_notices(messages)
 
         # Summary line at INFO (always visible)
         tool_rounds = sum(1 for m in messages if isinstance(m, AIMessage) and m.tool_calls)
@@ -2941,10 +2975,12 @@ def create_agent_node(
             output_tokens = (getattr(response, "usage_metadata", None) or {}).get(
                 "output_tokens"
             )
+            refusal_category = _refusal_category(metadata)
             if not visible_text and not has_tools:
                 logger.warning(
                     f"[LLM] REFUSED TURN: the provider ended the response with a "
-                    f"refusal (output_tokens={output_tokens}) before any text or "
+                    f"refusal (category={refusal_category or 'unstated'}, "
+                    f"output_tokens={output_tokens}) before any text or "
                     f"tool call, so this turn produced nothing to deliver. A "
                     f"visible note was attached; rephrasing the prompt usually "
                     f"resolves it."
@@ -2955,6 +2991,7 @@ def create_agent_node(
                         "produced_output": False,
                         "output_tokens": output_tokens,
                         "model": getattr(llm_config, "model", "") or "",
+                        "category": refusal_category,
                         "swapped": False,
                     },
                     config,
@@ -2973,8 +3010,8 @@ def create_agent_node(
                 # so log and signal without rewriting the message.
                 logger.warning(
                     f"[LLM] Response ended with a provider refusal after "
-                    f"producing output (visible_chars={len(visible_text)}, "
-                    f"tool_calls={tool_names})."
+                    f"producing output (category={refusal_category or 'unstated'}, "
+                    f"visible_chars={len(visible_text)}, tool_calls={tool_names})."
                 )
                 _dispatch_provider_event(
                     "response_refused",
@@ -2982,6 +3019,7 @@ def create_agent_node(
                         "produced_output": True,
                         "output_tokens": output_tokens,
                         "model": getattr(llm_config, "model", "") or "",
+                        "category": refusal_category,
                         "swapped": False,
                     },
                     config,
@@ -3146,9 +3184,11 @@ def create_agent_node(
                         )
                         if consent.get("action") == "swap":
                             logger.warning(
-                                "[LLM FALLBACK] empty provider refusal on %s; "
-                                "discarding the refused response and re-running "
-                                "on %s",
+                                "[LLM FALLBACK] empty provider refusal "
+                                "(category=%s) on %s; discarding the refused "
+                                "response and re-running on %s",
+                                _refusal_category(response.response_metadata or {})
+                                or "unstated",
                                 _llm_candidate_label(llm_config, from_index),
                                 _llm_candidate_label(llm_config, next_index),
                             )
@@ -3399,9 +3439,11 @@ def create_agent_node(
                         )
                         if consent.get("action") == "swap":
                             logger.warning(
-                                "[LLM FALLBACK] empty provider refusal on %s; "
-                                "discarding the refused response and re-running "
-                                "on %s",
+                                "[LLM FALLBACK] empty provider refusal "
+                                "(category=%s) on %s; discarding the refused "
+                                "response and re-running on %s",
+                                _refusal_category(response.response_metadata or {})
+                                or "unstated",
                                 _llm_candidate_label(
                                     llm_config, controller.candidate_index
                                 ),

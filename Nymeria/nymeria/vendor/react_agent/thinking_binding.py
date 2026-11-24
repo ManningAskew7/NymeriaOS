@@ -34,7 +34,9 @@ user when earlier reasoning could not be reused. The agent node therefore:
 - after each successful response, reads ``input_transformations`` (captured
   by the Anthropic model wrapper in ``providers.py``) and accrues the
   prefix-binding drops that are NEW for the thread, by block ``path``. A stale
-  block is re-dropped on every later round until compaction removes it, so
+  block is re-dropped on every later round until compaction removes it (or
+  until the system and tools it was minted under come back: measured
+  2026-11-24, a tool list that changes and changes back revalidates it), so
   only new paths are news, judged against the paths the API reported for the
   newest assistant message BY THE SAME MODEL in the replayed history
   (persisted in its ``response_metadata``; an empty report is stored as
@@ -61,6 +63,13 @@ see them too; the streaming driver re-emits the attached text as a trailing
 chunk. Internal turns never carry one: dream turns discard theirs, and
 compaction's summary calls leave them pending for the next user turn.
 
+A notice is for the person reading the thread and is never sent back to a
+model: it stays in the stored message, and the agent node removes it from the
+copy it replays (``without_notices``, which carries the measurements). Replayed,
+it was behind every ``reasoning_extraction`` refusal on Opus 5.5; the stale
+blocks themselves, which the API drops before the model sees them, cost
+reasoning but were never refused.
+
 The recovery policies (``drop_block`` threads, stripped message ids) and the
 pending notices are process-local on purpose: after a restart a thread pays at
 most one extra failed request before re-learning. The drop baseline is read
@@ -77,6 +86,7 @@ signature has been observed through CLIProxy v8).
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from contextvars import ContextVar
 from typing import Any, Iterable, Optional
@@ -364,6 +374,85 @@ def review_response(
         if new:
             _pending_drop_paths[thread_id] = pending | new
     return len(new)
+
+
+# Every notice text this module has ever attached, as a pattern. A reworded
+# notice ADDS an alternative here: the old wording is still in stored history.
+_NOTICE_TEXT = "(?:{})".format(
+    "|".join(
+        (
+            re.escape(_BINDING_RETRY_NOTICE),
+            re.escape(_SIGNATURE_STRIP_NOTICE),
+            re.escape(_prefix_drop_notice(2)).replace("2", r"\d+").replace("blocks", "blocks?"),
+        )
+    )
+)
+# One or more notices at the END of a text. Nothing is required in front of
+# the first: stored history holds replies whose answer and notice sit in one
+# text block with no separator between them (4 of 31 sampled). The pattern
+# starts on the notice's literal text, never on ``\s*``: a leading ``\s*``
+# makes the search quadratic in any long whitespace run (23 s on 100k
+# newlines, measured), and this runs on every stored reply on every request.
+_NOTICE_MARK = "_Note: "
+_NOTICE_TAIL = re.compile(rf"{_NOTICE_TEXT}(?:\s*{_NOTICE_TEXT})*\Z")
+
+
+def _without_trailing_notice(text: str) -> str:
+    if _NOTICE_MARK not in text:
+        return text
+    trimmed = text.rstrip()
+    match = _NOTICE_TAIL.search(trimmed)
+    return text if match is None else trimmed[: match.start()].rstrip()
+
+
+def without_notices(content: Any) -> tuple[Any, int]:
+    """One assistant message's content without the notices attached to it.
+
+    The notice is written for the person reading the thread. Replayed to the
+    model it reads as the assistant talking about its own lost private
+    reasoning, and Opus 5.5 refuses the next turn (``stop_details.category``
+    ``reasoning_extraction``). Measured 2026-11-24 over eight days of proxy
+    logs, Opus 5.5: all 37 refusals had a notice in the replayed history (36 of
+    100 turn-opening requests, 1 of 170 mid-turn); none of the 1,346 requests
+    without one was refused, 96 of which carried stale thinking blocks.
+    Sonnet 5.5 refused none of 226. Live, with the notice kept out of the
+    replay and the stale blocks left in: 14 turn openers, none refused.
+
+    Removes a notice from the end of a text (block or string), where
+    ``with_notice`` puts it; a notice quoted with text after it is left alone.
+    A message that was nothing but the notice (a quiet completion after tool
+    work, which stores no text of its own) becomes the empty message that
+    completion would have stored: ``[]`` or ``""``, which every provider
+    funnel already replays safely (``nodes._turn_did_tool_work``). Returns
+    ``(content, texts changed)``; the input is never modified.
+    """
+    if isinstance(content, str):
+        stripped = _without_trailing_notice(content)
+        if stripped == content:
+            return content, 0
+        return (stripped if stripped.strip() else ""), 1
+    if not isinstance(content, list):
+        return content, 0
+    kept: list[Any] = []
+    changed = 0
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            text = str(block.get("text") or "")
+            stripped = _without_trailing_notice(text)
+            if stripped != text:
+                changed += 1
+                if stripped.strip():
+                    kept.append({**block, "text": stripped})
+                continue
+        kept.append(block)
+    if not changed:
+        return content, 0
+    says_something = any(
+        not (isinstance(block, dict) and block.get("type") == "text")
+        or str(block.get("text") or "").strip()
+        for block in kept
+    )
+    return (kept if says_something else []), changed
 
 
 def take_notice(thread_id: Optional[str]) -> Optional[str]:

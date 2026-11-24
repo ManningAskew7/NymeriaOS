@@ -3432,6 +3432,23 @@ def _apply_thinking_binding_override(payload: dict, *, direct: bool) -> None:
         payload["betas"] = betas
 
 
+def _stop_details_of(source: Any) -> Optional[dict[str, Any]]:
+    """Read ``stop_details`` (refusal category and explanation) off an SDK
+    message or message-delta object; None when absent or empty.
+
+    Same shape problem as ``input_transformations_of``: an SDK older than the
+    field keeps it only in ``model_extra``.
+    """
+    raw = getattr(source, "stop_details", None)
+    if raw is None:
+        extra = getattr(source, "model_extra", None)
+        if isinstance(extra, dict):
+            raw = extra.get("stop_details")
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump()
+    return dict(raw) if isinstance(raw, dict) and raw else None
+
+
 def _anthropic_chat_model_class_for_config(
     chat_model_cls: type[Any],
     config: LLMConfig,
@@ -3478,6 +3495,13 @@ def _anthropic_chat_model_class_for_config(
                 # growth baseline, distinct from no report (thinking_binding).
                 if entries is not None and chunk is not None:
                     chunk.response_metadata["input_transformations"] = entries
+            elif getattr(event, "type", None) == "message_delta":
+                # A refusal's category and explanation ride the closing delta;
+                # langchain-anthropic keeps only stop_reason.
+                details = _stop_details_of(getattr(event, "delta", None))
+                chunk = result[0] if isinstance(result, tuple) else result
+                if details is not None and chunk is not None:
+                    chunk.response_metadata["stop_details"] = details
             return result
 
         def _format_output(self, data: Any, **kwargs: Any) -> Any:
@@ -3489,6 +3513,9 @@ def _anthropic_chat_model_class_for_config(
                 result.generations[0].message.response_metadata[
                     "input_transformations"
                 ] = entries
+            details = _stop_details_of(data)
+            if details is not None and result.generations:
+                result.generations[0].message.response_metadata["stop_details"] = details
             return result
 
         # No empty-assistant padding here, unlike the OpenAI funnel: a quiet

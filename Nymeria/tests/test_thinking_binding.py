@@ -960,3 +960,381 @@ def test_event_is_mirrored_to_autonomous_consumers():
     from nymeria.core.event_bus import AGENT_STREAM_AUTONOMOUS_EVENT_TYPES
 
     assert "thinking_reasoning_dropped" in AGENT_STREAM_AUTONOMOUS_EVENT_TYPES
+
+
+# --- refusals say what the provider called them (2026-11-24) ------------------
+#
+# ``stop_details`` rides the closing ``message_delta`` (stream) or the message
+# (non-stream); langchain-anthropic keeps only ``stop_reason``. Without the
+# category, eight days of ``reasoning_extraction`` refusals read as generic
+# safety refusals.
+
+_STOP_DETAILS = {
+    "type": "refusal",
+    "category": "reasoning_extraction",
+    "explanation": "This request was blocked.",
+}
+
+
+def _as_the_sdk_parses(type_, value):
+    """Build an SDK object the way the client does for a live response:
+    without validation, so a category newer than the installed SDK's enum
+    (``reasoning_extraction`` on 0.97) arrives instead of raising."""
+    from anthropic._models import construct_type
+
+    return construct_type(value=value, type_=type_)
+
+
+def test_stream_message_delta_lifts_stop_details():
+    from anthropic.types import RawMessageDeltaEvent
+
+    event = _as_the_sdk_parses(
+        RawMessageDeltaEvent,
+        {
+            "type": "message_delta",
+            "delta": {
+                "stop_reason": "refusal",
+                "stop_sequence": None,
+                "stop_details": _STOP_DETAILS,
+            },
+            "usage": {"output_tokens": 0},
+        },
+    )
+    chunk, _ = _model()._make_message_chunk_from_anthropic_event(
+        event, stream_usage=True, coerce_content_to_string=False
+    )
+    assert chunk.response_metadata["stop_details"]["category"] == "reasoning_extraction"
+    assert chunk.response_metadata["stop_reason"] == "refusal"
+
+
+def test_non_stream_output_lifts_stop_details_and_omits_it_otherwise():
+    from anthropic.types import Message
+
+    refused = _model()._format_output(
+        _as_the_sdk_parses(
+            Message,
+            {
+                **_sdk_message().model_dump(),
+                "content": [],
+                "stop_reason": "refusal",
+                "stop_details": _STOP_DETAILS,
+            },
+        )
+    )
+    metadata = refused.generations[0].message.response_metadata
+    assert metadata["stop_details"]["category"] == "reasoning_extraction"
+    normal = _model()._format_output(_sdk_message())
+    assert "stop_details" not in normal.generations[0].message.response_metadata
+
+
+class _Capture:
+    """Answers each call with the next response; keeps the messages it was sent."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests: list[list] = []
+
+    def invoke(self, messages, **kwargs):
+        self.requests.append(list(messages))
+        return self.responses.pop(0)
+
+    async def astream(self, messages, **kwargs):
+        message = self.invoke(messages)
+        yield AIMessageChunk(
+            content=message.content, response_metadata=dict(message.response_metadata)
+        )
+
+
+def _refusal(text: str = "", category: str | None = "reasoning_extraction") -> AIMessage:
+    metadata: dict = {"model_name": _OPUS, "stop_reason": "refusal"}
+    if category:
+        metadata["stop_details"] = {"type": "refusal", "category": category}
+    content = [{"type": "text", "text": text}] if text else []
+    return AIMessage(content=content, response_metadata=metadata)
+
+
+def _opening_turn():
+    return [HumanMessage(content="do the task", id="h1")]
+
+
+def _refusal_events(events):
+    return [payload for name, payload in events if name == "response_refused"]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    "text, category",
+    [("", "reasoning_extraction"), ("I started, then", "cyber"), ("", None)],
+    ids=["empty", "partial", "unstated"],
+)
+def test_a_refusal_event_carries_the_providers_category(mode, text, category, events, caplog):
+    llm = _Capture([_refusal(text, category)])
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    with caplog.at_level("WARNING"):
+        _run(node, f"category-{mode}", mode, history=_opening_turn())
+    refused = _refusal_events(events)
+    assert len(refused) == 1
+    assert refused[0]["category"] == category
+    assert refused[0]["produced_output"] is bool(text)
+    assert f"category={category or 'unstated'}" in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_refusal_swapped_to_the_fallback_keeps_its_category(mode, events, monkeypatch, caplog):
+    monkeypatch.setattr(nodes_module, "_llm_candidate", lambda primary_llm, **kw: primary_llm)
+
+    async def _swap(context):
+        return {"action": "swap"}
+
+    config = _anthropic_config()
+    config.fallbacks = [LLMFallbackConfig(provider="anthropic", model="claude-sonnet-5-5")]
+    config.fallback_decision_callback = _swap
+    llm = _Capture([_refusal(), AIMessage(content="from the fallback")])
+    node = create_agent_node(llm, "system prompt", config)
+    with caplog.at_level("WARNING"):
+        result = _run(node, f"swapped-{mode}", mode, history=_opening_turn())
+
+    assert "from the fallback" in str(result["messages"][-1].content)
+    refused = _refusal_events(events)
+    assert [(p["swapped"], p["category"]) for p in refused] == [(True, "reasoning_extraction")]
+    assert "empty provider refusal (category=reasoning_extraction)" in caplog.text
+
+
+# --- the notice is for the reader, never for the model (2026-11-24) -----------
+#
+# Every ``reasoning_extraction`` refusal on Opus 5.5 was a request whose
+# replayed history held one of these notices (37 of 270 such requests in
+# eight days of proxy logs, 0 of 1,346 without one). Read back, it is the
+# assistant talking about its own lost private reasoning.
+
+
+def _thinking(signature: str) -> dict:
+    return {"type": "thinking", "thinking": f"plan {signature}", "signature": signature}
+
+
+def _every_notice() -> list[str]:
+    return [
+        tb._BINDING_RETRY_NOTICE,
+        tb._SIGNATURE_STRIP_NOTICE,
+        tb._prefix_drop_notice(1),
+        tb._prefix_drop_notice(12),
+        f"{tb._SIGNATURE_STRIP_NOTICE}\n\n{tb._prefix_drop_notice(3)}",
+    ]
+
+
+@pytest.mark.parametrize(
+    "notice", _every_notice(), ids=["binding", "signature", "one", "many", "combined"]
+)
+def test_a_notice_is_removed_from_replayed_content(notice):
+    answer = [_thinking("t"), {"type": "text", "text": "the answer"}]
+    stored = tb.with_notice(AIMessage(content=list(answer)), notice).content
+    assert stored[-1] == {"type": "text", "text": notice}
+    before = [dict(block) for block in stored]
+    assert tb.without_notices(stored) == (answer, 1)
+    # The stored content is the caller's: only the returned copy differs.
+    assert stored == before
+
+    # A plain-text reply carries it as a last paragraph.
+    stored = tb.with_notice(AIMessage(content="the answer"), notice).content
+    assert tb.without_notices(stored) == ("the answer", 1)
+    # Whitespace after the notice (a stream's trailing newline) changes nothing.
+    assert tb.without_notices(f"the answer\n\n{notice}\n ") == ("the answer", 1)
+    # A quiet completion keeps what the API produced: its thinking.
+    quiet = tb.with_notice(AIMessage(content=[_thinking("t")]), notice).content
+    assert tb.without_notices(quiet) == ([_thinking("t")], 1)
+    # Stored history also holds replies whose answer and notice ended up in
+    # ONE text block with nothing between them (4 of 31 sampled from the logs).
+    merged = [_thinking("t"), {"type": "text", "text": f"the answer.{notice}", "index": 1}]
+    assert tb.without_notices(merged) == (
+        [_thinking("t"), {"type": "text", "text": "the answer.", "index": 1}],
+        1,
+    )
+
+
+def _assistant_texts(messages) -> str:
+    return "\n".join(str(m.content) for m in messages if m.type in ("ai", "AIMessageChunk"))
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("provider", ["anthropic", "openrouter"])
+def test_the_model_is_never_sent_the_notice_the_user_was_shown(mode, provider, events):
+    config = _anthropic_config()
+    config.provider = provider
+    llm = _Capture([_dropping(2), AIMessage(content="second answer")])
+    node = create_agent_node(llm, "system prompt", config)
+    history = _history()
+    result = _run(node, f"reader-{provider}-{mode}", mode, history=history)
+
+    # The user is told, and the stored message keeps saying so.
+    stored = result["messages"][0]
+    assert "2 earlier reasoning blocks" in str(stored.content)
+
+    following = [*history, stored, HumanMessage(content="go on", id="h2")]
+    _run(node, f"reader-{provider}-{mode}", mode, history=following)
+    replayed = _assistant_texts(llm.requests[1])
+    assert "answer" in replayed
+    assert "reasoning" not in replayed
+    # Only the outgoing copy changed: the thread still shows the note.
+    assert "2 earlier reasoning blocks" in str(following[-2].content)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_notices_already_in_a_threads_history_are_not_replayed_either(mode, events):
+    # Threads that were refused before this change carry the note in stored
+    # messages, some merged into the answer's own text block.
+    notice = tb._prefix_drop_notice(34)
+    history = [
+        HumanMessage(content="first", id="h1"),
+        AIMessage(
+            content=[
+                _thinking("a"),
+                {"type": "text", "text": "Done."},
+                {"type": "text", "text": notice},
+            ],
+            id="a1",
+        ),
+        HumanMessage(content="second", id="h2"),
+        AIMessage(content=[_thinking("b"), {"type": "text", "text": f"All set.{notice}"}], id="a2"),
+        HumanMessage(content="third", id="h3"),
+    ]
+    llm = _Capture([AIMessage(content="ok")])
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    _run(node, f"legacy-{mode}", mode, history=history)
+
+    sent = [m.content for m in llm.requests[0] if m.type == "ai"]
+    assert sent == [
+        [_thinking("a"), {"type": "text", "text": "Done."}],
+        [_thinking("b"), {"type": "text", "text": "All set."}],
+    ]
+    assert notice in str(history[1].content) and notice in str(history[3].content)
+
+
+# --- review fixes for the notice removal (2026-11-25) -------------------------
+
+
+def test_only_a_trailing_notice_is_removed_and_nothing_else_is_touched():
+    notice = tb._prefix_drop_notice(2)
+    untouched = [
+        # Quoted with more text after it (a thread discussing this very note).
+        [{"type": "text", "text": f"{notice}\n\nThat is what the note said."}],
+        f"The note said: {notice} Odd, isn't it?",
+        # Similar words that are not the notice.
+        [{"type": "text", "text": "_Note: some reasoning could not be reused._"}],
+        [{"type": "text", "text": "no notice here  \n"}],
+        "",
+        None,
+    ]
+    for content in untouched:
+        result, changed = tb.without_notices(content)
+        assert result is content and changed == 0
+
+
+def test_a_reply_that_was_only_the_notice_is_replayed_as_the_empty_turn_it_was():
+    # A quiet completion after tool work stores no text; the notice attached to
+    # it must not become the one thing the model reads back.
+    notice = tb._prefix_drop_notice(3)
+    quiet_list = tb.with_notice(AIMessage(content=[]), notice).content
+    quiet_text = tb.with_notice(AIMessage(content=""), notice).content
+    assert quiet_list == [{"type": "text", "text": notice}] and quiet_text == notice
+    assert tb.without_notices(quiet_list) == ([], 1)
+    assert tb.without_notices(quiet_text) == ("", 1)
+    assert tb.without_notices([{"type": "text", "text": " \n"}, *quiet_list]) == ([], 1)
+
+
+@pytest.mark.parametrize("quiet", [[], ""], ids=["blocks", "string"])
+def test_a_quiet_completions_notice_never_reaches_the_wire(quiet, events):
+    notice = tb._prefix_drop_notice(3)
+    history = [
+        HumanMessage(content="pulse", id="h1"),
+        AIMessage(
+            content=[_thinking("a"), {"type": "tool_use", "id": "c1", "name": "x", "input": {}}],
+            tool_calls=[{"id": "c1", "name": "x", "args": {}}],
+            id="a1",
+        ),
+        ToolMessage(content="sent", tool_call_id="c1", id="t1"),
+        tb.with_notice(AIMessage(content=quiet, id="a2"), notice),
+        HumanMessage(content="next", id="h2"),
+    ]
+    assert notice in str(history[3].content)
+    llm = _Capture([AIMessage(content="ok")])
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    _run(node, "quiet", "sync", history=history)
+    replayed = llm.requests[0]
+
+    assert "reasoning" not in _assistant_texts(replayed)
+    # The real Anthropic wrapper turns that replay into a request with no trace
+    # of the note and no empty assistant message.
+    payload = _model()._get_request_payload([m for m in replayed if m.type != "system"])
+    assert "private reasoning" not in json.dumps(payload["messages"])
+    assert all(message["content"] for message in payload["messages"])
+    # Exactly the request the same turn makes when no note was ever attached.
+    plain = _Capture([AIMessage(content="ok")])
+    node = create_agent_node(plain, "system prompt", _anthropic_config())
+    untouched = [*history[:3], AIMessage(content=quiet, id="a2"), history[4]]
+    _run(node, "quiet-plain", "sync", history=untouched)
+    expected = _model()._get_request_payload([m for m in plain.requests[0] if m.type != "system"])
+    assert payload["messages"] == expected["messages"]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_the_replayed_copy_keeps_everything_but_the_notice(mode, events):
+    notice = tb._prefix_drop_notice(1)
+    stored = AIMessage(
+        content=[
+            _thinking("a"),
+            {"type": "text", "text": "Done."},
+            {"type": "text", "text": notice},
+        ],
+        id="a1",
+        response_metadata={"model_name": _OPUS, "id": "msg_1", "input_transformations": []},
+        additional_kwargs={"kept": True},
+    )
+    history = [HumanMessage(content="first", id="h1"), stored, HumanMessage(content="go", id="h2")]
+    llm = _Capture([AIMessage(content="ok")])
+    node = create_agent_node(llm, "system prompt", _anthropic_config())
+    _run(node, f"copy-{mode}", mode, history=history)
+    sent = [m for m in llm.requests[0] if m.type == "ai"][0]
+    assert sent is not stored
+    assert sent.content == [_thinking("a"), {"type": "text", "text": "Done."}]
+    assert (sent.id, sent.response_metadata, sent.additional_kwargs) == (
+        "a1",
+        stored.response_metadata,
+        {"kept": True},
+    )
+
+
+def test_a_long_run_of_whitespace_costs_nothing():
+    # A reply that degenerated into whitespace is stored and re-scanned on every
+    # request. A pattern that may start on whitespace takes minutes here.
+    import time
+
+    notice = tb._prefix_drop_notice(2)
+    cases = [
+        "answer" + "\n" * 300_000 + "end",
+        "answer" + " " * 300_000,
+        ("_Note: nearly" + " " * 3_000) * 100,
+        "answer" + "\n" * 300_000 + notice,
+    ]
+    started = time.perf_counter()
+    results = [tb.without_notices(text) for text in cases]
+    assert time.perf_counter() - started < 2.0
+    assert [changed for _, changed in results] == [0, 0, 0, 1]
+    assert results[3][0] == "answer"
+
+
+def test_a_normal_stream_stop_carries_no_stop_details():
+    from anthropic.types import RawMessageDeltaEvent
+
+    event = _as_the_sdk_parses(
+        RawMessageDeltaEvent,
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 5},
+        },
+    )
+    chunk, _ = _model()._make_message_chunk_from_anthropic_event(
+        event, stream_usage=True, coerce_content_to_string=False
+    )
+    assert chunk.response_metadata["stop_reason"] == "end_turn"
+    assert "stop_details" not in chunk.response_metadata
