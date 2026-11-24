@@ -33,12 +33,12 @@ up by the operator (``docs/chat-apps/security-bot.md``).
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
 import ipaddress
 import logging
 import re
 import time
-from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -53,6 +53,7 @@ from ..core.security_events import (
     SecuritySpool,
     batch_id,
     compose_prompt,
+    parse_time,
     select_batch,
     spool_root,
     utcnow,
@@ -104,6 +105,20 @@ BASELINE_CAP = 500
 BASELINE_ACTORS_CAP = 5000
 #: Burst counters tracked at once; past this, counters idle for a window go.
 BURST_KEYS_CAP = 5000
+#: How late a record may arrive and still count toward a burst: Entra
+#: publishes sign-ins minutes late, so arrival order is not event order.
+BURST_LATE_ALLOWANCE = timedelta(minutes=30)
+#: Records one counter keeps (at least this, else twice its threshold) and
+#: all counters keep; past the total, the stalest half of the counters go.
+BURST_RECORDS_MIN = 100
+BURST_RECORDS_TOTAL_CAP = 200_000
+#: Recent burst spans each counter remembers for its cooldown.
+BURST_SPANS_KEPT = 8
+#: Distinct values a burst line lists per field (error codes, IPs, hosts),
+#: and the characters the list may use (the line renders a value up to 160).
+BURST_LIST_CAP = 6
+BURST_LIST_CHARS = 110
+BURST_LIST_VALUE_CHARS = 48
 
 #: Non-interactive sign-in failures worth a line: attack-shaped Entra error
 #: codes (bad password, locked or malicious IP, disabled or unknown account,
@@ -269,8 +284,11 @@ class Enricher:
         self.baseline_path = baseline_path
         self.baseline: dict[str, Any] = {"started": None, "actors": {}}
         self._baseline_dirty = False
-        self._bursts: dict[tuple[str, str], deque[datetime]] = {}
-        self._burst_fired: dict[tuple[str, str], datetime] = {}
+        self._bursts: dict[tuple[str, str], _BurstWindow] = {}
+        self._burst_records = 0
+        #: The spans of the recent bursts raised per counter: no second one
+        #: within a window of any of them.
+        self._burst_fired: dict[tuple[str, str], list[tuple[datetime, datetime]]] = {}
         self.load_baseline()
 
     # -- inventory ---------------------------------------------------------
@@ -392,7 +410,7 @@ class Enricher:
 
         if allowlisted:
             return []
-        return self._bursts_for(event, actor)
+        return self._bursts_for(event, actor, now)
 
     def _tag_device(self, event: SecurityEvent) -> None:
         managed_hint = (event.detail.get("device_managed") or "").lower()
@@ -417,7 +435,7 @@ class Enricher:
         if encrypted is False:
             event.add_tag("not-encrypted")
 
-    def _bursts_for(self, event: SecurityEvent, actor: str) -> list[SecurityEvent]:
+    def _bursts_for(self, event: SecurityEvent, actor: str, now: datetime) -> list[SecurityEvent]:
         if not actor:
             return []
         if event.kind in DESTRUCTIVE_FILE_KINDS:
@@ -425,27 +443,55 @@ class Enricher:
                 event, actor, "destructive", self.config.burst_destructive_count,
                 BURST_DESTRUCTIVE_WINDOW,
                 "delete/rename/move file operations",
+                now,
             )
         if _is_failure(event) and ("login" in event.kind or event.source == "entra_signin"):
             return self._burst(
                 event, actor, "failed_login", self.config.burst_failed_login_count,
                 BURST_FAILED_LOGIN_WINDOW,
                 "failed sign-ins",
+                now,
             )
         return []
 
+    def forget(self, events: list[SecurityEvent]) -> None:
+        """Undo the burst counting of events whose spool write failed.
+
+        Counting happens before the write, and a counted record is never
+        counted again; without this, the retry (or the Graph re-read) of a
+        batch that failed to spool could never rebuild its burst. A burst
+        event in ``events`` fired in that batch, so its cooldown goes too.
+        """
+        for event in events:
+            actor = normalize_account(event.actor)
+            if event.source == "collector" and event.kind.startswith("burst_"):
+                spans = self._burst_fired.get((actor, event.kind[len("burst_"):]))
+                first = parse_time(event.detail.get("first"))
+                if spans and first is not None and (first, event.event_time) in spans:
+                    spans.remove((first, event.event_time))
+                continue
+            for name in ("destructive", "failed_login"):
+                win = self._bursts.get((actor, name))
+                if win is not None:
+                    self._burst_records -= win.remove(event.dedupe_key)
+
+    def _drop_burst_key(self, key: tuple[str, str]) -> None:
+        win = self._bursts.pop(key, None)
+        if win is not None:
+            self._burst_records -= len(win.keys)
+        self._burst_fired.pop(key, None)
+
     def _prune_bursts(self, now: datetime) -> None:
-        """Forget burst counters idle for longer than the widest window; if
-        that is not enough (a flood of distinct accounts), the stalest half."""
-        horizon = now - max(BURST_DESTRUCTIVE_WINDOW, BURST_FAILED_LOGIN_WINDOW)
-        for key in [k for k, times in self._bursts.items() if not times or times[-1] < horizon]:
-            self._bursts.pop(key, None)
-            self._burst_fired.pop(key, None)
-        if len(self._bursts) >= BURST_KEYS_CAP:
-            by_age = sorted(self._bursts, key=lambda k: self._bursts[k][-1])
-            for key in by_age[: len(by_age) // 2]:
-                self._bursts.pop(key, None)
-                self._burst_fired.pop(key, None)
+        """Forget burst counters with nothing recent enough to count; if that
+        is not enough (a flood of distinct accounts, or of records), the
+        stalest half."""
+        horizon = now - max(BURST_DESTRUCTIVE_WINDOW, BURST_FAILED_LOGIN_WINDOW) - BURST_LATE_ALLOWANCE
+        for key in [k for k, win in self._bursts.items() if not win.times or win.times[-1] < horizon]:
+            self._drop_burst_key(key)
+        if len(self._bursts) >= BURST_KEYS_CAP or self._burst_records > BURST_RECORDS_TOTAL_CAP:
+            by_age = sorted(self._bursts, key=lambda k: self._bursts[k].times[-1])
+            for key in by_age[: max(1, len(by_age) // 2)]:
+                self._drop_burst_key(key)
 
     def _burst(
         self,
@@ -455,37 +501,190 @@ class Enricher:
         threshold: int,
         window: timedelta,
         what: str,
+        now: datetime,
     ) -> list[SecurityEvent]:
         if threshold <= 0:
             return []
         key = (actor, name)
-        if key not in self._bursts and len(self._bursts) >= BURST_KEYS_CAP:
-            self._prune_bursts(event.event_time)
-        times = self._bursts.setdefault(key, deque())
-        times.append(event.event_time)
-        while times and event.event_time - times[0] > window:
-            times.popleft()
-        if len(times) < threshold:
+        if (key not in self._bursts and len(self._bursts) >= BURST_KEYS_CAP) or (
+            self._burst_records >= BURST_RECORDS_TOTAL_CAP
+        ):
+            self._prune_bursts(now)
+        win = self._bursts.setdefault(key, _BurstWindow())
+        # Never later than the wall clock: syslog timestamps are the sender's,
+        # and a forged future date must not sit outside every window forever.
+        when = min(event.event_time, now)
+        # The horizon trails this counter's newest record, not the wall clock,
+        # so a backlog caught up after an outage (in time order) still counts.
+        newest = max(when, win.times[-1]) if win.times else when
+        horizon = newest - window - BURST_LATE_ALLOWANCE
+        self._burst_records -= win.drop_before(horizon)
+        if when < horizon:
+            return []  # too late to count
+        record = _BurstRecord(when, event.host, event.ip, event.detail.get("error_code", ""))
+        if not win.add(event.dedupe_key, record):
+            # Already counted: the Graph overlap re-reads the last minutes on
+            # every pass, and enrichment sees a record before the spool's
+            # dedupe drops the repeat.
             return []
-        fired = self._burst_fired.get(key)
-        if fired is not None and event.event_time - fired < window:
+        self._burst_records += 1
+        self._burst_records -= win.drop_oldest(max(BURST_RECORDS_MIN, 2 * threshold))
+        # Every recent span is checked, not just the last one raised: a late
+        # batch can raise an OLDER burst after a live one, and must not
+        # reopen the live one's cooldown.
+        spans = [s for s in self._burst_fired.get(key, []) if s[1] >= horizon]
+        if any(start - window <= when <= end + window for start, end in spans):
+            return []  # part of (or within a window of) a burst already raised
+        first, last = win.densest(when, window)
+        if last - first + 1 < threshold:
             return []
-        self._burst_fired[key] = event.event_time
+        spans.append((win.times[first], win.times[last]))
+        self._burst_fired[key] = spans[-BURST_SPANS_KEPT:]
         event.add_tag("burst")
+        records = [win.records[k] for k in win.keys[first : last + 1]]
+        detail = {"threshold": str(threshold), "first": win.times[first].isoformat()}
+        # A value every record shares renders as the line's own host=/ip=.
+        # Otherwise the values are listed with a count of the records that
+        # carry none, so one record from a known device cannot vouch for
+        # the rest.
+        host = _shared(records, "host", "hosts", detail)
+        ip = _shared(records, "ip", "ips", detail)
+        codes = _distinct(r.error_code for r in records)
+        if codes:
+            unknown = sum(1 for r in records if not r.error_code.strip())
+            detail["error_codes"] = _listing(codes, unknown=unknown)
         minutes = int(window.total_seconds() // 60)
         burst = SecurityEvent(
             source="collector",
             kind=f"burst_{name}",
-            event_time=event.event_time,
+            event_time=win.times[last],
             actor=event.actor,
-            host=event.host,
-            ip=event.ip,
+            host=host,
+            ip=ip,
             priority=PRIORITY_HIGH,
-            summary=f"{len(times)} {what} by {event.actor} within {minutes} minutes",
-            detail={"threshold": str(threshold), "first": times[0].isoformat()},
+            summary=f"{len(records)} {what} by {event.actor} within {minutes} minutes",
+            detail=detail,
         )
         burst.add_tag("burst")
         return [burst]
+
+
+@dataclass(frozen=True, slots=True)
+class _BurstRecord:
+    event_time: datetime
+    host: str
+    ip: str
+    error_code: str
+
+
+class _BurstWindow:
+    """The DISTINCT records of one burst counter, in event-time order.
+
+    Keyed by the event's dedupe key, so a record delivered again is counted
+    once. Kept in time order rather than arrival order, because arrival order
+    is not time order here: Entra publishes sign-ins minutes late while NAS
+    lines for the same account arrive live, and a gap-filling Graph pass
+    delivers older records after newer ones. A burst is any window-long run
+    of records, so a late record still completes one.
+    """
+
+    __slots__ = ("times", "keys", "records")
+
+    def __init__(self) -> None:
+        self.times: list[datetime] = []
+        self.keys: list[str] = []
+        self.records: dict[str, _BurstRecord] = {}
+
+    def add(self, key: str, record: _BurstRecord) -> bool:
+        """Insert ``record``; False when ``key`` is already counted."""
+        if key in self.records:
+            return False
+        index = bisect.bisect_right(self.times, record.event_time)
+        self.times.insert(index, record.event_time)
+        self.keys.insert(index, key)
+        self.records[key] = record
+        return True
+
+    def remove(self, key: str) -> int:
+        record = self.records.pop(key, None)
+        if record is None:
+            return 0
+        lo = bisect.bisect_left(self.times, record.event_time)
+        hi = bisect.bisect_right(self.times, record.event_time)
+        for index in range(lo, hi):
+            if self.keys[index] == key:
+                del self.times[index]
+                del self.keys[index]
+                return 1
+        return 0
+
+    def _drop_first(self, count: int) -> int:
+        for key in self.keys[:count]:
+            self.records.pop(key, None)
+        del self.times[:count]
+        del self.keys[:count]
+        return count
+
+    def drop_before(self, horizon: datetime) -> int:
+        """Forget records older than ``horizon``; returns how many went."""
+        return self._drop_first(bisect.bisect_left(self.times, horizon))
+
+    def drop_oldest(self, keep: int) -> int:
+        """Keep at most ``keep`` records, the newest; returns how many went."""
+        return self._drop_first(max(0, len(self.keys) - keep))
+
+    def densest(self, when: datetime, window: timedelta) -> tuple[int, int]:
+        """Index bounds of the window-long run of records that contains
+        ``when`` and holds the most records."""
+        best = (0, -1)
+        start = bisect.bisect_left(self.times, when - window)
+        index = start
+        while index < len(self.times) and self.times[index] <= when:
+            last = bisect.bisect_right(self.times, self.times[index] + window) - 1
+            if last - index > best[1] - best[0]:
+                best = (index, last)
+            index += 1
+        return best
+
+
+def _distinct(values: Any) -> list[str]:
+    """Non-empty values, first spelling of each kept, compared case-insensitively."""
+    seen: dict[str, str] = {}
+    for value in values:
+        value = (value or "").strip()
+        if value and value.lower() not in seen:
+            seen[value.lower()] = value
+    return sorted(seen.values(), key=str.lower)
+
+
+def _listing(values: list[str], *, unknown: int = 0) -> str:
+    """``a, b +3 more, unknown x2``: bounded in count and in characters (each
+    value too, so one long hostile name cannot push the counts off the line)."""
+    shown: list[str] = []
+    for value in values[:BURST_LIST_CAP]:
+        if len(value) > BURST_LIST_VALUE_CHARS:
+            value = value[: BURST_LIST_VALUE_CHARS - 3] + "..."
+        if shown and len(", ".join([*shown, value])) > BURST_LIST_CHARS:
+            break
+        shown.append(value)
+    text = ", ".join(shown)
+    if len(values) > len(shown):
+        text += f" +{len(values) - len(shown)} more"
+    if unknown:
+        text += f", unknown x{unknown}"
+    return text
+
+
+def _shared(records: list[_BurstRecord], field_name: str, list_key: str, detail: dict[str, str]) -> str:
+    """The value every record carries for ``field_name``, else ``""`` with the
+    distinct values (and how many records had none) under ``list_key``."""
+    values = _distinct(getattr(r, field_name) for r in records)
+    unknown = sum(1 for r in records if not getattr(r, field_name).strip())
+    if len(values) == 1 and not unknown:
+        return values[0]
+    if values:
+        detail[list_key] = _listing(values, unknown=unknown)
+    return ""
 
 
 # ── Graph polling (through the API) ─────────────────────────────────────────
@@ -886,6 +1085,7 @@ class SecurityLogBot:
         try:
             accepted = self.spool.append(enriched)
         except Exception:
+            self.enricher.forget([*events, *enriched])
             for key in kept_keys:
                 self._kept_unwritten[key] = None
             overflow = len(self._kept_unwritten) - INBOX_RETRY_CAP

@@ -257,10 +257,47 @@ def _stamp(moment: datetime, now: datetime) -> str:
     return moment.strftime("%m-%d %H:%M:%S")
 
 
+def _word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _mentions(text: str, value: str) -> bool:
+    """``value`` appears in ``text`` as a whole token (``10.0.0.1`` is not in
+    ``10.0.0.12``), case-insensitively. Plain scanning, not a regex: this runs
+    per pending event inside batch selection, with values a regex cache would
+    keep missing."""
+    text, value = text.lower(), value.lower()
+    start = text.find(value)
+    while start != -1:
+        before = text[start - 1] if start else ""
+        after = text[start + len(value) : start + len(value) + 2]
+        joined_before = bool(before) and (_word_char(before) or before in ".:-")
+        joined_after = bool(after) and (
+            _word_char(after[0])
+            or after[0] in ":-"
+            or (after[0] == "." and len(after) > 1 and _word_char(after[1]))
+        )
+        if not joined_before and not joined_after:
+            return True
+        start = text.find(value, start + 1)
+    return False
+
+
 def _event_text(event: SecurityEvent) -> str:
-    """The untrusted body of one line: the summary plus detail pairs."""
-    text = flatten(event.summary, _SUMMARY_CAP) or flatten(event.kind)
+    """The untrusted body of one line: the summary, then the client host and
+    IP unless the summary already shows them, then the detail pairs.
+
+    Host and IP are what triage keys a verdict on (a known device, a known
+    address), so a line never hides them behind a summary that omits them.
+    """
+    summary = flatten(event.summary, _SUMMARY_CAP)
+    text = summary or flatten(event.kind)
     extras = [
+        f"{name}={flatten(value, _DETAIL_VALUE_CAP)}"
+        for name, value in (("host", event.host), ("ip", event.ip))
+        if flatten(value) and not _mentions(summary, flatten(value))
+    ]
+    extras += [
         f"{flatten(k, 40)}={flatten(v, _DETAIL_VALUE_CAP)}"
         for k, v in event.detail.items()
         if k != "reporter"

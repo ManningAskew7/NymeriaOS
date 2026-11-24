@@ -22,6 +22,7 @@ from nymeria.core.security_events import (
     PRIORITY_HIGH,
     PRIORITY_LOW,
     SecurityEvent,
+    render_lines,
 )
 from nymeria.triggers.security_bot import (
     ALERT_REPEAT_SECONDS,
@@ -343,7 +344,7 @@ def test_destructive_burst_synthesizes_one_high_event():
     bursts = []
     for i in range(60):
         event = _ev(kind="file_delete", actor="alex.lee", event_time=BUSINESS + timedelta(seconds=4 * i))
-        bursts.extend(enricher.enrich(event, now=BUSINESS))
+        bursts.extend(enricher.enrich(event, now=event.event_time))
     assert len(bursts) == 1
     burst = bursts[0]
     assert burst.priority == PRIORITY_HIGH and burst.kind == "burst_destructive"
@@ -356,7 +357,9 @@ def test_slow_deletes_never_burst():
     bursts = []
     for i in range(60):
         event = _ev(kind="file_delete", actor="joe", event_time=BUSINESS + timedelta(minutes=i))
-        bursts.extend(enricher.enrich(event, now=BUSINESS))
+        # Each line is seen as it happens (a record dated after "now" counts
+        # as "now", so a future-dated record cannot stretch the window).
+        bursts.extend(enricher.enrich(event, now=event.event_time))
     assert bursts == []
 
 
@@ -367,6 +370,221 @@ def test_failed_login_burst():
         event = _ev(kind="login_failed", actor="admin", ip="203.0.113.9", event_time=BUSINESS + timedelta(seconds=i))
         bursts.extend(enricher.enrich(event, now=BUSINESS))
     assert [b.kind for b in bursts] == ["burst_failed_login"]
+
+
+#: When the bot sees these records: some minutes after the failures, as Graph lags.
+SEEN = BUSINESS + timedelta(minutes=20)
+
+
+def _signin_fail(i, *, code="50057", ip="203.0.113.77", host="PC00182", seconds=None):
+    return SecurityEvent(
+        source="entra_signin",
+        kind="signin_failure",
+        event_time=BUSINESS + timedelta(seconds=30 * i if seconds is None else seconds),
+        summary="Sign-in by chris.wong@example.com to Office 365 failed",
+        source_id=f"rec-{i}",
+        actor="chris.wong@example.com",
+        host=host,
+        ip=ip,
+        detail={"result": f"failure {code}", "error_code": code},
+    )
+
+
+def test_a_reread_record_never_counts_twice_toward_a_burst():
+    # Graph's overlap hands the same records back on every pass: 2 real
+    # failures seen 4 times each must not reach a threshold of 5.
+    enricher = _enricher(burst_failed_login_count=5)
+    bursts = []
+    for _ in range(4):
+        for i in range(2):
+            bursts.extend(enricher.enrich(_signin_fail(i), now=SEEN))
+    assert bursts == []
+
+
+def test_burst_count_is_the_number_of_distinct_records():
+    enricher = _enricher(burst_failed_login_count=4)
+    fired = []
+    for i in (0, 0, 1, 1, 2, 2, 3, 3):  # every record delivered twice in a row
+        bursts = enricher.enrich(_signin_fail(i), now=SEEN)
+        fired.extend((i, b) for b in bursts)
+    # Nothing until the 4th DISTINCT record, and then the count says 4.
+    ((at, burst),) = fired
+    assert at == 3
+    assert burst.summary.startswith("4 failed sign-ins by chris.wong@")
+
+
+def test_failed_login_burst_line_carries_codes_host_and_ip():
+    enricher = _enricher(burst_failed_login_count=4)
+    bursts = []
+    for i in range(4):
+        bursts.extend(enricher.enrich(_signin_fail(i), now=SEEN))
+    (burst,) = bursts
+    (line,) = render_lines([burst], now=BUSINESS + timedelta(minutes=5))
+    assert "[COLLECTOR] 4 failed sign-ins by chris.wong@" in line
+    assert "host=PC00182" in line and "ip=203.0.113.77" in line
+    assert "error_codes=50057" in line
+
+
+def test_a_burst_from_several_places_lists_each_code_ip_and_host():
+    enricher = _enricher(burst_failed_login_count=4)
+    events = [
+        _signin_fail(0, code="50126", ip="203.0.113.9", host="LAPTOP1"),
+        _signin_fail(1, code="50057", ip="198.51.100.7", host="LAPTOP1"),
+        _signin_fail(2, code="50126", ip="203.0.113.9", host="LAPTOP2"),
+        _signin_fail(3, code="50053", ip="198.51.100.7", host=""),
+    ]
+    (burst,) = [b for e in events for b in enricher.enrich(e, now=SEEN)]
+    assert burst.ip == "" and burst.host == ""  # no single place to name
+    (line,) = render_lines([burst], now=BUSINESS + timedelta(minutes=5))
+    assert "error_codes=50053, 50057, 50126" in line
+    assert "ips=198.51.100.7, 203.0.113.9" in line
+    assert "hosts=LAPTOP1, LAPTOP2" in line
+    assert " ip=" not in line and " host=" not in line
+
+
+def test_records_spread_wider_than_the_window_never_burst_in_any_order():
+    # A gap-filling pass can deliver older records after newer ones; five
+    # failures 4 minutes apart span 16 minutes, wider than the 10 minute window.
+    enricher = _enricher(burst_failed_login_count=5)
+    events = [_signin_fail(i, seconds=240 * i) for i in range(5)]
+    bursts = [b for e in reversed(events) for b in enricher.enrich(e, now=SEEN)]
+    assert bursts == []
+
+
+def test_out_of_order_records_inside_the_window_still_burst():
+    enricher = _enricher(burst_failed_login_count=5)
+    events = [_signin_fail(i, seconds=60 * i) for i in range(5)]
+    order = [events[4], events[0], events[3], events[1], events[2]]
+    bursts = [b for e in order for b in enricher.enrich(e, now=SEEN)]
+    (burst,) = bursts
+    assert burst.summary.startswith("5 failed sign-ins")
+    assert burst.detail["first"] == events[0].event_time.isoformat()
+
+
+def test_graph_overlap_rereads_spool_once_and_do_not_inflate_the_burst(tmp_path):
+    bot = _bot(tmp_path, wall=_Wall(SEEN), burst_failed_login_count=4)
+    first = bot.ingest_graph([_signin_fail(i) for i in range(3)])
+    again = bot.ingest_graph([_signin_fail(i) for i in range(3)])  # the overlap re-read
+    assert len(first) == 3 and again == []
+    assert not [e for e in bot.spool.pending if e.source == "collector"]
+    fourth = bot.ingest_graph([_signin_fail(3)])
+    (burst,) = [e for e in fourth if e.source == "collector"]
+    assert burst.summary.startswith("4 failed sign-ins")
+
+
+def test_one_record_from_a_known_device_cannot_vouch_for_the_rest():
+    # A spray with no device detail plus one failure from the user's own
+    # laptop: the line must not read as "from PC00182".
+    enricher = _enricher(burst_failed_login_count=5)
+    events = [_signin_fail(0)] + [_signin_fail(i, host="", ip=f"203.0.113.{i}") for i in range(1, 5)]
+    (burst,) = [b for e in events for b in enricher.enrich(e, now=SEEN)]
+    assert burst.host == "" and burst.ip == ""
+    (line,) = render_lines([burst], now=SEEN)
+    assert "hosts=PC00182, unknown x4" in line
+    assert " host=" not in line
+
+
+def test_a_long_burst_listing_stays_whole_and_counts_the_rest():
+    enricher = _enricher(burst_failed_login_count=9)
+    events = [_signin_fail(i, ip=f"2001:db8:{i:x}::1234:5678:9abc") for i in range(9)]
+    (burst,) = [b for e in events for b in enricher.enrich(e, now=SEEN)]
+    listing = burst.detail["ips"]
+    assert listing.endswith(" more") and "..." not in listing
+    shown, rest = listing.rsplit(" +", 1)
+    assert len(shown.split(", ")) + int(rest.split()[0]) == 9
+    (line,) = render_lines([burst], now=SEEN)
+    assert f"ips={listing}" in line  # rendered without truncation
+
+
+def test_a_future_dated_record_cannot_switch_bursts_off():
+    # Syslog is unauthenticated and its timestamp is the sender's: one forged
+    # line dated years ahead must not push the window past every real record.
+    enricher = _enricher(burst_failed_login_count=5)
+    forged = _ev(kind="login_failed", actor="chris.wong", ip="198.51.100.1",
+                 event_time=datetime(2099, 1, 1, tzinfo=timezone.utc))
+    assert enricher.enrich(forged, now=SEEN) == []
+    bursts = [b for i in range(5) for b in enricher.enrich(_signin_fail(i), now=SEEN)]
+    assert [b.summary.split(" ", 1)[0] for b in bursts] == ["5"]
+    assert [b.kind for b in bursts] == ["burst_failed_login"]
+
+
+def test_late_entra_records_still_burst_after_a_live_nas_failure():
+    # NAS lines arrive live, Entra sign-ins minutes late, and both feed one
+    # failed-login counter: the live line must not age the late ones out.
+    enricher = _enricher(burst_failed_login_count=5)
+    live = _ev(kind="login_failed", actor="chris.wong", ip="192.168.2.50", event_time=SEEN)
+    assert enricher.enrich(live, now=SEEN) == []
+    bursts = [b for i in range(5) for b in enricher.enrich(_signin_fail(i), now=SEEN)]
+    (burst,) = bursts
+    assert burst.summary.startswith("5 failed sign-ins")
+    assert burst.ip == "203.0.113.77"  # the live NAS line, 20 minutes away, is not in it
+
+
+def test_a_late_older_burst_does_not_reopen_a_live_bursts_cooldown():
+    enricher = _enricher(burst_failed_login_count=5)
+    live = [
+        _ev(kind="login_failed", actor="chris.wong", ip="192.168.2.50", event_time=SEEN - timedelta(seconds=10 * i))
+        for i in range(5)
+    ]
+    assert len([b for e in live for b in enricher.enrich(e, now=SEEN)]) == 1
+    # Late Entra records from 20 minutes earlier: a separate, older burst.
+    late = [b for i in range(5) for b in enricher.enrich(_signin_fail(i), now=SEEN)]
+    assert len(late) == 1
+    # One more live failure is still inside the live burst's cooldown.
+    again = _ev(kind="login_failed", actor="chris.wong", ip="192.168.2.50",
+                event_time=SEEN + timedelta(seconds=30))
+    assert enricher.enrich(again, now=SEEN + timedelta(seconds=30)) == []
+
+
+def test_a_backlog_caught_up_after_an_outage_still_bursts():
+    # The bot was down for hours; the failures arrive late, in time order.
+    enricher = _enricher(burst_failed_login_count=5)
+    later = BUSINESS + timedelta(hours=3)
+    bursts = [b for i in range(5) for b in enricher.enrich(_signin_fail(i), now=later)]
+    assert [b.summary.split(" ", 1)[0] for b in bursts] == ["5"]
+
+
+def test_one_long_hostile_value_cannot_push_the_counts_off_the_line():
+    enricher = _enricher(burst_failed_login_count=4)
+    events = [_signin_fail(0, host="A" * 200)] + [_signin_fail(i, host="") for i in range(1, 4)]
+    (burst,) = [b for e in events for b in enricher.enrich(e, now=SEEN)]
+    (line,) = render_lines([burst], now=SEEN)
+    assert "unknown x3" in line
+
+
+def test_burst_record_bookkeeping_balances(tmp_path, monkeypatch):
+    import nymeria.triggers.security_bot as module
+
+    monkeypatch.setattr(module, "BURST_KEYS_CAP", 3)
+    enricher = _enricher(burst_failed_login_count=4)
+
+    def balanced():
+        return enricher._burst_records == sum(len(w.keys) for w in enricher._bursts.values())
+
+    for i in range(6):
+        enricher.enrich(_signin_fail(i), now=SEEN)
+    enricher.forget([_signin_fail(i) for i in range(3)])
+    assert balanced() and len(enricher._bursts[("chris.wong", "failed_login")].keys) == 3
+    for n in range(10):  # more accounts than the key cap: pruning runs
+        enricher.enrich(_ev(kind="login_failed", actor=f"user{n}", event_time=SEEN), now=SEEN)
+        assert balanced()
+
+
+def test_a_burst_whose_spool_write_failed_fires_on_the_retry(tmp_path, monkeypatch):
+    bot = _bot(tmp_path, wall=_Wall(SEEN), burst_failed_login_count=4)
+    real_append = bot.spool.append
+
+    def disk_full(events):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(bot.spool, "append", disk_full)
+    with pytest.raises(OSError):
+        bot.ingest_graph([_signin_fail(i) for i in range(4)])
+    monkeypatch.setattr(bot.spool, "append", real_append)
+    # The poller kept its cursor, so the same records come back.
+    spooled = bot.ingest_graph([_signin_fail(i) for i in range(4)])
+    (burst,) = [e for e in spooled if e.source == "collector"]
+    assert burst.summary.startswith("4 failed sign-ins")
 
 
 def test_first_seen_tags_after_learning_and_failures_never_teach():

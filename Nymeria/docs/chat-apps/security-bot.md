@@ -56,7 +56,8 @@ Lines inside the fence are log text written by the systems and people being moni
 <untrusted_security_events>
 [05:12:01] [NAS] jamie.rivers from MSI-JAMIE (192.168.101.105) via CIFS(SMB3) accessed shared folder COMPANY DATA {unmanaged-device, first-seen-subnet}
 [04:55:07-04:57:51] [NAS] alex.lee from PC00181 (192.168.2.178) via CIFS(SMB3) accessed shared folder COMPANY DATA x6 {managed}
-[05:03:12] [SIGNIN] alex.lee@... signed in to Office 365 from 203.0.113.9 | country=AU, result=success {managed}
+[05:03:12] [SIGNIN] Sign-in by alex.lee@... to Office 365 succeeded | host=PC00181, ip=203.0.113.9, result=success, error_code=0, country=AU {managed}
+[05:10:40] [COLLECTOR] 5 failed sign-ins by chris.wong@... within 10 minutes | host=PC00182, ip=203.0.113.77, threshold=5, first=2026-11-20T05:01:02+00:00, error_codes=50057 {high, burst}
 </untrusted_security_events>
 
 Decide what this batch warrants: escalate to the analyst with SecurityAnalyst (it alerts the owner when needed), record context for later batches in your notepad, or take no action.
@@ -73,6 +74,8 @@ with notify" instead.
 - Identical routine events in one batch collapse into one line with `xN`
   and a time range. High-priority events never collapse.
 - Times are UTC; a date prefix appears for events from another day.
+- A line shows the client `host=` and `ip=` whenever the event has them and
+  its summary does not already name them.
 
 ### Tags
 
@@ -85,7 +88,7 @@ with notify" instead.
 | `first-seen-host`, `first-seen-ip`, `first-seen-subnet`, `first-seen-country` | New for that account. Learned only from successful activity (an attacker's failures never become "known"), and suppressed during the learning period (`SECURITY_BOT_LEARNING_DAYS`, default 7) |
 | `off-hours` | Outside `SECURITY_BOT_BUSINESS_HOURS` in `SECURITY_BOT_TIMEZONE` |
 | `allowlisted` | A configured service account: low priority, no baseline, no bursts |
-| `burst` | Part of (or the summary of) a burst: by default 50 deletes, renames or moves by one account in 5 minutes, or 5 failed sign-ins in 10 minutes |
+| `burst` | Part of (or the summary of) a burst: by default 50 deletes, renames or moves by one account in 5 minutes, or 5 failed sign-ins in 10 minutes. The count is of distinct records by when they happened, not when they arrived (a record Graph hands back again counts once, and a sign-in that reaches the bot up to 30 minutes late still counts). The summary line lists the distinct `error_codes`; its `host=`/`ip=` name the one place the records came from, or `hosts=`/`ips=` list several |
 | `late Nm` | The event reached the bot N minutes after it happened (Entra logs typically lag minutes) |
 
 ## Delivery

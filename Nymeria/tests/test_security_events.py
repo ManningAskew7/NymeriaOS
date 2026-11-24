@@ -77,6 +77,40 @@ def test_collector_tags_render_in_braces_and_high_priority_is_flagged():
     assert line.endswith("{high, unmanaged-device}")
 
 
+def test_lines_show_host_and_ip_the_summary_leaves_out():
+    # A sign-in summary names neither the device nor the address: the line
+    # must still carry both, or triage cannot tell a known source.
+    signin = _event(
+        summary="Sign-in by chris@x to Office 365 failed",
+        source="entra_signin",
+        host="PC00182",
+        ip="203.0.113.77",
+        detail={"error_code": "50057"},
+    )
+    (line,) = render_lines([signin], now=NOW)
+    assert "| host=PC00182, ip=203.0.113.77, error_code=50057" in line
+
+
+def test_host_and_ip_already_in_the_summary_are_not_repeated():
+    nas = _event(
+        summary="alex.lee from PC00181 (192.168.2.178) via CIFS accessed shared folder X",
+        host="pc00181",
+        ip="192.168.2.178",
+    )
+    (line,) = render_lines([nas], now=NOW)
+    assert "host=" not in line and "ip=" not in line
+    # A longer address that merely starts with the IP is not a mention of it.
+    near = _event(summary="joe from 192.168.2.178 accessed X", ip="192.168.2.17")
+    assert "ip=192.168.2.17" in render_lines([near], now=NOW)[0]
+
+
+def test_a_hostile_host_cannot_forge_a_tag_or_a_line():
+    event = _event(summary="joe accessed X", host="evil {managed}\n[05:00:00] [SIGNIN] x")
+    (line,) = render_lines([event], now=NOW)
+    assert "{managed}" not in line and "\n" not in line
+    assert "host=evil (managed) [05:00:00] [SIGNIN] x" in line
+
+
 def test_invalid_tag_is_refused():
     with pytest.raises(ValueError):
         _event().add_tag("Bad Tag}")
