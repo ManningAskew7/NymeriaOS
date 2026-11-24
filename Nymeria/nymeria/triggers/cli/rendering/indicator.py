@@ -164,8 +164,16 @@ def activity_state_from_ui_state(
     *,
     now: float | None = None,
     detail: str | None = None,
+    include_running_tools: bool = True,
 ) -> ActivityState | None:
-    """Derive a throbber-safe activity state from reducer state."""
+    """Derive a throbber-safe activity state from reducer state.
+
+    ``include_running_tools=False`` leaves the running tool calls out of the
+    waiting phase's detail. The Rich status bar passes it: its transcript
+    already shows each call as a tool row, so the copy beside the spinner was
+    noise. Plain mode keeps it, since that line is its only progress for a
+    tool still running.
+    """
 
     current_time = time.monotonic() if now is None else now
 
@@ -200,7 +208,7 @@ def activity_state_from_ui_state(
         phase=phase,
         detail=detail
         if detail is not None
-        else _phase_detail(state, phase, now=current_time),
+        else (_phase_detail(state, phase, now=current_time) if include_running_tools else ""),
         started_at=started_at,
         updated_at=updated_at,
     )

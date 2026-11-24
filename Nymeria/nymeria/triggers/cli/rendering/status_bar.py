@@ -332,7 +332,9 @@ class StatusBarRenderer:
         busy: bool = False,
     ) -> str:
         current_time = time.monotonic() if now is None else now
-        activity = activity_state_from_ui_state(state, now=current_time)
+        activity = activity_state_from_ui_state(
+            state, now=current_time, include_running_tools=False
+        )
         if activity is None:
             return PHASE_LABELS["processing"] if busy else "Ready"
 

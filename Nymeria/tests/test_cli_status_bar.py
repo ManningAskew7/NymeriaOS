@@ -172,9 +172,10 @@ def test_waiting_and_processing_results_labels_match_activity_indicator() -> Non
 
     waiting = renderer.render_text(state, capabilities=caps, now=1.2)
     assert "Waiting..." in waiting
-    # The running-tool detail mirrors the transcript tool row: name, args
-    # preview, and a whole-second elapsed clock.
-    assert 'search_memory(query=private) 0s' in waiting
+    # The transcript already shows the call as a tool row, so the status bar
+    # does not repeat its name or args beside the spinner.
+    assert "search_memory" not in waiting
+    assert "private" not in waiting
 
     state = reduce_stream_event(
         state,
@@ -189,6 +190,21 @@ def test_waiting_and_processing_results_labels_match_activity_indicator() -> Non
 
     results = renderer.render_text(state, capabilities=caps, now=1.4)
     assert "Processing results..." in results
+
+
+def test_queued_status_keeps_the_thread_lock_holder() -> None:
+    # Only the running-tool copy left the status bar; a queued turn still says
+    # who holds the thread, which nothing else on screen shows.
+    renderer = StatusBarRenderer()
+    caps = FakeTerminalCapabilities(supports_unicode=False, width=120)
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(state, {"type": "queued", "holder": "worker-1"}, now=1.1)
+
+    text = renderer.render_text(state, capabilities=caps, now=1.2)
+
+    assert "Waiting..." in text
+    assert "thread lock: worker-1" in text
 
 
 def test_status_notice_uses_ttl_and_prefixes_warning_or_error() -> None:
