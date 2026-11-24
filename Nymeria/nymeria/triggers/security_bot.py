@@ -53,6 +53,7 @@ from ..core.security_events import (
     SecuritySpool,
     batch_id,
     compose_prompt,
+    is_noise,
     parse_time,
     select_batch,
     spool_root,
@@ -187,8 +188,8 @@ class SecurityBotConfig:
     analyst_tool: str = "SecurityAnalyst"
     pulse_interval: int = 60
     alert_cooldown_seconds: int = 30
-    max_lines: int = 150
-    max_events: int = 2000
+    max_lines: int = 500
+    max_events: int = 10000
     syslog_tcp_port: int = 5514
     syslog_udp_port: int = 0
     syslog_allowed_senders: str = ""
@@ -1153,6 +1154,15 @@ class SecurityLogBot:
             if not batch:
                 self._next_pulse = now + self.config.pulse_interval
                 return "empty"
+            if not early and all(is_noise(e) for e in batch):
+                # Nothing in it would render: no turn spent on an empty fence.
+                # The events are spooled; they count as delivered.
+                self.spool.commit(batch[-1].seq)
+                backlog = len(self.spool.pending)
+                self._next_pulse = now + (
+                    DRAIN_SECONDS if 0 < backlog <= DRAIN_BACKLOG_LIMIT else self.config.pulse_interval
+                )
+                return "empty"
             if kind == "alert" and not any(e.priority == PRIORITY_HIGH for e in batch):
                 kind = "pulse"
             batch_key = batch_id(batch)
@@ -1524,6 +1534,7 @@ def build_config(settings: Any) -> SecurityBotConfig:
         pulse_interval=settings.security_bot_pulse_interval,
         alert_cooldown_seconds=settings.security_bot_alert_cooldown_seconds,
         max_lines=settings.security_bot_max_lines,
+        max_events=settings.security_bot_max_events,
         syslog_tcp_port=settings.security_bot_syslog_tcp_port,
         syslog_udp_port=settings.security_bot_syslog_udp_port,
         syslog_allowed_senders=settings.security_bot_syslog_allowed_senders or "",

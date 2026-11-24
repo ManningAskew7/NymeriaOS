@@ -378,6 +378,7 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "security_bot_pulse_interval",
         "security_bot_alert_cooldown_seconds",
         "security_bot_max_lines",
+        "security_bot_max_events",
         "security_bot_syslog_tcp_port",
         "security_bot_syslog_udp_port",
         "security_bot_syslog_allowed_senders",

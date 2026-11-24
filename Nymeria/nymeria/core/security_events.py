@@ -307,19 +307,107 @@ def _event_text(event: SecurityEvent) -> str:
     return text
 
 
-def _line_tags(event: SecurityEvent, late_after: timedelta) -> list[str]:
+def _lag(event: SecurityEvent) -> timedelta:
+    if event.received_time is None:
+        return timedelta(0)
+    return event.received_time - event.event_time
+
+
+def _line_tags(
+    event: SecurityEvent, late_after: timedelta, group: Optional[list[SecurityEvent]] = None
+) -> list[str]:
+    """Tags for a line; ``late`` is the worst lag in the group, since one
+    late record among many on-time ones is itself worth seeing."""
     tags = list(event.tags)
     if event.priority == PRIORITY_HIGH and "high" not in tags:
         tags.insert(0, "high")
-    if event.received_time is not None:
-        lag = event.received_time - event.event_time
+    if event.received_time is not None or group:
+        lag = max((_lag(e) for e in group or [event]), default=timedelta(0))
         if lag > late_after:
             minutes = int(lag.total_seconds() // 60)
             tags.append(f"late {minutes}m" if minutes < 120 else f"late {minutes // 60}h")
     return tags
 
 
+#: Routine NAS file operations that share a line per folder in a batch.
+#: Deletes, renames and moves (``triggers/security_syslog.DESTRUCTIVE_FILE_KINDS``)
+#: and any operation not named here keep a line each.
+FOLDER_GROUP_KINDS = frozenset({"file_read", "file_write", "file_create", "file_put"})
+#: Tags that carry no anomaly. A NAS line with any other tag is never left out
+#: as noise; the tag set is part of the folder grouping key, so an anomaly
+#: never shares a line with routine traffic either.
+_PLAIN_TAGS = frozenset({"managed", "allowlisted"})
+#: File names that are filesystem or sync bookkeeping, not anyone's work.
+#: Only READS of them are noise: a write, create, rename or move is not
+#: (a planted desktop.ini can point Explorer at an attacker's server, and a
+#: rename to ``~$x`` must not vanish). The prefix and suffix patterns match
+#: any name, so they also need a lock-file-sized file.
+_NOISE_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
+_NOISE_PREFIXES = ("~$", ".~lock.")
+_NOISE_SUFFIXES = (".ffs_lock",)
+_NOISE_PATTERN_MAX_BYTES = 4096
+#: A folder line lists every file name up to this many, else examples.
+_FOLDER_NAMES_ALL = 8
+_FOLDER_NAMES_CHARS = 150
+_FOLDER_TYPES_ALL = 8
+_FOLDER_VERBS = {"read": "read", "write": "wrote", "create": "created", "put": "uploaded"}
+_SIZE_RE = re.compile(r"^\s*([\d.,]+)\s*(bytes?|b|kb|mb|gb|tb)\s*$", re.IGNORECASE)
+_SIZE_UNITS = {"b": 1, "byte": 1, "bytes": 1, "kb": 1024, "mb": 1024**2, "gb": 1024**3, "tb": 1024**4}
+
+
+def _basename(path: str) -> str:
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def is_noise(event: SecurityEvent) -> bool:
+    """A NAS file event that is bookkeeping (thumbnail caches, desktop.ini,
+    sync locks, Office lock files) with nothing unusual about it. Spooled and
+    searchable like any event, but left out of the batch text."""
+    if event.source != "dsm" or event.kind != "file_read" or event.priority == PRIORITY_HIGH:
+        return False
+    if set(event.tags) - _PLAIN_TAGS:
+        return False
+    name = _basename(event.target).lower()
+    if name in _NOISE_NAMES:
+        return True
+    if name.startswith(_NOISE_PREFIXES) or name.endswith(_NOISE_SUFFIXES):
+        size = _parse_size(event.detail.get("size", ""))
+        return size is not None and size <= _NOISE_PATTERN_MAX_BYTES
+    return False
+
+
+def _protocol(event: SecurityEvent) -> str:
+    """The access protocol a DSM file summary ends with (``... via SMB3``)."""
+    head, sep, tail = event.summary.rpartition(" via ")
+    return tail.strip() if sep and head else ""
+
+
+def _folder_groupable(event: SecurityEvent) -> bool:
+    return (
+        event.source == "dsm"
+        and event.kind in FOLDER_GROUP_KINDS
+        and event.priority != PRIORITY_HIGH
+        and "/" in event.target.strip("/")
+    )
+
+
 def _group_key(event: SecurityEvent) -> tuple:
+    if _folder_groupable(event):
+        # One line per account, operation, exact folder, device, address,
+        # protocol and tag set: everything triage judges a NAS line by.
+        # The account keeps its exact spelling: a different case can be a
+        # different client or tool.
+        return (
+            "folder",
+            event.kind,
+            event.actor,
+            event.host.lower(),
+            event.ip,
+            event.target.rstrip("/").rsplit("/", 1)[0],
+            _protocol(event),
+            tuple(sorted(event.tags)),
+            event.priority,
+        )
     return (
         event.source,
         event.kind,
@@ -354,28 +442,165 @@ def group_events(events: list[SecurityEvent]) -> list[list[SecurityEvent]]:
     return groups
 
 
+def _parse_size(text: str) -> Optional[float]:
+    match = _SIZE_RE.match(text or "")
+    if not match:
+        return None
+    try:
+        return float(match.group(1).replace(",", "")) * _SIZE_UNITS[match.group(2).lower()]
+    except (ValueError, KeyError):
+        return None
+
+
+def _format_size(size: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def _folder_text(group: list[SecurityEvent]) -> str:
+    """One line for several NAS operations by one account in one folder:
+    what was done, to how many files, then every name (or examples), the
+    file types and the total size. Every untrusted part is flattened."""
+    first = group[0]
+    op = first.kind[len("file_"):]
+    verb = _FOLDER_VERBS.get(op, op)
+    names = list(dict.fromkeys(_basename(e.target) for e in group))
+    folders = sum(1 for e in group if f" {op} folder " in e.summary.lower())
+    noun = "folders" if folders == len(group) else "items" if folders else "files"
+    folder = first.target.rstrip("/").rsplit("/", 1)[0]
+    text = f"{flatten(first.actor)} {verb} {len(names)} {noun} in {flatten(folder, 240)}"
+    protocol = _protocol(first)
+    if protocol:
+        text += f" via {flatten(protocol, 40)}"
+    if len(group) != len(names):
+        text += f" ({len(group)} operations)"
+    text = flatten(text, _SUMMARY_CAP)
+    # The computed fields come first and the file names last, so a name
+    # shaped like ", types=..." cannot pass for the collector's own count.
+    # host= and ip= always render here: the folder in the text is the
+    # attacker's to choose and must not suppress them.
+    extras = [
+        f"{name}={flatten(value, _DETAIL_VALUE_CAP)}"
+        for name, value in (("host", first.host), ("ip", first.ip))
+        if flatten(value)
+    ]
+
+    def ext_of(name: str) -> str:
+        return flatten(name.rsplit(".", 1)[1].lower() if "." in name.strip(".") else "none", 12)
+
+    types: dict[str, int] = {}
+    for name in names:
+        types[ext_of(name)] = types.get(ext_of(name), 0) + 1
+    ranked = sorted(types.items(), key=lambda kv: (-kv[1], kv[0]))
+    parts = [f"{ext} {count}" for ext, count in ranked[:_FOLDER_TYPES_ALL]]
+    if len(ranked) > _FOLDER_TYPES_ALL:
+        parts.append(f"{len(ranked) - _FOLDER_TYPES_ALL} more types {sum(c for _, c in ranked[_FOLDER_TYPES_ALL:])}")
+    extras.append("types=" + ", ".join(parts))
+    by_name: dict[str, float] = {}
+    for event in group:
+        size = _parse_size(event.detail.get("size", ""))
+        if size is not None:
+            name = _basename(event.target)
+            by_name[name] = max(size, by_name.get(name, 0.0))
+    if by_name:
+        sizes = [_parse_size(e.detail.get("size", "")) for e in group]
+        extras.append(f"size={_format_size(sum(s for s in sizes if s is not None))}")
+        largest = max(by_name, key=lambda n: by_name[n])
+        extras.append(f"largest={flatten(largest, 60)} {_format_size(by_name[largest])}")
+    if len(names) <= _FOLDER_NAMES_ALL:
+        chosen = names
+    else:
+        # Examples lead with the rarest file types: the one .kdbx among 400
+        # .jpg files is the name worth showing.
+        order = {name: i for i, name in enumerate(names)}
+        chosen = sorted(names, key=lambda n: (types[ext_of(n)], order[n]))[:5]
+    shown: list[str] = []
+    for name in chosen:
+        candidate = flatten(name, 60)
+        if shown and len(", ".join([*shown, candidate])) > _FOLDER_NAMES_CHARS:
+            break
+        shown.append(candidate)
+    listing = ", ".join(shown)
+    if len(names) > len(shown):
+        listing += f" +{len(names) - len(shown)} more"
+    extras.append(f"{'names' if len(shown) == len(names) else 'e.g.'}={listing}")
+    return text + " | " + ", ".join(extras)
+
+
+def _repeat_text(group: list[SecurityEvent]) -> str:
+    """One event's line for a group of identical-target repeats, with the
+    size range when the repeats differ in size (a file growing from 1 KB to
+    2 GB is not a repeat worth folding silently)."""
+    body = _event_text(group[0]) + f" x{len(group)}"
+    sizes = [s for s in (_parse_size(e.detail.get("size", "")) for e in group) if s is not None]
+    if sizes and min(sizes) != max(sizes):
+        body += f" (sizes {_format_size(min(sizes))} to {_format_size(max(sizes))})"
+    return body
+
+
+@dataclass
+class RenderStats:
+    """What rendering left out or folded, for the trusted header's notes."""
+
+    noise: int = 0
+    noise_by_actor: dict[str, int] = field(default_factory=dict)
+    folder_lines: int = 0
+
+
+def _render(
+    events: list[SecurityEvent], *, now: datetime, late_after: timedelta
+) -> tuple[list[str], RenderStats]:
+    stats = RenderStats()
+    lines: list[str] = []
+    visible: list[SecurityEvent] = []
+    for event in events:
+        if is_noise(event):
+            stats.noise += 1
+            actor = flatten(event.actor, 64) or "unknown"
+            stats.noise_by_actor[actor] = stats.noise_by_actor.get(actor, 0) + 1
+        else:
+            visible.append(event)
+    for group in group_events(visible):
+        first = group[0]
+        times = sorted(e.event_time for e in group)
+        stamp = _stamp(times[0], now)
+        if len(group) > 1 and times[-1] != times[0]:
+            stamp += "-" + _stamp(times[-1], now)
+        distinct = len({e.target for e in group})
+        if len(group) > 1 and distinct > 1 and _folder_groupable(first):
+            body = _folder_text(group)
+            stats.folder_lines += 1
+        elif len(group) > 1:
+            body = _repeat_text(group)
+        else:
+            body = _event_text(first)
+        line = f"[{stamp}] [{source_label(first.source)}] {body}"
+        tags = _line_tags(first, late_after, group)
+        if tags:
+            line += " {" + ", ".join(tags) + "}"
+        lines.append(line)
+    if stats.noise and lines:
+        ranked = sorted(stats.noise_by_actor.items(), key=lambda kv: (-kv[1], kv[0]))
+        who = ", ".join(f"{actor} {count}" for actor, count in ranked[:5])
+        if len(ranked) > 5:
+            who += f", {len(ranked) - 5} more accounts"
+        lines.append(f"[{source_label('collector')}] NAS reads left out as noise, by account: {who}")
+    return lines, stats
+
+
 def render_lines(
     events: list[SecurityEvent],
     *,
     now: datetime,
     late_after: timedelta = timedelta(minutes=15),
 ) -> list[str]:
-    """One line per group: ``[time] [SOURCE] text xN {tags}``."""
-    lines: list[str] = []
-    for group in group_events(events):
-        first = group[0]
-        times = sorted(e.event_time for e in group)
-        stamp = _stamp(times[0], now)
-        if len(group) > 1 and times[-1] != times[0]:
-            stamp += "-" + _stamp(times[-1], now)
-        line = f"[{stamp}] [{source_label(first.source)}] {_event_text(first)}"
-        if len(group) > 1:
-            line += f" x{len(group)}"
-        tags = _line_tags(first, late_after)
-        if tags:
-            line += " {" + ", ".join(tags) + "}"
-        lines.append(line)
-    return lines
+    """One line per group: ``[time] [SOURCE] text xN {tags}``, or for routine
+    NAS file operations in one folder, ``... read N files in <folder> | ...``.
+    Noise (:func:`is_noise`) renders no line."""
+    return _render(events, now=now, late_after=late_after)[0]
 
 
 def select_batch(
@@ -392,6 +617,9 @@ def select_batch(
     for event in pending:
         if len(taken) >= max_events:
             break
+        if is_noise(event):
+            taken.append(event)  # delivered with the batch, renders no line
+            continue
         new_line = event.priority == PRIORITY_HIGH
         if not new_line:
             key = _group_key(event)
@@ -476,7 +704,24 @@ def compose_prompt(
     note_lines.extend(n for n in notes if n)
     if remaining:
         note_lines.append(f"{remaining} more events are pending and follow in the next pulse.")
-    body = "\n".join(render_lines(events, now=now, late_after=late_after))
+    lines, stats = _render(events, now=now, late_after=late_after)
+    if stats.folder_lines:
+        note_lines.append(
+            "A NAS line that says \"N files in <folder>\" covers several routine reads, "
+            "writes or creates by one account in that one folder, from one device and "
+            "address, with the same tags; anything tagged unusual, and every delete, "
+            "rename or move, keeps its own line. security_log_search (actor and "
+            "folder) lists each operation."
+        )
+    if stats.noise:
+        # Account names are log text, so the per-account counts are a line
+        # inside the fence, not part of this trusted note.
+        note_lines.append(
+            f"{stats.noise} routine NAS reads of thumbnail caches, desktop.ini, sync locks "
+            "and Office lock files were left out (the last line inside the fence counts "
+            "them by account); they are in the spool."
+        )
+    body = "\n".join(lines)
     # With an analyst, it is the triage thread's only way out: the analyst
     # judges routine from suspicious and alerts the owner itself. Offering
     # notify as well invites the triage model to page the owner directly.

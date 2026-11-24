@@ -147,6 +147,24 @@ async def test_nothing_pending_means_no_turn(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_batch_of_only_noise_spends_no_turn_and_is_committed(tmp_path, monkeypatch):
+    calls = _consume(monkeypatch)
+    bot = _bot(tmp_path)
+    noise = [
+        _ev(kind="file_read", summary=f"joe read file /DATA/x/{n} via SMB3", target=f"/DATA/x/{n}",
+            event_time=BUSINESS - timedelta(seconds=i))
+        for i, n in enumerate(["Thumbs.db", "desktop.ini"])
+    ]
+    bot.spool.append(noise)
+    assert await bot.deliver("pulse") == "empty"
+    assert calls == [] and bot.spool.pending == []
+    # The next real event still goes, alone.
+    bot.spool.append([_ev(summary="joe read file /DATA/x/report.xlsx via SMB3")])
+    assert await bot.deliver("pulse") == "delivered"
+    assert len(calls) == 1 and "report.xlsx" in calls[0]["message"]
+
+
+@pytest.mark.asyncio
 async def test_one_event_is_delivered_fenced_and_stamped(tmp_path, monkeypatch):
     calls = _consume(monkeypatch)
     bot = _bot(tmp_path)
@@ -880,6 +898,7 @@ def test_build_config_reads_settings():
         security_bot_pulse_interval=90,
         security_bot_alert_cooldown_seconds=10,
         security_bot_max_lines=99,
+        security_bot_max_events=4321,
         security_bot_syslog_tcp_port=6000,
         security_bot_syslog_udp_port=0,
         security_bot_syslog_allowed_senders="192.168.2.10",
@@ -902,6 +921,7 @@ def test_build_config_reads_settings():
     assert (config.syslog_tcp_port, config.syslog_udp_port) == (6000, 0)
     assert config.business_hours == "mon-sat 08:00-18:00" and config.retention_days == 30
     assert config.home_countries == "AU,NZ"
+    assert (config.max_lines, config.max_events) == (99, 4321)
 
 
 # ── Review fixes: delivery, fast path, trust, resilience ────────────────────

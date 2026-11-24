@@ -1618,7 +1618,16 @@ class Settings(BaseSettings):
         default=30, ge=0, le=3600, description="Security bot: minimum seconds between immediate high-priority turns"
     )
     security_bot_max_lines: int = Field(
-        default=150, ge=20, le=1000, description="Security bot: rendered lines per batch (repeats compress)"
+        default=500,
+        ge=20,
+        le=1000,
+        description="Security bot: rendered lines per batch (repeats and routine NAS operations in one folder share a line)",
+    )
+    security_bot_max_events: int = Field(
+        default=10000,
+        ge=100,
+        le=20000,
+        description="Security bot: events per batch, however few lines they render to (at most the 20,000-event backlog cap)",
     )
     security_bot_syslog_tcp_port: int = Field(
         default=5514, ge=0, le=65535, description="Security bot: syslog TCP listen port (0 disables)"

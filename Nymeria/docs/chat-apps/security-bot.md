@@ -73,6 +73,21 @@ with notify" instead.
   parentheses, so a log line cannot forge another line or a collector tag.
 - Identical routine events in one batch collapse into one line with `xN`
   and a time range. High-priority events never collapse.
+- Routine NAS reads, writes, creates and uploads by one account in one
+  exact folder, from one device and address, over one protocol and with the
+  same tags, share one line:
+  `[01:27:06-01:47:28] [NAS] Taylor.Morgan read 1124 files in /PRODUCT DATA/.../Widgets via WinFileService (2088 operations) | ip=192.168.2.188, e.g.=IMG0001.jpg, ... +1119 more, types=jpg 1124, size=101.4 MB {managed}`.
+  Up to 8 files are all named; past that the line gives examples. Deletes,
+  renames, moves, high-priority events and anything with another tag keep a
+  line each, and the header says how to list the operations behind a folder
+  line (`security_log_search`).
+- READS of NAS bookkeeping files (`Thumbs.db`, `desktop.ini`, `.DS_Store`,
+  and FreeFileSync `.ffs_lock`, Office `~$` and LibreOffice `.~lock.` files of
+  4 KB or less) are spooled but left out of the batch text unless they carry
+  a tag beyond `managed`; the header says how many and a fenced line counts
+  them by account. Writes, creates, renames and moves of such names always
+  show (a planted `desktop.ini` is an attack). A batch of nothing else spends
+  no turn.
 - Times are UTC; a date prefix appears for events from another day.
 - A line shows the client `host=` and `ip=` whenever the event has them and
   its summary does not already name them.
@@ -107,9 +122,13 @@ with notify" instead.
   for it: the alert carries the high-priority events alone, out of order, and
   says the older events follow.
 - **Batch size**: at most `SECURITY_BOT_MAX_LINES` rendered lines (default
-  150). The header says how many are still pending; the rest follows about ten
-  seconds later while the backlog is under 1,000 events, and at the pulse
-  interval above that (a flood buys one turn a minute, not six).
+  500) and `SECURITY_BOT_MAX_EVENTS` events (default 10,000). The header says
+  how many are still pending; the rest follows about ten seconds later while
+  the backlog is under 1,000 events, and at the pulse interval above that (a
+  flood buys one turn a pulse, not six). The model is not the limit (the
+  triage thread's context is far larger): the caps exist so a flood cannot
+  build one unreadable prompt, and with folder lines a busy 5-minute pulse is
+  tens of lines.
 - **At-least-once**: events are written and fsynced to the spool before they
   can be sent, and the delivery cursor advances only when the turn ran. A
   failed or ambiguous send (a dropped stream whose turn may or may not have

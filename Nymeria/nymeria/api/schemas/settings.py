@@ -316,6 +316,7 @@ class ServerSettingsUpdate(BaseModel):
     security_bot_pulse_interval: Optional[int] = Field(default=None, ge=15, le=3600)
     security_bot_alert_cooldown_seconds: Optional[int] = Field(default=None, ge=0, le=3600)
     security_bot_max_lines: Optional[int] = Field(default=None, ge=20, le=1000)
+    security_bot_max_events: Optional[int] = Field(default=None, ge=100, le=20000)
     security_bot_syslog_tcp_port: Optional[int] = Field(default=None, ge=0, le=65535)
     security_bot_syslog_udp_port: Optional[int] = Field(default=None, ge=0, le=65535)
     security_bot_syslog_allowed_senders: Optional[str] = None
