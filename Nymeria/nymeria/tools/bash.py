@@ -137,8 +137,9 @@ def bash_execute(
             Set lower (e.g. 5) for commands that might hang. On timeout the
             command and everything it spawned is killed. Values above the
             deployment's foreground cap (the configured tool timeout minus a
-            teardown margin, at most 600s) are rejected; for anything expected
-            to run that long, use run_in_background instead.
+            teardown margin, at most 600s; the exact figure is under Runtime
+            context below) are rejected; for anything expected to run that
+            long, use run_in_background instead.
         run_in_background: If True, launch the command as a detached
             background process and return immediately with the PID, job ID,
             and stdout/stderr temp file paths. When called from an agent
@@ -171,6 +172,15 @@ def bash_execute(
             "it themselves."
         )
 
+    multiline_error = _windows_multiline_error(command)
+    if multiline_error:
+        return multiline_error
+    if _is_windows():
+        # A LEADING line break also ends cmd's reading: "\necho hi" runs an
+        # empty line and drops the rest behind exit 0. Only the surrounding
+        # whitespace can hold a break here (the check above refused any other).
+        command = command.strip()
+
     try:
         cwd = resolve_tool_working_directory(working_directory)
         if not cwd.exists():
@@ -202,6 +212,33 @@ def bash_execute(
         error_msg = f"Failed to execute command: {str(e)}"
         logger.error(error_msg, exc_info=True)
         return f"[Error]: {error_msg}"
+
+
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _windows_multiline_error(command: str) -> Optional[str]:
+    """Refuse a multi-line command on Windows instead of half-running it.
+
+    ``shell=True`` there is ``cmd.exe /c <command>``, and cmd stops reading at
+    the first line break: the rest is dropped without a word and the exit
+    code is the first line's, so a skipped cleanup or check reads as success.
+    Line breaks only at the ends are allowed: the caller strips them before
+    launch (a leading one would otherwise end cmd's read before any command).
+    """
+    if not _is_windows():
+        return None
+    body = command.strip()
+    if "\n" not in body and "\r" not in body:
+        return None
+    return (
+        "[Error]: This command spans more than one line, and on Windows each "
+        "call runs through cmd.exe /c, which silently drops everything after "
+        "the first line break. Nothing was run. Put the steps on one line "
+        "joined with && (or &), or write the script to a file (.cmd, .ps1, "
+        ".py) and run that file."
+    )
 
 
 # --- foreground execution -----------------------------------------------------
@@ -597,7 +634,9 @@ def _kill_process_group(proc, pgid: Optional[int]) -> None:
     """SIGKILL the whole group (falls back to the single child). Never raises."""
     try:
         if pgid is not None and hasattr(os, "killpg"):
-            os.killpg(pgid, signal.SIGKILL)
+            # POSIX-only branch (killpg exists only there); a Windows type
+            # check sees a signal module without SIGKILL.
+            os.killpg(pgid, signal.SIGKILL)  # pyrefly: ignore[missing-attribute]
         elif proc.poll() is None:
             proc.kill()
     except (ProcessLookupError, PermissionError, OSError):
@@ -717,10 +756,17 @@ def _background_popen_kwargs(
         "stderr": stderr,
         "stdin": subprocess.DEVNULL,
     }
-    # On Windows, fully detach from the parent process tree.
+    # On Windows: windowless and in its own process group (so a Ctrl+C in the
+    # backend's console does not reach it). NOT DETACHED_PROCESS: a detached
+    # cmd.exe has no console, so every console program it starts gets a
+    # brand-new one whose standard handles point there instead of the
+    # redirected files. Only cmd built-ins (echo) reached the job's output;
+    # python, whoami and the rest logged nothing behind exit 0. The kill path
+    # (bash_background.kill_process_group, taskkill /T) does not depend on the
+    # flag.
     if sys.platform == "win32":
         kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         )
     else:
         kwargs["start_new_session"] = True

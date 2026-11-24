@@ -766,3 +766,189 @@ def test_background_launch_mentions_bash_job(tmp_path, monkeypatch):
     record = bg.get_registry().get(match.group(1))
     assert record is not None
     bg.cleanup_output_files(record.stdout_path, record.stderr_path)
+
+
+# --- Windows: multi-line commands (harness report 02) and background output
+#     capture (harness report 01) ---
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo first-line\necho second-line",
+        "echo a\r\necho b",
+        'python -c "import sys\nprint(1)"',
+    ],
+)
+def test_windows_refuses_a_multiline_command_without_running_it(
+    tmp_path, monkeypatch, command
+):
+    _project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: True)
+
+    def _fail_popen(*args, **kwargs):
+        raise AssertionError("Popen must not be called for a multi-line command")
+
+    monkeypatch.setattr("nymeria.tools.bash.subprocess.Popen", _fail_popen)
+
+    for background in (False, True):
+        result = _bash_func()(command, run_in_background=background, config=_config())
+        assert result.startswith("[Error]")
+        assert "Nothing was run" in result
+        assert "&&" in result
+
+
+def test_windows_allows_a_trailing_line_break(tmp_path, monkeypatch):
+    _project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: True)
+
+    result = _bash_func()("echo one-liner\n")
+
+    assert "one-liner" in result
+    assert "[Error]" not in result
+
+
+def test_multiline_commands_are_not_refused_off_windows(monkeypatch):
+    from nymeria.tools.bash import _windows_multiline_error
+
+    monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: False)
+
+    assert _windows_multiline_error("echo a\necho b") is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows creation flags")
+def test_windows_background_job_is_not_detached_from_a_console():
+    import subprocess
+
+    from nymeria.tools.bash import _background_popen_kwargs
+
+    kwargs = _background_popen_kwargs(".", stdout=None, stderr=None)
+
+    flags = kwargs["creationflags"]
+    assert not flags & subprocess.DETACHED_PROCESS
+    assert flags & subprocess.CREATE_NO_WINDOW
+    assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows console handle inheritance")
+def test_windows_background_job_captures_external_program_output(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    _project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(bg, "_submit_completion_prompt", lambda record: None)
+
+    result = _bash_func()(
+        f'"{sys.executable}" -c "print(12345)"',
+        run_in_background=True,
+        config=_config(),
+    )
+    match = re.search(r"job_id: ([0-9a-f]+)", result)
+    assert match is not None
+    record = bg.get_registry().get(match.group(1))
+    assert record is not None
+    try:
+
+        def completed() -> bool:
+            refreshed = bg.get_registry().get(record.id)
+            return refreshed is not None and refreshed.status == "completed"
+
+        _wait_until(completed, timeout=15.0)
+        assert "12345" in Path(record.stdout_path).read_text(encoding="utf-8")
+    finally:
+        bg.cleanup_output_files(record.stdout_path, record.stderr_path)
+
+
+@pytest.mark.parametrize("command", ["\necho lead-ok", "\r\n  echo lead-ok  \n"])
+def test_windows_strips_a_leading_line_break_before_launch(
+    tmp_path, monkeypatch, command
+):
+    # cmd.exe /c stops at the FIRST break, so an unstripped leading one ran an
+    # empty line and dropped the command behind exit 0.
+    _project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: True)
+    launched: list[object] = []
+
+    class _Proc:
+        pid = 1
+
+    def _record_popen(args, **kwargs):
+        launched.append(args)
+        return _Proc()
+
+    monkeypatch.setattr("nymeria.tools.bash.subprocess.Popen", _record_popen)
+
+    _bash_func()(command, run_in_background=True)
+
+    assert launched
+    # The shell string itself (the last argv element under the Linux sandbox
+    # shim): str() of a list would escape a newline and hide it.
+    shell_command = launched[0] if isinstance(launched[0], str) else launched[0][-1]
+    assert shell_command == "echo lead-ok"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-tree kill")
+def test_windows_kill_takes_the_program_the_shell_started(tmp_path):
+    """The job pid is cmd.exe; killing only it left the program running."""
+    import subprocess
+    import sys
+
+    from nymeria.tools.bash import _background_popen_kwargs
+
+    started = tmp_path / "started"
+    survived = tmp_path / "survived"
+    script = tmp_path / "sleeper.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        "pathlib.Path(sys.argv[1]).write_text('x')\n"
+        "time.sleep(3)\n"
+        "pathlib.Path(sys.argv[2]).write_text('x')\n",
+        encoding="utf-8",
+    )
+    kwargs = _background_popen_kwargs(
+        str(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    proc = subprocess.Popen(
+        f'"{sys.executable}" "{script}" "{started}" "{survived}"', **kwargs
+    )
+    try:
+        _wait_until(started.exists, timeout=15.0)
+
+        assert bg.kill_process_group(proc.pid) is True
+
+        proc.wait(timeout=10)
+        time.sleep(4)
+        assert not survived.exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+@pytest.mark.parametrize(
+    ("tree_code", "root_kill_raises", "expected"),
+    [
+        (0, False, True),  # whole tree killed
+        # 255: a tree member exited mid-kill (a churning build); the root is
+        # gone too, so the kill worked.
+        (255, True, True),
+        (128, True, False),  # no such process: nothing was there
+        (None, False, True),  # taskkill unavailable: shell-only fallback worked
+        (None, True, False),  # ...and that fallback found nothing either
+    ],
+)
+def test_windows_kill_result_reads_taskkill_codes(
+    monkeypatch, tree_code, root_kill_raises, expected
+):
+    monkeypatch.setattr(bg.os, "name", "nt")
+    monkeypatch.delattr(bg.os, "killpg", raising=False)
+    monkeypatch.setattr(bg, "_taskkill_tree", lambda pid: tree_code)
+
+    def _kill(pid, sig):
+        if root_kill_raises:
+            raise OSError("gone")
+
+    monkeypatch.setattr(bg.os, "kill", _kill)
+
+    assert bg.kill_process_group(4242) is expected
+

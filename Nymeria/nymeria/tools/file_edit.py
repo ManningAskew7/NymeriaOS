@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import tempfile
 from pathlib import Path
@@ -27,8 +28,10 @@ from .filesystem import (
 
 logger = logging.getLogger(__name__)
 
-TOOL_VERSION = "2026-05-01.1"
+TOOL_VERSION = "2026-11-24.1"
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
+# How much of a mismatched replace_range's actual lines the error carries.
+_RANGE_TEXT_PREVIEW_CHARS = 1000
 
 
 class FileEditOperation(BaseModel):
@@ -53,10 +56,12 @@ class FileEditOperation(BaseModel):
     old_text: Optional[str] = Field(
         default=None,
         description=(
-            "Exact text to match. Required for every operation. For "
-            "replace_range it must equal the selected line range (line "
-            "endings are compared leniently, so text copied from a "
-            "file_read window matches a CRLF file)."
+            "Exact text to match. Required for every operation. Line endings "
+            "are matched leniently: \\n in old_text also matches a CRLF "
+            "file's \\r\\n. For replace_range it must equal the selected line "
+            "range; the range's final line break may be left off, and is "
+            "then kept (new_text gets one if it lacks it; an empty new_text "
+            "still deletes the lines)."
         ),
     )
     new_text: str = Field(
@@ -208,41 +213,66 @@ def _find_occurrence(
             "message": "old_text must not be empty",
         }
 
-    starts: list[int] = []
-    start = 0
-    while True:
-        index = content.find(old_text, start)
-        if index == -1:
-            break
-        starts.append(index)
-        start = index + len(old_text)
+    spans = _match_spans(content, old_text)
 
     if occurrence is None:
-        if len(starts) != 1:
+        if len(spans) != 1:
             return None, {
                 "type": "match_count",
                 "message": (
-                    f"old_text matched {len(starts)} time(s); omit occurrence "
+                    f"old_text matched {len(spans)} time(s); omit occurrence "
                     "only when it matches exactly once"
                 ),
-                "match_count": len(starts),
+                "match_count": len(spans),
             }
-        selected = starts[0]
-        return (selected, selected + len(old_text)), None
+        return spans[0], None
 
-    if occurrence > len(starts):
+    if occurrence > len(spans):
         return None, {
             "type": "occurrence_not_found",
             "message": (
                 f"Requested occurrence {occurrence}, but old_text matched "
-                f"{len(starts)} time(s)"
+                f"{len(spans)} time(s)"
             ),
-            "match_count": len(starts),
+            "match_count": len(spans),
             "occurrence": occurrence,
         }
 
-    selected = starts[occurrence - 1]
-    return (selected, selected + len(old_text)), None
+    return spans[occurrence - 1], None
+
+
+_LINE_BREAK_RE = re.compile(r"\r?\n")
+
+
+def _match_spans(content: str, old_text: str) -> list[tuple[int, int]]:
+    """Non-overlapping, left-to-right matches of ``old_text`` in ``content``.
+
+    Each line break in old_text (``\\n`` or ``\\r\\n``) matches either
+    spelling in the file. A model writes ``\\n`` in JSON and file_read shows a
+    CRLF file exactly like an LF one, so a multi-line anchor could otherwise
+    never match a CRLF file (or the CRLF region of a mixed one). One pass over
+    both spellings, rather than exact-then-translated, keeps a ``\\r\\n`` pair
+    whole: an exact ``"\\ntwo"`` landed on the LF half and split it. A bare
+    ``\\r`` is NOT a line break here (same reasoning as
+    ``_normalize_for_compare``), so it still matches only itself.
+    """
+    if "\n" not in old_text:
+        spans: list[tuple[int, int]] = []
+        start = 0
+        while True:
+            index = content.find(old_text, start)
+            if index == -1:
+                return spans
+            spans.append((index, index + len(old_text)))
+            start = index + len(old_text)
+    # A bare LF in the file matches only when no CR precedes it, so a literal
+    # CR at the end of a segment ("b\r" + break) cannot borrow a CRLF's CR.
+    pattern = re.compile(
+        r"(?:\r\n|(?<!\r)\n)".join(
+            re.escape(part) for part in _LINE_BREAK_RE.split(old_text)
+        )
+    )
+    return [match.span() for match in pattern.finditer(content)]
 
 
 def _replace_line_range(
@@ -298,13 +328,38 @@ def _replace_line_range(
         # file_read window cannot convey, so the natural reconstruction
         # appends one. Forgive exactly that, only at EOF (review finding D3).
         matches = old_cmp == selected_cmp + "\n"
+    # The mirror case: old_text copied line-by-line from a file_read window
+    # leaves off the range's final line break. Forgive that one omission and
+    # keep the break, so new_text written the same way does not weld onto
+    # the next line. Only when old_text ends WITHOUT a break: one that already
+    # ends in "\n" and still falls one break short is a range one line too long
+    # whose last line is blank (an off-by-one range), the wrong-line-count
+    # match D2 above exists to refuse; forgiving it deleted that blank line.
+    keep_break = ""
+    if (
+        not matches
+        and not old_cmp.endswith("\n")
+        and old_cmp + "\n" == selected_cmp
+    ):
+        matches = True
+        keep_break = "\r\n" if selected.endswith("\r\n") else "\n"
     if not matches:
-        return None, {
+        error: dict[str, Any] = {
             "type": "range_context_mismatch",
-            "message": "old_text does not match the selected line range",
+            "message": (
+                "old_text does not match the selected line range; range_text "
+                "is what those lines hold now"
+            ),
+            "range_text": selected[:_RANGE_TEXT_PREVIEW_CHARS],
         }
+        if len(selected) > _RANGE_TEXT_PREVIEW_CHARS:
+            error["range_text_truncated"] = True
+        return None, error
 
-    return prefix + _normalize_newlines(op.new_text, newline) + suffix, None
+    replacement = _normalize_newlines(op.new_text, newline)
+    if keep_break and replacement and not replacement.endswith(_NEWLINE_CHARS):
+        replacement += keep_break
+    return prefix + replacement + suffix, None
 
 
 _NEWLINE_CHARS = ("\n", "\r")

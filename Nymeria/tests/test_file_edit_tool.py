@@ -762,3 +762,278 @@ def test_insert_descriptions_state_the_character_exact_splice():
     assert "no newline is added" in new_text_desc
     assert "fused_line" in file_edit.description
     assert "start new_text with a newline" in file_edit.description
+
+
+# --- Line-ending lenient exact match (harness report 04) and the
+#     replace_range final-break forgiveness (harness report 03) ---
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (
+            {"operation": "replace", "old_text": "one\ntwo", "new_text": "ONE\nTWO"},
+            b"ONE\r\nTWO\r\nthree\r\n",
+        ),
+        ({"operation": "delete", "old_text": "one\ntwo\n"}, b"three\r\n"),
+        (
+            {"operation": "insert_after", "old_text": "one\ntwo\n", "new_text": "1.5\n"},
+            b"one\r\ntwo\r\n1.5\r\nthree\r\n",
+        ),
+        (
+            {"operation": "insert_before", "old_text": "two\nthree", "new_text": "1.5\n"},
+            b"one\r\n1.5\r\ntwo\r\nthree\r\n",
+        ),
+    ],
+)
+def test_multiline_lf_old_text_matches_a_crlf_file(tmp_path, edit, expected):
+    path = tmp_path / "dos.txt"
+    path.write_bytes(b"one\r\ntwo\r\nthree\r\n")
+
+    result = _call(path, [edit])
+
+    assert result["ok"] is True, result
+    assert path.read_bytes() == expected
+
+
+def test_crlf_old_text_matches_an_lf_file(tmp_path):
+    path = tmp_path / "unix.txt"
+    path.write_bytes(b"one\ntwo\nthree\n")
+
+    result = _call(
+        path, [{"operation": "replace", "old_text": "one\r\ntwo", "new_text": "X"}]
+    )
+
+    assert result["ok"] is True
+    assert path.read_bytes() == b"X\nthree\n"
+
+
+def test_a_mixed_file_with_both_spellings_is_ambiguous(tmp_path):
+    # The model cannot tell "a\r\nb" from "a\nb" in a file_read window, so
+    # both count as matches and occurrence picks between them.
+    path = tmp_path / "mixed.txt"
+    path.write_bytes(b"a\r\nb\r\nc\r\na\nb\n")
+
+    ambiguous = _call(
+        path, [{"operation": "replace", "old_text": "a\nb", "new_text": "Z"}]
+    )
+    assert ambiguous["ok"] is False
+    assert ambiguous["error"]["details"]["match_count"] == 2
+
+    result = _call(
+        path,
+        [{"operation": "replace", "old_text": "a\nb", "new_text": "Z", "occurrence": 2}],
+    )
+    assert result["ok"] is True
+    assert path.read_bytes() == b"a\r\nb\r\nc\r\nZ\n"
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (
+            {"operation": "replace", "old_text": "\ntwo", "new_text": "\nTWO"},
+            b"one\r\nTWO\r\nthree\r\n",
+        ),
+        ({"operation": "delete", "old_text": "\ntwo"}, b"one\r\nthree\r\n"),
+        (
+            {"operation": "insert_before", "old_text": "\nthree", "new_text": "\n2.5"},
+            b"one\r\ntwo\r\n2.5\r\nthree\r\n",
+        ),
+    ],
+)
+def test_an_anchor_starting_with_a_line_break_keeps_the_crlf_pair_whole(
+    tmp_path, edit, expected
+):
+    path = tmp_path / "dos.txt"
+    path.write_bytes(b"one\r\ntwo\r\nthree\r\n")
+
+    result = _call(path, [edit])
+
+    assert result["ok"] is True, result
+    assert path.read_bytes() == expected
+
+
+def test_crlf_region_of_an_lf_dominant_file_matches(tmp_path):
+    path = tmp_path / "mixed.txt"
+    path.write_bytes(b"a\nb\nc\nd\nx\r\ny\r\n")
+
+    result = _call(
+        path, [{"operation": "replace", "old_text": "x\ny", "new_text": "X\nY"}]
+    )
+
+    assert result["ok"] is True
+    assert path.read_bytes() == b"a\nb\nc\nd\nX\nY\r\n"
+
+
+def test_a_span_with_mixed_breaks_matches(tmp_path):
+    path = tmp_path / "mixed.txt"
+    path.write_bytes(b"a\r\nb\nc\n")
+
+    result = _call(path, [{"operation": "delete", "old_text": "a\nb\nc"}])
+
+    assert result["ok"] is True
+    assert path.read_bytes() == b"\n"
+
+
+@pytest.mark.parametrize(
+    ("original", "old_text"),
+    [
+        # A bare \r in the file is content: "a\nb" must not match "a\rb".
+        (b"a\rb\r\nc\r\n", "a\nb"),
+        # A bare \r in old_text is content: "a\rb" must not match "a\r\nb".
+        (b"a\r\nb\r\n", "a\rb"),
+        # ...nor borrow a CRLF's CR: "b\r" + break must not match "b\r\nc".
+        (b"b\r\nc\r\n", "b\r\r\nc"),
+    ],
+)
+def test_a_bare_cr_is_never_a_line_break(tmp_path, original, old_text):
+    path = tmp_path / "cr.txt"
+    path.write_bytes(original)
+
+    result = _call(
+        path, [{"operation": "replace", "old_text": old_text, "new_text": "x"}]
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["details"]["match_count"] == 0
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("original", "new_text", "expected"),
+    [
+        (b"line one\nline two\n", "line ONE", b"line ONE\nline two\n"),
+        (b"line one\r\nline two\r\n", "line ONE", b"line ONE\r\nline two\r\n"),
+        # new_text already carrying its break is not given a second one.
+        (b"line one\nline two\n", "line ONE\n", b"line ONE\nline two\n"),
+        # An empty new_text still deletes the whole line.
+        (b"line one\nline two\n", "", b"line two\n"),
+    ],
+)
+def test_replace_range_forgives_old_text_without_the_final_break(
+    tmp_path, original, new_text, expected
+):
+    path = tmp_path / "range.txt"
+    path.write_bytes(original)
+
+    result = _call(
+        path,
+        [
+            {
+                "operation": "replace_range",
+                "start_line": 1,
+                "end_line": 1,
+                "old_text": "line one",
+                "new_text": new_text,
+            }
+        ],
+    )
+
+    assert result["ok"] is True, result
+    assert path.read_bytes() == expected
+
+
+def test_replace_range_multiline_without_final_break_keeps_it(tmp_path):
+    path = tmp_path / "range.txt"
+    path.write_bytes(b"a\nb\nc\nd\n")
+
+    result = _call(
+        path,
+        [
+            {
+                "operation": "replace_range",
+                "start_line": 2,
+                "end_line": 3,
+                "old_text": "b\nc",
+                "new_text": "B\nC",
+            }
+        ],
+    )
+
+    assert result["ok"] is True
+    assert path.read_bytes() == b"a\nB\nC\nd\n"
+
+
+def test_replace_range_mismatch_reports_what_the_range_holds(tmp_path):
+    path = tmp_path / "range.txt"
+    original = b"line one\nline two\n"
+    path.write_bytes(original)
+
+    result = _call(
+        path,
+        [
+            {
+                "operation": "replace_range",
+                "start_line": 1,
+                "end_line": 1,
+                "old_text": "line 1\n",
+                "new_text": "x\n",
+            }
+        ],
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "range_context_mismatch"
+    assert result["error"]["details"]["range_text"] == "line one\n"
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("original", "start", "end", "old_text"),
+    [
+        # Off-by-one range ending on a blank line: old_text already ends with
+        # its break, so the missing one is NOT forgiven (the blank line would
+        # have been deleted).
+        (b"def f():\n    return 1\n\ndef g():\n", 2, 3, "    return 1\n"),
+        (b"a\n\nb\n", 1, 2, "a\n"),
+    ],
+)
+def test_replace_range_does_not_forgive_a_range_one_blank_line_too_long(
+    tmp_path, original, start, end, old_text
+):
+    path = tmp_path / "range.txt"
+    path.write_bytes(original)
+
+    result = _call(
+        path,
+        [
+            {
+                "operation": "replace_range",
+                "start_line": start,
+                "end_line": end,
+                "old_text": old_text,
+                "new_text": "changed\n",
+            }
+        ],
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["type"] == "range_context_mismatch"
+    assert path.read_bytes() == original
+
+
+def test_replace_range_mismatch_marks_a_truncated_range_text(tmp_path):
+    from nymeria.tools.file_edit import _RANGE_TEXT_PREVIEW_CHARS
+
+    path = tmp_path / "long.txt"
+    long_line = "x" * (_RANGE_TEXT_PREVIEW_CHARS + 50)
+    path.write_text(long_line + "\n", encoding="utf-8", newline="\n")
+
+    result = _call(
+        path,
+        [
+            {
+                "operation": "replace_range",
+                "start_line": 1,
+                "end_line": 1,
+                "old_text": "y\n",
+                "new_text": "z\n",
+            }
+        ],
+    )
+
+    details = result["error"]["details"]
+    assert len(details["range_text"]) == _RANGE_TEXT_PREVIEW_CHARS
+    assert details["range_text_truncated"] is True
+

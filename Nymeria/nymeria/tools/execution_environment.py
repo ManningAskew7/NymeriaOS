@@ -186,8 +186,26 @@ def _shell_description(base: str, env: ExecutionEnvironment) -> str:
         f"- Available shells: {shell_names}.\n"
         f"- Path separator: {env.path_separator!r}.\n"
         f"- {syntax_hint}\n"
+        f"{_foreground_cap_line()}"
         f"{_resource_root_line(env)}"
         "- Cwd is not stateful between calls; use working_directory for one-off directory changes."
+    )
+
+
+def _foreground_cap_line() -> str:
+    """The deployment's real foreground timeout cap, so the model's first long
+    request is not a wasted call (the base description can only describe the
+    formula)."""
+    try:
+        # Function-local: bash imports this module.
+        from .bash import _effective_foreground_cap
+
+        cap = _effective_foreground_cap()
+    except Exception:  # noqa: BLE001 - a description must never fail to build
+        return ""
+    return (
+        f"- Foreground timeout cap: {cap}s (a larger timeout_seconds is refused; "
+        "use run_in_background=true for longer commands).\n"
     )
 
 
@@ -234,9 +252,19 @@ def _resource_root_line(env: ExecutionEnvironment) -> str:
 def _syntax_hint(env: ExecutionEnvironment) -> str:
     shells = set(env.available_shells)
     if os.name == "nt":
+        # cmd.exe /c stops at the first line break; bash_execute refuses a
+        # multi-line command rather than half-run it.
+        one_line = (
+            " Each command must fit on one line (cmd.exe /c drops everything "
+            "after a line break, so multi-line commands are refused): chain "
+            "steps with &&, or write a script file and run it."
+        )
         if "pwsh" in shells or "powershell" in shells:
-            return "Use Windows shell syntax by default; call pwsh/powershell explicitly for PowerShell-specific commands."
-        return "Use Windows cmd syntax by default."
+            return (
+                "Use Windows shell syntax by default; call pwsh/powershell "
+                "explicitly for PowerShell-specific commands." + one_line
+            )
+        return "Use Windows cmd syntax by default." + one_line
     if "bash" in shells:
         return "Use POSIX shell syntax by default; wrap Bash-specific syntax with bash -lc '...'."
     return "Use POSIX /bin/sh-compatible syntax by default."

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import subprocess
 import tempfile
 import threading
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..core.completion_delivery import CompletionDelivery
+from ..subprocess_env import scrubbed_subprocess_env
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +148,8 @@ def kill_process_group(pid: int) -> bool:
     """Best-effort SIGTERM->SIGKILL of a job's whole process group, by pid.
 
     Background jobs are launched with a new session, so the pid is the group
-    leader and ``killpg(pid)`` reaps everything it spawned. Takes a pid rather
+    leader and ``killpg(pid)`` reaps everything it spawned. Windows has no
+    such group to signal, so the tree is taken with ``taskkill /T``. Takes a pid rather
     than a ``Popen`` because the registry is all a caller has after a reload,
     and because the teardown path runs where the handles have already gone.
     Never raises.
@@ -166,16 +169,55 @@ def kill_process_group(pid: int) -> bool:
                 return True
             time.sleep(0.05)
         try:
-            os.killpg(pgid, signal.SIGKILL)
+            # POSIX-only branch; a Windows type check has no signal.SIGKILL.
+            os.killpg(pgid, signal.SIGKILL)  # pyrefly: ignore[missing-attribute]
         except (ProcessLookupError, OSError):
             pass  # group exited during the grace window; TERM already succeeded
         return True
-    # Windows / no process groups: single-process best effort.
+    tree_code = _taskkill_tree(pid) if os.name == "nt" else None
+    if tree_code == 0:
+        return True
+    # No process groups, or taskkill did not fully succeed: single-process
+    # best effort on the root.
     try:
         os.kill(pid, signal.SIGTERM)
         return True
     except (ProcessLookupError, OSError):
-        return False
+        pass
+    # The root is gone. taskkill exits 255 when a tree member exited between
+    # its snapshot and the kill (any job churning short-lived children, a
+    # build or test runner), yet the tree did die: that is a successful kill.
+    # 128 is "no such process", the only code that means nothing was there.
+    return tree_code is not None and tree_code != _TASKKILL_NOT_FOUND
+
+
+# taskkill exit code for "process not found" (0 success, 255 partial).
+_TASKKILL_NOT_FOUND = 128
+# Shutdown teardown has a 5 s budget for every job (core/child_teardown.py)
+# and checks it only between jobs, so one hung taskkill must not eat it.
+_TASKKILL_TIMEOUT_SECONDS = 3
+
+
+def _taskkill_tree(pid: int) -> int | None:
+    """Kill a Windows job's whole process tree; taskkill's exit code, or None
+    when it could not be run.
+
+    The job's pid is the ``cmd.exe`` that ``shell=True`` wraps the command in,
+    so ``os.kill`` (TerminateProcess) ended only that shell: the program it
+    started kept running, port held, while the job read as killed. ``/T`` takes
+    the tree, ``/F`` because a windowless job has no window to ask politely.
+    """
+    try:
+        # sandbox-gate: unsandboxed - Windows-only branch and Landlock is Linux-only; the argv is the fixed system taskkill with an integer pid (nothing agent-controlled) and a scrubbed env.
+        result = subprocess.run(  # noqa: S603
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            timeout=_TASKKILL_TIMEOUT_SECONDS,
+            env=scrubbed_subprocess_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.returncode
 
 
 def terminate_running_jobs(deadline: float | None = None) -> list[int]:
