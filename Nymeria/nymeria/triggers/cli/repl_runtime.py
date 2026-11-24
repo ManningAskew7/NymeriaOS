@@ -73,6 +73,7 @@ from .theme import CLITheme, DEFAULT_CLI_THEME, ptk_style
 from .transport.disconnected import DISCONNECTED_MESSAGE, is_disconnected_client
 
 if TYPE_CHECKING:
+    from prompt_toolkit.formatted_text import StyleAndTextTuples
     from .app import CLIApp, _ReplRenderer
 
 
@@ -447,7 +448,7 @@ class _RichReplRuntime:
 
         return list(self.status_fragments())
 
-    def status_fragments(self):
+    def status_fragments(self) -> "StyleAndTextTuples":
         return list(
             self.status_bar_renderer.render_fragments(
                 self.renderer.state,
@@ -500,7 +501,7 @@ class _RichReplRuntime:
     def under_status_height(self) -> int:
         return 1 if self.under_status_visible() else 0
 
-    def under_status_fragments(self):
+    def under_status_fragments(self) -> "StyleAndTextTuples":
         return list(
             self.under_status_bar_renderer.render_fragments(
                 self.renderer.state,
