@@ -18,6 +18,12 @@ from __future__ import annotations
 import json
 from typing import Iterable
 
+# The cap on a ``/chat*`` request body, inline base64 attachments included.
+# Defined here, not in the app factory, so a client that assembles several
+# attachments into one request (the Telegram bot's albums) can budget against
+# the same number the API enforces without importing the API.
+CHAT_BODY_LIMIT_BYTES = 32 * 1024 * 1024
+
 # Methods that never carry a meaningful request body; skip the wrapper for them.
 _BODYLESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "DELETE", "TRACE"})
 

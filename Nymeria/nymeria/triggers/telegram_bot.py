@@ -32,6 +32,7 @@ from nymeria.core.thread_classification import NATIVE_PLATFORM_PREFIXES as _NATI
 
 from . import attachment_helpers
 from .api_client import NymeriaAPIClient
+from .body_limit import CHAT_BODY_LIMIT_BYTES
 from .bot_helpers import (
     RESOLVER_UNAVAILABLE_MESSAGE,
     RESOLVER_UNAVAILABLE_SHORT,
@@ -199,6 +200,23 @@ FALLBACK_TOKEN_TTL_SECONDS = 24 * 60 * 60
 # (it waits on the chat turn lock): "seen, queued". One of Telegram's
 # standard bot reactions (ReactionEmoji.EYES).
 QUEUED_MESSAGE_REACTION = "👀"
+# Albums. Telegram delivers a multi-photo (or multi-file) message as one
+# update PER ITEM, tied together only by a shared ``media_group_id``, with the
+# caption on one of them. The first part to arrive owns the turn and waits for
+# the rest: until no part has arrived for the settle window, and never longer
+# than the cap from the first arrival. Parts normally land in one getUpdates
+# batch, so the window is short; the cap bounds a group that keeps trickling.
+MEDIA_GROUP_SETTLE_SECONDS = 1.0
+MEDIA_GROUP_MAX_WAIT_SECONDS = 5.0
+# An album is ONE user message, so it is not held to the bot's 4-file cap
+# (which would drop photos the user chose; Telegram itself stops at 10 items,
+# one file each). What bounds it is the request: every file rides inline as
+# base64 in one ``/chat`` body, which the API refuses above
+# CHAT_BODY_LIMIT_BYTES. The budget is therefore counted in ENCODED bytes and
+# leaves room for the rest of the body. It still admits the largest single
+# file a message may carry (20 MB is 26.7 MB encoded), so no file that could
+# be sent alone is refused for being in an album by itself.
+MEDIA_GROUP_MAX_ENCODED_BYTES = CHAT_BODY_LIMIT_BYTES - 4 * 1024 * 1024
 
 COMMAND_ACCESS_PUBLIC = "public"
 COMMAND_ACCESS_LINKED = "linked"
@@ -335,6 +353,28 @@ def _telegram_bot_commands_from_catalog(
         BotCommand(name, description[:256] or "Nymeria command")
         for _category, name, description in merged
     ]
+
+
+@dataclass(slots=True)
+class _PendingMediaGroup:
+    """The parts of one Telegram album collected so far (``_on_message``)."""
+
+    updates: List[Update]
+    first_arrival: float
+    last_arrival: float
+
+    def add(self, update: Update) -> None:
+        self.updates.append(update)
+        self.last_arrival = time.monotonic()
+
+    def ordered_updates(self) -> List[Update]:
+        """Parts in the order the user arranged them, not the order they
+        arrived: handlers run as tasks, so arrival order is not guaranteed,
+        while message ids are assigned in album order."""
+        return sorted(
+            self.updates,
+            key=lambda u: getattr(u.message, "message_id", None) or 0,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,6 +586,10 @@ class NymeriaTelegramBot:
         # so this is what keeps one chat's interactive turns from overlapping
         # while buttons and commands stay answerable mid-turn.
         self._chat_turn_locks: Dict[int, asyncio.Lock] = {}
+        # Albums still collecting their parts, keyed (chat_id, media_group_id).
+        # An entry lives from the first part's arrival until that part's
+        # handler pops it to run the album as one turn.
+        self._pending_media_groups: Dict[tuple[int, str], _PendingMediaGroup] = {}
         # Shared-bot only: subordinate user-owned bots, keyed by row id.
         # Always empty on user-owned bot instances.
         self._user_bots: Dict[int, "NymeriaTelegramBot"] = {}
@@ -3169,8 +3213,14 @@ class NymeriaTelegramBot:
         if present, else its ``caption``; if neither exists we substitute
         a placeholder so the API's ``min_length=1`` check on ``message``
         is satisfied.
+
+        An album (several photos or files sent as one message) arrives as
+        one update per item sharing a ``media_group_id``. Its parts are
+        collected and run as ONE turn, by the first part's handler: without
+        that the agent answers the first photo before it has seen the rest.
         """
-        if not update.message:
+        message = update.message
+        if not message:
             return
 
         chat = update.effective_chat
@@ -3178,31 +3228,118 @@ class NymeriaTelegramBot:
             return
         is_dm = chat.type == "private"
 
+        # A later part of an album whose first part was already admitted
+        # joins it and is done: that first part's handler runs the turn.
+        # Checked before the group-chat gate on purpose, since the album as
+        # a whole passed it.
+        group_id = getattr(message, "media_group_id", None)
+        group_key = (int(chat.id), str(group_id))
+        if group_id:
+            collecting = self._pending_media_groups.get(group_key)
+            if collecting is not None:
+                collecting.add(update)
+                return
+
         if not is_dm:
             # In groups, only respond to replies to bot messages
-            reply = update.message.reply_to_message
+            reply = message.reply_to_message
             if not reply or not reply.from_user:
                 return
             if reply.from_user.id != context.bot.id:
                 return
 
+        pending: Optional[_PendingMediaGroup] = None
+        if group_id:
+            now = time.monotonic()
+            pending = _PendingMediaGroup([update], first_arrival=now, last_arrival=now)
+            self._pending_media_groups[group_key] = pending
+
         # One turn per chat at a time, in arrival order: handlers run as
         # tasks (``_register_handlers``), so this lock is what keeps a chat's
         # messages from overlapping. Taken before the first await so two
-        # quick messages start in the order they arrived.
-        self._ack_if_turn_in_flight(chat.id, update.message, context)
-        async with self._chat_turn_lock(chat.id):
-            await self._handle_chat_message(
-                update,
-                context,
-                message=update.message,
-                chat_id=chat.id,
-                telegram_user_id=update.effective_user.id,
-            )
+        # quick messages start in the order they arrived. An album waits for
+        # its remaining parts INSIDE the lock for the same reason: a text
+        # sent right after it must not overtake it.
+        self._ack_if_turn_in_flight(chat.id, message, context)
+        try:
+            async with self._chat_turn_lock(chat.id):
+                updates: List[Update] = [update]
+                if pending is not None:
+                    await self._settle_media_group(pending)
+                    # Popped with no await since the settle check, so a part
+                    # either made it into this turn or starts a new group.
+                    self._pending_media_groups.pop(group_key, None)
+                    updates = pending.ordered_updates()
+                await self._handle_chat_message(
+                    updates,
+                    context,
+                    message=self._lead_message(updates) or message,
+                    chat_id=chat.id,
+                    telegram_user_id=update.effective_user.id,
+                )
+        finally:
+            # A cancelled or failed wait must not leave the group collecting
+            # parts nobody will run.
+            if pending is not None and self._pending_media_groups.get(group_key) is pending:
+                del self._pending_media_groups[group_key]
+
+    async def _settle_media_group(self, pending: _PendingMediaGroup) -> None:
+        """Wait until an album has stopped growing (see the settle constants).
+
+        Returns at once when the wait already happened elsewhere, for
+        example behind a long turn on the chat's lock.
+        """
+        deadline = pending.first_arrival + MEDIA_GROUP_MAX_WAIT_SECONDS
+        while True:
+            settled_at = min(pending.last_arrival + MEDIA_GROUP_SETTLE_SECONDS, deadline)
+            remaining = settled_at - time.monotonic()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(remaining)
+
+    @staticmethod
+    def _lead_message(updates: Sequence[Update]) -> Optional[Message]:
+        """The message that stands for a whole album: its first captioned
+        part (Telegram puts the caption on one item), else its first part.
+        Replies, the ``react`` tool's target and the secret-scrub deletion
+        all address this one."""
+        messages = [u.message for u in updates if u.message is not None]
+        for candidate in messages:
+            if (candidate.text or candidate.caption or "").strip():
+                return candidate
+        return messages[0] if messages else None
+
+    @staticmethod
+    def _album_part_exceeds_budget(message: Message, encoded_so_far: int) -> bool:
+        """Whether an album part's file, by the size Telegram declares, no
+        longer fits the album's byte budget, so it can be skipped unfetched.
+
+        False when no size is declared (the caller checks again after the
+        download), and for a file ``_collect_attachments`` will refuse on
+        its own account (an unsupported type, or over its OWN size limit):
+        that refusal names the real reason, where "send it separately"
+        would only have the user resend a file that still cannot go.
+        """
+        if message.photo:
+            size, mime, name = message.photo[-1].file_size, "image/jpeg", "photo.jpg"
+        elif message.document and not (message.document.mime_type or "").startswith("audio/"):
+            doc = message.document
+            size, mime, name = doc.file_size, doc.mime_type, doc.file_name
+        else:
+            return False
+        if not size:
+            return False
+        if attachment_helpers.classify(attachment_helpers.infer_mime_type(mime, name)) is None:
+            return False
+        within_own_limit, _ = attachment_helpers.size_within_limit(size, mime, name)
+        if not within_own_limit:
+            return False
+        encoded = 4 * ((size + 2) // 3)
+        return encoded_so_far + encoded > MEDIA_GROUP_MAX_ENCODED_BYTES
 
     async def _handle_chat_message(
         self,
-        update: Update,
+        updates: Sequence[Update],
         context: ContextTypes.DEFAULT_TYPE,
         *,
         message: Message,
@@ -3217,6 +3354,12 @@ class NymeriaTelegramBot:
         resolved right before the turn, as on the other turn paths, so a
         ``/switch`` processed while this message waited or downloaded
         applies to it.
+
+        ``updates`` is the one update behind an ordinary message, or every
+        part of an album in the user's order; ``message`` is the lead
+        (``_lead_message``). An album's files are downloaded one at a time
+        and kept only while they fit MEDIA_GROUP_MAX_ENCODED_BYTES, so the
+        request it becomes stays under the API's body cap.
         """
         try:
             nymeria_user_id = await self.resolve_user_id(telegram_user_id)
@@ -3237,20 +3380,68 @@ class NymeriaTelegramBot:
                 logger.warning("Failed to send account-not-linked message to Telegram", exc_info=True)
             return
 
-        text = (message.text or message.caption or "").strip()
-        attachments, errors = await self._collect_attachments(update, context)
+        is_album = len(updates) > 1
+        if is_album:
+            # Several downloads may pass before the turn's own typing loop
+            # starts; say something is happening.
+            try:
+                await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+            except Exception:
+                logger.debug("Failed to send typing indicator before album download")
 
-        # Voice notes / audio files: transcribe via the backend STT and feed
-        # the transcript through the normal chat pipeline. A voice message in
-        # also means a voice note back (voice-in, voice-out).
-        voice_reply = False
-        transcript, voice_errors = await self._transcribe_inbound_audio(
-            update, context, user_id=nymeria_user_id
-        )
-        errors.extend(voice_errors)
-        if transcript:
-            voice_reply = True
-            text = f"{text}\n\n{transcript}" if text else transcript
+        captions: List[str] = []
+        transcripts: List[str] = []
+        attachments: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        album_encoded = 0  # base64 bytes of the album's attachments so far
+        over_budget = 0
+        for part in updates:
+            part_message = part.message
+            if part_message is None:
+                continue
+            caption = (part_message.text or part_message.caption or "").strip()
+            if caption:
+                captions.append(caption)
+
+            if is_album and self._album_part_exceeds_budget(part_message, album_encoded):
+                # Known too big for what is left: never downloaded.
+                over_budget += 1
+            else:
+                part_attachments, part_errors = await self._collect_attachments(part, context)
+                errors.extend(part_errors)
+                for att in part_attachments:
+                    encoded = len(att.get("data_url") or "")
+                    # Second check on the real size: Telegram does not
+                    # always declare one.
+                    if is_album and album_encoded + encoded > MEDIA_GROUP_MAX_ENCODED_BYTES:
+                        over_budget += 1
+                        continue
+                    album_encoded += encoded
+                    attachments.append(att)
+
+            # Voice notes / audio files: transcribe via the backend STT and
+            # feed the transcript through the normal chat pipeline.
+            transcript, voice_errors = await self._transcribe_inbound_audio(
+                part, context, user_id=nymeria_user_id
+            )
+            errors.extend(voice_errors)
+            if transcript:
+                transcripts.append(transcript)
+
+        if is_album:
+            if over_budget:
+                max_mb = MEDIA_GROUP_MAX_ENCODED_BYTES * 3 // 4 // (1024 * 1024)
+                errors.append(
+                    f"Skipped {over_budget} file(s): one message can carry "
+                    f"about {max_mb} MB in total. Send the rest separately."
+                )
+            # One notice per distinct problem, not one per photo.
+            errors = list(dict.fromkeys(errors))
+
+        # A voice message in also means a voice note back (voice-in,
+        # voice-out).
+        voice_reply = bool(transcripts)
+        text = "\n\n".join(captions + transcripts)
 
         for err in errors:
             try:

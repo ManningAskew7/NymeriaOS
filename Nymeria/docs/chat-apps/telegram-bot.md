@@ -526,7 +526,9 @@ The bot accepts photos and document uploads alongside (or instead of) text. File
 
 - **Images:** `image/jpeg`, `image/png`, `image/gif`, `image/webp`  -  10 MB max.
 - **Documents:** `application/pdf`, `text/plain`, `text/markdown`, `text/csv`  -  20 MB max.
-- **Limit:** 4 files per message; extras are dropped with a warning.
+- **Limit:** 4 files per message; extras are dropped with a warning. An album (below) may carry Telegram's full 10 items, up to about 21 MB in total.
+
+**Albums are one message.** Several photos or files sent together reach a bot as one update per item, tied together only by a shared `media_group_id`, with the caption on one of them. The bot collects the parts and runs them as a single turn: the caption (or captions, joined) is the prompt and every item rides along as an attachment, in the order they were arranged. To collect them it waits until no new part has arrived for 1 second, and at most 5 seconds from the first part, so an album starts about a second later than a single photo would. A part that turns up after that wait is answered as its own message. All of an album's files travel in one API request, so together they must fit under the API's 32 MB `/chat` body cap: files are kept in order while they fit (about 21 MB of files, which base64 turns into 28 MB), the rest are skipped without being downloaded, and the chat gets one notice saying how many. In a group, an album is handled when it replies to the bot, the same as any message.
 
 Telegram converts photos to JPEG and serves them in multiple resolutions; the bot uses the highest. To preserve original encoding (PNG, etc.), send the image as a *file* / *document* instead of a photo.
 

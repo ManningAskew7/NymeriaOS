@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from .body_limit import BodySizeLimitMiddleware
+from .body_limit import CHAT_BODY_LIMIT_BYTES, BodySizeLimitMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
@@ -1055,7 +1055,7 @@ def create_api_app(
         default_limit=16 * _MB,
         path_limits=[
             ("/integrations/", 1 * _MB),
-            ("/chat", 32 * _MB),
+            ("/chat", CHAT_BODY_LIMIT_BYTES),
             ("/voice/", 32 * _MB),
         ],
     )
