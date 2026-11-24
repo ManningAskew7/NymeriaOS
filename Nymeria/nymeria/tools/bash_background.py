@@ -183,7 +183,7 @@ def kill_process_group(pid: int) -> bool:
         os.kill(pid, signal.SIGTERM)
         return True
     except (ProcessLookupError, OSError):
-        pass
+        pass  # already gone or not ours to signal: the exit codes below decide
     # The root is gone. taskkill exits 255 when a tree member exited between
     # its snapshot and the kill (any job churning short-lived children, a
     # build or test runner), yet the tree did die: that is a successful kill.
