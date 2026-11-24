@@ -6,6 +6,8 @@ Split out of the former monolithic test_setup_wizard.py (dev-todo #54).
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from nymeria.onboarding import HostingOption
 from nymeria.setup import finalize as finalize_mod
@@ -357,8 +359,8 @@ def test_scoped_reconfigure_skips_token_and_start(monkeypatch, tmp_path):
     out = buf.getvalue()
     assert rc == 0
     assert "Updated" in out and "image_gen" in out
-    # A scoped edit must not re-print the one-time bootstrap token.
-    assert "Bootstrap token" not in out
+    # A scoped edit ends on "Updated", not the summary card.
+    assert "Sign in" not in out and "Token file" not in out
 
 
 def test_reconfigure_docker_merges_env_docker_only(monkeypatch, tmp_path):
@@ -500,7 +502,10 @@ def test_noninteractive_reconfigure_does_not_reprint_bootstrap_token(
 ):
     root = tmp_path / "init"
     _first_run(monkeypatch, root)
-    assert "Bootstrap token" in capsys.readouterr().out
+    token_file = root / "data" / "BOOTSTRAP_TOKEN.txt"
+    token = re.search(r"nym_[A-Za-z0-9_-]+", token_file.read_text(encoding="utf-8")).group(0)
+    first = capsys.readouterr().out
+    assert "Token file" in first and str(token_file) in first
 
     rc = setup_main(
         ["--model", "claude-new-model", "--root", str(root),
@@ -508,8 +513,20 @@ def test_noninteractive_reconfigure_does_not_reprint_bootstrap_token(
     )
     out = capsys.readouterr().out
     assert rc == 0
-    # The one-time token handoff belongs to the first run only.
-    assert "Bootstrap token" not in out
+    # A reconfigure never prints the token itself; the card still says where
+    # the unused one is, and once the first sign-in consumed it, that it was.
+    assert token not in out
+    assert "Token file" in out
+    from nymeria.core.accounts import AccountsRepo
+
+    assert AccountsRepo(root / "data" / "accounts.db").verify_token(token) is not None
+    assert not token_file.exists()  # a sign-in deletes the file
+    assert setup_main(
+        ["--model", "claude-newer-model", "--root", str(root),
+         "--non-interactive", "--skip-llm-test"]
+    ) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "already used" in out and "users issue-token default" in out
 
 
 def test_noninteractive_force_skips_hydrate_and_overwrites(monkeypatch, tmp_path):
@@ -552,8 +569,8 @@ def test_noninteractive_section_jump_updates_scoped(monkeypatch, tmp_path, capsy
     out = capsys.readouterr().out
     assert rc == 0
     assert "Updated the model settings" in out
-    # The scoped outcome is concise: no token handoff, no capability summary.
-    assert "Bootstrap token" not in out
+    # The scoped outcome is concise: no summary card at all.
+    assert "Sign in" not in out and "Token file" not in out
     assert "Capabilities" not in out
     content = (root / "config.env").read_text(encoding="utf-8")
     assert _env_line(content, "LLM_MODEL") == "claude-scoped-model"
@@ -899,7 +916,8 @@ def test_chat_apps_hint_gives_a_start_command_that_works_on_this_shape(tmp_path)
         print_chat_apps_hint(WizardState(hosting=hosting), console, config_path=native_config)
         out = " ".join(buf.getvalue().split())
         assert "nymeria telegram-bot" in out
-        assert str(native_config) in out and "TELEGRAM_BOT_TOKEN" in out
+        # The card's Install section carries the full path; this names the file.
+        assert f"to {native_config.name} (" in out and "TELEGRAM_BOT_TOKEN" in out
         assert "docs/chat-apps" in out
         assert "--profile" not in out
 
@@ -929,7 +947,7 @@ def test_chat_apps_hint_gives_a_start_command_that_works_on_this_shape(tmp_path)
         "docker compose -f docker-compose.single.yml --env-file .env.docker "
         "--profile telegram up -d"
     ) in out
-    assert "TELEGRAM_BOT_TOKEN" in out and str(tmp_path / ".env.docker") in out
+    assert "TELEGRAM_BOT_TOKEN" in out and "to .env.docker (" in out
     assert "discord, slack" in out
     assert "A Twitch bot needs the full Docker stack or a native install" in out
     assert "--build" not in out  # the suite's probe stub answers "no image"
@@ -984,7 +1002,8 @@ def test_clone_free_bot_command_names_its_root_and_never_builds(monkeypatch, tmp
     console, buf = _capture_console()
     finalize_mod.print_chat_apps_hint(state, console, config_path=root / ".env.docker")
     out = " ".join(buf.getvalue().split())
-    assert f"start the bot from {root}:" in out
+    assert "start the bot from the folder below:" in out
+    assert f"Run from {root}" in out
     assert (
         "docker compose -f docker-compose.single.published.yml --env-file .env.docker "
         "--profile telegram up -d"
@@ -1013,10 +1032,10 @@ def test_a_finished_run_points_at_chat_apps(monkeypatch, tmp_path, capsys):
     out = " ".join(capsys.readouterr().out.split())
     # Root-pinned: the tmp root is not what a bare command resolves (#101 entry 6).
     assert "Chat apps" in out and f"nymeria --root {root} telegram-bot" in out
-    # Part of the CLOSING instructions (review): after the start command and
-    # the doctor line, not above them where a chatty doctor scrolls it away.
-    assert out.index("Chat apps") > out.index("Start Nymeria with")
-    assert out.index("Chat apps") > out.rindex(f"nymeria --root {root} doctor")
+    # Part of the CLOSING summary card (review): after its start commands,
+    # not above them where a chatty doctor scrolls it away.
+    card = out.index("Nymeria is set up")
+    assert card < out.index("Start Backend", card) < out.index("Chat apps", card)
 
 
 def test_chat_apps_block_closes_a_start_now_but_precedes_a_foreground_one(
@@ -1038,7 +1057,8 @@ def test_chat_apps_block_closes_a_start_now_but_precedes_a_foreground_one(
 
     monkeypatch.setattr(finalize_mod, "_start_now_local", fake_local)
     state = WizardState(
-        hosting=HostingOption.LOCAL, next_action=NextAction.START_API_OPEN_FRONTEND
+        hosting=HostingOption.LOCAL, root=tmp_path,
+        next_action=NextAction.START_API_OPEN_FRONTEND,
     )
     finalize_mod.run_next_action(state, console, root=tmp_path, config_path=config_path)
     assert seen == {"printed_before_start": True}
@@ -1051,7 +1071,8 @@ def test_chat_apps_block_closes_a_start_now_but_precedes_a_foreground_one(
         lambda console, **_kwargs: console.print("STACK STARTED") or 0,
     )
     state = WizardState(
-        hosting=HostingOption.DOCKER, next_action=NextAction.START_API_OPEN_FRONTEND
+        hosting=HostingOption.DOCKER, root=tmp_path,
+        next_action=NextAction.START_API_OPEN_FRONTEND,
     )
     finalize_mod.run_next_action(state, console, root=tmp_path, config_path=config_path)
     out = buf.getvalue()
@@ -1449,7 +1470,7 @@ def test_closing_commands_stay_bare_when_a_bare_command_finds_the_root(
 
     out = _closing_output(monkeypatch, capsys, root, "--hosting", "local")
 
-    for command in ("nymeria slim", "nymeria cli", "`nymeria init`", "`nymeria doctor`"):
+    for command in ("nymeria slim", "nymeria cli", "nymeria init", "nymeria doctor", "nymeria info"):
         assert command in out
     assert "nymeria --root" not in out
 

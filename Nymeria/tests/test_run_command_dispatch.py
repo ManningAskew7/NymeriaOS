@@ -157,7 +157,9 @@ def test_validate_config_maps_thin_client_to_a_non_server_validation(monkeypatch
 def test_exit_returning_commands():
     """Only the commands that return an exit code are marked exits=True."""
     exits = {name for name, command in run.COMMANDS.items() if command.exits}
-    assert exits == {"init", "doctor", "reembed", "users", "snapshot", "browser", "upgrade"}
+    assert exits == {
+        "init", "doctor", "info", "reembed", "users", "snapshot", "browser", "upgrade"
+    }
 
 
 def test_dispatch_resolves_runner_through_module_namespace(monkeypatch):

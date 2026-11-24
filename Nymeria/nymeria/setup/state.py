@@ -146,11 +146,11 @@ class WizardState:
     root: Path | None = None
     data_dir: Path | None = None
     next_action: NextAction = NextAction.PRINT_COMMANDS
-    # Print the connection URL + account token on the finalization screen. The
-    # URL and `nymeria cli` command are non-secret and always print; this gates
-    # the token VALUE. Defaults on for the interactive wizard, off for
+    # Show the sign-in token's VALUE on the closing summary card (the URL and
+    # commands are non-secret and always print; finalize.print_next_action has
+    # the full rule). Defaults on for the interactive wizard, off for
     # --non-interactive (see runner._build_state) so a token never lands in
-    # captured stdout. The start-now step exposes it as a toggle.
+    # captured stdout. The review screen exposes it as a toggle.
     print_credentials: bool = True
     # Docker reconfigure (#435): what to do with an app-saved copy
     # (/data/settings.env) of a route or credential key this run changes.
@@ -214,6 +214,12 @@ class WizardState:
     # interpolates the key and compose reads a shell export before
     # `--env-file` (It32 K2). Never printed, never in a repr.
     compose_secrets_key: str | None = field(default=None, repr=False)
+    # Set by a start-now run for the closing summary card: True once the
+    # started backend answered healthy, and the one-time bootstrap token a
+    # Docker start read back from its container (never printed elsewhere,
+    # never in a repr).
+    backend_started: bool = False
+    docker_bootstrap_token: str | None = field(default=None, repr=False)
 
     def resolved_api_port(self) -> int:
         """The chosen API port with the default applied."""

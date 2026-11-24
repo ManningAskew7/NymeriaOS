@@ -9,6 +9,7 @@ wizard so the hard-won atomic-write / token-handoff guarantees are preserved.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -87,6 +88,20 @@ from ..subprocess_env import (
     scrubbed_subprocess_env,
 )
 from .state import WizardState
+from .summary import (
+    Check,
+    Command,
+    Field,
+    Note,
+    Section,
+    SetupSummary,
+    TokenState,
+    format_local_time,
+    health_ok,
+    read_token_state,
+    render_section,
+    render_summary,
+)
 from .tool_seed import (
     core_set_label,
     declined_core_tool_names,
@@ -324,12 +339,16 @@ def _up_subcommand(rebuild: bool) -> tuple[str, ...]:
     return ("up", "-d", "--build") if rebuild else ("up", "-d")
 
 
-def _print_rebuild_reason(console: Console, action: str) -> None:
-    console.print(
+def _rebuild_reason(action: str) -> str:
+    return (
         f"The existing {DOCKER_FULL_IMAGE} image lacks the local RAG extra this "
         f"configuration needs, so {action} (several minutes: it installs "
         "CPU-only PyTorch)."
     )
+
+
+def _print_rebuild_reason(console: Console, action: str) -> None:
+    console.print(_rebuild_reason(action))
 
 
 def local_base_url(state: WizardState) -> str:
@@ -411,10 +430,11 @@ def finalize(
     """Validate the collected state, write config, and bootstrap the admin.
 
     `merge` (reconfigure mode) merges this run's keys into an existing config file
-    instead of overwriting it, updates the bootstrap profile's picks in place, and
-    suppresses the one-time token re-print. `scoped_section` (an `init <section>`
-    jump) further limits the run to a concise "Updated <section>" outcome: no
-    bootstrap-token handoff, no post-setup launch, no doctor.
+    instead of overwriting it, and updates the bootstrap profile's picks in place;
+    its summary card points at an unused token's file instead of printing the
+    value. `scoped_section` (an `init <section>` jump) further limits the run to a
+    concise "Updated <section>" outcome: no summary card, no post-setup launch, no
+    doctor. Every other run ends on the summary card, a failed doctor included.
     """
 
     # Clone-free (pip/uv) installs have no checkout holding the compose files.
@@ -868,7 +888,7 @@ def finalize(
         state.stale_compose_env_keys = pre_write_env_keys
         state.compose_secrets_key = secrets_key
 
-    console.print(f"[green]Config:[/green] {config_path}")
+    console.print(f"[green]Config:[/green] {config_path}", soft_wrap=True)
     _warn_shared_docker_root(console, config_path=config_path, for_docker=for_docker)
     if clone_free_docker:
         try:
@@ -887,10 +907,10 @@ def finalize(
         _warn_shadowing_process_env(
             console, {"NYMERIA_VERSION": _PACKAGE_VERSION}
         )
-    # The raw account token to surface at the end (URL + token + `nymeria cli`),
-    # set only for a fresh non-Docker bootstrap. Docker mints in-container and a
-    # reconfigure must not re-print an already-consumed token, so both leave this
-    # None and the end-of-run printer falls back to the file-path handoff.
+    # The raw account token minted THIS run (a fresh non-Docker bootstrap).
+    # Docker mints in-container and a reconfigure mints nothing, so both leave
+    # this None, and the summary card then points at the token instead of
+    # printing it.
     connect_token: str | None = None
     # The accounts repo of a native install; Docker mints in-container, so the
     # server-browser hook takes the two-phase path there (see
@@ -968,20 +988,18 @@ def finalize(
         except Exception:  # noqa: BLE001 - init must fix broken installs
             _account_settings = None
         repo = AccountsRepo.from_settings(_account_settings, data_dir / "accounts.db")
-        admin_token = repo.ensure_bootstrap_admin(data_dir)
-        token_path = data_dir / BOOTSTRAP_TOKEN_FILENAME
-        console.print(f"[green]Data dir:[/green] {data_dir}")
+        admin_token = repo.ensure_bootstrap_admin(data_dir, announce=False)
+        console.print(f"[green]Data dir:[/green] {data_dir}", soft_wrap=True)
         if merge:
             update_bootstrap_profile(
                 data_dir, state, console, scoped_section=scoped_section
             )
         else:
             seed_bootstrap_profile(data_dir, state, console)
-        # Print the one-time bootstrap token only when the admin was just created
-        # this run; a reconfigure of an existing install must not re-print a token
-        # that was already consumed.
+        # connect_token marks a token minted this run: only such a token's
+        # value reaches the summary card (per print_credentials), and it gates
+        # the browser auto-open and the start-now copy.
         if admin_token is not None:
-            print_bootstrap_token_handoff(token_path, console)
             connect_token = admin_token
 
     # Local RAG (granite + Ettin, including the Ctrl+S quickstart default) needs
@@ -996,6 +1014,7 @@ def finalize(
             for_docker=for_docker,
             full_stack=is_full_stack,
             non_interactive=non_interactive,
+            card_follows=scoped_section is None,
         )
 
     # The server browser (a headless Chrome the agent drives out of the box):
@@ -1038,10 +1057,12 @@ def finalize(
 
     from .tool_keys import gemini_slot_holds_gateway_key, openai_slot_holds_gateway_key
 
-    print_capability_summary(
+    # The rows come from the config as written, the same inputs `nymeria
+    # info` reads, so the reprint matches this card (a reconfigure's keys
+    # typed in an earlier run count, as does a pick the seeded profile holds).
+    capabilities = _capabilities_as_written(config_path) or capability_checks(
         spec,
         optional_env,
-        console,
         extra_env=extra_env,
         keyless_search_selected=(
             "web_search_ddgs" in (state.extras.get("web_search") or [])
@@ -1061,6 +1082,15 @@ def finalize(
         stale_env_keys=pre_write_env_keys,
     )
     if doctor_status != 0:
+        # The config is written and the admin exists, so the card is true:
+        # print it (no start) so a failed check never hides the sign-in token.
+        print_next_action(
+            state,
+            console,
+            connect_token=connect_token,
+            config_path=config_path,
+            capabilities=capabilities,
+        )
         return doctor_status
 
     return run_next_action(
@@ -1070,6 +1100,7 @@ def finalize(
         connect_token=connect_token,
         non_interactive=non_interactive,
         config_path=config_path,
+        capabilities=capabilities,
     )
 
 
@@ -2135,27 +2166,6 @@ def port_in_use(port: int) -> bool:
 # --- bootstrap token handoff ------------------------------------------------
 
 
-def print_bootstrap_token_handoff(token_path: Path, console: Console) -> None:
-    copy_command = bootstrap_token_copy_command(token_path)
-
-    console.print(f"[green]Bootstrap token:[/green] {token_path}", soft_wrap=True)
-    console.print(
-        "The Desktop/Mobile Setup Wizard wants the `nym_...` account token "
-        "from this file, not your Anthropic, OpenAI, or OpenRouter provider API key."
-    )
-    console.print(
-        "This command reads the token from the file, so the raw token is not "
-        "stored in your shell history:"
-    )
-    if copy_command.copies_to_clipboard:
-        console.print("Copy the token:")
-    else:
-        console.print(
-            "No clipboard helper was found; display only the token value for manual copy:"
-        )
-    _print_command(console, copy_command.command)
-
-
 def bootstrap_token_copy_command(token_path: Path) -> BootstrapTokenCopyCommand:
     if sys.platform == "win32":
         path = _powershell_single_quote(str(token_path))
@@ -2203,18 +2213,17 @@ def _powershell_single_quote(value: str) -> str:
 # --- capability summary -----------------------------------------------------
 
 
-def print_capability_summary(
+def capability_checks(
     spec: LLMProviderSpec | None,
     optional_env: Mapping[str, str],
-    console: Console,
     extra_env: Mapping[str, str] | None = None,
     keyless_search_selected: bool = False,
     for_docker: bool = False,
     full_stack: bool = False,
     gemini_gateway_slot: bool = False,
     openai_gateway_slot: bool = False,
-) -> None:
-    """Show which capabilities are ready and which env var unblocks each.
+) -> list[Check]:
+    """Which capabilities are ready, and what unblocks each one that is not.
 
     Derived from what was written to config.env this run, with one live check:
     a local embedder or reranker on a bare-metal shape is ready only when the
@@ -2222,12 +2231,13 @@ def print_capability_summary(
     install must not read as ok). On Docker the extra lives in the image: the
     full stack bakes it in via the build flag finalize wrote, the
     single-container image omits it, so ``for_docker``/``full_stack`` decide.
-    As the placeholder capability steps get real, this can move to the runtime
-    capability resolvers without changing the output shape.
     ``keyless_search_selected`` covers web_search_ddgs, which is ready with no
-    env var at all.
+    env var at all. The summary card shows these rows; ``nymeria info``
+    derives the same inputs from the config on disk.
     """
     from .local_rag_install import (
+        LOCAL_RAG_EXTRA,
+        add_extra_command,
         build_install_command,
         local_rag_importable,
         manual_install_hint,
@@ -2240,6 +2250,7 @@ def print_capability_summary(
     )
     rag_ready = rag_configured
     rag_hint = "choose an embedder in nymeria init"
+    rag_command = ""
     if rag_configured and requires_local_rag(rag_env):
         if for_docker:
             rag_ready = full_stack
@@ -2250,11 +2261,16 @@ def print_capability_summary(
                 )
         elif not local_rag_importable():
             rag_ready = False
-            # escape() keeps Rich from eating the [local-rag] in the command.
-            rag_hint = (
-                "install the local-rag extra: "
-                f"{escape(manual_install_hint(build_install_command()))}"
-            )
+            # `nymeria upgrade --add-extra` closes NymeriaOS around the install
+            # itself (#422); any other shape gets the raw command, which needs
+            # Nymeria stopped on Windows.
+            one_step = add_extra_command(LOCAL_RAG_EXTRA)
+            if one_step:
+                rag_hint = "install the local-rag extra"
+                rag_command = one_step
+            else:
+                rag_hint = "install the local-rag extra, with Nymeria not running"
+                rag_command = manual_install_hint(build_install_command())
 
     from ..config.settings import WEB_SEARCH_BACKEND_ENV_VARS
     from ..vendor.react_agent.cliproxy import looks_like_cliproxy_gatekeeper_key
@@ -2285,15 +2301,16 @@ def print_capability_summary(
         optional_env.get(env)
         for env in ("BFL_API_KEY", "REPLICATE_API_KEY", "FAL_API_KEY")
     )
-    rows = [
-        ("Primary LLM", spec is not None, "set a provider with nymeria init"),
-        ("Semantic memory / RAG", rag_ready, rag_hint),
-        (
-            "Web search backends",
-            search_ready,
-            "add a search backend key in nymeria init",
-        ),
-        (
+
+    def check(name: str, ok: bool, hint: str, command: str = "") -> Check:
+        # A ready row needs no hint; the hint says what unblocks a missing one.
+        return Check(ok, name, "" if ok else hint, "" if ok else command)
+
+    return [
+        check("Primary LLM", spec is not None, "set a provider with nymeria init"),
+        check("Semantic memory / RAG", rag_ready, rag_hint, rag_command),
+        check("Web search backends", search_ready, "add a search backend key in nymeria init"),
+        check(
             "Image generation",
             image_ready,
             (
@@ -2303,7 +2320,7 @@ def print_capability_summary(
                 else "add an image provider key in nymeria init"
             ),
         ),
-        (
+        check(
             "Gemini media tools",
             gemini_media_ready,
             (
@@ -2313,13 +2330,96 @@ def print_capability_summary(
             ),
         ),
     ]
-    ready = sum(1 for _name, ok, _hint in rows if ok)
-    console.print(f"\n[bold]Capabilities[/bold] ({ready}/{len(rows)} ready)")
-    for name, ok, hint in rows:
-        if ok:
-            console.print(f"  [green]ok[/green] {name}")
-        else:
-            console.print(f"  [yellow]--[/yellow] {name} ({hint})")
+
+
+def capabilities_section(checks: Sequence[Check]) -> Section:
+    ready = sum(1 for row in checks if row.ok)
+    return Section("Capabilities", list(checks), aside=f"{ready} of {len(checks)} ready")
+
+
+def print_capability_summary(
+    spec: LLMProviderSpec | None,
+    optional_env: Mapping[str, str],
+    console: Console,
+    extra_env: Mapping[str, str] | None = None,
+    keyless_search_selected: bool = False,
+    for_docker: bool = False,
+    full_stack: bool = False,
+    gemini_gateway_slot: bool = False,
+    openai_gateway_slot: bool = False,
+) -> None:
+    """Print just the capability rows (the summary card carries them too)."""
+    render_section(
+        capabilities_section(
+            capability_checks(
+                spec,
+                optional_env,
+                extra_env=extra_env,
+                keyless_search_selected=keyless_search_selected,
+                for_docker=for_docker,
+                full_stack=full_stack,
+                gemini_gateway_slot=gemini_gateway_slot,
+                openai_gateway_slot=openai_gateway_slot,
+            )
+        ),
+        console,
+    )
+
+
+def capability_checks_from_disk(state: WizardState, config_path: Path) -> list[Check]:
+    """``capability_checks`` for an installed config (``nymeria info``).
+
+    The env file supplies both pools the wizard tracks separately (optional
+    keys and the RAG picks); the checks only test presence and key shape, and
+    no value leaves this function. The keyless-search pick comes back through
+    hydrate's tool picks, the gateway-slot rules through the hydrated route.
+    """
+    from .tool_keys import gemini_slot_holds_gateway_key, openai_slot_holds_gateway_key
+
+    try:
+        from dotenv import dotenv_values
+
+        env = {k: v for k, v in dotenv_values(str(config_path)).items() if v}
+    except OSError:
+        env = {}
+    return capability_checks(
+        state.provider_spec(),
+        env,
+        extra_env=env,
+        keyless_search_selected="web_search_ddgs" in (state.extras.get("web_search") or []),
+        for_docker=state.hosting is HostingOption.DOCKER,
+        full_stack=_is_full_stack(state),
+        gemini_gateway_slot=gemini_slot_holds_gateway_key(state),
+        openai_gateway_slot=openai_slot_holds_gateway_key(state),
+    )
+
+
+def installed_state(root: Path | None = None) -> tuple[WizardState, Path] | None:
+    """``(state, config path)`` hydrated from the install at ``root`` (else this
+    process's root, as ``nymeria init`` would find it), or None when none exists."""
+    from .hydrate import hydrate_state_from_disk, locate_config
+
+    state = WizardState(root=root)
+    located = locate_config(state)
+    if located is None or not hydrate_state_from_disk(state):
+        return None
+    config_path = located[0]
+    if state.root is None:
+        state.root = config_path.parent.resolve()
+    return state, config_path
+
+
+def _capabilities_as_written(config_path: Path) -> list[Check] | None:
+    """The capability rows for the config this run just wrote, as ``nymeria
+    info`` derives them; None when it cannot be read back (the caller then
+    uses this run's in-memory picks)."""
+    try:
+        installed = installed_state(config_path.parent)
+    except Exception:  # noqa: BLE001 - a summary must never fail the run
+        return None
+    if installed is None or installed[1].resolve() != config_path.resolve():
+        return None
+    return capability_checks_from_disk(*installed)
 
 
 def print_deployment_summary(state: WizardState, console: Console) -> None:
@@ -2376,21 +2476,21 @@ def _print_voice_hints(state: WizardState, console: Console) -> None:
 
             # The shared helper reinstalls a uv tool with the receipt's extras
             # kept (so a local-rag install is not dropped) and quotes for the
-            # platform; escape() stops Rich from eating [voice-local]. A uv tool
-            # install gets the one command that also closes and restarts
-            # NymeriaOS around the install (#422).
-            install_cmd = escape(extra_install_hint("voice-local"))
+            # platform. A uv tool install gets the one command that also
+            # closes and restarts NymeriaOS around the install (#422). The
+            # commands print on their own lines (markup off, never wrapped).
+            install_cmd = extra_install_hint("voice-local")
             one_step = add_extra_command("voice-local")
-            run_it = (
-                f"Run: {escape(one_step)}, or by hand, with Nymeria not running: {install_cmd}"
-                if one_step
-                else f"Run, with Nymeria not running: {install_cmd}"
-            )
             console.print(
                 "\n[yellow]Local voice needs the voice extra "
-                f"({' and '.join(missing)} not installed). {run_it}. "
-                "Models download on first use.[/yellow]"
+                f"({' and '.join(missing)} not installed); the models download "
+                "on first use. Install it "
+                + ("with:[/yellow]" if one_step else "with Nymeria not running:[/yellow]")
             )
+            if one_step:
+                _print_command(console, one_step)
+                console.print("Or by hand, with Nymeria not running:")
+            _print_command(console, install_cmd)
     if uses_voice_sidecar(state):
         console.print(
             "\n[bold]Voice sidecar[/bold] The local voice picks use the "
@@ -2856,6 +2956,7 @@ def _maybe_install_local_rag(
     for_docker: bool,
     full_stack: bool = False,
     non_interactive: bool,
+    card_follows: bool = True,
 ) -> None:
     """Make a selected local RAG stack runnable out of the box.
 
@@ -2876,7 +2977,12 @@ def _maybe_install_local_rag(
     install would rebuild the environment this very process runs from and the
     OS keeps its files locked (``local_rag_install.in_process_install_blocked``
     has the mechanism). Setup completes and the user runs the printed command
-    afterwards, with Nymeria not running.
+    afterwards.
+
+    ``card_follows`` says the summary card ends this run: its Capabilities row
+    carries the install command, so the hint-only branches point there. A
+    scoped ``init embedder``/``reranker`` run prints no card, so they print the
+    command itself.
     """
     from .local_rag_install import (
         DOCKER_LOCAL_RAG_ENV,
@@ -2920,41 +3026,44 @@ def _maybe_install_local_rag(
     if local_rag_importable():
         return
     command = build_install_command()
-    # escape() stops Rich from eating the [local-rag] in the command as markup.
-    hint = escape(manual_install_hint(command))
+    # Printed through _print_command (markup off), so [local-rag] survives.
+    raw_hint = manual_install_hint(command)
     blocked = in_process_install_blocked()
+    # The command the hint-only branches name, the same pick as the card's
+    # Capabilities row (capability_checks): `nymeria upgrade --add-extra
+    # local-rag` where that closes NymeriaOS around the install itself
+    # (#422, which covers the Windows-blocked shape), else the raw line.
+    hint_command = add_extra_command(LOCAL_RAG_EXTRA) or raw_hint
+
+    def point_at_command(reason: str) -> None:
+        if card_follows:
+            console.print(
+                f"\n[yellow]{reason} Its install command is under Capabilities "
+                "in the summary below.[/yellow]"
+            )
+        else:
+            console.print(f"\n[yellow]{reason} Install it with:[/yellow]")
+            _print_command(console, hint_command)
+
     if blocked:
-        # `nymeria upgrade --add-extra` closes NymeriaOS itself (a detached
-        # window on Windows, #422), so the user need not know to stop the
-        # backend or logon task first; the raw uv line stays as the fallback.
-        one_step = add_extra_command(LOCAL_RAG_EXTRA)
-        after = (
-            f"After setup finishes, run: {escape(one_step)} (it closes "
-            "NymeriaOS first, then restarts the logon task if it was running). "
-            f"By hand, with Nymeria not running: {hint}"
-            if one_step
-            else f"After setup finishes, with Nymeria not running, run: {hint}"
-        )
-        console.print(
-            "\n[yellow]The local RAG stack (granite + Ettin) needs the local-rag "
-            "extra: sentence-transformers plus PyTorch (a few hundred MB; the "
-            f"models download on first use). {escape(blocked)} {after}[/yellow]"
+        point_at_command(
+            "The local RAG stack (granite + Ettin) needs the local-rag extra: "
+            "sentence-transformers plus PyTorch (a few hundred MB; the models "
+            f"download on first use). {escape(blocked)} Run its command once "
+            "setup finishes."
         )
         return
     if command is None:
-        console.print(
-            "\n[yellow]The local RAG stack needs the local-rag extra "
-            f"(sentence-transformers). Install it with: {hint}[/yellow]"
+        point_at_command(
+            "The local RAG stack needs the local-rag extra (sentence-transformers), "
+            "and setup cannot install it here."
         )
         return
     # A prompt needs an interactive terminal; --non-interactive or a non-tty
-    # stdin (a pipe, a test harness) cannot answer, so surface the command
+    # stdin (a pipe, a test harness) cannot answer, so point at the command
     # instead of blocking on input that will never come.
     if non_interactive or not sys.stdin.isatty():
-        console.print(
-            "\n[yellow]The local RAG stack needs the local-rag extra "
-            f"(sentence-transformers). Install it with: {hint}[/yellow]"
-        )
+        point_at_command("The local RAG stack needs the local-rag extra (sentence-transformers).")
         return
 
     console.print(
@@ -2970,7 +3079,7 @@ def _maybe_install_local_rag(
     except (EOFError, KeyboardInterrupt):
         answer = "n"
     if answer.startswith("n"):
-        console.print(f"[yellow]Skipped. Install later with: {hint}[/yellow]")
+        point_at_command("Skipped.")
         return
 
     console.print("\nInstalling the local-rag extra (this can take a few minutes)...")
@@ -2992,15 +3101,17 @@ def _maybe_install_local_rag(
         )
     except OSError as exc:
         console.print(
-            f"[yellow]Could not run the installer ({exc}). Install it yourself, "
-            f"then restart: {hint}[/yellow]"
+            f"[yellow]Could not run the installer ({escape(str(exc))}). Install "
+            "it yourself, then restart Nymeria:[/yellow]"
         )
+        _print_command(console, raw_hint)
         return
     if result.returncode != 0:
         console.print(
             "\n[yellow]The local-rag install did not finish cleanly. Run it "
-            f"yourself, then restart: {hint}[/yellow]"
+            "yourself, then restart Nymeria:[/yellow]"
         )
+        _print_command(console, raw_hint)
         return
     console.print("[green]Local RAG dependencies installed.[/green]")
 
@@ -3025,25 +3136,6 @@ def _service_serves_another_root(root: Path) -> Path | None:
     if served is None or served == Path(root).resolve():
         return None
     return served
-
-
-def _note_service_owner(state: WizardState, console: Console) -> bool:
-    """Before printing `service install`: say when the unit belongs to another install.
-
-    True when it did, so the caller never follows the note with advice to
-    remove "it", which would read as (and, run first, would remove) that
-    other install's service (#101 entry 41).
-    """
-    other = _service_serves_another_root(resolve_runtime_root(state, for_docker=False))
-    if other is None:
-        return False
-    console.print(
-        f"[yellow]The background service on this machine runs another "
-        f"install now, at {escape(str(other))}. There is one per user "
-        "account, so this command replaces it.[/yellow]",
-        soft_wrap=True,
-    )
-    return True
 
 
 def _warn_stale_service_artifact(state: WizardState, console: Console) -> None:
@@ -3174,10 +3266,10 @@ def print_external_access_summary(state: WizardState, console: Console) -> None:
         )
 
 
-def print_chat_apps_hint(
-    state: WizardState, console: Console, *, config_path: Path
-) -> None:
-    """Point at chat-app bots with a start command that works on this shape.
+def chat_apps_section(
+    state: WizardState, *, config_path: Path, probe_docker: bool = True
+) -> Section:
+    """The card's chat-app bots section, with a start command that works on this shape.
 
     The closing output used to mention only the browser and the CLI (#101
     entry 11b). Native installs run ``nymeria <platform>-bot`` beside the
@@ -3190,10 +3282,16 @@ def print_chat_apps_hint(
     that command always carries ``--env-file``. `up -d` builds only a MISSING
     image, so a source-checkout image built before the SDKs gets ``--build``
     (without it the bot crash-loops on "not installed"); clone-free commands
-    name the runtime root they are relative to.
+    name the runtime root they are relative to. ``probe_docker`` False (the
+    ``nymeria info`` reprint) never asks docker about the image.
     """
 
-    console.print("\n[bold]Chat apps[/bold] (optional)")
+    section = Section("Chat apps", aside="optional")
+    items = section.items
+    token_hint = (
+        f"Add the platform's bot token to {config_path.name} (for example "
+        "TELEGRAM_BOT_TOKEN), then start the bot"
+    )
     if state.hosting is HostingOption.DOCKER and not _is_full_stack(state):
         spec = _docker_stack_spec(state)
         if "--env-file" not in spec.compose_args:
@@ -3208,54 +3306,63 @@ def print_chat_apps_hint(
                 ),
             )
         clone_free = DOCKER_SINGLE_PUBLISHED_COMPOSE in spec.compose_args
-        rebuild = not clone_free and _single_image_has_bots() is False
-        console.print(
-            "  Discord, Telegram, and Slack bots can talk to this install. Add "
-            f"the platform's bot token to {escape(str(config_path))} (for "
-            "example TELEGRAM_BOT_TOKEN), then start the bot"
-            + (
-                f" from {escape(str(resolve_runtime_root(state, for_docker=True)))}:"
-                if clone_free
-                else ":"
-            ),
-            soft_wrap=True,
-        )
-        if rebuild:
-            console.print(
-                f"  The existing {DOCKER_SINGLE_IMAGE} image predates the bot "
-                "libraries, so this command rebuilds it once."
+        rebuild = probe_docker and not clone_free and _single_image_has_bots() is False
+        items.append(
+            Note(
+                "Discord, Telegram, and Slack bots can talk to this install. "
+                f"{token_hint}"
+                + (" from the folder below:" if clone_free else ":")
             )
-        _print_command(
-            console,
-            _compose_command_str(spec, "--profile", "telegram", *_up_subcommand(rebuild)),
         )
-        console.print(
-            "  Other profiles: discord, slack. A Twitch bot needs the full "
-            "Docker stack or a native install."
+        if clone_free:
+            items.append(Field("Run from", str(resolve_runtime_root(state, for_docker=True))))
+        if rebuild:
+            items.append(
+                Note(
+                    f"The existing {DOCKER_SINGLE_IMAGE} image predates the bot "
+                    "libraries, so this command rebuilds it once."
+                )
+            )
+        items.append(
+            Command(_compose_command_str(spec, "--profile", "telegram", *_up_subcommand(rebuild)))
         )
-        console.print(f"  Setup guides: {CHAT_APPS_DOCS}", soft_wrap=True)
-        return
-    console.print(
-        "  Discord, Telegram, Slack, and Twitch bots can talk to this install. "
-        f"Add the platform's bot token to {escape(str(config_path))} (for "
-        "example TELEGRAM_BOT_TOKEN), then start the bot:",
-        soft_wrap=True,
+        items.append(
+            Note(
+                "Other profiles: discord, slack. A Twitch bot needs the full "
+                "Docker stack or a native install."
+            )
+        )
+        items.append(Field("Guides", CHAT_APPS_DOCS))
+        return section
+    items.append(
+        Note(
+            "Discord, Telegram, Slack, and Twitch bots can talk to this install. "
+            f"{token_hint}:"
+        )
     )
     if _is_full_stack(state):
         spec = _docker_stack_spec(state)
-        _print_command(
-            console, _compose_command_str(spec, "--profile", "telegram", "up", "-d")
+        items.append(Command(_compose_command_str(spec, "--profile", "telegram", "up", "-d")))
+        items.append(Note("Other profiles: discord, slack, twitch."))
+        items.append(Field("Guides", CHAT_APPS_DOCS))
+        return section
+    items.append(Command(_install_command(state, "telegram-bot")))
+    items.append(
+        Note(
+            "Or discord-bot, slack-bot, twitch-bot, each in its own terminal next "
+            "to the backend. A bot finds this install by itself and says what else "
+            "it needs."
         )
-        console.print("  Other profiles: discord, slack, twitch.")
-        console.print(f"  Setup guides: {CHAT_APPS_DOCS}", soft_wrap=True)
-        return
-    _print_command(console, _install_command(state, "telegram-bot"))
-    console.print(
-        "  Or discord-bot, slack-bot, twitch-bot, each in its own terminal next "
-        "to the backend. A bot finds this install by itself and says what else "
-        "it needs."
     )
-    console.print(f"  Setup guides: {CHAT_APPS_DOCS}", soft_wrap=True)
+    items.append(Field("Guides", CHAT_APPS_DOCS))
+    return section
+
+
+def print_chat_apps_hint(
+    state: WizardState, console: Console, *, config_path: Path
+) -> None:
+    """Print just the Chat apps section (the summary card carries it too)."""
+    render_section(chat_apps_section(state, config_path=config_path), console)
 
 
 def verify_public_url_now(state: WizardState, console: Console) -> None:
@@ -3303,145 +3410,322 @@ def verify_public_url_now(state: WizardState, console: Console) -> None:
 # --- next action and doctor -------------------------------------------------
 
 
-def print_next_action(
-    state: WizardState, console: Console, *, connect_token: str | None = None
-) -> None:
-    if state.next_action is NextAction.CLI:
-        console.print("\nEnter CLI chat with:")
-        _print_command(console, _install_command(state, "cli"))
-        _print_rerun_hint(state, console)
-        return
-    if state.hosting is HostingOption.DOCKER:
-        # The container mints its own token on first boot; the docker printer points
-        # at the in-container token and follow-up commands (stack-aware).
-        _print_docker_next_steps(console, state)
-        spec = _docker_stack_spec(state)
-        _print_chat_smoke_recipe(
-            console,
-            token_command=_compose_command_str(
-                spec, "exec", "-T", spec.service, "cat",
-                f"/data/{SLIM_SERVICE_TOKEN_FILENAME}",
-            ),
-            base_url=local_base_url(state),
-        )
-        return
+def token_state_for(
+    state: WizardState,
+    *,
+    connect_token: str | None = None,
+    docker_token: str | None = None,
+) -> TokenState:
+    """Where this install's one-time sign-in token stands, for the summary card.
 
-    if state.hosting is HostingOption.SERVICE:
-        console.print(
-            "\nInstall and start the background service (starts on login, "
-            "keeps running) with:"
-        )
-        _print_command(console, _service_install_command(state))
-        replaces_another = _note_service_owner(state, console)
-        console.print(
-            "Check it anytime with "
-            f"`{escape(_install_command(state, 'service', 'status'))}`.",
-            soft_wrap=True,
-        )
-        if not replaces_another:
-            console.print(
-                "Remove it with "
-                f"`{escape(_install_command(state, 'service', 'uninstall'))}`.",
-                soft_wrap=True,
-            )
-    else:
-        console.print("\nStart Nymeria with:")
-        _print_command(console, _start_command_for_hosting(state))
-    if connect_token:
-        console.print(
-            f"Then open {local_base_url(state)} and paste the bootstrap token "
-            "from the handoff printed above."
-        )
-    else:
-        console.print(f"Then open {local_base_url(state)} and sign in.")
-    if active_public_url(state):
-        console.print(
-            f"Remote devices use {public_origin(active_public_url(state))} "
-            "once the backend is up."
-        )
-    console.print("\nStart the terminal chat client:")
-    _print_command(console, _install_command(state, "cli"))
-    # Connection details. The URL is non-secret and always prints; the token
-    # value prints only when the user opted in (default on in the interactive
-    # wizard, off in --non-interactive so it never lands in captured stdout) and
-    # only for a fresh bootstrap (connect_token is set). Otherwise the file-path
-    # handoff above is the way to retrieve it.
-    if state.print_credentials and connect_token:
-        bootstrap_path = (
-            resolve_data_dir(state, root=resolve_runtime_root(state, for_docker=False))
-            / BOOTSTRAP_TOKEN_FILENAME
-        )
-        console.print("\nConnect any client (desktop, mobile, or another machine) to:")
-        console.print(f"  URL:   {local_base_url(state)}")
-        console.print(f"  Token: {connect_token}")
-        console.print(f"         (also saved to {bootstrap_path})")
-    token_path = (
-        resolve_data_dir(state, root=resolve_runtime_root(state, for_docker=False))
-        / SLIM_SERVICE_TOKEN_FILENAME
-    )
-    _print_chat_smoke_recipe(
-        console,
-        token_command=f"cat {shlex.quote(str(token_path))}",
-        base_url=local_base_url(state),
-    )
-    _print_rerun_hint(state, console)
-
-
-def _print_rerun_hint(state: WizardState, console: Console) -> None:
-    console.print(
-        f"\nRe-run setup anytime with `{escape(_install_command(state, 'init'))}`. "
-        f"Check health with `{escape(_install_command(state, 'doctor'))}`.",
-        soft_wrap=True,
-    )
-
-
-def _start_command_for_hosting(state: WizardState) -> str:
-    # Only reached for LOCAL/None hosting: DOCKER and SERVICE return earlier
-    # in print_next_action with their own command blocks (the Docker one owns
-    # the #314 `--build` decision, so it must not grow a second copy here).
-    return _install_command(state, "slim")
-
-
-def _print_docker_next_steps(
-    console: Console, state: WizardState, *, rebuild: bool | None = None
-) -> None:
-    """Print the start command and token handoff for the chosen Docker stack.
-
-    Both stacks are now a single `up -d` plus the in-container bootstrap-token
-    read: the slim container mints its internal service token in-process, and the
-    full stack's api mints it onto the shared `nymeria_data` volume where the
-    worker / mcp containers read it, so there is no host-side
-    service-token step to run. ``rebuild`` is start-now's already-made
-    `--build` decision; None decides it here (#314).
+    Native shapes read the token file and the token's record (read-only:
+    ``summary.read_token_state``), so a reconfigure before anyone signed in
+    still knows where the unused token is, and one after says it was used.
+    ``connect_token`` (minted this run) identifies the record exactly, also
+    after a browser sign-in already spent it and deleted the file. Docker keeps
+    its data in the container: ``docker_token`` is a value start-now read back
+    from it, otherwise the card prints the command that reads it.
     """
-    spec = _docker_stack_spec(state)
-    if rebuild is None:
-        rebuild = _image_rebuild_needed(spec)
-    console.print(f"\nStart Nymeria ({spec.label}):")
-    if DOCKER_SINGLE_PUBLISHED_COMPOSE in spec.compose_args:
-        # Clone-free: the compose file and .env.docker live in the runtime
-        # root rather than a checkout the user is standing in, so the relative
-        # compose commands below only work from there.
-        root = resolve_runtime_root(state, for_docker=True)
-        console.print(f"Run these from {root}:")
-    if rebuild:
-        _print_rebuild_reason(console, "the command below rebuilds it")
-    _print_command(console, _compose_command_str(spec, *_up_subcommand(rebuild)))
-    _print_docker_token_command(console, spec, state)
-    if state.auth_method_is_cliproxy() and _is_full_stack(state) and not state.cliproxy_deploy:
-        # A wizard-generated deployment already joins the stack's edge network;
-        # a pre-existing proxy must be attached by hand or the api/worker
-        # containers cannot resolve the cli-proxy-api alias.
-        console.print(
-            "\nFull stack + an existing CLIProxy: make sure the proxy container "
-            "is attached to the stack's edge network with the `cli-proxy-api` "
-            "alias, e.g.:"
+    if state.hosting is HostingOption.DOCKER:
+        return TokenState(
+            "in_container",
+            token=docker_token,
+            read_command=_docker_token_command(_docker_stack_spec(state)),
         )
-        _print_command(
-            console,
-            "docker network connect --alias cli-proxy-api nymeria_edge "
-            "<your-cliproxy-container>",
+    root = resolve_runtime_root(state, for_docker=False)
+    return read_token_state(resolve_data_dir(state, root=root), known_token=connect_token)
+
+
+def build_setup_summary(
+    state: WizardState,
+    *,
+    config_path: Path,
+    token: TokenState,
+    show_token: bool,
+    capabilities: Sequence[Check] = (),
+    backend: str | None = None,
+    started: str | None = None,
+    for_info: bool = False,
+) -> SetupSummary:
+    """The summary card for this install, as data (``summary.render_summary`` prints it).
+
+    ``started`` says what this run already launched (``"foreground"``,
+    ``"service"``, ``"docker"``), ``backend`` is a live status line
+    (``nymeria info``). ``show_token`` lets a token value onto the card at
+    all; the caller decides it (``print_next_action``, ``summary.run_info``).
+    ``for_info`` is the reprint: it never probes docker for an image rebuild.
+    """
+    for_docker = state.hosting is HostingOption.DOCKER
+    root = resolve_runtime_root(state, for_docker=for_docker)
+    if for_info:
+        title = "Nymeria"
+    elif state.reconfigure:
+        title = "Nymeria setup updated"
+    else:
+        title = "Nymeria is set up"
+
+    install = Section("Install", [Field("Root", str(root)), Field("Config", str(config_path))])
+    install.items.append(
+        Field("Data", "inside the container (Docker volume)")
+        if for_docker
+        else Field("Data", str(resolve_data_dir(state, root=root)))
+    )
+    sections = [
+        install,
+        _sign_in_section(state, token=token, show_token=show_token, for_info=for_info),
+        _start_section(
+            state,
+            started=started,
+            backend=backend,
+            # A stack that just came up on this config needs no `--build`.
+            probe_docker=not for_info and started != "docker",
+        ),
+    ]
+    if capabilities:
+        sections.append(capabilities_section(capabilities))
+    sections.append(chat_apps_section(state, config_path=config_path, probe_docker=not for_info))
+    sections.append(_more_section(state))
+    return SetupSummary(title, sections)
+
+
+def _sign_in_section(
+    state: WizardState, *, token: TokenState, show_token: bool, for_info: bool
+) -> Section:
+    from ..core.accounts import BOOTSTRAP_USER_ID
+
+    section = Section("Sign in")
+    items = section.items
+    items.append(Field("Web UI", local_base_url(state)))
+    if active_public_url(state):
+        items.append(Field("Remote", public_origin(active_public_url(state))))
+
+    expiry = (
+        f"; unused, it expires {format_local_time(token.expires_at)}"
+        if token.expires_at
+        else ""
+    )
+    about = (
+        "One-time sign-in token: paste it into the web UI or the desktop or "
+        "mobile app to sign in as the admin. It is not your provider API key, "
+        f"and the first sign-in uses it up{expiry}."
+    )
+    if token.token and show_token:
+        items.append(Field("Token", token.token, style="bold"))
+        if token.path is not None:
+            items.append(Field("Saved in", str(token.path)))
+        items.append(Note(about, under_value=True))
+        return section
+    if token.status == "ready" and token.path is not None:
+        copy = bootstrap_token_copy_command(token.path)
+        items.append(Field("Token file", str(token.path)))
+        items.append(
+            Note(
+                "Holds the one-time sign-in token for the web UI and the desktop "
+                "and mobile apps. It is not your provider API key, and the first "
+                f"sign-in uses it up{expiry}. "
+                + ("Copy it to the clipboard with:" if copy.copies_to_clipboard else "Print it with:"),
+                under_value=True,
+            )
         )
+        items.append(Command(copy.command))
+        if for_info:
+            items.append(Field("Or show it", _install_command(state, "info", "--show-token")))
+        return section
+    if token.status == "in_container":
+        items.append(Field("Token", "inside the container until its first sign-in"))
+        items.append(Note("Read it once the container is healthy:", under_value=True))
+        items.append(Command(token.read_command))
+        return section
+    if token.status in ("used", "expired", "missing") or (
+        token.status == "ready" and token.path is None
+    ):
+        items.append(
+            Field(
+                "Token",
+                {
+                    "used": "already used (the first sign-in consumes it)",
+                    "expired": "expired before anyone signed in with it",
+                }.get(token.status, "its file is gone (it was never used)"),
+            )
+        )
+        items.append(
+            Note("To sign in somewhere new, mint another admin token:", under_value=True)
+        )
+        items.append(
+            Command(
+                _install_command(
+                    state, "users", "issue-token", BOOTSTRAP_USER_ID, "--label", "new-device"
+                )
+            )
+        )
+        return section
+    if token.path is not None:
+        items.append(Field("Token file", str(token.path)))
+        items.append(Note("The backend writes it on its first start.", under_value=True))
+    return section
+
+
+def _start_section(
+    state: WizardState,
+    *,
+    started: str | None,
+    backend: str | None,
+    probe_docker: bool,
+) -> Section:
+    aside = {
+        "foreground": "starting in this terminal",
+        "service": "running as a background service",
+        "docker": "stack running",
+    }.get(started or "", "")
+    if backend:
+        aside = f"backend {backend}"
+    section = Section("Start", aside=aside)
+    items = section.items
+    if state.hosting is HostingOption.DOCKER:
+        spec = _docker_stack_spec(state)
+        rebuild = probe_docker and _image_rebuild_needed(spec)
+        if DOCKER_SINGLE_PUBLISHED_COMPOSE in spec.compose_args:
+            # Clone-free: the compose file and .env.docker live in the runtime
+            # root, not a checkout the user stands in, so the relative compose
+            # commands only work from there.
+            items.append(Field("Run from", str(resolve_runtime_root(state, for_docker=True))))
+        items.append(
+            Field("Stack", _compose_command_str(spec, *_up_subcommand(rebuild)), style="bold")
+        )
+        if rebuild:
+            items.append(Note(_rebuild_reason("this command rebuilds it"), under_value=True))
+        items.append(Field("Logs", _compose_command_str(spec, "logs", "-f")))
+        if (
+            state.auth_method_is_cliproxy()
+            and _is_full_stack(state)
+            and not state.cliproxy_deploy
+        ):
+            # A wizard-generated deployment already joins the stack's edge
+            # network; a pre-existing proxy must be attached by hand or the
+            # api/worker containers cannot resolve the cli-proxy-api alias.
+            items.append(
+                Note(
+                    "Full stack + an existing CLIProxy: attach the proxy container "
+                    "to the stack's edge network with the `cli-proxy-api` alias:"
+                )
+            )
+            items.append(
+                Command(
+                    "docker network connect --alias cli-proxy-api nymeria_edge "
+                    "<your-cliproxy-container>"
+                )
+            )
+        return section
+    if state.hosting is HostingOption.SERVICE:
+        root = resolve_runtime_root(state, for_docker=False)
+        _artifact, served = _installed_service_root()
+        serves_this = served is not None and served == root
+        # One backend service per user account (#101 entry 41): when it runs
+        # another install, installing this one replaces it, and `service
+        # uninstall` (root-agnostic) would take THAT install's service down,
+        # so the card never offers it.
+        other = served if served is not None and not serves_this else None
+        if started != "service" and not serves_this:
+            items.append(Field("Install", _service_install_command(state), style="bold"))
+            if other is not None:
+                items.append(
+                    Note(
+                        f"The background service on this machine runs another "
+                        f"install now, at {other}. There is one per user account, "
+                        "so this command replaces it.",
+                        under_value=True,
+                    )
+                )
+        items.append(Field("Status", _install_command(state, "service", "status")))
+        if other is None:
+            items.append(Field("Remove", _install_command(state, "service", "uninstall")))
+    else:
+        items.append(Field("Backend", _install_command(state, "slim"), style="bold"))
+    items.append(Field("Terminal chat", _install_command(state, "cli")))
+    return section
+
+
+def _more_section(state: WizardState) -> Section:
+    section = Section("More")
+    items = section.items
+    items.append(Field("Show again", _install_command(state, "info")))
+    items.append(Field("Re-run setup", _install_command(state, "init")))
+    items.append(Field("Health check", _install_command(state, "doctor")))
+    if state.hosting is HostingOption.DOCKER:
+        spec = _docker_stack_spec(state)
+        token_command = _compose_command_str(
+            spec, "exec", "-T", spec.service, "cat", f"/data/{SLIM_SERVICE_TOKEN_FILENAME}"
+        )
+        items.append(Note("Test a real chat turn once the stack is up:"))
+        items.append(
+            Command(
+                f"curl -s -X POST {local_base_url(state)}/chat/sync "
+                f'-H "Authorization: Bearer $({token_command})" '
+                '-H "Content-Type: application/json" '
+                f"--data '{json.dumps({'message': CHAT_SMOKE_MESSAGE}, separators=(',', ':'))}'"
+            )
+        )
+    else:
+        # A real turn through the API with the CLI's own credentials: works in
+        # every shell, unlike a curl line (bash-only quoting).
+        items.append(
+            Field("Test a chat", _install_command(state, "cli", "-m", f'"{CHAT_SMOKE_MESSAGE}"'))
+        )
+    return section
+
+
+def print_next_action(
+    state: WizardState,
+    console: Console,
+    *,
+    connect_token: str | None = None,
+    config_path: Path | None = None,
+    capabilities: Sequence[Check] = (),
+    started: str | None = None,
+    docker_token: str | None = None,
+) -> None:
+    """Print the closing summary card (``nymeria info`` reprints the same card).
+
+    A token VALUE reaches it only when the user opted in (``print_credentials``:
+    default on in the interactive wizard, off headless, so it never lands in
+    captured stdout) and only for a token this run produced: a native one
+    minted now (``connect_token``), or Docker's, read back from the container.
+    A reconfigure (and the CLI handoff, which needs no token) points at the
+    file instead, as the review screen promises (``steps/review.py``).
+    """
+    if state.hosting is HostingOption.DOCKER:
+        show_token = state.print_credentials
+    else:
+        show_token = (
+            state.print_credentials
+            and connect_token is not None
+            and state.next_action is not NextAction.CLI
+        )
+    if config_path is None:
+        located = _located_config_path(state)
+    else:
+        located = config_path
+    summary = build_setup_summary(
+        state,
+        config_path=located,
+        token=token_state_for(state, connect_token=connect_token, docker_token=docker_token),
+        show_token=show_token,
+        capabilities=capabilities,
+        started=started,
+    )
+    render_summary(summary, console)
+
+
+def _located_config_path(state: WizardState) -> Path:
+    """The config file this state's install reads (a caller without one in hand)."""
+    for_docker = state.hosting is HostingOption.DOCKER
+    root = resolve_runtime_root(state, for_docker=for_docker)
+    if for_docker:
+        return root / ".env.docker"
+    return next(
+        (root / name for name in ("config.env", ".env") if (root / name).exists()),
+        root / "config.env",
+    )
 
 
 # --- opt-in start -----------------------------------------------------------
@@ -3459,7 +3743,7 @@ def browser_token_handoff_allowed(
     this user (``browser_launch_blocked_reason``: SSH would open it on the
     wrong machine, containers and display-less hosts have nowhere to open
     one). The opened URL carries the raw token in its fragment, so it is
-    never printed or logged; the printed handoff above stays the fallback.
+    never printed or logged; the summary card's Sign in section stays the fallback.
     """
     if not connect_token:
         return False
@@ -3498,6 +3782,7 @@ def run_next_action(
     connect_token: str | None = None,
     non_interactive: bool = False,
     config_path: Path | None = None,
+    capabilities: Sequence[Check] = (),
 ) -> int:
     """Hand off after config is written.
 
@@ -3514,14 +3799,23 @@ def run_next_action(
     opened already signed in (the URL fragment carries the token), so the
     local happy path never requires learning what a token is.
 
-    ``config_path`` (the file this run wrote) enables the closing Chat apps
-    block (#101 entry 11b): last on every path, except before a foreground
-    start, whose server output would bury it.
+    The closing summary card (``print_next_action``; ``nymeria info``
+    reprints it) ends every path: after a detached Docker or service start,
+    and BEFORE a foreground local start, whose server output would bury it.
+    ``config_path`` is the file this run wrote; ``capabilities`` the card's
+    capability rows.
     """
 
-    def chat_apps() -> None:
-        if config_path is not None:
-            print_chat_apps_hint(state, console, config_path=config_path)
+    def card(*, started: str | None = None) -> None:
+        print_next_action(
+            state,
+            console,
+            connect_token=connect_token,
+            config_path=config_path,
+            capabilities=capabilities,
+            started=started,
+            docker_token=state.docker_bootstrap_token,
+        )
 
     # The native CLIProxy the wizard started for the login step has done its
     # job (login, finalize's check). Hand off BEFORE any backend start so
@@ -3543,10 +3837,10 @@ def run_next_action(
             status = _start_now_docker(
                 console, state=state, root=root, non_interactive=non_interactive
             )
-            chat_apps()
+            card(started="docker" if state.backend_started else None)
             return status
         if state.hosting is HostingOption.LOCAL:
-            chat_apps()
+            card(started="foreground")
             return _start_now_local(
                 console,
                 state=state,
@@ -3558,10 +3852,9 @@ def run_next_action(
             status = _start_now_service(
                 console, state=state, root=root, handoff_token=handoff_token
             )
-            chat_apps()
+            card(started="service" if state.backend_started else None)
             return status
-    print_next_action(state, console, connect_token=connect_token)
-    chat_apps()
+    card()
     return 0
 
 
@@ -3601,16 +3894,15 @@ def _start_now_docker(
         )
     except (OSError, ValueError) as exc:
         console.print(
-            f"[yellow]Could not start Docker automatically ({exc}). "
-            "Run it yourself:[/yellow]"
+            f"[yellow]Could not start Docker automatically ({escape(str(exc))}). "
+            "Run it yourself (the commands are in the summary below).[/yellow]"
         )
-        _print_docker_next_steps(console, state, rebuild=rebuild)
         _print_docker_server_browser_steps(console, state, root=root)
         return 0
     if result.returncode != 0:
         console.print(
             "[yellow]The stack did not start cleanly. Check the output above, "
-            "or run it yourself:[/yellow]"
+            "or run it yourself (the commands are in the summary below).[/yellow]"
         )
         if spec.image_version:
             console.print(
@@ -3619,7 +3911,6 @@ def _start_now_docker(
                 "set NYMERIA_VERSION in .env.docker to an available tag (e.g. "
                 "latest) and re-run the start command.[/yellow]"
             )
-        _print_docker_next_steps(console, state, rebuild=rebuild)
         _print_docker_server_browser_steps(console, state, root=root)
         return 0
     if not wait_for_health(
@@ -3633,11 +3924,11 @@ def _start_now_docker(
         if DOCKER_SINGLE_PUBLISHED_COMPOSE in spec.compose_args:
             # Clone-free users never cd'ed anywhere: the wizard ran compose for
             # them, so say where the relative commands work from.
-            console.print(f"Run compose commands from {root}.")
-        _print_docker_token_command(console, spec, state)
+            console.print(f"Run compose commands from {root}.", soft_wrap=True)
         _print_docker_server_browser_steps(console, state, root=root)
         return 0
     console.print("[green]Nymeria is up.[/green]")
+    state.backend_started = True
     channel = _app_settings_channel(spec, root)
     run = state.app_settings_run
     if run is not None and run.removed_before_start and not run.diff.recreates:
@@ -3680,13 +3971,9 @@ def _start_now_docker(
             spec=spec, root=root, filename=SLIM_SERVICE_TOKEN_FILENAME
         )
     _run_inline_chat_smoke(state, console, token=smoke_token)
-    _print_docker_bootstrap_token(
-        console,
-        spec=spec,
-        root=root,
-        base_url=local_base_url(state),
-        rerun_command=_install_command(state, "init"),
-    )
+    # The card that closes the run (run_next_action) prints it, or the
+    # command that reads it when the container could not answer yet.
+    state.docker_bootstrap_token = _read_docker_bootstrap_token(spec=spec, root=root)
     # Phase 2 of the server browser for Docker: the stack is up, so a token
     # can be minted in-container and the rig connected (see the hook).
     _finish_docker_server_browser(state, console, root=root, spec=spec)
@@ -3704,9 +3991,9 @@ def _start_now_local(
     """Start the slim backend in this terminal.
 
     ``handoff_token`` is the pre-gated browser auto-open credential;
-    ``token_printed`` says whether this run printed a bootstrap token at all
-    (a reconfigure of an existing admin prints none), so the copy never tells
-    the user to paste something they were not shown.
+    ``token_printed`` says whether this run minted a bootstrap token at all
+    (a reconfigure of an existing admin mints none), so the copy never tells
+    the user to sign in with something the card above does not hold.
     """
     from ..service_install import resolve_exec_argv
 
@@ -3714,12 +4001,12 @@ def _start_now_local(
     if handoff_token:
         console.print(
             "Once it is up, your browser opens already signed in (the token "
-            f"printed above and {local_base_url(state)} are the fallback)."
+            f"under Sign in above and {local_base_url(state)} are the fallback)."
         )
     elif token_printed:
         console.print(
-            f"Once it is up, open {local_base_url(state)} and paste the bootstrap "
-            "token from the handoff printed above."
+            f"Once it is up, open {local_base_url(state)} and sign in with the "
+            "token under Sign in above."
         )
     else:
         console.print(f"Once it is up, open {local_base_url(state)} and sign in.")
@@ -3905,11 +4192,12 @@ def _start_now_service(
             soft_wrap=True,
         )
         console.print(
-            f"Once it answers, open {local_base_url(state)} and finish in the "
-            "browser (the one-time bootstrap token, if any, was printed above)."
+            f"Once it answers, open {local_base_url(state)} and sign in with "
+            "the token under Sign in below."
         )
         return 0
     console.print("[green]Nymeria is up.[/green]")
+    state.backend_started = True
     if handoff_token:
         # Health passed, so the fragment lands on the served web UI, which
         # consumes it and signs in without the user ever seeing the token.
@@ -3932,16 +4220,16 @@ def _start_now_service(
     if handoff_token:
         console.print(
             "\nYour browser should open already signed in; if it does not, "
-            f"open {local_base_url(state)} and paste the token printed above. "
+            f"open {local_base_url(state)} and sign in with the token under Sign in below. "
             "The service starts on login from now on; check it with "
             f"`{escape(status_command)}`.",
             soft_wrap=True,
         )
     else:
         console.print(
-            f"\nOpen {local_base_url(state)} to finish in the browser (paste the "
-            "one-time bootstrap token if one was printed above). The service "
-            f"starts on login from now on; check it with `{escape(status_command)}`.",
+            f"\nOpen {local_base_url(state)} and sign in (the token is under "
+            "Sign in below). The service starts on login from now on; check it "
+            f"with `{escape(status_command)}`.",
             soft_wrap=True,
         )
     return 0
@@ -3956,19 +4244,12 @@ def wait_for_health(
 ) -> bool:
     """Poll the API health endpoint until it answers 2xx or the timeout lapses."""
 
-    import urllib.error
-    import urllib.request
-
     console.print("Waiting for the backend to become healthy...")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=2.0) as resp:  # noqa: S310
-                if 200 <= getattr(resp, "status", 200) < 300:
-                    return True
-        except (urllib.error.URLError, OSError):
-            pass  # backend not up yet; keep polling until the deadline lapses
-        time.sleep(interval)
+        if health_ok(url):
+            return True
+        time.sleep(interval)  # not up yet; keep polling until the deadline lapses
     return False
 
 
@@ -4048,14 +4329,7 @@ def run_chat_smoke_test(
 
 def _smoke_health_ok(url: str) -> bool:
     """One quiet /health probe (the smoke thread's own loop, not wait_for_health)."""
-    import urllib.error
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(url, timeout=2.0) as resp:  # noqa: S310
-            return 200 <= getattr(resp, "status", 200) < 300
-    except (urllib.error.URLError, OSError):
-        return False
+    return health_ok(url)
 
 
 def _wait_for_host_service_token(
@@ -4241,38 +4515,10 @@ def _local_smoke_worker(
         return
 
 
-def _print_chat_smoke_recipe(
-    console: Console, *, token_command: str, base_url: str = "http://localhost:8000"
-) -> None:
-    """The copy-paste smoke turn for the manual (print-commands) handoff."""
-    console.print(
-        "\nVerify a real chat turn once the backend is up (the deepest health "
-        "check) with:"
-    )
-    _print_command(
-        console,
-        f"curl -s -X POST {base_url}/chat/sync "
-        f'-H "Authorization: Bearer $({token_command})" '
-        '-H "Content-Type: application/json" '
-        "--data '{\"message\":\"Reply with exactly: INIT SMOKE OK\"}'",
-    )
-
-
 def _docker_token_command(spec: _DockerStackSpec) -> str:
     return _compose_command_str(
         spec, "exec", spec.service, "cat", f"/data/{BOOTSTRAP_TOKEN_FILENAME}"
     )
-
-
-def _print_docker_token_command(
-    console: Console, spec: _DockerStackSpec, state: WizardState
-) -> None:
-    console.print(
-        "\nOnce the container is healthy, read your one-time bootstrap token "
-        "(paste it into the Desktop/Mobile Setup Wizard) with:"
-    )
-    _print_command(console, _docker_token_command(spec))
-    _print_rerun_hint(state, console)
 
 
 def _read_docker_bootstrap_token(*, spec: _DockerStackSpec, root: Path) -> str | None:
@@ -4460,34 +4706,6 @@ def _print_docker_settings_overrides(
     console.print(f"\n[yellow]{' '.join(parts)}{discards}[/yellow]")
 
 
-def _print_docker_bootstrap_token(
-    console: Console,
-    *,
-    spec: _DockerStackSpec,
-    root: Path,
-    base_url: str = "http://localhost:8000",
-    rerun_command: str = "nymeria init",
-) -> None:
-    token = _read_docker_bootstrap_token(spec=spec, root=root)
-    if token:
-        console.print(f"\n[green]Bootstrap token:[/green] {token}", soft_wrap=True)
-        console.print(
-            "Paste this one-time `nym_...` token into the Desktop/Mobile Setup "
-            "Wizard (it is consumed on first use). It is NOT your provider API key."
-        )
-        console.print(
-            f"\nOpen {base_url} to use the web UI. Re-run setup anytime "
-            f"with `{escape(rerun_command)}`.",
-            soft_wrap=True,
-        )
-    else:
-        console.print(
-            "\n[yellow]Could not read the bootstrap token from the container "
-            "yet.[/yellow] Once it is healthy, run:"
-        )
-        _print_command(console, _docker_token_command(spec))
-
-
 def _is_full_stack(state: WizardState) -> bool:
     return (
         state.hosting is HostingOption.DOCKER
@@ -4627,7 +4845,6 @@ __all__ = [
     "default_init_root",
     "check_writable",
     "port_in_use",
-    "print_bootstrap_token_handoff",
     "bootstrap_token_copy_command",
     "print_capability_summary",
     "print_deployment_summary",

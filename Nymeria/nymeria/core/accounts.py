@@ -976,12 +976,16 @@ class AccountsRepo:
 
     # -- bootstrap ---------------------------------------------------------
 
-    def ensure_bootstrap_admin(self, data_dir: Path) -> Optional[str]:
+    def ensure_bootstrap_admin(self, data_dir: Path, *, announce: bool = True) -> Optional[str]:
         """
         If no users exist yet, create the ``default`` admin and mint a token.
         Writes the raw token to ``data/BOOTSTRAP_TOKEN.txt`` (mode 0600) and
         returns it so the caller can also print it. Returns None if users
         already exist (idempotent).
+
+        ``announce`` logs the where-is-the-token banner. ``nymeria init`` passes
+        False: its summary card says the same thing, and init configures no
+        logging, so the banner reached the terminal as bare stderr text.
         """
         if self.count_users() > 0:
             return None
@@ -1007,16 +1011,63 @@ class AccountsRepo:
                 pass  # chmod may fail on some filesystems
         except OSError as e:
             logger.error("Failed to write bootstrap token file: %s", e)
-        logger.warning(
-            "=" * 60
-            + "\nBOOTSTRAP: no users in accounts DB. Created admin '%s'.\n"
-            + "Token written to %s (mode 0600).\n"
-            + "Paste into the Setup Wizard, then delete the file.\n"
-            + "=" * 60,
-            BOOTSTRAP_USER_ID,
-            token_path,
-        )
+        if announce:
+            logger.warning(
+                "=" * 60
+                + "\nBOOTSTRAP: no users in accounts DB. Created admin '%s'.\n"
+                + "Token written to %s (mode 0600).\n"
+                + "Paste into the Setup Wizard, then delete the file.\n"
+                + "=" * 60,
+                BOOTSTRAP_USER_ID,
+                token_path,
+            )
         return raw
+
+
+@dataclass(frozen=True)
+class BootstrapTokenPeek:
+    """What the accounts DB says about one bootstrap token, read without writing."""
+
+    expires_at: Optional[datetime]
+    revoked: bool
+    used: bool
+
+
+def peek_bootstrap_token(db_path: Path, raw: Optional[str] = None) -> Optional[BootstrapTokenPeek]:
+    """The bootstrap token's record, READ-ONLY (the setup summary card's probe).
+
+    ``raw`` matches one token exactly by its hash; without it, the newest
+    bootstrap-labelled token of the default admin. Unlike ``AccountsRepo`` this
+    never runs the schema init or a migration and never lazily revokes, so a
+    status read cannot write the DB (``list_unrevoked_tokens_expiring_before``
+    holds the same rule). None when the DB or the record is missing, or the
+    schema predates token expiry.
+    """
+    if not db_path.exists():
+        return None
+    query = "SELECT expires_at, revoked_at, last_used_at FROM user_tokens WHERE "
+    if raw is not None:
+        query += "token_hash = ?"
+        params: tuple[str, ...] = (_hash_token(raw),)
+    else:
+        query += "user_id = ? AND label = ? ORDER BY created_at DESC LIMIT 1"
+        params = (BOOTSTRAP_USER_ID, BOOTSTRAP_TOKEN_LABEL)
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            row = conn.execute(query, params).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    expires_at, revoked_at, last_used_at = row
+    return BootstrapTokenPeek(
+        expires_at=_parse_timestamp(expires_at),
+        revoked=revoked_at is not None,
+        used=last_used_at is not None,
+    )
 
 
 # ---------------------------------------------------------------------------

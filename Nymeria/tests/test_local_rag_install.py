@@ -465,6 +465,7 @@ def _run(console, **kw):
         console,
         for_docker=kw.pop("for_docker", False),
         non_interactive=kw.pop("non_interactive", False),
+        card_follows=kw.pop("card_follows", True),
     )
 
 
@@ -504,7 +505,8 @@ def test_non_interactive_skips_with_hint(monkeypatch, force_missing):
     _run(console, non_interactive=True)
     assert calls == []
     assert console.input_prompts == []  # never prompts unattended
-    assert "install it with" in console.text.lower()
+    # The command itself is on the summary card's Capabilities row.
+    assert "install command is under capabilities" in console.text.lower()
 
 
 def test_no_tty_skips_with_hint(monkeypatch, force_missing):
@@ -517,10 +519,10 @@ def test_no_tty_skips_with_hint(monkeypatch, force_missing):
     _run(console)
     assert calls == []
     assert console.input_prompts == []
-    assert "install it with" in console.text.lower()
+    assert "install command is under capabilities" in console.text.lower()
 
 
-def test_unknown_command_prints_manual_hint(monkeypatch, force_missing):
+def test_unknown_command_points_at_the_card(monkeypatch, force_missing):
     monkeypatch.setattr(lri, "build_install_command", lambda **k: None)
     calls = []
     monkeypatch.setattr(finalize_mod.subprocess, "run", lambda *a, **k: calls.append(a))
@@ -528,15 +530,28 @@ def test_unknown_command_prints_manual_hint(monkeypatch, force_missing):
     _run(console)
     assert calls == []
     assert console.input_prompts == []
-    assert "local-rag" in console.text
+    assert "cannot install it here" in console.text
+    assert "install command is under capabilities" in console.text.lower()
+
+
+def test_a_run_without_a_card_prints_the_command_itself(monkeypatch, force_missing):
+    # A scoped `init embedder` prints no summary card, so pointing at one
+    # would leave the user with no command at all (review).
+    monkeypatch.setattr(lri, "build_install_command", lambda **k: None)
+    monkeypatch.setattr(lri, "add_extra_command", lambda extra, **k: None)
+    monkeypatch.setattr(lri, "manual_install_hint", lambda command, **k: "pip install 'nymeriaos[local-rag]'")
+    console = _FakeConsole()
+    _run(console, non_interactive=True, card_follows=False)
+    assert "summary below" not in console.text
+    assert "pip install 'nymeriaos[local-rag]'" in console.text
 
 
 def test_windows_uv_tool_defers_the_install_with_the_manual_command(
     monkeypatch, force_missing, tty
 ):
     """On a Windows uv tool install the wizard neither prompts nor spawns uv: it
-    says why, and names the exact command to run after setup with Nymeria not
-    running. Setup itself carries on (the function returns normally)."""
+    says why, and that the command (on the summary card) runs after setup with
+    Nymeria not running. Setup itself carries on (the function returns normally)."""
     monkeypatch.setattr(
         lri, "build_install_command", lambda **k: ["uv", "tool", "install", "nymeriaos[local-rag]"]
     )
@@ -550,9 +565,10 @@ def test_windows_uv_tool_defers_the_install_with_the_manual_command(
     assert calls == []
     assert console.input_prompts == []
     assert "Windows keeps the files locked." in console.text
-    assert "not running" in console.text
-    assert "uv tool install --force" in console.text
-    assert "[local-rag]" in console.text
+    assert "once setup finishes" in console.text
+    assert "under Capabilities in the summary below" in console.text
+    # Said once, on the card, never twice.
+    assert "uv tool install" not in console.text
 
 
 def test_accept_default_yes_runs_install(monkeypatch, force_missing, tty):
@@ -672,8 +688,8 @@ def test_the_receipt_target_takes_several_extras_and_keeps_existing_ones(tmp_pat
 
 
 def test_windows_defer_names_the_one_step_command(monkeypatch, force_missing, tty, tmp_path):
-    """A Windows uv tool install gets `nymeria upgrade --add-extra local-rag`,
-    which closes NymeriaOS itself, with the raw uv line kept as the fallback."""
+    """A Windows uv tool install's card row names `nymeria upgrade --add-extra
+    local-rag`, which closes NymeriaOS itself; the hook only says why it waits."""
     prefix = _uv_prefix(tmp_path, '[tool]\nrequirements = [{ name = "nymeriaos" }]\n')
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(lri.shutil, "which", lambda name: "/usr/bin/uv")
@@ -685,8 +701,13 @@ def test_windows_defer_names_the_one_step_command(monkeypatch, force_missing, tt
     console = _FakeConsole(answer="")
     _run(console)
     assert calls == [] and console.input_prompts == []
-    assert "nymeria upgrade --add-extra local-rag" in console.text
-    assert "uv tool install --force" in console.text  # the by-hand fallback
+    assert "under Capabilities in the summary below" in console.text
+    monkeypatch.setattr(lri, "local_rag_importable", lambda: False)
+    rag = finalize_mod.capability_checks(
+        None, {}, extra_env={"EMBEDDING_PROVIDER": "local"}
+    )[1]
+    assert rag.name == "Semantic memory / RAG" and not rag.ok
+    assert rag.command == "nymeria upgrade --add-extra local-rag"
 
 
 def test_the_in_process_install_keeps_uv_settings_and_drops_secrets(

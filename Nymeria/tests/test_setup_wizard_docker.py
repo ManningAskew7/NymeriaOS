@@ -222,7 +222,7 @@ def test_finalize_starts_full_stack_single_up_and_surfaces_token(monkeypatch, tm
     rc = setup_main(
         ["--provider", "anthropic", "--model", "claude-test-model",
          "--api-key", "sk-ant-x", "--hosting", "docker", "--docker-stack", "full",
-         "--root", str(root), "--start", "--non-interactive"]
+         "--root", str(root), "--start", "--non-interactive", "--print-creds"]
     )
     out = capsys.readouterr().out
     assert rc == 0
@@ -715,7 +715,9 @@ def _hash12(value: str | None) -> str | None:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12] if value else None
 
 
-def _full_stack_start(monkeypatch, root, *, token: str = "nym_bootstrap_aaa111"):
+def _full_stack_start(
+    monkeypatch, root, *extra: str, token: str = "nym_bootstrap_aaa111"
+):
     """Run a full-stack `--start` into ``root``; return (rc, subprocess calls)."""
     calls: list[tuple[list[str], dict]] = []
 
@@ -736,7 +738,8 @@ def _full_stack_start(monkeypatch, root, *, token: str = "nym_bootstrap_aaa111")
     rc = setup_main(
         ["--provider", "anthropic", "--model", "claude-test-model",
          "--api-key", "sk-ant-x", "--hosting", "docker", "--docker-stack", "full",
-         "--root", str(root), "--start", "--non-interactive", "--skip-llm-test"]
+         "--root", str(root), "--start", "--non-interactive", "--skip-llm-test",
+         *extra]
     )
     return rc, calls
 
@@ -775,20 +778,37 @@ def test_the_wizards_compose_calls_run_on_the_written_key_over_a_shell_export(
 def test_the_docker_start_now_handoff_names_the_root_to_rerun_setup_in(
     monkeypatch, tmp_path, capsys
 ):
-    # P1: after `init --root B --start`, "Re-run setup anytime with `nymeria
-    # init`" reached the default install; it names B.
+    # P1: after `init --root B --start`, the re-run command reached the
+    # default install; it names B.
     import shlex
 
     _stub_llm(monkeypatch)
     root = tmp_path / "my checkout"
     root.mkdir()
 
-    rc, _calls = _full_stack_start(monkeypatch, root)
+    rc, _calls = _full_stack_start(monkeypatch, root, "--print-creds")
     flat = " ".join(capsys.readouterr().out.split())
 
     assert rc == 0
-    assert "nym_bootstrap_aaa111" in flat  # the readback path, not the fallback
-    assert f"Re-run setup anytime with `nymeria --root {shlex.quote(str(root))} init`" in flat
+    assert "Token nym_bootstrap_aaa111" in flat  # the readback path, not the fallback
+    assert f"Re-run setup nymeria --root {shlex.quote(str(root))} init" in flat
+
+
+def test_a_docker_read_back_token_follows_the_credentials_choice(
+    monkeypatch, tmp_path, capsys
+):
+    # Headless (no --print-creds) never puts a token value in captured
+    # stdout, the read-back one included: the card names the read command.
+    _stub_llm(monkeypatch)
+    root = tmp_path / "checkout"
+    root.mkdir()
+
+    rc, _calls = _full_stack_start(monkeypatch, root)
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert "nym_bootstrap_aaa111" not in out
+    assert "cat /data/BOOTSTRAP_TOKEN.txt" in out
 
 
 def test_finalize_full_stack_no_shadow_warning_when_env_clean(monkeypatch, tmp_path, capsys):
@@ -1033,14 +1053,17 @@ def test_the_printed_start_command_carries_build_under_the_same_rule(
     assert setup_main([*_FULL_ARGS, "--quick", "--root", str(root)]) == 0
 
     out = capsys.readouterr().out
+    # The summary card's Start row: "Stack" then the command, alone on its line.
     with_build = re.search(
-        r"^\s*docker compose --env-file \.env\.docker up -d --build\s*$", out, re.M
+        r"^\s*Stack\s+docker compose --env-file \.env\.docker up -d --build\s*$", out, re.M
     )
-    plain = re.search(r"^\s*docker compose --env-file \.env\.docker up -d\s*$", out, re.M)
+    plain = re.search(
+        r"^\s*Stack\s+docker compose --env-file \.env\.docker up -d\s*$", out, re.M
+    )
     assert bool(with_build) is rebuild
     assert bool(plain) is not rebuild
     # The printed command says why it rebuilds, as start-now does.
-    assert ("lacks the local RAG extra" in out) is rebuild
+    assert ("lacks the local RAG extra" in " ".join(out.split())) is rebuild
 
 
 def test_docker_local_rag_hint_ignores_the_host_interpreter(monkeypatch, tmp_path, capsys):

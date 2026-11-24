@@ -101,9 +101,9 @@ def management_credentials(state: WizardState) -> tuple[str, str]:
         try:
             from dotenv import dotenv_values
 
-            from .hydrate import _locate_config
+            from .hydrate import locate_config
 
-            located = _locate_config(state)
+            located = locate_config(state)
             if located is not None:
                 values = dotenv_values(str(located[0]))
                 key = key or (values.get("CLIPROXY_MANAGEMENT_KEY") or "").strip()

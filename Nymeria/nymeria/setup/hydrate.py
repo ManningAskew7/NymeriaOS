@@ -70,7 +70,7 @@ def hydrate_state_from_disk(state: WizardState, *, console: Optional[Console] = 
     Returns False (and leaves ``state`` untouched) for a fresh install, so the
     caller keeps first-run behavior.
     """
-    located = _locate_config(state)
+    located = locate_config(state)
     if located is None:
         return False
     config_path, for_docker, origin = located
@@ -356,7 +356,7 @@ def _hydrate_server_browser(
         state.extras.setdefault("server_browser", "skip")
 
 
-def _locate_config(state: WizardState) -> Optional[tuple[Path, bool, str]]:
+def locate_config(state: WizardState) -> Optional[tuple[Path, bool, str]]:
     """Find the highest-precedence existing config file, its shape, and root origin.
 
     Honors an explicit ``--root``, and an exported ``NYMERIA_PROJECT_ROOT``
@@ -697,4 +697,4 @@ def _get(values: dict[str, str], key: str) -> Optional[str]:
     return stripped or None
 
 
-__all__ = ["hydrate_state_from_disk"]
+__all__ = ["hydrate_state_from_disk", "locate_config"]

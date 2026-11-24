@@ -137,7 +137,7 @@ def test_finalize_starts_docker_when_opted_in(monkeypatch, tmp_path, capsys):
     rc = setup_main(
         ["--provider", "anthropic", "--model", "claude-test-model",
          "--api-key", "sk-ant-test-key", "--hosting", "docker",
-         "--root", str(root), "--start", "--non-interactive"]
+         "--root", str(root), "--start", "--non-interactive", "--print-creds"]
     )
     out = capsys.readouterr().out
 
@@ -148,7 +148,7 @@ def test_finalize_starts_docker_when_opted_in(monkeypatch, tmp_path, capsys):
     assert health  # polled for health after a clean start
     assert "Nymeria is up" in out
     # ...then the wizard execs in to surface the container-minted token (there is
-    # no host token for the Docker shape).
+    # no host token for the Docker shape); --print-creds lets its value show.
     assert any("exec" in cmd and "cat" in cmd for cmd, _cwd in calls)
     assert fake_token in out
 
@@ -222,7 +222,7 @@ def test_local_foreground_copy_only_cites_a_token_that_was_printed(monkeypatch, 
     assert "bootstrap token" not in reconfigure
     assert "sign in" in reconfigure
     fresh = " ".join(run(token_printed=True).split())
-    assert "paste the bootstrap token from the handoff printed above" in fresh
+    assert "sign in with the token under Sign in above" in fresh
 
 
 # --- post-start chat smoke test ----------------------------------------------
@@ -309,7 +309,7 @@ def test_finalize_docker_start_runs_chat_smoke(monkeypatch, tmp_path, capsys):
     rc = setup_main(
         ["--provider", "anthropic", "--model", "claude-test-model",
          "--api-key", "sk-ant-test-key", "--hosting", "docker",
-         "--root", str(root), "--start", "--non-interactive"]
+         "--root", str(root), "--start", "--non-interactive", "--print-creds"]
     )
     out = capsys.readouterr().out
     assert rc == 0
@@ -528,7 +528,8 @@ def test_print_next_action_includes_smoke_recipe(tmp_path):
     from nymeria.onboarding import HostingOption, NextAction
     from nymeria.setup.state import WizardState
 
-    # Local/service manual handoff: the curl reads the host token file.
+    # Local/service manual handoff: one real turn through the CLI, which
+    # works in every shell (the curl recipe's quoting is bash-only).
     console, buf = _capture_console()
     state = WizardState(
         hosting=HostingOption.LOCAL, root=tmp_path,
@@ -536,8 +537,8 @@ def test_print_next_action_includes_smoke_recipe(tmp_path):
     )
     finalize_mod.print_next_action(state, console)
     out = buf.getvalue()
-    assert "/chat/sync" in out
-    assert "SLIM_SERVICE_TOKEN.txt" in out
+    assert 'cli -m "Reply with exactly: INIT SMOKE OK"' in out
+    assert "/chat/sync" not in out
 
     # Docker manual handoff: the curl execs the token out of the container.
     console, buf = _capture_console()
@@ -1074,9 +1075,10 @@ def test_run_next_action_gates_the_handoff_token(monkeypatch, tmp_path):
             0,
         )[1],
     )
+    monkeypatch.setattr(finalize_mod, "_installed_service_root", lambda: (None, None))
     console, _out = _capture_console()
     state = WizardState(
-        hosting=HostingOption.SERVICE,
+        hosting=HostingOption.SERVICE, root=tmp_path,
         next_action=NextAction.START_API_OPEN_FRONTEND,
     )
     assert (
@@ -1113,7 +1115,8 @@ def test_run_next_action_tells_local_start_whether_a_token_was_printed(monkeypat
     monkeypatch.setattr(finalize_mod, "_start_now_local", fake_local)
     console, _out = _capture_console()
     state = WizardState(
-        hosting=HostingOption.LOCAL, next_action=NextAction.START_API_OPEN_FRONTEND
+        hosting=HostingOption.LOCAL, root=tmp_path,
+        next_action=NextAction.START_API_OPEN_FRONTEND,
     )
     for token in ("nym_x", None):
         assert (
@@ -1263,7 +1266,7 @@ def test_finalize_service_start_without_token_keeps_manual_copy(
         console, state=state, root=root, handoff_token=None
     )
     assert rc == 0
-    assert "paste the" in out_buffer.getvalue()
+    assert "the token is under Sign in below" in " ".join(out_buffer.getvalue().split())
 
 
 def test_finalize_local_start_spawns_browser_open_thread(monkeypatch, tmp_path):

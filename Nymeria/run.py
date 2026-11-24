@@ -972,6 +972,13 @@ def run_init(args: argparse.Namespace) -> int:
     return start_init(args)
 
 
+def run_info(args: argparse.Namespace) -> int:
+    """Reprint the setup summary: URLs, sign-in token, start commands, capabilities."""
+    from nymeria.setup.summary import run_info as show_info
+
+    return show_info(args)
+
+
 def run_doctor(args: argparse.Namespace) -> int:
     """Run installation diagnostics."""
     from nymeria.doctor import run_doctor as start_doctor
@@ -1660,6 +1667,7 @@ def run_gateway_foreground(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level launcher parser."""
     from nymeria.setup import add_init_arguments
+    from nymeria.setup.summary import add_info_arguments
 
     parser = argparse.ArgumentParser(
         description="Nymeria - Personal AI Assistant",
@@ -2001,6 +2009,13 @@ Examples:
         help="Skip the live provider connection check",
     )
 
+    # Info subcommand: the setup summary card `nymeria init` ends on, again.
+    info_parser = subparsers.add_parser(
+        "info",
+        help="Show this install's setup summary again (URL, sign-in token, start commands)",
+    )
+    add_info_arguments(info_parser)
+
     # Re-embed subcommand
     reembed_parser = subparsers.add_parser(
         "reembed",
@@ -2330,6 +2345,7 @@ COMMANDS: dict[str, _Command] = {
     "worker": _Command(run_worker, full_validation=True),
     "init": _Command(run_init, exits=True),
     "doctor": _Command(run_doctor, exits=True),
+    "info": _Command(run_info, exits=True),
     "reembed": _Command(run_reembed, exits=True),
     "discord-bot": _Command(run_discord_bot, full_validation=True, thin_client=True),
     "telegram-bot": _Command(run_telegram_bot, full_validation=True, thin_client=True),
@@ -2406,11 +2422,13 @@ def main() -> None:
 
     # Setup logging (except for service commands and STDIO MCP, which must keep
     # stdout reserved for JSON-RPC messages; the MCP server configures stderr
-    # logging internally so client transports are not corrupted. doctor and
-    # snapshot are skipped too: they print operator-facing check reports and
+    # logging internally so client transports are not corrupted. doctor, info
+    # and snapshot are skipped too: they print operator-facing reports and
     # must not interleave them with log lines; completion prints a script the
     # shell evals, where even the unwritable-log warning would be text.
-    if args.command not in ("service", "browser", "mcp", "init", "doctor", "snapshot", "completion"):
+    if args.command not in (
+        "service", "browser", "mcp", "init", "doctor", "info", "snapshot", "completion"
+    ):
         setup_logging(args.log_level, command=args.command)
     if args.command in _BOOT_LOGGED_COMMANDS:
         logging.getLogger("nymeria").info(boot_log_line(boot))

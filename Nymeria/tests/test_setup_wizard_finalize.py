@@ -55,7 +55,7 @@ def test_noninteractive_writes_config_and_bootstrap_token(monkeypatch, tmp_path,
     assert (root / "data" / "accounts.db").exists()
     assert token_path.exists()
     assert stat.S_IMODE((root / "config.env").stat().st_mode) == 0o600
-    assert "Bootstrap token:" in out
+    assert "Token file" in out  # the summary card's Sign in section
     assert str(token_path) in out
     assert raw_token is not None and raw_token.group(0) not in out  # never echo the token
     assert "Capabilities" in out
@@ -194,7 +194,7 @@ def test_review_token_row_is_reconfigure_honest():
 
     fresh_on = WizardState(hosting=HostingOption.LOCAL, print_credentials=True)
     fresh_off = WizardState(hosting=HostingOption.LOCAL, print_credentials=False)
-    assert _token_summary(fresh_on) == "print URL + token on finish"
+    assert _token_summary(fresh_on) == "show it on the summary card"
     assert _token_summary(fresh_off) == "hidden (saved to file)"
 
     # Reconfigure: the token was already issued, so the row says so regardless of

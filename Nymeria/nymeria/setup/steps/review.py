@@ -32,10 +32,11 @@ if TYPE_CHECKING:
 
 
 def print_creds_applies(state: WizardState) -> bool:
-    """Whether the connection URL + token are printed on finish for this shape.
+    """Whether the token toggle means anything for this shape.
 
-    Docker mints its token in-container (nothing host-side to print) and the CLI
-    handoff enters the chat directly with no API token, so both opt out.
+    Docker mints its token in-container (the card shows a read-back value only
+    after a start; nothing host-side to toggle here) and the CLI handoff needs
+    no API token (the card points at the token file), so both opt out.
     """
     if state.next_action is NextAction.CLI:
         return False
@@ -44,7 +45,7 @@ def print_creds_applies(state: WizardState) -> bool:
 
 def _token_can_toggle(state: WizardState) -> bool:
     """The print-token toggle only bites on a fresh install: a reconfigure mints
-    no new token, so the finalizer won't reprint one regardless of the flag.
+    no new token, so the summary card points at the file regardless of the flag.
 
     `state.reconfigure` is a proxy (it tracks config-file presence, set by
     hydrate), not a guarantee that `accounts.db` already holds an admin. In the
@@ -68,7 +69,7 @@ def _token_summary(state: WizardState) -> str | None:
     if state.reconfigure:
         return "already issued (see data/BOOTSTRAP_TOKEN.txt)"
     return (
-        "print URL + token on finish"
+        "show it on the summary card"
         if state.print_credentials
         else "hidden (saved to file)"
     )
@@ -270,7 +271,7 @@ def _summary_markup(state: WizardState) -> str:
         if state.next_action is NextAction.START_API_OPEN_FRONTEND:
             nxt = "start the backend now"
         elif state.next_action is NextAction.CLI:
-            nxt = "enter the CLI chat"
+            nxt = "print the commands (CLI chat)"
         else:
             nxt = "print the start command"
         lines.append("")

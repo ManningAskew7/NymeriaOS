@@ -191,6 +191,18 @@ that path. The printed handoff remains for every other case (Docker, SSH,
 headless, reconfigures), and pasting the bootstrap token still works as
 before.
 
+The wizard ends on a summary card: where the install lives (root, config,
+data), how to sign in (the web UI URL, the remote URL if you set one up, and
+the one-time token or the file that holds it), the start commands, which
+capabilities are ready, how to start a chat-app bot, and a few follow-up
+commands. Paths and commands print on one line each, so they copy cleanly.
+Lost it (a cleared terminal, a closed window)? `nymeria info` prints the same
+card again from the config on disk, adds whether the backend is running right
+now, and says if the token was already used or has expired (with the command
+that mints a new one). It shows the token itself only when its output is a
+terminal; `--show-token` / `--no-show-token` override that, so a piped or
+logged run never carries the token by accident.
+
 For unattended setup, `nymeria init --non-interactive` takes flags instead of
 prompting (see "Scripted setup" below). `nymeria doctor` checks the installed
 Python version, config files, data directory, LLM connectivity, local databases,
