@@ -1036,7 +1036,7 @@ class _RichReplRuntime:
         if self._reconnect_task is not None and not self._reconnect_task.done():
             return
         client = self.app._client
-        if not getattr(client, "can_reconnect", False):
+        if not _can_retry_connection(client):
             return
         try:
             self._reconnect_task = asyncio.create_task(
@@ -1070,6 +1070,7 @@ class _RichReplRuntime:
 
     async def _run_reconnect_watcher(self) -> None:
         from .transport.api import (
+            LOCAL_LOGIN_FAILED,
             APITransportStartupError,
             attempt_saved_reconnect,
             token_rejected_message,
@@ -1078,7 +1079,7 @@ class _RichReplRuntime:
         while True:
             await asyncio.sleep(_RECONNECT_POLL_INTERVAL_SECONDS)
             client = self.app._client
-            if not getattr(client, "can_reconnect", False):
+            if not _can_retry_connection(client):
                 return
             try:
                 reconnected = await attempt_saved_reconnect(client)
@@ -1090,7 +1091,10 @@ class _RichReplRuntime:
                 # re-authenticate, and with what. Only 401 means that; a 403 is
                 # the backend refusing the request itself, so it keeps the
                 # generic rendering.
-                if exc.status_code == 401:
+                if exc.code == LOCAL_LOGIN_FAILED:
+                    # Already complete copy: it names /login itself.
+                    notice = exc.message
+                elif exc.status_code == 401:
                     notice = token_rejected_message(
                         exc.api_url, detail=str(exc.details.get("detail") or "")
                     )
@@ -2017,6 +2021,15 @@ def _repl_prompt_style_dict(theme: CLITheme) -> dict[str, str]:
     }
 
 
+def _can_retry_connection(client: Any) -> bool:
+    """A placeholder the reconnect watcher can upgrade: a saved profile whose
+    backend was down, or a tokenless launch waiting on its local backend."""
+
+    return bool(getattr(client, "can_reconnect", False)) or bool(
+        getattr(client, "can_local_login", False)
+    )
+
+
 def _disconnected_notice_text(client: Any, *, auto_reconnect: bool = False) -> str:
     """Notice text for a disconnected client.
 
@@ -2036,6 +2049,12 @@ def _disconnected_notice_text(client: Any, *, auto_reconnect: bool = False) -> s
         return (
             f"A Nymeria backend is running at {suggested}{where}. "
             f"Run /login {suggested} to switch to it."
+        )
+    if auto_reconnect and getattr(client, "can_local_login", False):
+        from .transport.api import LOCAL_DOWN_THEN_AUTO, local_backend_down_message
+
+        return local_backend_down_message(
+            str(getattr(client, "local_login_url", "") or ""), then=LOCAL_DOWN_THEN_AUTO
         )
     if auto_reconnect and getattr(client, "can_reconnect", False):
         url = str(getattr(client, "reconnect_api_url", "") or "")

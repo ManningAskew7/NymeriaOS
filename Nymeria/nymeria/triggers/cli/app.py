@@ -276,8 +276,23 @@ class CLIApp:
                 # The REPL's own notice (a rejected token, a backend that is
                 # down, a detected alternate backend) instead of the
                 # placeholder's generic "Not connected" chat error.
-                sys.stderr.write(f"Error: {_disconnected_notice_text(client)}\n")
+                if getattr(client, "can_local_login", False):
+                    # No REPL here, so no /reconnect to point at.
+                    from .transport.api import LOCAL_DOWN_THEN_RERUN, local_backend_down_message
+
+                    notice = local_backend_down_message(
+                        str(getattr(client, "local_login_url", "") or ""),
+                        then=LOCAL_DOWN_THEN_RERUN,
+                    )
+                else:
+                    notice = _disconnected_notice_text(client)
+                sys.stderr.write(f"Error: {notice}\n")
                 return False
+            # A one-shot that just signed itself in says so where a script's
+            # parsed stdout never sees it.
+            notice = str(getattr(client, "startup_notice", "") or "")
+            if notice and getattr(client, "signed_in_locally", False):
+                sys.stderr.write(f"{notice}\n")
             self._client = client
             try:
                 if self._session_resume_requested():
@@ -339,6 +354,11 @@ class CLIApp:
             self._active_capabilities = None
             return
         if asyncio.run(self._handle_startup_thread_intents_async(capabilities)):
+            # `nymeria cli list` exits before the REPL's startup notice; a
+            # sign-in that just saved a profile still says so, on stderr.
+            if getattr(self._client, "signed_in_locally", False):
+                notice = str(getattr(self._client, "startup_notice", "") or "")
+                sys.stderr.write(f"{strip_ansi(notice)}\n")
             asyncio.run(self._close_selected_client())
             self._active_capabilities = None
             return
@@ -465,9 +485,14 @@ class CLIApp:
                 default_user_id=self.state.user_id,
             )
             local_client = self._local_client
+        # Lets a tokenless launch at this machine sign itself in
+        # (transport/local_login.py); NYMERIA_CLI_LOCAL_LOGIN=0 turns it off.
+        from .transport import local_login
+
         selected = await select_agent_client(
             self.runtime_config,
             local_client=local_client,
+            local_install=local_login.find_local_install(),
         )
         self._apply_selected_client_user(selected)
         return selected
@@ -1551,7 +1576,9 @@ class CLIApp:
         )
         if runtime is not None:
             runtime.set_status_notice(
-                f"Reconnected to {api_url or 'backend'} as {user_id}.",
+                str(getattr(client, "startup_notice", "") or "")
+                if getattr(client, "signed_in_locally", False)
+                else f"Reconnected to {api_url or 'backend'} as {user_id}.",
                 level="info",
             )
             await self._refresh_and_render_pending_header_async(runtime)

@@ -139,6 +139,49 @@ token and warns, naming `/account tokens issue` as the manual path; a saved
 token the backend later rejects with 401 gets the same advice instead of a
 raw status.
 
+On the machine that runs the backend, the terminal client needs no token at
+all. When a launch has no token from a flag or env var, the API URL resolves
+to loopback, and this install's account store (`<data dir>/accounts.db`)
+exists, the CLI checks `/health`. If a backend answers, the CLI issues itself
+a token for the profile's user (`default` on a first launch) straight from
+that store, with the same write `nymeria users issue-token` does. It saves the
+token to `~/.nymeria/cli.json` and prints one line ("Connected to the local
+backend at ... Not the one you meant? /login connects to a different
+backend.").
+
+Minting this way gives no access the OS user lacked before: anyone who can
+run the CLI against that data dir can already mint tokens there, so a paste
+step would add friction without protection. The rules:
+
+- **Who receives the token is checked.** The CLI keeps a token only if the
+  backend accepted it AND the store shows the backend verified it there
+  (`verify_token` stamps `last_used_at`). Anything else on the port gets the
+  token revoked, and the CLI points at `/login`: another install, a squatter,
+  a proxy that says yes to any token. A proxy that relays to the real backend
+  can still see the token in transit, the same exposure any saved token has.
+- **The bootstrap token is never used.** The CLI never reads
+  `BOOTSTRAP_TOKEN.txt`; first use deletes that file, which would take the web
+  UI's sign-in handoff away.
+- **A backend that is not up yet gets no token until it answers.** The Rich
+  REPL signs in once it comes up, and `/reconnect` retries on demand. Several
+  terminals waiting on one backend share the token the first one saves.
+- **A refused saved token is replaced.** When the backend is up at launch, a
+  saved loopback profile (URL and token both from the profile) whose token it
+  refuses with 401, for example after a re-init replaced the store, gets a new
+  token, and the notice says so. A profile found with the backend down keeps
+  its usual reconnect path. A URL from a flag or env var never replaces the
+  saved profile.
+- **Old local tokens are cleaned up.** Each sign-in revokes the earlier local
+  tokens of the same profile file (label `nymeria-cli local <host> <id>`), so
+  they never pile up against the per-user cap. Another `cli.json` (another
+  `NYMERIA_CLI_CONFIG` or account) keeps its own token.
+- **You can turn it off.** `/logout` turns it off for later launches until a
+  `/login` succeeds, and `NYMERIA_CLI_LOCAL_LOGIN=0` turns it off entirely.
+- **Docker installs use `/login`.** A Docker install keeps its accounts in a
+  named volume, so the host CLI says a backend is running and points at
+  `/login`, with `nymeria info` for the token. With no store and no backend,
+  the CLI keeps the plain "Not connected" copy.
+
 ### Slim-launcher service token (`data/SLIM_SERVICE_TOKEN.txt`)
 
 `python3 run.py slim` provisions a separate `bot-service` admin user and

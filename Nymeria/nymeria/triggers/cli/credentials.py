@@ -141,7 +141,38 @@ def remove_active_profile_token(
     return next_config
 
 
-def write_cli_config(config: CLIProfileConfig, path: Path | str | None = None) -> None:
+# Top-level cli.json key: False once the user ran /logout, so a later launch
+# does not sign itself in to the local backend again (a /login clears it).
+# Lives beside the managed keys, which write_cli_config preserves.
+LOCAL_AUTO_LOGIN_KEY = "local_auto_login"
+
+
+def local_auto_login_enabled(path: Path | str | None = None) -> bool:
+    """Whether a tokenless launch may sign in to this machine's backend."""
+
+    selected_path = Path(path).expanduser() if path is not None else default_cli_config_path()
+    try:
+        raw = json.loads(selected_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return True
+    return not (isinstance(raw, dict) and raw.get(LOCAL_AUTO_LOGIN_KEY) is False)
+
+
+def set_local_auto_login(enabled: bool, path: Path | str | None = None) -> None:
+    """Record the /logout opt-out (False) or clear it (True); a no-op when unchanged."""
+
+    if local_auto_login_enabled(path) == enabled:
+        return
+    selected_path = Path(path).expanduser() if path is not None else default_cli_config_path()
+    write_cli_config(load_cli_config(selected_path), selected_path, extra={LOCAL_AUTO_LOGIN_KEY: enabled})
+
+
+def write_cli_config(
+    config: CLIProfileConfig,
+    path: Path | str | None = None,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> None:
     """Write CLI config with private directory/file permissions.
 
     Only the managed keys (``version``, ``active_profile``, ``profiles``) are
@@ -163,6 +194,8 @@ def write_cli_config(config: CLIProfileConfig, path: Path | str | None = None) -
     if isinstance(raw, dict):
         data.update(raw)
     data.update(_config_to_json(config))
+    if extra:
+        data.update(extra)
 
     # mode= so a FIRST write is created 0600 rather than at the umask
     # default and tightened after: these are credentials, and the widened
@@ -217,9 +250,12 @@ __all__ = [
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_PROFILE_NAME",
     "default_cli_config_path",
+    "LOCAL_AUTO_LOGIN_KEY",
     "load_cli_config",
+    "local_auto_login_enabled",
     "redact_token",
     "remove_active_profile_token",
     "save_active_profile",
+    "set_local_auto_login",
     "write_cli_config",
 ]

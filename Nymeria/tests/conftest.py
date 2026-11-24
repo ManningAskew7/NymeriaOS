@@ -17,6 +17,13 @@ from fastapi.testclient import TestClient
 # so an ambient NYMERIA_PROJECT_ROOT (e.g. a multi-instance operator export)
 # would silently point the whole suite at another instance's config.env.
 os.environ["NYMERIA_PROJECT_ROOT"] = str(Path(__file__).resolve().parents[1])
+# The thin CLI's local sign-in stays off for every test, subprocess launches
+# included: a tokenless `nymeria cli` probes the loopback backend and mints a
+# token in `get_settings().data_dir / accounts.db`, which under the suite is
+# the CHECKOUT's data dir, and the probe would reach whatever backend this box
+# runs. Set before the env snapshot, so per-test restores keep it. Tests of the
+# feature pass `local_install=` to `select_agent_client` themselves.
+os.environ["NYMERIA_CLI_LOCAL_LOGIN"] = "0"
 
 from nymeria.config.settings import (  # noqa: E402
     reset_env_loading_state_for_tests as _reset_env_loading_state,

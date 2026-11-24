@@ -12,13 +12,19 @@ from pathlib import Path
 from typing import Any
 
 from . import Command, CommandContext, CommandMessage, CommandRegistry, CommandResult
-from ..credentials import load_cli_config, remove_active_profile_token, save_active_profile
+from ..credentials import (
+    load_cli_config,
+    remove_active_profile_token,
+    save_active_profile,
+    set_local_auto_login,
+)
 from ..transport.api import (
     APIAgentClient,
     APIConnectionConfig,
     APITransportStartupError,
     RECONNECTABLE_STARTUP_CODES,
     _status_code,
+    attempt_saved_reconnect,
     is_loopback_url,
     resolve_api_connection_config,
     saved_token_refused_cancel_note,
@@ -239,6 +245,8 @@ async def _connect_and_save(
         user_id=user_id,
         path=_config_path(context),
     )
+    # A /login after a /logout re-allows the local sign-in on later launches.
+    set_local_auto_login(True, path=_config_path(context))
     await context.dispatch(
         {
             "type": "replace_client",
@@ -377,6 +385,39 @@ async def _handle_reconnect(
     context: CommandContext,
     _args: list[str],
 ) -> CommandResult:
+    current = context.client
+    if isinstance(current, DisconnectedAgentClient) and current.can_local_login:
+        # A tokenless launch waiting on its local backend: retry that sign-in.
+        try:
+            live = await attempt_saved_reconnect(current, **_validate_kwargs(context))
+        except APITransportStartupError as exc:
+            return CommandResult.failed(exc.message, error_code=exc.code)
+        if live is None:
+            return CommandResult.failed(
+                f"No Nymeria backend is answering at {current.local_login_url} yet.",
+                error_code="api_unavailable",
+            )
+        await context.dispatch(
+            {
+                "type": "replace_client",
+                "client": live,
+                "user_id": live.default_user_id,
+                "api_url": live.base_url,
+            }
+        )
+        return CommandResult.completed(
+            CommandMessage(
+                getattr(live, "startup_notice", "")
+                or f"Connected to {live.base_url} as {live.default_user_id}.",
+                level="success",
+            ),
+            payload={
+                "api_url": live.base_url,
+                "user_id": live.default_user_id,
+                "connection_label": live.connection_label,
+            },
+        )
+
     saved = load_cli_config(_config_path(context)).active
     if saved is None or not saved.has_token:
         return CommandResult.failed(
@@ -425,6 +466,9 @@ async def _handle_logout(
     _args: list[str],
 ) -> CommandResult:
     remove_active_profile_token(path=_config_path(context))
+    # Logged out means logged out: later launches stop signing themselves in
+    # to the local backend until a /login succeeds.
+    set_local_auto_login(False, path=_config_path(context))
     client = DisconnectedAgentClient(default_user_id=context.user_id)
     await context.dispatch(
         {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any, Mapping
 
 from ..events import DoneEvent, ErrorEvent, NormalizedEvent
@@ -29,6 +29,8 @@ class DisconnectedAgentClient:
         reconnect_api_key: str = "",
         reconnect_user_id: str = "",
         suggested_url: str = "",
+        local_login_url: str = "",
+        local_login: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
         self.default_user_id = default_user_id or "default"
         self.startup_error = startup_error
@@ -45,12 +47,24 @@ class DisconnectedAgentClient:
         self.reconnect_api_url = reconnect_api_url
         self.reconnect_api_key = reconnect_api_key
         self.reconnect_user_id = reconnect_user_id or self.default_user_id
+        # A tokenless launch whose local backend was not up yet: ``local_login``
+        # retries the local sign-in (returns a live client, or None while the
+        # backend at ``local_login_url`` is still down), so the CLI connects
+        # once it comes up without a /login (see transport/local_login.py).
+        self.local_login_url = local_login_url
+        self.local_login = local_login
 
     @property
     def can_reconnect(self) -> bool:
         """Whether a retained saved profile is available for a silent retry."""
 
         return bool(self.reconnect_api_url.strip() and self.reconnect_api_key.strip())
+
+    @property
+    def can_local_login(self) -> bool:
+        """Whether a local sign-in can be retried once the backend is up."""
+
+        return self.local_login is not None
 
     async def close(self) -> None:
         """No-op close hook for lifecycle symmetry."""

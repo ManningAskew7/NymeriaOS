@@ -7,18 +7,26 @@ import copy
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
 from ....triggers.api_client import NymeriaAPIClient
-from ..credentials import CLIConnectionProfile, load_cli_config
+from ..credentials import (
+    CLIConnectionProfile,
+    load_cli_config,
+    local_auto_login_enabled,
+    save_active_profile,
+)
 from ..events import DoneEvent, ErrorEvent, NormalizedEvent, normalize_stream_event
 from .base import AgentClient, Attachment
 from .disconnected import DisconnectedAgentClient
+
+if TYPE_CHECKING:
+    from .local_login import LocalInstall
 
 TransportMode = Literal["api", "local", "auto"]
 
@@ -234,6 +242,9 @@ class APIAgentClient:
         # One line the REPL prints at startup (select_agent_client sets it when
         # the URL or token came from an env file, #101 15a); "" when silent.
         self.startup_notice = ""
+        # True when this launch signed itself in to the local backend
+        # (transport/local_login.py), so a one-shot also reports it.
+        self.signed_in_locally = False
 
     @property
     def connection_label(self) -> str:
@@ -961,8 +972,14 @@ async def select_agent_client(
     api_client_factory: Callable[..., Any] = NymeriaAPIClient,
     environ: Mapping[str, str] | None = None,
     saved_profile: CLIConnectionProfile | None = None,
+    local_install: LocalInstall | None = None,
 ) -> AgentClient:
-    """Select API, disconnected, or explicit local transport."""
+    """Select API, disconnected, or explicit local transport.
+
+    ``local_install`` (the real launch passes ``find_local_install()``) lets a
+    launch with no usable token sign in to a backend on this machine by
+    itself; see ``transport/local_login.py``. None keeps the old behavior.
+    """
 
     mode = getattr(runtime_config, "transport", "auto")
     if mode == "local":
@@ -980,6 +997,10 @@ async def select_agent_client(
         saved_profile=saved_profile,
     )
     if not config.has_api_key:
+        if local_install is not None and _local_sign_in_allowed(config):
+            return await _sign_in_locally(
+                config, local_install, api_client_factory=api_client_factory
+            )
         return DisconnectedAgentClient(default_user_id=config.user_id)
 
     env = os.environ if environ is None else environ
@@ -1017,6 +1038,27 @@ async def select_agent_client(
                 status_code=exc.status_code,
                 details=exc.details,
             ) from exc
+        if (
+            exc.status_code == 401
+            # Both from the saved profile: a URL from a flag or env var means
+            # this token was sent somewhere its profile never pointed, and
+            # replacing the profile would lose the real connection (review).
+            and config.api_key_source == "saved"
+            and config.api_url_source == "saved"
+            and local_install is not None
+            and local_install.accounts is not None
+            and _local_sign_in_allowed(config)
+        ):
+            # A saved token this machine's backend no longer knows (a re-init
+            # replaced its account store): sign in afresh, and say so. Only
+            # with the backend up at launch; one found down keeps the saved
+            # profile and its usual reconnect path.
+            return await _sign_in_locally(
+                config,
+                local_install,
+                api_client_factory=api_client_factory,
+                replaced_saved_token=True,
+            )
         if exc.status_code == 401 and config.api_url_source == "env":
             # The saved token sent to a URL from the environment: the saved
             # connection itself may be fine, and /reconnect uses it (review).
@@ -1104,6 +1146,8 @@ async def attempt_saved_reconnect(
     failing.
     """
 
+    if isinstance(client, DisconnectedAgentClient) and client.local_login is not None:
+        return await client.local_login()
     if not isinstance(client, DisconnectedAgentClient) or not client.can_reconnect:
         return None
     config = _reconnect_config(client)
@@ -1210,6 +1254,261 @@ async def suggest_reachable_backend(
         finally:
             await _close_api_client(api)
     return None
+
+
+# The error code a local sign-in retry raises once retrying cannot help; its
+# message is complete (it already names /login), so callers show it as is.
+LOCAL_LOGIN_FAILED = "local_login_failed"
+
+LOCAL_DOWN_THEN_RECONNECT = "then run /reconnect."
+LOCAL_DOWN_THEN_AUTO = "this CLI signs in by itself once it is up (or run /reconnect)."
+LOCAL_DOWN_THEN_RERUN = "then run this command again."
+
+
+def local_backend_down_message(api_url: str, *, then: str = LOCAL_DOWN_THEN_RECONNECT) -> str:
+    """No backend answers at the local URL a tokenless launch would sign in to.
+
+    ``then`` says what happens next where the message is shown: the Rich
+    REPL's watcher signs in by itself, the plain REPL needs /reconnect, and
+    a one-shot has no REPL at all.
+    """
+
+    return (
+        f"No Nymeria backend is answering at {api_url} yet. Start it "
+        f"(`nymeria info` shows the command); {then}"
+    )
+
+
+def local_backend_needs_login_message(api_url: str, *, reason: str = "") -> str:
+    """A local backend is up, but this process cannot sign in to it alone."""
+
+    why = (
+        f" This install's account store could not issue a token ({reason})."
+        if reason
+        else ""
+    )
+    return (
+        f"A Nymeria backend is running at {api_url}.{why} Run /login to sign "
+        "in; `nymeria info` shows its sign-in token."
+    )
+
+
+def local_not_this_install_message(api_url: str) -> str:
+    """Something answers at ``api_url`` but does not use this install's store."""
+
+    return (
+        f"A Nymeria backend is running at {api_url}, but it did not check a "
+        "token from this install's account store, so it is probably a "
+        "different install. Run /login to sign in to it."
+    )
+
+
+def local_connected_notice(
+    api_url: str, *, replaced_saved_token: bool = False, save_error: str = ""
+) -> str:
+    """The one line a local sign-in prints (connections after it are silent)."""
+
+    why = (
+        "Your saved CLI token was refused, so this install issued a new one. "
+        if replaced_saved_token
+        else ""
+    )
+    unsaved = (
+        f" It could not be saved to the CLI profile ({save_error}), so the next "
+        "launch signs in again."
+        if save_error
+        else ""
+    )
+    return (
+        f"{why}Connected to the local backend at {api_url}. Not the one you "
+        f"meant? /login connects to a different backend.{unsaved}"
+    )
+
+
+def _local_sign_in_allowed(config: APIConnectionConfig) -> bool:
+    """A launch at this machine with no configured token, not opted out."""
+
+    if not is_loopback_url(config.api_url):
+        return False
+    if config.api_key_source in ("flag", "env"):
+        # A token the user configured is never replaced behind their back.
+        return False
+    try:
+        return local_auto_login_enabled()
+    except Exception:  # noqa: BLE001 - an unreadable cli.json is not an opt-out.
+        return True
+
+
+async def _backend_answers(api_url: str, *, api_client_factory: Callable[..., Any]) -> bool:
+    """Unauthenticated /health: does anything answer as Nymeria at ``api_url``?"""
+
+    try:
+        api = api_client_factory(base_url=api_url, api_key=_PROBE_API_KEY)
+    except Exception:  # noqa: BLE001 - an unbuildable client is "not up".
+        return False
+    try:
+        return bool(await api.health())
+    except Exception:  # noqa: BLE001 - unreachable is the common, quiet case.
+        return False
+    finally:
+        await _close_api_client(api)
+
+
+def _describe(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+async def _sign_in_locally(
+    config: APIConnectionConfig,
+    local_install: LocalInstall,
+    *,
+    api_client_factory: Callable[..., Any],
+    replaced_saved_token: bool = False,
+) -> AgentClient:
+    """Connect to this machine's backend with a token from its account store.
+
+    Order matters:
+
+    1. Nothing is minted unless the store exists and the backend answers.
+    2. A token another terminal saved meanwhile is reused before minting, so
+       two terminals waiting on one backend end up sharing one token.
+    3. A minted token is kept only if the backend accepted it AND this store
+       shows the backend checked it here; otherwise it is revoked (the URL
+       serves something else), so no live token is left with a stranger.
+    4. Only then is it saved, exactly as /login saves one.
+
+    The token is the profile's own user's (``default`` on a fresh launch),
+    never an admin token standing in for someone else.
+    """
+
+    api_url = config.api_url
+    user_id = config.user_id
+    retry_lock: list[asyncio.Lock] = []
+
+    async def retry() -> APIAgentClient | None:
+        # The reconnect watcher's and /reconnect's contract: a live client,
+        # None while the backend is still down, or an error once retrying
+        # cannot help. Serialized: the watcher and a typed /reconnect share it.
+        if not retry_lock:
+            retry_lock.append(asyncio.Lock())
+        async with retry_lock[0]:
+            result = await _sign_in_locally(
+                config,
+                local_install,
+                api_client_factory=api_client_factory,
+                replaced_saved_token=replaced_saved_token,
+            )
+        if isinstance(result, APIAgentClient):
+            return result
+        if isinstance(result, DisconnectedAgentClient) and result.local_login is not None:
+            return None
+        raise APITransportStartupError(
+            str(getattr(result, "startup_error", "") or local_backend_needs_login_message(api_url)),
+            code=LOCAL_LOGIN_FAILED,
+            api_url=api_url,
+        )
+
+    accounts = local_install.accounts
+    up = await _backend_answers(api_url, api_client_factory=api_client_factory)
+    if accounts is None:
+        # Nothing here to sign in with: say a backend is up if one is, and
+        # otherwise keep the plain "not connected" copy (no false promise of
+        # an automatic sign-in, no watcher polling an empty port).
+        if up:
+            return DisconnectedAgentClient(
+                default_user_id=user_id,
+                startup_error=local_backend_needs_login_message(api_url),
+            )
+        return DisconnectedAgentClient(default_user_id=user_id)
+    if not up:
+        return DisconnectedAgentClient(
+            default_user_id=user_id,
+            startup_error=local_backend_down_message(api_url),
+            local_login_url=api_url,
+            local_login=retry,
+        )
+
+    def needs_login(message: str) -> DisconnectedAgentClient:
+        return DisconnectedAgentClient(default_user_id=user_id, startup_error=message)
+
+    # 2. Another terminal may have signed in while this one waited.
+    saved = load_cli_config().active
+    if (
+        saved is not None
+        and saved.has_token
+        and saved.api_url.rstrip("/") == api_url
+        and saved.api_key != (config.api_key or "")
+    ):
+        try:
+            client = await validate_api_agent_client(
+                replace(config, api_key=saved.api_key, explicit_api_key=True, api_key_source="saved"),
+                api_client_factory=api_client_factory,
+            )
+        except APITransportStartupError:
+            pass  # not usable here either: mint one below
+        else:
+            client.startup_notice = local_connected_notice(api_url)
+            client.signed_in_locally = True
+            return client
+
+    try:
+        raw_token = await asyncio.to_thread(accounts.issue_token, user_id)
+    except Exception as exc:  # noqa: BLE001 - a locked store, the token cap, an unknown user.
+        return needs_login(local_backend_needs_login_message(api_url, reason=_describe(exc)))
+
+    async def discard() -> None:
+        try:
+            await asyncio.to_thread(accounts.revoke_token, raw_token, user_id)
+        except Exception:  # noqa: BLE001 - best effort; the token was never saved anywhere.
+            pass
+
+    try:
+        client = await validate_api_agent_client(
+            replace(config, api_key=raw_token, explicit_api_key=True, api_key_source="local"),
+            api_client_factory=api_client_factory,
+        )
+    except APITransportStartupError as exc:
+        await discard()
+        if exc.code in RECONNECTABLE_STARTUP_CODES:
+            # It went down between the probe and the check: wait for it again.
+            return DisconnectedAgentClient(
+                default_user_id=user_id,
+                startup_error=local_backend_down_message(api_url),
+                local_login_url=api_url,
+                local_login=retry,
+            )
+        if exc.status_code == 401:
+            return needs_login(local_not_this_install_message(api_url))
+        return needs_login(f"{exc.message} Run /login to connect.")
+
+    # 3. Accepted is not enough: whatever answered must have checked the
+    # token against THIS store, or it is not this install's backend.
+    try:
+        checked = await asyncio.to_thread(accounts.checked_here, raw_token)
+    except Exception:  # noqa: BLE001 - an unreadable store cannot vouch for the backend.
+        checked = False
+    if not checked:
+        await client.close()
+        await discard()
+        return needs_login(local_not_this_install_message(api_url))
+
+    try:
+        await asyncio.to_thread(accounts.keep_only, raw_token, user_id)
+    except Exception:  # noqa: BLE001 - an extra live token is harmless; the sign-in stands.
+        pass
+    save_error = ""
+    try:
+        save_active_profile(api_url=api_url, api_key=raw_token, user_id=user_id)
+    except OSError as exc:
+        # Still connected for this session; never a crash, and never a mint
+        # loop in the watcher (a live client ends the retries).
+        save_error = _describe(exc)
+    client.startup_notice = local_connected_notice(
+        api_url, replaced_saved_token=replaced_saved_token, save_error=save_error
+    )
+    client.signed_in_locally = True
+    return client
 
 
 def _attachment_dicts(
