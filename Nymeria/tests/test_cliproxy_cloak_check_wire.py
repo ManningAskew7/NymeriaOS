@@ -24,7 +24,7 @@ SPEC.loader.exec_module(cloak)
 def billing(cch: str = "54031") -> dict:
     return {
         "type": "text",
-        "text": f"x-anthropic-billing-header: cc_version=2.1.280.8f3; cc_entrypoint=cli; cch={cch};",
+        "text": f"x-anthropic-billing-header: cc_version=2.1.290.8f3; cc_entrypoint=cli; cch={cch};",
     }
 
 
