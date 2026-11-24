@@ -43,6 +43,7 @@ SystemMessageKind: TypeAlias = Literal[
     "tool_reload",
     "autonomous",
     "provider_status",
+    "queued_input",
     "diagnostic",
 ]
 

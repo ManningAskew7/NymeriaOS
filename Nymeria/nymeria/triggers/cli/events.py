@@ -37,7 +37,7 @@ KnownEventType: TypeAlias = Literal[
     "error",
     "done",
 ]
-NormalizedEventType: TypeAlias = KnownEventType | Literal["diagnostic"]
+NormalizedEventType: TypeAlias = KnownEventType | Literal["prompt_queue", "diagnostic"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -382,6 +382,34 @@ class DoneEvent(CLIStreamEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PromptQueueEvent(CLIStreamEvent):
+    """Sub-turn prompt-queue bookkeeping on a running turn's stream.
+
+    One class for the five wire types in ``PROMPT_QUEUE_EVENT_TYPES``
+    (``kind`` holds which). ``prompt_injected`` is the one with content: the
+    queued inputs the turn just absorbed at a tool boundary (a background
+    job's completion, a thread reply, the user's own mid-turn message), each
+    a dict with ``source``, ``source_label`` and ``text``.
+    """
+
+    type: Literal["prompt_queue"] = "prompt_queue"
+    kind: str = ""
+    count: int | None = None
+    prompts: tuple[dict[str, Any], ...] = ()
+
+
+# The holder's sub-turn queue transitions (core/pending_prompt_queue.py
+# EVENT_*); the bots skip the same set (sse_consumer.ATTACH_SKIP_EVENT_TYPES).
+PROMPT_QUEUE_EVENT_TYPES = frozenset({
+    "prompt_queued",
+    "prompt_injected",
+    "prompt_absorbed",
+    "turn_halted",
+    "fanout_dropped",
+})
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DiagnosticEvent(CLIStreamEvent):
     type: Literal["diagnostic"] = "diagnostic"
     source_type: str = ""
@@ -413,6 +441,7 @@ NormalizedEvent: TypeAlias = (
     | CLIConfigEvent
     | ErrorEvent
     | DoneEvent
+    | PromptQueueEvent
     | DiagnosticEvent
 )
 
@@ -857,6 +886,20 @@ def normalize_stream_event(
             raw=raw,
         )
 
+    if event_type in PROMPT_QUEUE_EVENT_TYPES:
+        raw_prompts = _first(payload, "prompts")
+        return PromptQueueEvent(
+            thread_id=thread_id,
+            kind=event_type,
+            count=_optional_int(_first(payload, "count")),
+            prompts=tuple(
+                _copy_mapping(item)
+                for item in (raw_prompts if isinstance(raw_prompts, list) else ())
+                if isinstance(item, Mapping)
+            ),
+            raw=raw,
+        )
+
     return DiagnosticEvent(
         thread_id=thread_id,
         source_type=event_type or "unknown",
@@ -1046,6 +1089,8 @@ __all__ = [
     "ErrorEvent",
     "DoneEvent",
     "DiagnosticEvent",
+    "PROMPT_QUEUE_EVENT_TYPES",
+    "PromptQueueEvent",
     "normalize_async_stream_events",
     "normalize_stream_event",
     "normalize_stream_events",

@@ -23,6 +23,7 @@ from ..events import (
     IterationLimitEvent,
     LLMCallStartedEvent,
     NormalizedEvent,
+    PromptQueueEvent,
     QueuedEvent,
     ResponseEvent,
     TaskCompletedEvent,
@@ -204,10 +205,60 @@ def reduce_stream_event(
         return _reduce_error(state, normalized, timestamp)
     if isinstance(normalized, DoneEvent):
         return _reduce_done(state, normalized, timestamp)
+    if isinstance(normalized, PromptQueueEvent):
+        return _reduce_prompt_queue(state, normalized, timestamp)
     if isinstance(normalized, DiagnosticEvent):
         return _reduce_diagnostic(state, normalized, timestamp)
 
     return state
+
+
+# Longest "Picked up mid-turn: ..." notice; the full text went to the model.
+_QUEUED_INPUT_NOTICE_CHARS = 160
+
+
+def _reduce_prompt_queue(
+    state: CLIUIState,
+    event: PromptQueueEvent,
+    timestamp: float,
+) -> CLIUIState:
+    """Name what a running turn picked up mid-turn; the rest is bookkeeping.
+
+    Only ``prompt_injected`` carries content. The user's own mid-turn message
+    (source ``user``) is skipped: it already showed when it was sent. Every
+    other input (a background job finishing, a thread reply, a hook nudge) is
+    otherwise invisible in the transcript although the model just read it, so
+    it gets a one-line marker. The other four kinds change nothing visible;
+    they used to surface as "Unknown stream event type" diagnostics.
+    """
+    if event.kind != "prompt_injected":
+        return state
+    notices: list[SystemMessage] = []
+    for prompt in event.prompts:
+        if str(prompt.get("source") or "") == "user":
+            continue
+        text = str(prompt.get("text") or "").strip()
+        first_line = text.splitlines()[0].strip() if text else ""
+        if first_line.startswith("[") and first_line.endswith("]"):
+            first_line = first_line[1:-1].strip()
+        summary = first_line or str(
+            prompt.get("source_label") or prompt.get("source") or "queued input"
+        )
+        content = f"Picked up mid-turn: {summary}"
+        if len(content) > _QUEUED_INPUT_NOTICE_CHARS:
+            content = content[: _QUEUED_INPUT_NOTICE_CHARS - 3].rstrip() + "..."
+        notices.append(
+            SystemMessage(
+                id=_new_id("system"),
+                kind="queued_input",
+                content=content,
+                timestamp=timestamp,
+                details={"source": str(prompt.get("source") or "")},
+            )
+        )
+    if not notices:
+        return state
+    return replace(state, messages=state.messages + tuple(notices), updated_at=timestamp)
 
 
 def _reduce_queued(

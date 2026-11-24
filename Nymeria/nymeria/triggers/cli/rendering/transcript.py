@@ -511,6 +511,18 @@ def _system_lines(
             )
         return records
 
+    if message.kind == "queued_input":
+        # Something a running turn absorbed at a tool boundary (a background
+        # job finishing, a thread reply): one marker line in the turn, not a
+        # separate "System" block that would read as a turn boundary.
+        marker = "-" if options.ascii_only else options.tool_row_options.icon
+        return [
+            TranscriptLine(
+                truncate_cell_width(f"{marker} {message.content}", width),
+                "autonomous_header",
+            )
+        ]
+
     text = _system_text(message)
     kind: TranscriptLineKind = "error" if message.kind == "error" else "system"
     records = [
