@@ -762,6 +762,10 @@ def test_start_now_never_replaces_another_installs_service(monkeypatch, tmp_path
     assert f"NYMERIA_PROJECT_ROOT={other}" in unit.read_text(encoding="utf-8")
 
 
+def _unspaced(text: str) -> str:
+    return "".join(text.split())
+
+
 def test_the_printed_service_command_says_it_replaces_another_installs(
     monkeypatch, tmp_path, capsys
 ):
@@ -781,7 +785,10 @@ def test_the_printed_service_command_says_it_replaces_another_installs(
     out = " ".join(capsys.readouterr().out.split())
 
     assert rc == 0
-    assert f"runs another install now, at {other}" in out
+    # The card wraps its notes to the console width and folds a path longer
+    # than a line (an xdist worker's tmp_path is: it gains a `popen-gwN/`
+    # segment), so the sentence is compared with every break taken out.
+    assert _unspaced(f"runs another install now, at {other}") in _unspaced(out)
     assert "this command replaces it" in out
     # H5: no "Remove it with ... service uninstall" right after naming ANOTHER
     # install's service: "it" reads as that service, and run before the
