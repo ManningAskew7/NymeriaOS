@@ -8,13 +8,15 @@ the on-disk token state, and how to probe the backend.
 
 Layout rules, which are the point of the module:
 
+- Two columns per section: labels at the margin, everything else (values and
+  notes) in the value column. Nothing else sets its own indent.
 - A ``Field`` holds something a user copies (a path, URL, token, command). It
   is printed on ONE line and never hard-wrapped (``soft_wrap``), so a copy from
   the terminal never carries an inserted newline. A value too long for the line
-  moves under its label instead of starting mid-line.
-- A ``Note`` is prose, wrapped here behind a hanging indent, so every
-  continuation line lines up with the first instead of restarting at column 0.
-- A ``Command`` is a copy-paste command on its own indented line.
+  moves under its label instead of starting mid-line (the one exception to the
+  value column; the notes after it follow it there).
+- A ``Note`` is prose about the Field above it, wrapped here behind a hanging
+  indent in the value column, so every line lines up with the value.
 - A ``Check`` is a capability row: ``ok``/``--``, the name, and an optional
   hint (wrapped under the name) and command.
 
@@ -54,21 +56,9 @@ class Field:
 
 @dataclass(frozen=True)
 class Note:
-    """Prose, wrapped with a hanging indent.
-
-    ``under_value`` aligns it with the value of the Field above it (a note
-    about that field) instead of the section margin.
-    """
+    """Prose about the Field above it, wrapped in the value column."""
 
     text: str
-    under_value: bool = False
-
-
-@dataclass(frozen=True)
-class Command:
-    """A copy-paste command on its own line, under the item before it."""
-
-    command: str
 
 
 @dataclass(frozen=True)
@@ -81,7 +71,7 @@ class Check:
     command: str = ""
 
 
-Item = Union[Field, Note, Command, Check]
+Item = Union[Field, Note, Check]
 
 
 @dataclass
@@ -121,16 +111,13 @@ def render_section(section: Section, console: Console) -> None:
     if section.aside:
         heading.append(f"  {section.aside}", style="dim")
     console.print(heading)
-    # The column the last Field's value started at, for an under_value Note.
+    # The column the last Field's value started at: a Note lines up with it.
     value_column = INDENT + LABEL_WIDTH
     for item in section.items:
         if isinstance(item, Field):
             value_column = _render_field(item, console)
         elif isinstance(item, Note):
-            indent = value_column if item.under_value else INDENT
-            _print_wrapped(Text(item.text), console, indent=indent)
-        elif isinstance(item, Command):
-            _render_command(item.command, console, indent=INDENT + 2)
+            _print_wrapped(Text(item.text), console, indent=value_column)
         else:
             _render_check(item, console)
 
@@ -339,7 +326,6 @@ def run_info(args: argparse.Namespace, *, console: Optional[Console] = None) -> 
 
 __all__ = [
     "Check",
-    "Command",
     "Field",
     "Note",
     "Section",

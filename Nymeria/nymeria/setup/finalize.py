@@ -90,7 +90,6 @@ from ..subprocess_env import (
 from .state import WizardState
 from .summary import (
     Check,
-    Command,
     Field,
     Note,
     Section,
@@ -3290,7 +3289,7 @@ def chat_apps_section(
     items = section.items
     token_hint = (
         f"Add the platform's bot token to {config_path.name} (for example "
-        "TELEGRAM_BOT_TOKEN), then start the bot"
+        "TELEGRAM_BOT_TOKEN) first."
     )
     if state.hosting is HostingOption.DOCKER and not _is_full_stack(state):
         spec = _docker_stack_spec(state)
@@ -3307,15 +3306,14 @@ def chat_apps_section(
             )
         clone_free = DOCKER_SINGLE_PUBLISHED_COMPOSE in spec.compose_args
         rebuild = probe_docker and not clone_free and _single_image_has_bots() is False
-        items.append(
-            Note(
-                "Discord, Telegram, and Slack bots can talk to this install. "
-                f"{token_hint}"
-                + (" from the folder below:" if clone_free else ":")
-            )
-        )
         if clone_free:
             items.append(Field("Run from", str(resolve_runtime_root(state, for_docker=True))))
+        items.append(
+            Field(
+                "Start a bot",
+                _compose_command_str(spec, "--profile", "telegram", *_up_subcommand(rebuild)),
+            )
+        )
         if rebuild:
             items.append(
                 Note(
@@ -3324,34 +3322,28 @@ def chat_apps_section(
                 )
             )
         items.append(
-            Command(_compose_command_str(spec, "--profile", "telegram", *_up_subcommand(rebuild)))
-        )
-        items.append(
             Note(
-                "Other profiles: discord, slack. A Twitch bot needs the full "
-                "Docker stack or a native install."
+                f"{token_hint} Discord and Slack use their own profiles the same "
+                "way; a Twitch bot needs the full Docker stack or a native install."
             )
         )
         items.append(Field("Guides", CHAT_APPS_DOCS))
         return section
-    items.append(
-        Note(
-            "Discord, Telegram, Slack, and Twitch bots can talk to this install. "
-            f"{token_hint}:"
-        )
-    )
     if _is_full_stack(state):
         spec = _docker_stack_spec(state)
-        items.append(Command(_compose_command_str(spec, "--profile", "telegram", "up", "-d")))
-        items.append(Note("Other profiles: discord, slack, twitch."))
+        items.append(
+            Field("Start a bot", _compose_command_str(spec, "--profile", "telegram", "up", "-d"))
+        )
+        items.append(
+            Note(f"{token_hint} Discord, Slack, and Twitch use their own profiles the same way.")
+        )
         items.append(Field("Guides", CHAT_APPS_DOCS))
         return section
-    items.append(Command(_install_command(state, "telegram-bot")))
+    items.append(Field("Start a bot", _install_command(state, "telegram-bot")))
     items.append(
         Note(
-            "Or discord-bot, slack-bot, twitch-bot, each in its own terminal next "
-            "to the backend. A bot finds this install by itself and says what else "
-            "it needs."
+            f"{token_hint} Discord, Slack, and Twitch work the same way (discord-bot, "
+            "slack-bot, twitch-bot), each in its own terminal next to the backend."
         )
     )
     items.append(Field("Guides", CHAT_APPS_DOCS))
@@ -3513,7 +3505,7 @@ def _sign_in_section(
         items.append(Field("Token", token.token, style="bold"))
         if token.path is not None:
             items.append(Field("Saved in", str(token.path)))
-        items.append(Note(about, under_value=True))
+        items.append(Note(about))
         return section
     if token.status == "ready" and token.path is not None:
         copy = bootstrap_token_copy_command(token.path)
@@ -3522,19 +3514,17 @@ def _sign_in_section(
             Note(
                 "Holds the one-time sign-in token for the web UI and the desktop "
                 "and mobile apps. It is not your provider API key, and the first "
-                f"sign-in uses it up{expiry}. "
-                + ("Copy it to the clipboard with:" if copy.copies_to_clipboard else "Print it with:"),
-                under_value=True,
+                f"sign-in uses it up{expiry}."
             )
         )
-        items.append(Command(copy.command))
+        items.append(Field("Copy it" if copy.copies_to_clipboard else "Print it", copy.command))
         if for_info:
             items.append(Field("Or show it", _install_command(state, "info", "--show-token")))
         return section
     if token.status == "in_container":
         items.append(Field("Token", "inside the container until its first sign-in"))
-        items.append(Note("Read it once the container is healthy:", under_value=True))
-        items.append(Command(token.read_command))
+        items.append(Field("Read it", token.read_command))
+        items.append(Note("Works once the container is healthy."))
         return section
     if token.status in ("used", "expired", "missing") or (
         token.status == "ready" and token.path is None
@@ -3549,19 +3539,18 @@ def _sign_in_section(
             )
         )
         items.append(
-            Note("To sign in somewhere new, mint another admin token:", under_value=True)
-        )
-        items.append(
-            Command(
+            Field(
+                "New token",
                 _install_command(
                     state, "users", "issue-token", BOOTSTRAP_USER_ID, "--label", "new-device"
-                )
+                ),
             )
         )
+        items.append(Note("Mints another admin token, for signing in somewhere new."))
         return section
     if token.path is not None:
         items.append(Field("Token file", str(token.path)))
-        items.append(Note("The backend writes it on its first start.", under_value=True))
+        items.append(Note("The backend writes it on its first start."))
     return section
 
 
@@ -3593,7 +3582,7 @@ def _start_section(
             Field("Stack", _compose_command_str(spec, *_up_subcommand(rebuild)), style="bold")
         )
         if rebuild:
-            items.append(Note(_rebuild_reason("this command rebuilds it"), under_value=True))
+            items.append(Note(_rebuild_reason("this command rebuilds it")))
         items.append(Field("Logs", _compose_command_str(spec, "logs", "-f")))
         if (
             state.auth_method_is_cliproxy()
@@ -3604,15 +3593,16 @@ def _start_section(
             # network; a pre-existing proxy must be attached by hand or the
             # api/worker containers cannot resolve the cli-proxy-api alias.
             items.append(
-                Note(
-                    "Full stack + an existing CLIProxy: attach the proxy container "
-                    "to the stack's edge network with the `cli-proxy-api` alias:"
+                Field(
+                    "Attach proxy",
+                    "docker network connect --alias cli-proxy-api nymeria_edge "
+                    "<your-cliproxy-container>",
                 )
             )
             items.append(
-                Command(
-                    "docker network connect --alias cli-proxy-api nymeria_edge "
-                    "<your-cliproxy-container>"
+                Note(
+                    "Full stack + an existing CLIProxy: the proxy container joins "
+                    "the stack's edge network under the cli-proxy-api alias."
                 )
             )
         return section
@@ -3632,8 +3622,7 @@ def _start_section(
                     Note(
                         f"The background service on this machine runs another "
                         f"install now, at {other}. There is one per user account, "
-                        "so this command replaces it.",
-                        under_value=True,
+                        "so this command replaces it."
                     )
                 )
         items.append(Field("Status", _install_command(state, "service", "status")))
@@ -3656,9 +3645,9 @@ def _more_section(state: WizardState) -> Section:
         token_command = _compose_command_str(
             spec, "exec", "-T", spec.service, "cat", f"/data/{SLIM_SERVICE_TOKEN_FILENAME}"
         )
-        items.append(Note("Test a real chat turn once the stack is up:"))
         items.append(
-            Command(
+            Field(
+                "Test a chat",
                 f"curl -s -X POST {local_base_url(state)}/chat/sync "
                 f'-H "Authorization: Bearer $({token_command})" '
                 '-H "Content-Type: application/json" '

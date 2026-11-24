@@ -26,7 +26,6 @@ from nymeria.setup import summary as summary_mod
 from nymeria.setup.state import WizardState
 from nymeria.setup.summary import (
     Check,
-    Command,
     Field,
     Item,
     Note,
@@ -79,8 +78,6 @@ def _item_text(item: Item) -> Sequence[str]:
         return [f"{item.label}: {item.value}"]
     if isinstance(item, Note):
         return [item.text]
-    if isinstance(item, Command):
-        return [item.command]
     assert isinstance(item, Check)
     return [f"{'ok' if item.ok else '--'} {item.name} {item.hint} {item.command}".strip()]
 
@@ -132,8 +129,8 @@ def test_without_print_creds_the_card_points_at_the_token_file(monkeypatch, tmp_
     assert _token_in(root) not in out
     flat = _flat(out)
     assert f"Token file {root / 'data' / 'BOOTSTRAP_TOKEN.txt'}" in flat
-    assert "Copy it to the clipboard with:" in flat or "Print it with:" in flat
     command = finalize_mod.bootstrap_token_copy_command(root / "data" / "BOOTSTRAP_TOKEN.txt")
+    assert re.search(r"^  (Copy it|Print it)( |$)", out, re.M)
     assert command.command in out  # one unbroken line
 
 
@@ -202,9 +199,8 @@ def _long_summary(tmp_path: Path) -> SetupSummary:
                         "One-time sign-in token: paste it into the web UI or the desktop "
                         "or mobile app to sign in as the admin. It is not your provider "
                         "API key, and the first sign-in uses it up.",
-                        under_value=True,
                     ),
-                    Command(f'nymeria --root "{long_root}" users issue-token default --label new-device'),
+                    Field("New token", f'nymeria --root "{long_root}" users issue-token default --label new-device'),
                 ],
             ),
         ],
@@ -219,9 +215,8 @@ def test_copyable_values_are_never_broken_by_an_inserted_newline(tmp_path):
     lines = buf.getvalue().splitlines()
     for section in summary.sections:
         for item in section.items:
-            value = item.value if isinstance(item, Field) else getattr(item, "command", None)
-            if value:
-                assert any(value in line for line in lines), value
+            if isinstance(item, Field):
+                assert any(item.value in line for line in lines), item.value
 
 
 def test_prose_wraps_behind_a_hanging_indent_without_trailing_padding(tmp_path):
@@ -253,7 +248,7 @@ def test_a_note_follows_its_value_when_the_value_moved_under_the_label(tmp_path)
     console, buf = _capture_console()
     console.width = 60
     render_summary(
-        SetupSummary("t", [Section("S", [Field("Token file", "/x" * 40), Note("About it.", under_value=True)])]),
+        SetupSummary("t", [Section("S", [Field("Token file", "/x" * 40), Note("About it.")])]),
         console,
     )
     lines = buf.getvalue().splitlines()
@@ -525,3 +520,26 @@ def test_a_real_card_keeps_every_command_on_one_line(monkeypatch, tmp_path, caps
     for command in ("slim", "cli", "info", "init", "doctor", "telegram-bot"):
         expected = finalize_mod._nymeria_command(command, root=root)
         assert any(expected in line for line in lines), command
+
+
+def test_a_real_card_uses_only_its_two_columns(monkeypatch, tmp_path, capsys):
+    # Labels at the margin, values and notes in the value column; the only
+    # other starts are a value moved under its label (4) and a capability
+    # row's hint or command under its name (5). Prose at the margin, or a
+    # command at its own indent, is what read as random indentation.
+    root = tmp_path / "init"
+    _first_run(monkeypatch, root, "--no-server-browser")
+    capsys.readouterr()
+    _rc, out = _info(root, monkeypatch=monkeypatch, width=100)
+    value_column = summary_mod.INDENT + summary_mod.LABEL_WIDTH
+    for line in out.splitlines():
+        if not line.strip() or not line.startswith(" "):
+            continue  # blank, heading, or the title rule
+        indent = len(line) - len(line.lstrip())
+        if indent == summary_mod.INDENT and len(line) < value_column:
+            continue  # a label whose value moved to the next line
+        if indent == summary_mod.INDENT:
+            # A label (then its value in the value column) or a capability row.
+            assert re.match(r"  (ok|--) ", line) or line[value_column - 1] == " ", repr(line)
+        else:
+            assert indent in (value_column, summary_mod.INDENT + 2, summary_mod.INDENT + 3), repr(line)

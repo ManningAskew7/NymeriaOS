@@ -948,8 +948,8 @@ def test_chat_apps_hint_gives_a_start_command_that_works_on_this_shape(tmp_path)
         "--profile telegram up -d"
     ) in out
     assert "TELEGRAM_BOT_TOKEN" in out and "to .env.docker (" in out
-    assert "discord, slack" in out
-    assert "A Twitch bot needs the full Docker stack or a native install" in out
+    assert "Discord and Slack use their own profiles" in out
+    assert "a Twitch bot needs the full Docker stack or a native install" in out
     assert "--build" not in out  # the suite's probe stub answers "no image"
     assert "does not run chat-app bots" not in out
     assert "nymeria telegram-bot" not in out
@@ -1002,7 +1002,6 @@ def test_clone_free_bot_command_names_its_root_and_never_builds(monkeypatch, tmp
     console, buf = _capture_console()
     finalize_mod.print_chat_apps_hint(state, console, config_path=root / ".env.docker")
     out = " ".join(buf.getvalue().split())
-    assert "start the bot from the folder below:" in out
     assert f"Run from {root}" in out
     assert (
         "docker compose -f docker-compose.single.published.yml --env-file .env.docker "
