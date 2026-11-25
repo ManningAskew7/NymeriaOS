@@ -646,6 +646,16 @@ class NymeriaAPIClient:
             act_as=user_id,
         )
 
+    async def withdraw_queued_prompt(
+        self, thread_id: str, prompt_id: str, user_id: Optional[str] = None
+    ) -> Any:
+        """Take one queued prompt back out of a thread's queue. A prompt no
+        longer queued answers 404 with ``prompt_not_queued`` in the detail."""
+        return await self._delete(
+            f"/threads/{_path_param(thread_id)}/queue/{_path_param(prompt_id)}",
+            act_as=user_id,
+        )
+
     async def delete_thread(self, thread_id: str, user_id: Optional[str] = None) -> dict:
         """Delete all history for a thread."""
         return await self._delete(f"/threads/{thread_id}", act_as=user_id)

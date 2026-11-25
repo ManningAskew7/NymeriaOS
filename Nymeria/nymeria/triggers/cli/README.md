@@ -17,6 +17,7 @@ Interactive terminal CLI for Nymeria.
 - `state/`  -  CLI session state
 - `input.py`, `completion.py`  -  input handling and tab completion
 - `autonomous.py`  -  autonomous mode support
+- `steering.py`  -  messages sent while a turn runs: handed to the backend so the turn absorbs them at its next tool boundary, tracked until they show in the transcript or return to the composer
 - `theme.py`  -  terminal color theme
 - `header.py`  -  CLI header display
 - `lifecycle.py`  -  startup/shutdown

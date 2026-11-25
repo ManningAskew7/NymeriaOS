@@ -239,6 +239,11 @@ class CLIUIState:
     current_assistant_id: str | None = None
     is_queued: bool = False
     queue: QueueState | None = None
+    # Backend ids of requests this transcript's streams reported as queued
+    # behind a running turn (``prompt_queued``), since the last ``start_turn``.
+    # A user message among them is already on screen (``start_turn`` echoed
+    # it), so the ``prompt_injected`` that absorbs it must not echo it again.
+    queued_request_ids: tuple[str, ...] = ()
     is_compacting: bool = False
     compacting_message: str = ""
     last_compact_result: CompactResult | None = None

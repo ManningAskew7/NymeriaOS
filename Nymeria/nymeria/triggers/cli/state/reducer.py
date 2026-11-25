@@ -114,6 +114,7 @@ def start_turn(
         current_assistant_id=assistant_message.id,
         is_queued=False,
         queue=None,
+        queued_request_ids=(),
         active_tool_calls={},
         tool_call_delta_buffer="",
         updated_at=timestamp,
@@ -222,20 +223,37 @@ def _reduce_prompt_queue(
     event: PromptQueueEvent,
     timestamp: float,
 ) -> CLIUIState:
-    """Name what a running turn picked up mid-turn; the rest is bookkeeping.
+    """Show what a running turn picked up mid-turn; the rest is bookkeeping.
 
-    Only ``prompt_injected`` carries content. The user's own mid-turn message
-    (source ``user``) is skipped: it already showed when it was sent. Every
-    other input (a background job finishing, a thread reply, a hook nudge) is
-    otherwise invisible in the transcript although the model just read it, so
-    it gets a one-line marker. The other four kinds change nothing visible;
-    they used to surface as "Unknown stream event type" diagnostics.
+    Only ``prompt_injected`` carries content, and each input lands in the
+    transcript where the turn absorbed it. A user message (typed mid-turn in
+    this terminal or in another client) becomes a normal user message; it was
+    NOT shown when it was sent, because until this point the model had not
+    read it. The one exception is the request of a stream that was itself
+    queued (``prompt_queued`` recorded its id): ``start_turn`` already echoed
+    that one. Every other input (a background job finishing, a thread reply,
+    a hook nudge) gets a one-line marker. The remaining kinds change nothing
+    visible; they used to surface as "Unknown stream event type" diagnostics.
     """
+    if event.kind == "prompt_queued" and event.prompt_id:
+        return replace(
+            state,
+            queued_request_ids=state.queued_request_ids + (event.prompt_id,),
+            updated_at=timestamp,
+        )
     if event.kind != "prompt_injected":
         return state
-    notices: list[SystemMessage] = []
+    absorbed: list[TranscriptMessage] = []
     for prompt in event.prompts:
         if str(prompt.get("source") or "") == "user":
+            if str(prompt.get("prompt_id") or "") not in state.queued_request_ids:
+                absorbed.append(
+                    UserMessage(
+                        id=_new_id("user"),
+                        content=str(prompt.get("text") or ""),
+                        timestamp=timestamp,
+                    )
+                )
             continue
         text = str(prompt.get("text") or "").strip()
         first_line = text.splitlines()[0].strip() if text else ""
@@ -247,7 +265,7 @@ def _reduce_prompt_queue(
         content = f"Picked up mid-turn: {summary}"
         if len(content) > _QUEUED_INPUT_NOTICE_CHARS:
             content = content[: _QUEUED_INPUT_NOTICE_CHARS - 3].rstrip() + "..."
-        notices.append(
+        absorbed.append(
             SystemMessage(
                 id=_new_id("system"),
                 kind="queued_input",
@@ -256,9 +274,9 @@ def _reduce_prompt_queue(
                 details={"source": str(prompt.get("source") or "")},
             )
         )
-    if not notices:
+    if not absorbed:
         return state
-    return replace(state, messages=state.messages + tuple(notices), updated_at=timestamp)
+    return replace(state, messages=state.messages + tuple(absorbed), updated_at=timestamp)
 
 
 def _reduce_queued(
@@ -1025,7 +1043,25 @@ def _ensure_streaming_assistant(
     phase: AssistantActivityPhase,
 ) -> CLIUIState:
     index = _last_assistant_index(state.messages)
-    if index is None or not isinstance(state.messages[index], AssistantMessage):
+    messages = state.messages
+    # Output after a user message the turn absorbed mid-turn (prompt_injected)
+    # is a new reply. Appending it to the interrupted one would put the
+    # message after everything the model said about it when the transcript is
+    # replayed. The split waits for that output, so a turn that ends right
+    # after absorbing a message still closes on the reply it had.
+    if index is not None and any(
+        isinstance(later, UserMessage) for later in messages[index + 1 :]
+    ):
+        interrupted = messages[index]
+        assert isinstance(interrupted, AssistantMessage)
+        if interrupted.status == "streaming":
+            messages = (
+                messages[:index]
+                + (_finalize_assistant(interrupted, "complete"),)
+                + messages[index + 1 :]
+            )
+        index = None
+    if index is None:
         assistant = AssistantMessage(
             id=_new_id("assistant"),
             timestamp=timestamp,
@@ -1034,7 +1070,7 @@ def _ensure_streaming_assistant(
         )
         return replace(
             state,
-            messages=state.messages + (assistant,),
+            messages=messages + (assistant,),
             current_assistant_id=assistant.id,
             turn_status="streaming",
             is_queued=False,

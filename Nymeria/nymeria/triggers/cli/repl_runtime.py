@@ -34,7 +34,7 @@ from rich.cells import cell_len
 
 from .autonomous import AutonomousStreamMonitor
 from .capabilities import TerminalCapabilities
-from .events import TurnRewoundEvent
+from .events import PromptQueueEvent, TurnRewoundEvent
 from .command_routing import (
     is_chat_stream_command as _is_chat_stream_command,
     queued_notice as _queued_notice,
@@ -59,6 +59,7 @@ from .rendering.status_bar import (
     render_turn_summary_text,
 )
 from .script_segments import ScriptSegmentRunner
+from .state import select_last_assistant_message
 from .statusbar_config import (
     DEFAULT_TURN_SEGMENTS,
     StatusBarConfigError,
@@ -69,6 +70,7 @@ from .statusbar_config import (
     normalize_segment_ref,
     save_statusbar_layout,
 )
+from .steering import SteeringQueue
 from .theme import CLITheme, DEFAULT_CLI_THEME, ptk_style
 from .transport.disconnected import DISCONNECTED_MESSAGE, is_disconnected_client
 
@@ -155,6 +157,18 @@ class _RichReplRuntime:
         self._autonomous_task: asyncio.Task[None] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._pending_submissions: deque[Any] = deque()
+        # Messages handed to the backend while a turn runs (steering.py), and
+        # the thread the rendered turn is on.
+        self.steering = SteeringQueue(
+            restore_texts=self.restore_texts_to_composer,
+            set_notice=lambda message, level: self.set_status_notice(
+                message, level=level
+            ),
+            on_change=self._on_steering_change,
+        )
+        self._turn_thread_id: str | None = None
+        # Streams on screen whose request holds its thread right now.
+        self._holder_streams: set[object] = set()
         self.current_turn_task: asyncio.Task[bool] | None = None
         # In-flight stop request (backlog #11): repeat Ctrl-C presses while a
         # stop is pending must not schedule duplicate backend stop calls.
@@ -197,11 +211,89 @@ class _RichReplRuntime:
 
     @property
     def queued_count(self) -> int:
-        return len(self._pending_submissions)
+        return len(self.steering.pending) + len(self._pending_submissions)
 
     def queue_submission(self, submission: Any) -> None:
         self._pending_submissions.append(submission)
-        self.set_status_notice(_queued_notice(len(self._pending_submissions)))
+        self.set_status_notice(_queued_notice(self.queued_count))
+
+    def note_turn_started(self) -> None:
+        """A turn is about to render on the active thread."""
+
+        self._turn_thread_id = self.app.state.thread_id
+        self.steering.turn_started()
+
+    def stream_took_thread(self, stream: object) -> None:
+        """A stream on screen said its request took the thread."""
+
+        self._holder_streams.add(stream)
+
+    def stream_ended(self, stream: object) -> None:
+        self._holder_streams.discard(stream)
+
+    def steer_submission(self, submission: Any) -> bool:
+        """Send a mid-turn message to the backend so the running turn absorbs it.
+
+        The turn picks it up at its next tool boundary instead of after it
+        ends. False means the message has to wait in the local queue:
+
+        - no turn is rendering on the active thread to show it being absorbed
+        - nothing on screen has proved it holds that thread (see
+          ``_rendered_turn_holds_thread``)
+        - an earlier message already waits locally and must not be overtaken
+        - an earlier message sent this way has no answer yet (it goes on once
+          that answer is in: ``_steer_what_waited``)
+        - it carries attachments (the backend queue holds text only)
+        - it leads with ``@``, which the backend may dispatch to ANOTHER thread
+        - the client has no backend queue, or a stop is winding the turn down
+        """
+
+        if self._pending_submissions:
+            return False
+        return self._steer(submission)
+
+    def _steer(self, submission: Any) -> bool:
+        message = str(getattr(submission, "message", "") or "")
+        if (
+            not self._busy
+            or self.steering.unanswered
+            or getattr(submission, "attachments", None)
+            or message.lstrip().startswith("@")
+            or self.app.state.thread_id != self._turn_thread_id
+            or not self._rendered_turn_holds_thread()
+        ):
+            return False
+        if not self.steering.send(
+            self.app._client,
+            message,
+            thread_id=self.app.state.thread_id,
+            user_id=self.app.state.user_id,
+        ):
+            return False
+        self.set_status_notice(_queued_notice(self.queued_count))
+        return True
+
+    def _rendered_turn_holds_thread(self) -> bool:
+        """Whether a turn on screen is the one a new message queues behind.
+
+        Only that turn's stream reports what it absorbs, and only its own
+        word proves it is that turn: the marker a stream carries once its
+        request has taken the thread (``PROMPT_QUEUE_PROMOTED``, noted in
+        ``stream_took_thread``). Without it the request may not have
+        reached the backend yet, may be waiting for the thread, may be
+        queued behind another client's turn and mirroring it (the holder
+        closes that stream before it picks up anything newer), or may be a
+        command the backend answers without a turn (``/compact``, which
+        takes no lock: a message sent now would run beside it). A turn
+        dispatched to another thread (``/quick``, a thread mention) holds
+        that thread, not this one. In each case the message waits and runs
+        next.
+        """
+
+        if not self._holder_streams:
+            return False
+        assistant = select_last_assistant_message(self.renderer.state)
+        return assistant is None or not assistant.dispatch_info
 
     def next_queued_submission(self) -> Any | None:
         if not self._pending_submissions:
@@ -231,6 +323,10 @@ class _RichReplRuntime:
 
         Preserves anything already drafted. Returns how many texts were
         restored (0 when there is nothing to restore or no composer yet).
+
+        While a form owns the composer its text is the form's input, and
+        ``close_form`` puts the stashed chat draft back over it. The texts
+        then join that stash and show when the form closes.
         """
         cleaned = [text.strip() for text in texts if text and text.strip()]
         if not cleaned:
@@ -240,9 +336,14 @@ class _RichReplRuntime:
         if buffer is None:
             return 0
         joined = "\n---\n".join(cleaned)
-        existing = buffer.text
-        buffer.text = f"{existing}\n---\n{joined}" if existing.strip() else joined
-        buffer.cursor_position = len(buffer.text)
+        in_form = self._active_form is not None
+        existing = (self._chat_draft or ("", 0))[0] if in_form else buffer.text
+        text = f"{existing}\n---\n{joined}" if existing.strip() else joined
+        if in_form:
+            self._chat_draft = (text, len(text))
+        else:
+            buffer.text = text
+            buffer.cursor_position = len(text)
         self.invalidate()
         return len(cleaned)
 
@@ -253,6 +354,33 @@ class _RichReplRuntime:
         ):
             self._status_notice = None
             self.invalidate()
+
+    def _on_steering_change(self) -> None:
+        self._steer_what_waited()
+        self._sync_queued_notice()
+
+    def _steer_what_waited(self) -> None:
+        """Send the local queue on, oldest first, once nothing sent is unanswered.
+
+        At most one goes per answer, so they reach the backend in the order
+        they were typed. The first that cannot go this way stops the rest.
+        """
+
+        while self._pending_submissions and not self.steering.unanswered:
+            if not self._steer(self._pending_submissions[0]):
+                return
+            self._pending_submissions.popleft()
+
+    def _sync_queued_notice(self) -> None:
+        """A steered message landed or came back: keep a showing count true."""
+
+        notice = self._status_notice
+        if notice is not None and notice.message.startswith("Queued message"):
+            if self.queued_count:
+                self.set_status_notice(_queued_notice(self.queued_count))
+                return
+            self._status_notice = None
+        self.invalidate()
 
     def set_status_notice(
         self,
@@ -354,6 +482,10 @@ class _RichReplRuntime:
     async def render_event_above_prompt(self, event: Any) -> None:
         await self.footer.render_event_above_prompt(event)
         self._ensure_tool_row_ticker()
+        if isinstance(event, PromptQueueEvent) and event.kind == "prompt_injected":
+            # The transcript now shows what the turn absorbed; a steered
+            # message among it stops being listed as queued.
+            self.steering.note_injected(event.prompt_ids)
         # A refusal rewind (backlog #105) removed the refused exchange
         # server-side; the reducer trims the local transcript and the refused
         # prompt is handed back to the composer so the user can edit and
@@ -583,7 +715,7 @@ class _RichReplRuntime:
             disconnected=is_disconnected_client(self.app._client),
             reasoning_label=self.app._repl_reasoning_label,
             cwd=Path.cwd(),
-            queued_count=len(self._pending_submissions),
+            queued_count=self.queued_count,
             notice=self._status_notice,
             busy=self._busy,
             compact_settings=self.app._compact_settings(),
@@ -653,16 +785,21 @@ class _RichReplRuntime:
 
     # ----- Queued-prompt panel (see rendering/queued_panel.py) ---------- #
 
+    def _queued_entries(self) -> tuple[Any, ...]:
+        # Steered messages first: nothing is steered while a message waits
+        # locally (steer_submission), so they are always the older ones.
+        return (*self.steering.pending, *self._pending_submissions)
+
     def queued_panel_visible(self) -> bool:
-        return len(self._pending_submissions) > 0
+        return self.queued_count > 0
 
     def queued_panel_height(self) -> int:
-        return queued_panel_height(tuple(self._pending_submissions))
+        return queued_panel_height(self._queued_entries())
 
     def queued_panel_fragments(self) -> list[Any]:
         return list(
             queued_panel_fragments(
-                tuple(self._pending_submissions),
+                self._queued_entries(),
                 width=self.terminal_width(),
             )
         )
@@ -1808,11 +1945,15 @@ class _RichReplPromptToolkitShell:
             await self.runtime.stop_autonomous_listener_async()
             await self.runtime.stop_reconnect_watcher_async()
             await self.runtime.stop_tool_row_ticker_async()
+            # The chain first: cancelling the steering watchers marks their
+            # messages answered, which would let a chain still settling the
+            # last turn take a queued message back out of the backend.
             task = self.runtime.current_turn_task
             if task is not None and not task.done():
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+            await self.runtime.steering.aclose()
             self.runtime.reset_follow_footer(prepare_shell_cursor=True)
             self._write_resume_hint_after_exit()
 
@@ -1926,21 +2067,25 @@ class _RichReplPromptToolkitShell:
 
     async def _stop_current_turn(self) -> None:
         self.runtime.set_status_notice("Stopping...")
+        self.runtime.steering.begin_stop()
         result = await self.cli_app._stop_current_turn_async()
 
         # Hand queued messages back instead of auto-sending them
-        # (backlog #16): the backend returns what it had queued, and the
-        # client-side deque holds what never reached it. Draining the
-        # deque also stops _run_rich_submission_chain from picking the
-        # next entry up when the halted turn ends (the chain additionally
-        # skips its drain while this stop task is still pending).
-        restored: list[str] = []
-        if isinstance(result, dict):
-            restored.extend(
-                str(prompt.get("text") or "")
+        # (backlog #16): the backend returns what it had queued (messages
+        # steered into the turn from here included), and the client-side
+        # deque holds what never reached it. Draining the deque also stops
+        # _run_rich_submission_chain from picking the next entry up when
+        # the halted turn ends (the chain additionally skips its drain
+        # while this stop task is still pending).
+        restored = self.runtime.steering.finish_stop(
+            [
+                prompt
                 for prompt in (result.get("restored_prompts") or [])
                 if isinstance(prompt, dict)
-            )
+            ]
+            if isinstance(result, dict)
+            else []
+        )
         controller = self.runtime.composer_controller
         buffer = getattr(getattr(controller, "text_area", None), "buffer", None)
         if buffer is not None:

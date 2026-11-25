@@ -389,13 +389,20 @@ class PromptQueueEvent(CLIStreamEvent):
     (``kind`` holds which). ``prompt_injected`` is the one with content: the
     queued inputs the turn just absorbed at a tool boundary (a background
     job's completion, a thread reply, the user's own mid-turn message), each
-    a dict with ``source``, ``source_label`` and ``text``.
+    a dict with ``prompt_id``, ``source``, ``source_label`` and ``text``.
+
+    ``prompt_id`` (on ``prompt_queued``) is the id the backend gave the
+    request this stream carries; ``prompt_ids`` (on ``prompt_injected``) are
+    the ids of the batch a turn absorbed. Together they tie a message sent
+    mid-turn to the moment the running turn picked it up.
     """
 
     type: Literal["prompt_queue"] = "prompt_queue"
     kind: str = ""
     count: int | None = None
     prompts: tuple[dict[str, Any], ...] = ()
+    prompt_id: str = ""
+    prompt_ids: tuple[str, ...] = ()
 
 
 # The holder's sub-turn queue transitions (core/pending_prompt_queue.py
@@ -407,6 +414,17 @@ PROMPT_QUEUE_EVENT_TYPES = frozenset({
     "turn_halted",
     "fanout_dropped",
 })
+
+# A ``PromptQueueEvent.kind`` the wire never carries: a transport yields it at
+# the point a request takes its thread and becomes the turn that holds it
+# (the wire's ``turn_started``; in process, astream's ``_on_turn_started``).
+# Everything after it on that stream is that turn. ``stream_queued_prompt``
+# always yields it (there it means the request stopped being a queue entry);
+# ``stream_chat`` only when asked with ``mark_thread_taken``. It is the one
+# proof a client has that a stream is the thread's holder: a request that is
+# queued, still waiting, or answered without a turn (``/compact``) never
+# carries it.
+PROMPT_QUEUE_PROMOTED = "promoted"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -897,6 +915,8 @@ def normalize_stream_event(
                 for item in (raw_prompts if isinstance(raw_prompts, list) else ())
                 if isinstance(item, Mapping)
             ),
+            prompt_id=_text(_first(payload, "prompt_id"), default=""),
+            prompt_ids=_tuple_of_text(_first(payload, "prompt_ids"), default=()),
             raw=raw,
         )
 
@@ -1090,6 +1110,7 @@ __all__ = [
     "DoneEvent",
     "DiagnosticEvent",
     "PROMPT_QUEUE_EVENT_TYPES",
+    "PROMPT_QUEUE_PROMOTED",
     "PromptQueueEvent",
     "normalize_async_stream_events",
     "normalize_stream_event",

@@ -5,9 +5,85 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Protocol
 
-from ..events import NormalizedEvent
+from ..events import (
+    PROMPT_QUEUE_PROMOTED,
+    ErrorEvent,
+    NormalizedEvent,
+    PromptQueueEvent,
+)
 
 Attachment = Mapping[str, Any]
+
+# ``ErrorEvent.code`` a queue observer ends with when its stream closed before
+# the backend said what became of the request.
+QUEUE_OBSERVER_LOST = "queue_observer_lost"
+
+
+async def queue_observer_events(
+    events: AsyncIterator[NormalizedEvent],
+    *,
+    thread_id: str,
+) -> AsyncIterator[NormalizedEvent]:
+    """Reduce a busy thread's reply to a new request to what the sender acts on.
+
+    Behind every transport's ``stream_queued_prompt``. That and
+    ``withdraw_queued_prompt(thread_id, prompt_id, user_id)`` are the two
+    optional client methods of a transport with a backend queue: the second
+    takes a still-queued request back out (True), or reports that the backend
+    no longer queues it (False), atomically against a turn absorbing it.
+
+    A request sent to a thread whose turn is running is queued and absorbed by
+    that turn at its next tool boundary, and its stream then MIRRORS the
+    running turn, starting with the ``prompt_injected`` of its own batch. That
+    turn's own stream already renders all of it, so only the request's fate
+    passes through: a receipt, then the one outcome that ends it.
+
+    - ``prompt_queued`` (the receipt): the backend holds it, and
+      ``prompt_id`` names it
+    - ``prompt_injected``: a turn picked it up (``prompt_absorbed`` instead
+      when the backend's fan-out dropped that event). What the turn then
+      does, failing or being stopped included, is the turn's story: the
+      backend mirrors those errors here too, and they are not about the
+      request
+    - an ``ErrorEvent``: refused, stopped, or dropped before any turn picked
+      it up; nothing of it ran
+
+    The exception is a request that arrived past the running turn's last
+    drain: it waits for the thread and runs as a normal turn. The transport
+    marks that point with ``PROMPT_QUEUE_PROMOTED``, and from there the stream
+    is that turn and passes through whole.
+
+    A stream that ends with none of those outcomes yields one final
+    ``QUEUE_OBSERVER_LOST`` error, so a consumer always learns how it ended.
+    """
+
+    promoted = False
+    settled = False
+    async for event in events:
+        if promoted:
+            yield event
+        elif settled:
+            continue  # the mirrored turn, or the ``done`` that trails an error
+        elif isinstance(event, ErrorEvent):
+            settled = True
+            yield event
+        elif isinstance(event, PromptQueueEvent):
+            if event.kind == PROMPT_QUEUE_PROMOTED:
+                promoted = True
+            elif event.kind in ("prompt_injected", "prompt_absorbed"):
+                settled = True
+            elif event.kind != "prompt_queued":
+                continue
+            yield event
+    if not (promoted or settled):
+        yield ErrorEvent(
+            thread_id=thread_id,
+            code=QUEUE_OBSERVER_LOST,
+            content=(
+                "The connection closed before the backend reported what "
+                "happened to this queued message."
+            ),
+        )
 
 
 class AgentClient(Protocol):
@@ -33,7 +109,15 @@ class AgentClient(Protocol):
         attachments: Sequence[Attachment] | None = None,
         **options: Any,
     ) -> AsyncIterator[NormalizedEvent]:
-        """Stream normalized chat events for a user message."""
+        """Stream normalized chat events for a user message.
+
+        A transport with a backend queue also takes ``mark_thread_taken``:
+        when true the stream carries one ``PROMPT_QUEUE_PROMOTED`` event at
+        the point the request takes the thread and its turn starts. A caller
+        that sends more messages into a running turn needs that proof: a
+        request can also be queued behind another turn, wait for the thread,
+        or be answered without any turn, and none of those absorbs anything.
+        """
 
     def stream_autonomous(
         self,
@@ -160,4 +244,9 @@ class AgentClient(Protocol):
         """List backend global slash commands visible to this transport."""
 
 
-__all__ = ["AgentClient", "Attachment"]
+__all__ = [
+    "QUEUE_OBSERVER_LOST",
+    "AgentClient",
+    "Attachment",
+    "queue_observer_events",
+]

@@ -451,7 +451,7 @@ class RichReplRenderer:
 
         printed_non_response = False
         printed_non_response |= self._render_tool_results(previous, current)
-        printed_non_response |= self._render_new_system_messages(current)
+        printed_non_response |= self._render_new_messages(previous, current)
         printed_non_response |= self._render_new_errors(current)
         printed_non_response |= self._render_new_diagnostics(current)
 
@@ -714,9 +714,31 @@ class RichReplRenderer:
         for step, up_distance in survivors:
             self._write_tool_row_above(up_distance, step, now=selected_now)
 
-    def _render_new_system_messages(self, state: CLIUIState) -> bool:
+    def _render_new_messages(self, previous: CLIUIState, current: CLIUIState) -> bool:
+        """Print new system notices and absorbed user messages, in order.
+
+        One pass, so a batch a turn absorbed mid-turn (``prompt_injected``:
+        user messages and "Picked up mid-turn" markers) prints in the order
+        the model read it. An EVENT only ever appends a user message for that
+        case; a submitted turn's own echo is printed by ``start_turn``.
+        """
+
         printed = False
-        for message in state.messages:
+        first_new = len(previous.messages)
+        for index, message in enumerate(current.messages):
+            if isinstance(message, UserMessage) and index >= first_new:
+                self.flush_response()
+                if self._last_rendered_block is not None:
+                    self.console.print()
+                self._render_user_message(message)
+                self.console.print()
+                # Same resting state as after start_turn's echo: what follows
+                # reads as the reply to this message.
+                self._last_rendered_block = None
+                self._last_markdown_block = None
+                self._turn_seen_tool = False
+                printed = True
+                continue
             if not isinstance(message, SystemMessage):
                 continue
             if message.id in self._rendered_system_ids:

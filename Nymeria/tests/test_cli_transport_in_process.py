@@ -9,7 +9,20 @@ from typing import Any
 import pytest
 
 from cli_fixtures import run
-from nymeria.triggers.cli.events import DoneEvent, ErrorEvent, ResponseEvent
+from nymeria.core.pending_prompt_queue import (
+    InMemoryPendingPromptQueue,
+    make_pending_prompt,
+    reset_pending_queue_for_tests,
+    set_pending_queue,
+)
+from nymeria.triggers.cli.events import (
+    PROMPT_QUEUE_PROMOTED,
+    DoneEvent,
+    ErrorEvent,
+    PromptQueueEvent,
+    QueuedEvent,
+    ResponseEvent,
+)
 from nymeria.triggers.cli.transport.in_process import InProcessAgentClient
 
 
@@ -691,3 +704,170 @@ def test_autonomous_event_to_payload_matches_router_serialization() -> None:
     # The API SSE router must serialize exactly this dict, so the in-process
     # transport and the SSE wire never drift.
     assert _event_to_sse_payload(event) == json.dumps(payload)
+
+
+# ---------------------------------------------------------------------------
+# Queue observer: a message sent while a turn is already running on the thread
+# ---------------------------------------------------------------------------
+
+
+def _observe(client: InProcessAgentClient) -> list[Any]:
+    async def collect() -> list[Any]:
+        return [
+            event
+            async for event in client.stream_queued_prompt("steer", "thread-a", "alice")
+        ]
+
+    return run(collect())
+
+
+def test_queue_observer_reports_only_the_queued_prompt_locally() -> None:
+    agent = FakeAgent(
+        events=[
+            {"type": "queued", "content": "Waiting for current turn to halt..."},
+            {"type": "prompt_queued", "prompt_id": "p1", "position": 1},
+            {"type": "prompt_injected", "prompt_ids": ["p1"], "prompts": []},
+            {"type": "response", "content": "mirrored holder output"},
+            # The holder was stopped after it absorbed the prompt: astream
+            # mirrors that error into the absorbed prompt's stream and ends it.
+            {"type": "error", "code": "cancelled", "content": "Operation was cancelled."},
+        ]
+    )
+    client = InProcessAgentClient(agent)
+
+    events = _observe(client)
+
+    # The absorption is the last word on the prompt; the rest is the turn's.
+    assert [(type(e), e.kind) for e in events] == [
+        (PromptQueueEvent, "prompt_queued"),
+        (PromptQueueEvent, "prompt_injected"),
+    ]
+    assert events[0].prompt_id == "p1"
+    call = agent.astream_calls[0]
+    assert (call["message"], call["thread_id"], call["user_id"]) == (
+        "steer",
+        "thread-a",
+        "alice",
+    )
+
+
+def test_queue_observer_marks_a_local_request_that_takes_the_thread() -> None:
+    class PromotingAgent(FakeAgent):
+        async def astream(self, **kwargs: Any):
+            yield {"type": "queued", "content": "Waiting for current turn to finish..."}
+            kwargs["_on_turn_started"]()
+            yield {"type": "response", "content": "own turn"}
+
+    agent = PromotingAgent()
+    client = InProcessAgentClient(agent)
+
+    async def exercise():
+        stopped = await client.stop("thread-a", user_id="alice")
+        events = [
+            event
+            async for event in client.stream_queued_prompt("steer", "thread-a", "alice")
+        ]
+        stopped_again = await client.stop("thread-a", user_id="alice")
+        return stopped, events, stopped_again
+
+    stopped, events, stopped_again = run(exercise())
+
+    assert [type(e) for e in events] == [PromptQueueEvent, ResponseEvent, DoneEvent]
+    assert events[0].kind == PROMPT_QUEUE_PROMOTED
+    # The stop that ended the previous turn must not swallow a stop aimed at
+    # the turn this request became.
+    assert stopped["status"] == "stopping"
+    assert stopped_again["status"] == "stopping"
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_local_chat_stream_says_where_its_request_took_the_thread_when_asked(
+    asked: bool,
+) -> None:
+    """The proof a caller needs before it sends more messages into that turn."""
+
+    class HolderAgent(FakeAgent):
+        async def astream(self, **kwargs: Any):
+            self.astream_calls.append(dict(kwargs))
+            yield {"type": "queued", "content": "Waiting for current turn to finish..."}
+            # What the real astream does once the request holds the thread.
+            took_the_thread = kwargs.get("_on_turn_started")
+            if took_the_thread is not None:
+                took_the_thread()
+            yield {"type": "response", "content": "own turn"}
+
+    agent = HolderAgent()
+    client = InProcessAgentClient(agent)
+
+    async def collect() -> list[Any]:
+        return [
+            event
+            async for event in client.stream_chat(
+                "hi", "thread-a", "alice", mark_thread_taken=asked
+            )
+        ]
+
+    events = run(collect())
+
+    marked = [PromptQueueEvent] if asked else []
+    assert [type(e) for e in events] == [QueuedEvent, *marked, ResponseEvent, DoneEvent]
+    if asked:
+        assert events[1].kind == PROMPT_QUEUE_PROMOTED
+    # Asking for the mark is between the caller and the transport.
+    assert "mark_thread_taken" not in agent.astream_calls[0]
+
+
+def test_a_local_request_that_never_took_the_thread_carries_no_such_mark() -> None:
+    agent = FakeAgent(
+        events=[
+            {"type": "queued", "content": "Waiting for current turn to halt..."},
+            {"type": "prompt_queued", "prompt_id": "p1", "position": 1},
+            {"type": "prompt_injected", "prompt_ids": ["p1"], "prompts": []},
+            {"type": "response", "content": "the other turn"},
+        ]
+    )
+    client = InProcessAgentClient(agent)
+
+    async def collect() -> list[Any]:
+        return [
+            event
+            async for event in client.stream_chat(
+                "hi", "thread-a", "alice", mark_thread_taken=True
+            )
+        ]
+
+    events = run(collect())
+
+    assert [type(e) for e in events][-2:] == [ResponseEvent, DoneEvent]
+    assert not [
+        event
+        for event in events
+        if isinstance(event, PromptQueueEvent) and event.kind == PROMPT_QUEUE_PROMOTED
+    ]
+
+
+def test_withdrawing_a_queued_prompt_takes_it_out_of_the_agents_queue() -> None:
+    backend = InMemoryPendingPromptQueue()
+    set_pending_queue(backend)
+    try:
+        prompt = make_pending_prompt(
+            message="steer",
+            source="user",
+            source_id=None,
+            source_label="alice",
+            user_id="alice",
+            is_autonomous=False,
+        )
+        backend.enqueue("thread-a", prompt)
+        client = InProcessAgentClient(FakeAgent())
+
+        first = run(client.withdraw_queued_prompt("thread-a", prompt.prompt_id, "alice"))
+        again = run(client.withdraw_queued_prompt("thread-a", prompt.prompt_id, "alice"))
+        left_for_a_turn = backend.drain("thread-a")
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert (first, again) == (True, False)
+    assert left_for_a_turn == []
+    # Whoever waits on the prompt is told, as over the REST route.
+    assert prompt.error_code == "withdrawn"

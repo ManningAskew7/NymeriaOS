@@ -21,8 +21,15 @@ from ..credentials import (
     local_auto_login_enabled,
     save_active_profile,
 )
-from ..events import DoneEvent, ErrorEvent, NormalizedEvent, normalize_stream_event
-from .base import AgentClient, Attachment
+from ..events import (
+    PROMPT_QUEUE_PROMOTED,
+    DoneEvent,
+    ErrorEvent,
+    NormalizedEvent,
+    PromptQueueEvent,
+    normalize_stream_event,
+)
+from .base import AgentClient, Attachment, queue_observer_events
 from .disconnected import DisconnectedAgentClient
 
 if TYPE_CHECKING:
@@ -269,6 +276,8 @@ class APIAgentClient:
         thread_id: str,
         user_id: str = "default",
         attachments: Sequence[Attachment] | None = None,
+        *,
+        mark_thread_taken: bool = False,
         **options: Any,
     ) -> AsyncIterator[NormalizedEvent]:
         """Stream API SSE chat events as normalized CLI events.
@@ -280,8 +289,62 @@ class APIAgentClient:
         prefix the way the GUI clients rebuild their reply bubble). Only when
         the turn is genuinely gone (API restart, buffer expired) does it
         yield an honest ``turn_lost`` error event.
+
+        ``mark_thread_taken`` adds one ``PROMPT_QUEUE_PROMOTED`` event where
+        the request takes the thread (see ``AgentClient.stream_chat``).
         """
 
+        async for event in self._stream_request(
+            message,
+            thread_id,
+            user_id,
+            attachments,
+            options,
+            queue_observer=False,
+            mark_thread_taken=mark_thread_taken,
+        ):
+            yield event
+
+    async def stream_queued_prompt(
+        self,
+        message: str,
+        thread_id: str,
+        user_id: str = "default",
+    ) -> AsyncIterator[NormalizedEvent]:
+        """Send ``message`` to a thread whose turn is running and report its fate.
+
+        The same POST /chat as ``stream_chat``: the backend queues the prompt
+        and the running turn absorbs it at its next tool boundary. What comes
+        back is narrowed by ``queue_observer_events`` (see it for the
+        contract), because the running turn's own stream already renders the
+        output this one mirrors.
+        """
+
+        async for event in queue_observer_events(
+            self._stream_request(
+                message,
+                thread_id,
+                user_id,
+                None,
+                {},
+                queue_observer=True,
+                mark_thread_taken=True,
+            ),
+            thread_id=thread_id,
+        ):
+            yield event
+
+    async def _stream_request(
+        self,
+        message: str,
+        thread_id: str,
+        user_id: str,
+        attachments: Sequence[Attachment] | None,
+        options: Mapping[str, Any],
+        *,
+        queue_observer: bool,
+        mark_thread_taken: bool,
+    ) -> AsyncIterator[NormalizedEvent]:
         selected_user_id = self._selected_user_id(user_id)
         turn_id: str | None = None
         last_seq = 0
@@ -311,7 +374,13 @@ class APIAgentClient:
                                      code="turn_replay_gap", details={"turn_id": raw_event.get("turn_id")})
                     return
                 if event_type == "turn_started":
-                    continue  # identity marker, not a renderable event
+                    # Identity marker, not a renderable event. It is also the
+                    # proof that this request took the thread.
+                    if mark_thread_taken:
+                        yield PromptQueueEvent(
+                            thread_id=thread_id, kind=PROMPT_QUEUE_PROMOTED
+                        )
+                    continue
                 if event_type in ("done", "error"):
                     terminal_seen = True
                 elif event_type == "prompt_queued":
@@ -333,6 +402,11 @@ class APIAgentClient:
                 # The turn already finished on the wire; a drop during the
                 # server's stream close has nothing left to recover, and the
                 # recovery loop would degrade it to a spurious turn_lost.
+                return
+            if queue_observer and turn_id is None:
+                # Nothing of its own to re-attach to: with no turn id the
+                # recovery below matches ANY live turn on the thread and
+                # would replay the running turn into this stream.
                 return
             recovery_cause = exc
         except Exception as exc:  # noqa: BLE001 - stream path must report errors.
@@ -524,6 +598,33 @@ class APIAgentClient:
         user_id: str | None = None,
     ) -> Mapping[str, Any]:
         return await self.api.stop(thread_id, user_id=self._selected_user_id(user_id))
+
+    async def withdraw_queued_prompt(
+        self,
+        thread_id: str,
+        prompt_id: str,
+        user_id: str | None = None,
+    ) -> bool:
+        """Take a queued prompt back out of the backend's queue.
+
+        True: it was still queued, and now no turn will ever read it. False:
+        the backend no longer queues it (a turn absorbed it, or a stop or a
+        failure removed it; the prompt's own stream says which). The backend
+        decides this atomically against absorption. Raises when it gave no
+        such answer.
+        """
+
+        try:
+            await self.api.withdraw_queued_prompt(
+                thread_id, prompt_id, user_id=self._selected_user_id(user_id)
+            )
+        except httpx.HTTPStatusError as exc:
+            # Only the route's own 404 says "not queued": an unknown act-as
+            # user and a backend without the route answer 404 as well.
+            if _status_code(exc) == 404 and "prompt_not_queued" in _response_detail(exc):
+                return False
+            raise
+        return True
 
     async def get_history(
         self,

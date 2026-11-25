@@ -14,14 +14,18 @@ import httpx
 import pytest
 
 from cli_fixtures import run
+from nymeria.triggers.api_client import NymeriaAPIClient
 from nymeria.triggers.cli.events import (
+    PROMPT_QUEUE_PROMOTED,
     DoneEvent,
     ErrorEvent,
+    PromptQueueEvent,
     QueuedEvent,
     ResponseEvent,
 )
 from nymeria.triggers.cli.transport import api as transport_api
 from nymeria.triggers.cli.transport.api import APIAgentClient
+from nymeria.triggers.cli.transport.base import QUEUE_OBSERVER_LOST
 
 
 def _http_error(status: int) -> httpx.HTTPStatusError:
@@ -391,3 +395,355 @@ def test_primary_replay_gap_is_an_honest_terminal_error(has_start):
     assert events[0].code == "turn_replay_gap"
     assert "history" in events[0].content
     assert not any(isinstance(event, DoneEvent) for event in events)
+
+
+# ---------------------------------------------------------------------------
+# Queue observer: a message sent while a turn is already running on the thread
+# ---------------------------------------------------------------------------
+
+
+def _observe(client: APIAgentClient) -> list[Any]:
+    async def _run() -> list[Any]:
+        return [
+            event
+            async for event in client.stream_queued_prompt(
+                "steer", "t-1", user_id="default"
+            )
+        ]
+
+    return run(_run())
+
+
+_RECEIPT = [
+    {"type": "queued", "thread_id": "t-1", "content": "Waiting for current turn to halt..."},
+    {"type": "prompt_queued", "thread_id": "t-1", "prompt_id": "p1", "position": 1},
+]
+_INJECTED = {
+    "type": "prompt_injected",
+    "thread_id": "t-1",
+    "prompt_ids": ["p1"],
+    "prompts": [{"prompt_id": "p1", "source": "user", "text": "steer"}],
+}
+
+
+def test_queue_observer_yields_only_what_happened_to_the_queued_prompt() -> None:
+    """The running turn's own stream renders its output; this one must not.
+
+    A queued request's stream mirrors the holder turn from the injection on.
+    Yielding that would print the continuation twice.
+    """
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        *_RECEIPT,
+        _INJECTED,
+        {"type": "response", "content": "mirrored", "thread_id": "t-1"},
+        {"type": "tool_call", "id": "c1", "name": "bash", "thread_id": "t-1"},
+        {"type": "prompt_absorbed", "thread_id": "t-1"},
+        {"type": "done", "thread_id": "t-1"},
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [(type(e), e.kind) for e in events] == [
+        (PromptQueueEvent, "prompt_queued"),
+        (PromptQueueEvent, "prompt_injected"),
+    ]
+    assert events[0].prompt_id == "p1"
+    assert events[1].prompt_ids == ("p1",)
+    assert fake.status_calls == 0
+
+
+def test_queue_observer_says_nothing_about_a_prompt_once_a_turn_has_it() -> None:
+    """The backend mirrors a turn's errors into the stream of what it absorbed.
+
+    A stop or a failure after the injection is about the turn. Passed on as
+    the prompt's own error it reads as "nothing of it ran", and the sender
+    would hand the user a message the thread already holds.
+    """
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        *_RECEIPT,
+        _INJECTED,
+        {"type": "response", "content": "mirrored", "thread_id": "t-1"},
+        {
+            "type": "error",
+            "thread_id": "t-1",
+            "code": "cancelled",
+            "content": "Operation was cancelled.",
+        },
+        {"type": "done", "thread_id": "t-1"},
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [(type(e), e.kind) for e in events] == [
+        (PromptQueueEvent, "prompt_queued"),
+        (PromptQueueEvent, "prompt_injected"),
+    ]
+
+
+def test_queue_observer_reports_an_absorption_whose_injection_event_was_dropped() -> None:
+    """The backend drops fan-out events for a reader that falls behind."""
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        *_RECEIPT,
+        {"type": "fanout_dropped", "thread_id": "t-1", "dropped_count": 3},
+        {"type": "response", "content": "mirrored", "thread_id": "t-1"},
+        {"type": "prompt_absorbed", "thread_id": "t-1"},
+        {"type": "done", "thread_id": "t-1"},
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [(type(e), e.kind) for e in events] == [
+        (PromptQueueEvent, "prompt_queued"),
+        (PromptQueueEvent, "prompt_absorbed"),
+    ]
+
+
+def test_queue_observer_marks_where_the_request_becomes_its_own_turn() -> None:
+    """Past the holder's last drain the request waits for the lock and runs.
+
+    From the marker on the stream is a normal turn and passes through whole.
+    """
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        {"type": "queued", "thread_id": "t-1", "content": "Waiting for current turn to finish..."},
+        {"type": "turn_started", "turn_id": "turn-9", "seq": 1, "thread_id": "t-1"},
+        {"type": "response", "content": "own turn", "seq": 2, "thread_id": "t-1"},
+        {"type": "done", "seq": 3, "thread_id": "t-1"},
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [type(e) for e in events] == [PromptQueueEvent, ResponseEvent, DoneEvent]
+    assert events[0].kind == PROMPT_QUEUE_PROMOTED
+    assert events[1].content == "own turn"
+
+
+def _marked(client: APIAgentClient) -> list[Any]:
+    async def _run() -> list[Any]:
+        return [
+            event
+            async for event in client.stream_chat(
+                "hi", "t-1", user_id="default", mark_thread_taken=True
+            )
+        ]
+
+    return run(_run())
+
+
+def test_a_chat_stream_asked_to_says_where_its_request_took_the_thread() -> None:
+    """The proof a caller needs before it sends more messages into that turn."""
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        {"type": "queued", "thread_id": "t-1", "content": "Waiting for current turn to finish..."},
+        {"type": "turn_started", "turn_id": "turn-1", "seq": 1, "thread_id": "t-1"},
+        {"type": "response", "content": "hi", "seq": 2, "thread_id": "t-1"},
+        {"type": "done", "seq": 3, "thread_id": "t-1"},
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _marked(client)
+
+    assert [type(e) for e in events] == [
+        QueuedEvent,
+        PromptQueueEvent,
+        ResponseEvent,
+        DoneEvent,
+    ]
+    assert events[1].kind == PROMPT_QUEUE_PROMOTED
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        [
+            {"type": "compacting", "thread_id": "t-1", "message": "Compacting..."},
+            {"type": "compacted", "thread_id": "t-1", "messages_removed": 4},
+            {"type": "done", "thread_id": "t-1"},
+        ],
+        [
+            {"type": "queued", "thread_id": "t-1", "content": "Waiting for current turn to halt..."},
+            {"type": "prompt_queued", "prompt_id": "p1", "thread_id": "t-1"},
+            {"type": "prompt_injected", "prompt_ids": ["p1"], "prompts": [], "thread_id": "t-1"},
+            {"type": "response", "content": "the other turn", "thread_id": "t-1"},
+            {"type": "done", "thread_id": "t-1"},
+        ],
+    ],
+    ids=["answered without a turn", "queued behind another turn"],
+)
+def test_a_request_that_never_took_the_thread_carries_no_such_mark(
+    script: list[dict[str, Any]],
+) -> None:
+    fake = RecoveryFakeAPI()
+    fake.chat_script = list(script)
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _marked(client)
+
+    assert events
+    assert not [
+        event
+        for event in events
+        if isinstance(event, PromptQueueEvent) and event.kind == PROMPT_QUEUE_PROMOTED
+    ]
+
+
+def test_queue_observer_reports_a_refusal() -> None:
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        *_RECEIPT,
+        {
+            "type": "error",
+            "thread_id": "t-1",
+            "code": "cross_user_queue_unsupported",
+            "content": "This thread is busy with another user's turn.",
+        },
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [type(e) for e in events] == [PromptQueueEvent, ErrorEvent]
+    assert events[1].code == "cross_user_queue_unsupported"
+
+
+def test_queue_observer_drop_never_replays_the_running_turn() -> None:
+    """A dropped observer has no turn of its own to re-attach to.
+
+    Re-attach recovery matches ANY live turn when it has no turn id, so it
+    would replay the holder turn from seq 0 into this stream.
+    """
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [*_RECEIPT, httpx.ReadError("connection dropped")]
+    fake.status_script = [_live_status()]
+    fake.reattach_scripts = [
+        [{"type": "response", "content": "holder output", "seq": 1, "thread_id": "t-1"}]
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [type(e) for e in events] == [PromptQueueEvent, ErrorEvent]
+    assert events[1].code == QUEUE_OBSERVER_LOST
+    assert fake.status_calls == 0
+    assert fake.reattach_calls == []
+
+
+def test_queue_observer_recovers_a_turn_of_its_own_like_any_other() -> None:
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [
+        {"type": "turn_started", "turn_id": "turn-1", "seq": 1, "thread_id": "t-1"},
+        {"type": "response", "content": "Hello ", "seq": 2, "thread_id": "t-1"},
+        httpx.ReadError("connection dropped"),
+    ]
+    fake.status_script = [_live_status()]
+    fake.reattach_scripts = [
+        [
+            {"type": "turn_attach", "turn_id": "turn-1", "state": "live", "last_seq": 3},
+            {"type": "response", "content": "world", "seq": 3, "thread_id": "t-1"},
+            {"type": "done", "seq": 4, "thread_id": "t-1"},
+        ]
+    ]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert [type(e) for e in events] == [
+        PromptQueueEvent,
+        ResponseEvent,
+        ResponseEvent,
+        DoneEvent,
+    ]
+    assert fake.reattach_calls == [{"turn_id": "turn-1", "from_seq": 2}]
+
+
+def test_queue_observer_http_refusal_is_reported_as_itself() -> None:
+    fake = RecoveryFakeAPI()
+    fake.chat_script = [_http_error(429)]
+    client = APIAgentClient(fake)  # type: ignore[arg-type]
+
+    events = _observe(client)
+
+    assert len(events) == 1
+    assert isinstance(events[0], ErrorEvent)
+    assert events[0].code == "api_transport_error"
+
+
+# ---------------------------------------------------------------------------
+# Taking a queued prompt back out of the backend's queue
+# ---------------------------------------------------------------------------
+
+
+class WithdrawFakeAPI(RecoveryFakeAPI):
+    """Answers the withdrawal route with a scripted HTTP status and body."""
+
+    def __init__(self, status: int = 200, body: Any = None) -> None:
+        super().__init__()
+        self.status = status
+        self.body = {"withdrawn": True} if body is None else body
+        self.deleted: list[tuple[str, str | None]] = []
+
+    # The real route mapping, so the test pins the path it sends.
+    withdraw_queued_prompt = NymeriaAPIClient.withdraw_queued_prompt
+
+    async def _delete(
+        self, path: str, params: dict | None = None, act_as: str | None = None
+    ) -> Any:
+        self.deleted.append((path, act_as))
+        if self.status >= 400:
+            request = httpx.Request("DELETE", f"{self.base_url}{path}")
+            raise httpx.HTTPStatusError(
+                f"HTTP {self.status}",
+                request=request,
+                response=httpx.Response(self.status, json=self.body, request=request),
+            )
+        return self.body
+
+
+def _withdraw(fake: WithdrawFakeAPI) -> bool:
+    client = APIAgentClient(fake, default_user_id="alice")  # type: ignore[arg-type]
+    return run(client.withdraw_queued_prompt("t-1", "p1", "alice"))
+
+
+def test_withdrawing_a_queued_prompt_asks_the_backend_to_drop_that_prompt() -> None:
+    fake = WithdrawFakeAPI()
+
+    assert _withdraw(fake) is True
+    assert fake.deleted == [("/threads/t-1/queue/p1", "alice")]
+
+
+def test_withdrawing_a_prompt_the_backend_no_longer_queues_says_so() -> None:
+    fake = WithdrawFakeAPI(
+        404,
+        {"detail": {"code": "prompt_not_queued", "message": "This prompt is no longer queued."}},
+    )
+
+    assert _withdraw(fake) is False
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        # A backend without the route, or an act-as user it does not know:
+        # 404, but no word on the prompt.
+        (404, {"detail": "Not Found"}),
+        (403, {"detail": "Forbidden"}),
+        (500, {"detail": "Internal Server Error"}),
+    ],
+)
+def test_a_withdrawal_the_backend_did_not_answer_is_not_read_as_an_answer(
+    status: int, body: dict[str, Any]
+) -> None:
+    """Only the route's own answer may tell the sender a turn took the prompt."""
+    fake = WithdrawFakeAPI(status, body)
+
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        _withdraw(fake)
+
+    assert raised.value.response.status_code == status

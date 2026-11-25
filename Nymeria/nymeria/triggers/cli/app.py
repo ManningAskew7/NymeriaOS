@@ -7,7 +7,7 @@ import getpass
 import logging
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -29,6 +29,7 @@ from .commands import (
     CommandRegistry,
 )
 from .rendering.command_output import RichConsoleCommandOutputSink
+from .events import PROMPT_QUEUE_PROMOTED, PromptQueueEvent
 from .follow_footer import _RICH_SCROLL_REGION_MIN_ROWS
 from .repl_runtime import (
     _RichReplPromptToolkitShell,
@@ -1272,9 +1273,23 @@ class CLIApp:
     ) -> None:
         active_task = runtime.current_turn_task
         if runtime.busy or (active_task is not None and not active_task.done()):
-            runtime.queue_submission(submission)
+            # A turn is running. A plain message goes to the backend now, so
+            # the turn absorbs it at its next tool boundary; whatever cannot
+            # go that way (see steer_submission) waits in the local queue and
+            # is sent, in order, once what is on screen has ended.
+            if not runtime.steer_submission(submission):
+                runtime.queue_submission(submission)
             return
 
+        self._start_submission_chain(submission, renderer, runtime=runtime)
+
+    def _start_submission_chain(
+        self,
+        submission: Any,
+        renderer: _ReplRenderer,
+        *,
+        runtime: _RichReplRuntime,
+    ) -> None:
         runtime.current_turn_task = asyncio.create_task(
             self._run_rich_submission_chain(
                 submission,
@@ -1283,6 +1298,31 @@ class CLIApp:
             ),
             name="NymeriaCLIRichSubmission",
         )
+
+    def _send_what_waited_locally(
+        self,
+        renderer: _ReplRenderer,
+        *,
+        runtime: _RichReplRuntime,
+    ) -> None:
+        """Start a chain for the local queue when no chain is there to drain it.
+
+        A chat-stream command (``/skill``, ``/compact``, ...) renders through
+        the turn seam without a submission chain. A message queued while it
+        ran would otherwise sit there until some later message started a
+        chain, and then run after that newer message.
+        """
+
+        chain = runtime.current_turn_task
+        stop = runtime._stop_task
+        if (chain is not None and not chain.done()) or (
+            # The stop is about to hand the queue back to the composer.
+            stop is not None and not stop.done()
+        ):
+            return
+        submission = runtime.next_queued_submission()
+        if submission is not None:
+            self._start_submission_chain(submission, renderer, runtime=runtime)
 
     async def _run_rich_submission_chain(
         self,
@@ -1369,12 +1409,74 @@ class CLIApp:
         attachments: Sequence[Attachment] | None = None,
         runtime: _RichReplRuntime,
     ) -> bool:
-        """Send a chat message while the Rich prompt remains active."""
+        """Send a chat message while the Rich prompt remains active.
+
+        The single seam every Rich REPL turn passes through, with or without
+        a submission chain. A message steered into the turn (sent to the
+        backend while it ran) is normally absorbed by it; one that arrived
+        too late for that takes the thread and runs as a turn of its own.
+        Each of those renders here, in order, before the prompt goes idle.
+        ``steering.next_turn`` also settles what a turn left behind when it
+        ended, so it runs after every one of them.
+
+        A request that arrives while one is already on screen (a chat-stream
+        command typed mid-turn) only renders. The running turn still owns
+        the busy state and what was steered into it, and settles both when
+        IT ends: this stream ending says nothing about that turn.
+        """
 
         if self._client is None:
             raise RuntimeError("CLI agent client has not been selected")
 
+        if runtime.busy:
+            return await self._render_turn_async(
+                message,
+                renderer,
+                attachments=attachments,
+                runtime=runtime,
+                beside_running_turn=True,
+            )
+
         runtime.set_busy(True)
+        try:
+            ran_turn = await self._render_turn_async(
+                message,
+                renderer,
+                attachments=attachments,
+                runtime=runtime,
+            )
+            while (steered := await runtime.steering.next_turn()) is not None:
+                await self._render_turn_async(
+                    steered.message,
+                    renderer,
+                    runtime=runtime,
+                    events=steered.turn_stream(),
+                )
+        finally:
+            runtime.set_busy(False)
+        self._send_what_waited_locally(renderer, runtime=runtime)
+        return ran_turn
+
+    async def _render_turn_async(
+        self,
+        message: str,
+        renderer: _ReplRenderer,
+        *,
+        attachments: Sequence[Attachment] | None = None,
+        runtime: _RichReplRuntime,
+        events: AsyncIterator[Any] | None = None,
+        beside_running_turn: bool = False,
+    ) -> bool:
+        """Render one turn: the echo of ``message``, then its stream.
+
+        ``events`` is the stream of a turn that is already running (a steered
+        message that took the thread); without it the message is sent now.
+        ``beside_running_turn`` leaves the turn already on screen as the one
+        steering belongs to.
+        """
+
+        if not beside_running_turn:
+            runtime.note_turn_started()
         try:
             def start_visible_turn() -> None:
                 if not isinstance(renderer, PlainRenderer):
@@ -1392,6 +1494,7 @@ class CLIApp:
                 renderer,
                 attachments=attachments,
                 runtime=runtime,
+                events=events,
             )
         except asyncio.CancelledError:
             raise
@@ -1402,7 +1505,6 @@ class CLIApp:
             )
             return False
         finally:
-            runtime.set_busy(False)
             if isinstance(renderer, RichReplRenderer):
                 # The turn is over, so no tool result can arrive to flip a
                 # still-registered live row. This sits on the single turn
@@ -1425,19 +1527,43 @@ class CLIApp:
         *,
         attachments: Sequence[Attachment] | None = None,
         runtime: _RichReplRuntime | None = None,
+        events: AsyncIterator[Any] | None = None,
     ) -> None:
         assert self._client is not None
-        events = self._client.stream_chat(
-            message,
-            self.state.thread_id,
-            self.state.user_id,
-            attachments=attachments,
-        )
-        if runtime is not None:
-            async for event in events:
-                await runtime.render_event_above_prompt(event)
+        if runtime is None:
+            if events is None:
+                events = self._client.stream_chat(
+                    message,
+                    self.state.thread_id,
+                    self.state.user_id,
+                    attachments=attachments,
+                )
+            await renderer.render_async_events(events)
             return
-        await renderer.render_async_events(events)
+
+        if events is None:
+            events = self._client.stream_chat(
+                message,
+                self.state.thread_id,
+                self.state.user_id,
+                attachments=attachments,
+                mark_thread_taken=True,
+            )
+        # The marker is the stream's proof that it holds the thread, which is
+        # what lets a message typed now be sent into this turn. It holds only
+        # while this stream lasts, and it is not something to render.
+        stream = object()
+        try:
+            async for event in events:
+                if (
+                    isinstance(event, PromptQueueEvent)
+                    and event.kind == PROMPT_QUEUE_PROMOTED
+                ):
+                    runtime.stream_took_thread(stream)
+                    continue
+                await runtime.render_event_above_prompt(event)
+        finally:
+            runtime.stream_ended(stream)
 
     def _reset_active_repl_state(self) -> None:
         renderer = self._active_repl_renderer

@@ -21,8 +21,15 @@ from ....core.event_bus import (
 )
 from ....core.stream_bridge import iter_agent_astream
 from ....core.thread_classification import classify_platform
-from ..events import DoneEvent, ErrorEvent, NormalizedEvent, normalize_stream_event
-from .base import Attachment
+from ..events import (
+    PROMPT_QUEUE_PROMOTED,
+    DoneEvent,
+    ErrorEvent,
+    NormalizedEvent,
+    PromptQueueEvent,
+    normalize_stream_event,
+)
+from .base import Attachment, queue_observer_events
 
 logger = logging.getLogger(__name__)
 
@@ -47,14 +54,68 @@ class InProcessAgentClient:
         thread_id: str,
         user_id: str = "default",
         attachments: Sequence[Attachment] | None = None,
+        *,
+        mark_thread_taken: bool = False,
         **options: Any,
     ) -> AsyncIterator[NormalizedEvent]:
-        """Stream local ``agent.astream()`` chunks as normalized CLI events."""
+        """Stream local ``agent.astream()`` chunks as normalized CLI events.
 
-        user_id = user_id or self.default_user_id
+        ``mark_thread_taken`` adds one ``PROMPT_QUEUE_PROMOTED`` event where
+        the request takes the thread (see ``AgentClient.stream_chat``).
+        """
+
         with self._stop_lock:
             self._stopping_threads.discard(thread_id)
+        async for event in self._stream_astream(
+            thread_id,
+            _astream_kwargs(
+                message=message,
+                thread_id=thread_id,
+                user_id=user_id or self.default_user_id,
+                attachments=attachments,
+                options=options,
+            ),
+            mark_thread_taken=mark_thread_taken,
+        ):
+            yield event
 
+    async def stream_queued_prompt(
+        self,
+        message: str,
+        thread_id: str,
+        user_id: str = "default",
+    ) -> AsyncIterator[NormalizedEvent]:
+        """Send ``message`` to a thread whose turn is running and report its fate.
+
+        The in-process agent owns the same prompt queue the API route feeds,
+        so a second ``astream()`` on a busy thread queues and is absorbed by
+        the running turn exactly as over HTTP. What comes back is narrowed by
+        ``queue_observer_events`` (see it for the contract).
+        """
+
+        async for event in queue_observer_events(
+            self._stream_astream(
+                thread_id,
+                _astream_kwargs(
+                    message=message,
+                    thread_id=thread_id,
+                    user_id=user_id or self.default_user_id,
+                    attachments=None,
+                    options={},
+                ),
+                mark_thread_taken=True,
+            ),
+            thread_id=thread_id,
+        ):
+            yield event
+
+    async def _stream_astream(
+        self,
+        thread_id: str,
+        kwargs: dict[str, Any],
+        *,
+        mark_thread_taken: bool = False,
+    ) -> AsyncIterator[NormalizedEvent]:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[NormalizedEvent | object] = asyncio.Queue()
         cancel_event = threading.Event()
@@ -65,18 +126,24 @@ class InProcessAgentClient:
             except RuntimeError:
                 pass  # Event loop closed while worker was winding down.
 
+        if mark_thread_taken:
+
+            def took_the_thread() -> None:
+                # astream() calls this once the request holds the thread. A
+                # request that waited for it is a turn of its own now, so a
+                # stop that ended the previous turn must not swallow one
+                # aimed at this turn.
+                with self._stop_lock:
+                    self._stopping_threads.discard(thread_id)
+                publish(
+                    PromptQueueEvent(thread_id=thread_id, kind=PROMPT_QUEUE_PROMOTED)
+                )
+
+            kwargs["_on_turn_started"] = took_the_thread
+
         def worker() -> None:
             try:
-                for raw_event in iter_agent_astream(
-                    self.agent,
-                    **_astream_kwargs(
-                        message=message,
-                        thread_id=thread_id,
-                        user_id=user_id,
-                        attachments=attachments,
-                        options=options,
-                    ),
-                ):
+                for raw_event in iter_agent_astream(self.agent, **kwargs):
                     if cancel_event.is_set():
                         break
                     publish(
@@ -233,6 +300,24 @@ class InProcessAgentClient:
             "status": "stopping",
             "restored_prompts": restored_prompts_payload(restored),
         }
+
+    async def withdraw_queued_prompt(
+        self,
+        thread_id: str,
+        prompt_id: str,
+        user_id: str | None = None,
+    ) -> bool:
+        """Take a queued prompt back out of the agent's queue.
+
+        The call the REST withdrawal route makes: True when it was still
+        queued (no turn will read it now), False when the queue no longer
+        holds it. ``user_id`` is unused: this process serves one user.
+        """
+
+        from nymeria.core.pending_prompt_queue import get_pending_queue
+
+        del user_id
+        return get_pending_queue().withdraw(thread_id, prompt_id)
 
     async def get_history(
         self,

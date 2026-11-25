@@ -1,12 +1,15 @@
 """Under-composer panel listing queued prompts (backlog #38).
 
-While a turn is streaming, submissions queue in the Rich runtime's
-client-local deque. This panel renders below the composer whenever the queue
-is non-empty so the user can see exactly which prompts are waiting and in
-what order. Queued text is deliberately NOT echoed into the transcript at
-enqueue time: the transcript reflects true delivery order (the user sees what
-the agent sees), so a queued message appears there only when the drain
-actually sends it.
+A message submitted while a turn is streaming is in one of two places: handed
+to the backend, which the running turn absorbs at its next tool boundary
+(``steering.py``), or waiting in the Rich runtime's client-local deque until
+the turn ends (attachments, thread mentions, anything behind one of those).
+This panel renders below the composer whenever either holds something, so the
+user can see exactly which prompts have not reached the model yet and in what
+order. Queued text is deliberately NOT echoed into the transcript at enqueue
+time: the transcript reflects true delivery order (the user sees what the
+agent sees), so a queued message appears there only once the turn has
+absorbed it or it has started a turn of its own.
 """
 
 from __future__ import annotations
@@ -28,8 +31,9 @@ QUEUED_PANEL_MAX_ROWS = 3
 def submission_text(submission: Any) -> str:
     """Best-effort single-line text for one queued submission.
 
-    ``ComposerSubmission`` carries the parsed prompt as ``message`` (the text
-    the drain will actually deliver); plain strings queue as-is in tests.
+    ``ComposerSubmission`` and ``SteeredPrompt`` both carry the prompt as
+    ``message`` (the text actually delivered); plain strings queue as-is in
+    tests.
     """
 
     text = getattr(submission, "message", None)
