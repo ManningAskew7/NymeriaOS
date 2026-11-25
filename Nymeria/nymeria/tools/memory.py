@@ -38,6 +38,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
 from ..core.user_profile import UserProfileManager
+from ..core.embedding_jobs import schedule_embedding_job
 from ..core.memory_index import MemoryIndex
 from ..core.memory_limits import (
     get_global_memory_char_limit,
@@ -149,11 +150,40 @@ def _validate_scope(scope: str) -> Optional[str]:
     return None
 
 
+def _queue_rag_write(fn: Any, user_id: str, *args: Any, site: str) -> None:
+    """Queue one best-effort RAG index write on the embedding worker, unawaited.
+
+    The memory store is the source of truth and the RAG chunk a derived copy,
+    so the caller's reply must never wait on indexing. Inline, it waited on
+    the shared embedding resources: a long pre-compact flush on another thread
+    holds those for many minutes, and a team ``memory_add`` hit the 300 s tool
+    timeout AFTER its value was saved (a false failure; the async REST routes
+    would have stalled their event loop the same way).
+
+    Call it while still holding the store's lock, right after the change:
+    the one worker runs jobs in submission order, so writes to a key reach
+    the index in the order they reached the store. The index is resolved NOW
+    and handed to ``fn(index, user_id, *args)``, so a job never re-reads
+    settings or seams after its caller has moved on (RAG disabled: no job).
+    No ``thread_key``: these chunks belong to the user or team, so a thread
+    deletion must not cancel them. Never raises.
+    """
+    try:
+        memory_index = _get_memory_index(user_id)
+        if memory_index is None:
+            return
+        schedule_embedding_job(fn, memory_index, user_id, *args, site=site, chunk_count=1)
+    except Exception as e:  # noqa: BLE001 - the store write already succeeded
+        logger.warning(f"Could not queue RAG index write at {site}: {e}")
+
+
 def _rag_index_global(user_id: str, key: str, value: str) -> None:
+    """Queue a replace of a key's chunk in the RAG index (see _queue_rag_write)."""
+    _queue_rag_write(_rag_index_global_now, user_id, key, value, site="memory.index")
+
+
+def _rag_index_global_now(memory_index: MemoryIndex, user_id: str, key: str, value: str) -> None:
     """Replace a key's chunk in the RAG index. Silently swallows failures."""
-    memory_index = _get_memory_index(user_id)
-    if not memory_index:
-        return
     try:
         memory_index.delete_memory_key(user_id, key)
         memory_index.add_chunk(
@@ -167,14 +197,24 @@ def _rag_index_global(user_id: str, key: str, value: str) -> None:
 
 
 def _rag_remove_global(user_id: str, key: str) -> None:
+    """Queue removal of a key from the RAG index (see _queue_rag_write)."""
+    _queue_rag_write(_rag_remove_global_now, user_id, key, site="memory.remove")
+
+
+def _rag_remove_global_now(memory_index: MemoryIndex, user_id: str, key: str) -> None:
     """Remove a key from the RAG index. Silently swallows failures."""
-    memory_index = _get_memory_index(user_id)
-    if not memory_index:
-        return
     try:
         memory_index.delete_memory_key(user_id, key)
     except Exception as e:
         logger.warning(f"Failed to remove memory from RAG index: {e}")
+
+
+def _rag_clear_global_now(memory_index: MemoryIndex, user_id: str) -> None:
+    """Remove every profile-memory chunk for a user. Swallows failures."""
+    try:
+        memory_index.delete_by_type(user_id, "memory")
+    except Exception as e:
+        logger.warning(f"Failed to clear memories from RAG index: {e}")
 
 
 # -- team scope (backlog #100 phase 3) ---------------------------------------
@@ -212,10 +252,15 @@ def _team_chunk_key(team_id: str, key: str) -> str:
 
 
 def rag_index_team_memory(user_id: str, team_id: str, key: str, value: str) -> None:
+    """Queue a replace of one team key's chunk (see _queue_rag_write)."""
+    _queue_rag_write(
+        _rag_index_team_memory_now, user_id, team_id, key, value,
+        site="memory.team_index",
+    )
+
+
+def _rag_index_team_memory_now(memory_index: MemoryIndex, user_id: str, team_id: str, key: str, value: str) -> None:
     """Replace one team key's chunk in the RAG index. Swallows failures."""
-    memory_index = _get_memory_index(user_id)
-    if not memory_index:
-        return
     try:
         memory_index.delete_memory_key(
             user_id, _team_chunk_key(team_id, key), chunk_type="team_memory"
@@ -235,10 +280,14 @@ def rag_index_team_memory(user_id: str, team_id: str, key: str, value: str) -> N
 
 
 def rag_remove_team_memory(user_id: str, team_id: str, key: str) -> None:
+    """Queue removal of one team key's chunk (see _queue_rag_write)."""
+    _queue_rag_write(
+        _rag_remove_team_memory_now, user_id, team_id, key, site="memory.team_remove"
+    )
+
+
+def _rag_remove_team_memory_now(memory_index: MemoryIndex, user_id: str, team_id: str, key: str) -> None:
     """Remove one team key from the RAG index. Swallows failures."""
-    memory_index = _get_memory_index(user_id)
-    if not memory_index:
-        return
     try:
         memory_index.delete_memory_key(
             user_id, _team_chunk_key(team_id, key), chunk_type="team_memory"
@@ -248,10 +297,14 @@ def rag_remove_team_memory(user_id: str, team_id: str, key: str) -> None:
 
 
 def rag_remove_team_memories(user_id: str, team_id: str) -> None:
+    """Queue removal of ALL of one team's chunks (see _queue_rag_write)."""
+    _queue_rag_write(
+        _rag_remove_team_memories_now, user_id, team_id, site="memory.team_clear"
+    )
+
+
+def _rag_remove_team_memories_now(memory_index: MemoryIndex, user_id: str, team_id: str) -> None:
     """Remove ALL of one team's chunks (team deletion). Swallows failures."""
-    memory_index = _get_memory_index(user_id)
-    if not memory_index:
-        return
     try:
         memory_index.delete_team_memory_chunks(user_id, team_id)
     except Exception as e:
@@ -435,12 +488,12 @@ def memory_add(
                     return limit_error
                 team.upsert_memory(key, content, max_value_chars=value_cap)
                 team_name = team.name
+                rag_index_team_memory(user_id, target.id, key, stored_content)
         except RuntimeError as e:
             return f"[Error]: {e}"
         logger.info(
             "Team memory saved for user %s team %s: %s", user_id, target.id, key
         )
-        rag_index_team_memory(user_id, target.id, key, stored_content)
         return (
             f"[Saved]: Team memory '{key}' saved for team '{team_name}'. "
             "Every thread in the team can read it."
@@ -599,6 +652,7 @@ def memory_edit(
                 if updated_value == "":
                     team.remove_memory(key)
                     deleted = True
+                    rag_remove_team_memory(user_id, target.id, key)
                 else:
                     value_cap = get_memory_value_max_chars()
                     stored_value = updated_value[:value_cap]
@@ -612,18 +666,17 @@ def memory_edit(
                     if limit_error:
                         return limit_error
                     team.upsert_memory(key, updated_value, max_value_chars=value_cap)
+                    rag_index_team_memory(user_id, target.id, key, stored_value)
         except RuntimeError as e:
             return f"[Error]: {e}"
         if deleted:
             logger.info(
                 "Team memory '%s' removed for user %s team %s", key, user_id, target.id
             )
-            rag_remove_team_memory(user_id, target.id, key)
             return f"[Deleted]: Removed team memory '{key}'."
         logger.info(
             "Team memory '%s' edited for user %s team %s", key, user_id, target.id
         )
-        rag_index_team_memory(user_id, target.id, key, stored_value)
         return f"[Saved]: Updated team memory '{key}'."
 
     # scope == "thread"
@@ -836,12 +889,10 @@ def memory_clear_all(
         profile.personality_overrides = {}
         profile.name = None
 
-        memory_index = _get_memory_index(user_id)
-        if memory_index:
-            try:
-                memory_index.delete_by_type(user_id, "memory")
-            except Exception as e:
-                logger.warning(f"Failed to clear memories from RAG index: {e}")
+        # Queued like every other memory index write, so it lands AFTER any
+        # still-queued add of a key it is clearing (inline, it could run first
+        # and the stale add would resurrect the chunk).
+        _queue_rag_write(_rag_clear_global_now, user_id, site="memory.clear")
 
     # A quarantined copy from a profile repair (#400) still holds the
     # memories just wiped: "forget everything" covers it too.

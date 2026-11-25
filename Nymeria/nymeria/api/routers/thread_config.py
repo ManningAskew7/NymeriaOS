@@ -796,9 +796,10 @@ def create_thread_config_router(
                         detail=limit_error.removeprefix("[Error]: "),
                     )
                 target.upsert_memory(request.key, request.value, max_value_chars=value_cap)
+                # Queued under the lock so index writes keep store order.
+                rag_index_team_memory(user_id, team.id, request.key, stored_value)
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        rag_index_team_memory(user_id, team.id, request.key, stored_value)
         return {"status": "ok", "team_id": team.id, "key": request.key}
 
     @router.delete("/thread-teams/{team_id}/memories/{key}")
@@ -821,13 +822,14 @@ def create_thread_config_router(
                 target = next((t for t in store.teams if t.id == team.id), None)
                 if target is not None:
                     removed = target.remove_memory(key)
+                if removed:
+                    rag_remove_team_memory(user_id, team.id, key)
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         if not removed:
             raise HTTPException(
                 status_code=404, detail=f"No team memory with key '{key}'"
             )
-        rag_remove_team_memory(user_id, team.id, key)
         return {"status": "ok", "team_id": team.id, "key": key}
 
     return router

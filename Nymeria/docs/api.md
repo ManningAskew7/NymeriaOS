@@ -4210,7 +4210,10 @@ their session-start memory seed and in every post-compaction reseed; caps
 ride the global key-value memory limits, applied per team. Entries index into
 the owner's RAG store as `team_memory` chunks, excluded from `rag_search` by
 default alongside profile memories (the `include_memories` preference opts
-both back in). Team memory dies with the team on delete.
+both back in). The RAG copy is written in the background after the save
+returns, so a write, edit or delete reaches the index a moment later (longer
+while a large compaction flush is embedding). Team memory dies with the team
+on delete.
 
 ```http
 GET /thread-teams

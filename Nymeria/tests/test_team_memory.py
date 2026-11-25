@@ -8,11 +8,14 @@ agent carrying a REAL TeamManager and ThreadConfigManager, mirroring
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from nymeria.core.embedding_jobs import wait_for_pending_embedding_jobs
 from nymeria.core.team_manager import TeamManager
 from nymeria.core.thread_config import ThreadConfig, ThreadConfigManager
 from nymeria.tools import memory as memory_tools
@@ -239,3 +242,176 @@ def test_dangling_team_id_read_is_synthetic_and_write_adopts(agent):
 
 def test_team_key_length_cap(agent):
     assert "200 characters or fewer" in _add("v", key="k" * 201)
+
+
+# -- RAG index writes ride the embedding queue (2026-11-25 harness report) ---
+#
+# A team memory_add committed its value, then embedded the RAG copy inline;
+# a 22-minute pre-compact flush on another thread held the shared embedding
+# resources, so the tool hit its 300 s timeout AFTER the write had landed.
+# These pin the receipt to the store write, not to indexing.
+
+
+class _SlowIndex:
+    """Fake MemoryIndex: records ops in order; add_chunk can be held."""
+
+    def __init__(self):
+        self.ops: list[tuple] = []
+        self.add_gate = threading.Event()
+        self.add_gate.set()
+
+    def delete_memory_key(self, user_id, key, chunk_type="memory"):
+        self.ops.append(("delete", chunk_type, key))
+        return 1
+
+    def add_chunk(self, content, metadata, chunk_type, user_id, **_):
+        assert self.add_gate.wait(30), "test never released the slow embed"
+        self.ops.append(("add", chunk_type, metadata["key"], content))
+        return ["c1"]
+
+    def delete_by_type(self, user_id, chunk_type):
+        self.ops.append(("clear", chunk_type))
+        return 1
+
+    def delete_team_memory_chunks(self, user_id, team_id):
+        self.ops.append(("clear_team", team_id))
+        return 1
+
+
+@pytest.fixture
+def slow_index(monkeypatch):
+    index = _SlowIndex()
+    monkeypatch.setattr(memory_tools, "_get_memory_index", lambda user_id: index)
+    yield index
+    index.add_gate.set()
+    _drain_embedding_queue()
+
+
+def _drain_embedding_queue():
+    asyncio.run(asyncio.wait_for(wait_for_pending_embedding_jobs(), 30))
+
+
+def _call_with_deadline(fn, seconds=10.0):
+    """Run fn on a thread; fail if it is still running after `seconds`."""
+    box: dict = {}
+    worker = threading.Thread(target=lambda: box.setdefault("out", fn()), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), "memory tool blocked on RAG indexing"
+    return box["out"]
+
+
+def _global_add(content, key):
+    return memory_tools.memory_add.invoke(
+        {"scope": "global", "content": content, "key": key}, config=_cfg()
+    )
+
+
+@pytest.mark.parametrize("scope", ["team", "global"])
+def test_add_receipt_does_not_wait_for_rag_indexing(agent, slow_index, scope):
+    slow_index.add_gate.clear()  # the embed stalls, as behind a long flush
+    if scope == "team":
+        out = _call_with_deadline(lambda: _add("Sam is on leave", key="leave"))
+        assert out.startswith("[Saved]: Team memory 'leave'")
+        team = agent.team_manager.get_team("u1", agent.team_manager.default_team_id)
+        assert team.get_memory("leave").value == "Sam is on leave"
+        chunk_key = f"{agent.team_manager.default_team_id}:leave"
+    else:
+        out = _call_with_deadline(lambda: _global_add("Sam is on leave", "leave"))
+        assert out.startswith("[Saved]: I'll remember 'leave'")
+        profile = memory_tools._get_profile_manager().get_profile("u1")
+        assert [(m.key, m.value) for m in profile.memories] == [
+            ("leave", "Sam is on leave")
+        ]
+        chunk_key = "leave"
+    assert not any(op[0] == "add" for op in slow_index.ops)
+
+    slow_index.add_gate.set()
+    _drain_embedding_queue()
+    assert slow_index.ops[-1][0] == "add"
+    assert slow_index.ops[-1][2:] == (chunk_key, "leave: Sam is on leave")
+
+
+def test_team_index_writes_apply_in_submission_order(agent, slow_index):
+    team_id = agent.team_manager.default_team_id
+    slow_index.add_gate.clear()  # everything after the first add queues behind it
+    _call_with_deadline(lambda: _add("v", key="k"))
+    _call_with_deadline(lambda: _edit("v", "w", key="k"))
+    _call_with_deadline(lambda: _edit("", "", key="k"))
+    slow_index.add_gate.set()
+    _drain_embedding_queue()
+    chunk = f"{team_id}:k"
+    assert slow_index.ops == [
+        ("delete", "team_memory", chunk),
+        ("add", "team_memory", chunk, "k: v"),
+        ("delete", "team_memory", chunk),
+        ("add", "team_memory", chunk, "k: w"),
+        ("delete", "team_memory", chunk),
+    ]
+
+
+def test_clear_all_lands_after_a_still_queued_add(agent, slow_index):
+    slow_index.add_gate.clear()
+    _call_with_deadline(lambda: _global_add("solo", "user_fact"))
+    out = _call_with_deadline(
+        lambda: memory_tools.memory_clear_all.invoke({}, config=_cfg())
+    )
+    assert out.startswith("[Cleared]")
+    slow_index.add_gate.set()
+    _drain_embedding_queue()
+    assert slow_index.ops[-2:] == [
+        ("add", "memory", "user_fact", "user_fact: solo"),
+        ("clear", "memory"),
+    ]
+
+
+def test_queue_failure_never_fails_the_write(agent, slow_index, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(memory_tools, "schedule_embedding_job", refuse)
+    assert _add("v", key="k").startswith("[Saved]")
+    team = agent.team_manager.get_team("u1", agent.team_manager.default_team_id)
+    assert team.get_memory("k").value == "v"
+
+
+def test_global_queue_failure_never_fails_the_write(agent, slow_index, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(memory_tools, "schedule_embedding_job", refuse)
+    assert _global_add("v", "k").startswith("[Saved]")
+    profile = memory_tools._get_profile_manager().get_profile("u1")
+    assert profile.get_memory("k").value == "v"
+
+
+def test_memory_command_save_and_forget_do_not_wait_for_rag(tmp_path):
+    """/memory save and /memory forget (in-process backend) queue their sync."""
+    from nymeria.core.command_service import CommandBackendClient, _CommandBackendUser
+    from nymeria.core.user_profile import UserProfileManager
+
+    index = _SlowIndex()
+    index.add_gate.clear()
+    backend_agent = SimpleNamespace(
+        profile_manager=UserProfileManager(tmp_path),
+        settings=None,
+        _get_memory_index=lambda user_id: index,
+    )
+    client = CommandBackendClient(
+        backend_agent, user=_CommandBackendUser(id="u1", role="admin")
+    )
+    try:
+        saved = _call_with_deadline(lambda: asyncio.run(client.save_memory("u1", "k", "v")))
+        assert saved == {"status": "ok", "key": "k"}
+        assert backend_agent.profile_manager.get_profile("u1").get_memory("k").value == "v"
+        gone = _call_with_deadline(lambda: asyncio.run(client.forget_memory("u1", "k")))
+        assert gone == {"status": "ok", "key": "k"}
+        assert index.ops == [("delete", "memory", "k")]  # the add is still held
+    finally:
+        index.add_gate.set()
+        _drain_embedding_queue()
+    assert index.ops == [
+        ("delete", "memory", "k"),
+        ("add", "memory", "k", "k: v"),
+        ("delete", "memory", "k"),
+    ]

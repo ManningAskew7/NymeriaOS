@@ -2016,6 +2016,21 @@ class CommandBackendClient:
             for m in profile.memories
         ]
 
+    @staticmethod
+    def _queue_memory_rag_write(fn: Any, *args: Any) -> None:
+        """Queue a best-effort RAG sync on the embedding worker, unawaited.
+
+        Same contract as ``tools/memory.py::_queue_rag_write``: inline, the
+        embed ran on the event loop and waited behind any long flush; queued
+        under the profile lock, writes keep store order. Never raises.
+        """
+        from .embedding_jobs import schedule_embedding_job
+
+        try:
+            schedule_embedding_job(fn, *args, site="command.memory", chunk_count=1)
+        except Exception as e:  # noqa: BLE001 - the store write already succeeded
+            logger.warning("Could not queue memory RAG sync: %s", e)
+
     def _upsert_memory_rag_chunk(self, user_id: str, key: str, value: str) -> None:
         memory_index = self.agent._get_memory_index(user_id)
         if not memory_index:
@@ -2068,18 +2083,24 @@ class CommandBackendClient:
             )
             stored = profile.get_memory(key)
             stored_value = stored.value if stored else value
+            if success:
+                self._queue_memory_rag_write(
+                    self._upsert_memory_rag_chunk, target_user_id, key, stored_value
+                )
         if not success:
             _raise_http_status(400, f"Memory limit reached ({max_entries})")
-        self._upsert_memory_rag_chunk(target_user_id, key, stored_value)
         return {"status": "ok", "key": key}
 
     async def forget_memory(self, user_id: str, key: str) -> dict:
         target_user_id = self._checked_user_id(user_id)
         with self.agent.profile_manager.atomic_update(target_user_id) as profile:
             removed = profile.remove_memory(key)
+            if removed:
+                self._queue_memory_rag_write(
+                    self._delete_memory_rag_chunk, target_user_id, key
+                )
         if not removed:
             _raise_http_status(404, f"No memory with key '{key}'")
-        self._delete_memory_rag_chunk(target_user_id, key)
         return {"status": "ok", "key": key}
 
     async def search_memories(self, user_id: str, query: str) -> list[dict]:
