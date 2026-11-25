@@ -75,10 +75,6 @@ TRANSPORT_TOOL_NAMES = frozenset({"tool_invoke", "self_invoke_tool"})
 # Command that a nested invoke cannot apply, so a by-name call would appear to
 # succeed and change nothing).
 #
-# The shell tools: disabling any one of them on a thread refuses the others
-# by name too (see by_name_gate_refusals).
-SHELL_TOOL_FAMILY: frozenset[str] = frozenset({"bash_execute", "powershell_execute"})
-
 # Owned here rather than in tools/tool_invoke.py because the gate that consumes
 # it is now shared: a workflow calling nym.tools.tool_invoke used to slip past
 # this map entirely, which is a recursion with no added capability.
@@ -239,27 +235,12 @@ def by_name_gate_refusals(
             )
         )
 
-    disabled = thread_disabled_tools(agent, thread_id)
-    if name in disabled:
+    if name in thread_disabled_tools(agent, thread_id):
         refusals.append(
             ByNameRefusal(
                 "disabled",
                 f"{name!r} is disabled on this thread (disabled_tools is "
                 "authoritative). Ask the user to re-enable it, or use a different tool.",
-            )
-        )
-    elif name in SHELL_TOOL_FAMILY and disabled & SHELL_TOOL_FAMILY:
-        # A thread that disabled one shell tool meant "no shell here". Without
-        # this, powershell_execute (a catalog tool on every OS since
-        # 2026-11-25) reached by name would give a thread whose disabled list
-        # predates it back the shell its owner removed.
-        sibling = sorted(disabled & SHELL_TOOL_FAMILY)[0]
-        refusals.append(
-            ByNameRefusal(
-                "disabled",
-                f"{name!r} is a shell tool and {sibling!r} is disabled on this "
-                "thread, so shell access is off here. Ask the user to re-enable "
-                "a shell tool, or use a different tool.",
             )
         )
 
