@@ -259,6 +259,23 @@ def test_gate_refuses_thread_disabled_tools():
     assert reason and "disabled on this thread" in reason
 
 
+@pytest.mark.parametrize(
+    ("disabled", "name"),
+    [(["bash_execute"], "powershell_execute"), (["powershell_execute"], "bash_execute")],
+)
+def test_disabling_one_shell_tool_refuses_its_sibling_by_name(disabled, name):
+    # A thread whose owner disabled bash to remove shell access must not get
+    # a shell back through tool_invoke(name="powershell_execute").
+    agent = _FakeAgent(disabled=disabled)
+    reason = by_name_gate_reason(agent, name, "u", "t", "admin")
+    assert reason and "shell access is off" in reason
+
+
+def test_shell_tools_stay_reachable_when_no_shell_tool_is_disabled():
+    agent = _FakeAgent(disabled=["env_stub_add"])
+    assert by_name_gate_reason(agent, "powershell_execute", "u", "t", "admin") is None
+
+
 def test_gate_allowlist_arm_is_inert_by_default():
     """The seam ships returning None, so no thread is narrowed today."""
     agent = _FakeAgent()

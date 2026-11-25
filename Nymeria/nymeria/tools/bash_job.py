@@ -40,7 +40,7 @@ def bash_job(
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """
-    Inspect or control background bash jobs (from bash_execute run_in_background).
+    Inspect or control background shell jobs (bash_execute or powershell_execute).
 
     Use this to tend a background command while it runs. You are also notified
     automatically when a background job finishes, so you do not need to poll.
@@ -54,7 +54,7 @@ def bash_job(
               job_id; use `lines` to control how many).
             - "kill": terminate a running job and everything it spawned
               (requires job_id).
-        job_id: The job id (from the bash_execute launch message), for
+        job_id: The job id (from the launch message), for
             status/log/kill.
         lines: For action="log", how many trailing lines of each stream to show
             (default 50).
@@ -99,7 +99,7 @@ def _list_jobs(user_id: str) -> str:
     lines = ["Your background jobs (newest first):"]
     for record in reversed(records):
         lines.append(
-            f"- {record.id}  [{record.status}]  pid={record.pid}  "
+            f"- {record.id}  [{record.status}]  {record.shell}  pid={record.pid}  "
             f"{_short(record.command, 70)}"
         )
     return "\n".join(lines)
@@ -113,6 +113,7 @@ def _status(record: BackgroundJobRecord) -> str:
     return (
         f"job_id: {record.id}\n"
         f"status: {record.status}\n"
+        f"shell: {record.shell}\n"
         f"pid: {record.pid}\n"
         f"exit_code: {exit_code}\n"
         f"runtime: {duration:.1f}s\n"

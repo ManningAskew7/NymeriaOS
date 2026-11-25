@@ -44,6 +44,12 @@ class BackgroundJobRecord:
     status: str
     thread_id: str
     user_id: str
+    # Which tool launched it: "bash" (bash_execute) or "powershell"
+    # (powershell_execute). Both share this registry, watcher and bash_job.
+    shell: str = "bash"
+    # A temp script the job runs (a multi-line Windows .cmd, a .ps1), removed
+    # by the watcher once the process exits; "" when there is none.
+    script_path: str = ""
 
 
 class BackgroundBashRegistry:
@@ -312,9 +318,18 @@ def sweep_stale_output_files(max_age_seconds: int = STALE_OUTPUT_AGE_SECONDS) ->
     try:
         tmp = Path(tempfile.gettempdir())
         cutoff = time.time() - max_age_seconds
+        # A running job's script stays: cmd re-reads a batch file line by line,
+        # so deleting it under a long job would end the job mid-script.
+        in_use = {
+            os.path.normcase(os.path.abspath(record.script_path))
+            for record in get_registry().records()
+            if record.status == "running" and record.script_path
+        }
         for pattern in ("nymeria-bg-*", "nymeria-bash-*"):
             for path in tmp.glob(pattern):
                 try:
+                    if os.path.normcase(os.path.abspath(path)) in in_use:
+                        continue
                     if path.is_file() and path.stat().st_mtime < cutoff:
                         path.unlink()
                         removed += 1
@@ -348,6 +363,8 @@ def spawn_watcher(record: BackgroundJobRecord, proc) -> None:
 
 def _watch(record: BackgroundJobRecord, proc) -> None:
     exit_code = proc.wait()
+    if record.script_path:
+        _unlink_quietly(record.script_path)
     get_registry().mark_completed(record.id, exit_code)
     if _shutting_down:
         # The job died under the teardown that is replacing this process. An
@@ -386,7 +403,7 @@ def _delivery(record: BackgroundJobRecord, prompt_text: str) -> CompletionDelive
         source_id=record.id,
         source_label=_source_label(record),
         task_id=_task_id(record),
-        label="Background bash job",
+        label=f"Background {record.shell} job",
         started_data=dict(job_fields),
         completed_data={
             **job_fields,
@@ -448,7 +465,7 @@ def build_completion_prompt(record: BackgroundJobRecord) -> str:
     exit_code = record.exit_code if record.exit_code is not None else "unknown"
 
     return (
-        f"[Background bash job {record.id} finished; exit_code={exit_code}]\n"
+        f"[Background {record.shell} job {record.id} finished; exit_code={exit_code}]\n"
         f"command: {_single_line(record.command, 200)}\n"
         f"cwd: {record.working_directory}\n"
         f"duration: {duration:.1f}s\n"
@@ -520,4 +537,7 @@ def _task_id(record: BackgroundJobRecord) -> str:
 
 def _activity_message(record: BackgroundJobRecord) -> str:
     status = "completed" if record.exit_code == 0 else f"exited {record.exit_code}"
-    return f"Background bash job {record.id} {status}: {_single_line(record.command, 80)}"
+    return (
+        f"Background {record.shell} job {record.id} {status}: "
+        f"{_single_line(record.command, 80)}"
+    )

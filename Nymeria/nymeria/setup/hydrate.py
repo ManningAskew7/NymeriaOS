@@ -532,9 +532,18 @@ def _apply_tool_picks(state: WizardState, default_tools: list[str]) -> None:
     (``_hydrate_declined_core``, #102).
     Fill-only-if-unset: an explicit flag still wins.
     """
+    from ..tools import platform_default_tool_names
     from .tool_seed import core_seed_tool_names
 
     core = set(core_seed_tool_names())
+    # This OS's platform defaults (powershell_execute on Windows) are the
+    # wizard's own, like core: what the profile holds of them is recorded as
+    # the decision, so a reconfigure neither re-adds one the operator removed
+    # nor treats it as a user-added tool (which would carry it into Docker).
+    platform = platform_default_tool_names()
+    if "platform_tools" not in state.extras:
+        state.extras["platform_tools"] = [n for n in platform if n in default_tools]
+    core.update(platform)
     families = {
         "web_search": {c.value for c in family_catalog.web_search_choices()},
         "fetch_url": {c.value for c in family_catalog.fetch_url_choices()},

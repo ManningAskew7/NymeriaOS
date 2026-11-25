@@ -64,16 +64,34 @@ def core_set_label(state: "WizardState") -> str:
     return f"core set minus {dropped} unticked" if dropped else "core set"
 
 
-def default_thread_tools_for_state(state: "WizardState") -> list[str]:
+def default_thread_tools_for_state(
+    state: "WizardState", *, in_docker: bool | None = None
+) -> list[str]:
     """Explicit ``default_thread_tools`` to seed: kept core plus picked family members.
 
     Order-preserving dedup, the kept core tools first then the init-chosen
-    ``web_search_*`` / ``fetch_url_*`` / ``image_gen_*`` names.
+    ``web_search_*`` / ``fetch_url_*`` / ``image_gen_*`` names, then this OS's
+    platform defaults (``tools.platform_default_tool_names``) unless the
+    profile is seeded inside a Docker container (``in_docker``, by default
+    read from the chosen hosting), which runs Linux whatever the host is.
+    Same semantics as the core picks: ``extras["platform_tools"]`` ABSENT
+    means no decision (a first run), so all of them; present (hydrated from
+    an existing profile on reconfigure) is the kept set, so a removed one is
+    never re-added.
     """
+    from ..onboarding import HostingOption
+    from ..tools import platform_default_tool_names
     from .steps.placeholders import seeded_tool_names
 
+    if in_docker is None:
+        in_docker = state.hosting is HostingOption.DOCKER
     names = kept_core_tool_names(state)
-    for name in seeded_tool_names(state):
+    platform = [] if in_docker else platform_default_tool_names()
+    kept_platform = state.extras.get("platform_tools")
+    if isinstance(kept_platform, list):
+        keep = {str(name) for name in kept_platform}
+        platform = [name for name in platform if name in keep]
+    for name in [*seeded_tool_names(state), *platform]:
         if name not in names:
             names.append(name)
     # Reconfigure: re-append any user-added tools captured during hydration so a
@@ -114,11 +132,17 @@ def docker_init_seed_env(state: "WizardState") -> dict[str, str]:
         format_init_name_list,
     )
     from ..core.user_profile import DEFAULT_GLOBAL_SKILLS
-    from ..tools import fresh_default_thread_tool_names
+    from ..tools import fresh_default_thread_tool_names, platform_default_tool_names
 
     out: dict[str, str] = {}
-    tools = default_thread_tools_for_state(state)
-    if tools != fresh_default_thread_tool_names():
+    tools = default_thread_tools_for_state(state, in_docker=True)
+    # The container's own default, as it computes it: the host's platform
+    # tools (powershell_execute on a Windows host) are not the container's.
+    host_only = set(platform_default_tool_names())
+    container_default = [
+        name for name in fresh_default_thread_tool_names() if name not in host_only
+    ]
+    if tools != container_default:
         out[INIT_DEFAULT_THREAD_TOOLS_ENV] = format_init_name_list(tools)
     skills = selected_global_skills_for_state(state)
     if skills != DEFAULT_GLOBAL_SKILLS:

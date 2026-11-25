@@ -129,6 +129,11 @@ environment out of PID 1. Two practical consequences: `ps`, `top` and `pgrep` do
 a hook script, and the working directory (the data dir) stays fully readable and writable, so
 a script can still write scratch files and read them back. On a kernel without Landlock the
 sandbox degrades to a warning rather than refusing to run the hook.
+On Windows the shell is `cmd.exe /c`, which reads only up to the first line break, so a
+multi-line command runs from a temp batch file instead (every line runs; the exit code is
+the batch's), with the usual batch-file rule that `%%` means a literal `%`. A line break
+inside a double-quoted argument cannot work in any batch file and fails like a spawn error,
+which on `pre_tool_use` is a deny: put such a script in a file and run the file. The hook runs in a hidden console of its own. On a Windows timeout only the shell process is killed (there is no process group there), so a hook script that starts long-lived children should not rely on the timeout to end them.
 On timeout the whole process group is `SIGKILL`ed. The contract by event: on `prompt_submit`,
 exit 0 stdout is injected as context (**fail-open**: a spawn error or non-zero exit injects
 nothing); on `pre_tool_use`, exit 2 is a **deny** (stderr is the reason), exit 0 with empty
@@ -471,6 +476,10 @@ grammar (the tool/REST/GUI express the same fields):
   --matcher bash_execute --cond "command contains rm -r" \
   --text "The agent wants to delete files. Allow it?" --timeout 300
 ```
+
+A matcher names tools exactly, so `--matcher bash_execute` does not cover
+`powershell_execute`: on a Windows deployment use `--matcher "bash_execute|powershell_execute"`
+for a shell policy (both tools take the script in `command`).
 
 Layering: the hardline guard is the non-negotiable baseline (cannot be disabled),
 `block_if_matches`/`rewrite_arg` hooks are per-user/per-thread policy on top,

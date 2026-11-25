@@ -32,6 +32,7 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -582,6 +583,40 @@ def _feed_stdin(proc, payload: str) -> None:
 def _execute_command(ctx: HookContext, command: str, timeout: float) -> _CommandResult:
     """Run ``command`` with the context on stdin; never raises.
 
+    On Windows the shell is ``cmd.exe /c``, which stops reading at the first
+    line break: a multi-line command would silently run only its first line
+    (a guardrail could answer "allow" that way). It runs from a temp batch
+    file instead (``nymeria/windows_shell.py``), and the shape no batch file
+    can run (a line break inside a quoted argument) fails like a spawn error,
+    which DENIES on the pre_tool_use guardrail.
+    """
+    if sys.platform != "win32":
+        return _execute_shell_command(ctx, command, timeout)
+    from ...windows_shell import prepare_cmd_launch, remove_batch
+
+    try:
+        prepared = prepare_cmd_launch(command)
+    except Exception:  # noqa: BLE001 - temp dir unwritable etc.
+        logger.warning("hook run_command could not prepare its batch file", exc_info=True)
+        return _CommandResult(spawn_failed=True)
+    if prepared.refused:
+        logger.warning(
+            "hook run_command refused (%s): cmd.exe cannot run this multi-line "
+            "command; put the script in a file and run that file",
+            prepared.refused,
+        )
+        return _CommandResult(spawn_failed=True)
+    try:
+        return _execute_shell_command(ctx, prepared.command, timeout)
+    finally:
+        remove_batch(prepared.batch_path)
+
+
+def _execute_shell_command(
+    ctx: HookContext, command: str, timeout: float
+) -> _CommandResult:
+    """The platform-shell run behind ``_execute_command``.
+
     Own process group + SIGKILL of the whole group on timeout (mirrors
     ``claude_code_bridge``), minimal env. Working dir is the data dir (a
     stable, writable location; not the repo root).
@@ -614,6 +649,11 @@ def _execute_command(ctx: HookContext, command: str, timeout: float) -> _Command
         "start_new_session": True,  # own process group, so we can kill children
         "preexec_fn": oom_score_preexec(),
     }
+    if sys.platform == "win32":
+        # A hidden console of its own: the backend's console code page is not
+        # the hook's to change, and a fresh console starts in the OEM code
+        # page the multi-line batch file is written in (windows_shell).
+        spawn_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         # Inside the try on purpose: this raises rather than degrading if the
         # policy cannot be built, and a hook script that cannot be confined must
@@ -686,7 +726,8 @@ def _kill_process_group(proc) -> None:
         return
     try:
         if hasattr(os, "killpg"):
-            os.killpg(proc.pid, signal.SIGKILL)
+            # POSIX-only branch; pyrefly checks against Windows stubs here.
+            os.killpg(proc.pid, signal.SIGKILL)  # pyrefly: ignore[missing-attribute]
         else:
             proc.kill()
         proc.wait(timeout=5)

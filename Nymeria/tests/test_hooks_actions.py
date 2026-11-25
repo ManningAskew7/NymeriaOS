@@ -684,3 +684,34 @@ def test_execute_command_invalid_bytes_do_not_abort_the_drain():
     assert result.returncode == 0
     assert result.stdout.startswith("ok")
     assert "after" in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe batch-file launch")
+def test_execute_command_runs_every_line_of_a_multiline_command_on_windows(
+    tmp_path, monkeypatch
+):
+    import tempfile as _tempfile
+
+    from nymeria.windows_shell import BATCH_PREFIX
+
+    monkeypatch.setattr(_tempfile, "tempdir", str(tmp_path))
+    with _patch_run_settings():
+        result = _execute_command(
+            _pre(tool_name="bash"), "echo first-line\necho second-line\nexit /b 4", timeout=10.0
+        )
+    assert not result.timed_out and not result.spawn_failed
+    assert "first-line" in result.stdout
+    assert "second-line" in result.stdout
+    assert result.returncode == 4
+    assert not list(tmp_path.glob(f"{BATCH_PREFIX}*"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe batch-file launch")
+def test_execute_command_refuses_a_quoted_line_break_on_windows():
+    # cmd.exe cannot carry it; failing like a spawn error DENIES on the
+    # pre_tool_use guardrail instead of half-running the script.
+    with _patch_run_settings():
+        result = _execute_command(
+            _pre(tool_name="bash"), 'python -c "import sys\nprint(1)"', timeout=10.0
+        )
+    assert result.spawn_failed

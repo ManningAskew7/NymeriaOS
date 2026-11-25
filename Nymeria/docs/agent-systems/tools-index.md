@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1311 tools found.**
+**1312 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -121,7 +121,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `baserow_list_tables` | `nymeria/tools/data_table_service_integrations.py` | List Baserow tables available to the credential. |
 | `baserow_update_row` | `nymeria/tools/data_table_service_integrations.py` | Update a Baserow row from a JSON field mapping. |
 | `bash_execute` | `nymeria/tools/bash.py` | Execute a shell command and return the output. |
-| `bash_job` | `nymeria/tools/bash_job.py` | Inspect or control background bash jobs (from bash_execute run_in_background). |
+| `bash_job` | `nymeria/tools/bash_job.py` | Inspect or control background shell jobs (bash_execute or powershell_execute). |
 | `beeminder_create_datapoint` | `nymeria/tools/time_hr_service_integrations.py` | Create a Beeminder datapoint. |
 | `beeminder_delete_datapoint` | `nymeria/tools/time_hr_service_integrations.py` | Delete a Beeminder datapoint. |
 | `beeminder_get_goal` | `nymeria/tools/time_hr_service_integrations.py` | Get a Beeminder goal by slug. |
@@ -921,6 +921,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `posthog_create_alias` | `nymeria/tools/marketing_contact_service_integrations.py` | Create a PostHog alias for a distinct ID. |
 | `posthog_identify` | `nymeria/tools/marketing_contact_service_integrations.py` | Identify a PostHog user and set properties. |
 | `posthog_track_page_or_screen` | `nymeria/tools/marketing_contact_service_integrations.py` | Track a PostHog page or screen view. |
+| `powershell_execute` | `nymeria/tools/powershell.py` | Run a PowerShell script and return the output. |
 | `profitwell_get_metrics` | `nymeria/tools/commerce_billing_service_integrations.py` | Get ProfitWell daily or monthly metrics. |
 | `profitwell_get_settings` | `nymeria/tools/commerce_billing_service_integrations.py` | Get ProfitWell account settings. |
 | `pushbullet_delete_push` | `nymeria/tools/notification_service_integrations.py` | Delete a Pushbullet push by ID. |

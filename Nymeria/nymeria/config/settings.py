@@ -3067,8 +3067,8 @@ class Settings(BaseSettings):
         default="",
         description=(
             "Comma-separated extra environment variable NAMES to expose to the "
-            "bash_execute tool beyond its base allowlist (PATH, HOME, LANG, "
-            "LC_ALL, TMPDIR). bash_execute otherwise runs with a scrubbed "
+            "bash_execute and powershell_execute tools beyond their base allowlist "
+            "(PATH, HOME, LANG, LC_ALL, TMPDIR). Both otherwise run with a scrubbed "
             "environment so the API process's secrets (DB/Redis passwords, "
             "provider API keys, service tokens) never leak into command output "
             "or LLM context. Add names here (e.g. 'GH_TOKEN,AWS_PROFILE') only "

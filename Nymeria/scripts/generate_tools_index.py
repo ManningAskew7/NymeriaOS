@@ -9,7 +9,7 @@ from pathlib import Path
 def extract_tools(filepath: Path) -> list[tuple[str, str, str]]:
     """Return (name, relative_path, first_docstring_line) for each @tool function."""
     try:
-        source = filepath.read_text()
+        source = filepath.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(filepath))
     except (SyntaxError, UnicodeDecodeError) as e:
         print(f"WARNING: could not parse {filepath}: {e}", file=sys.stderr)
@@ -32,7 +32,7 @@ def extract_tools(filepath: Path) -> list[tuple[str, str, str]]:
         docstring = ast.get_docstring(node)
         desc = docstring.split("\n")[0].strip() if docstring else "(no description)"
         rel_path = filepath.relative_to(NYMERIA_ROOT)
-        tools.append((node.name, str(rel_path), desc))
+        tools.append((node.name, rel_path.as_posix(), desc))
 
     return tools
 

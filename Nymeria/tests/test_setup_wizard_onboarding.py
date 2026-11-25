@@ -141,10 +141,13 @@ def test_default_thread_tools_unions_core_seed_with_picks():
     # undecided fetch family falls back to the keyless default (tavily
     # returns links only, so the fetch dependency matters here).
     assert result[: len(core)] == core
+    from nymeria.tools import platform_default_tool_names
+
     assert result[len(core):] == [
         "web_search_tavily",
         "fetch_url_nymeria",
         "image_gen_gemini",
+        *platform_default_tool_names(),
     ]
     assert len(result) == len(set(result))  # no duplicates
     # No picks -> exactly the fresh-install default (core + keyless web),
@@ -157,6 +160,7 @@ def test_default_thread_tools_unions_core_seed_with_picks():
     assert default_thread_tools_for_state(WizardState()) == core + [
         "web_search_ddgs",
         "fetch_url_nymeria",
+        *platform_default_tool_names(),
     ]
 
 

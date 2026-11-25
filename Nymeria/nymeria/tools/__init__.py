@@ -41,10 +41,12 @@ test fails the build otherwise): that date is how an existing account learns
 the tool is new to it (``core_tool_statuses``, backlog #164).
 """
 
+import sys
 from datetime import date, datetime, timezone
 
 from .bash import bash_execute
 from .bash_job import bash_job, BASH_JOB_TOOLS
+from .powershell import powershell_execute, POWERSHELL_TOOLS
 from .filesystem import file_list, file_read, file_write
 from .file_edit import file_edit, FILE_EDIT_TOOLS
 from .web import web_search_perplexity, WEB_SEARCH_SERVICE_TOOLS
@@ -1705,7 +1707,10 @@ def fresh_default_thread_tool_names() -> list[str]:
     Core seed plus the keyless web defaults
     (``core/user_profile.DEFAULT_WEB_TOOL_NAMES``, which carries the decision
     rationale; search and fetch stay init-decided families, NOT
-    ``SEED_TOOLS`` members), order-preserving dedup. This is the no-wizard
+    ``SEED_TOOLS`` members), plus ``powershell_execute`` on Windows (a catalog
+    tool everywhere, so the golden lists stay OS-independent; a default only
+    where PowerShell ships with the OS), order-preserving dedup. This is the
+    no-wizard
     fresh-install default, and the wizard's default-checked family steps
     reproduce exactly this outcome when accepted unchanged, so "never ran
     init" and "skipped through init" agree (rule parity, 2026-08-30; pinned
@@ -1715,10 +1720,19 @@ def fresh_default_thread_tool_names() -> list[str]:
     from ..core.user_profile import DEFAULT_WEB_TOOL_NAMES
 
     names = core_seed_tool_names()
-    for name in DEFAULT_WEB_TOOL_NAMES:
+    for name in [*DEFAULT_WEB_TOOL_NAMES, *platform_default_tool_names()]:
         if name not in names:
             names.append(name)
     return names
+
+
+def platform_default_tool_names() -> list[str]:
+    """Catalog tools a fresh profile gets by default on THIS OS only:
+    ``powershell_execute`` on Windows, where PowerShell ships with the OS.
+    The init wizard appends the same names for a profile seeded on this
+    machine, and leaves them out for a Docker container (Linux, whatever the
+    host), see ``setup/tool_seed.default_thread_tools_for_state``."""
+    return [powershell_execute.name] if sys.platform == "win32" else []
 
 
 def resolve_default_tool_names(default_thread_tools) -> list[str]:
@@ -1932,6 +1946,7 @@ __all__ = [
     "_PRV_TOOLS_A1",
     "_PRV_TOOLS_A",
     "_PRV_TOOLS_A2",
+    "POWERSHELL_TOOLS",
     "PRODUCTIVITY_SERVICE_TOOLS",
     "PROJECT_MANAGEMENT_SERVICE_TOOLS",
     "PUBLIC_INFO_TOOLS",
@@ -2796,6 +2811,7 @@ __all__ = [
     "posthog_create_alias",
     "posthog_identify",
     "posthog_track_page_or_screen",
+    "powershell_execute",
     "profitwell_get_metrics",
     "profitwell_get_settings",
     "pushbullet_delete_push",

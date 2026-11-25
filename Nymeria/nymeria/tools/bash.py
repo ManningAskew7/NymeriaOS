@@ -10,7 +10,8 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Annotated, Optional
+from dataclasses import dataclass
+from typing import Annotated, Callable, Optional, Union
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
@@ -27,9 +28,16 @@ from .command_guard import check_command_guard
 from .execution_environment import resolve_tool_working_directory
 from .utils import get_thread_id_or_none
 from ..config import get_settings
-from ..core.exec_policy import sandbox_shell_launch
+from ..core.exec_policy import sandbox_argv_launch, sandbox_shell_launch
 from ..oom import with_tool_oom_score
 from ..subprocess_env import scrubbed_subprocess_env
+from ..windows_shell import (
+    QUOTED_LINE_BREAK,
+    UNENCODABLE,
+    oem_encoding,
+    prepare_cmd_launch,
+    remove_batch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,12 +164,63 @@ def bash_execute(
         the PID, job ID, and output paths when agent thread context is
         available; otherwise returns the legacy PID-only message.
     """
-    logger.info(f"Executing command: {command[:100]}...")
+    return run_shell_tool(
+        command,
+        working_directory=working_directory,
+        timeout_seconds=timeout_seconds,
+        run_in_background=run_in_background,
+        config=config,
+        tool_name="bash_execute",
+        guard=check_command_guard,
+        prepare=_prepare_shell_launch,
+    )
 
-    guard_reason = check_command_guard(command)
+
+@dataclass
+class ShellLaunch:
+    """How one shell-tool call is spawned. Built per call by the tool's
+    ``prepare`` step, consumed by the shared foreground/background runners.
+
+    ``popen_arg`` is a command string when ``shell`` is True (bash_execute: the
+    platform shell) and an argv list otherwise (powershell_execute: the
+    interpreter plus its script file). ``script_path`` is a temp script the
+    launch runs (a multi-line Windows batch, a .ps1), removed once the process
+    is done. ``command`` is what the agent asked for, used for logs, the job
+    record and exit-code hints. ``shell_name`` labels background jobs.
+    """
+
+    command: str
+    popen_arg: Union[str, list[str]]
+    shell: bool
+    shell_name: str = "bash"
+    script_path: str = ""
+
+
+# prepare(command) -> (launch, None) or (None, error text returned as-is).
+PrepareLaunch = Callable[[str], tuple[Optional[ShellLaunch], Optional[str]]]
+
+
+def run_shell_tool(
+    command: str,
+    *,
+    working_directory: Optional[str],
+    timeout_seconds: int,
+    run_in_background: bool,
+    config: Optional[RunnableConfig],
+    tool_name: str,
+    guard: Callable[[str], Optional[str]],
+    prepare: PrepareLaunch,
+) -> str:
+    """The body shared by bash_execute and powershell_execute: guard, cwd,
+    foreground cap, then the foreground or background runner. Nothing is
+    spawned (and no temp script left behind) on any refusal."""
+    logger.info(f"Executing command ({tool_name}): {command[:100]}...")
+
+    guard_reason = guard(command)
     if guard_reason:
         logger.warning(
-            "Blocked bash command by hardline guard (%s): %s",
+            "Blocked %s command by hardline guard (%s): %s",
+            tool_name,
             guard_reason,
             command[:120],
         )
@@ -172,15 +231,7 @@ def bash_execute(
             "it themselves."
         )
 
-    multiline_error = _windows_multiline_error(command)
-    if multiline_error:
-        return multiline_error
-    if _is_windows():
-        # A LEADING line break also ends cmd's reading: "\necho hi" runs an
-        # empty line and drops the rest behind exit 0. Only the surrounding
-        # whitespace can hold a break here (the check above refused any other).
-        command = command.strip()
-
+    launch: Optional[ShellLaunch] = None
     try:
         cwd = resolve_tool_working_directory(working_directory)
         if not cwd.exists():
@@ -190,25 +241,36 @@ def bash_execute(
         cwd_str = str(cwd)
         thread_id = get_thread_id_or_none(config)
 
+        if not run_in_background:
+            cap = _effective_foreground_cap()
+            if timeout_seconds > cap:
+                return (
+                    f"[Error]: Requested timeout {timeout_seconds}s exceeds this "
+                    f"deployment's {cap}s foreground limit. For a long-running "
+                    f"command, call {tool_name} again with run_in_background=true; "
+                    "you will be notified when it finishes."
+                )
+
+        launch, refusal = prepare(command)
+        if refusal is not None:
+            return refusal
+        assert launch is not None
+
         if run_in_background:
             user_id = _get_user_id_or_none(config)
             if not thread_id or not user_id:
-                return _launch_legacy_background(command, cwd_str)
-            return _launch_tracked_background(command, cwd_str, thread_id, user_id)
+                return _launch_legacy_background(launch, cwd_str)
+            return _launch_tracked_background(launch, cwd_str, thread_id, user_id)
 
-        # Foreground (blocking) execution.
-        cap = _effective_foreground_cap()
-        if timeout_seconds > cap:
-            return (
-                f"[Error]: Requested timeout {timeout_seconds}s exceeds this "
-                f"deployment's {cap}s foreground limit. For a long-running "
-                "command, call bash_execute again with run_in_background=true; "
-                "you will be notified when it finishes."
-            )
         timeout_seconds = max(MIN_TIMEOUT_SECONDS, int(timeout_seconds))
-        return _run_foreground(command, cwd_str, timeout_seconds, config, thread_id)
+        try:
+            return _run_foreground(launch, cwd_str, timeout_seconds, config, thread_id)
+        finally:
+            _remove_script(launch)
 
     except Exception as e:
+        if launch is not None and not run_in_background:
+            _remove_script(launch)
         error_msg = f"Failed to execute command: {str(e)}"
         logger.error(error_msg, exc_info=True)
         return f"[Error]: {error_msg}"
@@ -218,27 +280,63 @@ def _is_windows() -> bool:
     return sys.platform == "win32"
 
 
-def _windows_multiline_error(command: str) -> Optional[str]:
-    """Refuse a multi-line command on Windows instead of half-running it.
+def _prepare_shell_launch(
+    command: str,
+) -> tuple[Optional[ShellLaunch], Optional[str]]:
+    """bash_execute's launch: the platform shell via ``shell=True``.
 
-    ``shell=True`` there is ``cmd.exe /c <command>``, and cmd stops reading at
-    the first line break: the rest is dropped without a word and the exit
-    code is the first line's, so a skipped cleanup or check reads as success.
-    Line breaks only at the ends are allowed: the caller strips them before
-    launch (a leading one would otherwise end cmd's read before any command).
+    On Windows that shell is ``cmd.exe /c``, which stops reading at the first
+    line break; a multi-line command therefore runs from a temp batch file
+    (``nymeria/windows_shell.py``), and the two shapes no batch file can run
+    are refused before anything starts.
     """
     if not _is_windows():
-        return None
-    body = command.strip()
-    if "\n" not in body and "\r" not in body:
-        return None
-    return (
-        "[Error]: This command spans more than one line, and on Windows each "
-        "call runs through cmd.exe /c, which silently drops everything after "
-        "the first line break. Nothing was run. Put the steps on one line "
-        "joined with && (or &), or write the script to a file (.cmd, .ps1, "
-        ".py) and run that file."
-    )
+        return ShellLaunch(command=command, popen_arg=command, shell=True), None
+    prepared = prepare_cmd_launch(command)
+    if prepared.refused == QUOTED_LINE_BREAK:
+        return None, (
+            "[Error]: A line break falls inside a double-quoted argument (for "
+            'example a multi-line python -c "..."), and cmd.exe cannot carry '
+            "one there: it splits a script into commands at every line break. "
+            "Nothing was run. Use powershell_execute for a multi-line script, "
+            "keep the quoted argument on one line, or write the code to a file "
+            "and run that file."
+        )
+    if prepared.refused == UNENCODABLE:
+        return None, (
+            "[Error]: This multi-line command contains characters the console "
+            f"code page ({oem_encoding()}) cannot represent, and cmd.exe reads "
+            "a multi-line script in that code page. Nothing was run. Use "
+            "powershell_execute, or a single-line command (which keeps full "
+            "Unicode)."
+        )
+    return ShellLaunch(
+        command=command,
+        popen_arg=prepared.command,
+        shell=True,
+        script_path=prepared.batch_path or "",
+    ), None
+
+
+def _remove_script(launch: ShellLaunch) -> None:
+    if launch.script_path:
+        remove_batch(launch.script_path)
+
+
+def _shell_string(launch: ShellLaunch) -> str:
+    assert isinstance(launch.popen_arg, str)
+    return launch.popen_arg
+
+
+def _argv(launch: ShellLaunch) -> list[str]:
+    assert isinstance(launch.popen_arg, list)
+    return launch.popen_arg
+
+
+# Each spawn site below sandboxes inline (Landlock on Linux, a no-op
+# elsewhere) rather than through a shared helper: tests/test_exec_sandbox_gate
+# recognises a sandboxed spawn only by a name bound DIRECTLY to a wrapper's
+# output, so a helper returning it would read as an unsandboxed spawn.
 
 
 # --- foreground execution -----------------------------------------------------
@@ -260,7 +358,7 @@ def _effective_foreground_cap() -> int:
 
 
 def _run_foreground(
-    command: str,
+    launch: ShellLaunch,
     cwd_str: str,
     timeout_seconds: int,
     config: Optional[RunnableConfig],
@@ -273,7 +371,6 @@ def _run_foreground(
     abort_event = _get_abort_event(thread_id)
 
     kwargs = {
-        "shell": True,
         "cwd": cwd_str,
         "env": _scrubbed_env(),
         "stdin": subprocess.DEVNULL,
@@ -283,11 +380,22 @@ def _run_foreground(
     }
     if sys.platform != "win32":
         kwargs["start_new_session"] = True  # own process group for group-kill
+    else:
+        # A hidden console of the child's own, never the backend's: a shared
+        # console is one code-page setting for both, so powershell_execute's
+        # UTF-8 preamble would flip the backend's console (and every later
+        # child's) to 65001, while a multi-line batch file is written in the
+        # OEM code page a fresh console starts in (measured 2026-11-25).
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with_tool_oom_score(kwargs)
-    launch = sandbox_shell_launch(command, kwargs)
+    kwargs["shell"] = launch.shell
+    if launch.shell:
+        popen_arg = sandbox_shell_launch(_shell_string(launch), kwargs)
+    else:
+        popen_arg = sandbox_argv_launch(_argv(launch), kwargs)
 
     try:
-        proc = subprocess.Popen(launch, **kwargs)
+        proc = subprocess.Popen(popen_arg, **kwargs)
     except Exception as e:  # noqa: BLE001
         return f"[Error]: Failed to launch command: {e}"
 
@@ -334,7 +442,13 @@ def _run_foreground(
     ingestor.close()
 
     return _format_foreground_result(
-        command, ingestor, exit_code, timed_out, aborted, timeout_seconds
+        launch.command,
+        ingestor,
+        exit_code,
+        timed_out,
+        aborted,
+        timeout_seconds,
+        annotate=launch.shell_name == "bash",
     )
 
 
@@ -508,7 +622,11 @@ def _format_foreground_result(
     timed_out: bool,
     aborted: bool,
     timeout_seconds: int,
+    *,
+    annotate: bool = True,
 ) -> str:
+    # ``annotate``: the benign exit-code notes are POSIX verb meanings (grep,
+    # diff, ...); in PowerShell `diff` is Compare-Object, so they are bash-only.
     full = ingestor.full_head_bytes()
     if full is not None:
         body = _clean_output_text(full.decode("utf-8", errors="replace"))
@@ -553,7 +671,7 @@ def _format_foreground_result(
     elif exit_code is None:
         parts.append("[exit code: unknown (process state could not be read)]")
     elif exit_code != 0:
-        meaning = _annotate_exit_code(command, exit_code)
+        meaning = _annotate_exit_code(command, exit_code) if annotate else ""
         suffix = f" - {meaning}" if meaning else ""
         parts.append(f"[exit code: {exit_code}{suffix}]")
     return "\n".join(parts)
@@ -616,6 +734,12 @@ def _terminate_process_group(proc, pgid: Optional[int]) -> None:
         if pgid is not None and hasattr(os, "killpg"):
             os.killpg(pgid, signal.SIGTERM)
         elif proc.poll() is None:
+            if _is_windows():
+                # No group to signal and nothing gentler to send a windowless
+                # tree: take it whole now, or a grandchild outlives the
+                # "terminated along with everything it spawned" result.
+                _windows_tree_kill(proc)
+                return
             proc.terminate()
     except (ProcessLookupError, PermissionError, OSError):
         return
@@ -638,9 +762,23 @@ def _kill_process_group(proc, pgid: Optional[int]) -> None:
             # check sees a signal module without SIGKILL.
             os.killpg(pgid, signal.SIGKILL)  # pyrefly: ignore[missing-attribute]
         elif proc.poll() is None:
-            proc.kill()
+            if _is_windows():
+                _windows_tree_kill(proc)
+            else:
+                proc.kill()
     except (ProcessLookupError, PermissionError, OSError):
         pass  # group already gone (or unkillable); nothing further to clean up
+
+
+def _windows_tree_kill(proc) -> None:
+    """Kill a live Windows shell and everything it started (taskkill /T),
+    falling back to the shell alone. Only while the shell is alive: taskkill
+    finds the tree through it, so an already-exited shell's grandchildren are
+    out of reach (a Job Object would be the fix for that, not used here)."""
+    from .bash_background import _taskkill_tree
+
+    if _taskkill_tree(proc.pid) != 0 and proc.poll() is None:
+        proc.kill()
 
 
 # --- environment / abort ------------------------------------------------------
@@ -675,11 +813,12 @@ def _get_abort_event(thread_id: Optional[str]):
 
 
 def _launch_tracked_background(
-    command: str, cwd_str: str, thread_id: str, user_id: str
+    launch: ShellLaunch, cwd_str: str, thread_id: str, user_id: str
 ) -> str:
     # Best-effort housekeeping of old spill files before creating new ones.
     sweep_stale_output_files()
 
+    command = launch.command
     job_id = secrets.token_hex(4)
     stdout_path = ""
     stderr_path = ""
@@ -688,15 +827,20 @@ def _launch_tracked_background(
     try:
         stdout_path, stderr_path, stdout_file, stderr_file = open_output_files(job_id)
         kwargs = _background_popen_kwargs(cwd_str, stdout=stdout_file, stderr=stderr_file)
-        launch = sandbox_shell_launch(command, kwargs)
+        kwargs["shell"] = launch.shell
+        if launch.shell:
+            popen_arg = sandbox_shell_launch(_shell_string(launch), kwargs)
+        else:
+            popen_arg = sandbox_argv_launch(_argv(launch), kwargs)
         started_at = time.time()
-        proc = subprocess.Popen(launch, **kwargs)
+        proc = subprocess.Popen(popen_arg, **kwargs)
     except Exception:
         if stdout_file is not None:
             stdout_file.close()
         if stderr_file is not None:
             stderr_file.close()
         cleanup_output_files(stdout_path, stderr_path)
+        _remove_script(launch)
         raise
     else:
         stdout_file.close()
@@ -715,12 +859,15 @@ def _launch_tracked_background(
         status="running",
         thread_id=thread_id,
         user_id=user_id,
+        shell=launch.shell_name,
+        script_path=launch.script_path,
     )
     get_registry().register(record)
     spawn_watcher(record, proc)
     logger.info(
         f"Background process started: job_id={job_id}, PID={proc.pid}, "
-        f"thread={thread_id}, user={user_id}, command={command[:80]}"
+        f"shell={launch.shell_name}, thread={thread_id}, user={user_id}, "
+        f"command={command[:80]}"
     )
     return (
         "Process started in background.\n"
@@ -748,6 +895,8 @@ def _background_popen_kwargs(
     stdout,
     stderr,
 ) -> dict:
+    # "shell" is reset per launch at the spawn site (True for bash_execute's shell
+    # string, False for powershell_execute's argv).
     kwargs = {
         "shell": True,
         "cwd": cwd_str,
@@ -776,17 +925,27 @@ def _background_popen_kwargs(
     return kwargs
 
 
-def _launch_legacy_background(command: str, cwd_str: str) -> str:
-    # Launch detached; the process keeps running independently.
+def _launch_legacy_background(launch: ShellLaunch, cwd_str: str) -> str:
+    # Launch detached; the process keeps running independently. No watcher
+    # owns a temp script here, so it is left to the age sweep (its name
+    # carries the swept prefix).
     kwargs = _background_popen_kwargs(
         cwd_str,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    launch = sandbox_shell_launch(command, kwargs)
-    proc = subprocess.Popen(launch, **kwargs)
+    kwargs["shell"] = launch.shell
+    try:
+        if launch.shell:
+            popen_arg = sandbox_shell_launch(_shell_string(launch), kwargs)
+        else:
+            popen_arg = sandbox_argv_launch(_argv(launch), kwargs)
+        proc = subprocess.Popen(popen_arg, **kwargs)
+    except Exception:
+        _remove_script(launch)  # nothing started, so nothing will run it
+        raise
     logger.info(
         f"Background process started without thread context: PID={proc.pid}, "
-        f"command={command[:80]}"
+        f"command={launch.command[:80]}"
     )
     return f"Process started in background (PID: {proc.pid})"

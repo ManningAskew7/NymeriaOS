@@ -772,30 +772,113 @@ def test_background_launch_mentions_bash_job(tmp_path, monkeypatch):
 #     capture (harness report 01) ---
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "echo first-line\necho second-line",
-        "echo a\r\necho b",
-        'python -c "import sys\nprint(1)"',
-    ],
-)
-def test_windows_refuses_a_multiline_command_without_running_it(
-    tmp_path, monkeypatch, command
+def test_windows_refuses_a_line_break_inside_quotes_without_running_it(
+    tmp_path, monkeypatch
 ):
     _project_root(tmp_path, monkeypatch)
     monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: True)
 
     def _fail_popen(*args, **kwargs):
-        raise AssertionError("Popen must not be called for a multi-line command")
+        raise AssertionError("Popen must not be called for a quoted line break")
 
     monkeypatch.setattr("nymeria.tools.bash.subprocess.Popen", _fail_popen)
 
+    command = 'python -c "import sys\nprint(1)"'
     for background in (False, True):
         result = _bash_func()(command, run_in_background=background, config=_config())
         assert result.startswith("[Error]")
         assert "Nothing was run" in result
-        assert "&&" in result
+        assert "powershell_execute" in result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe batch-file launch")
+@pytest.mark.parametrize(
+    "command", ["echo first-line\necho second-line", "echo first-line\r\necho second-line"]
+)
+def test_windows_runs_every_line_of_a_multiline_command(tmp_path, monkeypatch, command):
+    _project_root(tmp_path, monkeypatch)
+
+    result = _bash_func()(command)
+
+    assert "first-line" in result
+    assert "second-line" in result
+    assert "[Error]" not in result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe batch-file launch")
+def test_windows_multiline_exit_code_is_the_last_lines(tmp_path, monkeypatch):
+    _project_root(tmp_path, monkeypatch)
+
+    result = _bash_func()("cmd /c exit 5\ncmd /c exit 3")
+
+    assert "[exit code: 3]" in result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe batch-file launch")
+def test_windows_multiline_batch_file_is_removed_after_the_run(tmp_path, monkeypatch):
+    import tempfile
+
+    from nymeria.windows_shell import BATCH_PREFIX
+
+    _project_root(tmp_path, monkeypatch)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+
+    _bash_func()("echo a\necho b")
+
+    assert not list(scratch.glob(f"{BATCH_PREFIX}*"))
+
+
+def test_batch_escapes_argument_references_but_not_double_percent(tmp_path):
+    from nymeria.windows_shell import prepare_cmd_launch, remove_batch
+
+    launch = prepare_cmd_launch(
+        "echo url%20x%2Fy\nfor %%i in (a) do echo %%i %*", directory=str(tmp_path)
+    )
+    assert launch.batch_path is not None
+    try:
+        text = Path(launch.batch_path).read_bytes().decode("ascii")
+    finally:
+        remove_batch(launch.batch_path)
+
+    # The batch has no arguments: %2, %* would expand to nothing.
+    assert "echo url%%20x%%2Fy" in text
+    # A for variable written %%i is left alone.
+    assert "for %%i in (a) do echo %%i %%*" in text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe batch-file launch")
+def test_windows_multiline_keeps_percent_encoded_text(tmp_path, monkeypatch):
+    _project_root(tmp_path, monkeypatch)
+
+    result = _bash_func()("echo url%20x%2Fy\necho done")
+
+    assert "url%20x%2Fy" in result
+    assert "done" in result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe batch-file launch")
+def test_windows_multiline_non_ascii_name_survives(tmp_path, monkeypatch):
+    project = _project_root(tmp_path, monkeypatch)
+
+    result = _bash_func()('echo x> "café-multi.txt"\necho done')
+
+    assert "done" in result
+    assert (project / "café-multi.txt").exists()
+
+
+def test_windows_single_line_command_is_passed_through_unchanged(monkeypatch):
+    from nymeria.tools.bash import _prepare_shell_launch
+
+    monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: True)
+
+    launch, error = _prepare_shell_launch("echo one-liner")
+
+    assert error is None
+    assert launch is not None
+    assert launch.popen_arg == "echo one-liner"
+    assert launch.script_path == ""
 
 
 def test_windows_allows_a_trailing_line_break(tmp_path, monkeypatch):
@@ -808,12 +891,29 @@ def test_windows_allows_a_trailing_line_break(tmp_path, monkeypatch):
     assert "[Error]" not in result
 
 
-def test_multiline_commands_are_not_refused_off_windows(monkeypatch):
-    from nymeria.tools.bash import _windows_multiline_error
+@pytest.mark.skipif(os.name == "nt", reason="POSIX sh -c")
+def test_posix_multiline_command_runs_every_line(tmp_path, monkeypatch):
+    # sh -c already runs a multi-line string in full, sandboxed or not.
+    _project_root(tmp_path, monkeypatch)
+
+    result = _bash_func()("echo first-line\necho second-line\nexit 3")
+
+    assert "first-line" in result
+    assert "second-line" in result
+    assert "[exit code: 3]" in result
+
+
+def test_multiline_commands_pass_through_unchanged_off_windows(monkeypatch):
+    from nymeria.tools.bash import _prepare_shell_launch
 
     monkeypatch.setattr("nymeria.tools.bash._is_windows", lambda: False)
 
-    assert _windows_multiline_error("echo a\necho b") is None
+    launch, error = _prepare_shell_launch("echo a\necho b")
+
+    assert error is None
+    assert launch is not None
+    assert launch.popen_arg == "echo a\necho b"
+    assert launch.shell is True
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows creation flags")

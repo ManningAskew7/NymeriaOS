@@ -197,6 +197,7 @@ _GENERAL_MODERATE_TOOL_NAMES = frozenset(
     {
         "bash_execute",
         "bash_job",
+        "powershell_execute",
         "file_write",
         "file_edit",
         "harness_report",
@@ -949,6 +950,18 @@ _TOOL_CONFIG_SCHEMAS: Mapping[str, Dict[str, Any]] = {
             "timeout_seconds": {
                 "type": "integer",
                 "description": "Command timeout in seconds",
+                "default": 120,
+                "minimum": 1,
+                "maximum": 600,
+            }
+        },
+    },
+    "powershell_execute": {
+        "type": "object",
+        "properties": {
+            "timeout_seconds": {
+                "type": "integer",
+                "description": "Script timeout in seconds",
                 "default": 120,
                 "minimum": 1,
                 "maximum": 600,

@@ -25,12 +25,15 @@ import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
+
+from ...windows_shell import prepare_cmd_launch, remove_batch
 
 SCRIPT_REFRESH_INTERVAL_SECONDS = 5.0
 SCRIPT_TIMEOUT_SECONDS = 4.0
@@ -161,8 +164,41 @@ class ScriptSegmentRunner:
             payload = b"{}"
 
         kwargs: dict[str, Any] = {}
+        launch_command, batch_path = command, None
         if sys.platform != "win32":
             kwargs["start_new_session"] = True  # own group for group-kill
+        else:
+            # cmd.exe /c stops at the first line break, so a multi-line
+            # script runs from a temp batch file; one cmd cannot run at all
+            # (a line break inside quotes) shows nothing, like a failed run.
+            # A hidden console of its own: a fresh console starts in the OEM
+            # code page the batch is written in, and the script cannot change
+            # the terminal's code page under the REPL.
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            prepared = prepare_cmd_launch(command)
+            if prepared.refused:
+                return False
+            launch_command, batch_path = prepared.command, prepared.batch_path
+        try:
+            stdout, returncode = await self._run_script(launch_command, payload, kwargs)
+        finally:
+            remove_batch(batch_path)
+        if returncode != 0:
+            return False
+
+        text = self._first_line(stdout)
+        if not text:
+            return False
+        previous = self._cache.get(command)
+        self._cache[command] = _CachedResult(text=text, fetched_at=time.monotonic())
+        return previous is None or previous.text != text
+
+    async def _run_script(
+        self,
+        command: str,
+        payload: bytes,
+        kwargs: dict[str, Any],
+    ) -> tuple[bytes, int | None]:
         # env-gate: inherit - a statusline script the user wrote themselves, in
         # their own ~/.nymeria/cli.json, running on their own machine under
         # their own account, where the .env is already readable by them.
@@ -176,7 +212,7 @@ class ScriptSegmentRunner:
             **kwargs,
         )
         try:
-            stdout, returncode = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 self._communicate_bounded(process, payload),
                 timeout=self.timeout_seconds,
             )
@@ -184,15 +220,6 @@ class ScriptSegmentRunner:
             self._kill_process_group(process)
             await self._reap(process)
             raise
-        if returncode != 0:
-            return False
-
-        text = self._first_line(stdout)
-        if not text:
-            return False
-        previous = self._cache.get(command)
-        self._cache[command] = _CachedResult(text=text, fetched_at=time.monotonic())
-        return previous is None or previous.text != text
 
     @staticmethod
     async def _communicate_bounded(

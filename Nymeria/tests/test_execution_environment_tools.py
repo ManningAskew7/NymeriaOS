@@ -122,7 +122,7 @@ def test_shell_description_states_the_real_foreground_cap(monkeypatch):
     assert "Foreground timeout cap: 290s" in (bash_execute.description or "")
 
 
-def test_windows_syntax_hint_warns_one_command_per_line(monkeypatch):
+def test_windows_syntax_hint_explains_batch_rules(monkeypatch):
     from types import SimpleNamespace
 
     from nymeria.tools import execution_environment as ee
@@ -140,5 +140,7 @@ def test_windows_syntax_hint_warns_one_command_per_line(monkeypatch):
 
     hint = ee._syntax_hint(env)
 
-    assert "one line" in hint
-    assert "&&" in hint
+    assert "batch file" in hint
+    assert "%%" in hint
+    assert "powershell_execute" in hint
+    assert "refused" in hint

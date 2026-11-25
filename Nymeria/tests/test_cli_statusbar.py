@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -340,6 +341,34 @@ async def test_timed_out_script_is_killed_and_raises() -> None:
     with pytest.raises(asyncio.TimeoutError):
         await runner._refresh_command("sleep 30")
     assert runner.lookup("sleep 30") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe batch-file launch")
+async def test_windows_multiline_script_runs_every_line(tmp_path, monkeypatch) -> None:
+    import tempfile
+
+    from nymeria.windows_shell import BATCH_PREFIX
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    runner = ScriptSegmentRunner(snapshot_provider=_snapshot)
+    # The first line prints nothing, so a /c run that stopped there would
+    # show no segment at all.
+    command = "set SEGMENT=from-line-two\necho %SEGMENT%"
+
+    assert await runner._refresh_command(command) is True
+    assert runner.lookup(command) == "from-line-two"
+    assert not list(tmp_path.glob(f"{BATCH_PREFIX}*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe batch-file launch")
+async def test_windows_quoted_line_break_script_shows_nothing() -> None:
+    runner = ScriptSegmentRunner(snapshot_provider=_snapshot)
+    command = 'python -c "import sys\nprint(1)"'
+
+    assert await runner._refresh_command(command) is False
+    assert runner.lookup(command) is None
 
 
 @pytest.mark.asyncio

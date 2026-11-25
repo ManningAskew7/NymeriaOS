@@ -19,7 +19,7 @@ from ..config import get_settings
 # idempotent. Reload-survivable (#277): pushed by core at boot and after tool
 # reloads, so this module re-executing mid-storm must not drop the bases.
 _DESCRIPTION_BASES: dict[str, str] = globals().get("_DESCRIPTION_BASES", {})
-_SHELL_TOOL_NAMES = {"bash_execute"}
+_SHELL_TOOL_NAMES = {"bash_execute", "powershell_execute"}
 _FILE_TOOL_NAMES = {"file_read", "file_write", "file_edit", "file_list"}
 
 
@@ -99,8 +99,7 @@ def detect_execution_environment() -> ExecutionEnvironment:
     default_cwd = str(default_tool_cwd())
     process_cwd = str(Path.cwd().resolve())
 
-    candidates = ("bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd")
-    available_shells = tuple(name for name in candidates if shutil.which(name))
+    available_shells = _detect_shells()
 
     if os.name == "nt":
         shell_executable = os.environ.get("COMSPEC") or "cmd.exe"
@@ -120,6 +119,55 @@ def detect_execution_environment() -> ExecutionEnvironment:
     )
 
 
+_SHELL_CANDIDATES = ("bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd")
+
+
+def _detect_shells() -> tuple[str, ...]:
+    """Shells on PATH, labelled so the model can tell them apart on Windows:
+    there a bare ``bash`` is usually the WSL launcher (it starts a Linux
+    distro, not a Windows shell), and Git Bash is normally NOT on PATH, so it
+    is looked up at its standard install paths and named by full path."""
+    labels = []
+    for name in _SHELL_CANDIDATES:
+        path = shutil.which(name)
+        if path:
+            labels.append(_shell_label(name, path))
+    if os.name == "nt" and not any("Git Bash" in label for label in labels):
+        git_bash = _git_bash_path()
+        if git_bash:
+            labels.append(f"Git Bash ({git_bash})")
+    return tuple(labels)
+
+
+def _shell_label(name: str, path: str) -> str:
+    if os.name != "nt" or name != "bash":
+        return name
+    lowered = path.lower().replace("/", "\\")
+    if lowered.endswith("\\system32\\bash.exe") or "\\windowsapps\\" in lowered:
+        return "bash (WSL launcher)"
+    if "\\git\\" in lowered:
+        return f"bash (Git Bash, {path})"
+    return f"bash ({path})"
+
+
+def _git_bash_path() -> str:
+    roots = [
+        os.environ.get("ProgramW6432", ""),
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+    ]
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local:
+        roots.append(os.path.join(local, "Programs"))
+    for root in roots:
+        if not root:
+            continue
+        candidate = os.path.join(root, "Git", "bin", "bash.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
 def reset_execution_environment_cache() -> None:
     """Clear cached detection results for tests."""
     detect_execution_environment.cache_clear()
@@ -136,7 +184,9 @@ def configure_environment_aware_tool_descriptions(
         if name not in _SHELL_TOOL_NAMES and name not in _FILE_TOOL_NAMES:
             continue
         base = _DESCRIPTION_BASES.setdefault(name, (tool.description or "").strip())
-        if name in _SHELL_TOOL_NAMES:
+        if name == "powershell_execute":
+            tool.description = _powershell_description(base, env)
+        elif name in _SHELL_TOOL_NAMES:
             tool.description = _shell_description(base, env)
         elif name in _FILE_TOOL_NAMES:
             tool.description = _file_description(base, env)
@@ -190,6 +240,39 @@ def _shell_description(base: str, env: ExecutionEnvironment) -> str:
         f"{_resource_root_line(env)}"
         "- Cwd is not stateful between calls; use working_directory for one-off directory changes."
     )
+
+
+def _powershell_description(base: str, env: ExecutionEnvironment) -> str:
+    container = "yes" if env.in_container else "no"
+    return (
+        f"{base}\n\n"
+        "Runtime context:\n"
+        f"- Platform: {env.platform_label}; container: {container}.\n"
+        f"- Default cwd when working_directory is omitted: {env.default_cwd}.\n"
+        f"- Process cwd: {env.process_cwd}.\n"
+        f"- {_powershell_interpreter_line()}\n"
+        f"- Path separator: {env.path_separator!r}.\n"
+        f"{_foreground_cap_line()}"
+        f"{_resource_root_line(env)}"
+        "- Location is not stateful between calls; use working_directory for "
+        "one-off directory changes."
+    )
+
+
+def _powershell_interpreter_line() -> str:
+    try:
+        # Function-local: powershell imports bash, which imports this module.
+        from .powershell import powershell_version_label, resolve_powershell
+
+        executable = resolve_powershell()
+        if executable is None:
+            return (
+                "Interpreter: none found (neither pwsh nor powershell is on "
+                "PATH), so every call returns an error; use bash_execute."
+            )
+        return f"Interpreter: {powershell_version_label(executable)} ({executable})."
+    except Exception:  # noqa: BLE001 - a description must never fail to build
+        return "Interpreter: pwsh when installed, else powershell."
 
 
 def _foreground_cap_line() -> str:
@@ -252,19 +335,22 @@ def _resource_root_line(env: ExecutionEnvironment) -> str:
 def _syntax_hint(env: ExecutionEnvironment) -> str:
     shells = set(env.available_shells)
     if os.name == "nt":
-        # cmd.exe /c stops at the first line break; bash_execute refuses a
-        # multi-line command rather than half-run it.
-        one_line = (
-            " Each command must fit on one line (cmd.exe /c drops everything "
-            "after a line break, so multi-line commands are refused): chain "
-            "steps with &&, or write a script file and run it."
+        # cmd.exe /c stops at the first line break, so bash_execute runs a
+        # multi-line command from a temp batch file (nymeria/windows_shell.py).
+        multi_line = (
+            " A multi-line command runs as a batch file: every line runs and "
+            "the exit code is the last line's, but in it %% stands for a "
+            "literal % and a for-loop variable is written %%i. A line break "
+            "inside a double-quoted argument (a multi-line python -c \"...\") "
+            "cannot work in cmd and is refused."
         )
         if "pwsh" in shells or "powershell" in shells:
             return (
-                "Use Windows shell syntax by default; call pwsh/powershell "
-                "explicitly for PowerShell-specific commands." + one_line
+                "Use Windows cmd syntax: commands run through cmd.exe /c. For "
+                "PowerShell, use powershell_execute rather than "
+                "powershell -Command here." + multi_line
             )
-        return "Use Windows cmd syntax by default." + one_line
+        return "Use Windows cmd syntax: commands run through cmd.exe /c." + multi_line
     if "bash" in shells:
         return "Use POSIX shell syntax by default; wrap Bash-specific syntax with bash -lc '...'."
     return "Use POSIX /bin/sh-compatible syntax by default."

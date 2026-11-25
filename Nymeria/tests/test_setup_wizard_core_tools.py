@@ -187,7 +187,14 @@ def test_unticking_every_core_tool_leaves_only_the_picks():
     # An empty kept list is a decision, not "no answer": nothing is restored.
     state = WizardState()
     state.extras["core_tools"] = []
-    assert default_thread_tools_for_state(state) == ["web_search_ddgs", "fetch_url_nymeria"]
+    # powershell_execute on Windows is a platform default, not a core tool.
+    from nymeria.tools import platform_default_tool_names
+
+    assert default_thread_tools_for_state(state) == [
+        "web_search_ddgs",
+        "fetch_url_nymeria",
+        *platform_default_tool_names(),
+    ]
 
 
 def test_the_review_screen_counts_the_unticked_core_tools():
@@ -198,7 +205,11 @@ def test_the_review_screen_counts_the_unticked_core_tools():
     state = WizardState()
     state.extras["core_tools"] = core[2:]
     markup = _summary_markup(state)
-    assert f"Default thread tools: {len(core)} (core set minus 2 unticked + your picks)" in markup
+    from nymeria.tools import platform_default_tool_names
+
+    # 2 unticked, the 2 keyless web picks, and any platform default.
+    total = len(core) + len(platform_default_tool_names())
+    assert f"Default thread tools: {total} (core set minus 2 unticked + your picks)" in markup
 
 
 def test_the_docker_carrier_carries_a_reduced_seed():
