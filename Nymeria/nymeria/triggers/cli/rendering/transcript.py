@@ -160,26 +160,9 @@ class TranscriptRenderer:
                     ),
                 )
 
-        for error in state.errors:
-            _append_message_records(
-                records,
-                tuple(
-                    TranscriptLine(line, "error")
-                    for line in _plain_block(
-                        f"Error: {error.content or error.code}",
-                        width=selected_width,
-                    )
-                ),
-            )
-        for diagnostic in state.diagnostics:
-            text = diagnostic.message or diagnostic.source_type or "Unknown event"
-            _append_message_records(
-                records,
-                tuple(
-                    TranscriptLine(line, "diagnostic")
-                    for line in _plain_block(f"Diagnostic: {text}", width=selected_width)
-                ),
-            )
+        # state.errors and state.diagnostics are not rendered here: every error
+        # is already in its assistant message where it happened, and a
+        # diagnostic is a live-only line (see RichReplRenderer._render_rich_state).
 
         stale = set(self._message_cache) - seen_message_ids
         for message_id in stale:

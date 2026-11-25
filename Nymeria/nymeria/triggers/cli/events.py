@@ -37,7 +37,9 @@ KnownEventType: TypeAlias = Literal[
     "error",
     "done",
 ]
-NormalizedEventType: TypeAlias = KnownEventType | Literal["prompt_queue", "diagnostic"]
+NormalizedEventType: TypeAlias = KnownEventType | Literal[
+    "prompt_queue", "stream_notice", "diagnostic"
+]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -428,6 +430,159 @@ PROMPT_QUEUE_PROMOTED = "promoted"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class StreamNoticeEvent(CLIStreamEvent):
+    """A wire event the CLI knows but renders at most as one transcript line.
+
+    ``content`` empty: a known event with nothing to show (the backend already
+    delivers what matters as ordinary reply text, or it is bookkeeping).
+    ``dedupe_key`` set: the same announcement can reach the CLI more than
+    once (its own stream and the autonomous bus); it is shown once.
+    """
+
+    type: Literal["stream_notice"] = "stream_notice"
+    source_type: str = ""
+    content: str = ""
+    dedupe_key: str = ""
+
+
+# Known events that render nothing. response_refused, empty_turn and
+# thinking_reasoning_dropped come with a note the backend re-emits as a
+# trailing ``response`` chunk; turn_resumed opens every ``/resume``;
+# reply_suppressed is for chat bots; ui_prompt_result and workflow_step are
+# desktop modal and live-run bookkeeping.
+SILENT_STREAM_EVENT_TYPES = frozenset({
+    "turn_resumed",
+    "response_refused",
+    "thinking_reasoning_dropped",
+    "empty_turn",
+    "empty_turn_retry",
+    "reply_suppressed",
+    "ui_prompt_result",
+    "workflow_step",
+})
+
+
+def _stream_notice_text(event_type: str, payload: Mapping[str, Any]) -> str:
+    """The one line a notice-style event shows ("" for none)."""
+
+    def field_text(*keys: str) -> str:
+        return _text(_first(payload, *keys), default="").strip()
+
+    model = field_text("model") or "the model"
+    if event_type == "output_truncated":
+        tokens = _optional_int(_first(payload, "output_tokens"))
+        size = f"{tokens} tokens, " if tokens else ""
+        if _bool(_first(payload, "produced_output", default=True), default=True):
+            return (
+                f"Reply cut off at the output limit ({size}{model}). "
+                'Say "continue" to pick it up.'
+            )
+        spent = f" ({tokens} tokens)" if tokens else ""
+        return f"{model} used its whole output limit thinking and wrote no reply{spent}."
+    if event_type == "image_input_unsupported":
+        return (
+            f"{model} cannot read images or PDFs: the attachment was dropped "
+            "and the turn retried without it."
+        )
+    if event_type == "hook_activity":
+        name = field_text("name") or "hook"
+        tool = field_text("tool_name")
+        status = field_text("status")
+        detail = field_text("detail")
+        if status and status != "ok":
+            what = f"{status}: {detail}" if detail else status
+        else:
+            what = detail or field_text("event") or "ran"
+        return f"Hook {name}{f' ({tool})' if tool else ''}: {what}"
+    name = (
+        field_text("display_name", "provider") or field_text("request_code") or "the credential"
+    )
+    if event_type == "auth_prompt":
+        command = field_text("command_line")
+        link = field_text("connect_url", "verification_uri", "auth_url")
+        if command:
+            how = f" Reply with: {command}"
+        elif link:
+            how = f" Sign in at {link}"
+        else:
+            how = " Finish it in the desktop app."
+        code = field_text("request_code")
+        deny = f" (or /auth deny {code} to decline)" if code else ""
+        return f"Credential needed: {name}.{how}{deny}"
+    if event_type == "auth_prompt_resolved":
+        if field_text("via") == "command":
+            return ""  # the command's own reply already said it
+        status = field_text("status")
+        if status in ("", "ok", "active", "fulfilled", "verified"):
+            return f"Credential saved: {name}."
+        return f"Credential request for {name}: {status}."
+    if event_type == "auth_prompt_cancelled":
+        reason = field_text("reason")
+        if reason in ("cancelled", "user_exited", "user_message"):
+            return ""
+        code = field_text("request_code")
+        if reason == "link_expired":
+            again = f" Run /auth show {code} for a new one." if code else ""
+            return f"Sign-in link for {name} expired.{again}"
+        if reason == "sign_in_failed":
+            return f"Sign-in for {name} failed; the request is still open."
+        return f"Credential request for {name} {reason or 'closed'}."
+    if event_type == "ui_prompt":
+        return (
+            "The agent opened an interactive form this terminal cannot show; "
+            "answer it in the desktop app (the turn waits until it times out)."
+        )
+    workflow = field_text("workflow_id") or "workflow"
+    if event_type == "workflow_approval":
+        prompt = field_text("prompt")
+        ask = f": {prompt}" if prompt else ""
+        return (
+            f"Workflow {workflow} is waiting for your approval{ask}. "
+            "Approve or decline it in the desktop app."
+        )
+    if event_type == "workflow_approval_resolved":
+        verdict = "approved" if _bool(_first(payload, "approved")) else "declined"
+        return f"Workflow {workflow} {verdict}."
+    if event_type == "workflow_run_finished":
+        status = field_text("status")
+        if status in ("", "ok", "completed", "succeeded"):
+            return ""
+        run_id = field_text("run_id")
+        run = f" (run {run_id})" if run_id else ""
+        return f"Workflow {workflow} finished: {status}{run}."
+    return ""
+
+
+# Known events that render as one line (see _stream_notice_text).
+NOTICE_STREAM_EVENT_TYPES = frozenset({
+    "output_truncated",
+    "image_input_unsupported",
+    "hook_activity",
+    "auth_prompt",
+    "auth_prompt_resolved",
+    "auth_prompt_cancelled",
+    "ui_prompt",
+    "workflow_approval",
+    "workflow_approval_resolved",
+    "workflow_run_finished",
+})
+
+
+def _stream_notice_dedupe_key(event_type: str, payload: Mapping[str, Any]) -> str:
+    if event_type.startswith("auth_prompt"):
+        prompt_id = _text(_first(payload, "prompt_id"), default="")
+        announce = _text(_first(payload, "announce_id", "event_id"), default="")
+        return f"{event_type}:{prompt_id}:{announce}" if prompt_id else ""
+    if event_type in ("ui_prompt", "workflow_approval", "workflow_approval_resolved"):
+        key = _text(_first(payload, "prompt_id", "record_id"), default="")
+        return f"{event_type}:{key}" if key else ""
+    if event_type == "workflow_run_finished":
+        run_id = _text(_first(payload, "run_id"), default="")
+        return f"{event_type}:{run_id}" if run_id else ""
+    return ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DiagnosticEvent(CLIStreamEvent):
     type: Literal["diagnostic"] = "diagnostic"
     source_type: str = ""
@@ -460,6 +615,7 @@ NormalizedEvent: TypeAlias = (
     | ErrorEvent
     | DoneEvent
     | PromptQueueEvent
+    | StreamNoticeEvent
     | DiagnosticEvent
 )
 
@@ -920,6 +1076,15 @@ def normalize_stream_event(
             raw=raw,
         )
 
+    if event_type in SILENT_STREAM_EVENT_TYPES or event_type in NOTICE_STREAM_EVENT_TYPES:
+        return StreamNoticeEvent(
+            thread_id=thread_id,
+            source_type=event_type,
+            content=_stream_notice_text(event_type, payload),
+            dedupe_key=_stream_notice_dedupe_key(event_type, payload),
+            raw=raw,
+        )
+
     return DiagnosticEvent(
         thread_id=thread_id,
         source_type=event_type or "unknown",
@@ -1112,6 +1277,9 @@ __all__ = [
     "PROMPT_QUEUE_EVENT_TYPES",
     "PROMPT_QUEUE_PROMOTED",
     "PromptQueueEvent",
+    "StreamNoticeEvent",
+    "SILENT_STREAM_EVENT_TYPES",
+    "NOTICE_STREAM_EVENT_TYPES",
     "normalize_async_stream_events",
     "normalize_stream_event",
     "normalize_stream_events",

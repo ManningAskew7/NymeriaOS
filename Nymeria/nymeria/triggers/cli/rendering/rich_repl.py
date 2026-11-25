@@ -392,15 +392,11 @@ class RichReplRenderer:
             if isinstance(message, UserMessage):
                 self.console.print()
 
-        for error in state.errors:
-            self._render_transcript_line(
-                TranscriptLine(f"Error: {error.content or error.code}", "error")
-            )
-        for diagnostic in state.diagnostics:
-            text = diagnostic.message or diagnostic.source_type or "Unknown event"
-            self._render_transcript_line(
-                TranscriptLine(f"Diagnostic: {text}", "diagnostic")
-            )
+        # Errors and diagnostics are NOT replayed from their own lists: the
+        # reducer already wrote every error into its assistant message at the
+        # point it happened, and a diagnostic is a live-only debugging line
+        # with no place in the transcript. Replaying the lists here dumped a
+        # whole session's worth below the latest answer on every resize.
 
     def flush_response(self) -> None:
         """Render buffered response markdown."""

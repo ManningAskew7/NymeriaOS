@@ -26,6 +26,7 @@ from ..events import (
     PromptQueueEvent,
     QueuedEvent,
     ResponseEvent,
+    StreamNoticeEvent,
     TaskCompletedEvent,
     TaskStartedEvent,
     ThinkingEvent,
@@ -208,6 +209,8 @@ def reduce_stream_event(
         return _reduce_done(state, normalized, timestamp)
     if isinstance(normalized, PromptQueueEvent):
         return _reduce_prompt_queue(state, normalized, timestamp)
+    if isinstance(normalized, StreamNoticeEvent):
+        return _reduce_stream_notice(state, normalized, timestamp)
     if isinstance(normalized, DiagnosticEvent):
         return _reduce_diagnostic(state, normalized, timestamp)
 
@@ -832,6 +835,31 @@ def _reduce_fallback_hold_reclaimed(
         id=_new_id("system"),
         kind="provider_status",
         content=content,
+        timestamp=timestamp,
+    )
+    return replace(state, messages=state.messages + (notice,), updated_at=timestamp)
+
+
+def _reduce_stream_notice(
+    state: CLIUIState,
+    event: StreamNoticeEvent,
+    timestamp: float,
+) -> CLIUIState:
+    """One transcript line for a notice-style event; nothing for a silent one.
+
+    An announcement that can arrive twice (its own stream and the autonomous
+    bus) carries a ``dedupe_key`` and is shown once.
+    """
+
+    if not event.content:
+        return state
+    message_id = f"notice:{event.dedupe_key}" if event.dedupe_key else _new_id("system")
+    if event.dedupe_key and any(message.id == message_id for message in state.messages):
+        return state
+    notice = SystemMessage(
+        id=message_id,
+        kind="provider_status",
+        content=event.content,
         timestamp=timestamp,
     )
     return replace(state, messages=state.messages + (notice,), updated_at=timestamp)
