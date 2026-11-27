@@ -1759,7 +1759,7 @@ def seed_bootstrap_profile(
     Writes ``data/users/default/profile.json`` with an explicit
     ``default_thread_tools`` (the core seed plus the chosen ``web_search_*`` /
     ``fetch_url_*`` / ``image_gen_*`` backends) and ``enabled_global_skills`` (the
-    self-improve guidance skill plus the chosen capability kits) so a new thread
+    guidance skills plus the chosen capability kits) so a new thread
     inherits the picks by default. Only when no profile exists yet, so re-running
     init never clobbers a customized profile. Best-effort: a failure here never
     aborts init (config.env and the bootstrap token are already written).
@@ -1780,7 +1780,7 @@ def seed_bootstrap_profile(
         )
         console.print(
             f"[green]Default skill kits:[/green] {n_skills} enabled "
-            "(self-improve + your picks)"
+            "(the resource guide + your picks)"
         )
     except Exception as exc:  # pragma: no cover - best-effort seeding
         logger.warning("Failed to seed bootstrap profile picks", exc_info=True)

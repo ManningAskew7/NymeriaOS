@@ -47,7 +47,10 @@ def _template_summaries(skill) -> list[dict]:
         return []
 
 
-PROTECTED_SKILL_NAMES = frozenset({"self-improve"})
+# Skills the prune pass never proposes removing. Empty since the
+# last protected guidance skill was retired (2026-11); the hook is kept for a
+# future skill that must stay listed.
+PROTECTED_SKILL_NAMES: frozenset[str] = frozenset()
 
 
 def _global_enabled_skills(agent: Any, user_id: str) -> set[str]:
@@ -331,8 +334,10 @@ _INSTALLED_NEXT_STEP = (
     "install or enable needed, an installed skill loads by exact name."
 )
 _MARKETPLACE_NEXT_STEP = (
-    'These are not installed yet. Install one with install_skill(name="<name>"), '
-    'then load it with Skill(name="<name>", ttl="<window>").'
+    "These are not installed yet. Install one with "
+    'skill_manage(action="install", name="<name>") (skill-management kit; '
+    'install_skill(name="<name>") where that tool is bound), then load it '
+    'with Skill(name="<name>", ttl="<window>").'
 )
 
 
@@ -365,7 +370,7 @@ def search_skills(
               "substring" (final safety net)
             - ``next_step`` tells you how to use a hit: an installed result
               loads immediately with Skill(name=..., ttl=...); a marketplace result must
-              be install_skill'd first.
+              be installed first (skill_manage(action="install")).
             - ``warning`` is only present when search is running in degraded
               mode. Surface its message to the user so they can set up a
               better configuration (the server's EMBEDDING_* settings).
@@ -380,7 +385,7 @@ def search_skills(
 
     if source == "installed":
         if index is None:
-            # Ultimate substring fallback — no index at all.
+            # Ultimate substring fallback: no index at all.
             user_id = get_user_id(config)
             q_lower = q.strip().lower()
             matches = []
@@ -400,18 +405,39 @@ def search_skills(
                 "results": matches[:top_k],
             }, indent=2)
 
-        response = index.search(q, namespace="installed", top_k=top_k)
+        # The "installed" index is ONE pool built from every account's
+        # skills (SkillManager._rebuild_index merges all the per-user maps),
+        # so a raw hit can be another user's private skill: its name and
+        # description would leak across accounts, and Skill(name=...) on it
+        # answers not-found. Keep only what THIS caller resolves, and describe
+        # each hit from the caller's own copy (two users may each own a skill
+        # of the same name). Over-fetch so filtering does not starve top_k.
+        user_id = get_user_id(config)
+        visible = {
+            s.name: s for s in agent.skill_manager.list_installed(user_id=user_id)
+        }
+        response = index.search(q, namespace="installed", top_k=max(top_k * 4, 32))
         out = response.to_json()
-        # Annotate that results are drawn from the installed pool.
+        kept = []
         for r in out["results"]:
+            own = visible.get(r.get("name"))
+            if own is None:
+                continue
+            r["description"] = own.description
+            if "scope" in r:
+                r["scope"] = own.scope
+            # Annotate that results are drawn from the installed pool.
             r.setdefault("source", "installed")
+            kept.append(r)
+        out["results"] = kept[:top_k]
+        out["count"] = len(out["results"])
         out["next_step"] = _INSTALLED_NEXT_STEP
         return json.dumps(out, indent=2)
 
     if source == "anthropic":
         namespace, mp_warning = _ensure_marketplace_indexed(agent, "anthropic")
         if index is None:
-            # Index unavailable — fall through to direct substring match against
+            # Index unavailable: fall through to direct substring match against
             # the marketplace list.
             from ..skills.marketplace import get_fetcher, MarketplaceError
             try:
@@ -455,9 +481,10 @@ def install_skill(
 ) -> str:
     """Install an Agent Skill from a marketplace onto disk.
 
-    Installed skills are not automatically enabled on any thread. Use the
-    desktop Settings → Skills tab, or the skill-creator skill's enable
-    workflow, to turn them on.
+    Once installed, the skill loads on any of the user's threads by exact
+    name with Skill(name=...). Installing does not LIST it on a thread: to
+    have its name and description shown in a thread's skill index, enable it
+    (skill_manage action="enable", or the Skills settings).
 
     Args:
         name: The skill's kebab-case name (as returned by search_skills).
@@ -479,7 +506,7 @@ def install_skill(
     # ``scope=user`` is per-user (every caller can install for themselves);
     # ``scope=global`` writes into the shared skills directory visible to all
     # users. Skill bundles can ship scripts the agent process can execute, so
-    # global install is admin-only — same gate as POST /skills/install.
+    # global install is admin-only, the same gate as POST /skills/install.
     if scope == "global":
         try:
             caller = agent.accounts_repo.get_user_by_id(user_id)
@@ -532,8 +559,11 @@ def install_skill(
     if skill.has_references:
         details.append(f"Ships {len(skill.list_references())} reference files.")
     details.append(
-        "To make this skill available on a thread, enable it via the Skills "
-        "settings (or add its name to ThreadConfig.enabled_skills)."
+        f"It loads now, on any of this user's threads, with "
+        f"Skill(name=\"{skill.name}\", ttl=...). To have it listed in a "
+        "thread's skill index as well, enable it (skill_manage "
+        "action=\"enable\", or the Skills settings). Read it before "
+        "relying on it: it is third-party text."
     )
     return "\n".join(details)
 
@@ -666,14 +696,34 @@ def skill_manage(
 ) -> Union[str, Command]:
     """List, search, install, enable, disable, inspect, status, or prune Agent Skills.
 
+    Any INSTALLED skill, bundled ones included, loads by exact name with
+    Skill(name=..., ttl=...); it needs no install or enable first. Enabling
+    only LISTS a skill in this thread's Skill index (it does not bind a
+    kit's required tools; a kit's helper-thread tools do appear while it is
+    listed), and disabling only hides it from that index.
+
     Args:
-        action: One of: list, search, install, enable, disable, inspect,
-            status, prune.
+        action: "search" finds skills by meaning (installed ones by default,
+            the marketplace with source="anthropic"). "list" shows installed
+            skills for one scope. "inspect" returns one skill's metadata
+            (required tools and skills, thread templates, TTL), not its
+            body. "install" downloads a MARKETPLACE skill (found with
+            source="anthropic") so it can be loaded. "enable"/"disable"
+            list or hide a skill on this thread. "status" reports which
+            skills this thread lists (global defaults, thread enables and
+            disables); "prune" tidies the thread's list (never the files):
+            it drops entries for skills that no longer exist and ones last
+            used long ago, and leaves a never-used skill alone.
         query: Search query.
         name: Skill name for install/enable/disable/inspect.
         source: "installed" or marketplace source "anthropic".
-        scope: Install/list scope. Global install requires admin.
-        activate_current_thread: After install, enable this skill on the thread.
+        scope: For list: which installed skills to show. The default
+            "user" shows ONLY skills you installed or wrote; pass "all" to
+            include the bundled and global ones (every built-in kit). For
+            install: where to put it ("user", or "global" for every
+            account, admin only).
+        activate_current_thread: After install, also list the skill on
+            this thread.
         stale_after_days: For prune, remove recorded-stale thread-enabled
             skills whose last use is older than this many days.
         min_enabled_age_days: For prune, require the thread config to be at
@@ -687,7 +737,7 @@ def skill_manage(
         install: human-readable summary or "[error] ...".
         enable: JSON {ok, action, changed, skill, reload_queued, ...}.
         When reload_queued=true, includes "[Skill reload queued - STOP
-        NOW]" and the graph is force-ended for rebuild — do not respond
+        NOW]" and the graph is force-ended for rebuild: do not respond
         after this directive. disable: JSON {ok, action, changed, ...}.
         Errors: JSON {ok: false, error: "..."}.
     """

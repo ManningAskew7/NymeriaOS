@@ -319,6 +319,30 @@ The condition model is shared with the lifecycle-hooks stack
 (`core/conditions.py`), so hook fire conditions and trigger conditions
 serialize identically.
 
+Conditions apply to webhook deliveries too (since 2026-11-27; before that
+`POST /triggers/fire/{id}` skipped them and every authenticated delivery
+fired). A delivery the conditions reject answers `200` with
+`{"status": "filtered"}`, runs no action, and spends neither the cooldown
+nor the fire count. The fields a webhook condition can name are the
+webhook source's template variables (`trigger_info(action="sources")`).
+
+Two validation rules on the agent surface, same date:
+`trigger_config(action="update")` validates a replacement `source_config`
+against the source (the config is replaced whole, so a partial one that drops
+a required field is refused instead of saved), and `http_poll` refuses a
+`fire_on` value outside the four it implements, and `fire_on: "contains"`
+with no `contains_text`, on create and update (both were stored and then
+never fired). In `trigger_info(action="sources")` a field the source
+validates is listed as `[one of: ...]`; any other option list reads
+`[common values: ...]`, because the source accepts more (a mail folder also
+takes a custom folder name).
+
+A webhook body that is valid JSON but not an object (a list, a string,
+`null`) carries no fields and fires like a non-JSON body; it used to answer
+500. In an action template a nested body key is written with brackets
+(`{commit[author]}`); a dotted placeholder leaves the whole template
+unfilled. Condition fields use the dotted form (`commit.author`).
+
 ## Creating Triggers
 
 ### Via REST API

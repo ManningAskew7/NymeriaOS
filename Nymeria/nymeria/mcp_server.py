@@ -1281,8 +1281,10 @@ async def nymeria_fire_trigger(
     so ``secret`` is optional for in-cluster regression use. External
     callers still need the per-trigger shared secret.
 
-    Returns ``{status, trigger_id, trigger_name, action_type}`` on success,
-    or the backend's error body for HTTP 429 cooldown / 404 not-found /
+    Returns ``{status, trigger_id, trigger_name, action_type}`` on success
+    (``status`` is ``"fired"``). A delivery that does not match the trigger's
+    conditions returns ``{status: "filtered", trigger_id, trigger_name,
+    detail}`` and fires nothing. Otherwise the backend's error body for HTTP 429 cooldown / 404 not-found /
     403 invalid-secret.
     """
     if not trigger_id:

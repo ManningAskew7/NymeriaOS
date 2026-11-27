@@ -72,10 +72,22 @@ class HTTPPollSource(BaseTriggerSource):
         },
         "fire_on": {
             "type": "string",
-            "description": "When to fire the trigger",
+            "description": (
+                "When to fire. change: the response body differs from the "
+                "previous poll (the WHOLE body is compared, so a page carrying "
+                "a timestamp or token changes on every poll). status_code: the "
+                "status is NOT expected_status. contains: the body contains "
+                "contains_text. always: every poll. The last three fire on "
+                "every poll (about every 30 seconds) for as long as they hold, "
+                "so pair them with cooldown_seconds"
+            ),
             "required": False,
             "default": "change",
             "enum": ["change", "status_code", "contains", "always"],
+            # validate_config refuses anything else, so the agent listing may
+            # call this a closed set ("one of"). An enum without this flag is
+            # a GUI option list and is listed as common values only.
+            "strict": True,
             "order": 4,
             "group": "Trigger Condition",
         },
@@ -177,6 +189,29 @@ class HTTPPollSource(BaseTriggerSource):
         ok, msg = super().validate_config(config)
         if not ok:
             return ok, msg
+        # check() has one branch per fire_on value and no fallback, so an
+        # unknown value was stored and the trigger then never fired. Refuse
+        # it here, naming the real choices. (Deliberately this field only:
+        # other sources' "enum" lists are GUI option lists, not the full set
+        # of values their check() accepts.)
+        fire_on = config.get("fire_on", "change")
+        allowed = self.config_schema["fire_on"]["enum"]
+        if fire_on not in allowed:
+            return False, (
+                f"fire_on must be one of {', '.join(allowed)}, got "
+                f"{fire_on!r}. To fire only when the body holds some text, "
+                f"use fire_on=\"contains\" and put the text in contains_text"
+            )
+        # Same failure one branch over: "contains" with nothing to look for
+        # is never true in check(), so it too was stored and never fired.
+        contains_text = config.get("contains_text")
+        if fire_on == "contains" and not (
+            isinstance(contains_text, str) and contains_text
+        ):
+            return False, (
+                'fire_on="contains" needs contains_text: the text to look for '
+                "in the response body. Without it the trigger can never fire"
+            )
         url = config.get("url", "")
         if url and not url.startswith(("http://", "https://")):
             return False, "URL must start with http:// or https://"

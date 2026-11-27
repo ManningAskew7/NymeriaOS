@@ -65,7 +65,7 @@ LEGACY_TOOL_RENAMES: Dict[str, Union[str, List[str]]] = {
 # skills_bundled/. Each is index-only until activated, so enabling them by
 # default costs only description chars per thread. This is the SINGLE SOURCE
 # OF TRUTH for the default set: the wizard's default-checked kit list and its
-# always-seeded guidance pair both derive from these constants
+# always-seeded guidance list both derive from these constants
 # (setup/family_catalog.py, setup/tool_seed.py), so widening the defaults is
 # one edit here. The kit list stays a deliberate literal, never derived from
 # the bundled dir: bundling a kit must never silently be a default-on
@@ -83,9 +83,16 @@ LEGACY_TOOL_RENAMES: Dict[str, Union[str, List[str]]] = {
 # multi-select never offers them; they are seeded unconditionally beside the
 # picked kits and are opted out later via Settings, not at init.
 DEFAULT_GLOBAL_GUIDANCE_SKILLS: List[str] = [
-    "self-improve",
     "nymeria-resources",
 ]
+
+# Bundled skills that used to ship and no longer exist. A profile from before
+# a retirement still lists the name; nothing loads it (unknown names are
+# skipped at every read), and no migration rewrites those profiles. What this
+# set is FOR: a reconfigure sorts a profile's list into kits, guidance and
+# "a skill the user installed", and without it a retired name lands in the
+# last bucket and is written back as an explicit pick forever.
+RETIRED_BUNDLED_SKILLS: frozenset[str] = frozenset({"self-improve"})
 
 # The curated default-on kit set (the wizard default-checks exactly these).
 DEFAULT_GLOBAL_KITS: List[str] = [
@@ -1183,7 +1190,7 @@ class UserProfileManager:
     def _default_global_skills_for(self, user_id: str) -> List[str]:
         """The default ``enabled_global_skills`` seeded for a freshly migrated profile.
 
-        Normally ``DEFAULT_GLOBAL_SKILLS`` (self-improve plus the focused kits). The
+        Normally ``DEFAULT_GLOBAL_SKILLS`` (the guidance skills plus the focused kits). The
         one exception is the bootstrap admin on a Docker single-container first boot:
         the host wizard cannot seed the container's volume, so it carried the user's
         init picks in `.env.docker`; when present they win here, reaching parity with
@@ -1204,8 +1211,8 @@ class UserProfileManager:
     ) -> UserProfile:
         """One-time migration: enable the bundled default capability kits.
 
-        ``DEFAULT_GLOBAL_SKILLS`` (the self-improve guidance skill plus the
-        focused capability kits) should be on by default, but through the same
+        ``DEFAULT_GLOBAL_SKILLS`` (the guidance skills plus the focused
+        capability kits) should be on by default, but through the same
         enabled_global_skills setting the frontend checkbox edits. The watermark
         prevents re-adding a kit after the user unticks the box. Because this is
         a single watermark, existing already-migrated profiles do not pick up

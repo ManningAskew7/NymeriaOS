@@ -625,7 +625,22 @@ def _resolve_spawn_tools(
     if not include_core_tools:
         # Funnel every core tool name into disabled_list so the graph builder
         # filters them out. Dedupe in case the caller also named some explicitly.
-        disabled_list = sorted({*(disabled_list), *(t.name for t in SEED_TOOLS)})
+        # reply_to_thread is the one exception: it is how the child ANSWERS a
+        # request (spawn_thread(prompt=...) and every callable invocation are
+        # requests), so stripping it produced a helper that could never reply
+        # and whose callers all timed out [NoReply]. A caller that names it in
+        # disabled_tools still gets it disabled, explicitly.
+        explicit = set(disabled_list)
+        from ..core.thread_requests import REPLY_TOOL_NAME
+
+        funnel = {t.name for t in SEED_TOOLS if t.name != REPLY_TOOL_NAME}
+        disabled_list = sorted(explicit | funnel)
+        if REPLY_TOOL_NAME not in explicit:
+            # Not disabling it is not the same as the child having it: the
+            # tool reaches a thread through the owner's default tools, and a
+            # profile from before it became a default does not list it. Name
+            # it on the child so "keeps reply_to_thread" is true for everyone.
+            enabled_set.add(REPLY_TOOL_NAME)
 
     return enabled_set, disabled_list, tool_resolution_records, warnings, None
 
@@ -706,9 +721,23 @@ def _build_spawn_preamble(
             rendered += f", +{len(tool_resolution_records) - len(head)} more"
         preamble_lines.append(f"[Resolved tools]: {rendered}")
     if not include_core_tools:
+        from ..core.thread_requests import REPLY_TOOL_NAME
+
+        # The reply tool is named on the child by the funnel; it is reported
+        # in this line, not as one of the caller's optional picks.
+        enabled_tools = [t for t in (enabled_tools or []) if t != REPLY_TOOL_NAME]
+        if REPLY_TOOL_NAME in (disabled_tools or []):
+            reply_part = (
+                f"{REPLY_TOOL_NAME} is disabled too (you named it in "
+                "disabled_tools), so this child cannot answer a request. It "
+                "has"
+            )
+        else:
+            reply_part = f"The child keeps {REPLY_TOOL_NAME},"
         preamble_lines.append(
-            "Core tools: disabled (include_core_tools=False; child gets only "
-            "the explicitly resolved/selected tools)."
+            "Core tools: disabled (include_core_tools=False). "
+            f"{reply_part} the tools listed here, and the user's non-core "
+            "default tools (name those in disabled_tools to drop them)."
         )
     if enabled_tools:
         preamble_lines.append(
@@ -763,32 +792,39 @@ def spawn_thread(
 
       action="create" (default): Create a new thread. It appears in the
           desktop sidebar inside a "Spawned by Nymeria" folder. By default
-          the thread is CALLABLE; it's registered as a global tool so any
-          thread (including its parent) can invoke it by calling the
-          auto-generated tool name. Set make_callable=False to opt out.
-          If the spawning thread belongs to a callable team, the child
-          inherits that team (teams are isolated bubbles in both
-          directions) unless team= overrides.
+          the thread is CALLABLE: it becomes a tool, under the
+          auto-generated name in the result, for the user's threads in the
+          same callable team. Teams are isolated bubbles in both
+          directions: a teamed thread sees only same-team callables, an
+          unteamed thread only unteamed ones. The child inherits the
+          spawning thread's team unless team= overrides, so by default its
+          parent can call it; a child spawned into a different team (or
+          "none" from a teamed parent) cannot be called by its parent
+          afterwards, though the reply to a prompt= sent at spawn still
+          arrives. Set make_callable=False to opt out.
 
       action="delete": Remove a previously-spawned thread. Only the thread
           that originally spawned it can delete it. Cleans up metadata,
-          config, checkpoints, notepad, and (if callable) unregisters
-          the tool globally.
+          config, checkpoints, notepad, and (if callable) removes its
+          tool from every thread that had it.
 
     Args (create mode):
         title: Required for create. User-visible thread title shown in the
             sidebar. Truncated to 80 chars.
         instructions: Extra system-prompt instructions APPENDED to the
             default personality (soul.md). Max 5000 chars. Cannot replace
-            the base personality. Also used as the callable tool's
-            description if provided.
+            the base personality. Its first 500 chars also become the
+            callable tool's DESCRIPTION, which is all a calling thread sees
+            when deciding to use it: open with what the helper does and
+            what to send it.
         tool_queries: Free-text intents (e.g. ["research", "browser
             automation"]). Each query is resolved via the semantic tool
             search index and the top matches are merged into enabled_tools.
             Faster than enumerating exact tool names. Mix freely with
-            optional_tools/tool_categories. Returns 0 results silently if
-            the search index is unavailable; check the [Resolved tools]
-            line in the response to see what landed.
+            optional_tools/tool_categories. A query that lands nothing
+            (no match, or the search index is unavailable) is named in a
+            [Warning] line; check the [Resolved tools] line in the response
+            to see what landed.
         tool_query_top_k: Max matches kept per query before deduping across
             queries. Default 8. Increase for broader nets, decrease for
             tighter focus.
@@ -800,16 +836,23 @@ def spawn_thread(
         tool_categories: Category names (e.g. ["email", "browser"]) to
             bulk-enable every optional tool in that category. Merged with
             optional_tools and tool_queries results.
-        disabled_tools: CORE tool names to EXCLUDE for this child (e.g.
-            ["bash_execute"] for a sandboxed child).
-        include_core_tools: If True (default), the child inherits all core
-            tools (SEED_TOOLS). Set False to give the child only the tools
-            resolved by tool_queries/optional_tools/tool_categories (plus
-            its callable invoker if make_callable). Useful for tight,
-            focused sub-agents that should not have memory writes,
-            sub-spawning, file IO, etc.
-        make_callable: If True (default), the new thread becomes a globally
-            callable tool. The tool's name is auto-derived from the title
+        disabled_tools: Tool names to EXCLUDE for this child, core or not
+            (e.g. ["bash_execute"] for a sandboxed child). A disabled name
+            wins over every way of adding it.
+        include_core_tools: If True (default), the child gets every core
+            tool (shell, files, memory, TODOs, spawning, and so on). Set
+            False to strip them all except reply_to_thread, which the child
+            needs to answer you. The tools you add through tool_queries/
+            optional_tools/tool_categories still apply, and so do the
+            user's non-core default tools (web search and fetch, typically):
+            name those in disabled_tools to drop them too. Tools are only
+            ever ADDED on top of the defaults, so this flag and
+            disabled_tools are the only ways to narrow a child. Useful for
+            a tight sub-agent that should not write memory, spawn, or touch
+            files.
+        make_callable: If True (default), the new thread becomes a callable
+            tool (see above for who sees it). The tool's name is auto-derived
+            from the title
             with a random suffix (e.g. 'spawned_research_a3f21c9d') and
             printed in the response so you can invoke it later. Set False
             if this thread should be single-use.
@@ -825,11 +868,14 @@ def spawn_thread(
             the spawn is refused before anything is created; spawn with "main"
             instead.
         kit: Optional skill or Skill Kit name to activate on the new
-            thread (e.g. "web-research"). The skill is added to the
+            thread (e.g. "browser-control"). The skill is added to the
             child's enabled_skills; if it is a Skill Kit, its
-            required_tools are also bound with the kit's declared TTL.
-            An unknown kit name or a failed tool binding aborts the
-            spawn (no half-configured thread is left behind).
+            required_tools are also bound for the kit's declared TTL
+            ONLY (2h for most kits). After that the child still lists the
+            kit and can re-activate it, but no longer holds its tools: for
+            a standing helper, also name the tools it must always have in
+            optional_tools, which binds them permanently. An unknown kit
+            name or a failed tool binding aborts the spawn.
         team: Callable-team override for the new thread. Omit to inherit
             the spawning thread's team (the default). Pass "none" (or "")
             to spawn an unteamed child from a teamed parent, or a team id
@@ -855,10 +901,11 @@ def spawn_thread(
             branch_thread(); the new thread starts with the parent's full
             conversation context, then your overrides are layered on top.
         ttl_hours: Optional thread lifetime. None (default) = permanent.
-            Any positive integer marks the thread temporary; the worker
-            ticker deletes it after that many hours without activity
-            (no callable invocations and no own turns). Activity is
-            refreshed automatically on each turn and each callable invoke.
+            Any positive integer marks the thread temporary; a periodic
+            sweep (about every 30 minutes) deletes it once it has gone
+            that many hours without activity (no callable invocations and
+            no own turns). Activity is refreshed automatically on each turn
+            and each callable invoke.
         lifetime: Deprecated compatibility alias. Use ttl_hours instead.
             If set to "temporary" and ttl_hours is omitted, uses
             idle_timeout_hours or the default 24-hour idle TTL.
@@ -882,7 +929,8 @@ def spawn_thread(
 
     Limits (create):
         - Spawn depth capped at 3 by default (NYMERIA_MAX_SPAWN_DEPTH env).
-        - 10 spawns per parent per hour (NYMERIA_MAX_SPAWNS_PER_HOUR).
+        - 10 spawns per parent per hour (NYMERIA_MAX_SPAWNS_PER_HOUR); a
+          spawn refused later (bad tool, unknown kit) still uses one.
         - instructions max 5000 chars; title truncated to 80 chars.
         - ttl_hours must be >= 1 when set.
     """
@@ -921,6 +969,25 @@ def spawn_thread(
     # === Create action ===
     if not title or not title.strip():
         return "[Error]: title is required when action='create' and cannot be empty."
+    # Checked here for BOTH modes, before anything is created or a spawn slot
+    # is spent. Fresh mode would catch it when it builds the ThreadConfig, but
+    # branched mode copies the parent's config without validating, saved the
+    # over-long value, and the child's whole config was then quarantined as
+    # unloadable on its next read.
+    # No fallback number on purpose: if the field ever loses its limit this
+    # raises (and a test fails) instead of enforcing a made-up one.
+    max_instructions = next(
+        m.max_length
+        for m in ThreadConfig.model_fields["instructions"].metadata
+        if hasattr(m, "max_length")
+    )
+    if instructions and len(instructions.strip()) > max_instructions:
+        return (
+            f"[Error]: instructions is {len(instructions.strip())} characters; the "
+            f"limit is {max_instructions}. Shorten it: keep the standing role "
+            "here and send task detail in the request, or put long procedure "
+            "in a skill the helper loads."
+        )
     title = title.strip()[:80]
 
     # Resolve the kit BEFORE creating anything, so a typo'd name fails fast
@@ -936,8 +1003,9 @@ def spawn_thread(
             return f"[Error]: Skill lookup failed for kit '{kit.strip()}': {e}"
         if kit_skill is None:
             return (
-                f"[Error]: Kit '{kit.strip()}' not found. Use "
-                "skill_search to discover available skills and kits."
+                f"[Error]: Kit '{kit.strip()}' not found. Find installed "
+                'skills and kits with skill_manage(action="search") '
+                "(skill-management kit)."
             )
 
     # Backlog #97 + #100 phase 2: children join the spawning thread's

@@ -1450,12 +1450,14 @@ CATALOG_TOOLS = {t.name: t for g in all_tool_groups() for t in g.tools}
 # capability kits (tool-management, skill-management, mcp-management). They are
 # force-stripped from profile default_thread_tools on every sync so they never
 # linger as always-on. The credential-management kit (auth_inspect,
-# auth_cleanup, auth_bindings, request_credential) is bundled and default-on the
-# same way, but its tools are intentionally NOT in this set: they are plain
-# opt-in catalog tools that are not force-stripped (matching how personality_set
-# was demoted), so an existing profile that had them seeded keeps them across a
-# normal restart. (A demotion is still picked up by the diff-based reload_all
-# path, which is fine: the default-on kit rebinds them on demand.)
+# auth_cleanup, auth_bindings, auth_test, auth_write, request_credential and
+# the three chrome_*_login handoff tools) is bundled and default-on the same
+# way, but its tools are intentionally NOT in this set: they are plain opt-in
+# catalog tools that are not force-stripped (matching how personality_set was
+# demoted), so an existing profile that had the once-seeded four (auth_inspect,
+# auth_cleanup, auth_bindings, request_credential) keeps them across a normal
+# restart. (A demotion is still picked up by the diff-based reload_all path,
+# which is fine: the default-on kit rebinds them on demand.)
 CAPABILITY_EXPANSION_TOOL_NAMES = frozenset(
     t.name
     for t in (

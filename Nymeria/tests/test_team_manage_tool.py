@@ -148,6 +148,38 @@ def test_add_thread_by_callable_name_fans_out(agent, published):
     assert agent.invalidated == []
 
 
+def test_current_names_the_calling_thread(agent):
+    """A thread is never told its own id, and "put the coordinator in the
+    team it coordinates" is the restructure the kit teaches."""
+    team_manage.invoke({"action": "create", "name": "Crew"}, config=_cfg())
+
+    out = team_manage.invoke(
+        {"action": "add_thread", "team": "Crew", "thread": "current"},
+        config=_cfg(thread_id="t-b"),
+    )
+
+    assert out.startswith("[Success]: Thread t-b joined team 'Crew'"), out
+    assert agent.thread_config_manager.get_config("t-b").callable_team_id
+    assert agent.thread_config_manager.get_config("t-main") is None
+
+    out = team_manage.invoke(
+        {"action": "remove_thread", "team": "Crew", "thread": " Current "},
+        config=_cfg(thread_id="t-b"),
+    )
+    assert out.startswith("[Success]"), out
+    assert not agent.thread_config_manager.get_config("t-b").callable_team_id
+
+
+def test_create_leaves_the_calling_thread_outside_the_team(agent):
+    """Pins what the description tells the model: create adds nobody."""
+    team_manage.invoke({"action": "create", "name": "Crew"}, config=_cfg(thread_id="t-main"))
+    shown = team_manage.invoke({"action": "show", "team": "Crew"}, config=_cfg(thread_id="t-main"))
+    assert "Members (0):" in shown
+    main = agent.thread_config_manager.get_config("t-main")
+    assert main is None or not main.callable_team_id
+    assert 'thread="current"' in (team_manage.description or "")
+
+
 def test_remove_thread_and_non_member_info(agent):
     _run({"action": "create", "name": "Ops"})
     _run({"action": "add_thread", "team": "Ops", "thread": "t-a"})

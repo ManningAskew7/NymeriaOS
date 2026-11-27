@@ -433,6 +433,10 @@ def test_the_description_states_the_request_contract(helper_tool):
     assert "wait_seconds" in text and "wait_for_reply" in text
     assert "Nothing the thread says outside reply_to_thread is delivered to you" in text
     assert sorted(helper_tool.args) == ["if_busy", "scheduled_for", "task", "wait_seconds"]
+    # The argument docs ride in the description itself: the function's
+    # docstring is replaced, so an Args block written there reaches no model.
+    for arg in helper_tool.args:
+        assert f"\n    {arg}: " in text, arg
     assert "mode" not in helper_tool.description
 
 

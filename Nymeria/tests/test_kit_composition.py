@@ -997,6 +997,9 @@ def test_compute_tool_superset_includes_installed_templates(tmp_path: Path):
     assert "research_helper" in names
     template_tool = next(t for t in tools if t.name == "research_helper")
     assert "Skill Kit 'template-kit'" in template_tool.description
+    # Its argument docs are in the description (the docstring is replaced).
+    for arg in template_tool.args:
+        assert f"\n    {arg}: " in template_tool.description, arg
 
 
 def test_skills_fingerprint_folds_template_edits(tmp_path: Path):

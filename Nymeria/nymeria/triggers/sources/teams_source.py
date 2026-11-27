@@ -50,11 +50,11 @@ class TeamsSource(BaseTriggerSource):
         "account_id": {
             "type": "string",
             "description": (
-                "Microsoft account ID (from auth_inspect view=oauth_accounts); the only "
-                "connected account if omitted, required when several are connected"
+                "Microsoft account ID (from auth_inspect view=oauth_accounts). "
+                "Name it: a trigger saved without one never polls"
             ),
             "required": False,
-            "placeholder": "Leave empty when one account is connected",
+            "placeholder": "e.g. name_at_example_com",
             "group": "Authentication",
             "order": 1,
         },

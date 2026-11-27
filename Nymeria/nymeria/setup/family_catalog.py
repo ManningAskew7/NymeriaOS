@@ -218,8 +218,8 @@ def default_checked_skill_kits() -> list[str]:
     install. The set stays decoupled from the offered set
     (``skill_kit_choices``): newly bundled kits are offered, not
     auto-checked, and widening the defaults is a deliberate edit to the
-    backend constant. Guidance skills (``self-improve``,
-    ``nymeria-resources``) are not kits and are added separately by finalize
+    backend constant. Guidance skills (``nymeria-resources``) are not kits
+    and are added separately by finalize
     seeding. Import is function-local to keep the setup package import-light.
     """
     from ..core.user_profile import DEFAULT_GLOBAL_KITS

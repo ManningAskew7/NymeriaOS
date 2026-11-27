@@ -1,7 +1,6 @@
 ---
 name: regression-noop
 description: Plain (non-Kit) skill fixture used by the agent prompt regression suite to verify /skill dispatch and ToolMessage delivery. Has no required_tools, so activating it is a pure markdown-disclosure path with no tool binding side effects. Safe to ignore in production use.
-allowed-tools: Read
 ---
 
 # Regression Noop Skill

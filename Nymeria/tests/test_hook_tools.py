@@ -328,8 +328,137 @@ def test_detail(store):
 def test_test_renders_template(store):
     h = store.add_hook("u1", name="n", event="post_tool_use", text="ran {tool_name}")
     out = _invoke(hook_tools.hook_info, {"action": "test", "hook_id": h.id}, _cfg())
-    # Sample tool_name is "Edit" in the tool's sample var map.
-    assert "ran Edit" in out
+    # The sample tool name is a real Nymeria tool, since matchers and
+    # conditions are written against real names.
+    assert "ran file_edit" in out
+
+
+def test_dry_run_fills_every_placeholder_a_live_event_can_carry(store):
+    """A valid placeholder that the dry run left unfilled looked exactly like
+    a typo. The sample map has to cover the live variable set, so only a
+    misspelled name survives the render as typed."""
+    from nymeria.core.hooks.actions import _template_vars
+    from nymeria.core.hooks.base import HookContext, HookEvent
+
+    live = set(
+        _template_vars(
+            HookContext(
+                event=HookEvent.POST_TOOL_USE, thread_id="t1", user_id="u1", is_autonomous=False
+            )
+        )
+    )
+    assert live <= set(hook_tools._SAMPLE_VARS), sorted(live - set(hook_tools._SAMPLE_VARS))
+
+    h = store.add_hook(
+        "u1",
+        name="n",
+        event="post_tool_use",
+        text="{context_pct_of_trigger}% after /{command_display} {not_a_field}",
+    )
+    out = _invoke(hook_tools.hook_info, {"action": "test", "hook_id": h.id}, _cfg())
+    assert "85.0% after /tools-list {not_a_field}" in out
+
+
+@pytest.mark.parametrize(
+    "action, event, params, key",
+    [
+        ("webhook", "done", {"url": "https://example.com/hook"}, "text"),
+        (
+            "require_approval",
+            "pre_tool_use",
+            {"conditions": [{"field": "command", "operator": "contains", "value": "rm"}]},
+            "prompt",
+        ),
+    ],
+)
+def test_create_keeps_the_text_when_params_are_also_given(store, action, event, params, key):
+    """A webhook needs params for its url and an approval hook for its
+    conditions, so text and params arrive together. The text used to be
+    dropped without a word: an empty webhook body, a default approval prompt."""
+    out = _invoke(
+        hook_tools.hook_config,
+        {
+            "action": "create",
+            "name": "n",
+            "event": event,
+            "hook_action": action,
+            "text": "say this",
+            "params": params,
+            "matcher": "bash_execute" if event == "pre_tool_use" else None,
+        },
+        _cfg(),
+    )
+    assert out.startswith("[Success]"), out
+    (hook,) = [h for h in store.get_hooks("u1") if h.created_by == "agent"]
+    logic = hook.logic.model_dump()
+    assert logic[key] == "say this"
+    for name, value in params.items():
+        assert logic[name] == value or name == "conditions"
+    if "conditions" in params:
+        assert [c["value"] for c in logic["conditions"]] == ["rm"]
+
+
+def test_create_lets_a_text_inside_params_win_over_the_flat_text(store):
+    out = _invoke(
+        hook_tools.hook_config,
+        {
+            "action": "create",
+            "name": "n",
+            "event": "done",
+            "hook_action": "webhook",
+            "text": "flat",
+            "params": {"url": "https://example.com/hook", "text": "inside"},
+        },
+        _cfg(),
+    )
+    assert out.startswith("[Success]"), out
+    (hook,) = [h for h in store.get_hooks("u1") if h.created_by == "agent"]
+    assert hook.logic.model_dump()["text"] == "inside"
+
+
+def test_update_resolves_text_against_params_the_way_create_does(store):
+    """One precedence on both verbs: a text key inside params wins, and a
+    flat text fills in when params carries none."""
+    out = _invoke(
+        hook_tools.hook_config,
+        {
+            "action": "create",
+            "name": "n",
+            "event": "done",
+            "hook_action": "webhook",
+            "params": {"url": "https://example.com/hook", "text": "first"},
+        },
+        _cfg(),
+    )
+    assert out.startswith("[Success]"), out
+    (hook,) = [h for h in store.get_hooks("u1") if h.created_by == "agent"]
+
+    out = _invoke(
+        hook_tools.hook_config,
+        {
+            "action": "update",
+            "hook_id": hook.id,
+            "text": "flat",
+            "params": {"url": "https://example.com/hook", "text": "inside"},
+        },
+        _cfg(),
+    )
+    assert out.startswith("[Success]"), out
+    assert store.get_hook("u1", hook.id).logic.model_dump()["text"] == "inside"
+
+    out = _invoke(
+        hook_tools.hook_config,
+        {
+            "action": "update",
+            "hook_id": hook.id,
+            "text": "flat",
+            "params": {"url": "https://example.com/v2"},
+        },
+        _cfg(),
+    )
+    assert out.startswith("[Success]"), out
+    logic = store.get_hook("u1", hook.id).logic.model_dump()
+    assert logic["text"] == "flat" and logic["url"] == "https://example.com/v2"
 
 
 def test_detail_missing_hook(store):

@@ -15,7 +15,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
 from .registry import ToolGroup, register_tool_group
-from .utils import current_agent, get_user_id
+from .utils import current_agent, get_thread_id, get_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -72,15 +72,22 @@ def team_manage(
     thread's next turn. Actions via the `action` parameter:
 
       action="list": All your teams with member counts.
-      action="show": One team in detail (members, description, memory keys).
-      action="create": Create a team (empty; add members with add_thread).
+      action="show": One team in detail (members, description, and how many
+          team-memory entries it holds).
+      action="create": Create a team. It starts EMPTY: the thread you call
+          this from is not added, so a thread meant to call the team's
+          helpers must be added too (add_thread with thread="current").
       action="rename": Rename a team. O(1); members are untouched.
-      action="describe": Set or clear (empty string) a team's description.
+      action="describe": Set a team's description; an empty or omitted
+          description clears it.
       action="add_thread": Move a thread into the team (leaving any
-          previous team).
+          previous team). It can then call, and be called by, only that
+          team's callable threads.
       action="remove_thread": Remove a thread from the team (it becomes
           unteamed).
-      action="delete": Delete the team; its members become unteamed.
+      action="delete": Delete the team; its members become unteamed and
+          the team's shared memory is destroyed with it. Say so to the user
+          before deleting a team that has memory entries.
 
     Args:
         action: One of list, show, create, rename, describe, add_thread,
@@ -89,10 +96,11 @@ def team_manage(
             action except list and create.
         name: New team display name. Required for create and rename.
             Max 120 chars; names are unique per user (case-insensitive).
-        description: Optional free-text description (max 2000 chars). Used
-            by create and describe; empty string clears it.
-        thread: Thread reference (thread id or callable thread name) you
-            own. Required for add_thread and remove_thread.
+        description: Optional free-text description (longer than 2000
+            chars is cut). Used by create and describe.
+        thread: Thread reference you own: a thread id, a callable thread
+            name, or "current" for the thread you are calling from.
+            Required for add_thread and remove_thread.
 
     Returns:
         Human-readable result lines; errors start with "[Error]:" and name
@@ -230,7 +238,14 @@ def team_manage(
                 f"[Error]: {action_key} requires thread= "
                 "(a thread id or callable thread name you own)."
             )
-        tc, error = _resolve_member_thread(agent, user_id, thread or "")
+        thread_ref = (thread or "").strip()
+        if thread_ref.lower() == "current":
+            # The calling thread has no way to learn its own id, and the
+            # commonest restructure is "put me in the team I coordinate".
+            thread_ref = get_thread_id(config) or ""
+            if not thread_ref:
+                return '[Error]: thread="current" needs a thread to run in.'
+        tc, error = _resolve_member_thread(agent, user_id, thread_ref)
         if error or tc is None:
             return error or f"[Error]: Could not resolve thread '{thread}'."
         current_team_id = getattr(tc, "callable_team_id", None) or None

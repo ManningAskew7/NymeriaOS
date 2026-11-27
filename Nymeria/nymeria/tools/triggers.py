@@ -7,11 +7,12 @@ from .registry import ToolGroup, register_tool_group
 
 import json
 import logging
-from typing import Annotated, Any, List, Literal, Optional, cast
+from typing import Annotated, Any, List, Literal, Optional, cast, get_args
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
+from ..core.conditions import ConditionOperator
 from ..core.time_utils import utc_now
 from ..core.trigger_manager import (
     TriggerAction,
@@ -55,6 +56,48 @@ def _parse_conditions(conditions: list) -> List[TriggerCondition]:
         )
         for c in conditions
     ]
+
+
+# Built from the type the validator uses, so the list an error message
+# offers cannot drift from the operators that are accepted.
+_CONDITION_SHAPE_HINT = (
+    'Each condition is {"field": "<event field>", "operator": "<one of '
+    f"{', '.join(get_args(ConditionOperator))}"
+    '>", "value": "<a string, numbers included>"}.'
+)
+
+
+_ACTION_TYPES = ("agent_prompt", "notify", "create_todo", "run_workflow")
+
+
+def _action_config_error(action_type: str, action_config: dict) -> Optional[str]:
+    """Why ``action_config`` cannot serve ``action_type``, or None.
+
+    One check for create AND update: an update that swaps the action type
+    while keeping the old config used to be saved unchecked, so a trigger
+    switched to ``notify`` fired a placeholder message from then on.
+    """
+    if action_type not in _ACTION_TYPES:
+        # Otherwise the model sees a raw pydantic validation dump.
+        return (
+            f"action_type must be one of {', '.join(_ACTION_TYPES)}, got "
+            f"{action_type!r}."
+        )
+    if (
+        action_type == "agent_prompt"
+        and not action_config.get("prompt_template")
+        and not action_config.get("prompt")
+    ):
+        return "agent_prompt requires 'prompt_template' in action_config."
+    if action_type == "notify" and not action_config.get("message_template"):
+        return "notify requires 'message_template' in action_config."
+    if action_type == "create_todo":
+        todo_error = create_todo_config_error(action_config)
+        if todo_error:
+            return f"{todo_error}."
+    if action_type == "run_workflow":
+        return _run_workflow_action_error(action_config)
+    return None
 
 
 def _run_workflow_action_error(action_config: dict) -> Optional[str]:
@@ -162,26 +205,19 @@ def _trigger_create(
         return f"[Error]: Invalid source config for '{source_type}': {msg}"
 
     # Validate action config
-    if action_type == "agent_prompt" and not action_config.get("prompt_template") and not action_config.get("prompt"):
-        return "[Error]: agent_prompt requires 'prompt_template' in action_config."
-    if action_type == "notify" and not action_config.get("message_template"):
-        return "[Error]: notify requires 'message_template' in action_config."
-    if action_type == "create_todo":
-        todo_error = create_todo_config_error(action_config)
-        if todo_error:
-            return f"[Error]: {todo_error}."
-    if action_type == "run_workflow":
-        binding_error = _run_workflow_action_error(action_config)
-        if binding_error:
-            return f"[Error]: {binding_error}"
+    action_error = _action_config_error(action_type, action_config)
+    if action_error:
+        return f"[Error]: {action_error}"
 
     # Parse conditions
     condition_objects = None
     if conditions:
         try:
             condition_objects = _parse_conditions(conditions)
-        except (KeyError, TypeError) as e:
-            return f"[Error]: Invalid conditions format: {e}. Each condition needs at least 'field'."
+        except (KeyError, TypeError, ValueError) as e:
+            # ValueError covers pydantic's ValidationError: an operator outside
+            # the set, or a value that is not a string.
+            return f"[Error]: Invalid conditions: {e}. {_CONDITION_SHAPE_HINT}"
 
     action = TriggerAction(
         type=cast(
@@ -350,8 +386,8 @@ def _trigger_update(
     if conditions is not None:
         try:
             kwargs["conditions"] = _parse_conditions(conditions) if conditions else []
-        except (KeyError, TypeError) as e:
-            return f"[Error]: Invalid conditions format: {e}."
+        except (KeyError, TypeError, ValueError) as e:
+            return f"[Error]: Invalid conditions: {e}. {_CONDITION_SHAPE_HINT}"
 
     if action_type is not None or action_config is not None:
         existing = manager.get_trigger(user_id, trigger_id)
@@ -359,16 +395,16 @@ def _trigger_update(
             return f"[Error]: Trigger '{trigger_id}' not found."
         new_type = action_type or existing.action.type
         new_config = action_config if action_config is not None else existing.action.config
-        if new_type == "run_workflow":
-            binding_error = _run_workflow_action_error(new_config)
-            if binding_error:
-                return f"[Error]: {binding_error}"
-        if new_type == "create_todo":
-            # The create path checks this; an update swapping the action in
-            # must too, or the fire falls back to a placeholder task (#411).
-            todo_error = create_todo_config_error(new_config)
-            if todo_error:
-                return f"[Error]: {todo_error}."
+        # The create path checks this; an update swapping the action in must
+        # too, or the fire falls back to a placeholder (#411 for create_todo).
+        action_error = _action_config_error(new_type, new_config)
+        if action_error:
+            hint = (
+                " action_config replaces the whole stored config, and changing "
+                "action_type does not carry the old config over: send the "
+                "complete action_config for the new type."
+            )
+            return f"[Error]: {action_error}{hint}"
         kwargs["action"] = TriggerAction(
             type=cast(
                 Literal["agent_prompt", "notify", "create_todo", "run_workflow"],
@@ -386,7 +422,11 @@ def _trigger_update(
     # itself happens inside update_trigger.
     kept_secrets: list[str] = []
     if isinstance(kwargs.get("source_config"), dict):
-        from ..triggers.sources import unchanged_secret_keys
+        from ..triggers.sources import (
+            get_source,
+            restore_unchanged_secrets,
+            unchanged_secret_keys,
+        )
 
         existing = manager.get_trigger(user_id, trigger_id)
         if existing is not None:
@@ -395,6 +435,28 @@ def _trigger_update(
                 kwargs["source_config"],
                 existing.source_config,
             )
+            # source_config REPLACES the stored dict, so validate the whole
+            # incoming config as create does (and as the REST PATCH does):
+            # an update that drops a required field, or sets a value the
+            # source does not accept, is refused rather than stored. Secrets
+            # echoed as their fingerprint are put back first so the source
+            # validates the real value.
+            source = get_source(existing.source_type)
+            if source is not None:
+                ok, msg = source.validate_config(
+                    restore_unchanged_secrets(
+                        existing.source_type,
+                        kwargs["source_config"],
+                        existing.source_config,
+                    )
+                )
+                if not ok:
+                    return (
+                        f"[Error]: Invalid source config for "
+                        f"'{existing.source_type}': {msg}. source_config "
+                        f"replaces the whole stored config, so send every "
+                        f"field the trigger needs, not only the changed one."
+                    )
 
     ok = manager.update_trigger(user_id, trigger_id, **kwargs)
     if ok:
@@ -766,8 +828,19 @@ def _trigger_sources_info() -> str:
             for field_name, field_def in source.config_schema.items():
                 req = " (required)" if field_def.get("required") else ""
                 default = f" [default: {field_def.get('default')}]" if "default" in field_def else ""
+                allowed = field_def.get("enum")
+                # "one of" only where the source refuses other values. The
+                # rest are the GUI's option lists: a mail folder also takes a
+                # custom folder name, so calling that a closed set would have
+                # the agent refuse a request the source supports.
+                label = "one of" if field_def.get("strict") else "common values"
+                choices = (
+                    f" [{label}: {', '.join(str(v) for v in allowed)}]"
+                    if allowed
+                    else ""
+                )
                 desc = field_def.get("description", "")
-                lines.append(f"    - {field_name}{req}: {desc}{default}")
+                lines.append(f"    - {field_name}{req}: {desc}{choices}{default}")
         lines.append("")
     return "\n".join(lines)
 
@@ -789,36 +862,78 @@ def trigger_config(
 ) -> str:
     """Create, update, delete, or resume event triggers.
 
+    A trigger reacts to an EXTERNAL event (a webhook delivery, a feed item,
+    a polled URL, a chat or mail message). There is no clock or schedule
+    source: for "every morning" or "in two hours" use nym_todo with
+    scheduled_for and recurrence, not a trigger.
+
     Use action="create" for a new trigger, action="update" to change one,
-    action="delete" to remove one (a thread it made for itself goes with it),
-    and action="resume" to restart one that was auto-paused after repeated
-    failures. Failed events are kept and retried; action="discard_failed"
-    drops them. Triggers auto-bind
-    to the current thread. trigger_info(action="sources") lists each source's
-    config fields and template variables.
+    action="delete" to remove one (a thread it made for itself goes with it,
+    along with the TODOs on that thread), and action="resume" to restart one
+    that was auto-paused after repeated failures (it also clears a failing
+    health state, so polling returns to full rate at once). Failed events
+    are kept and retried; action="discard_failed" drops them.
+    trigger_info(action="sources") lists each source's config fields and
+    template variables; call it before create. The source type cannot be
+    changed by update: delete and create again.
+
+    A trigger binds to the thread it is created from, and that is where its
+    prompt or TODO lands; there is no thread argument. Created from the
+    default thread it gets a new thread of its own (the result names it). To
+    aim one at a particular conversation, create it from that conversation.
 
     A trigger whose action keeps failing is auto-paused: it stops polling
     and stops firing, while its enabled flag stays as the user left it. So
     "enabled" alone does not mean a trigger is running; check the paused
     state in trigger_info(action="list"). Fix the failure BEFORE resuming,
-    or it pauses again.
+    or it pauses again. One gap: a WEBHOOK trigger with an agent_prompt
+    action is outside this machinery. Its failed turns are not counted, not
+    retried and never pause it, and its history row says success even when
+    the turn it started ended in an error, so for that pairing check the
+    thread itself.
 
     Args:
         action: "create", "update", "delete", "resume", or "discard_failed".
         trigger_id: Required for update/delete/resume/discard_failed.
         name: Trigger display name.
         source_type: Event source type for create, such as "webhook".
-        action_type: "agent_prompt", "notify", or "create_todo".
-        action_config: Action config dict. agent_prompt: {"prompt_template":
-            "..."}. notify: {"message_template": "...", "platform": "auto"}.
+        action_type: "agent_prompt" (a prompt to this thread's agent),
+            "notify" (a message to the user, no LLM), "create_todo" (no LLM),
+            or "run_workflow" (run a published workflow tool, no LLM).
+        action_config: Action config dict. On update it REPLACES the whole
+            stored config, and a changed action_type needs its own complete
+            config in the same call. Templates take {variable} placeholders
+            from the event: the source's template variables, and for a
+            webhook the top-level keys of the JSON body it was sent.
+            agent_prompt: {"prompt_template": "..."}. notify:
+            {"message_template": "...", "profile": "<notification profile>"},
+            profile optional (the default profile when omitted).
             create_todo: {"task_template": "...", "scheduled_for": "...",
             "notes_template": "..."}, last two optional; filed on the
             trigger's bound thread. scheduled_for "1h" counts from each
             fire, an absolute time is one wake for all; omit it for a
-            plain unscheduled TODO.
-        source_config: Source-specific config dict.
-        cooldown_seconds: Minimum seconds between firings.
-        conditions: Filter conditions; [] clears them on update.
+            plain unscheduled TODO. run_workflow: {"workflow_id": "...",
+            "params": {...}}; the workflow must be approved, the raw event
+            is passed as its 'event' parameter when it declares one, and
+            the fire delivers nothing by itself (the workflow must notify).
+        source_config: Source-specific config dict. A webhook needs
+            {"secret": "..."}; its result gives a relative URL that the
+            sender must prefix with this server's public address and
+            complete with that secret. On update this REPLACES the whole
+            stored config, so send every field, not only the changed one
+            (a secret shown as a fingerprint may be sent back as is).
+        cooldown_seconds: Minimum seconds between firings. A polled source
+            is simply not checked until it ends (events wait, they are not
+            lost); a webhook delivery inside it is refused with HTTP 429.
+        conditions: Filters, all of which must match the event (AND). Each
+            is {"field": "...", "operator": "...", "value": "..."} plus
+            optional "case_sensitive" (default false). field is an event
+            key, dotted for nested data ("commit.author"). operator is one
+            of equals, not_equals, contains (the default), starts_with,
+            matches_regex, gt, gte, lt, lte; value is a string, compared as
+            a number for the last four. Example: [{"field": "title",
+            "operator": "contains", "value": "release"}]. [] clears them
+            on update.
         enabled: Enable or disable on update.
     """
     action_key = (action or "").strip().lower()
@@ -896,9 +1011,19 @@ def trigger_info(
 ) -> str:
     """List or inspect event triggers and trigger source types.
 
-    Actions: "list" for trigger summaries, "detail" for one trigger,
-    "test" for a dry-run render, "history" for recent executions, and
-    "sources" for source config schemas and template variables.
+    Actions: "list" for trigger summaries (an auto-paused trigger is still
+    "enabled" and is marked PAUSED), "detail" for one trigger with its
+    health, last error and parked events, "test" for a dry-run render,
+    "history" for recent executions, and "sources" for source config schemas
+    and template variables.
+
+    "test" renders the action against a SYNTHETIC sample event and never
+    contacts the source: it shows that the template's placeholders resolve
+    for that sample, not that the URL, the sign-in or the conditions work on
+    real traffic. "history" holds only events that fired: one the conditions
+    rejected leaves no row. Row statuses: success, error, partial (the turn
+    hit its step limit), queued (handed to a turn already running on the
+    thread) and deferred (the thread was busy; delivered later).
 
     Args:
         action: "list", "detail", "test", "history", or "sources".

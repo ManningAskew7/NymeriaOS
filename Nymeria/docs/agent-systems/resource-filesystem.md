@@ -5,7 +5,7 @@ Every agent-owned Nymeria resource is a plain file under one directory, the
 on bare metal and slim). The generic file tools (`file_read`, `file_write`,
 `file_edit`, `file_list`, `bash_execute`) are an equally supported management
 surface for those files, on the Claude Code `~/.claude/` model: the purpose-built tools
-(`tool_create`, `hook_config`, `trigger_config`, `skill_write`, `mcp_manage`,
+(`tool_create`, `hook_config`, `trigger_config`, `skill_write`, `manage_mcp`,
 `workflow_info`) remain the validated fast path, and raw file edits are the
 equally supported slow path.
 

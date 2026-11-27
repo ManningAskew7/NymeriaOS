@@ -4,8 +4,9 @@ description: Find, enable, and build Nymeria tools. Load this BEFORE telling
   the user a capability does not exist, whenever they need something Nymeria
   cannot currently do and the answer is a tool, whether by enabling an
   existing tool or category from the registry or by probing an HTTP API and
-  wrapping it as a reusable custom tool. Not for an MCP server, a reusable
-  skill, or a credential (those have their own kits).
+  wrapping it as a reusable custom tool. Not for an MCP server
+  (mcp-management), a reusable skill (skill-management), a credential
+  (credential-management), or an unattended routine (workflow-authoring).
 metadata:
   nymeria:
     required_tools:
@@ -19,187 +20,162 @@ metadata:
 
 # Tool Management
 
-Use this kit to find, enable, or build a Nymeria tool. The user should never need
-to know tool names, schemas, categories, or JSON; translate their plain-language
-need into the right tool.
+Most of Nymeria's tools are not on your tool list. They sit in a registry
+until a thread asks for them. This kit is how you reach them, and how you
+build one when none fits. The user should never need tool names, schemas or
+JSON: turn their plain-language need into the right tool.
 
-First decide: does the capability already exist in Nymeria's registry, or does it
-need to be built?
+The five tools' descriptions carry their arguments. First decide which of
+two jobs this is:
 
-- Already exists -> Path 1 (enable it).
-- A documented HTTP/API endpoint the user will reuse -> Path 2 (probe, then wrap).
-- A small deterministic transform -> Path 2 (a Python helper tool).
+- The capability probably exists already: find it, then run or enable it.
+- Nothing fits and the need is an HTTP API the user will reuse, or a small
+  exact computation: build a custom tool.
 
-## Path 1: Find and Use Existing Tools
+## Find and use an existing tool
 
-Flow: `tool_search` -> then either RUN it once (`tool_invoke`) or BIND it
-(`tool_manage(action="enable", ttl=...)`).
-
-1. Search by the user-visible task, not by guessed tool names. `tool_search`
-   matches on intent; describe what the user wants to do. Add
-   `include_schemas=true` once you know which result you want, to get its
-   argument schema in the result.
-2. Decide how to execute it (see "Defer vs bind" below): run it once through
-   `tool_invoke` for a one-off, or enable it for repeated use.
-3. When binding, enable only the exact tools you need, and pass a deliberate
-   `ttl` on every `tool_manage(action="enable")` call (see TTL reasoning below).
-   Never default it blindly. Enable a whole category only when the entire
-   category genuinely fits the task.
-4. If enabling queues a tool reload, stop after that tool result and continue only
-   after the automatic resume.
-
-If the tool exists but fails because it needs authentication (an API key, OAuth
-login, or other secret), switch to `credential-management` to request and bind the
-credential, then retry.
+1. `tool_search` by what the user wants done, not by a guessed tool name.
+   Once you know which result you want, search again with
+   `include_schemas=true` to get its arguments.
+2. Decide how to execute it: run it once with `tool_invoke` (a default
+   tool), or bind it with `tool_manage(action="enable", ttl=...)`. The next
+   section is that decision.
+3. When binding, enable the exact tools the task needs in one call, with a
+   deliberate `ttl`. Enable a whole category only when the whole category
+   fits.
+4. If a tool exists but fails for want of an API key or a sign-in, that is
+   not a missing capability: the `credential-management` kit obtains the
+   credential, then retry.
 
 ### Defer vs bind
 
 Two ways to execute a tool that is not already on the thread:
 
-- DEFER (cache-safe): `tool_invoke(name, arguments)` runs the tool once without
-  adding it to your tool list. Nothing is bound, so the prompt cache is
-  preserved. Best for a one-off call, a short horizon, or while you are still
-  choosing among several candidate tools. Get the argument schema from
-  `tool_search(include_schemas=true)`; `tool_invoke` validates your arguments
-  and, if they are wrong, echoes the correct schema back so you can retry. Note:
-  deferred arguments are validated but NOT grammar-constrained as you type them,
-  so format them carefully from the schema.
-- BIND (first-class): `tool_manage(action="enable", ttl=...)` adds the tool to
-  the thread so the model can call it directly with grammar-constrained
-  arguments. Best for repeated use over a longer conversation, or when the
-  arguments are complex or fragile. Binding changes the cached tool prefix
-  once; a bound schema sits in that prefix and is read as your tool grammar,
-  while a deferred schema is prose in history, which is why binding calls
-  more reliably.
+- DEFER: `tool_invoke` runs the tool once without adding it to your tool
+  list. Nothing changes at the front of the prompt, so the prompt cache
+  survives. Right for a one-off, a short horizon, or while you are still
+  choosing between candidates. You write the arguments from the schema as
+  plain text, so a complex call is easier to get wrong; a wrong one comes
+  back with the correct schema to retry from.
+- BIND: `tool_manage(action="enable", ttl=...)` puts the tool on your list
+  so you call it directly, with its schema enforced as you write the call.
+  Right for repeated use over a real task, or when the arguments are
+  intricate.
 - What a bind costs: the tool list sits at the very front of the prompt, so
-  every bind, unbind and TTL lapse is a full prompt-cache miss and, depending
-  on the LLM provider, may also strip ALL of your earlier private reasoning in
-  this thread, permanently (reasoning written after the change is kept).
-  Deferring changes nothing.
-  So bind once, early, for everything a task needs, with a TTL that outlasts
-  the task, rather than binding piecemeal mid-task.
+  every bind, unbind and TTL lapse is a full prompt-cache miss and,
+  depending on the LLM provider, may also strip ALL of your earlier private
+  reasoning in this thread, permanently (reasoning written after the change
+  is kept). Deferring changes nothing.
 
-When unsure: one call now -> defer; several calls over a real task -> bind.
+So bind once, early, for everything the task needs, with a TTL that outlasts
+the task, instead of binding piecemeal in the middle of it. When unsure: one
+call now, defer; several calls over a real task, bind.
 
-This kit's own five tools are protected management tools: `tool_invoke` refuses
-them, so they can only ever be BOUND, and when this kit's TTL lapses they all
-go together. A `[System: Skill Kit tool-management's tools expired ...]` notice
-or a refusal naming this kit means re-activate it
-(`Skill(name="tool-management", ttl="2h")`) for a fresh window; there is no
-deferred route back.
+Choosing the TTL: match it to how long the work will really need the tool.
+A sitting is `30m` to `2h`; across a day `6h` to `24h`; a project `7d` or
+more; a standing part of how this thread works, `never`. A tool that a
+workflow will call later must still be bound when that run happens (code
+has no deferred route), so give it a TTL that covers the schedule or
+`never`. A scheduled TODO's turn is more dependable with its tools bound,
+too.
 
-## Path 2: Build a New Tool
+This kit's own five tools cannot be deferred: `tool_invoke` refuses them, so
+they are only ever bound, and this kit binds them for a window. When that
+window lapses you will see a `[System: Skill Kit tool-management's tools
+expired ...]` notice or a refusal naming this kit. Re-activate it
+(`Skill(name="tool-management", ttl="2h")`) for a fresh window.
 
-Use this when no existing tool fits and the capability is a reusable API call or a
-small pure helper. The dominant pattern is probe-then-wrap: prove the endpoint
-works before you wrap it.
+## Build a custom tool
 
-### Wrap an HTTP API
+Build only when the search came up empty and the capability will be used
+again. A custom tool is the right shape for one HTTP request with a few
+parameters, or one small exact function. Several steps chained together, or
+anything on a schedule, is a workflow (`workflow-authoring` kit).
 
-Flow: `api_discover` or `http_request` (prove it) -> `tool_create` draft -> test ->
-publish.
+Two facts to settle with the user before building:
 
-1. Probe first. Use `api_discover` to understand an API surface, or `http_request`
-   to confirm a single endpoint returns what you expect.
-2. Draft the tool with `tool_create`, parameterizing the URL with `${...}` fields:
+- Publishing is deployment-wide. There is no private publish: every account
+  on this deployment can find and enable a published tool. Do not bake one
+  person's account id, address or data into it; make those parameters.
+- Python tools are admin-only. For a non-admin user `tool_create` refuses to
+  draft, test or publish one. Do not offer a Python helper to a non-admin;
+  an HTTP tool, or doing the computation inline, is their route.
 
-```json
-{
-  "action": "draft",
-  "tool_id": "public_status_lookup",
-  "name": "Public Status Lookup",
-  "description": "Look up a public service status by service slug.",
-  "parameters": {
-    "service": {
-      "type": "string",
-      "description": "Service slug from the public status API",
-      "required": true
-    }
-  },
-  "http_config": {
-    "method": "GET",
-    "url": "https://status.example.com/api/${service}",
-    "response_format": "json"
-  }
-}
-```
+### Wrap an HTTP API (probe, then wrap)
 
-3. Test the draft, then publish only if the test passes:
+1. Probe. `api_discover` maps an API from its docs or spec; `http_request`
+   makes one real call. Do not wrap an endpoint you have not seen answer.
+2. Draft with `tool_create(action="draft", ...)`: an id, a description
+   written for the model that will later decide whether to call it, the
+   parameters, and the request. `${name}` in the URL, headers, query or
+   body is filled from the parameter of that name. Give each optional
+   parameter a default; without one, a call that leaves it out sends the
+   placeholder text itself.
+3. `tool_create(action="test", ...)` with realistic sample values. Read the
+   response, not just the status: check it returns what the tool's
+   description promises. A request field named differently from what
+   `tool_create` documents is ignored without an error, and a test is where
+   that shows.
+4. `tool_create(action="publish", ...)` only after a passing test. Publish
+   also enables the tool on this thread for the `ttl` you pass.
 
-```json
-{"action": "test", "draft_id": "public_status_lookup", "sample_params": {"service": "example"}}
-```
-```json
-{"action": "publish", "draft_id": "public_status_lookup"}
-```
+### An API that needs a key
 
-### Create a Python helper
+`tool_create` refuses a raw secret in a request and refuses environment
+variable references. The key has to live in the credential vault and be
+referenced:
 
-Use Python custom tools only for small pure helpers. Keep all work inside the
-entrypoint function; no top-level calls, background processes, or raw secrets.
+1. Get the key into the vault with the `credential-management` kit. Never
+   ask the user to paste a secret into the chat. The result gives you a
+   credential id and its field names.
+2. Reference it in the request where the key goes, for example a header
+   value of `Bearer ${credential:CREDENTIAL_ID.FIELD}`. The secret is
+   filled in when the tool runs and is never shown to you.
+3. Test, then publish, as above.
 
-```json
-{
-  "action": "draft",
-  "implementation_type": "python",
-  "tool_id": "slugify_text",
-  "name": "Slugify Text",
-  "description": "Convert text into a lowercase URL slug.",
-  "parameters": {
-    "text": {"type": "string", "description": "Text to convert", "required": true}
-  },
-  "python_code": "import re\n\ndef run(text: str) -> str:\n    slug = re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')\n    return slug"
-}
-```
+`http_request` cannot use vault references, so you cannot probe a keyed
+endpoint with the stored key. Probe what is public (the docs, an
+unauthenticated endpoint), then let the draft's test be the first
+authenticated call.
 
-Then `tool_create(action="test", draft_id="slugify_text", sample_params={"text": "Hello Nymeria"})`,
-and publish only if the test passes.
+A stored key belongs to one account, and the reference is resolved as
+whoever calls the tool. So a published tool built on this user's key works
+for this user only; every other account that enables it gets a credential
+error. Say so when you publish one.
 
-A published custom tool is just a tool. If the workflow around it will recur, hand
-off to `skill-management` to package a Skill Kit that requires the new tool, so
-future threads get it with operating instructions automatically.
+### A Python helper (admin users)
 
-## TTL Reasoning
+For a small deterministic function: parsing, converting, a calculation.
+Everything happens inside the entrypoint function, whose arguments match the
+declared parameters. Test it with sample values, then publish. Anything that
+orchestrates other tools belongs in a workflow instead.
 
-Match the TTL to how long this task or workflow should keep the tool.
+### Changing or removing one
 
-- Minutes to a short session: `30m` or `2h`.
-- Across the day: `6h` or `24h`.
-- Multi-day project: `7d`, `14d`, or another day/week value.
-- Stable personal workflow: `never`.
-
-When unsure, match the TTL to the user's stated deadline, the TODO timeline, or the
-expected project duration.
-
-## Safety
-
-Before acting, confirm in plain language with the user when an action:
-- uses or stores secrets, credentials, or paid/billable APIs;
-- is destructive or hard to reverse (deletes, disables, overwrites);
-- sends messages to other people or posts to external services;
-- changes anything at global scope (prefer user scope; use global only when the
-  user explicitly asks and is an admin).
-
-Prefer the minimum capability with a deliberate TTL over a broad or permanent
-grant. Do not use `claude_code`, `reload_all`, or rollback tools as part of this
-workflow; changing Nymeria's own codebase is a separate, admin-only path.
+`tool_create(action="list")` shows the user's drafts and the published
+custom tools. There is no edit action for a published tool. To change one,
+retire it and publish it again under the same id: retire, draft the
+corrected version, test, publish. The tool is missing between the retire
+and the publish, so do it in one sitting, and tell the user first if other
+threads or schedules rely on it. Only whoever published a tool can retire
+it. `delete` removes a draft, never a published tool.
 
 ## Not the right kit?
 
-- The capability is an external service, local app, database, or browser better
-  exposed as a server -> `mcp-management`.
-- You have solved a repeating workflow and want to save the tools plus
-  instructions -> `skill-management`.
-- The repeating routine should run as saved CODE, unattended and multi-step
-  (poll something, chain tools, approval checkpoints) -> `workflow-authoring`.
-- A tool needs an API key, OAuth login, or other credential -> `credential-management`.
-- The user wants a persistent, re-invocable specialist (not just a tool) ->
-  `callable-thread-builder`.
-- For the overall operating philosophy and when to create which artifact ->
-  `Skill(name="self-improve", ttl="1h")`.
+- An external service, app or database better reached as a server with many
+  tools: `mcp-management`.
+- An API key, a sign-in or any other secret: `credential-management`.
+- The tool is built and the routine around it will recur: `skill-management`
+  packages a Skill Kit that requires the new tool, so future threads get the
+  tool and the instructions together.
+- Fixed steps that should run as saved code, on a schedule or an event:
+  `workflow-authoring`.
+- A persistent specialist rather than a tool: `callable-thread-builder`.
 
 ## Output
 
-Tell the user in plain language what capability now exists, the tool name if you
-created one, and how long it is available (the TTL). Mention any limitation that
-still needs them, such as a credential or an unavailable endpoint.
+Tell the user in plain words what they can now do, the tool's name if you
+built one, and how long it stays available here. For a published tool, say
+that it is visible to every account on this deployment. Mention anything
+still needed from them, such as a credential, or an endpoint that did not
+answer.

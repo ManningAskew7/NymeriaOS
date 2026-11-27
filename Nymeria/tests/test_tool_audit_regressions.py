@@ -914,7 +914,15 @@ def test_trigger_consolidation_and_tool_search_schema_budget():
         for tool in trigger_tools.TRIGGER_TOOLS
     )
 
-    assert trigger_schema_chars < 4000
+    # 4000 until 2026-11-27, set when the six trigger tools collapsed into two
+    # and their descriptions leaned on the trigger-management kit body for the
+    # action-config shapes, the condition operators and the failure states.
+    # A tool reached without its kit (tool_invoke, a spawn's tool list, a
+    # workflow) had only the schema, so that contract moved into the
+    # descriptions (the tools and kits co-design rule 1). The pair is kit-bound, never on
+    # a default thread, so the cost is paid on activation. The cap stays as a
+    # ratchet against sprawl: trim before raising it.
+    assert trigger_schema_chars < 8000
     assert len(tool_search.description or "") < 1200
 
 

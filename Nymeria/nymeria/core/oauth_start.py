@@ -50,7 +50,7 @@ _DEFAULT_API_PORT = 8000
 class OAuthStartError:
     """Returned when the OAuth flow cannot start. Agent sees the message."""
 
-    status: str  # "unknown_provider" | "unsupported_flow" | "missing_public_url" | "client_config_missing" | "device_code_request_failed"
+    status: str  # "unknown_provider" | "unsupported_flow" | "missing_public_url" | "redirect_not_registered" | "client_config_missing" | "device_code_request_failed"
     message: str
 
 

@@ -27,14 +27,14 @@ from nymeria.core.user_profile import DEFAULT_GLOBAL_SKILLS, UserProfileManager
 
 def test_bootstrap_admin_adopts_env_skills_on_first_load(monkeypatch, tmp_path):
     monkeypatch.setenv(
-        INIT_ENABLED_GLOBAL_SKILLS_ENV, "self-improve:tool-management:mcp-management"
+        INIT_ENABLED_GLOBAL_SKILLS_ENV, "nymeria-resources:tool-management:mcp-management"
     )
     manager = UserProfileManager(tmp_path / "data")
 
     profile = manager.get_profile(BOOTSTRAP_USER_ID)
 
     assert profile.enabled_global_skills == [
-        "self-improve",
+        "nymeria-resources",
         "tool-management",
         "mcp-management",
     ]
@@ -51,7 +51,7 @@ def test_no_env_skills_falls_back_to_default_global_skills(monkeypatch, tmp_path
 
 
 def test_env_skills_only_apply_to_bootstrap_admin(monkeypatch, tmp_path):
-    monkeypatch.setenv(INIT_ENABLED_GLOBAL_SKILLS_ENV, "self-improve:tool-management")
+    monkeypatch.setenv(INIT_ENABLED_GLOBAL_SKILLS_ENV, "nymeria-resources:tool-management")
     manager = UserProfileManager(tmp_path / "data")
 
     # A non-bootstrap user ignores the install-wide picks and gets the defaults.
@@ -61,17 +61,17 @@ def test_env_skills_only_apply_to_bootstrap_admin(monkeypatch, tmp_path):
 
 
 def test_env_skills_are_one_shot_after_watermark(monkeypatch, tmp_path):
-    monkeypatch.setenv(INIT_ENABLED_GLOBAL_SKILLS_ENV, "self-improve:tool-management")
+    monkeypatch.setenv(INIT_ENABLED_GLOBAL_SKILLS_ENV, "nymeria-resources:tool-management")
     manager = UserProfileManager(tmp_path / "data")
     first = manager.get_profile(BOOTSTRAP_USER_ID)
-    assert first.enabled_global_skills == ["self-improve", "tool-management"]
+    assert first.enabled_global_skills == ["nymeria-resources", "tool-management"]
 
     # Simulate the user clearing skills in Settings after first boot.
     first.enabled_global_skills = []
     manager.save_profile(first)
 
     # A changed env var on a later boot must not re-apply (watermark is set).
-    monkeypatch.setenv(INIT_ENABLED_GLOBAL_SKILLS_ENV, "self-improve:skill-management")
+    monkeypatch.setenv(INIT_ENABLED_GLOBAL_SKILLS_ENV, "nymeria-resources:skill-management")
     again = manager.get_profile(BOOTSTRAP_USER_ID)
     assert again.enabled_global_skills == []
 

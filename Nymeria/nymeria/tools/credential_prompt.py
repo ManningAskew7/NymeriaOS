@@ -334,10 +334,13 @@ async def request_credential(
     one. Never ask the user to paste the secret as an ordinary chat message.
 
     The request stays open for hours and survives a restart. You get no
-    result now: when the user saves it or declines, this thread is woken with
-    the outcome (set ``resume=False`` to prevent that). A wrong value, a
-    failed sign-in or a closed panel never wakes you: the user is told
-    directly, the request stays open and they retry. Calling this tool again
+    result now: when the user saves it or declines (the panel's Cancel,
+    ``/auth deny``, or refusing consent at the provider), this thread is
+    woken with the outcome: saved and verified or unverified, the credential
+    id, the bind result, any note the user left (set ``resume=False`` to
+    prevent that). A wrong value, a failed sign-in or a closed panel never
+    wakes you: the user is told directly, the request stays open and they
+    retry. A request that expires wakes nobody. Calling this tool again
     for the same provider in this thread re-announces the open request, so use
     that to switch ``method`` when the user says the first way does not suit.
 
@@ -351,10 +354,13 @@ async def request_credential(
             install result says ``needs_auth``, or its tools say "You have not
             connected ... yet"). An ``mcp:`` sign-in is per user: the tokens
             serve only the user who signs in, the browser flow (``auth_code``)
-            is the only one, and no ``bind_target`` is needed; the first
-            sign-in lists the server's tools and binds them to this thread.
+            is the only one, and no ``bind_target`` is needed; each sign-in
+            binds the server's tools to the thread that asked (the first one
+            also lists them).
             For API-key modes any lowercase identifier works.
         kind: ``"api_key"`` (default), ``"pat"``, ``"oauth"``, or ``"form"``.
+            ``"pat"`` and ``"form"`` are asked for exactly like
+            ``"api_key"``; the kind is only recorded on the credential.
         account_label: Optional label for multi-account scenarios
             (e.g. ``"work"``, ``"personal"``).
         display_name: Optional human-readable name shown to the user.
@@ -376,9 +382,14 @@ async def request_credential(
             to 600). Links and sign-in steps are shorter-lived and can be
             re-issued for as long as the request is open.
         flow: For ``kind="oauth"`` only. ``"auth_code"`` for browser-redirect,
-            ``"device_code"`` for a short code. Omit to use the provider
-            default (auth_code when a redirect URL is available, device_code
-            otherwise).
+            ``"device_code"`` for a short code. Only ``outlook`` supports
+            ``device_code``; the Google providers and ``mcp:`` servers are
+            ``auth_code`` only and answer ``unsupported_flow`` to it. Omit to
+            use the provider default: ``auth_code``, except that Outlook
+            falls back to ``device_code`` by itself when no redirect address
+            is available. So ``missing_public_url`` is never fixed by
+            ``device_code``: use ``use_localhost``, or an admin sets
+            ``NYMERIA_PUBLIC_URL``.
         use_localhost: For ``kind="oauth"`` only. Builds the auth_code
             redirect at ``http://localhost:<port>`` instead of
             ``NYMERIA_PUBLIC_URL``. Works directly when the user's browser is
@@ -387,20 +398,29 @@ async def request_credential(
             with the ``command_line`` from the result. Set only after the
             user agrees.
         bind_target: Optional ``"type:id"`` binding applied automatically
-            once the user finishes. ``"mcp_server:<id>"`` binds the
-            credential to an MCP server and restarts its connection so the
-            next tool call picks up the value. ``"native_tool:<name>"``
-            scopes the credential to one native tool. Bind failures are
+            once the user finishes (never while the request is pending). It
+            ADDS that target to the credential's readers and records the
+            binding; the default readers stay. ``"native_tool:<name>"``
+            makes that tool prefer this credential over others saved for
+            the provider. ``"mcp_server:<id>"`` lets that MCP server read it
+            and restarts the server's connection, but a server reads a
+            credential only where its env or headers reference it as
+            ``${credential:<credential_id>.<field>}``: binding does NOT
+            fill in a key an installed server is still missing (that
+            server keeps pointing at its own empty record). ``manage_mcp``
+            describes how to give an MCP server a key. Bind failures are
             non-fatal: the credential still saves and the outcome you are
             woken with reports the failure.
             Validated against ``^(mcp_server|native_tool):[A-Za-z0-9_-]{1,64}$``.
         method: For non-OAuth kinds, how a chat-app user is asked to supply
-            the value. ``"link"``: a one-time link to a web form on this
-            Nymeria server; the value never touches the chat platform, but it
-            needs ``NYMERIA_PUBLIC_URL`` and the user must be able to open a
-            link. ``"command"``: the user sends the slash command in chat;
-            works everywhere with no public URL, but the value passes through
-            the chat platform and may stay in the user's own chat history.
+            the value. ``"link"``: a one-time link (good for 15 minutes) to a
+            web form on this Nymeria server; the value never touches the chat
+            platform, but it needs ``NYMERIA_PUBLIC_URL`` and the user must
+            be able to open a link. ``"command"``: the user sends the slash
+            command in chat; works everywhere with no public URL, but the
+            value passes through the chat platform and may stay in the
+            user's own chat history (the bot deletes that message where the
+            platform lets it).
             ``"auto"`` (default): link when a public URL is configured, else
             command. The command is accepted either way; this only chooses
             what the user is shown. Pick by what you know of the user, and
@@ -411,15 +431,23 @@ async def request_credential(
 
     Returns:
         JSON string. On success ``ok=True``, ``status="dispatched"``,
-        ``credential_id``, ``prompt_id``, ``request_code``, ``provider``,
+        ``credential_id`` (the vault record, created now with status
+        ``pending_setup`` and no value until the user saves),
+        ``prompt_id``, ``request_code``, ``provider``,
         ``method`` (``link``, ``command`` or ``oauth``), ``expires_at``,
-        ``timeout_seconds``, ``resume``, ``reused``, ``delivery``
+        ``timeout_seconds``, ``resume``, ``reused`` (true when this call
+        re-announced an open request instead of creating one), ``delivery``
         (``origin``, ``shared_space``, ``rendered_in_chat``: true, false, or
         null when it depends on the client; ``reason``) and ``message``
         (what to tell the user). ``command_line`` is present for non-OAuth
-        requests and localhost paste-back sign-ins. On error ``ok=False`` with ``status`` one of
+        requests and localhost paste-back sign-ins, never for a shared
+        chat. On error ``ok=False`` with ``message`` saying what to do next
+        and ``status`` one of
         ``missing_public_url``, ``unknown_provider``, ``unsupported_flow``,
         ``client_config_missing``, ``device_code_request_failed``,
+        ``redirect_not_registered`` (an ``mcp:`` server's OAuth client was
+        registered for another address: an admin re-runs its install, or
+        retry with ``use_localhost=True``),
         ``invalid_bind_target``, ``error``.
 
     The tool does not block, so it is safe alongside other tool calls.

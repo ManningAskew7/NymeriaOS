@@ -1141,6 +1141,9 @@ def http_request(
         url: Absolute http:// or https:// URL.
         headers: Optional request headers. Do not include secrets unless the
             user has explicitly provided or approved them for this request.
+            Values are sent as written: a credential-vault reference
+            (${credential:...}) is NOT filled in here. A stored key can only
+            be used through a custom HTTP tool (tool_create).
         query: Optional query parameters.
         body: Optional JSON-serializable body. Strings are sent as raw content.
         timeout_seconds: Request timeout, clamped to 1-300 seconds.

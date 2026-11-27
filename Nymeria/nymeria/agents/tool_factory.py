@@ -184,6 +184,17 @@ maximum, default 600 s); while you wait your own incoming messages queue
 until the wait returns, so prefer no wait or short waits for long work.
 Nothing the thread says outside reply_to_thread is delivered to you. A second
 call with a new task while one is open is a second, separate request.
+
+Args:
+    task: What you want this thread to do. It does not see your conversation:
+        state the goal, the constraints, and what the reply should contain.
+    wait_seconds: 0 (default) returns the receipt at once. N > 0 also waits
+        up to N seconds for the reply (see above).
+    scheduled_for: Delay the request until a time such as "30s", "5m", "1h",
+        "1d", or "YYYY-MM-DD HH:MM". Omit for an immediate request; cannot be
+        combined with wait_seconds.
+    if_busy: "queue" (default) queues the request behind the thread's current
+        turn; "error" returns [Busy] instead when the thread is mid-turn.
 """
 
     # Capture in closure
@@ -201,11 +212,8 @@ call with a new task while one is open is a second, separate request.
     ) -> str:
         """Send this thread a task as a request and, optionally, wait for its reply.
 
-        Args:
-            task: A clear description of what you want this thread to do. Be specific about the goal, the constraints, and what the reply should contain.
-            wait_seconds: 0 (default) returns the [Requested] receipt at once; the reply arrives later as a prompt on your thread. N > 0 also waits up to N seconds for the reply and returns it inline when it lands in time, else a [Waiting] status (the request stays open). Clamped to the server maximum (default 600). Set it above the time the task should take, or wait again with wait_for_reply.
-            scheduled_for: Delay the request until a time such as "30s", "5m", "1h", "1d", or "YYYY-MM-DD HH:MM". Omit for an immediate request; cannot be combined with wait_seconds.
-            if_busy: "queue" (default) queues the request behind the thread's current turn (it is absorbed at that turn's next tool-round boundary); "error" returns [Busy] instead when the thread is mid-turn.
+        The model never sees this docstring: ``.description`` is replaced by
+        ``tool_description`` below, so the argument contract lives THERE.
         """
         from ..core.thread_agent_executor import (
             invoke as thread_invoke,
@@ -494,6 +502,12 @@ the thread from the kit's declared configuration and sends it your task as a
 request; later calls route to the same thread. You get a [Requested] receipt
 with a request_id at once and the thread's reply (sent with reply_to_thread)
 arrives as a prompt on your thread; pass wait_seconds to wait inline for it.
+
+Args:
+    task: What you want this thread to do. It does not see your conversation:
+        state the goal, the constraints, and what the reply should contain.
+    wait_seconds: 0 (default) returns the receipt at once. N > 0 also waits
+        up to N seconds for the reply inline (capped at the server maximum).
 """
 
     _skill_name = skill_name
@@ -508,12 +522,8 @@ arrives as a prompt on your thread; pass wait_seconds to wait inline for it.
     ) -> str:
         """Send a task to this kit-declared thread (created on first call) as a request.
 
-        Args:
-            task: A clear description of what you want this thread to do.
-            wait_seconds: 0 (default) returns the [Requested] receipt at once
-                (the reply arrives later as a prompt on your thread); N > 0
-                also waits up to N seconds for the reply inline (clamped to
-                the server maximum).
+        Not model-visible: ``.description`` is replaced with
+        ``tool_description`` below, which is where the argument docs live.
         """
         from ..core.agent import get_current_agent
 
@@ -540,7 +550,8 @@ arrives as a prompt on your thread; pass wait_seconds to wait inline for it.
             return (
                 f"[Error]: Kit '{_skill_name}' no longer declares thread "
                 f"template '{_tool_name}' (or is uninstalled); this tool is "
-                "stale. Re-check the kit with Skill() or search_skills."
+                "stale. Load the kit again with Skill() to see what it "
+                "offers now."
             )
 
         materialized_receipt = ""

@@ -103,8 +103,8 @@ NymeriaOS adapts its capabilities at runtime without code changes. The agent dis
 - New threads inherit this personalized baseline automatically
 - Core tools always available; optional tools curated per user preference
 
-### Runtime Capability Expansion (`self-improve` + focused kits)
-- **Guidance**  -  `self-improve` is a text-only guidance skill (binds no tools) holding the operating philosophy and a router to the focused, default-on management kits below (the default-on set also includes `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, `browser-control`, and the guidance skill `nymeria-resources`; full list: `DEFAULT_GLOBAL_SKILLS`)
+### Runtime Capability Expansion (focused kits)
+- **Routing**: there is no router skill; each default-on kit's description says when to load it and its body hands off to its neighbours (the default-on set is the guidance skill `nymeria-resources` plus the management kits below, `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, and `browser-control`; full list: `DEFAULT_GLOBAL_SKILLS`)
 - **Search/Build** (`tool-management` kit)  -  `tool_search` finds tools by keyword/category, `tool_manage` activates, disables, prunes, and inspects optional tools per-thread with flexible TTL (`Nm`, `Nh`, `Nd`, `Nw`, or `never`), `tool_create` publishes reusable HTTP or Python helper tools, and `api_discover`/`http_request` probe and call documented API endpoints
 - **MCP** (`mcp-management` kit)  -  `manage_mcp` searches, previews, installs, inspects, and same-turn enables discovered MCP tools
 - **Skills/Skill Kits** (`skill-management` kit)  -  `skill_manage` lists, searches, installs, enables, disables, prunes, and inspects Agent Skills; `skill_write` writes full SKILL.md packages; `skill_edit` edits existing SKILL.md metadata/body/tool bindings
@@ -187,7 +187,7 @@ NymeriaOS adapts its capabilities at runtime without code changes. The agent dis
 | **TODOs** | `nym_todo` (create/update with scheduling + recurrence), `nym_todo_delete`, `nym_todo_list` |
 | **Notifications** | `notify` (Telegram/Discord/Slack/Teams, auto mode) |
 | **Credentials** | `auth_inspect`, `auth_cleanup`, `auth_bindings`, `request_credential` |
-| **Capability Expansion** | `Skill(name="self-improve", ttl="1h")` is text-only guidance (binds no tools) and routes to its capability kits, default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, and `browser-control`, each binding its tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools) |
+| **Capability Expansion** | Focused capability kits, default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, and `browser-control`, each binding its tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools) |
 
 The code-owned source of truth is `nymeria/tools/__init__.py`: ~16 seed tools in
 `SEED_TOOLS` (the default for new threads) and roughly 1,260 catalog tools in

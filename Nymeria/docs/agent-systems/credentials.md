@@ -257,12 +257,16 @@ paths.
   summary. Use `instructions` to tailor steps to the user's context, e.g.
   "Since you mentioned you're a Resend customer, find your key at
   resend.com/api-keys, Create new, then paste it below."
-- `bind_target` (string `"type:id"`): automatic post-save binding. Currently
-  supports `"mcp_server:<id>"` (binds the credential to a specific MCP server
-  and force-restarts that server's connection so the next tool call resolves
-  the new env value) and `"native_tool:<name>"` (scopes the credential to one
-  native tool). Bind failures are non-fatal: the credential still saves and
-  the outcome the agent is woken with reports the failure. Validation regex:
+- `bind_target` (string `"type:id"`): automatic post-save binding. It ADDS the
+  target to the credential's `allowed_targets` and records a binding row; the
+  kind's default readers stay. Currently supports `"mcp_server:<id>"` (lets
+  that MCP server read the credential and force-restarts its connection; the
+  server only resolves it where its env or headers reference this credential,
+  so this does not fill in a key an installed server is still missing, see
+  Managed MCP Install) and `"native_tool:<name>"` (that tool then prefers
+  this credential over others saved for the provider). Bind failures are
+  non-fatal: the credential still saves and the outcome the agent is woken
+  with reports the failure. Validation regex:
   `^(mcp_server|native_tool):[A-Za-z0-9_-]{1,64}$`.
 
 ### 3. Auto-Migration at Startup
@@ -292,9 +296,29 @@ env vars and HTTP headers by name and value. During install:
 - if `NYMERIA_SECRETS_KEY` is missing, the install is saved as `needs_config`
   with pending setup records rather than persisting plaintext
 
-The agent-facing `manage_mcp` tool never accepts or returns plaintext MCP
-secrets. It can create or bind pending setup records, then directs the user to
-finish in **Settings > Connections**.
+The agent-facing `manage_mcp` tool never returns plaintext MCP secrets, but it
+does accept them: `config_values` on `install`, `retry` and
+`configure_credentials` may carry a required secret, which is vaulted as above
+(the tool's description limits that to a value the user typed in the
+conversation, never one from a tool result, file or web page).
+
+How a server that needs an API key gets it through the agent tools, as driven
+end to end on 2026-11-27 (`tests/test_mcp_api_key_handoff.py`). Three routes
+work: (1) by reference, so the secret never enters the conversation:
+`request_credential`, then preview and install a source whose secret env var
+or header value is `${credential:<id>.value}`, with
+`auth_bindings(operation="bind", target_type="mcp_server", target_id=<server id>)`
+before the install (without the bind the vault refuses the read and a draft
+is saved; bind, then `retry`); (2) the user typed the key: `config_values` on
+`install`, or on `retry` for a keyless draft; (3) the user filled a keyless
+draft's pending `cred_mcp_*` record in **Settings > Connections**: `discover`,
+then `enable` (verified for a remote HTTP server). One does not: install, then
+`request_credential(bind_target="mcp_server:<id>")` or an `auth_bindings`
+bind, then `retry`. The key lands in a new record and the bind only grants,
+records and restarts, so the server keeps referencing its own empty
+`cred_mcp_*` record; a `retry` with no `config_values` also fails on a draft
+whose record has since been filled, because the required-config pass marks
+the secret missing again. Both are pinned as strict xfails in that test file.
 
 ## How Tools Automatically Get Their Credentials
 
@@ -767,8 +791,11 @@ shows each account's `bound_threads`.
     `oauth_token` gets `["native_tool:*"]`, a `legacy_token_cache` gets
     `["native_auth_cache:*"]`, an `api_key` gets the native-tool, LLM, thread
     and custom-tool wildcards. So an agent saving a credential without saying
-    what it is for still produces something usable. Naming a bind target
-    overrides that entirely and scopes the row to exactly that target.
+    what it is for still produces something usable. Naming a target at
+    creation (`auth_write` `bind_target`, `allowed_targets` on the REST create)
+    overrides that entirely and scopes the row to exactly that target; a bind
+    applied afterwards (`auth_bindings`, `request_credential` `bind_target`)
+    adds to the set instead.
   - **Notice what the defaults leave out: `mcp_server`.** MCP resolves
     credentials as the platform rather than as a user, so the vault's owner
     check is skipped there and `allowed_targets` is the only gate on that path.
@@ -793,24 +820,29 @@ shows each account's `bound_threads`.
   does not need to: it re-points an existing binding at a replacement row whose
   targets are already the union of every row folded into it.
 
-  Which of the two a surface may write differs on purpose. An admin binding a
+  Who may widen a row is the owner check, not the surface. An admin binding a
   credential through the API or MCP widens the row, because that is the whole
-  point of the action. The agent-facing bind tools do not: scope belongs to
-  whoever created the credential, not to whoever references it later, or
-  binding would become a way to grant yourself a target the owner never
-  allowed.
+  point of the action. The agent-facing binds (`auth_bindings`, and
+  `bind_target` on `request_credential`) widen too, but only a credential the
+  calling user owns (`add_allowed_target` is owner-checked; `auth_bindings`
+  answers "credential not found" for a system or another user's record), so
+  binding is never a way to grant yourself a target on a credential that is
+  not yours.
 - **Status**: `active`, `pending_setup`, `invalid`, `disabled`. Runtime
   resolution functions use active credentials only.
 - **Agent safety**: The `auth_inspect`, `auth_cleanup`, and `auth_bindings`
   tools that the agent uses never return plaintext secrets, ciphertext, or
   partial keys. They can list metadata, clean up stale user credentials, bind
-  credentials, and disable them - but actual secret entry must happen through
-  the UI, `request_credential`, or authenticated API.
+  credentials, and disable them - but actual secret entry happens through
+  the UI, `request_credential`, or authenticated API, with `auth_write` the
+  one write-only exception for a secret the user pasted in chat (below).
 
 ## Agent Access - Credential Tools
 
-The credential-management tools are default-enabled on every new thread and
-provide metadata-only credential management from within chat.
+The credential-management tools are opt-in catalog tools, bound with a TTL
+(the kit suggests 2 hours) when the default-on `credential-management` kit is
+activated, and provide credential management from within chat without ever
+returning a secret value.
 
 | Tool | Operation/View | What it does |
 |------|----------------|--------------|
@@ -820,11 +852,11 @@ provide metadata-only credential management from within chat.
 | `auth_cleanup` | `stale_oauth` | Dry-run by default. Finds stale pending OAuth prompts, duplicate active OAuth tokens, and legacy token caches replaced by active vault OAuth credentials; pass `dry_run=false` to disable the candidates |
 | `auth_cleanup` | `disable_matching` | Dry-run by default. Disable credentials matching metadata filters such as provider, kind, status, account ID, or prompt ID |
 | `auth_cleanup` | `disable` | Disable one credential by ID |
-| `auth_bindings` | `bind` | Bind a credential to a target (e.g. `mcp_server:my-server`) and update allowed targets |
+| `auth_bindings` | `bind` | Bind a credential the caller owns to a target (e.g. `mcp_server:my-server`): records the binding and ADDS the target to its allowed targets (the ones it had stay) |
 | `auth_bindings` | `unbind` | Remove a binding by binding ID and revoke that runtime allowed target when no same-target binding remains |
-| `auth_test` | by `credential_id`, `provider`, or `tool_name` | Presence check against the provider spec's required fields plus a live verification probe where one is registered. A successful probe marks the credential `active`, a failed one `invalid` (mirroring the REST test route); system-owned credentials are probed by admins only (non-admins get a presence check) and never have their status changed. `tool_name` resolves the tool's provider via the spec registry; unmapped tools report `auth: "not_required"` |
-| `auth_write` | `create` | Save a new user-owned credential from secrets the user pasted in chat. Unknown provider keys save anyway with a warning naming the closest known providers; `bind_target` wires a binding like `auth_bindings`; `run_test` (default) probes immediately and marks the record |
-| `auth_write` | `update` | Non-secret fields only (provider rename, name, kind, metadata merge with null-removal) on records the caller owns; secret fields are rejected (use `replace_secret`) |
+| `auth_test` | by `credential_id`, `provider`, or `tool_name` | Presence check against the provider spec's required fields plus a live verification probe where one is registered. A successful probe marks the credential `active`, a failed one `invalid` (mirroring the REST test route), a timeout or provider 5xx included: lookups by `provider` or `tool_name` see active records only, so such a record is re-tested by `credential_id`; system-owned credentials are probed by admins only (non-admins get a presence check) and never have their status changed. `tool_name` resolves the tool's provider via the spec registry; unmapped tools report `auth: "not_required"` |
+| `auth_write` | `create` | Save a new user-owned credential from secrets the user pasted in chat. Unknown provider keys save anyway with a warning naming the closest known providers; `bind_target` scopes the new record to exactly that one target (it REPLACES the kind's default readers, unlike `auth_bindings`, which adds) and records the binding; `run_test` (default) probes immediately and marks the record |
+| `auth_write` | `update` | Non-secret fields only (provider rename, name, kind, metadata merge with null-removal) on records the caller owns; only the fields passed change, so an omitted `kind` keeps the record's kind (since 2026-11-27; it used to reset to `api_key`); secret fields are rejected (use `replace_secret`) |
 | `auth_write` | `replace_secret` | Never overwrites in place: creates a successor record copying metadata, allowed targets, and bindings, then disables the old record and returns both ids (audit trail; revert = re-enable the old record) |
 
 The agent cannot manage system credentials or retrieve plaintext secrets;

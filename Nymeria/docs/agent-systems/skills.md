@@ -252,13 +252,16 @@ are not activatable through `/skill` or `/kit` and do not appear in normal
 `/skills` listings, but remain inspectable through `/skills show <name>` for
 debugging.
 
-### Bundled self-improve skill and the focused management kits
+### Bundled default kits
 
-`self-improve` ships as a bundled, text-only guidance skill: it binds no tools
-(`required_tools` is empty). Its body holds the capability-expansion operating
-philosophy plus the safety rules and a "which kit when" router. The
-capability-expansion tools themselves live in five focused, bundled Skill Kits
-that each bind their tools (ttl 2h) only when activated:
+The capability-expansion tools live in focused, bundled Skill Kits that each
+bind their tools (ttl 2h) only when activated. There is no separate router
+skill: each kit's description says when to load it and what it is not for,
+and each body ends with a "Not the right kit?" handoff to its neighbours.
+(The `self-improve` guidance skill that used to route between them was
+retired 2026-11-27; its two pieces of unique advice, the kit versus callable
+thread versus workflow choice and "keep a skill current with a recurring
+TODO", moved into `skill-management`.)
 
 | Skill Kit | Binds | Use for |
 |-----------|-------|---------|
@@ -267,14 +270,23 @@ that each bind their tools (ttl 2h) only when activated:
 | `mcp-management` | `manage_mcp` | find/install/test/manage MCP servers (ships with the single `manage_mcp` tool today) |
 | `credential-management` | `auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, `chrome_request_login`, `chrome_await_login`, `chrome_cancel_login` | request/inspect/clean up credentials (binds these auth tools on activation, like the other capability kits) |
 | `workflow-authoring` | `tool_create`, `workflow_info` | author/test/publish nym-SDK workflow tools (the cookbook: economics, the approve/continuation idiom, delivery targets, cross-run state). Default-on since 2026-08-30 (authoring is safe to surface; execution stays behind the admin approval gate) |
+| `callable-thread-builder` | `spawn_thread`, `team_manage` | design callable helper threads and callable teams |
+| `trigger-management` | `trigger_config`, `trigger_info` | automations that fire on an outside event (webhook, feed, watched URL, mail, chat). Clock work is a recurring `nym_todo`, not a trigger |
+| `hook-management` | `hook_config`, `hook_info` | rules that run inside a turn (prompt, tool call, turn end, slash command) |
+| `browser-control` | the `chrome_*` tools | drive the user's Chrome through the browser extension |
+
+The trigger and hook kits open with the same four-row chooser (a time: a
+recurring `nym_todo`; an outside event: a trigger; an in-turn event: a hook;
+fixed steps as code: a workflow), because picking the wrong automation
+primitive was the most common failure.
 
 Nymeria initializes the default set (`DEFAULT_GLOBAL_SKILLS` in
-`core/user_profile.py`: the guidance pair `self-improve` +
-`nymeria-resources`, the five capability kits above, plus
-`trigger-management`, `hook-management`, `callable-thread-builder`, and
-`browser-control`; widened 2026-08-27 and again 2026-08-30) in each user
-profile's `enabled_global_skills` list once, so they are on by default for
-new threads and their tools load lazily on activation. `cli-customization`
+`core/user_profile.py`: the guidance skill `nymeria-resources`, which binds
+nothing, followed by the nine kits above; widened 2026-08-27 and again
+2026-08-30) in each user profile's `enabled_global_skills` list once, so
+they are on by default for new threads and their tools load lazily on
+activation. Existing profiles are not rewritten: one that still lists the
+retired `self-improve` simply stops showing it. `cli-customization`
 stays opt-in (CLI-surface specific). The Settings → Skills "Enable
 globally" checkbox is the source of truth: unticking one removes it from the
 user's default thread skill set and Nymeria will not silently re-add it.
@@ -290,8 +302,7 @@ that every default kit ships bundled, is not internal, and binds no
 admin-only tools), and mark a kit `internal: true` to hide it from the
 wizard entirely.
 
-Activate `Skill(name="self-improve", ttl="1h")` for the operating philosophy, then the
-matching kit for the work: inspect existing capabilities, enable
+Activate the matching kit for the work: inspect existing capabilities, enable
 tools/skills/MCP servers when they already fit, discover/test APIs when needed,
 create reusable HTTP or Python tools through `tool_create`, then write or edit
 the workflow as a user-scope Skill Kit with `skill_write` or `skill_edit`.
@@ -338,8 +349,10 @@ this thread. This is deliberate: thread enablement decides visibility (which
 frontmatter rides in context), not reachability; a thread's
 `disabled_skills` likewise only hides a skill from the index, and `Skill()`
 still loads it by exact name. A skill that is not installed
-at all (e.g. a marketplace result) must be `install_skill`'d first;
-`search_skills` results carry a `next_step` hint saying which case applies.
+at all (e.g. a marketplace result) must be installed first, with
+`skill_manage(action="install")` from the `skill-management` kit (the
+standalone `install_skill` tool is not on a default thread and cannot be run
+by name); search results carry a `next_step` hint saying which case applies.
 
 ### Deferred Skill Kits (`defer=true`)
 
@@ -415,7 +428,7 @@ per-thread enablement, which is a reference by name and not a storage scope:
 `enabled_global_skills` on the user profile contains skills active by default
 on every thread. Nymeria seeds new and unmigrated profiles with
 `DEFAULT_GLOBAL_SKILLS` (`nymeria/core/user_profile.py`; the set is listed
-under "Bundled self-improve skill and the focused management kits" above),
+under "Bundled default kits" above),
 but after that the list is fully user-controlled. Per-thread
 `enabled_skills` extends that set; per-thread `disabled_skills` subtracts from
 both global defaults and thread-local enables.
@@ -580,7 +593,9 @@ skill's body (not frontmatter) propagate immediately without a cache flush.
 `skill_write` is the agent-facing write path for generated Skills and Skill
 Kits. It accepts full SKILL.md markdown plus optional bundled scripts.
 `skill_edit` renames or rewrites an existing generated Skill package while
-preserving auxiliary files. Generated skills are user-scope by default; global
+preserving auxiliary files (a rename carries `scripts/`, `references/` and
+`assets/` to the new name; a rename onto another skill you own, with
+`overwrite`, replaces that skill whole). Generated skills are user-scope by default; global
 publish/edit requires admin. Both tools strictly validate Skill Kit
 `required_tools` and refuse to publish a user skill that would shadow an
 existing bundled/global skill.

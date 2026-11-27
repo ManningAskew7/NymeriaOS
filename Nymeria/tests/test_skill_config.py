@@ -23,8 +23,8 @@ from nymeria.tools.skill_config import (
 from nymeria.tools.search_skills import skill_manage
 
 
-SELF_IMPROVE_MD = """---
-name: self-improve
+DEFAULT_KIT_MD = """---
+name: tool-management
 description: Build durable capabilities.
 metadata:
   nymeria:
@@ -32,7 +32,7 @@ metadata:
       - hello_test
 ---
 
-# Self Improve
+# Tool Management
 """
 
 
@@ -90,9 +90,9 @@ def _json_prefix(text: str) -> dict:
     return json.loads(text.split("\n\n[", 1)[0])
 
 
-def test_self_improve_global_default_is_profile_setting_and_thread_disable_wins(tmp_path: Path):
+def test_default_kit_is_a_profile_setting_and_thread_disable_wins(tmp_path: Path):
     bundled = tmp_path / "bundled"
-    _write_skill(bundled, "self-improve", SELF_IMPROVE_MD)
+    _write_skill(bundled, "tool-management", DEFAULT_KIT_MD)
     manager = SkillManager(bundled_dir=bundled, data_skills_dir=tmp_path / "skills")
 
     active = manager.list_for_thread(
@@ -105,26 +105,27 @@ def test_self_improve_global_default_is_profile_setting_and_thread_disable_wins(
 
     profiles = UserProfileManager(tmp_path / "profiles")
     profile = profiles.get_profile("alice")
-    # The migration seeds the full default set: self-improve plus the focused
-    # capability kits it routes to.
+    # The migration seeds the full default set: the guidance skills plus the
+    # focused capability kits.
     assert profile.enabled_global_skills == DEFAULT_GLOBAL_SKILLS
     assert profile.global_skill_defaults_migrated is True
 
-    # Only self-improve exists on disk in this test's bundled dir, so the kits
-    # are enabled-but-not-installed and filtered out of the active set.
+    # Only tool-management exists on disk in this test's bundled dir, so the
+    # other defaults are enabled-but-not-installed and filtered out of the
+    # active set.
     active = manager.list_for_thread(
         user_id="alice",
         enabled_global_skills=profile.enabled_global_skills,
         thread_enabled_skills=[],
         thread_disabled_skills=[],
     )
-    assert [skill.name for skill in active] == ["self-improve"]
+    assert [skill.name for skill in active] == ["tool-management"]
 
     active = manager.list_for_thread(
         user_id="alice",
         enabled_global_skills=profile.enabled_global_skills,
         thread_enabled_skills=[],
-        thread_disabled_skills=["self-improve"],
+        thread_disabled_skills=["tool-management"],
     )
     assert active == []
 
@@ -168,14 +169,14 @@ Use reload_all.
 
 def test_skill_write_rejects_shadowing_bundled_skill(tmp_path: Path):
     bundled = tmp_path / "bundled"
-    _write_skill(bundled, "self-improve", SELF_IMPROVE_MD)
+    _write_skill(bundled, "tool-management", DEFAULT_KIT_MD)
     agent = _FakeAgent(tmp_path)
     agent.skill_manager = SkillManager(
         bundled_dir=bundled,
         data_skills_dir=tmp_path / "skills",
     )
     markdown = """---
-name: self-improve
+name: tool-management
 description: Attempt to shadow the bundled default skill.
 ---
 
@@ -198,7 +199,7 @@ This should not publish.
     payload = json.loads(result)
     assert payload["ok"] is False
     assert "would shadow an existing bundled skill" in payload["error"]["message"]
-    assert not (tmp_path / "skills" / "users" / "alice" / "self-improve").exists()
+    assert not (tmp_path / "skills" / "users" / "alice" / "tool-management").exists()
 
 
 def test_skill_write_creates_skill_kit_with_script_and_activates_thread(tmp_path: Path):
@@ -301,6 +302,119 @@ Original body.
     assert "Updated body." in skill.body
     script_path = tmp_path / "skills" / "users" / "alice" / "edit-workflow" / "scripts" / "helper.py"
     assert script_path.exists()
+
+
+def test_skill_edit_rename_onto_an_existing_skill_replaces_it_whole(tmp_path: Path):
+    """overwrite=True on a rename used to write the renamed skill's SKILL.md
+    into the other skill's directory: the result ran the other skill's
+    scripts, and the renamed skill's own scripts were deleted."""
+    agent = _FakeAgent(tmp_path)
+    cfg = {"configurable": {"user_id": "alice", "thread_id": "thread-a"}}
+    user_dir = tmp_path / "skills" / "users" / "alice"
+
+    def _markdown(name: str) -> str:
+        return f"---\nname: {name}\ndescription: Skill {name}.\n---\n\n# {name}\n\nBody of {name}.\n"
+
+    set_current_agent(agent)
+    try:
+        for name in ("skill-a", "skill-b"):
+            skill_write.func(
+                markdown=_markdown(name),
+                scripts=[{"path": f"scripts/{name[-1]}.py", "content": f"NAME = '{name}'\n"}],
+                activate_current_thread=False,
+                tool_call_id=f"call-{name}",
+                config=cfg,
+            )
+        (user_dir / "skill-a" / "references").mkdir()
+        (user_dir / "skill-a" / "references" / "SKILL.md").write_text("nested", encoding="utf-8")
+
+        refused = skill_edit.func(
+            name="skill-a",
+            new_name="skill-b",
+            activate_current_thread=False,
+            tool_call_id="call-refused",
+            config=cfg,
+        )
+        # Refused without overwrite, and a refusal leaves both skills intact.
+        assert json.loads(str(refused).split("\n\n[", 1)[0])["ok"] is False
+        assert (user_dir / "skill-a" / "scripts" / "a.py").exists()
+        assert (user_dir / "skill-b" / "scripts" / "b.py").exists()
+
+        edit_result = skill_edit.func(
+            name="skill-a",
+            new_name="skill-b",
+            overwrite=True,
+            activate_current_thread=False,
+            tool_call_id="call-edit",
+            config=cfg,
+        )
+    finally:
+        set_current_agent(None)
+
+    assert json.loads(str(edit_result).split("\n\n[", 1)[0])["ok"] is True
+    merged = user_dir / "skill-b"
+    assert "Body of skill-a." in (merged / "SKILL.md").read_text(encoding="utf-8")
+    assert sorted(p.name for p in (merged / "scripts").iterdir()) == ["a.py"]
+    # A nested file that happens to be called SKILL.md is content, not the manifest.
+    assert (merged / "references" / "SKILL.md").read_text(encoding="utf-8") == "nested"
+    assert [d.name for d in user_dir.iterdir()] == ["skill-b"]
+
+
+def test_skill_edit_rename_carries_scripts_references_and_assets_along(tmp_path: Path):
+    """A rename writes the skill into a new directory and removes the old
+    one. Only SKILL.md was written there, so every supporting file was
+    deleted with the old directory while the description said they were
+    preserved."""
+    agent = _FakeAgent(tmp_path)
+    markdown = """---
+name: old-name
+description: A skill with supporting files.
+---
+
+# Old Name
+
+Read references/guide.md, run scripts/helper.py.
+"""
+    cfg = {"configurable": {"user_id": "alice", "thread_id": "thread-a"}}
+    user_dir = tmp_path / "skills" / "users" / "alice"
+
+    set_current_agent(agent)
+    try:
+        skill_write.func(
+            markdown=markdown,
+            scripts=[{"path": "scripts/helper.py", "content": "def main():\n    return 'ok'\n"}],
+            activate_current_thread=False,
+            tool_call_id="call-write",
+            config=cfg,
+        )
+        # references/ and assets/ arrive with an installed skill; the tools
+        # cannot write them, so put them there the way an install would.
+        (user_dir / "old-name" / "references").mkdir()
+        (user_dir / "old-name" / "references" / "guide.md").write_text("the guide", encoding="utf-8")
+        (user_dir / "old-name" / "assets").mkdir()
+        (user_dir / "old-name" / "assets" / "logo.bin").write_bytes(b"\x00\x01")
+
+        edit_result = skill_edit.func(
+            name="old-name",
+            new_name="new-name",
+            activate_current_thread=False,
+            tool_call_id="call-edit",
+            config=cfg,
+        )
+    finally:
+        set_current_agent(None)
+
+    assert isinstance(edit_result, str)
+    assert json.loads(edit_result.split("\n\n[", 1)[0])["ok"] is True
+    assert not (user_dir / "old-name").exists()
+    renamed = user_dir / "new-name"
+    assert (renamed / "scripts" / "helper.py").read_text(encoding="utf-8").startswith("def main")
+    assert (renamed / "references" / "guide.md").read_text(encoding="utf-8") == "the guide"
+    assert (renamed / "assets" / "logo.bin").read_bytes() == b"\x00\x01"
+    skill = agent.skill_manager.get("new-name", user_id="alice")
+    assert skill is not None and skill.name == "new-name"
+    assert agent.skill_manager.get("old-name", user_id="alice") is None
+    assert [d.name for d in user_dir.iterdir()] == ["new-name"]
 
 
 def test_skill_manage_prune_removes_missing_and_noop_thread_entries(tmp_path: Path):

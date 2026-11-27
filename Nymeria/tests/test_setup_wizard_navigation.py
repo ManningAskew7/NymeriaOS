@@ -185,11 +185,10 @@ def test_apply_quick_defaults_seeds_keyless_fetch_and_local_rag():
     tools = default_thread_tools_for_state(state)
     assert "fetch_url_nymeria" in tools
     assert "bash_execute" in tools
-    # Skill kits fall back to all-on (self-improve plus every bundled kit).
+    # Skill kits fall back to all-on (the guidance skill plus every default kit).
     from nymeria.setup import family_catalog
 
     assert selected_global_skills_for_state(state) == [
-        "self-improve",
         "nymeria-resources",
         *family_catalog.default_checked_skill_kits(),
     ]

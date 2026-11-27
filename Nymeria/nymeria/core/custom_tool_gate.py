@@ -226,8 +226,10 @@ def custom_tool_execution_gate(definition: Any) -> Optional[str]:
             f"this {kind} custom tool changed since it was approved (its "
             "request target, parameters or launch command differ from the "
             "approved revision; raw on-disk edits count and leave it inert by "
-            "design). Re-save it through tool_create or the tools admin UI to "
-            "approve the new revision."
+            "design). To approve the new revision, an admin re-saves it in "
+            "the tools admin UI; from tool_create the route is retire, then "
+            "draft, test and publish it again (an existing id cannot be "
+            "re-drafted)."
         )
     return (
         f"this {kind} custom tool is not approved; save it through tool_create "

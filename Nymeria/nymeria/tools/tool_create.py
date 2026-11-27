@@ -1599,13 +1599,36 @@ async def tool_create(
 
     Published tools are globally discoverable via tool_search but are not
     added to default_thread_tools and do not affect other users unless they
-    explicitly enable them.
+    explicitly enable them. There is no per-user publish: tell the user a
+    published tool is visible to every account on this deployment. A
+    ${credential:...} reference is resolved as whoever CALLS the tool, and
+    only a credential's owner can read it: a published tool that uses your
+    user's key works for that user and fails for every other account.
+
+    To CHANGE a published tool there is no edit action, and draft refuses an
+    id that is already published: retire it, then draft, test and publish
+    again under the same id (the id stays reserved for you).
 
     Args:
-      http_config: HTTP request config. Supports ${param} placeholders in URL,
-           headers, query params, and body_template. Sensitive headers
+      tool_id: Stable snake_case id for the tool (what the model will call).
+      parameters: The tool's arguments, as a map of name to
+           {"type": "string"|"integer"|"number"|"boolean"|"array"|"object",
+           "description": "...", "required": true|false, "default": ...,
+           "enum": [...]} (HTTP and Python tools; derived for workflows).
+           Give every optional HTTP parameter a default: one the caller
+           omits is otherwise sent as the literal text ${name}.
+      http_config: HTTP request config with keys method, url, headers,
+           query_params, body_template, timeout_seconds, response_path,
+           response_format ("json", "text" or "auto"); other keys are
+           ignored, so do not reuse http_request's argument names here.
+           Supports ${param} placeholders in URL, headers, query_params and
+           body_template. Sensitive headers
            (Authorization, X-API-Key, Cookie, etc.) must use
            ${credential:cred_id.field}; never pass raw secret strings.
+      python_code: Python or workflow source. For a Python tool, put all
+           work inside the entrypoint function, whose arguments must match
+           `parameters`; top-level calls are refused.
+      entrypoint: Name of the function to call (default "run").
       continuations: Workflow-only. Continuation entrypoint names for
            nym.approve resume; each must exist in python_code with the
            signature (state, decision).

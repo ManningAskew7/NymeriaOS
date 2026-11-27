@@ -2351,7 +2351,11 @@ def test_skill_meta_tool_not_found_copy_points_to_install(tmp_path: Path):
 
     assert isinstance(result, str)
     assert "No installed skill named" in result
-    assert "install_skill" in result
+    # The route named must be one the model can take: skill_manage is bound by
+    # the skill-management kit, while install_skill cannot be run by name.
+    assert "skill-management" in result
+    assert 'skill_manage(action="install"' in result
+    assert "install_skill" not in result
 
 
 def test_memory_hash_evicts_expired_temporary_tools(tmp_path: Path):
@@ -2403,7 +2407,7 @@ def test_bundled_capability_kits_expose_exact_required_tools():
     """The shipped capability kits must declare the exact tools they bind.
 
     Binding is strict, so a typo'd or missing name would fail kit activation at
-    runtime. This pins the contract the self-improve split established.
+    runtime. This pins the contract the capability-kit split established.
     """
     expected = {
         "tool-management": [
@@ -2428,12 +2432,17 @@ def test_bundled_capability_kits_expose_exact_required_tools():
         assert skill.tool_ttl == "2h"
 
 
-def test_self_improve_is_text_only_guidance_skill():
-    """After the split, self-improve binds no tools (it routes to the kits)."""
-    skill = load_skill_directory(_bundled_skills_dir() / "self-improve", "bundled")
-    assert skill is not None
-    assert skill.required_tools == []
-    assert skill.is_skill_kit is False
+def test_the_default_guidance_skill_binds_nothing():
+    """A guidance skill is listed on every thread and must cost a load, not a
+    bind: no tools, no nested kits, no thread templates."""
+    from nymeria.core.user_profile import DEFAULT_GLOBAL_GUIDANCE_SKILLS
+
+    assert DEFAULT_GLOBAL_GUIDANCE_SKILLS == ["nymeria-resources"]
+    for name in DEFAULT_GLOBAL_GUIDANCE_SKILLS:
+        skill = load_skill_directory(_bundled_skills_dir() / name, "bundled")
+        assert skill is not None, f"default guidance skill {name} is not bundled"
+        assert skill.required_tools == []
+        assert skill.is_skill_kit is False
 
 
 # ---------------------------------------------------------------------------

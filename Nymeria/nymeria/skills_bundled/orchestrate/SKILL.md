@@ -1,7 +1,6 @@
 ---
 name: orchestrate
 description: Manage a multi-step goal by decomposing it into tasks, spawning forked worker threads, delegating tasks, judging results, and ticking tasks off until the goal is complete.
-allowed-tools: Read
 metadata:
   nymeria:
     internal: true

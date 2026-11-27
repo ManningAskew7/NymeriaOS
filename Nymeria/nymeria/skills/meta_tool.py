@@ -46,8 +46,8 @@ A skill is a playbook (markdown plus optional scripts and reference files).
 A Skill Kit is a skill that also BINDS TOOLS you do not otherwise have: an
 entry with binds="N tools" below is a kit, and those tools stay unavailable
 until you activate it. The <available_skills> list is what is enabled on this
-thread; any installed skill loads by exact name (find others with
-search_skills; a skill that is not installed needs install_skill first).
+thread; any installed skill loads by exact name (the skill-management kit
+searches the rest and installs one that is not installed yet).
 
 RULE: when a task falls in a listed kit's area, activate that kit FIRST,
 before attempting the task with generic tools (bash_execute, file tools, web
@@ -1021,7 +1021,8 @@ def _defer_required_skills_block(
         lines.append(f"  - {nested_skill.name} ({kind}): {desc}")
     for name in missing:
         lines.append(
-            f"  - {name}: (not installed; install_skill can fetch it if needed)"
+            f"  - {name}: (not installed; skill_manage(action=\"install\") in "
+            "the skill-management kit can fetch it if needed)"
         )
     return "\n".join(lines)
 
@@ -1299,8 +1300,9 @@ def create_skill_meta_tool(
             return (
                 f"[skill not found] No installed skill named {name!r} is visible "
                 f"to you. Skills enabled on this thread: {available}. If you "
-                "found this skill via search_skills and it is not installed yet, "
-                "install it first with install_skill."
+                "found this skill in a marketplace search and it is not "
+                "installed yet, install it first: activate the skill-management "
+                "kit and call skill_manage(action=\"install\", name=...)."
             )
 
         logger.info("skill activated: %s (scope=%s)", skill.name, skill.scope)
@@ -1374,8 +1376,9 @@ def create_skill_meta_tool(
                     "This kit requires skills that are not installed: "
                     f"{', '.join(missing_nested)}.\n"
                     "Nothing was bound or activated. Install the missing "
-                    "skills first (install_skill) or fix the kit's "
-                    "required_skills, then activate again."
+                    "skills first (skill_manage(action=\"install\") in the "
+                    "skill-management kit) or fix the kit's required_skills, "
+                    "then activate again."
                 )
         union_tools = expanded_required_tools(skill, nested_skills)
 

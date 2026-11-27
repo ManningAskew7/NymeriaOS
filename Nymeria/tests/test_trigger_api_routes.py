@@ -13,12 +13,14 @@ from typing import Any
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import HTTPException
 
 from nymeria.core.accounts import AccountsRepo
 from nymeria.core.trigger_manager import (
     ParkedTriggerEvent,
     TriggerAction,
+    TriggerCondition,
     TriggerDefinition,
     TriggerManager,
 )
@@ -62,6 +64,7 @@ def _insert_trigger(
     health_status: Any = "healthy",
     consecutive_errors: int = 0,
     failed_events: list[dict] | None = None,
+    conditions: list[TriggerCondition] | None = None,
 ) -> None:
     manager = TriggerManager(data_dir)
     trigger = TriggerDefinition(
@@ -75,6 +78,7 @@ def _insert_trigger(
         thread_id=thread_id,
         created_by="user",
         state={"trigger_id": trigger_id},
+        conditions=conditions or [],
         auto_paused_at=auto_paused_at,
         action_failures=action_failures,
         health_status=health_status,
@@ -276,6 +280,158 @@ def test_webhook_fire_refuses_an_auto_paused_trigger(
     body = response.text
     assert "paused" in body
     assert "resume" in body.lower()  # the refusal says how to undo it
+
+
+def _record_dispatches(monkeypatch) -> list[dict]:
+    """Replace the daemon-thread body with a recorder, so a fire is observable
+    without a live /chat relay."""
+    dispatched: list[dict] = []
+    monkeypatch.setattr(
+        trigger_api_module,
+        "_dispatch_trigger_fire",
+        lambda **kwargs: dispatched.append(kwargs),
+    )
+    return dispatched
+
+
+def _wait_for_fire_threads() -> None:
+    import threading
+
+    for thread in threading.enumerate():
+        if thread.name.startswith("trigger-fire-"):
+            thread.join(timeout=5)
+
+
+def test_webhook_delivery_that_fails_the_conditions_is_filtered_not_fired(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """A webhook trigger's conditions gate a live delivery the way they gate
+    a polled event. Before the fix every delivery fired while the test route
+    reported the filter as applied."""
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    dispatched = _record_dispatches(monkeypatch)
+    _insert_trigger(
+        tmp_path,
+        source_config={"secret": "shared"},
+        conditions=[
+            TriggerCondition(field="status", operator="equals", value="failed")
+        ],
+    )
+
+    response = client.post(
+        "/triggers/fire/trig1?user_id=owner",
+        json={"status": "passed", "message": "build 41"},
+        headers=api_client_builder.auth(token),
+    )
+    _wait_for_fire_threads()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "filtered"
+    assert dispatched == []
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None
+    # A filtered delivery spends neither the fire count nor the cooldown.
+    assert stored.fire_count == 0
+    assert stored.last_fired is None
+
+
+def test_webhook_delivery_that_meets_the_conditions_fires(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    dispatched = _record_dispatches(monkeypatch)
+    _insert_trigger(
+        tmp_path,
+        source_config={"secret": "shared"},
+        conditions=[
+            TriggerCondition(field="status", operator="equals", value="failed")
+        ],
+    )
+
+    response = client.post(
+        "/triggers/fire/trig1?user_id=owner",
+        json={"status": "failed", "message": "build 42"},
+        headers=api_client_builder.auth(token),
+    )
+    _wait_for_fire_threads()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "fired"
+    assert [d["prompt"] for d in dispatched] == ["Handle build 42"]
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None
+    assert stored.fire_count == 1
+
+
+def test_filtered_webhook_delivery_is_judged_before_the_cooldown(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """The order matters: a delivery that fails the conditions answers
+    "filtered" even while a cooldown is running (the sender must not see a 429
+    and retry something that would never fire), a matching one is still held
+    by the cooldown, and neither moves the fire count. The anonymous
+    shared-secret door filters the same way as the signed-in one."""
+    from nymeria.core.time_utils import utc_now
+
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    dispatched = _record_dispatches(monkeypatch)
+    _insert_trigger(
+        tmp_path,
+        source_config={"secret": "shared"},
+        conditions=[
+            TriggerCondition(field="status", operator="equals", value="failed")
+        ],
+    )
+    manager = TriggerManager(tmp_path)
+    with manager.atomic_update("owner") as store:
+        live = store.get_trigger("trig1")
+        assert live is not None
+        live.cooldown_seconds = 600
+        live.last_fired = utc_now()
+        live.fire_count = 1
+
+    non_matching = client.post(
+        "/triggers/fire/trig1?user_id=owner",
+        json={"status": "passed"},
+        headers=api_client_builder.auth(token),
+    )
+    matching = client.post(
+        "/triggers/fire/trig1?user_id=owner",
+        json={"status": "failed"},
+        headers=api_client_builder.auth(token),
+    )
+    anonymous = client.post("/triggers/fire/trig1?secret=shared", json={"status": "passed"})
+    _wait_for_fire_threads()
+
+    assert (non_matching.status_code, non_matching.json()["status"]) == (200, "filtered")
+    assert matching.status_code == 429, matching.text
+    assert (anonymous.status_code, anonymous.json()["status"]) == (200, "filtered")
+    assert dispatched == []
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None and stored.fire_count == 1
+
+
+@pytest.mark.parametrize("raw_body", [b"[1, 2]", b"null", b'"text"'])
+def test_webhook_json_body_that_is_not_an_object_fires_with_no_fields(
+    tmp_path: Path, api_client_builder, monkeypatch, raw_body: bytes
+):
+    """A list, a string or null is valid JSON with no keys. It used to raise
+    while the event was built: a 500 on a route anyone with the URL can post
+    to. It now fires like a body that is not JSON at all."""
+    client, _token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    dispatched = _record_dispatches(monkeypatch)
+    _insert_trigger(tmp_path, source_config={"secret": "shared"})
+
+    response = client.post(
+        "/triggers/fire/trig1?secret=shared",
+        content=raw_body,
+        headers={"content-type": "application/json"},
+    )
+    _wait_for_fire_threads()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "fired"
+    assert len(dispatched) == 1
 
 
 def test_test_route_still_works_on_a_paused_trigger(

@@ -154,8 +154,8 @@ def selected_global_skills_for_state(state: "WizardState") -> list[str]:
     """``enabled_global_skills`` to seed: the guidance skills plus the
     init-chosen capability kits.
 
-    The guidance skills (``DEFAULT_GLOBAL_GUIDANCE_SKILLS``: self-improve and
-    nymeria-resources, text-only, never offered in the kit multi-select) are
+    The guidance skills (``DEFAULT_GLOBAL_GUIDANCE_SKILLS``: nymeria-resources,
+    text-only, never offered in the kit multi-select) are
     always included; the chosen kits follow. Order-preserving dedup, guidance
     first, so a no-picks run reproduces ``DEFAULT_GLOBAL_SKILLS`` exactly
     (order included, see ``docker_init_seed_env``).

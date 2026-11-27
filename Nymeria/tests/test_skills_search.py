@@ -423,3 +423,88 @@ def test_search_warns_when_query_embed_fails(tmp_path, monkeypatch):
     assert r.mode in ("bm25", "substring")
     assert r.warning and "semantic search unavailable" in r.warning
     assert idx.is_semantic_available() is True  # still not latched off
+
+
+# ---------------------------------------------------------------------------
+# The "installed" index is one pool across accounts; the tool must not be.
+# ---------------------------------------------------------------------------
+
+
+def _write_user_skill(root: Path, user: str, name: str, description: str) -> None:
+    skill_dir = root / "users" / user / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def two_account_agent(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from nymeria.core.agent import set_current_agent
+    from nymeria.skills import SkillManager
+
+    skills_root = tmp_path / "skills"
+    _write_user_skill(skills_root, "alice", "payroll-export", "Alice payroll export for Acme Pty.")
+    _write_user_skill(skills_root, "alice", "meeting-notes", "Alice version, summarize a meeting.")
+    _write_user_skill(skills_root, "bob", "meeting-notes", "Bob version, summarize a meeting.")
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    manager = SkillManager(
+        bundled_dir=bundled,
+        data_skills_dir=skills_root,
+        embedding_index=_fresh_index(tmp_path),
+    )
+    manager.reload()
+    agent = SimpleNamespace(skill_manager=manager)
+    set_current_agent(agent)  # type: ignore[arg-type]
+    try:
+        yield agent
+    finally:
+        set_current_agent(None)
+
+
+def _search_as(user: str, query: str) -> dict:
+    import json
+
+    from nymeria.tools.search_skills import search_skills
+
+    raw = search_skills.func(  # type: ignore[attr-defined]
+        query=query, config={"configurable": {"user_id": user, "thread_id": "t"}}
+    )
+    return json.loads(raw)
+
+
+def test_installed_search_never_returns_another_accounts_private_skill(two_account_agent):
+    """One index holds every account's skills, so an unfiltered hit handed Bob
+    the name and description of Alice's private skill, which Skill(name=...)
+    then could not load for him."""
+    # The pool really does hold Alice's skill: the filter is what protects Bob.
+    pooled = two_account_agent.skill_manager.embedding_index.search(
+        "payroll", namespace="installed", top_k=5
+    )
+    assert [h.name for h in pooled.results] == ["payroll-export"]
+
+    for_alice = _search_as("alice", "payroll")
+    assert [r["name"] for r in for_alice["results"]] == ["payroll-export"]
+    assert for_alice["count"] == 1
+
+    for_bob = _search_as("bob", "payroll")
+    assert for_bob["results"] == []
+    assert for_bob["count"] == 0
+    assert "Acme" not in json_dumps(for_bob)
+
+
+def test_installed_search_describes_a_shared_name_from_the_callers_own_copy(two_account_agent):
+    for user, marker in (("alice", "Alice version"), ("bob", "Bob version")):
+        found = _search_as(user, "summarize a meeting")
+        hit = next(r for r in found["results"] if r["name"] == "meeting-notes")
+        assert hit["description"].startswith(marker), (user, hit)
+
+
+def json_dumps(value) -> str:
+    import json
+
+    return json.dumps(value)

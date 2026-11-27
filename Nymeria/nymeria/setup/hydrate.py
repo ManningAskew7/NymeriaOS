@@ -573,16 +573,23 @@ def _apply_skill_picks(state: WizardState, enabled_skills: list[str]) -> None:
     Known kits become the kit picks; the guidance skills (always re-added by
     ``tool_seed.selected_global_skills_for_state``) are dropped; anything else
     (a skill installed or written after init) is kept as ``unmanaged_skills``
-    so the rewrite does not lose it. Fill-only-if-unset.
+    so the rewrite does not lose it. A retired bundled skill is neither: it
+    is dropped, or the rewrite would re-assert a name that loads nothing.
+    Fill-only-if-unset.
     """
-    from ..core.user_profile import DEFAULT_GLOBAL_GUIDANCE_SKILLS
+    from ..core.user_profile import (
+        DEFAULT_GLOBAL_GUIDANCE_SKILLS,
+        RETIRED_BUNDLED_SKILLS,
+    )
 
     kit_values = {c.value for c in family_catalog.skill_kit_choices()}
     if "skill_kits" not in state.extras:
         state.extras["skill_kits"] = [s for s in enabled_skills if s in kit_values]
     unmanaged = [
         s for s in enabled_skills
-        if s not in kit_values and s not in DEFAULT_GLOBAL_GUIDANCE_SKILLS
+        if s not in kit_values
+        and s not in DEFAULT_GLOBAL_GUIDANCE_SKILLS
+        and s not in RETIRED_BUNDLED_SKILLS
     ]
     if unmanaged and not state.unmanaged_skills:
         state.unmanaged_skills = unmanaged

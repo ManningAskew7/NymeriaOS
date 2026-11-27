@@ -1048,9 +1048,9 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `shopify_update_product` | `nymeria/tools/commerce_billing_service_integrations.py` | Update a Shopify product. |
 | `signl4_resolve_alert` | `nymeria/tools/notification_service_integrations.py` | Resolve a SIGNL4 alert by external ID. |
 | `signl4_send_alert` | `nymeria/tools/notification_service_integrations.py` | Send a SIGNL4 alert event. |
-| `skill_edit` | `nymeria/tools/skill_config.py` | Edit an existing generated Skill or Skill Kit. |
+| `skill_edit` | `nymeria/tools/skill_config.py` | Edit a Skill or Skill Kit you created or installed. |
 | `skill_manage` | `nymeria/tools/search_skills.py` | List, search, install, enable, disable, inspect, status, or prune Agent Skills. |
-| `skill_write` | `nymeria/tools/skill_config.py` | Write a Skill or Skill Kit from full SKILL.md markdown. |
+| `skill_write` | `nymeria/tools/skill_config.py` | Create a Skill or Skill Kit from full SKILL.md markdown. |
 | `slack_add_reaction` | `nymeria/tools/collaboration_data_service_integrations.py` | Add a reaction to a Slack message. |
 | `slack_get_channel_history` | `nymeria/tools/collaboration_data_service_integrations.py` | Get recent messages from a Slack conversation. |
 | `slack_get_user` | `nymeria/tools/collaboration_data_service_integrations.py` | Get Slack user profile metadata. |

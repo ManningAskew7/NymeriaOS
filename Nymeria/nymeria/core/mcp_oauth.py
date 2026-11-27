@@ -580,9 +580,11 @@ def prepare_server_oauth(
     else:
         raise MCPOAuthSetupError(
             f"The authorization server {found['issuer']} offers no dynamic client "
-            "registration. Register an OAuth app with the service (redirect URIs: "
-            f"{', '.join(redirect_uris)}) and pass its client id (and secret, if it "
-            "issued one) to the install."
+            "registration. An admin registers an OAuth app with the service "
+            f"(redirect URIs: {', '.join(redirect_uris)}) and installs over the REST "
+            "API: POST /mcp-servers/install (or /mcp-servers/{id}/retry for a saved "
+            "draft) with oauth_client_id and, if one was issued, oauth_client_secret. "
+            "The manage_mcp tool takes neither."
         )
     return MCPOAuthConfig(
         resource=found["resource"],
@@ -666,8 +668,9 @@ def refresh_pinned_oauth(
         if not found["registration_endpoint"]:
             raise MCPOAuthSetupError(
                 "its sign-in setup was changed outside an admin save, and the service "
-                "offers no dynamic client registration to replace it; reinstall the "
-                "server from Settings > MCP with its client id."
+                "offers no dynamic client registration to replace it; an admin "
+                "reinstalls the server over the REST API (POST /mcp-servers/install "
+                "with oauth_client_id)."
             )
         fresh_id, accepted = register_client_for_instance(
             found["registration_endpoint"], redirect_uris

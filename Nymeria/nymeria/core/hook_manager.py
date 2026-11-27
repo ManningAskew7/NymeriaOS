@@ -787,7 +787,12 @@ def make_execution_recorder(manager: "HookManager", user_id: str):
             )
             # single_use self-cleanup: only a successful run consumes the hook
             # (a no_op/error/timeout keeps it armed, mirroring the once gate's
-            # failed-fire asymmetry).
+            # failed-fire asymmetry). KNOWN GAP (backlog #607): the observe
+            # plane records "ok" for a dispatch whose fire gate declined or
+            # whose side effect failed, so a single_use notify/create_todo/
+            # webhook hook is consumed here without having acted. The
+            # hook_config and hook_info descriptions warn about it; remove
+            # those caveats when the observe plane records no_op/error.
             if hook_id and status == "ok" and getattr(reg, "single_use", False):
                 if manager.delete_hook(user_id, hook_id, purge_log=False):
                     logger.info(

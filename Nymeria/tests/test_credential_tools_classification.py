@@ -79,3 +79,30 @@ def test_credential_tools_still_exported():
 
     for name in CREDENTIAL_TOOL_NAMES:
         assert name in tools.__all__, f"{name} should stay exported"
+
+
+def untaught_tools(skill) -> list[str]:
+    """Tools a kit binds that its body never names in inline code.
+
+    Activating a kit puts every ``required_tools`` entry on the thread, so a
+    tool the body is silent about is one the reader holds with no word on when
+    to reach for it (``chrome_cancel_login`` sat in this kit that way).
+    """
+    import re
+
+    named = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)[^`\n]*`", skill.body))
+    return [tool for tool in skill.required_tools if tool not in named]
+
+
+def test_the_credential_and_mcp_kits_teach_every_tool_they_bind():
+    from pathlib import Path
+
+    import nymeria
+    from nymeria.skills import load_skill_directory
+
+    bundled = Path(nymeria.__file__).resolve().parent / "skills_bundled"
+    for kit in ("credential-management", "mcp-management"):
+        skill = load_skill_directory(bundled / kit, "bundled")
+        assert skill is not None
+        assert skill.required_tools, kit
+        assert untaught_tools(skill) == [], kit

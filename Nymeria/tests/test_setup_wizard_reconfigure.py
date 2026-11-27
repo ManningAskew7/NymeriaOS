@@ -722,7 +722,6 @@ def test_noninteractive_quick_local_seeds_keyless_search_and_voice(
     assert "web_search_searxng" not in tools
     # Every bundled kit on, behind the always-on guidance skill.
     assert profile["enabled_global_skills"] == [
-        "self-improve",
         "nymeria-resources",
         *family_catalog.default_checked_skill_kits(),
     ]
@@ -1772,3 +1771,39 @@ def test_the_review_screen_names_the_root_and_the_docker_config_beside_it(
         WizardState(hosting=HostingOption.LOCAL, root=tmp_path / "own"),
     ):
         assert ".env.docker" not in _summary_markup(clean)
+
+
+def test_reconfigure_drops_a_retired_bundled_skill_instead_of_reasserting_it():
+    """A profile from before a bundled skill was retired still lists its name.
+
+    Hydration sorts the list into kits, guidance and "a skill the user
+    installed". A retired name is none of those: kept as a user skill it is
+    written back as an explicit pick on every reconfigure, and on Docker the
+    picks then never equal the defaults again, so the carrier line with the
+    dead name is rewritten forever.
+    """
+    from nymeria.config.init_seed_env import INIT_ENABLED_GLOBAL_SKILLS_ENV
+    from nymeria.core.user_profile import (
+        DEFAULT_GLOBAL_SKILLS,
+        RETIRED_BUNDLED_SKILLS,
+    )
+    from nymeria.setup.hydrate import _apply_skill_picks
+    from nymeria.setup.state import WizardState
+    from nymeria.setup.tool_seed import (
+        docker_init_seed_env,
+        selected_global_skills_for_state,
+    )
+
+    assert RETIRED_BUNDLED_SKILLS, "nothing retired: this test has no subject"
+    old_profile_list = [*sorted(RETIRED_BUNDLED_SKILLS), *DEFAULT_GLOBAL_SKILLS]
+
+    state = WizardState()
+    _apply_skill_picks(state, [*old_profile_list, "my-own-skill"])
+    # A skill the user really installed still survives the rewrite.
+    assert state.unmanaged_skills == ["my-own-skill"]
+
+    state = WizardState()
+    _apply_skill_picks(state, old_profile_list)
+    assert state.unmanaged_skills == []
+    assert selected_global_skills_for_state(state) == DEFAULT_GLOBAL_SKILLS
+    assert INIT_ENABLED_GLOBAL_SKILLS_ENV not in docker_init_seed_env(state)

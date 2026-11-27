@@ -220,7 +220,7 @@ def make_skill_kits_step() -> Step:
     from `skills_bundled/` (`family_catalog.skill_kit_choices`); the curated
     default-checked set is `family_catalog.default_checked_skill_kits`. Each kit
     only appears in the agent's skill index and loads its tools when activated, so
-    leaving them on is cheap. The `self-improve` guidance skill stays on
+    leaving them on is cheap. The `nymeria-resources` guidance skill stays on
     regardless of this pick.
     """
     _, store = _extras_list("skill_kits")
@@ -237,8 +237,9 @@ def make_skill_kits_step() -> Step:
         note=(
             "Pick the capability kits Nymeria keeps on by default. Each shows up in "
             "the agent's skill index and loads its tools only when the task needs "
-            "them, so leaving them on is cheap. The self-improve guidance skill "
-            "stays on regardless. You can change these later in settings."
+            "them, so leaving them on is cheap. The nymeria-resources guide (a map "
+            "of where Nymeria keeps its files) stays on regardless. You can "
+            "change these later in settings."
         ),
         choices=_choices(family_catalog.skill_kit_choices()),
         get_initial=get_initial,
@@ -278,7 +279,7 @@ def seeded_global_skills(state: WizardState) -> list[str]:
     Reads the `skill_kits` multi-select. When the step was never reached (e.g. a
     non-interactive run that did not pass `--skill-kit`), defaults to the curated
     default-on kit set, matching the interactive step's default check.
-    `self-improve` is added separately by the finalize seeding, not here.
+    The guidance skills are added separately by the finalize seeding, not here.
     """
     value = state.extras.get("skill_kits")
     if isinstance(value, list):

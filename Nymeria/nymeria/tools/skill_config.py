@@ -747,10 +747,36 @@ def _write_skill_package(
         backup_dir = target_parent / f".{old_name}.backup-{uuid.uuid4().hex}"
         old_dir.rename(backup_dir)
 
+    # A rename ONTO an existing skill (overwrite=True) replaces that skill
+    # whole. Writing into its directory instead left a hybrid: the renamed
+    # skill's SKILL.md beside the other skill's scripts, with the renamed
+    # skill's own files gone. Set it aside so the copy below starts clean; it
+    # is restored if anything fails and removed once the new one loads.
+    replaced_dir: Optional[Path] = None
+    if backup_dir is not None and target_dir.exists():
+        replaced_dir = target_parent / f".{target_dir.name}.replaced-{uuid.uuid4().hex}"
+        target_dir.rename(replaced_dir)
+
     target_existed_before_write = target_dir.exists()
     old_skill_text = (target_dir / "SKILL.md").read_text(encoding="utf-8") if (target_dir / "SKILL.md").exists() else None
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
+        if backup_dir is not None and not target_existed_before_write:
+            # A rename moves the skill to a new directory. Bring its other
+            # files (scripts/, references/, assets/) along: only SKILL.md and
+            # the scripts passed in this call are rewritten below, and the
+            # old directory is removed once the new one loads.
+            # Skip only the top-level SKILL.md (rewritten below); a file of
+            # that name deeper in, such as references/SKILL.md, is content.
+            top_level = str(backup_dir)
+            shutil.copytree(
+                backup_dir,
+                target_dir,
+                dirs_exist_ok=True,
+                ignore=lambda folder, names: (
+                    ["SKILL.md"] if folder == top_level else []
+                ),
+            )
         write_text_atomic(target_dir / "SKILL.md", markdown)
         written_scripts = _write_script_files(target_dir, scripts)
 
@@ -764,6 +790,8 @@ def _write_skill_package(
 
         if backup_dir is not None and backup_dir.exists():
             shutil.rmtree(backup_dir)
+        if replaced_dir is not None and replaced_dir.exists():
+            shutil.rmtree(replaced_dir)
         skill_manager.reload()
         if old_name:
             _replace_skill_reference_on_thread(agent, thread_id, old_name, loaded.name)
@@ -791,6 +819,8 @@ def _write_skill_package(
                 shutil.rmtree(target_dir, ignore_errors=True)
             if old_dir is not None:
                 backup_dir.rename(old_dir)
+        if replaced_dir is not None and replaced_dir.exists() and not target_dir.exists():
+            replaced_dir.rename(target_dir)
         raise
 
     will_reload = bool(
@@ -838,12 +868,56 @@ def skill_write(
     tool_call_id: Annotated[str, InjectedToolCallId],
     config: Annotated[RunnableConfig, InjectedToolArg],
 ) -> Union[str, Command]:
-    """Write a Skill or Skill Kit from full SKILL.md markdown.
+    """Create a Skill or Skill Kit from full SKILL.md markdown.
 
-    Provide full markdown with YAML frontmatter containing name and
-    description. If tools is provided, it replaces
-    metadata.nymeria.required_tools; an empty tools value creates a plain
-    instruction-only Skill. Optional scripts are written under scripts/.
+    A Skill is saved instructions. A Skill Kit is a Skill that also declares
+    tools to bind when it is activated. Either is loaded later with
+    Skill(name=..., ttl=...). To change one that exists, use skill_edit.
+
+    The markdown is the whole file: YAML frontmatter, then the body.
+    Frontmatter needs `name` (kebab-case) and `description` (what it does
+    and when to load it; this is all a future thread sees before loading).
+    Kit declarations go under `metadata.nymeria` in the frontmatter:
+    `required_tools` (exact Nymeria tool names), `tool_ttl`,
+    `required_skills` (other installed skills or kits to load and bind with
+    this one, one level deep), and `thread_templates` (helper threads this
+    kit exposes as tools, created on first call; each needs `name` and
+    `description`, optional `title`, `instructions`, `provider`, `model`,
+    `tools`, `kit`, `ttl_hours`). Portable `allowed-tools` is advisory and
+    binds nothing. Unknown tool names, skills that are not installed, and
+    malformed templates are refused and nothing is written.
+
+    Bundled skills are read-only: a name that matches one is refused, even
+    with overwrite. Pick a new name.
+
+    Args:
+        markdown: The full SKILL.md text.
+        tools: Shortcut that REPLACES metadata.nymeria.required_tools with
+            these exact tool names (a list, or a comma-separated string). An
+            empty value makes a plain instruction-only Skill. Omit to keep
+            what the frontmatter declares.
+        scripts: Optional helper files, each {"path": "scripts/<file>",
+            "content": "...", "executable": false}. At most 20, every path
+            under scripts/, no secrets in the content; Python files must
+            parse. The body should tell the reader when to run them. This
+            tool cannot write references/ or assets/ files.
+        tool_ttl: Suggested lifetime of the kit's bound tools: Nm, Nh, Nd,
+            Nw, or "never"/"permanent". Ignored for a skill with no tools.
+        scope: "user" (default, yours only) or "global" (every account;
+            admin only).
+        overwrite: Replace a skill of the same name that you could edit.
+        activate_current_thread: If true (default), LIST the new skill on
+            this thread so it shows in the Skill index. Listing does not
+            bind a kit's required tools: call Skill(name=..., ttl=...) for
+            that. (A kit's helper-thread tools do appear while it is listed.)
+        dry_run: Validate and report what would be written, write nothing.
+
+    Returns:
+        JSON: ok, dry_run, published, the saved_path, a `skill` summary
+        (name, description, scope, required_tools, required_skills,
+        thread_templates, tool_ttl, is_skill_kit), the scripts written and
+        whether it was listed on this thread. A refusal is ok=false with
+        error.message saying what to fix; nothing is written.
     """
     user_id = get_user_id(config)
     thread_id = get_thread_id(config)
@@ -898,11 +972,43 @@ def skill_edit(
     tool_call_id: Annotated[str, InjectedToolCallId],
     config: Annotated[RunnableConfig, InjectedToolArg],
 ) -> Union[str, Command]:
-    """Edit an existing generated Skill or Skill Kit.
+    """Edit a Skill or Skill Kit you created or installed.
 
-    V1 edits SKILL.md only. Existing scripts/references/assets are preserved.
-    Use markdown to replace the full SKILL.md, or pass structured fields to
-    patch the name, description, body, required tools, and tool_ttl.
+    Only skills in your user scope (or global scope, for an admin) can be
+    edited. Bundled skills are read-only and answer not found here; to vary
+    one, write a new skill under a different name with skill_write.
+
+    Either pass `markdown` to replace the whole SKILL.md (frontmatter and
+    body, same rules as skill_write), or patch pieces with the structured
+    fields; anything you do not pass is kept. Only SKILL.md changes:
+    existing scripts/, references/ and assets/ files are preserved (a
+    rename carries them along), and this tool cannot add or change them. To
+    edit `required_skills` or `thread_templates`, replace the whole
+    markdown. Returns the same JSON as skill_write (ok, the saved_path, the
+    `skill` summary), or ok=false with error.message.
+
+    Args:
+        name: The skill to edit (its current name).
+        markdown: Full replacement SKILL.md. Leave empty to patch instead.
+        new_name: Rename the skill (kebab-case).
+        description: Replace the frontmatter description.
+        body: Replace the markdown body, keeping the frontmatter.
+        set_tools: Replace required_tools with exactly these tool names; an
+            empty list makes it a plain Skill (and drops tool_ttl).
+        add_tools: Tool names to add to required_tools.
+        remove_tools: Tool names to remove from required_tools.
+        tool_ttl: Nm, Nh, Nd, Nw, or "never"/"permanent".
+        scope: Which copy to edit: "user" (default) or "global" (admin).
+        overwrite: Allow a rename onto a name you already own. The skill
+            that held that name is replaced whole, its files included.
+        activate_current_thread: If true (default), LIST the skill on this
+            thread under its (possibly new) name, also when it was not
+            listed before. Listing does not bind a kit's required tools (its
+            helper-thread tools do appear while it is listed); a thread that
+            had the kit's tools bound keeps them until their window lapses,
+            and gets added tools only when it next calls
+            Skill(name=..., ttl=...).
+        dry_run: Validate and report the change, write nothing.
     """
     from ..core.agent import get_current_agent
 

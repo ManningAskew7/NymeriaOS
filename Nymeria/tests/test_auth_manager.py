@@ -5,6 +5,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+import pytest
 from cryptography.fernet import Fernet
 
 from nymeria.core.accounts import AccountsRepo
@@ -253,6 +255,37 @@ def test_auth_bindings_bind_updates_allowed_targets(tmp_path, monkeypatch):
     assert repo.list_bindings(record.id) == []
 
 
+def test_auth_bindings_bind_adds_a_reader_and_keeps_the_ones_it_had(tmp_path, monkeypatch):
+    # The other half of the bind_target contrast below: a bind widens.
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user",
+        owner_user_id="alice",
+        name="Example",
+        provider="example",
+        kind="api_key",
+        status="active",
+        secret_fields={"value": "secret"},
+    )
+    before = list(record.allowed_targets)
+    # An API key saved with no target named is readable by its kind's defaults.
+    assert "native_tool:*" in before
+    assert "mcp_server:*" not in before
+
+    body = _bindings(
+        {
+            "operation": "bind",
+            "credential_id": record.id,
+            "target_type": "mcp_server",
+            "target_id": "keyed",
+        }
+    )
+
+    assert body["ok"] is True
+    after = repo.get_credential(record.id).allowed_targets
+    assert sorted(after) == sorted([*before, "mcp_server:keyed"])
+
+
 # ---------------------------------------------------------------------------
 # auth_test
 # ---------------------------------------------------------------------------
@@ -320,6 +353,60 @@ def test_auth_test_marks_invalid_on_probe_failure(tmp_path, monkeypatch):
     updated = repo.get_credential(record.id)
     assert updated is not None
     assert updated.status == "invalid"
+
+
+def _provider_answers(monkeypatch, outcome):
+    """Stand in for the provider at the HTTP layer, under the real tester."""
+    import nymeria.core.http_policy as http_policy
+
+    def fake_request(method, url, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        response = httpx.Response(outcome, text="x", request=httpx.Request(method, url))
+        return response, [], None
+
+    monkeypatch.setattr(http_policy, "httpx_request_with_policy", fake_request)
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [503, httpx.ConnectError("connection refused")],
+    ids=["provider-5xx", "network-down"],
+)
+def test_an_outage_hides_a_good_key_until_it_is_retested_by_id(tmp_path, monkeypatch, outage):
+    # The recovery credential-management teaches. A failed probe cannot tell an
+    # outage from a rejected key, so it marks a good key invalid; from then on
+    # a lookup by provider reads exactly like "nothing saved" (with a hint to
+    # set one up), and asking the user for a new key would be a duplicate.
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user",
+        owner_user_id="alice",
+        name="todoist key",
+        provider="todoist",
+        kind="api_key",
+        status="active",
+        secret_fields={"api_key": "good-key"},
+    )
+
+    _provider_answers(monkeypatch, outage)
+    assert _test({"provider": "todoist"})["ok"] is False
+    assert repo.get_credential(record.id).status == "invalid"
+
+    # The provider is back, and the lookup still cannot see the key.
+    _provider_answers(monkeypatch, 200)
+    lookup = _test({"provider": "todoist"})
+    assert lookup["ok"] is False
+    assert lookup["error"] == "no active credential found"
+    assert lookup["pending_setup"] == 0
+    assert repo.get_credential(record.id).status == "invalid"
+
+    # The way back: find it by status, test it by id.
+    listed = _inspect({"view": "list", "provider": "todoist", "status": "invalid"})
+    assert [row["id"] for row in listed["credentials"]] == [record.id]
+    assert _test({"credential_id": record.id})["ok"] is True
+    assert repo.get_credential(record.id).status == "active"
+    assert _test({"provider": "todoist"})["ok"] is True
 
 
 def test_auth_test_provider_prefers_user_owned_over_system(tmp_path, monkeypatch):
@@ -606,6 +693,29 @@ def test_auth_write_create_with_bind_target_binds_and_allows(tmp_path, monkeypat
     assert "native_tool:example_tool" in stored.allowed_targets
     bindings = repo.list_bindings(stored.id)
     assert bindings and bindings[0]["target_type"] == "native_tool"
+
+
+def test_auth_write_create_bind_target_scopes_the_key_to_that_one_reader(tmp_path, monkeypatch):
+    # bind_target on create does not work like auth_bindings: it REPLACES the
+    # kind's default readers, so the tools that would have found the key by
+    # provider no longer can.
+    repo = _setup(tmp_path, monkeypatch)
+    _patch_probe(monkeypatch, ok=True)
+    fields = json.dumps({"value": "sk-x"})
+
+    unscoped = _write({"operation": "create", "provider": "example", "secret_fields": fields})
+    scoped = _write(
+        {
+            "operation": "create",
+            "provider": "example_two",
+            "secret_fields": fields,
+            "bind_target": "mcp_server:keyed",
+        }
+    )
+
+    assert "native_tool:*" in repo.get_credential(unscoped["credential"]["id"]).allowed_targets
+    assert repo.get_credential(scoped["credential"]["id"]).allowed_targets == ["mcp_server:keyed"]
+    assert scoped["credential"]["allowed_targets"] == ["mcp_server:keyed"]
 
 
 def test_auth_write_create_run_test_false_skips_probe(tmp_path, monkeypatch):
@@ -899,6 +1009,86 @@ def test_auth_write_update_reports_previous_provider_on_rename(tmp_path, monkeyp
     body = _write({"operation": "update", "credential_id": record.id, "name": "just a rename"})
     assert body["ok"] is True
     assert "previous_provider" not in body
+
+
+@pytest.mark.parametrize("stored_kind", ["oauth_token", "pat", "secret", "form"])
+@pytest.mark.parametrize("omitted", [{}, {"kind": ""}, {"kind": "   "}])
+def test_auth_write_update_without_kind_keeps_the_record_kind(
+    tmp_path, monkeypatch, stored_kind, omitted
+):
+    # An update names only what it changes. `kind` used to default to
+    # "api_key", so a rename rewrote every row's kind to api_key.
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user",
+        owner_user_id="alice",
+        name="before",
+        provider="example",
+        kind=stored_kind,
+        secret_fields={"value": "sk-x"},
+    )
+    body = _write({"operation": "update", "credential_id": record.id, "name": "after", **omitted})
+    assert body["ok"] is True
+    assert body["credential"]["name"] == "after"
+    assert body["credential"]["kind"] == stored_kind
+    assert repo.get_credential(record.id).kind == stored_kind
+
+
+def test_auth_write_update_rename_keeps_a_signed_in_oauth_account_listed(tmp_path, monkeypatch):
+    # The consequence that made the reset matter: every OAuth reader keys on
+    # kind == "oauth_token", so a renamed sign-in stopped being an account.
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user",
+        owner_user_id="alice",
+        name="Outlook",
+        provider="outlook",
+        kind="oauth_token",
+        account_label="work@example.com",
+        metadata={"account_id": "work", "email": "work@example.com"},
+        allowed_targets=["native_tool:*"],
+        secret_fields={"access_token": "tok"},
+        created_by_user_id="alice",
+    )
+    body = _write({"operation": "update", "credential_id": record.id, "name": "Work mailbox"})
+    assert body["ok"] is True
+    accounts = _inspect({"view": "oauth_accounts"})["accounts"]
+    assert [(row["account_id"], row["active_count"]) for row in accounts] == [("work", 1)]
+    assert accounts[0]["credentials"][0]["name"] == "Work mailbox"
+
+
+def test_auth_write_update_with_explicit_kind_changes_it(tmp_path, monkeypatch):
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user",
+        owner_user_id="alice",
+        name="x",
+        provider="example",
+        kind="api_key",
+        secret_fields={"value": "sk-x"},
+    )
+    body = _write({"operation": "update", "credential_id": record.id, "kind": " pat "})
+    assert body["ok"] is True
+    assert repo.get_credential(record.id).kind == "pat"
+
+
+@pytest.mark.parametrize(
+    "kind_args, expected",
+    [({}, "api_key"), ({"kind": ""}, "api_key"), ({"kind": "  "}, "api_key"), ({"kind": "pat"}, "pat")],
+)
+def test_auth_write_create_kind_defaults_to_api_key(tmp_path, monkeypatch, kind_args, expected):
+    repo = _setup(tmp_path, monkeypatch)
+    body = _write(
+        {
+            "operation": "create",
+            "provider": "example",
+            "secret_fields": json.dumps({"value": "sk-x"}),
+            "run_test": False,
+            **kind_args,
+        }
+    )
+    assert body["ok"] is True
+    assert repo.get_credential(body["credential"]["id"]).kind == expected
 
 
 def test_auth_inspect_oauth_accounts_shows_thread_bindings(tmp_path, monkeypatch):

@@ -6,7 +6,8 @@ description: Author, test, and publish nym-SDK workflows, saved Python routines
   needs AI. Load this when the user wants a recurring routine (a poll, a
   briefing, a cleanup) codified as a reusable workflow tool, or an approval
   checkpoint added to one. Not for instructions the agent should follow live
-  (use skill-management).
+  (use skill-management), nor for wrapping a single API call (use
+  tool-management).
 metadata:
   nymeria:
     required_tools:
@@ -21,7 +22,7 @@ A workflow is a saved Python function written against the `nym.*` SDK. It runs
 as CODE in a sandboxed subprocess, not as a prompted agent turn: deterministic
 steps are free, and AI happens only where you call it. A published workflow is
 itself a callable tool, and it can fire unattended (scheduled TODO, trigger,
-webhook, REST) without waking any agent.
+webhook, hook, REST) without waking any agent.
 
 First decide the artifact:
 
@@ -29,14 +30,20 @@ First decide the artifact:
   compose, deliver) -> a workflow (this kit).
 - One reusable API call or small pure helper -> `tool-management`.
 - Tools plus operating instructions for future threads -> `skill-management`.
-- A persistent conversational specialist -> a callable thread, not code.
+- A persistent conversational specialist -> a callable thread
+  (`callable-thread-builder`), not code.
 
 ## The nym surface
 
-- `nym.tools.<name>(...)`: any tool you could call yourself, same role gates
-  and credentials (resolved parent-side; workflow code never sees secrets).
+- `nym.tools.<name>(...)`: a tool that is BOUND on the thread the run
+  executes in (its default tools, enabled tools, and kit-bound tools), with
+  the same role gates and credentials (resolved parent-side; workflow code
+  never sees secrets). That is narrower than what you can reach yourself: a
+  tool the thread does not have fails as not enabled, there is no deferred
+  route from code, and the protected management tools are refused. See
+  "Tools must be bound where it runs".
 - `nym.llm(prompt, schema=, model=)`: one-shot LLM, no thread. Runs on the
-  user's background model (their cheap or local one) by default. Background is
+  deployment's background model (its cheap or local one) by default. Background is
   optional: when none is set the call raises an error naming `/background set`,
   so pass `model="main"` for the main model. The safest, cheapest AI step.
 - `nym.thread(prompt, id_or_title=, schema=, mode=)`: a full sub-agent turn,
@@ -54,8 +61,10 @@ First decide the artifact:
   TODOs, delivery-profile notifications, real user memory. `nym.notify`
   takes an optional `subject=` (the email subject; first line elsewhere).
 
-Budget per run (overridable per workflow, admin-clamped): 50 verb calls, 10
-AI calls, nesting depth 2, 600s wall clock (up to 3600s), 30KB per result.
+Budget per run: 50 verb calls, 10 AI calls, nesting depth 2, 600s wall clock,
+30KB per result. The draft's `budget` overrides the first, second and fourth
+within fixed limits (calls 1 to 500, AI calls 0 to 100, wall clock 5 to 3600s);
+a value outside them is refused, for an admin too.
 Note the wall clock you declare is an upper bound, not a guarantee: a workflow
 invoked as a TOOL is lowered to `tool_timeout - 2` (298s by default), and only
 headless surfaces (recurring TODO, trigger, REST execute) keep the full
@@ -98,6 +107,30 @@ Then `tool_create(action="test", draft_id="site_watcher", sample_params={...})`
 and `tool_create(action="publish", draft_id="site_watcher")`. Inspect runs and
 approval states with `workflow_info` (list, show, log, approvals, pending).
 An author-error envelope returns the traceback: read it, fix the draft, retest.
+State a test run writes with `nym.state` is the same state live fires read.
+
+To CHANGE a published workflow there is no edit action: retire it
+(`tool_create(action="retire", tool_id=...)`), then draft, test and publish
+the new version under the same id. The new revision needs approval again, and
+the workflow is missing in between, so anything scheduled against it fails
+until the publish lands. A TODO's `workflow_id` and `workflow_params` are
+fixed when the TODO is created: to change what a schedule passes, delete the
+TODO and create a new one.
+
+## Tools must be bound where it runs
+
+A workflow resolves `nym.tools.*` against the thread the run executes in, at
+the moment it runs. For a scheduled or triggered workflow that is the thread
+the TODO or trigger belongs to, possibly hours or weeks from now.
+
+- Find real tool names with the `tool-management` kit before writing code.
+  Never guess a name.
+- A tool bound with a TTL will have lapsed by the time a later fire needs
+  it. Enable every tool the workflow calls on that thread with a TTL that
+  covers the schedule, or `never`.
+- A default tool is already there, but defaults differ between accounts and
+  older profiles. `fetch_url_nymeria` is a default on a fresh profile; check
+  rather than assume.
 
 ## Worked example: the zero-AI watcher
 
@@ -149,9 +182,9 @@ def run(url: str, alert_after_failures: int = 3):
 Fire it every 30 minutes with a recurring TODO bound to the workflow
 (`workflow_id` + `workflow_params` on the TODO), or from a trigger via the
 `run_workflow` action (declare an `event: dict` parameter to receive the raw
-trigger event). Note `fetch_url_nymeria` is an opt-in catalog tool: it must be
-enabled on the thread the TODO runs in, since a workflow resolves tools against
-its thread. When a change needs INTERPRETATION rather than a fixed message,
+trigger event). `fetch_url_nymeria` must be bound on the thread the TODO runs
+in (see "Tools must be bound where it runs"). When a change needs
+INTERPRETATION rather than a fixed message,
 replace `nym.notify` with `nym.thread(prompt=..., id_or_title=...)` so an agent
 reasons about the diff in a visible thread. This watcher ships as the bundled
 `url_watcher` recipe (see "Install a bundled recipe"), so you can install and
@@ -171,12 +204,15 @@ last reply. Each reply is one AI call, so a long conversation must raise
 `max_ai_calls` above the engine default of 10.
 
 The trap is the wall clock. **Your declared `wall_clock_seconds` is not what
-you get on the tool path**: when a workflow runs as a TOOL (which is what
-`install_template` and a normal thread call do), the engine lowers the run's
-wall clock to `tool_timeout - 2` (298s by default) whatever the definition
-declares, because the tool node is already bounding the call. Only headless
-surfaces (a recurring TODO, a trigger, REST execute) keep the full declared
-budget. So do not clamp your loop against the number you declared. Keep your
+you get on the tool path**: when a workflow runs as a TOOL (a thread calling
+it, an installed recipe included), the engine lowers the run's wall clock to
+`tool_timeout - 2` (298s by default) whatever the definition declares,
+because the tool node is already bounding the call. Only headless surfaces
+(a recurring TODO, a trigger, REST execute) keep the full declared budget. A
+run fired by a hook is bounded by that hook's own timeout, and a
+`tool_create` test is itself a tool call, so a test that runs past the tool
+timeout is cut off without a clean error. So do not clamp your loop against
+the number you declared. Keep your
 OWN clock and stop while there is still room to deliver:
 
 ```python
@@ -236,24 +272,30 @@ tool_create(action="install_template", template_id="url_watcher")
 Install self-approves the trusted bundled revision and enables the tool on
 this thread. It is idempotent by tool id: installing an already-installed
 recipe publishes nothing, returns the existing tool with `created: false`, and
-still enables it on this thread, so it is the right call from any new thread
-that wants the recipe. It never overwrites an existing tool: an id held by
+still enables it on this thread, so for an admin it is the right call from
+any new thread that wants the recipe. A non-admin cannot run install at all,
+even for a recipe already installed: enable the installed tool by name with
+the `tool-management` kit instead. It never overwrites an existing tool: an id held by
 another tool, or by an edited copy of the recipe, is a clear error instead.
 After that the installed tool behaves like any workflow tool: run it, schedule
 it on a recurring TODO, or bind it to a trigger.
 
 ## The approval checkpoint idiom
 
-`nym.approve` suspends the run durably (days, across restarts); the owner
-resolves it from the UI/REST, never an agent. Resolution runs the named
-continuation `(state, decision)` in a fresh process, and a DECLINE also runs
-it with `decision["approved"] == False`, so write both branches. Records
-expire declined after 7 days. Declare every continuation in the draft's
-`continuations` list.
+`nym.approve` suspends the run durably (days, across restarts); the
+workflow's owner or an admin resolves it from the UI/REST, never an agent.
+Resolution runs the named continuation `(state, decision)` in a fresh
+process, and a DECLINE also runs it with `decision["approved"] == False`, so
+write both branches. Records expire declined after 7 days. Declare every
+continuation in the draft's `continuations` list. Limits: a run can suspend
+once, at most 10 approvals can be open per workflow, and `state` is a small
+JSON object, so keep ids in it, not bulk data.
 
 ```python
-# email_search / email_archive are ILLUSTRATIVE names: discover the real
-# tool names for the user's mail integration with tool_search first.
+# email_search / email_archive are ILLUSTRATIVE names: find the real tool
+# names for the user's mail integration with the tool-management kit first.
+# A tool returns whatever that tool returns, usually TEXT: read its real
+# output once and parse it before treating it as a list of records.
 def run(older_than: str = "30d"):
     stale = nym.tools.email_search(query=f"is:unread older_than:{older_than}")
     nym.approve(
@@ -294,7 +336,9 @@ return value is for run records, chaining, and the agent caller.
 - One reusable API call or pure helper -> `tool-management`.
 - Packaging instructions plus tools for reuse -> `skill-management`.
 - A credential the workflow's tools need -> `credential-management`.
-- Overall philosophy and artifact choice -> `Skill(name="self-improve", ttl="1h")`.
+- Finding or enabling the tools the workflow calls -> `tool-management`.
+- What fires it: a time (`nym_todo`, a default tool), an outside event
+  (`trigger-management`), or something inside a turn (`hook-management`).
 
 ## Output
 

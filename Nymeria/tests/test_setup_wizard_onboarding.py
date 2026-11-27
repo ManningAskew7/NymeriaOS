@@ -164,16 +164,15 @@ def test_default_thread_tools_unions_core_seed_with_picks():
     ]
 
 
-def test_selected_global_skills_leads_with_self_improve_and_appends_picks():
+def test_selected_global_skills_leads_with_the_guidance_skill_and_appends_picks():
     from nymeria.setup.state import WizardState
     from nymeria.setup.tool_seed import selected_global_skills_for_state
 
-    # Explicit picks: the guidance skills first (self-improve and
-    # nymeria-resources, never offered in the kit multi-select), then the
-    # chosen kits, order-preserving.
+    # Explicit picks: the guidance skill first (nymeria-resources, never
+    # offered in the kit multi-select), then the chosen kits,
+    # order-preserving.
     state = WizardState(extras={"skill_kits": ["mcp-management", "tool-management"]})
     assert selected_global_skills_for_state(state) == [
-        "self-improve",
         "nymeria-resources",
         "mcp-management",
         "tool-management",
@@ -186,7 +185,6 @@ def test_selected_global_skills_leads_with_self_improve_and_appends_picks():
 
     no_picks = selected_global_skills_for_state(WizardState())
     assert no_picks == [
-        "self-improve",
         "nymeria-resources",
         *family_catalog.default_checked_skill_kits(),
     ]
@@ -345,7 +343,7 @@ def test_family_catalog_skill_kits_discovered_live_and_default_checked():
         *DEFAULT_GLOBAL_GUIDANCE_SKILLS,
         *DEFAULT_GLOBAL_KITS,
     ]
-    # Guidance skills (self-improve, nymeria-resources) bind no tools and are
+    # Guidance skills (nymeria-resources) bind no tools and are
     # not selectable kits, so the wizard never offers them.
     assert not (set(DEFAULT_GLOBAL_GUIDANCE_SKILLS) & offered)
     # Discovery is drift-proof: it surfaces bundled kits beyond the legacy four.

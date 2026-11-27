@@ -831,12 +831,40 @@ def create_trigger_router(
             body = await request.json()
         except Exception:
             body = {}
+        # Valid JSON that is not an object (a list, a string, null) has no
+        # keys to become event fields. Spreading it below raised, which was a
+        # 500 on a route anyone holding the URL can post to.
+        if not isinstance(body, dict):
+            body = {}
 
         event = {
             **body,
             "fired_at": utc_now().isoformat(),
             "source_ip": request.client.host if request.client else "unknown",
         }
+
+        # Conditions filter a webhook delivery exactly as they filter a
+        # polled event (check_triggers). Without this a filtered webhook
+        # fired on every delivery while the test route reported the filter
+        # as applied. A filtered delivery is a successful one from the
+        # sender's side (200, so it does not retry) and consumes neither the
+        # cooldown nor the fire count.
+        if trigger.conditions and not manager._evaluate_conditions(
+            event, trigger.conditions
+        ):
+            # No execution row is written for a filtered delivery, so this
+            # line is the only trail for "why did my webhook not fire".
+            logger.info(
+                "Webhook delivery for trigger %s did not match its conditions; "
+                "not fired",
+                trigger_id,
+            )
+            return {
+                "status": "filtered",
+                "trigger_id": trigger_id,
+                "trigger_name": trigger.name,
+                "detail": "The delivery did not match the trigger's conditions.",
+            }
 
         # Atomic cooldown check + fire_count increment. Prevents two
         # concurrent webhook hits from both passing the cooldown check or

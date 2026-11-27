@@ -30,7 +30,16 @@ class WebhookSource(BaseTriggerSource):
     """
 
     name = "webhook"
-    description = "Fires when an HTTP POST is received at the trigger's unique URL"
+    description = (
+        "Fires when an HTTP POST is received at the trigger's unique URL. The "
+        "top-level keys of the JSON body become the event's fields, usable as "
+        "{placeholders} in the action and as condition fields. A nested key "
+        "is a dotted path in a condition field (commit.author) and brackets "
+        "in a template ({commit[author]}; a dotted placeholder leaves the "
+        "whole template unfilled). A body that is not a JSON object carries "
+        "no fields. The sender passes the secret as the `secret` query "
+        "parameter"
+    )
     category = "custom"
     icon = "bolt"
     setup_guide = (

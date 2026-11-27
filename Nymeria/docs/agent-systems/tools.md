@@ -43,7 +43,7 @@ Nymeria has a three-tier tool system: **seed tools** (the code-level default for
 
 > **Skill meta-tool:** A single `Skill(name)` tool is synthesized per-thread at graph-build time when any skills are active  -  it's not in `SEED_TOOLS`. Its description carries an `<available_skills>` index of `(name, description)` pairs; calling it returns that skill's full SKILL.md body. Skill Kits can additionally declare `metadata.nymeria.required_tools`; activation strictly binds those tools for the call's `ttl` (callable on the next model step under dynamic binding, the default). Users can activate non-internal markdown skills with `/skill <name> [prompt]` and Skill Kits with `/kit <name> [ttl] [prompt]`. See `docs/skills.md`.
 
-> **Capability expansion:** Tool discovery/enabling, MCP management, skill management, API probing, and Skill/Skill Kit authoring are no longer default tools. The bundled `self-improve` skill is a text-only guidance skill (it binds no tools); it holds the capability-expansion operating philosophy plus a router to focused Skill Kits (default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, `browser-control`, and the guidance skill `nymeria-resources`; the full default set is `DEFAULT_GLOBAL_SKILLS` in `core/user_profile.py`) that each bind their tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools). The credential tools used to be seeded always-on; they are now delivered by this kit like the other three, so the agent activates the kit when it needs to request or manage a credential.
+> **Capability expansion:** Tool discovery/enabling, MCP management, skill management, API probing, and Skill/Skill Kit authoring are no longer default tools. They are delivered by focused Skill Kits (default-on alongside `trigger-management`, `hook-management`, `callable-thread-builder`, `workflow-authoring`, `browser-control`, and the guidance skill `nymeria-resources`; the full default set is `DEFAULT_GLOBAL_SKILLS` in `core/user_profile.py`) that each bind their tools only when activated: `tool-management` (`tool_search`, `tool_manage`, `tool_create`, `api_discover`, `http_request`), `skill-management` (`skill_manage`, `skill_write`, `skill_edit`), `mcp-management` (`manage_mcp`), and `credential-management` (`auth_inspect`, `auth_cleanup`, `auth_bindings`, `auth_test`, `auth_write`, `request_credential`, and the three `chrome_*_login` handoff tools). The credential tools used to be seeded always-on; they are now delivered by this kit like the other three, so the agent activates the kit when it needs to request or manage a credential.
 
 > **Note:** `bash_execute` is a core tool for personal-assistant effectiveness and relies on the backend deployment boundary for sandboxing. `claude_code`, `reload_all`, and `self_modify_rollback` live in `CATALOG_TOOLS` and are admin-only optional tools. See `nymeria/tools/__init__.py` for the canonical lists.
 
@@ -70,8 +70,8 @@ Not loaded by default. The normal path is to activate the matching focused Skill
 Kit, which binds its facades below with a TTL: `tool-management` for
 `tool_search`/`tool_manage`/`tool_create`/`api_discover`/`http_request`,
 `skill-management` for `skill_manage`/`skill_write`/`skill_edit`, and
-`mcp-management` for `manage_mcp`. `Skill(name="self-improve", ttl="1h")` itself binds no
-tools; it provides the operating philosophy and routes to these kits.
+`mcp-management` for `manage_mcp`. Each kit's description says when to load it,
+and its body hands off to the neighbouring kits.
 
 | # | Tool | Category | Security | Description |
 |---|------|----------|----------|-------------|
@@ -171,7 +171,7 @@ spawn_thread(
 )
 ```
 
-Note: `include_core_tools=False` also drops `reply_to_thread` from the child, so a child spawned that way cannot answer a `prompt` request until the tool is enabled on it. The `[Requested]` receipt says so.
+Note: `include_core_tools=False` keeps `reply_to_thread` (since 2026-11-27): it is how the child answers a request, so the spawn names it on the child even when the owner's default tools do not list it. Naming it in `disabled_tools` still removes it, and the spawn result then says the child cannot answer a request.
 
 ### Callable Thread Tools (overview)
 
@@ -1970,7 +1970,7 @@ Search, preview, install, inspect, repair, and remove managed MCP servers
 through the capability expansion path.
 
 ```python
-manage_mcp(action: str, query: str = "", source: str = "", name: str = "", server_id: str = "", preview_token: str = "", candidate_id: str = "", confirmed: bool = False, confirmed_risk_ids: list[str] = [], config_values: dict = {}, ttl: str = "2h", auto_enable_thread: bool = True)
+manage_mcp(action: str, query: str = "", source: str = "", name: str = "", server_id: str = "", preview_token: str = "", candidate_id: str = "", confirmed: bool = False, confirmed_risk_ids: list[str] = [], approval_token: str = "", config_values: dict = {}, ttl: str = "2h", auto_enable_thread: bool = True)
 ```
 
 Actions are `search`, `preview`, `install`, `inspect`/`status`/`list`,
@@ -1986,11 +1986,14 @@ clone, or bundle setup is allowed.
 Successful installs reload MCP server tools, enable discovered
 `mcp__<server>__<tool>` tools on the current thread when
 `auto_enable_thread=true`, and queue a same-turn reload with
-`source="mcp_install"`. Installing MCP servers remains admin-only at execution
-time because stdio servers can launch local commands.
+`source="mcp_install"`. Every action except `search`, `preview`, `inspect` and
+`logs` is admin-only at execution time (`install`, `test`, `discover`, `retry`,
+`enable`, `disable`, `delete`, `configure_credentials`): servers are
+instance-wide and stdio servers can launch local commands.
 
-A high-risk install or retry (Git, bundle, local-path, or unknown command) is
-approved by the user in chat, in two turns (2026-11-19, decided by the
+An install or retry whose plan needs confirmation (an `npx` or `uvx` launcher
+or an npm or PyPI package page, Git, bundle, local path, unknown command, or
+shell metacharacters) is approved by the user in chat, in two turns (2026-11-19, decided by the
 developer; `core/mcp_install_approval.py`). `confirmed` is a model-supplied
 argument, so it never approves on its own. The first call installs nothing and
 returns the risk explanation plus a single-use `approval_token` bound to the
@@ -2011,10 +2014,13 @@ deliberate trusted-admin path: the admin authors the launch command themselves,
 so it skips the risk/preview pipeline and is not reachable through agent act-as
 delegation.
 
-The agent cannot receive plaintext MCP secrets. If an install needs secret
-material, `manage_mcp(action="configure_credentials")` creates pending
-credential-vault records and tells the user to finish in Settings >
-Connections.
+The agent never gets a plaintext MCP secret back, but `config_values` (on
+`install`, `retry` and `configure_credentials`) can carry one in: it is stored
+in the credential vault and the server keeps only a reference. The tool's
+description limits that to a value the user typed in the conversation. An
+install missing a required secret is saved as a `needs_config` draft with a
+pending vault record; the routes that complete it, and the one that does not,
+are in `credentials.md` ("Managed MCP Install").
 
 `ttl` controls how long discovered tools stay bound on this thread. It accepts
 `Nm`, `Nh`, `Nd`, `Nw`, or `"never"`/`"permanent"`; default is `"2h"`.
@@ -2426,9 +2432,10 @@ validation defaults to `60` seconds and can be overridden with
 
 ### auth_inspect / auth_cleanup / auth_bindings
 
-Agent-safe credential management tools. They are default-enabled on every new
-thread so the agent can inspect, clean up, and bind stored credentials without
-the user pre-enabling them.
+Agent-safe credential management tools. They are not on a fresh thread: the
+default-on `credential-management` kit binds them (with `auth_test`,
+`auth_write` and `request_credential`) for a time window when the agent
+activates it. Contracts for the whole family: [`credentials.md`](credentials.md).
 
 ```python
 auth_inspect(
@@ -2640,7 +2647,7 @@ spawn_thread(
 - `optional_tools`: Exact optional tool names to enable (e.g. `["memory_clear_all", "browser_navigate"]`). Use this when semantic search misses or surgical control is needed.
 - `tool_categories`: List of categories (e.g. `["email", "browser"]`) to bulk-enable every optional tool in that category. Merged with `optional_tools` and `tool_queries`.
 - `disabled_tools`: List of core tool names to EXCLUDE from the new thread.
-- `include_core_tools` (default `True`): If `False`, disables every core tool so the child gets only explicitly resolved or selected tools.
+- `include_core_tools` (default `True`): If `False`, disables every core tool except `reply_to_thread` (the child needs it to answer a request), so the child gets that plus the explicitly resolved or selected tools.
 - `make_callable` (default `True`): If `True`, the new thread is registered as a callable tool with an auto-derived name (`spawned_{slug}_{rand8}`) and ownership is **claimed for the spawning user** in `thread_owners`. That user's threads in the child's callable-team bubble (the parent's, by inheritance, unless `team=` overrides it) can invoke it; threads owned by any other user cannot  -  the runtime gate in `agents/tool_factory.py` rejects cross-user invocations. Set `False` for a single-use thread.
 - `llm_*`: Optional LLM overrides. Omit to inherit global settings. `llm_model` also accepts the model roles `"main"` (the global primary model) and `"background"` (the user's optional cheap or local model, which may route to a different provider, and carries the background base URL override when one is set), so the agent can pick a model without naming an exact id. A background thread suits a narrow, fully specified task with everything it needs in the prompt. With no background model set, `llm_model="background"` is refused before anything is created. Legacy spellings still resolve: `"default"` and `"smart"` mean `main`, `"fast"` means `background`. Roles always resolve against the global provider, whatever the calling thread's provider.
 - `kit`: Optional skill or Skill Kit activated on the child (a kit's required tools bind with its `tool_ttl`). An unknown kit or a failed bind aborts the spawn.

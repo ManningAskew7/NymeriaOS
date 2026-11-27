@@ -5,7 +5,8 @@ they attach to:
 
 - ``inject_context`` -- inject a string into context. On ``prompt_submit`` it
   appends to every turn's model-facing tail; on ``post_tool_use`` it appends a
-  note to a tool's result (use ``matcher`` to scope, e.g. "Edit|Write"); on
+  note to a tool's result (use ``matcher`` to scope, e.g.
+  "file_edit|file_write"); on
   ``done`` it re-drives once with the text (a "run checks on finish" follow-up).
 - ``block_if_matches`` (``pre_tool_use``) -- deny a tool call when all
   ``conditions`` match the call's args (a guardrail, e.g. block ``bash`` when
@@ -22,7 +23,7 @@ from __future__ import annotations
 from .registry import ToolGroup, register_tool_group
 
 import logging
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
@@ -52,11 +53,28 @@ _SAMPLE_VARS = {
     "holder_kind": "interactive",
     "trigger_label": "User Message",
     "prompt": "the user's message",
-    "tool_name": "Edit",
+    "tool_name": "file_edit",
     "tool_result": "the tool's output",
     "tool_status": "success",
     "tool_args": '{"file": "a.py"}',
     "final_text": "the assistant's final reply",
+    # The command_* and context_* names a live event can carry. Without
+    # sample values here a VALID placeholder rendered unfilled in the dry
+    # run, exactly like a misspelled one (tests/test_hook_tools.py holds
+    # this map to the live variable set).
+    "command": "tools list",
+    "command_display": "tools-list",
+    "command_category": "tools",
+    "command_danger_level": "safe",
+    "command_actor": "user",
+    "command_surface": "desktop",
+    "command_source": "builtin",
+    "command_mutates_state": "False",
+    "context_tokens": "170000",
+    "context_limit": "1000000",
+    "compact_trigger_tokens": "200000",
+    "context_pct_of_trigger": "85.0",
+    "context_pct_of_limit": "17.0",
 }
 
 _INJECTION_TARGET = {
@@ -205,7 +223,16 @@ def _merge_require_approval_params(
     return out or None
 
 
-def _coerce_fire_conditions(raw) -> Optional[list[dict]]:
+def _text_param_key(action: str) -> Optional[str]:
+    """The params field the flat ``text`` argument authors for ``action``."""
+    if action == "require_approval":
+        return "prompt"
+    if action in _TEXT_ACTIONS or action == "webhook":
+        return "text"
+    return None
+
+
+def _coerce_fire_conditions(raw) -> Optional[list[Any]]:
     """Normalize a caller-supplied fire_conditions list to condition dicts.
 
     Accepts a list of dicts (the wire shape). Returns None when nothing was
@@ -241,16 +268,23 @@ def _hook_create(
     # Bind to the actual current thread (including 'default', which is a real
     # thread in single-thread deployments) when thread-scoped.
     thread_id = get_thread_id(config) if scope_value == "thread" else ""
+    # ``text`` is the convenience alias for the action's text field. The
+    # manager maps it only when ``params`` is None, so a create carrying BOTH
+    # (a webhook needs params for its url, an approval hook for its
+    # conditions) used to lose the text silently. Fold it in here; a text key
+    # given inside params wins (same rule as ``_hook_update``).
+    create_params = dict(params) if params else None
+    if create_params is not None and text is not None:
+        text_key = _text_param_key(action)
+        if text_key is not None:
+            create_params.setdefault(text_key, text)
     try:
         hook = manager.add_hook(
             user_id,
             name=name,
             event=event,
             action=action,
-            # ``text`` is the manager-level convenience alias for the text
-            # actions; explicit ``params`` wins when both are given (the manager
-            # only maps ``text`` when ``params`` is None).
-            params=dict(params) if params else None,
+            params=create_params,
             text=text,
             matcher=matcher,
             fire_conditions=_coerce_fire_conditions(fire_conditions),
@@ -305,6 +339,20 @@ def _hook_update(
         updates["event"] = event
     if action is not None:
         updates["action"] = action
+    if params is not None and text is not None:
+        # Both given: one rule on both verbs, a text key inside params wins.
+        # The manager would let the flat text overwrite it, so resolve it
+        # here and send params alone. The action is the new one if this
+        # update changes it, else the stored hook's.
+        effective_action = action
+        if effective_action is None:
+            existing = manager.get_hook(user_id, hook_id)
+            effective_action = existing.logic.action if existing else None
+        text_key = _text_param_key(effective_action or "")
+        if text_key is not None:
+            params = {**params}
+            params.setdefault(text_key, text)
+            text = None
     if params is not None:
         updates["params"] = params
     if text is not None:
@@ -665,8 +713,23 @@ def hook_config(
     A hook runs a canned action when an event fires. Use action="create" for a
     new hook, "update" to change one, "delete" to remove one, or
     action="install" to instantiate a bundled template (see
-    hook_info(action="templates") for the catalog). Hooks auto-bind to the
-    current thread unless scope="global".
+    hook_info(action="templates") for the catalog). A created hook binds to
+    the current thread unless scope="global"; an installed template takes the
+    template's own scope (which may be global) unless you pass scope.
+
+    A tool-event hook (pre_tool_use, post_tool_use) created or changed during
+    a turn takes effect from the NEXT turn; a done hook applies when the
+    current turn ends.
+
+    On update, params REPLACES the hook's whole action config: send every
+    key, conditions included. A partial params on a block_if_matches or
+    require_approval hook drops its conditions, and a guard with no
+    conditions matches EVERY call to its tools. To change only the text, pass
+    text and leave params out.
+
+    Guardrails: a block_if_matches, rewrite_arg or require_approval hook
+    restricts what you may do, on the user's behalf. Never disable, loosen or
+    delete one (yours or the user's) unless the user asks for exactly that.
 
     The built-in [Time:]/[Trigger:] turn metadata is the system hook
     'turn-metadata' (action turn_metadata, listed for every user): update its
@@ -703,12 +766,20 @@ def hook_config(
             approval gate applies).
         text: For the text actions (inject_context/notify/create_todo, and the
             webhook body): the text. For require_approval: the approval prompt
-            shown to the user. Supports {placeholder} interpolation
-            ({tool_name}, {tool_result}, {prompt}, {final_text}, {thread_id}).
-            Static text is used verbatim.
+            shown to the user. May be given together with params (a text or
+            prompt key inside params wins). Supports {placeholder} interpolation
+            from the event: {event}, {thread_id}, {user_id}, {prompt},
+            {final_text}, {tool_name}, {tool_args}, {tool_result},
+            {tool_status}, {is_autonomous}, {holder_kind}, {trigger_label},
+            and the command_* and context_* names listed under
+            fire_conditions (not command_is_admin or command_via_act_as). A
+            field the event does not carry renders empty; an unknown name is
+            left as typed. Text holding any other literal {braces} (pasted
+            JSON, say) is used verbatim with NO placeholder filled.
         params: For the structured actions, the action params. block_if_matches:
             {"conditions": [{"field","operator","value","case_sensitive"}], "reason": "..."}.
-            rewrite_arg: {"conditions": [...], "updates": {"arg_name": "new value"}}.
+            rewrite_arg: {"conditions": [...], "updates": {"arg_name": "new value"}}
+            (values are strings).
             require_approval: {"conditions": [...], "prompt": "...",
             "timeout_seconds": 180} (all optional; empty conditions = always ask).
             webhook: {"url": "https://...", "text": "..."}.
@@ -729,7 +800,10 @@ def hook_config(
             rewrite_arg/modify may only update "rest" (re-split and validated
             by the command's declared schema).
         matcher: Pipe-list name filter. On pre_tool_use/post_tool_use it
-            matches tool NAMES, e.g. "Edit|Write" (omit to match every tool).
+            matches tool NAMES exactly as they appear in your tool list
+            (case-sensitive, whole name, no wildcard and no spaces around
+            the pipes), e.g. "file_edit|file_write"; a name that matches no
+            tool is saved and simply never fires. Omit to match every tool.
             On command_submit it matches canonical command PATHS, e.g.
             "tools list|provider *" (a trailing * matches a whole family
             including its root; hyphen and space spellings both work; omit to
@@ -757,6 +831,9 @@ def hook_config(
             entries are kept). Use for one-shot follow-ups, e.g. a DONE hook
             that injects a prompt when the current turn ends. Survives
             restarts unfired, unlike once, whose fired-state is in-memory.
+            Do not combine with fire_conditions on notify, create_todo or
+            webhook: for those a dispatch whose conditions did not hold still
+            counts as the run, and the hook is deleted without acting.
         scope: "thread" (default; only the current thread) or "global" (all your
             threads). Create only; to re-scope, delete and re-create the hook.
         enabled: Enable/disable an existing hook on update.
@@ -897,11 +974,24 @@ def hook_info(
     """List, inspect, or debug lifecycle hooks.
 
     Actions: "list" for hook summaries, "detail" for one hook's full config,
-    "test" for a dry-run render of a hook's text against sample data (no fire),
-    "log" for recent executions (what fired, its outcome or fault, and timing;
-    a "no_op" entry means the hook ran and produced nothing, no entry means it
-    never fired), "templates" for the bundled template catalog (install one
+    "test" for a dry-run render of a hook's text against sample data (no
+    fire; it never evaluates the matcher or any conditions), "log" for recent
+    executions, "templates" for the bundled template catalog (install one
     with hook_config(action="install", template_id=...)).
+
+    Reading the log. An entry is written whenever a hook is SELECTED for an
+    event (right event, matcher matched), whether or not its fire_conditions
+    held. So: "no_op" means it was selected and did nothing (its
+    fire_conditions did not hold, a once hook had already fired, the text
+    came out empty, or the action's own conditions did not match the call).
+    "ok" on notify, create_todo or webhook means it was dispatched, not that
+    the message, TODO or request went through (a refused or failed delivery
+    still reads ok, and so does one whose fire_conditions did not hold).
+    error, timeout, illegal and saturated entries say why in their detail.
+    NO entry means it was never selected: wrong event, a matcher naming no
+    real tool, disabled, another thread's scope, or a tool-event hook made
+    during the turn that is still running. The log keeps the last 200
+    entries per user across all hooks, so an old entry may have rolled off.
 
     Args:
         action: "list", "detail", "test", "log", or "templates".

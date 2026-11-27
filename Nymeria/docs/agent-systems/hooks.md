@@ -43,7 +43,7 @@ unknown placeholders and brace-free text pass through verbatim
 (`pre_tool_use`, and `command_submit` with command-path matcher semantics: see
 "Command hooks" below). Two
 independent gates apply: `matcher` filters by tool NAME (exact pipe-list, e.g.
-`"Edit|Write"`), and `conditions` filter by the call's ARGS. Conditions are the shared
+`"file_edit|file_write"`; names are Nymeria tool names, matched whole and case-sensitively, and a name that matches nothing is saved without complaint and never fires), and `conditions` filter by the call's ARGS. Conditions are the shared
 `HookCondition` model (`core/conditions.py`, also used by triggers): a list of
 `field`/`operator`/`value` filters ANDed together, with operators `equals`,
 `not_equals`, `contains`, `starts_with`, `matches_regex` (field supports dotted paths

@@ -336,6 +336,24 @@ class TestResolveSemanticToolsUnit:
 
 
 class TestIncludeCoreTools:
+    def test_naming_the_reply_tool_in_disabled_tools_is_reported_honestly(
+        self, stub_agent
+    ):
+        result = spawn_thread.invoke(
+            {
+                "title": "mute",
+                "include_core_tools": False,
+                "disabled_tools": ["reply_to_thread"],
+            },
+            config=_runnable_config(),
+        )
+        assert not result.startswith("[Error]"), result
+        tc = stub_agent.thread_config_manager.get_config(_extract_thread_id(result))
+        assert "reply_to_thread" in tc.disabled_tools
+        assert "reply_to_thread" not in (tc.enabled_tools or [])
+        assert "keeps reply_to_thread" not in result
+        assert "cannot answer a request" in result
+
     def test_false_disables_every_core_tool(self, stub_agent):
         result = spawn_thread.invoke(
             {"title": "focused", "include_core_tools": False},
@@ -346,10 +364,22 @@ class TestIncludeCoreTools:
         tc = stub_agent.thread_config_manager.get_config(new_id)
         assert tc is not None
         for tool in SEED_TOOLS:
+            if tool.name == "reply_to_thread":
+                continue
             assert tool.name in tc.disabled_tools, (
                 f"core tool {tool.name} not disabled"
             )
+        # The reply tool is how the child answers a request, so a narrowed
+        # child keeps it: stripping it made a helper that could never reply.
+        assert "reply_to_thread" not in tc.disabled_tools
+        # ... and has it by NAME. Not disabling it is not enough: the tool
+        # reaches a thread through the owner's default tools, and a profile
+        # from before it became a default would leave the child without it.
+        assert "reply_to_thread" in tc.enabled_tools
+        assert "keeps reply_to_thread" in result
         assert "Core tools: disabled" in result
+        # It is reported in the core-tools line, not as an optional pick.
+        assert "Enabled optional tools" not in result
         # The Disabled-core-tools dump line is suppressed when core is fully off
         # (we already say "Core tools: disabled"); don't double-print.
         assert "Disabled core tools:" not in result
@@ -410,6 +440,39 @@ class TestExistingArgsStillWork:
         tc = stub_agent.thread_config_manager.get_config(new_id)
         assert tc is not None
         assert tc.instructions == "Reply only in haiku."
+
+    @pytest.mark.parametrize("mode", ["fresh", "branched"])
+    def test_overlong_instructions_are_refused_before_anything_is_created(
+        self, stub_agent, monkeypatch, mode
+    ):
+        """Branched mode copies the parent's config without validating, so an
+        over-long instructions value used to be SAVED there and the child's
+        whole config was quarantined as unloadable on its next read."""
+        from nymeria.core.thread_config import ThreadConfig
+
+        branched: list[str] = []
+
+        def fake_branch(*, agent, new_thread_id=None, **_kwargs):
+            branched.append(new_thread_id)
+            agent.thread_config_manager.save_config(ThreadConfig(thread_id=new_thread_id))
+
+        monkeypatch.setattr("nymeria.core.thread_branch.branch_thread", fake_branch)
+
+        result = spawn_thread.invoke(
+            {"title": "wordy", "instructions": "x" * 5001, "mode": mode},
+            config=_runnable_config(),
+        )
+
+        assert result.startswith("[Error]: instructions is 5001 characters"), result
+        assert "5000" in result
+        assert branched == []
+
+        ok = spawn_thread.invoke(
+            {"title": "wordy", "instructions": "x" * 5000, "mode": mode},
+            config=_runnable_config(),
+        )
+        child = stub_agent.thread_config_manager.get_config(_extract_thread_id(ok))
+        assert child is not None and len(child.instructions) == 5000
 
     def test_prompt_dispatches_via_invoke_spawned(self, stub_agent):
         captured: dict[str, Any] = {}
@@ -1052,12 +1115,21 @@ class TestResolveSpawnToolsUnit:
         assert any("unknown tool(s) to disable: zzz_not_a_tool" in w for w in warnings)
 
     def test_include_core_tools_false_funnels_seed_into_disabled(self, stub_agent):
-        _enabled, disabled, _records, _warnings, error = self._call(
+        enabled, disabled, _records, _warnings, error = self._call(
             stub_agent, include_core_tools=False
         )
         assert error is None
         seed_names = {t.name for t in SEED_TOOLS}
-        assert seed_names.issubset(set(disabled))
+        assert set(disabled) == seed_names - {"reply_to_thread"}
+        assert enabled == {"reply_to_thread"}
+
+    def test_reply_tool_is_still_disabled_when_named_explicitly(self, stub_agent):
+        enabled, disabled, _records, _warnings, error = self._call(
+            stub_agent, include_core_tools=False, disabled_tools=["reply_to_thread"]
+        )
+        assert error is None
+        assert "reply_to_thread" in disabled
+        assert "reply_to_thread" not in enabled
 
     def test_unknown_category_warns(self, stub_agent):
         _enabled, _disabled, _records, warnings, error = self._call(

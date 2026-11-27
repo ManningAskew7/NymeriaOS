@@ -218,7 +218,7 @@ def _summary_markup(state: WizardState) -> str:
         )
     kits = seeded_global_skills(state)
     if kits:
-        tool_lines.append(f"Skill kits: {', '.join(kits)} (self-improve stays on)")
+        tool_lines.append(f"Skill kits: {', '.join(kits)} (nymeria-resources stays on)")
     from ..server_browser_catalog import server_browser_selected
 
     tool_lines.append(

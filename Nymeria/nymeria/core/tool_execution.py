@@ -82,7 +82,7 @@ BY_NAME_EXCLUDED_REASONS: dict[str, str] = {
     "tool_invoke": "tool_invoke cannot call itself; that would recurse with no added capability.",
     "Skill": "Skill has its own resident tool; load skills through it, not by name.",
     "run_tools_in_order": "run_tools_in_order is an in-turn ordering marker, meaningless when invoked alone.",
-    "install_skill": "install_skill binds a skill's tools and reloads the tool set; bind it first-class instead.",
+    "install_skill": "install_skill writes third-party skill files to disk and rebuilds the tool set; use skill_manage(action=\"install\") from the skill-management kit instead.",
     "install_mcp_server": "install_mcp_server binds an MCP server's tools and reloads the tool set; bind it first-class instead.",
     "self_invoke_tool": "self_invoke_tool is itself a by-name dispatcher; reaching it by name adds a layer and no capability.",
 }
