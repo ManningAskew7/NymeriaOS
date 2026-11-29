@@ -756,7 +756,9 @@ def test_bundled_kit_descriptions_carry_a_load_cue_and_stay_concise():
     for skill_dir in sorted(p for p in bundled.iterdir() if p.is_dir()):
         skill = load_skill_directory(skill_dir, scope="bundled")
         assert skill is not None, f"{skill_dir.name}: frontmatter failed to load"
-        if skill.required_tools and not skill.is_internal:
+        # Every kit, including a family parent that binds nothing: its one
+        # line is all that fronts the kits it offers.
+        if skill.is_skill_kit and not skill.is_internal:
             kits.append(skill)
     assert len(kits) >= 10
     for kit in kits:

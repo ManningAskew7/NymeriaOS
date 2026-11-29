@@ -41,7 +41,7 @@ tells the agent to `file_read` a reference file or, when an admin has enabled it
 
 In the UI, **Skill** means instructions only. **Skill Kit** means a Skill that
 also declares a dependency under `metadata.nymeria`: `required_tools`,
-`required_skills`, or `thread_templates`.
+`required_skills`, `child_skills`, or `thread_templates`.
 
 ## Skill Kits
 
@@ -152,6 +152,49 @@ metadata:
 - The graph-cache fingerprint folds each active kit's `required_skills` and
   their one-level resolution, so editing a nested dependency on disk
   invalidates affected graphs.
+
+### Kit families (`child_skills`)
+
+`required_skills` binds its nested kits together. `child_skills` is the lazy
+counterpart: a parent kit OFFERS other kits and binds none of them.
+
+```yaml
+metadata:
+  nymeria:
+    child_skills:
+      - outlook-mail
+      - outlook-organize
+```
+
+- Activating the parent (`Skill()`, either defer mode) binds only the
+  parent's own `required_tools`, often none, and appends a generated menu to
+  the result: one line per child with its name, how many tools it binds and
+  its description. No child tool is bound, no child body is loaded, and
+  nothing about the children is written to the thread.
+- The model then activates the one child the task needs with its own
+  `Skill(name=..., ttl=...)` call. Any installed skill loads by exact name,
+  so a child does not have to be enabled on the thread or default-on.
+- The point is the index: one parent line (marked `offers="N kits"`) fronts a
+  family of any size, where listing every provider kit would cost a line
+  each on every request of every thread.
+- The menu is built from the children's frontmatter at call time. A child
+  that is not installed is listed as such and never fails the parent; a
+  child carrying a tool the caller's role cannot hold says so on its line.
+- `/kit <parent>` binds the parent's own tools and appends the same menu
+  to the prompt it streams (one renderer, `child_skills_menu`, serves both
+  paths). `spawn_thread(kit=<parent>)` names the children in its receipt;
+  a helper thread wants the child kit named, since a parent binds nothing.
+- A name listed under both keys is bound (it is required) and left off the
+  menu; `skill_write` refuses the overlap.
+- A child's own `child_skills` are offered when that child is activated, so
+  nothing ever expands recursively.
+- `skill_write`/`skill_edit` validate `child_skills` like `required_skills`:
+  kebab-case, installed, visible to the author, and not the kit itself.
+- A kit may declare both keys: required skills bind, child skills are
+  offered.
+
+The first bundled family is `email-management`, which offers `outlook-mail`
+and `outlook-organize`.
 
 ### Thread templates (`thread_templates`)
 
@@ -274,6 +317,7 @@ TODO", moved into `skill-management`.)
 | `trigger-management` | `trigger_config`, `trigger_info` | automations that fire on an outside event (webhook, feed, watched URL, mail, chat). Clock work is a recurring `nym_todo`, not a trigger |
 | `hook-management` | `hook_config`, `hook_info` | rules that run inside a turn (prompt, tool call, turn end, slash command) |
 | `browser-control` | the `chrome_*` tools | drive the user's Chrome through the browser extension |
+| `email-management` | nothing; offers `outlook-mail` (20 tools) and `outlook-organize` (12) | the front door for the user's email: which provider kit, connecting an account, the rules common to all mail work. Default-on since 2026-11-27; the two Outlook kits are bundled but not default-on, and are reached through it |
 
 The trigger and hook kits open with the same four-row chooser (a time: a
 recurring `nym_todo`; an outside event: a trigger; an in-turn event: a hook;
@@ -449,7 +493,7 @@ Plus: the existing `PATCH /threads/{id}/config` accepts `enabled_skills` and
 `disabled_skills` fields.
 
 Skill metadata responses include `required_tools`, `required_skills`,
-`thread_templates` (name + description), `tool_ttl`, `is_skill_kit`, and
+`child_skills`, `thread_templates` (name + description), `tool_ttl`, `is_skill_kit`, and
 `default_active` in addition to the portable Agent Skills fields.
 
 Implementation: the Skills HTTP routes are mounted from
@@ -558,7 +602,7 @@ bombs) and logs warnings; it does not hard-block.
 `NymeriaAgent._get_memory_hash()` folds in a skills fingerprint (name, scope,
 description hash, allowed_tools, Skill Kit required tools/TTL, the
 `required_skills` list plus each nested dependency's one-level resolution,
-and a digest of declared `thread_templates`, for each active skill). Any of
+the `child_skills` list, and a digest of declared `thread_templates`, for each active skill). Any of
 these invalidate the per-(user, thread) graph cache:
 
 - User toggles a skill in `enabled_global_skills`

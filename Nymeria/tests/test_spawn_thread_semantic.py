@@ -557,6 +557,34 @@ class TestKitBinding:
         }
         assert "Kit: research-kit (tools: web_search, TTL 2h)" in result
 
+    def test_a_family_parent_kit_line_names_what_it_only_offers(self, stub_agent):
+        # A parent binds nothing; the spawner must see that its kit= gave the
+        # child a menu, not tools.
+        parent = SimpleNamespace(
+            name="email-management",
+            is_skill_kit=True,
+            required_tools=[],
+            required_skills=[],
+            child_skills=["outlook-mail", "outlook-organize"],
+            tool_ttl="2h",
+        )
+        stub_agent.skill_manager = SimpleNamespace(
+            get=lambda name, user_id=None: parent
+        )
+        with patch(
+            "nymeria.core.command_service.activate_skill_kit",
+            return_value=(True, "activated"),
+        ):
+            result = spawn_thread.invoke(
+                {"title": "mail helper", "kit": "email-management"},
+                config=_runnable_config(),
+            )
+        assert not result.startswith("[Error]"), result
+        assert (
+            "Kit: email-management (offers, not activated: outlook-mail, "
+            "outlook-organize)" in result
+        )
+
     def test_plain_skill_gets_skill_line(self, stub_agent):
         stub_agent.skill_manager = SimpleNamespace(
             get=lambda name, user_id=None: _kit_skill(is_kit=False)

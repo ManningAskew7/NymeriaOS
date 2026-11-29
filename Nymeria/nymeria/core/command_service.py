@@ -4463,6 +4463,15 @@ def activate_skill_kit(
         else ""
     )
 
+    # Offered child kits are reported by name and never bound or enabled:
+    # the lazy counterpart of required_skills (metadata.nymeria.child_skills).
+    if skill.child_skills:
+        nested_note += (
+            " Offers these kits, none activated: "
+            + ", ".join(skill.child_skills)
+            + " (activate the one needed by name)."
+        )
+
     if not union_tools:
         error = _enable_on_thread()
         if error:
@@ -4603,8 +4612,15 @@ def build_skill_slash_prompt(
     skill: Any,
     user_prompt: str,
     has_attachments: bool = False,
+    offered_kits: str = "",
 ) -> str:
-    """Build the model-facing prompt for `/skill` and `/kit` chat routing."""
+    """Build the model-facing prompt for `/skill` and `/kit` chat routing.
+
+    ``offered_kits`` is the rendered ``child_skills`` menu for a family
+    parent (``skills.meta_tool.child_skills_menu``): the same block a
+    ``Skill()`` activation appends, so the slash path hands the model the
+    same choice.
+    """
     prompt = user_prompt.strip()
     if not prompt and has_attachments:
         prompt = "Use the attached files/images as the user request."
@@ -4621,7 +4637,7 @@ def build_skill_slash_prompt(
     return (
         f"[Skill slash command: {skill.name}]\n\n"
         "Apply this SKILL.md body for the current turn:\n\n"
-        f"{body}\n\n"
+        f"{body}{offered_kits}\n\n"
         "---\n\n"
         "User request:\n"
         f"{prompt}{attachment_note}"
@@ -4735,6 +4751,8 @@ def prepare_skill_slash_command(
     if not ok:
         return SkillSlashResult(False, False, msg, skill_name)
 
+    from ..skills.meta_tool import child_skills_menu
+
     return SkillSlashResult(
         True,
         True,
@@ -4742,6 +4760,7 @@ def prepare_skill_slash_command(
             skill=skill,
             user_prompt=prompt,
             has_attachments=has_attachments,
+            offered_kits=child_skills_menu(skill, skill_manager, user_id),
         ),
         skill_name,
         level="info",  # streams; the level is never rendered on this arm
@@ -4959,6 +4978,7 @@ class _CommandExecutor(
             ("Scope", skill.scope),
             ("Kit", "yes" if getattr(skill, "is_skill_kit", False) else "no"),
             ("Required tools", ", ".join(skill.required_tools) or "-"),
+            ("Offers kits", ", ".join(getattr(skill, "child_skills", [])) or "-"),
             ("Allowed tools", ", ".join(skill.allowed_tools) or "-"),
             ("Scripts", ", ".join(scripts) or "-"),
             ("References", ", ".join(references) or "-"),

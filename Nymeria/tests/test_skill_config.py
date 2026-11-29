@@ -580,6 +580,17 @@ def test_default_global_skills_ship_bundled_and_bind_cleanly():
                 assert tool_name not in ADMIN_ONLY_TOOL_NAMES, (
                     f"kit {name} nests {nested} binding admin-only {tool_name}"
                 )
+        # A default-on parent's children are what every user is sent to, so
+        # they answer to the same rule as the parent's own tools.
+        for child in kit.child_skills:
+            assert child in bundled, f"kit {name} offers unknown skill {child}"
+            for tool_name in bundled[child].required_tools:
+                assert tool_name in catalog, (
+                    f"kit {name} offers {child} requiring unknown {tool_name}"
+                )
+                assert tool_name not in ADMIN_ONLY_TOOL_NAMES, (
+                    f"kit {name} offers {child} binding admin-only {tool_name}"
+                )
 
     # One index line per enabled skill, all within half the shared budget so
     # user-authored skills keep room (see core-toolset-plan.md "Cost model").

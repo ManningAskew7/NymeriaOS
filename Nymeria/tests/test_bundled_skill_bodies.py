@@ -49,6 +49,8 @@ _KEBAB_NOT_A_SKILL = {"aria-label", "check-sydney-weather-today", "weather-alert
 # gain tools; losing one is a decision that has to edit this table, never a
 # side effect of rewording a manifest.
 MANIFEST_FLOOR: dict[str, set[str]] = {
+    # A family parent: it binds nothing by design (see FAMILY_FLOOR).
+    "email-management": set(),
     "tool-management": {
         "tool_search", "tool_manage", "tool_create", "api_discover", "http_request",
     },
@@ -226,6 +228,78 @@ def test_every_kit_a_body_points_at_exists(name: str):
     }
     missing = sorted(pointed - set(SKILL_NAMES) - _KEBAB_NOT_A_SKILL)
     assert not missing, f"{name}: points at skills that are not bundled: {missing}"
+
+
+# What each family parent offered when it shipped, and the tools the family
+# as a whole must keep reachable. A parent binds nothing of its children's,
+# so MANIFEST_FLOOR cannot see a family losing a provider kit or a tool.
+FAMILY_FLOOR: dict[str, set[str]] = {
+    "email-management": {"outlook-mail", "outlook-organize"},
+}
+
+# What each offered kit bound when it shipped. The union test below cannot
+# see a tool leaving ONE kit while the other still binds it, and the body
+# gate cannot either (the body names the sibling kit), yet the body's
+# procedure would then call a tool its own kit no longer binds.
+CHILD_MANIFEST_FLOOR: dict[str, set[str]] = {
+    "outlook-mail": {
+        "outlook_list_emails", "outlook_search_emails", "outlook_get_email",
+        "outlook_get_conversation", "outlook_get_attachments",
+        "outlook_sync_changes", "outlook_create_draft", "outlook_draft_reply",
+        "outlook_edit_draft", "outlook_send_draft", "outlook_send_email",
+        "outlook_reply_email", "outlook_forward_email", "outlook_mark_email",
+        "outlook_move_email", "outlook_delete_email", "outlook_set_category",
+        "outlook_flag_email", "outlook_list_folders", "outlook_list_categories",
+    },
+    "outlook-organize": {
+        "outlook_list_folders", "outlook_manage_folder",
+        "outlook_list_categories", "outlook_manage_categories",
+        "outlook_list_rules", "outlook_manage_rule",
+        "outlook_get_mailbox_settings", "outlook_set_auto_reply",
+        "outlook_focused_overrides", "outlook_unsubscribe",
+        "outlook_flag_email", "outlook_list_emails",
+    },
+}
+
+
+@pytest.mark.parametrize("kit", sorted(CHILD_MANIFEST_FLOOR))
+def test_no_offered_kit_lost_a_tool(kit: str):
+    lost = sorted(CHILD_MANIFEST_FLOOR[kit] - set(_load(kit).required_tools))
+    assert not lost, f"{kit} no longer binds {lost}"
+    offered = set().union(*FAMILY_FLOOR.values())
+    assert set(CHILD_MANIFEST_FLOOR) == offered
+
+
+@pytest.mark.parametrize("name", SKILL_NAMES)
+def test_every_child_a_parent_offers_is_a_bundled_skill(name: str):
+    """A bundled parent's menu is generated from its children's frontmatter;
+    a name that is not bundled renders as "(not installed)" on every install."""
+    missing = sorted(set(_load(name).child_skills) - set(SKILL_NAMES))
+    assert not missing, f"{name}: offers skills that are not bundled: {missing}"
+
+
+@pytest.mark.parametrize("parent", sorted(FAMILY_FLOOR))
+def test_no_family_lost_a_kit(parent: str):
+    assert parent in DEFAULT_GLOBAL_KITS
+    lost = sorted(FAMILY_FLOOR[parent] - set(_load(parent).child_skills))
+    assert not lost, f"{parent} no longer offers {lost}"
+    # The children are reached THROUGH the parent's one index line.
+    assert not FAMILY_FLOOR[parent] & set(DEFAULT_GLOBAL_KITS)
+
+
+def test_the_outlook_kits_between_them_bind_every_outlook_tool():
+    """Splitting the mailbox tools across two kits must not strand one: a
+    tool in neither is reachable only by catalog search."""
+    catalog = {n for n in static_tool_catalog() if n.startswith("outlook_")}
+    mail = set(_load("outlook-mail").required_tools)
+    organize = set(_load("outlook-organize").required_tools)
+    assert mail | organize == catalog
+    # Everyday mail work must not need the mailbox-settings tools bound.
+    assert not mail & {
+        "outlook_manage_rule", "outlook_manage_folder", "outlook_set_auto_reply",
+        "outlook_manage_categories", "outlook_focused_overrides",
+        "outlook_unsubscribe",
+    }
 
 
 @pytest.mark.parametrize("kit", sorted(MANIFEST_FLOOR))

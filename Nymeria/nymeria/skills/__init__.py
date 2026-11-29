@@ -225,6 +225,19 @@ class Skill(BaseModel):
         """
         return self._nymeria_name_list("required_skills")
 
+    @property
+    def child_skills(self) -> List[str]:
+        """Skills or kits this kit OFFERS without activating them.
+
+        Reads ``metadata.nymeria.child_skills``. The lazy counterpart of
+        ``required_skills``: activating the parent binds none of a child's
+        tools and loads none of its bodies; the activation result lists each
+        child (name, tool count, description) and the model activates the one
+        the task needs with its own ``Skill()`` call. One parent line in the
+        index can therefore front a family of kits of any size.
+        """
+        return self._nymeria_name_list("child_skills")
+
     @cached_property
     def thread_templates(self) -> List["ThreadTemplate"]:
         """Kit-declared callable-thread templates (lenient at read time).
@@ -287,15 +300,19 @@ class Skill(BaseModel):
 
     @property
     def is_skill_kit(self) -> bool:
-        """A skill with ANY declared dependency or template.
+        """A skill with ANY declared dependency, child or template.
 
-        All composition features (required tools, nested skills, thread
-        templates) route through the kit surfaces (/kit, activation binding,
-        UI "Kit" labels), so a tools-less skill that only nests other skills
-        or declares templates still counts as a kit.
+        All composition features (required tools, nested skills, offered
+        child skills, thread templates) route through the kit surfaces (/kit,
+        activation binding, UI "Kit" labels), so a tools-less skill that only
+        nests or offers other skills, or declares templates, still counts as
+        a kit.
         """
         return bool(
-            self.required_tools or self.required_skills or self.thread_templates
+            self.required_tools
+            or self.required_skills
+            or self.child_skills
+            or self.thread_templates
         )
 
     @property
@@ -457,10 +474,58 @@ def resolve_nested_skills(
     ONE level deep: a nested kit's own ``required_skills`` are never expanded
     here (callers list them instead), which also makes cycles a non-issue.
     """
+    return _resolve_skill_names(
+        skill, skill.required_skills, skill_manager, user_id, snapshot_by_name,
+        relation="required by",
+    )
+
+
+def resolve_child_skills(
+    skill: Skill,
+    skill_manager: Optional["SkillManager"],
+    user_id: Optional[str] = None,
+    snapshot_by_name: Optional[Dict[str, Skill]] = None,
+) -> Tuple[List[Skill], List[str]]:
+    """Resolve a kit's ``child_skills`` (the kits it offers, never binds).
+
+    Same resolution and ``(children, missing_names)`` shape as
+    ``resolve_nested_skills``. Nothing here expands a child's own children:
+    those are offered when that child is itself activated, so a cycle can
+    only ever produce a menu, never a recursion.
+    """
+    return _resolve_skill_names(
+        skill, offered_child_names(skill), skill_manager, user_id,
+        snapshot_by_name, relation="offered by",
+    )
+
+
+def offered_child_names(skill: Skill) -> List[str]:
+    """The names a parent actually offers: its ``child_skills`` minus itself
+    and minus anything it also REQUIRES. A required skill is bound with the
+    parent, so offering it as "not activated" in the same result would be
+    false; a self-reference offers nothing."""
+    required = set(skill.required_skills)
+    return [
+        name
+        for name in skill.child_skills
+        if name != skill.name and name not in required
+    ]
+
+
+def _resolve_skill_names(
+    skill: Skill,
+    names: List[str],
+    skill_manager: Optional["SkillManager"],
+    user_id: Optional[str],
+    snapshot_by_name: Optional[Dict[str, Skill]],
+    *,
+    relation: str,
+) -> Tuple[List[Skill], List[str]]:
+    """Resolve ``names`` for ``skill``: manager first, snapshot as fallback."""
     nested: List[Skill] = []
     missing: List[str] = []
     seen = {skill.name}
-    for name in skill.required_skills:
+    for name in names:
         if name in seen:
             continue
         seen.add(name)
@@ -470,8 +535,8 @@ def resolve_nested_skills(
                 resolved = skill_manager.get(name, user_id=user_id)
             except Exception:  # noqa: BLE001 - resolution is best-effort per name
                 logger.warning(
-                    "nested skill lookup failed for %r (required by %r)",
-                    name, skill.name, exc_info=True,
+                    "nested skill lookup failed for %r (%s %r)",
+                    name, relation, skill.name, exc_info=True,
                 )
         if resolved is None and snapshot_by_name:
             resolved = snapshot_by_name.get(name)
@@ -957,5 +1022,7 @@ __all__ = [
     "expanded_required_tools",
     "load_skill_directory",
     "parse_skill_file",
+    "offered_child_names",
+    "resolve_child_skills",
     "resolve_nested_skills",
 ]

@@ -446,6 +446,28 @@ def test_forward_always_goes_via_create_forward_and_confirms(monkeypatch):
     assert g.find("PATCH", "/F1")[0]["json"] == {"toRecipients": [{"emailAddress": {"address": "a@x.com"}}]}
 
 
+def test_forward_draft_only_leaves_the_forward_in_drafts_and_sends_nothing(monkeypatch):
+    # The approval route for a forward: createForward carries the original and
+    # its attachments, which a new draft from outlook_create_draft would not.
+    g = _install(monkeypatch, _forward_script())
+    out = oe.outlook_forward_email.invoke(
+        {"email_id": "M1", "to": "a@x.com", "comment": "FYI", "draft_only": True},
+        config=_CFG,
+    )
+
+    assert out.startswith("[Success]: Draft forward created for ")
+    assert "  To: a@x.com" in out
+    assert "  Draft ID: F1" in out
+    assert "NOT sent. outlook_send_draft sends it." in out
+    assert "Confirmed in Sent Items" not in out
+    # The draft was created and addressed, and no send was issued.
+    assert len(g.find("POST", "/M1/createForward")) == 1
+    assert g.find("PATCH", "/F1")[0]["json"]["toRecipients"] == [
+        {"emailAddress": {"address": "a@x.com"}}
+    ]
+    assert g.find("POST", "/F1/send") == []
+
+
 def test_sent_check_error_is_reported_not_retried_and_not_called_a_miss(monkeypatch):
     # A 403/429 on the check is not "not landed yet": say what failed, once.
     g = _install(monkeypatch, [

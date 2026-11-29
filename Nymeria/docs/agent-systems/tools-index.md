@@ -858,7 +858,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `outlook_edit_draft` | `nymeria/tools/outlook_email.py` | Edit an existing email draft. Only provided fields are updated. |
 | `outlook_flag_email` | `nymeria/tools/outlook_organize.py` | Flag email(s) for follow-up (optionally with dates), mark the flag complete, or clear it. |
 | `outlook_focused_overrides` | `nymeria/tools/outlook_organize.py` | List, set, or remove per-sender Focused Inbox overrides. |
-| `outlook_forward_email` | `nymeria/tools/outlook_email.py` | Forward an email to another recipient (sends immediately, original attachments included). |
+| `outlook_forward_email` | `nymeria/tools/outlook_email.py` | Forward an email to another recipient (sends immediately unless draft_only; original attachments included). |
 | `outlook_get_attachments` | `nymeria/tools/outlook_attachments.py` | Download and extract text content from all attachments on an email. |
 | `outlook_get_conversation` | `nymeria/tools/outlook_email.py` | Get every message in a conversation (email thread), oldest first. |
 | `outlook_get_email` | `nymeria/tools/outlook_email.py` | Get full details of email(s) by ID: headers, body, state, attachment list. |

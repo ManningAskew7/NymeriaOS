@@ -17,8 +17,12 @@ Default-on (listed on every thread of a fresh profile; the list is
 - `hook-management/`: kit: create and troubleshoot lifecycle hooks
 - `workflow-authoring/`: kit: author, test, and publish nym-SDK workflows
 - `browser-control/`: kit: drive the user's Chrome via the `chrome_*` tools (needs the browser extension)
+- `email-management/`: family parent, binds nothing: the front door for the user's email, offers the two Outlook kits below through `child_skills`
 
 Not default-on:
+
+- `outlook-mail/`: kit: read, search, draft, send and triage Microsoft mail (reached through `email-management`)
+- `outlook-organize/`: kit: mailbox folders, rules, categories, automatic replies, unsubscribing (reached through `email-management`)
 
 - `cli-customization/`: kit: read and reconfigure the terminal CLI status bars (found via search or `/kit`)
 - `orchestrate/`: internal kit driven by `/orchestrate`
@@ -34,6 +38,12 @@ Not default-on:
   from its own description. `tests/test_bundled_skill_bodies.py` gates the
   bodies (every tool a body names is real and reachable, every kit it names
   exists, no manifest shrinks silently).
+- A family of kits for one job across several services (mail providers, for
+  example) gets ONE default-on parent that lists the others under
+  `metadata.nymeria.child_skills`. The parent's body says which child to
+  pick and carries the rules common to all of them; each child stays out of
+  the default set. Adding a provider is a new kit plus one line in the
+  parent.
 - Do not declare `allowed-tools`: it is advisory portable metadata that these
   kits do not use.
 - Only `SKILL.md` is packaged into the wheel today, so keep a bundled skill to

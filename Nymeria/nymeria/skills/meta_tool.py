@@ -28,6 +28,8 @@ from . import (
     Skill,
     SkillManager,
     expanded_required_tools,
+    offered_child_names,
+    resolve_child_skills,
     resolve_nested_skills,
 )
 
@@ -45,9 +47,12 @@ _SKILL_TOOL_PREAMBLE = """Load a skill's full instructions; for a Skill Kit, als
 A skill is a playbook (markdown plus optional scripts and reference files).
 A Skill Kit is a skill that also BINDS TOOLS you do not otherwise have: an
 entry with binds="N tools" below is a kit, and those tools stay unavailable
-until you activate it. The <available_skills> list is what is enabled on this
-thread; any installed skill loads by exact name (the skill-management kit
-searches the rest and installs one that is not installed yet).
+until you activate it. An entry with offers="N kits" fronts a family:
+activating it binds none of them and returns a menu of those kits, and you
+then activate the one the task needs by name. The <available_skills> list is
+what is enabled on this thread; any installed skill loads by exact name (the
+skill-management kit searches the rest and installs one that is not
+installed yet).
 
 RULE: when a task falls in a listed kit's area, activate that kit FIRST,
 before attempting the task with generic tools (bash_execute, file tools, web
@@ -80,7 +85,8 @@ in this thread. With defer=true, ttl is ignored.
 
 
 def _skill_entry_attrs(skill: Skill) -> str:
-    """``binds="N tools" suggested_ttl="2h"`` for a kit; empty for a plain skill.
+    """``binds="N tools" suggested_ttl="2h"`` and/or ``offers="N kits"`` for a
+    kit; empty for a plain skill.
 
     The structural cue is what lets a cold model tell "instructions only"
     from "tools I do not have yet" without parsing prose; the suggested
@@ -95,11 +101,18 @@ def _skill_entry_attrs(skill: Skill) -> str:
         parts.append("nested kits")
     if skill.thread_templates:
         parts.append("thread templates")
-    if not parts:
-        # Same predicate as Skill.is_skill_kit: any declared dependency or
-        # template makes it a kit, and every kind binds under the ttl.
-        return ""
-    return f' binds="{" + ".join(parts)}" suggested_ttl="{skill.tool_ttl}"'
+    # Same predicate as Skill.is_skill_kit: any declared dependency, child or
+    # template makes it a kit. ``binds`` covers what activation binds under
+    # the ttl; ``offers`` covers the child kits it only lists (child_skills),
+    # which is why a pure family parent carries no suggested_ttl.
+    attrs = ""
+    if parts:
+        attrs += f' binds="{" + ".join(parts)}" suggested_ttl="{skill.tool_ttl}"'
+    offered = offered_child_names(skill)
+    if offered:
+        count = len(offered)
+        attrs += f' offers="{count} kit{"s" if count != 1 else ""}"'
+    return attrs
 
 
 def _render_available_skills(skills: List[Skill]) -> str:
@@ -658,8 +671,9 @@ def _defer_refusal(
     """Refuse a deferred load up front when nothing in it can run (#417).
 
     Returns the refusal text when the kit has tools, none is runnable or
-    already bound, and it declares no thread templates and no nested skills
-    (each of those still gives the deferred load something to act on);
+    already bound, and it declares no thread templates, no nested skills and
+    no child skills (each of those still gives the deferred load something
+    to act on);
     None otherwise. Today that is
     ``tool-management``, ``skill-management`` and ``mcp-management`` on a
     fresh thread. The refusal carries no kit body: the agent's next move is
@@ -674,7 +688,12 @@ def _defer_refusal(
     """
     # A kit with nested skills never reaches the steer below, so the kit's
     # own tool states are the bind's whole union here.
-    if not tool_states or skill.thread_templates or skill.required_skills:
+    if (
+        not tool_states
+        or skill.thread_templates
+        or skill.required_skills
+        or skill.child_skills
+    ):
         return None
     if any(t.state in ("runnable", "bound") for t in tool_states):
         return None
@@ -984,6 +1003,13 @@ def _nested_skill_bodies_block(skill: Skill, nested_skills: List[Skill]) -> str:
                 + ", ".join(nested.required_skills)
                 + ". Load any of them on demand with Skill(name=..., ttl=...)."
             )
+        if nested.child_skills:
+            parts.append(
+                f"\n\n[note] Nested kit {nested.name!r} offers these kits, "
+                "none activated: "
+                + ", ".join(nested.child_skills)
+                + ". Activate one by name with Skill(name=..., ttl=...)."
+            )
     return "".join(parts)
 
 
@@ -1019,6 +1045,107 @@ def _defer_required_skills_block(
                 + ", ".join(blocked) + ")"
             )
         lines.append(f"  - {nested_skill.name} ({kind}): {desc}")
+    for name in missing:
+        lines.append(
+            f"  - {name}: (not installed; skill_manage(action=\"install\") in "
+            "the skill-management kit can fetch it if needed)"
+        )
+    return "\n".join(lines)
+
+
+def _role_blocked_bind_tools(
+    child: Skill,
+    skill_manager: Optional[SkillManager],
+    user_id: Optional[str],
+    snapshot_by_name: Optional[dict[str, Skill]],
+) -> List[str]:
+    """Tools in a child's bind union that this caller's role cannot hold.
+
+    Activating the child binds its own tools plus its nested kits' (one
+    level) in one strict call, so one admin-only or developer-only name
+    anywhere in that union refuses the whole bind.
+    """
+    from ..core.agent import get_current_agent
+    from ..tools import filter_admin_only_tools, filter_developer_only_tools
+    from ..tools.utils import caller_role
+
+    nested, _missing = (
+        resolve_nested_skills(
+            child, skill_manager, user_id, snapshot_by_name=snapshot_by_name
+        )
+        if child.required_skills
+        else ([], [])
+    )
+    union = expanded_required_tools(child, nested)
+    if not union:
+        return []
+    role = caller_role(user_id or "", agent=get_current_agent())
+    _, admin_blocked = filter_admin_only_tools(union, role)
+    _, dev_blocked = filter_developer_only_tools(union, role)
+    blocked = admin_blocked | dev_blocked
+    return [name for name in union if name in blocked]
+
+
+def child_skills_menu(
+    skill: Skill,
+    skill_manager: Optional[SkillManager],
+    user_id: Optional[str],
+    snapshot_by_name: Optional[dict[str, Skill]] = None,
+) -> str:
+    """The menu a kit's ``child_skills`` render to wherever the kit is loaded.
+
+    One renderer for the ``Skill()`` result (bound and deferred alike) and
+    the ``/kit`` prompt: none of those binds a child's tools or loads a
+    child's body. Each line is generated from the child's own frontmatter
+    (what it binds or offers, its description), so the menu cannot drift
+    from the children. A name that does not resolve is listed as not
+    installed, never a failure (the parent binds nothing of the child's, so
+    there is no partial state to protect). A child whose bind this caller's
+    role would be refused says so. Empty when the kit offers nothing.
+    """
+    if not offered_child_names(skill):
+        return ""
+    children, missing = resolve_child_skills(
+        skill, skill_manager, user_id, snapshot_by_name=snapshot_by_name
+    )
+
+    lines = [
+        "\n\n---\n"
+        f"[Kits offered by {skill.name}] None of these was activated and none "
+        "of their tools is bound. Activate the one this task needs with "
+        "Skill(name=..., ttl=...); it binds only its own tools. Activate a "
+        "second one later only if the task grows into it.",
+    ]
+    for child in children:
+        facts: List[str] = []
+        if child.required_tools:
+            count = len(child.required_tools)
+            facts.append(f"binds {count} tool{'s' if count != 1 else ''}")
+        offered = offered_child_names(child)
+        if offered:
+            facts.append(
+                f"offers {len(offered)} kit{'s' if len(offered) != 1 else ''}"
+            )
+        if child.is_skill_kit:
+            kind = ", ".join(["kit", *facts])
+        else:
+            kind = "skill, binds no tools"
+        desc = child.description.strip().replace("\n", " ")
+        try:
+            blocked = _role_blocked_bind_tools(
+                child, skill_manager, user_id, snapshot_by_name
+            )
+        except Exception:  # noqa: BLE001 - the note is copy; the bind re-gates
+            logger.warning(
+                "child skill role check failed for %s", child.name, exc_info=True
+            )
+            blocked = []
+        if blocked:
+            desc += (
+                " (binding it is refused for your role: "
+                + ", ".join(blocked) + ")"
+            )
+        lines.append(f"  - {child.name} ({kind}): {desc}")
     for name in missing:
         lines.append(
             f"  - {name}: (not installed; skill_manage(action=\"install\") in "
@@ -1351,6 +1478,9 @@ def create_skill_meta_tool(
                 nested_skills, missing_nested, bind_states
             )
             body += _defer_thread_templates_block(skill, use_direct)
+            body += child_skills_menu(
+                skill, skill_manager, user_id, snapshot_by_name
+            )
             body += executor_note
             if skill.required_tools:
                 body += (
@@ -1404,6 +1534,10 @@ def create_skill_meta_tool(
             return outcome.failure_text
         body += _nested_skill_bodies_block(skill, nested_skills)
         body += outcome.result_suffix
+        # Offered child kits: listed, never bound (the lazy counterpart of
+        # required_skills). Rendered after a successful bind so a refused
+        # activation offers nothing.
+        body += child_skills_menu(skill, skill_manager, user_id, snapshot_by_name)
 
         # Kit-declared thread templates register AFTER a successful bind so a
         # binding failure never half-activates the kit.

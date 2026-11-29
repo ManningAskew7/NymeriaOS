@@ -71,9 +71,12 @@ LEGACY_TOOL_RENAMES: Dict[str, Union[str, List[str]]] = {
 # the bundled dir: bundling a kit must never silently be a default-on
 # decision. Widened 2026-08-27 (trigger/hook management, callable-thread
 # builder) and 2026-08-30 (workflow-authoring, browser-control,
-# nymeria-resources); the migration watermark means existing profiles keep
-# their current list. Stays out: cli-customization (opt-in, CLI-surface
-# specific), orchestrate (internal, driven by /orchestrate), regression-noop
+# nymeria-resources) and 2026-11-27 (email-management, a family parent that
+# binds nothing and offers its provider kits through ``child_skills``); the
+# migration watermark means existing profiles keep their current list. Stays
+# out: cli-customization (opt-in, CLI-surface specific), the provider kits a
+# family parent offers (outlook-mail, outlook-organize: one index line fronts
+# the family), orchestrate (internal, driven by /orchestrate), regression-noop
 # (test fixture). ORDER is pinned to the wizard's carrier (guidance skills
 # first, then the kit order): ``docker_init_seed_env`` writes its skills
 # carrier only when the wizard picks DIFFER from this list, so a no-picks
@@ -105,6 +108,7 @@ DEFAULT_GLOBAL_KITS: List[str] = [
     "hook-management",
     "workflow-authoring",
     "browser-control",
+    "email-management",
 ]
 
 DEFAULT_GLOBAL_SKILLS: List[str] = [

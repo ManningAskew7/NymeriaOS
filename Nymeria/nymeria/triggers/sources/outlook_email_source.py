@@ -113,8 +113,10 @@ class OutlookEmailSource(BaseTriggerSource):
     requires_auth = "outlook"
     setup_guide = (
         "Monitors your Outlook/Microsoft 365 inbox for new emails.\n\n"
-        "**Prerequisites:** You must have authenticated a Microsoft account "
-        "via the Outlook tools first (`outlook_authenticate`).\n\n"
+        "**Prerequisites:** A Microsoft account must be connected first: ask "
+        "the agent to connect Outlook (it runs "
+        "`request_credential(provider=\"outlook\", kind=\"oauth\")` and "
+        "shows you the sign-in).\n\n"
         "**How it works:**\n"
         "- Polls your mailbox every ~30 seconds for new messages\n"
         "- Automatically tags processed emails to prevent duplicates\n"

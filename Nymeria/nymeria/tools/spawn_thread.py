@@ -874,8 +874,11 @@ def spawn_thread(
             ONLY (2h for most kits). After that the child still lists the
             kit and can re-activate it, but no longer holds its tools: for
             a standing helper, also name the tools it must always have in
-            optional_tools, which binds them permanently. An unknown kit
-            name or a failed tool binding aborts the spawn.
+            optional_tools, which binds them permanently. A kit that only
+            offers other kits (a family parent such as
+            "email-management") binds nothing: name the child kit the
+            helper needs instead. An unknown kit name or a failed tool
+            binding aborts the spawn.
         team: Callable-team override for the new thread. Omit to inherit
             the spawning thread's team (the default). Pass "none" (or "")
             to spawn an unteamed child from a teamed parent, or a team id
@@ -1294,6 +1297,11 @@ def spawn_thread(
             required_skills = getattr(kit_skill, "required_skills", [])
             if required_skills:
                 kit_parts.append(f"skills: {', '.join(required_skills)}")
+            child_skills = getattr(kit_skill, "child_skills", [])
+            if child_skills:
+                kit_parts.append(
+                    f"offers, not activated: {', '.join(child_skills)}"
+                )
             detail = f" ({'; '.join(kit_parts)})" if kit_parts else ""
             kit_line = f"Kit: {kit_skill.name}{detail}"
         else:

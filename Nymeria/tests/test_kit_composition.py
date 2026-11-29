@@ -1560,3 +1560,584 @@ metadata:
         {"name": "docs_helper", "description": "Documentation helper thread."}
     ]
     assert payload["skill"]["is_skill_kit"] is True
+
+
+# ---------------------------------------------------------------------------
+# child_skills: a parent kit OFFERS kits without activating them (lazy
+# nesting, 2026-11-27). The counterpart of required_skills, which binds the
+# union: calling the parent returns a menu, and the model activates one child.
+# ---------------------------------------------------------------------------
+
+FAMILY_MD = """---
+name: mail-family
+description: Front door for the mail provider kits.
+metadata:
+  nymeria:
+    child_skills:
+      - inner-kit
+      - plain-skill
+---
+
+# Mail Family
+
+Pick the provider kit.
+"""
+
+FAMILY_WITH_TOOL_MD = FAMILY_MD.replace(
+    "    child_skills:",
+    "    required_tools:\n      - hello_test\n    tool_ttl: 30m\n    child_skills:",
+)
+
+ADMIN_CHILD_MD = """---
+name: admin-child
+description: Child kit binding an admin-only tool.
+metadata:
+  nymeria:
+    required_tools:
+      - claude_code
+---
+
+# Admin Child
+"""
+
+
+# A child that binds one tool and nests nothing (INNER_KIT_MD requires a
+# skill these tests do not install).
+CHILD_KIT_MD = INNER_KIT_MD.replace("    required_skills:\n      - deep-skill\n", "")
+
+
+def _call_skill(manager, agent, active, name, **kwargs):
+    set_current_agent(agent)
+    try:
+        skill_tool = create_skill_meta_tool(
+            active, skill_manager=manager, user_id="user-a"
+        )
+        return skill_tool.func(
+            name, ttl="2h", tool_call_id="call-1", config=_CONFIG, **kwargs
+        )
+    finally:
+        set_current_agent(None)
+
+
+def _family(tmp_path: Path, parent_md: str = FAMILY_MD, **extra: str):
+    manager = _manager_with(
+        tmp_path,
+        {
+            "mail-family": parent_md,
+            "inner-kit": CHILD_KIT_MD,
+            "plain-skill": PLAIN_MD,
+            **extra,
+        },
+    )
+    agent = _FakeAgent(tmp_path / "data", skill_manager=manager)
+    return manager, agent
+
+
+def test_child_skills_parse_and_make_a_tool_less_parent_a_kit(tmp_path: Path):
+    skill = load_skill_directory(
+        _write_skill(tmp_path, "mail-family", FAMILY_MD), scope="bundled"
+    )
+    assert skill is not None
+    assert skill.child_skills == ["inner-kit", "plain-skill"]
+    assert skill.required_skills == []
+    assert skill.required_tools == []
+    assert skill.is_skill_kit is True
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_calling_a_parent_offers_its_children_and_binds_none_of_them(
+    tmp_path: Path, defer: bool
+):
+    manager, agent = _family(tmp_path)
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family", defer=defer
+    )
+
+    assert isinstance(result, str)
+    assert "Pick the provider kit." in result
+    assert "[Kits offered by mail-family]" in result
+    # Each line comes from the child's own frontmatter.
+    assert (
+        "inner-kit (kit, binds 1 tool): Inner kit binding one tool and nesting deeper."
+        in result
+    )
+    assert (
+        "plain-skill (skill, binds no tools): Plain skill without dependencies."
+        in result
+    )
+    # No child body, no child tool, nothing written to the thread.
+    assert "Use memory_clear_all wisely." not in result
+    assert "No tools required." not in result
+    assert agent.thread_config_manager.get_config("thread-a") is None
+    assert agent._pending_tool_reload == {}
+
+
+def test_a_parent_with_its_own_tool_binds_that_tool_and_only_that(tmp_path: Path):
+    manager, agent = _family(tmp_path, FAMILY_WITH_TOOL_MD)
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family"
+    )
+
+    assert isinstance(result, Command)
+    content = result.update["messages"][0].content
+    assert "[Kits offered by mail-family]" in content
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert tc is not None
+    assert sorted(tc.temporary_tools) == ["hello_test"]
+    assert agent._pending_tool_reload["thread-a"]["new_tools"] == ["hello_test"]
+
+
+def test_a_child_activates_on_its_own_after_the_parent_without_being_enabled(
+    tmp_path: Path,
+):
+    manager, agent = _family(tmp_path)
+    parent = manager.get("mail-family")
+    # Only the parent is in the thread's index; the child is merely installed.
+    # Loading an installed skill by name predates families; what this pins
+    # for them is the last assert: the parent never ENABLED the child.
+    _call_skill(manager, agent, [parent], "mail-family")
+    result = _call_skill(manager, agent, [parent], "inner-kit")
+
+    assert isinstance(result, Command)
+    assert "Use memory_clear_all wisely." in result.update["messages"][0].content
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert sorted(tc.temporary_tools) == ["memory_clear_all"]
+    assert not tc.enabled_skills
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_a_child_that_is_not_installed_is_listed_and_does_not_fail_the_parent(
+    tmp_path: Path, defer: bool
+):
+    manager, agent = _family(
+        tmp_path, FAMILY_MD.replace("      - plain-skill", "      - ghost-kit")
+    )
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family", defer=defer
+    )
+
+    assert isinstance(result, str)
+    assert "Pick the provider kit." in result
+    assert "inner-kit (kit, binds 1 tool)" in result
+    assert "ghost-kit: (not installed" in result
+    assert "activation failed" not in result
+
+
+def test_a_deferred_parent_whose_own_tools_cannot_run_still_offers_its_children(
+    tmp_path: Path,
+):
+    # tool_search is a protected management tool: it cannot run unbound, so a
+    # deferred kit holding only that is refused up front (#417). A parent
+    # with children still has something to hand over.
+    parent_md = FAMILY_WITH_TOOL_MD.replace("      - hello_test", "      - tool_search")
+    manager, agent = _family(tmp_path, parent_md)
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family", defer=True
+    )
+
+    assert isinstance(result, str)
+    assert "defer not possible" not in result
+    assert "[Kits offered by mail-family]" in result
+    assert "inner-kit (kit, binds 1 tool)" in result
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_a_child_whose_tool_the_caller_cannot_hold_says_so_on_its_line(
+    tmp_path: Path, defer: bool
+):
+    parent_md = FAMILY_MD.replace("      - plain-skill", "      - admin-child")
+    manager, _ = _family(tmp_path, parent_md, **{"admin-child": ADMIN_CHILD_MD})
+    agent = _FakeAgent(tmp_path / "data", role="user", skill_manager=manager)
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family", defer=defer
+    )
+
+    assert isinstance(result, str)
+    line = next(ln for ln in result.splitlines() if "admin-child (" in ln)
+    assert "binding it is refused for your role: claude_code" in line
+    other = next(ln for ln in result.splitlines() if "inner-kit (" in ln)
+    assert "refused" not in other
+
+
+def test_required_and_child_skills_together_bind_one_and_offer_the_other(
+    tmp_path: Path,
+):
+    parent_md = """---
+name: mail-family
+description: Requires one skill, offers another.
+metadata:
+  nymeria:
+    required_skills:
+      - inner-kit
+    child_skills:
+      - plain-skill
+---
+
+# Mail Family
+"""
+    manager, agent = _family(tmp_path, parent_md)
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family"
+    )
+
+    assert isinstance(result, Command)
+    content = result.update["messages"][0].content
+    # Required: body inlined, tool bound. Offered: a menu line, nothing else.
+    assert "[Nested skill: inner-kit (required by mail-family)]" in content
+    assert "plain-skill (skill, binds no tools)" in content
+    assert "[Nested skill: plain-skill" not in content
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert sorted(tc.temporary_tools) == ["memory_clear_all"]
+
+
+def test_the_index_marks_a_parent_with_offers_and_a_pure_parent_has_no_ttl(
+    tmp_path: Path,
+):
+    manager, agent = _family(tmp_path)
+    set_current_agent(agent)
+    try:
+        pure = create_skill_meta_tool(
+            [manager.get("mail-family"), manager.get("inner-kit")],
+            skill_manager=manager,
+            user_id="user-a",
+        ).description
+    finally:
+        set_current_agent(None)
+
+    assert '<skill name="mail-family" offers="2 kits">' in pure
+    # The existing attribute shape for a kit that binds is untouched.
+    assert '<skill name="inner-kit" binds="1 tool" suggested_ttl="7d">' in pure
+    assert 'offers="N kits"' in pure  # the preamble explains the attribute
+
+    manager2, agent2 = _family(tmp_path / "b", FAMILY_WITH_TOOL_MD)
+    set_current_agent(agent2)
+    try:
+        mixed = create_skill_meta_tool(
+            [manager2.get("mail-family")], skill_manager=manager2, user_id="user-a"
+        ).description
+    finally:
+        set_current_agent(None)
+    assert (
+        '<skill name="mail-family" binds="1 tool" suggested_ttl="30m" offers="2 kits">'
+        in mixed
+    )
+
+
+def test_slash_activation_of_a_parent_reports_children_and_binds_none(
+    tmp_path: Path,
+):
+    manager, agent = _family(tmp_path)
+    ok, message = activate_skill_kit(
+        agent=agent, thread_id="thread-a", user_id="user-a", skill_name="mail-family"
+    )
+
+    assert ok is True
+    assert "Offers these kits, none activated: inner-kit, plain-skill" in message
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert tc.enabled_skills == ["mail-family"]
+    assert not tc.temporary_tools
+
+
+def test_the_kit_slash_prompt_carries_the_same_menu_a_skill_call_returns(
+    tmp_path: Path,
+):
+    # /kit streams the body as the turn's prompt and discards the activation
+    # message, so the menu has to ride the prompt or the model never sees it.
+    from nymeria.core.command_service import prepare_skill_slash_command
+
+    manager, agent = _family(tmp_path)
+    result = prepare_skill_slash_command(
+        agent=agent,
+        thread_id="thread-a",
+        user_id="user-a",
+        mode="kit",
+        rest="mail-family find the invoice from Bob",
+    )
+
+    assert result.success is True and result.should_stream is True
+    prompt = result.message
+    assert "Pick the provider kit." in prompt
+    assert "inner-kit (kit, binds 1 tool): Inner kit binding one tool" in prompt
+    assert "plain-skill (skill, binds no tools)" in prompt
+    # The menu belongs to the skill text, ahead of the user's own words.
+    assert prompt.index("[Kits offered by mail-family]") < prompt.index(
+        "User request:\nfind the invoice from Bob"
+    )
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert tc.enabled_skills == ["mail-family"]
+    assert not tc.temporary_tools
+
+
+def test_deactivating_a_parent_removes_it_and_leaves_an_activated_child_alone(
+    tmp_path: Path,
+):
+    manager, agent = _family(tmp_path)
+    parent = manager.get("mail-family")
+    activate_skill_kit(
+        agent=agent, thread_id="thread-a", user_id="user-a", skill_name="mail-family"
+    )
+    _call_skill(manager, agent, [parent], "inner-kit")
+
+    level, _msg = deactivate_skill_kit(
+        agent=agent, thread_id="thread-a", user_id="user-a", skill_name="mail-family"
+    )
+
+    assert level != "error"
+    tc = agent.thread_config_manager.get_config("thread-a")
+    assert not tc.enabled_skills
+    # The child was activated on its own; turning the parent off is not a
+    # reason to pull tools the model is using.
+    assert sorted(tc.temporary_tools) == ["memory_clear_all"]
+
+
+def test_a_skill_both_required_and_offered_is_bound_and_left_off_the_menu(
+    tmp_path: Path,
+):
+    parent_md = FAMILY_MD.replace(
+        "    child_skills:", "    required_skills:\n      - inner-kit\n    child_skills:"
+    )
+    manager, agent = _family(tmp_path, parent_md)
+    result = _call_skill(
+        manager, agent, [manager.get("mail-family")], "mail-family"
+    )
+
+    content = result.update["messages"][0].content
+    assert "[Nested skill: inner-kit (required by mail-family)]" in content
+    menu = content[content.index("[Kits offered by mail-family]"):]
+    # Saying "none of their tools is bound" about a kit just bound is false.
+    assert "inner-kit" not in menu
+    assert "plain-skill (skill, binds no tools)" in menu
+
+
+def test_menu_edges_one_child_string_form_self_reference_and_a_parent_child(
+    tmp_path: Path,
+):
+    one_md = """---
+name: one-family
+description: Offers one kit, written as a bare string, and itself.
+metadata:
+  nymeria:
+    child_skills:
+      - one-family
+      - mail-family
+---
+
+# One Family
+"""
+    bare_md = one_md.replace("one-family", "bare-family").replace(
+        "    child_skills:\n      - bare-family\n      - mail-family", "    child_skills: mail-family"
+    )
+    manager, agent = _family(
+        tmp_path, **{"one-family": one_md, "bare-family": bare_md}
+    )
+    bare = manager.get("bare-family")
+    assert bare.child_skills == ["mail-family"]
+
+    one = manager.get("one-family")
+    set_current_agent(agent)
+    try:
+        index = create_skill_meta_tool(
+            [one], skill_manager=manager, user_id="user-a"
+        ).description
+    finally:
+        set_current_agent(None)
+    # The self reference offers nothing, so it is not counted; one is singular.
+    assert '<skill name="one-family" offers="1 kit">' in index
+
+    result = _call_skill(manager, agent, [one], "one-family")
+    lines = [ln for ln in result.splitlines() if ln.startswith("  - ")]
+    # A child that is itself a parent says so, and is not expanded.
+    assert lines == [
+        "  - mail-family (kit, offers 2 kits): Front door for the mail provider kits."
+    ]
+    assert "inner-kit" not in result
+
+
+def test_a_required_kit_that_offers_kits_names_them_without_activating_them(
+    tmp_path: Path,
+):
+    outer_md = """---
+name: outer-family
+description: Requires a kit that is itself a family parent.
+metadata:
+  nymeria:
+    required_skills:
+      - mail-family
+---
+
+# Outer Family
+"""
+    manager, agent = _family(tmp_path, **{"outer-family": outer_md})
+    result = _call_skill(
+        manager, agent, [manager.get("outer-family")], "outer-family"
+    )
+
+    assert isinstance(result, str)
+    assert "[Nested skill: mail-family (required by outer-family)]" in result
+    assert (
+        "Nested kit 'mail-family' offers these kits, none activated: "
+        "inner-kit, plain-skill" in result
+    )
+    assert "Use memory_clear_all wisely." not in result
+    assert agent.thread_config_manager.get_config("thread-a") is None
+
+
+def test_skills_fingerprint_folds_the_child_skills_list(tmp_path: Path):
+    manager, agent = _family(tmp_path)
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="thread-a", enabled_skills=["mail-family"])
+    )
+    before = skills_fingerprint(agent, "user-a", "thread-a")
+
+    (tmp_path / "bundled" / "mail-family" / "SKILL.md").write_text(
+        FAMILY_MD.replace("      - plain-skill\n", ""), encoding="utf-8"
+    )
+    manager.refresh_if_stale(force=True)
+    # The index line's offers= count changed, so the cached graph must go.
+    assert skills_fingerprint(agent, "user-a", "thread-a") != before
+
+
+def test_skill_write_accepts_installed_children_and_reports_them(tmp_path: Path):
+    agent = _AuthoringAgent(tmp_path)
+    md = """---
+name: family-kit
+description: Offers an installed skill.
+metadata:
+  nymeria:
+    child_skills:
+      - plain-skill
+---
+
+# Family Kit
+"""
+    payload = _skill_write(md, agent)
+    assert payload["ok"] is True
+    assert payload["skill"]["child_skills"] == ["plain-skill"]
+    assert payload["skill"]["is_skill_kit"] is True
+
+
+def test_a_written_parent_keeps_its_children_on_disk_and_through_an_edit(
+    tmp_path: Path,
+):
+    from nymeria.tools.skill_config import skill_edit, skill_write
+
+    agent = _AuthoringAgent(tmp_path)
+    md = """---
+name: family-kit
+description: Offers an installed skill.
+metadata:
+  nymeria:
+    child_skills:
+      - plain-skill
+---
+
+# Family Kit
+"""
+    set_current_agent(agent)
+    try:
+        written = skill_write.func(
+            markdown=md,
+            activate_current_thread=False,
+            tool_call_id="call-w",
+            config=_CONFIG,
+        )
+        on_disk = agent.skill_manager.get("family-kit", user_id="user-a")
+        edited = skill_edit.func(
+            name="family-kit",
+            description="Offers an installed skill, reworded.",
+            activate_current_thread=False,
+            tool_call_id="call-e",
+            config=_CONFIG,
+        )
+    finally:
+        set_current_agent(None)
+
+    assert json.loads(written.split("\n\n[", 1)[0])["ok"] is True
+    assert on_disk is not None and on_disk.child_skills == ["plain-skill"]
+    assert json.loads(edited.split("\n\n[", 1)[0])["ok"] is True
+    after = agent.skill_manager.get("family-kit", user_id="user-a")
+    assert after.description == "Offers an installed skill, reworded."
+    # A structured patch rewrites the frontmatter; the family must survive it.
+    assert after.child_skills == ["plain-skill"]
+    assert after.is_skill_kit is True
+
+
+def test_skill_write_refuses_a_skill_listed_as_both_required_and_offered(
+    tmp_path: Path,
+):
+    agent = _AuthoringAgent(tmp_path)
+    md = """---
+name: family-kit
+description: Lists one skill under both keys.
+metadata:
+  nymeria:
+    required_skills:
+      - plain-skill
+    child_skills:
+      - plain-skill
+---
+
+# Family Kit
+"""
+    payload = _skill_write(md, agent)
+    assert payload["ok"] is False
+    assert "plain-skill is listed under both required_skills" in payload["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "child, expected",
+    [
+        ("ghost-kit", "[Not installed]: ghost-kit"),
+        ("family-kit", "a kit cannot offer itself: 'family-kit'"),
+        ("Bad_Name", "child_skills entry is not kebab-case: 'Bad_Name'"),
+    ],
+)
+def test_skill_write_refuses_a_bad_child_skill(tmp_path: Path, child, expected):
+    agent = _AuthoringAgent(tmp_path)
+    md = f"""---
+name: family-kit
+description: Offers something it should not.
+metadata:
+  nymeria:
+    child_skills:
+      - {child}
+---
+
+# Family Kit
+"""
+    payload = _skill_write(md, agent)
+    assert payload["ok"] is False
+    assert expected in payload["error"]["message"]
+
+
+def test_skill_listings_report_what_a_parent_offers(tmp_path: Path):
+    # An agent deciding whether to load a family reads these three listings.
+    from nymeria.tools.search_skills import skill_manage
+
+    manager, agent = _family(tmp_path)
+    agent.thread_config_manager.save_config(
+        ThreadConfig(thread_id="thread-a", enabled_skills=["mail-family"])
+    )
+
+    def call(**kwargs) -> dict:
+        set_current_agent(agent)
+        try:
+            raw = skill_manage.func(tool_call_id="call-m", config=_CONFIG, **kwargs)
+        finally:
+            set_current_agent(None)
+        assert isinstance(raw, str)
+        return json.loads(raw)
+
+    inspected = call(action="inspect", name="mail-family")
+    assert inspected["skill"]["child_skills"] == ["inner-kit", "plain-skill"]
+
+    status = call(action="status")
+    active = {s["name"]: s for s in status["active_skills"]}
+    assert active["mail-family"]["child_skills"] == ["inner-kit", "plain-skill"]
+
+    listed = call(action="list", scope="all")
+    rows = listed if isinstance(listed, list) else listed["skills"]
+    by_name = {s["name"]: s for s in rows}
+    assert by_name["mail-family"]["child_skills"] == ["inner-kit", "plain-skill"]
+    assert by_name["plain-skill"]["child_skills"] == []
+

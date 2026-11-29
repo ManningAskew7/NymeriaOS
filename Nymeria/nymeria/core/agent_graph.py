@@ -414,7 +414,8 @@ def skills_fingerprint(agent: "NymeriaAgent", user_id: str, thread_id: str) -> s
     - the user toggles a skill in enabled_global_skills
     - the thread flips enabled_skills / disabled_skills
     - an active skill's frontmatter (name, description, allowed_tools,
-      required tools/skills or their one-level nested resolution) changes on disk
+      required tools/skills or their one-level nested resolution, the child
+      skills it offers) changes on disk
     """
     if agent.skill_manager is None:
         return "nosm"
@@ -436,6 +437,7 @@ def skills_fingerprint(agent: "NymeriaAgent", user_id: str, thread_id: str) -> s
         f"{s.name}:{s.scope}:{hash(s.description)}:{sorted(s.allowed_tools)}:"
         f"{sorted(s.required_tools)}:{s.tool_ttl}:"
         f"{sorted(s.required_skills)}:{_nested_deps_digest(agent, s, user_id)}:"
+        f"{sorted(s.child_skills)}:"
         f"{_templates_digest(s)}"
         for s in active
     ]

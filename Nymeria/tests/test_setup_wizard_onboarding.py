@@ -314,8 +314,8 @@ def test_family_catalog_skill_kits_discovered_live_and_default_checked():
     # The curated default-on set, derived since 2026-08-30 from the backend's
     # DEFAULT_GLOBAL_KITS single source (still a deliberate literal decoupled
     # from discovery, so a newly bundled kit is offered but NOT auto-checked;
-    # widened 2026-08-30 with workflow-authoring and browser-control, while
-    # cli-customization stays opt-in).
+    # widened 2026-08-30 with workflow-authoring and browser-control and
+    # 2026-11-27 with email-management, while cli-customization stays opt-in).
     assert default_checked == [
         "tool-management",
         "skill-management",
@@ -326,8 +326,13 @@ def test_family_catalog_skill_kits_discovered_live_and_default_checked():
         "hook-management",
         "workflow-authoring",
         "browser-control",
+        "email-management",
     ]
     assert "cli-customization" not in default_checked
+    # A family parent is default-checked; the provider kits it offers are
+    # listed for the user who wants one on every thread, never pre-checked.
+    assert {"outlook-mail", "outlook-organize"} <= offered
+    assert not {"outlook-mail", "outlook-organize"} & set(default_checked)
     # Every default-checked kit is actually offered (discovered live).
     assert set(default_checked) <= offered
     # The wizard's checked set IS the backend fallback's kit portion, by

@@ -43,6 +43,7 @@ def create_skills_router(
             "allowed_tools": skill.allowed_tools,
             "required_tools": skill.required_tools,
             "required_skills": skill.required_skills,
+            "child_skills": skill.child_skills,
             "thread_templates": [
                 {"name": t.name, "description": t.description}
                 for t in skill.thread_templates

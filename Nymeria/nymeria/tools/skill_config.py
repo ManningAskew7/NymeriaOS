@@ -247,6 +247,15 @@ def _required_skills_from_frontmatter(frontmatter_data: dict[str, Any]) -> list[
     )
 
 
+def _child_skills_from_frontmatter(frontmatter_data: dict[str, Any]) -> list[str]:
+    nymeria = _nymeria_frontmatter(frontmatter_data)
+    if not nymeria:
+        return []
+    return _normalize_tool_list(
+        nymeria.get("child_skills"), field_name="child_skills"
+    )
+
+
 def _thread_templates_from_frontmatter(frontmatter_data: dict[str, Any]) -> list:
     nymeria = _nymeria_frontmatter(frontmatter_data)
     raw = nymeria.get("thread_templates")
@@ -408,38 +417,46 @@ def _validate_required_tools(required_tools: list[str], user_id: str) -> None:
 
 
 def _validate_required_skills(
-    required_skills: list[str], skill_name: str, user_id: str
+    required_skills: list[str],
+    skill_name: str,
+    user_id: str,
+    *,
+    field: str = "required_skills",
 ) -> None:
-    """Strict-existence validation for ``metadata.nymeria.required_skills``.
+    """Strict-existence validation for ``metadata.nymeria.required_skills``
+    and, with ``field="child_skills"``, for the kits a parent offers.
 
     Mirrors the ``required_tools`` posture: every named skill must be
     installed and visible to the author, names must be kebab-case, and a kit
-    cannot require itself. Nesting stays one level deep at activation, so a
-    nested kit's own required_skills are allowed here without cycle checks.
+    cannot require or offer itself. Nesting stays one level deep at
+    activation, so a nested kit's own required_skills are allowed here
+    without cycle checks; child skills are never expanded at all, so a cycle
+    between two parents is only two menus.
     """
     if not required_skills:
         return
+    verb = "offer" if field == "child_skills" else "require"
 
     from ..core.agent import get_current_agent
 
     agent = get_current_agent()
     skill_manager = getattr(agent, "skill_manager", None) if agent else None
     if skill_manager is None:
-        raise ValueError("No active agent. Cannot validate required_skills.")
+        raise ValueError(f"No active agent. Cannot validate {field}.")
 
     errors: list[str] = []
     missing: list[str] = []
     for name in required_skills:
         if not KEBAB_NAME_RE.fullmatch(name):
-            errors.append(f"required_skills entry is not kebab-case: {name!r}")
+            errors.append(f"{field} entry is not kebab-case: {name!r}")
             continue
         if name == skill_name:
-            errors.append(f"a kit cannot require itself: {name!r}")
+            errors.append(f"a kit cannot {verb} itself: {name!r}")
             continue
         try:
             resolved = skill_manager.get(name, user_id=user_id)
         except Exception as exc:  # noqa: BLE001 - lookup failure = unresolvable
-            errors.append(f"required_skills lookup failed for {name!r}: {exc}")
+            errors.append(f"{field} lookup failed for {name!r}: {exc}")
             continue
         if resolved is None:
             missing.append(name)
@@ -692,6 +709,17 @@ def _write_skill_package(
     _validate_required_tools(required_tools, user_id)
     required_skills = _required_skills_from_frontmatter(frontmatter_data)
     _validate_required_skills(required_skills, frontmatter.name, user_id)
+    child_skills = _child_skills_from_frontmatter(frontmatter_data)
+    _validate_required_skills(
+        child_skills, frontmatter.name, user_id, field="child_skills"
+    )
+    both = sorted(set(required_skills) & set(child_skills))
+    if both:
+        raise ValueError(
+            "Skill dependency validation failed; no skill was written. "
+            f"{', '.join(both)} is listed under both required_skills (bound "
+            "with this kit) and child_skills (offered, not bound). Pick one."
+        )
     thread_templates = _validate_thread_templates(
         _thread_templates_from_frontmatter(frontmatter_data), user_id
     )
@@ -730,10 +758,14 @@ def _write_skill_package(
             "scope": scope,
             "required_tools": required_tools,
             "required_skills": required_skills,
+            "child_skills": child_skills,
             "thread_templates": thread_templates,
             "tool_ttl": _tool_ttl_from_frontmatter(frontmatter_data),
             "is_skill_kit": bool(
-                required_tools or required_skills or thread_templates
+                required_tools
+                or required_skills
+                or child_skills
+                or thread_templates
             ),
         },
         "scripts": [script.path for script in scripts],
@@ -880,7 +912,10 @@ def skill_write(
     Kit declarations go under `metadata.nymeria` in the frontmatter:
     `required_tools` (exact Nymeria tool names), `tool_ttl`,
     `required_skills` (other installed skills or kits to load and bind with
-    this one, one level deep), and `thread_templates` (helper threads this
+    this one, one level deep), `child_skills` (installed kits this one only
+    OFFERS: activating this kit binds none of them and returns a menu of
+    them, and the reader activates the one it needs, so one listed parent
+    can front a family of kits), and `thread_templates` (helper threads this
     kit exposes as tools, created on first call; each needs `name` and
     `description`, optional `title`, `instructions`, `provider`, `model`,
     `tools`, `kit`, `ttl_hours`). Portable `allowed-tools` is advisory and
@@ -915,7 +950,8 @@ def skill_write(
     Returns:
         JSON: ok, dry_run, published, the saved_path, a `skill` summary
         (name, description, scope, required_tools, required_skills,
-        thread_templates, tool_ttl, is_skill_kit), the scripts written and
+        child_skills, thread_templates, tool_ttl, is_skill_kit), the scripts
+        written and
         whether it was listed on this thread. A refusal is ok=false with
         error.message saying what to fix; nothing is written.
     """
@@ -983,8 +1019,8 @@ def skill_edit(
     fields; anything you do not pass is kept. Only SKILL.md changes:
     existing scripts/, references/ and assets/ files are preserved (a
     rename carries them along), and this tool cannot add or change them. To
-    edit `required_skills` or `thread_templates`, replace the whole
-    markdown. Returns the same JSON as skill_write (ok, the saved_path, the
+    edit `required_skills`, `child_skills` or `thread_templates`, replace
+    the whole markdown. Returns the same JSON as skill_write (ok, the saved_path, the
     `skill` summary), or ok=false with error.message.
 
     Args:

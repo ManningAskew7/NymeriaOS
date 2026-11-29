@@ -28,7 +28,9 @@ class TeamsSource(BaseTriggerSource):
     setup_guide = (
         "Monitor a Microsoft Teams channel for new messages.\n\n"
         "**Prerequisites:**\n"
-        "1. Authenticate a Microsoft account via `outlook_authenticate`\n"
+        "1. Connect a Microsoft account: ask the agent to connect Outlook "
+        "(it runs `request_credential(provider=\"outlook\", kind=\"oauth\")` "
+        "and shows you the sign-in)\n"
         "2. The account must have access to the target Team and channel\n"
         "3. Required Graph API permissions: `ChannelMessage.Read.All`\n\n"
         "**Finding Team and Channel IDs:**\n"

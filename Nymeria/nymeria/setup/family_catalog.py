@@ -127,6 +127,21 @@ _SKILL_KIT_LABELS: dict[str, tuple[str, str]] = {
         "Browser control",
         "Drive the user's own logged-in Chrome via the Nymeria extension.",
     ),
+    "email-management": (
+        "Email",
+        "Front door for the user's email: offers the mail provider kits "
+        "(Outlook, Hotmail, Microsoft 365) and binds one on demand.",
+    ),
+    "outlook-mail": (
+        "Outlook mail",
+        "Read, search, draft and send Microsoft mail. Reached through Email; "
+        "check it only to list it on every thread.",
+    ),
+    "outlook-organize": (
+        "Outlook organize",
+        "Mailbox folders, rules, categories and automatic replies. Reached "
+        "through Email; check it only to list it on every thread.",
+    ),
     "cli-customization": (
         "CLI customization",
         "Reconfigure the terminal CLI status bars on the user's behalf.",
