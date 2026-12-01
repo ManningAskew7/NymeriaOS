@@ -107,7 +107,10 @@ def test_truncate_body_marks_when_trimmed():
     long = "x" * (oe._BODY_PREVIEW_CHARS + 500)
     out = oe._truncate_body(long)
     assert out.startswith("x" * oe._BODY_PREVIEW_CHARS)
-    assert out.endswith("...[truncated 500 chars]")
+    # No thread for this direct call, so nothing could be saved; the marker
+    # still states the true length and says the rest is not shown.
+    assert f"[Body truncated: showing {oe._BODY_PREVIEW_CHARS} of {len(long)} characters." in out
+    assert "NOT shown" in out
 
 
 def _email(content_type, content):
@@ -124,19 +127,19 @@ def test_format_single_email_truncates_long_plain_text():
     # Plain-text bodies were previously not truncated at all (F14).
     long_body = "y" * (oe._BODY_PREVIEW_CHARS + 100)
     out = oe._format_single_email(_email("text", long_body))
-    assert "...[truncated 100 chars]" in out
+    assert f"showing {oe._BODY_PREVIEW_CHARS} of {len(long_body)} characters" in out
 
 
 def test_format_single_email_caps_html_after_conversion():
     long_html = "<p>" + ("z" * (oe._BODY_PREVIEW_CHARS + 50)) + "</p>"
     out = oe._format_single_email(_email("html", long_html))
-    assert "...[truncated" in out
+    assert "[Body truncated: showing" in out
 
 
 def test_format_single_email_keeps_short_body_intact():
     out = oe._format_single_email(_email("text", "just a short note"))
     assert "just a short note" in out
-    assert "[truncated" not in out
+    assert "truncated" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -779,3 +782,49 @@ def test_try_complete_pending_auth_posts_to_the_tenant_token_url(monkeypatch):
     assert oe.try_complete_pending_auth("u1") is False
     assert posted["url"] == "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token"
     assert posted["url"] != oe.TOKEN_URL
+
+
+# ---------------------------------------------------------------------------
+# A search that hits its limit says it is not a total (harness report
+# 2026-11-10: "Found 25" hid two customer POs from a management count)
+# ---------------------------------------------------------------------------
+
+
+def test_search_at_the_limit_with_a_next_link_says_more_matches_exist(monkeypatch):
+    _stub_summary(monkeypatch)
+    _bind_graph(monkeypatch, [(True, {
+        "value": [{"id": f"m{i}"} for i in range(3)],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=X",
+    })], [])
+
+    out = oe.outlook_search_emails.invoke({"query": "PO", "limit": 3}, config=_CFG)
+
+    header = out.splitlines()[0]
+    assert header.startswith("[Success]: Found 3 email(s) matching 'PO' (limit of 3 reached: more matches exist")
+    assert "not a total" in header and "received>=" in header
+
+
+def test_search_filling_the_limit_without_a_next_link_says_more_may_exist(monkeypatch):
+    _stub_summary(monkeypatch)
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": f"m{i}"} for i in range(3)]})], [])
+    out = oe.outlook_search_emails.invoke({"query": "PO", "limit": 3}, config=_CFG)
+    assert "(limit of 3 reached: more matches may exist" in out
+
+
+def test_search_under_the_limit_adds_no_note(monkeypatch):
+    _stub_summary(monkeypatch)
+    _bind_graph(monkeypatch, [(True, {"value": [{"id": "m1"}, {"id": "m2"}]})], [])
+    out = oe.outlook_search_emails.invoke({"query": "PO", "limit": 3}, config=_CFG)
+    assert "limit of" not in out
+
+
+def test_search_queries_mode_notes_the_cap_per_query(monkeypatch):
+    _stub_summary(monkeypatch)
+    _bind_graph(monkeypatch, [
+        (True, {"value": [{"id": "a1"}, {"id": "a2"}]}),
+        (True, {"value": [{"id": "b1"}]}),
+    ], [])
+    out = oe.outlook_search_emails.invoke({"queries": "alpha | beta", "limit": 2}, config=_CFG)
+    alpha, beta = out.split("matching 'alpha'")[1], out.split("matching 'beta'")[1]
+    assert "(limit of 2 reached" in alpha.split("matching")[0]
+    assert "limit of" not in beta

@@ -546,9 +546,17 @@ def _save_attachments(attachments: list[dict], save_to: str) -> tuple[list[str],
 
     Returns ``(saved_paths, error)``.
     """
+    from pathlib import Path
+
     from ..core.attachment_sandbox import _resolve_unique_path, _sanitize_filename
+    from .execution_environment import get_workspace_dir
     from .filesystem import protected_path_error, resolve_workspace_write_path, secrets_path_error
 
+    # A relative save_to means "inside the workspace", as documented. The
+    # shared resolver anchors relative paths at the process cwd (/app in
+    # Docker), which put saved files outside the workspace.
+    if not Path(save_to).expanduser().is_absolute():
+        save_to = str(get_workspace_dir() / save_to)
     target, err = resolve_workspace_write_path(save_to)
     if err or target is None:
         return [], err or "could not resolve save_to"

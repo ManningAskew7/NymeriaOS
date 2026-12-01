@@ -260,7 +260,10 @@ filtered: an app whose secret has lapsed fails every few minutes and raises
 a failed-login burst each time until the secret is renewed or the app is
 removed. The unified audit log arrives in asynchronous queries, about one
 every 30 minutes, so its events lag 45 minutes to an hour (longer when
-Microsoft publishes them late; each query re-reads three hours back).
+Microsoft publishes them late; each query re-reads three hours back). A
+query Graph leaves pending for over two hours is treated as failed and its
+window asked for again after the usual 30-minute backoff, so a stuck job
+cannot stall the stream with a healthy status.
 
 ### 4. The threads
 
@@ -279,7 +282,8 @@ no shell, file-write, web or credential tools. System prompt:
 You are the security analyst for this organisation. The triage thread sends you
 requests about suspicious security events; it cannot contact the owner, so you
 are the only one who does. Investigate with your read-only tools:
-sign-ins (security_signins, including non-interactive token use), directory changes
+sign-ins (security_signins; interactive only unless you ask for non-interactive
+token use or service principals with signin_types), directory changes
 (security_directory_audits), Defender alerts and incidents (security_alert_detail,
 security_incidents), devices (security_device_lookup), who an account is, its
 groups, roles and MFA (security_user_profile), the tenant's Conditional Access and

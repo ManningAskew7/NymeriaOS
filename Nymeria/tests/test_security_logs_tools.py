@@ -13,6 +13,8 @@ and explains a missing table.
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -193,12 +195,12 @@ def test_signins_are_fenced_flattened_and_read_with_the_callers_record(vault, gr
     assert len(graph_calls) == 1
     assert "userPrincipalName eq 'alice@contoso.com'" in graph_calls[0][2]["params"]["$filter"]
     header, _, body = out.partition("\n")
-    assert header.startswith("Entra sign-ins (user Alice@Contoso.com, failures only)")
+    assert header.startswith("Entra sign-ins (user Alice@Contoso.com, failures only, interactive only)")
     assert out.count(FENCE.close) == 1 and out.rstrip().endswith(FENCE.close)
     lines = body.split(FENCE.open, 1)[1].split(FENCE.close, 1)[0].strip().splitlines()
     assert len(lines) == 1
     assert "{allowlisted}" not in lines[0] and "(allowlisted)" in lines[0]
-    assert "id=si-1" in lines[0] and "device_managed=false" in lines[0]
+    assert "id=si-1" in lines[0] and "device=unmanaged" in lines[0]
 
 
 def test_graph_errors_come_back_as_status_lines(vault, graph):
@@ -464,6 +466,203 @@ def test_spool_search_finds_the_callers_events_and_never_another_users(vault):
 
 def test_spool_search_rejects_bad_times(vault):
     assert _run(mod.security_log_search, since="yesterday", config=_cfg("alice")).startswith("[Error]")
-    assert _run(mod.security_log_search, 
+    assert _run(mod.security_log_search,
         since="2026-11-19T10:00:00Z", until="2026-11-19T09:00:00Z", config=_cfg("alice")
     ).startswith("[Error]")
+
+
+# ── 2026-12-01 harness-report fixes: honest headers, richer lines ──────────
+
+
+def test_signins_header_names_the_kinds_read_and_warns_when_the_window_touches_now(vault, graph, monkeypatch):
+    _save(vault.repo, "alice")
+    clock = datetime(2026, 11, 29, 12, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(mod, "utcnow", lambda: clock)
+    fresh = _run(mod.security_signins, user="alice@contoso.com", hours=1, config=_cfg("alice"))
+    header = fresh.partition("\n")[0]
+    assert "(user alice@contoso.com, interactive only), 2026-11-29 11:20Z to 2026-11-29 12:20Z: 0 shown." in header
+    assert "last minutes of this window may be incomplete" in header
+    [call] = [c for c in graph["calls"] if not c[1].startswith(sg.LOGIN_ROOT)]
+    assert call[1] == "https://graph.microsoft.com/beta/auditLogs/signIns"
+    assert "signInEventTypes/any(t: t eq 'interactiveUser')" in call[2]["params"]["$filter"]
+
+    # The 15-minute publish margin, either side: 14 minutes ago still warns, 16 does not.
+    inside = _run(mod.security_signins, until=(clock - timedelta(minutes=14)).isoformat(), config=_cfg("alice")).partition("\n")[0]
+    assert "incomplete" in inside
+    outside = _run(mod.security_signins, until=(clock - timedelta(minutes=16)).isoformat(), config=_cfg("alice")).partition("\n")[0]
+    assert "incomplete" not in outside
+
+    # A window that ended an hour ago is final: no warning. The alias still widens the kinds.
+    until = (clock - timedelta(hours=1)).isoformat()
+    settled = _run(mod.security_signins, hours=2, until=until, include_non_interactive=True, config=_cfg("alice")).partition("\n")[0]
+    assert "(all users, interactive and non-interactive)" in settled and "incomplete" not in settled
+    sp = _run(mod.security_signins, signin_types="service_principal, managed_identity", app="Backup Agent", until=until,
+              config=_cfg("alice")).partition("\n")[0]
+    assert "(app Backup Agent, service principal and managed identity)" in sp
+    assert _run(mod.security_signins, signin_types="guest", config=_cfg("alice")).startswith("[Error] signin_types must be")
+    assert _run(mod.security_signins, ip="not-an-ip", config=_cfg("alice")).startswith("[Error] ip must be")
+
+
+def test_directory_audits_resolve_the_actor_and_say_when_they_could_not(vault, graph):
+    _save(vault.repo, "alice")
+    graph["replies"] += [httpx.Response(200, json={"id": UID}), _ok_page([])]
+    out = _run(mod.security_directory_audits, actor="Global-Admin@contoso.com", config=_cfg("alice"))
+    lookup, audits = [c for c in graph["calls"] if not c[1].startswith(sg.LOGIN_ROOT)]
+    assert lookup[1] == "https://graph.microsoft.com/v1.0/users/Global-Admin%40contoso.com"
+    assert f"initiatedBy/user/id eq '{UID}'" in audits[2]["params"]["$filter"]
+    assert "Note:" not in out.partition("\n")[0]
+
+    graph["replies"][:] = [httpx.Response(404, json={"error": {"code": "Request_ResourceNotFound", "message": "x"}}), _ok_page([])]
+    header = _run(mod.security_directory_audits, actor="Global-Admin@contoso.com", config=_cfg("alice")).partition("\n")[0]
+    assert "0 shown. Note: actor was not found in the directory" in header
+    assert "Global-Admin@contoso.com or global-admin@contoso.com" in header and "case-sensitively" in header
+
+
+def test_directory_audits_full_detail_prints_every_modified_property(vault, graph):
+    _save(vault.repo, "alice")
+    long_url = "https://evil.example/callback/" + "a" * 150
+    record = {
+        "id": "au-5",
+        "activityDateTime": (NOW - timedelta(minutes=5)).isoformat(),
+        "activityDisplayName": "Update service principal",
+        "category": "ApplicationManagement",
+        "result": "success",
+        "initiatedBy": {"user": {"userPrincipalName": "admin@contoso.com"}},
+        "targetResources": [{
+            "id": "sp-1", "displayName": "Mail tool", "type": "ServicePrincipal",
+            "modifiedProperties": [
+                {"displayName": "ReplyUrls", "oldValue": "[]", "newValue": json.dumps([long_url])},
+                {"displayName": "AppRoleAssignmentRequired", "oldValue": "\"True\"", "newValue": "\"False\""},
+            ],
+        }],
+    }
+    graph["replies"].append(_ok_page([record]))
+    brief = _run(mod.security_directory_audits, activity="service principal", config=_cfg("alice"))
+    body = brief.split(FENCE.open, 1)[1]
+    assert "changes=ReplyUrls: https://evil.example/callback/" in body and "AppRoleAssignmentRequired: True -> False" in body
+    assert "a" * 100 not in body and "change:" not in body
+
+    graph["replies"].append(_ok_page([record]))
+    full = _run(mod.security_directory_audits, activity="service principal", detail="full", config=_cfg("alice"))
+    body = full.split(FENCE.open, 1)[1]
+    assert f"\n  change: ReplyUrls: {long_url}\n" in body and "\n  change: AppRoleAssignmentRequired: True -> False\n" in body
+    assert full.count(FENCE.close) == 1 and full.rstrip().endswith(FENCE.close)
+    assert _run(mod.security_directory_audits, detail="verbose", config=_cfg("alice")).startswith("[Error] detail must be")
+
+
+def test_inbox_rule_actions_survive_the_params_render_cut():
+    params = [
+        {"Name": "Name", "Value": "Quarterly reports and remittances"},
+        {"Name": "AlwaysDeleteOutlookRulesBlob", "Value": "False"},
+        {"Name": "Force", "Value": "False"},
+        {"Name": "From", "Value": "accounts@" + "x" * 90 + ".example"},
+        {"Name": "SubjectContainsWords", "Value": "invoice;payment;remittance;statement"},
+        {"Name": "ForwardTo", "Value": "attacker@evil.example"},
+        {"Name": "MarkAsRead", "Value": "True"},
+    ]
+    event = sg.normalize_audit_record({
+        "id": "ar-1", "createdDateTime": (NOW - timedelta(hours=3)).isoformat(), "operation": "New-InboxRule", "service": "Exchange",
+        "userPrincipalName": "mallory@contoso.com", "auditData": {"Parameters": params},
+    })
+    line = mod.event_line(event)
+    assert " | actions=ForwardTo=attacker@evil.example; MarkAsRead=True | " in line
+    params_value = line.split(" | params=", 1)[1].split(" | ", 1)[0]
+    assert len(params_value) <= 160 and params_value.endswith("...") and "ForwardTo" not in params_value
+    assert "(forwards mail)" in line and "priority=high" in line
+
+
+def _query_object(query_id, created, *, start, end, **extra):
+    body = {
+        "id": query_id,
+        "status": "succeeded",
+        "displayName": f"nymeria audit search x created {created:%Y-%m-%dT%H:%M:%SZ} nonce abc123def456",
+        "filterStartDateTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "filterEndDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "approximateReturnedRecordCount": 1,
+        "isRecordCountLimitExceeded": False,
+    }
+    body.update(extra)
+    return httpx.Response(200, json=body)
+
+
+def test_audit_search_header_shows_the_window_count_record_limit_and_ingestion_lag(vault, graph, monkeypatch):
+    monkeypatch.setattr(mod, "_AUDIT_WAIT_SECONDS", 0.0)
+    _save(vault.repo, "alice")
+    created = NOW.replace(microsecond=0)
+    monkeypatch.setattr(mod, "utcnow", lambda: created)
+    graph["replies"] += [
+        httpx.Response(201, json={"id": "q8", "status": "notStarted"}),
+        _query_object("q8", created, start=created - timedelta(hours=4), end=created,
+                      approximateReturnedRecordCount=350, isRecordCountLimitExceeded=True, recordCountLimit=350),
+        _audit_replies()[2],
+    ]
+    out = _run(mod.security_audit_search, operations="New-InboxRule", since=(created - timedelta(hours=4)).isoformat(), config=_cfg("alice"))
+    header = out.partition("\n")[0]
+    assert "1 shown of about 350 in the query" in header
+    assert "WARNING: the query hit its record limit of 350" in header
+    assert f"records from {created - timedelta(minutes=90):%Y-%m-%d %H:%M}Z to {created:%Y-%m-%d %H:%M}Z may not have been ingested" in header
+    assert f"run a new query after {created + timedelta(minutes=90):%Y-%m-%d %H:%M}Z" in header
+    create = [c for c in graph["calls"] if c[0] == "POST" and not c[1].startswith(sg.LOGIN_ROOT)][0]
+    assert re.fullmatch(rf"nymeria audit search .* created {created:%Y-%m-%dT%H:%M:%SZ} nonce [0-9a-f]{{12}}", create[2]["json"]["displayName"])
+
+    # Fetched by id: the window comes from the query object and the creation time from its name.
+    old = created - timedelta(hours=5)
+    graph["replies"][:] = [_query_object("q9", old, start=old - timedelta(hours=10), end=old - timedelta(hours=2)), _audit_replies()[2]]
+    fetched = _run(mod.security_audit_search, query_id="q9", config=_cfg("alice")).partition("\n")[0]
+    assert fetched.startswith(
+        f"M365 audit records (query q9, {mod._span_text(old - timedelta(hours=10), old - timedelta(hours=2))}): 1 shown of about 1 in the query."
+    )
+    assert "WARNING" not in fetched
+    graph["replies"][:] = [_query_object("q9", old, start=old - timedelta(hours=10), end=old - timedelta(minutes=30)), _audit_replies()[2]]
+    lagged = _run(mod.security_audit_search, query_id="q9", config=_cfg("alice")).partition("\n")[0]
+    assert f"records from {old - timedelta(minutes=90):%Y-%m-%d %H:%M}Z to {old - timedelta(minutes=30):%Y-%m-%d %H:%M}Z may not" in lagged
+    assert f"run a new query after {old + timedelta(minutes=90):%Y-%m-%d %H:%M}Z" in lagged
+    # A query object without the stamp (another tool's query) gets no lag guess.
+    graph["replies"][:] = [_query_object("q9", old, start=old - timedelta(hours=1), end=old, displayName="nymeria security bot x"), _audit_replies()[2]]
+    assert "WARNING" not in _run(mod.security_audit_search, query_id="q9", config=_cfg("alice")).partition("\n")[0]
+
+
+def test_audit_search_still_says_up_to_an_hour_while_the_query_runs(vault, graph, monkeypatch):
+    monkeypatch.setattr(mod, "_AUDIT_WAIT_SECONDS", 0.0)
+    _save(vault.repo, "alice")
+    graph["replies"] += [httpx.Response(201, json={"id": "q7", "status": "notStarted"}), httpx.Response(200, json={"id": "q7", "status": "running"})]
+    out = _run(mod.security_audit_search, user="mallory@contoso.com", config=_cfg("alice"))
+    assert "is still running: a query can take up to an hour" in out and 'query_id="q7"' in out
+
+
+def test_audit_search_recovers_a_query_whose_creation_timed_out(vault, graph, monkeypatch):
+    monkeypatch.setattr(mod, "_AUDIT_WAIT_SECONDS", 0.0)
+    _save(vault.repo, "alice")
+    fixture_request = sg._policy_request
+    posted: dict[str, str] = {}
+
+    def request(method, url, **kwargs):
+        if method == "POST" and url.endswith("/auditLog/queries"):
+            graph["calls"].append((method, url, kwargs))
+            posted["name"] = kwargs["json"]["displayName"]
+            raise httpx.ReadTimeout("timed out")
+        if method == "GET" and url.endswith("/auditLog/queries"):
+            graph["calls"].append((method, url, kwargs))
+            return _ok_page([{"id": "q-other", "displayName": "nymeria security bot x"}, {"id": "q-lost", "displayName": posted["name"]}])
+        return fixture_request(method, url, **kwargs)
+
+    monkeypatch.setattr(sg, "_policy_request", request)
+    graph["replies"] += [httpx.Response(200, json={"id": "q-lost", "status": "succeeded"}), _audit_replies()[2]]
+    out = _run(mod.security_audit_search, operations="New-InboxRule", config=_cfg("alice"))
+    assert out.startswith("M365 audit records (operations New-InboxRule") and "id=ar-1" in out
+    gets = [c[1] for c in graph["calls"] if c[0] == "GET" and "/auditLog/queries" in c[1]]
+    assert gets[:2] == [
+        "https://graph.microsoft.com/v1.0/security/auditLog/queries",
+        "https://graph.microsoft.com/v1.0/security/auditLog/queries/q-lost",
+    ]
+
+    def request_lost(method, url, **kwargs):
+        if method == "POST" and url.endswith("/auditLog/queries"):
+            raise httpx.ReadTimeout("timed out")
+        if method == "GET" and url.endswith("/auditLog/queries"):
+            return _ok_page([{"id": "q-other", "displayName": "nymeria security bot x"}])
+        return fixture_request(method, url, **kwargs)
+
+    monkeypatch.setattr(sg, "_policy_request", request_lost)
+    unknown = _run(mod.security_audit_search, operations="New-InboxRule", config=_cfg("alice"))
+    assert unknown.startswith("[Error] error:") and "whether Graph created it is unknown" in unknown

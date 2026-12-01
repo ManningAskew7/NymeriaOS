@@ -66,7 +66,7 @@ Built-in types:
 | `teams` | Microsoft Teams Graph API. Uses the user's authenticated Outlook OAuth token. | (none: uses OAuth token cache) |
 | `webhook` | Generic JSON POST. Payload: `{message, summary, user_id, thread_id, task_id}`. Use for ntfy.sh, Home Assistant, IFTTT, custom backends. | `bearer_token`, `extra_headers_json` |
 | `fcm` | Firebase Cloud Messaging push. Either to a specific device or broadcast to all the user's registered devices. | `device_token` |
-| `email_outlook` | Email via the user's authenticated Outlook (Microsoft Graph) account. Reuses the same OAuth token cache as the `outlook_*` tools. Config: `to`, optional `subject_prefix` (for example `[Nymeria]`), optional `account_id`. The body is always the full message; the subject is described under "Subjects" below. | (none: uses OAuth token cache) |
+| `email_outlook` | Email via the user's authenticated Outlook (Microsoft Graph) account. Reuses the same OAuth token cache as the `outlook_*` tools. Config: `to` (one or more addresses, comma-separated, all on one message), optional `cc`, optional `reply_to` (where replies go instead of the sending mailbox), optional `subject_prefix` (for example `[Nymeria]`), optional `account_id`. The body is always the full message, followed by a footer naming the sending thread and saying a reply is not read by it (the mail goes out as the Outlook account, so replies land in that mailbox's inbox). To copy one alert audience and not another, define two destinations and two profiles and pick per call with `profile=`. The subject is described under "Subjects" below. | (none: uses OAuth token cache) |
 
 ### Subjects
 

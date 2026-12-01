@@ -97,6 +97,14 @@ def flatten(value: Any, limit: int = _FIELD_CAP) -> str:
     return text
 
 
+def and_list(words: Iterable[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c`` (prose lists in headers and summaries)."""
+    items = [w for w in words if w]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def parse_time(value: Any) -> Optional[datetime]:
     """An aware UTC datetime from an ISO string or datetime, else None."""
     if isinstance(value, datetime):

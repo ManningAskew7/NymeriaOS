@@ -44,6 +44,9 @@ class BaseTriggerSource(ABC):
     template_variables: List[str] = []
     example_config: dict = {}
     requires_auth: Optional[str] = None
+    #: Prompt an ``agent_prompt`` action renders when its config names no
+    #: ``prompt_template``; "" means the generic one-line fallback.
+    default_prompt_template: str = ""
 
     @abstractmethod
     def check(

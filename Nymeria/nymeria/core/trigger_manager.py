@@ -123,7 +123,7 @@ class TriggerAction(BaseModel):
         default_factory=dict,
         description=(
             "Action-specific config. "
-            "agent_prompt: {prompt_template (or prompt), thread_id?}. "
+            "agent_prompt: {prompt_template (or prompt; a source with a default prompt, such as outlook_email, may omit it), thread_id?}. "
             "notify: {message_template, platform?}. "
             "create_todo: {task_template, scheduled_for?, notes_template?} "
             "(filed on the trigger's bound thread). "
@@ -399,6 +399,22 @@ def _retry_note(parked: Optional[ParkedTriggerEvent]) -> str:
 def _deferred_summary(event_count: int) -> str:
     """The history row's text for a fire deferred on a busy thread."""
     return f"Deferred: thread busy; {event_count} event(s) kept for the next poll"
+
+
+def _agent_prompt_template(config: dict, trigger: "TriggerDefinition") -> str:
+    """The template an ``agent_prompt`` fire renders: the action's own, else
+    its source's default (the Outlook source carries sender, subject, body
+    and conversation id), else a one-line notice."""
+    explicit = config.get("prompt_template") or config.get("prompt")
+    if explicit:
+        return explicit
+    try:
+        from ..triggers.sources import get_source
+
+        default = getattr(get_source(trigger.source_type), "default_prompt_template", "")
+    except Exception:  # noqa: BLE001 - a lookup must never cost the fire
+        default = ""
+    return default or "Trigger {trigger_name} fired."
 
 
 def _agent_prompt_vars(trigger: "TriggerDefinition", event: dict) -> dict:
@@ -1395,11 +1411,7 @@ class TriggerManager:
             return False
 
         action = trigger.action
-        template = (
-            action.config.get("prompt_template")
-            or action.config.get("prompt")
-            or "Trigger {trigger_name} fired."
-        )
+        template = _agent_prompt_template(action.config, trigger)
         backend = get_pending_queue()
         enqueued = 0
         for event in events:
@@ -1586,11 +1598,7 @@ class TriggerManager:
         # Batch agent_prompt: render each event with the template, then
         # combine them into a single prompt.
         action = trigger.action
-        template = (
-            action.config.get("prompt_template")
-            or action.config.get("prompt")
-            or "Trigger {trigger_name} fired."
-        )
+        template = _agent_prompt_template(action.config, trigger)
         rendered_items = []
         clean_events: List[dict] = []
         retried = 0
@@ -1713,11 +1721,7 @@ class TriggerManager:
         retry: Optional[ParkedTriggerEvent] = None,
     ) -> None:
         """Send a prompt to the agent, streaming events live."""
-        template = (
-            config.get("prompt_template")
-            or config.get("prompt")
-            or "Trigger {trigger_name} fired."
-        )
+        template = _agent_prompt_template(config, trigger)
         prompt = _safe_format(template, template_vars)
         note = _retry_note(retry)
         if note:

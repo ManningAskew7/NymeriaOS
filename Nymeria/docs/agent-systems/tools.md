@@ -1869,14 +1869,28 @@ login; the tenth reads the bot's local spool. Each Graph tool reads the
 credential as `native_tool:<its own name>`, so a scoped record lists the
 tools it serves.
 
-- `security_signins(user, ip, hours, since, until, failures_only, include_non_interactive, limit)`:
-  Entra interactive sign-ins (user, device, IP, app, country, result and
-  `error_code`, device managed/compliant, risk on P2); with
-  `include_non_interactive` the beta endpoint adds non-interactive sign-ins
-  (`signin_type=nonInteractiveUser`). Needs `AuditLog.Read.All` and Entra ID P1.
-- `security_directory_audits(actor, target, activity, hours, since, until, limit)`:
-  Entra directory changes; `actor` filters server-side, `target` and
-  `activity` after fetching. Escalation classes are marked `priority=high`.
+- `security_signins(user, ip, app, hours, since, until, failures_only, signin_types, include_non_interactive, auth_method, limit)`:
+  Entra sign-ins from the beta endpoint (user or service principal, device,
+  IP, app, country, result and `error_code`, `signin_type`, one `device=`
+  key with the managed/compliant words, risk on P2, `auth=` with the
+  requirement and the methods that succeeded). Interactive only unless
+  `signin_types` names more (`interactive`, `non_interactive`,
+  `service_principal`, `managed_identity`; `include_non_interactive` is the
+  older alias), and the header says which kinds were read and warns when
+  the window ends inside the 15-minute publish lag. `app` is a display name
+  or app id GUID; an IPv6 `ip` is compressed before the filter; `auth_method`
+  matches after fetching. Needs `AuditLog.Read.All` and Entra ID P1.
+- `security_directory_audits(actor, target, activity, hours, since, until, detail, limit)`:
+  Entra directory changes; `actor` is resolved to the account's object id
+  (`/users/{upn}`, any casing: the UPN `eq` filter is case-sensitive and
+  audits keep the directory's casing) and the filter runs on that, falling
+  back to the UPN as typed or lower-cased with a header note; `target`
+  (any of a record's targets) and `activity` filter after fetching. Lines
+  carry `targets=` for multi-target records and, for consent, permission
+  grant, app role, service principal and application, credential and
+  Conditional Access changes, `changes=` with old and new values (80 chars
+  each); `detail="full"` adds every modified property at 400 chars.
+  Escalation classes are marked `priority=high`.
 - `security_alert_detail(alert_id)`: one Defender `alerts_v2` alert in full,
   with up to 25 evidence items (devices, users, IPs, files and hashes,
   processes and command lines). `alert_id` is the plain id (`alert_id=` on
@@ -1900,8 +1914,21 @@ tools it serves.
 - `security_audit_search(operations, user, days, since, until, query_id, limit)`:
   the Microsoft 365 unified audit log through the Graph audit log query API,
   a JOB: the tool creates the query and waits about a minute; if it is still
-  running it returns a `query_id` to call again with (queries take two to
-  three minutes). Needs `AuditLogsQuery.Read.All`; about 200 queries a day.
+  running it returns a `query_id` to call again with (usually minutes, up to
+  an hour). The header carries the query's window, Graph's approximate
+  record count, a warning when the record limit was hit, and a warning
+  naming when to re-run when the window ended within 90 minutes of the
+  query's creation (a query is a snapshot: re-fetching it never adds
+  records). The creation time and a per-call nonce ride in the query's
+  display name (Graph keeps no creation time), so a creation POST that
+  times out is recovered from the queries list rather than orphaned. Inbox
+  rules are classified by exact action parameter on the RAW values
+  (forward, redirect, delete; a move into Deleted Items is "deletes mail", a
+  move into RSS Feeds, Archive, Junk or similar is "hides mail", folder
+  names matched whole), the label says which, and `actions=` carries the rule's
+  action parameters so the 160-char `params` cut cannot hide them; Entra
+  (`AzureActiveDirectory`) records render `ModifiedProperties`. Needs
+  `AuditLogsQuery.Read.All`; about 200 queries a day.
 - `security_hunting_query(query, timespan_days, limit)`: Defender XDR advanced
   hunting (KQL, `runHuntingQuery`), rows capped; a table the tenant's
   licences do not include is a `[Error]` naming it, not an exception. Needs
@@ -3175,15 +3202,19 @@ Token refresh requests the scopes stored on the credential (`metadata.scopes`), 
 
 **Send receipts:** `outlook_send_email`, `outlook_reply_email`, `outlook_forward_email` and `outlook_send_draft` all go draft, attach, send (never Graph's one-shot `sendMail` / `reply` / `forward` actions, which return no body), so every receipt carries the message's RFC 2822 `Message-ID` (minted when the draft is created, kept by the Sent Items copy). After the send the tool looks for that copy with a `$filter` on `internetMessageId` in Sent Items (a folder query, no search-index lag; 3 attempts about a second apart) and the receipt reads `Confirmed in Sent Items (ID: ..., Message-ID: ...)` or, honestly, that the copy has not landed yet with the re-check to run: `outlook_search_emails(internet_message_id="<...>")`, which names the folder each copy is in. A failed send names the draft left in Drafts. Graph refuses `$filter` and `$orderby` alongside `$search`, so a search's `days_back` and `category` ride inside the KQL instead (shipped/02, 2026-10-31).
 
+**Throttling:** Graph allows four concurrent requests per app and mailbox, and an unordered `$batch` already uses all four, so parallel tool calls on one mailbox draw `429 ApplicationThrottled` (`MailboxConcurrency`). `outlook_graph.graph_request` and `graph_batch` wait out a 429 (and a 503/504 that names a `Retry-After`) and retry, at most twice within 10 seconds of total waiting; a batch re-sends only its throttled items. A call still throttled after that returns an error saying it did NOT run and is not an empty result. A 503/504 is replayed only for a read (a write such as `/send` may already have run). The `outlook_email` trigger source's message listing and attachment download and the `email_outlook` notify channel make their own HTTP calls and do not retry (#616); the source's tagging goes through `graph_request` and does.
+
+**Replies and forwards:** plain text written above an HTML original becomes `<p>`/`<br>` markup (classic Outlook and Exchange's text conversion both ignore `white-space` CSS, which once flattened a list into one paragraph). The create call sends `Prefer: outlook.timezone` with the signed-in account's mailbox zone, so Graph writes the quoted "Sent:" line in that zone rather than UTC (shared mailboxes use the signed-in account's zone too).
+
 **Mail tools:**
 
 | Tool | Signature | Description |
 |------|-----------|-------------|
 | `outlook_list_emails` | `(account_id?, limit=10, folder="inbox", unread_only=False, sender?, days_back=0, categories?, flagged?, importance?, focused="any", has_attachments=False, page=1, mailbox?)` | List emails newest first with state tags (`[unread]`, `[flagged]`, `[high]`, `[other]`, `[draft]`), categories and conversation id. Server-side filters: sender (address or partial name), age, categories (any of), flagged, importance, Focused/Other, attachments. `page` walks older mail; "More may follow" marks a full page. Limit max 50. |
-| `outlook_get_email` | `(email_id?, email_ids?, account_id?, include_headers=False, mailbox?)` | Full email: recipients, state, categories, flag, Message-ID, body, attachment metadata. Batch via comma-separated IDs. `include_headers` adds the triage-relevant internet headers (List-Unsubscribe, Precedence, Auto-Submitted, In-Reply-To, References, Return-Path, Authentication-Results). |
-| `outlook_get_conversation` | `(conversation_id, include_bodies=False, limit=25, account_id?, mailbox?)` | Every message in a conversation across all folders, oldest first, with a `(you)` marker on the owner's messages and a verdict line: "you replied last, awaiting their reply" or "they spoke last, awaiting your reply". |
-| `outlook_sync_changes` | `(folder="inbox", cursor?, max_changes=100, since_days=7, account_id?, mailbox?)` | Delta sync for a folder: the first call returns the last `since_days` of mail and a cursor; later calls with that cursor return only what arrived, changed (read state, flag, categories, folder) or was removed since, split into new / changed / removed lists, plus the next cursor. Cursors are per folder and per mailbox, and `since_days` scopes a cursor for its whole life (mail older than the first call's cutoff is never reported as changed; use `since_days=0` to track edits to older mail). A cursor is replayed with the user's token, so only a Graph folder-delta link with Graph's own continuation tokens is accepted. |
-| `outlook_search_emails` | `(query?, queries?, sender?, to?, subject?, folder?, category?, days_back=0, has_attachments=False, thread_id?, kql?, internet_message_id?, account_id?, limit=10, mailbox?)` | Search emails with filters, newest first; one Graph call per query. `days_back` and `category` ride inside the KQL (`received>=`, `category:`); a multi-word `subject`/`sender`/`to` value matches as an exact phrase, a single word as a token. `kql` takes raw KQL including quoted phrases and `AND`/`OR`/parentheses (inner quotes are escaped for the `$search` literal). `internet_message_id` is an exact Message-ID lookup, index-free, naming the folder each copy is in; dropped angle brackets, HTML-escaped ones (`&lt;...&gt;`) and wrapping quotes are repaired, a value that is not one ID is an `[Error]` that searches nothing, and a miss reports "no copy found", never "not sent". `folder` accepts well-known names, a custom folder name or path, or an id. Results include body preview (120 chars) and conversation id. |
+| `outlook_get_email` | `(email_id?, email_ids?, account_id?, include_headers=False, mailbox?)` | Full email: recipients, state, categories, flag, Message-ID, body, attachment metadata. Batch via comma-separated IDs. A body over 8000 characters shows its first 8000 and a `[Body truncated: showing N of M characters ...]` marker naming a workspace file (`threads/<id>/fetched/mail-*.txt`) that holds the whole body; without a writable thread workspace the marker says the rest is not shown. `include_headers` adds the triage-relevant internet headers (List-Unsubscribe, Precedence, Auto-Submitted, In-Reply-To, References, Return-Path, Authentication-Results). |
+| `outlook_get_conversation` | `(conversation_id, include_bodies=False, limit=25, account_id?, mailbox?)` | Every message in a conversation across all folders, oldest first (bodies capped at 4000 characters each, saved whole to a workspace file when cut), with a `(you)` marker on the owner's messages and a verdict line: "you replied last, awaiting their reply" or "they spoke last, awaiting your reply". |
+| `outlook_sync_changes` | `(folder="inbox", cursor?, max_changes=100, since_days=7, account_id?, mailbox?)` | Delta sync for a folder: the first call returns the last `since_days` of mail and a cursor; later calls with that cursor return only what arrived, changed (read state, flag, categories, folder) or was removed since, split into new / changed / removed lists, plus the next cursor. Cursors are per folder and per mailbox, and `since_days` scopes a cursor for its whole life (mail older than the first call's cutoff is never reported as changed; use `since_days=0` to track edits to older mail). A cursor is replayed with the user's token, so only a Graph folder-delta link with Graph's own continuation tokens is accepted. A bare delta link without the returned `<timestamp>|` prefix is honoured as a delta but labelled one (never "initial sync"), with new and changed mail listed together. |
+| `outlook_search_emails` | `(query?, queries?, sender?, to?, subject?, folder?, category?, days_back=0, has_attachments=False, thread_id?, kql?, internet_message_id?, account_id?, limit=10, mailbox?)` | Search emails with filters, newest first; one Graph call per query. `days_back` and `category` ride inside the KQL (`received>=`, `category:`); a multi-word `subject`/`sender`/`to` value matches as an exact phrase, a single word as a token. `kql` takes raw KQL including quoted phrases and `AND`/`OR`/parentheses (inner quotes are escaped for the `$search` literal). `internet_message_id` is an exact Message-ID lookup, index-free, naming the folder each copy is in; dropped angle brackets, HTML-escaped ones (`&lt;...&gt;`) and wrapping quotes are repaired, a value that is not one ID is an `[Error]` that searches nothing, and a miss reports "no copy found", never "not sent". `folder` accepts well-known names, a custom folder name or path, or an id. Results include body preview (120 chars) and conversation id. A result that fills `limit` (or carries a Graph next link) says the limit was reached and the count is not a total. |
 | `outlook_send_email` | `(to, subject, body, account_id?, cc?, bcc?, is_html=False, attachments?, reply_to?, importance?, mailbox?)` | Send a new email; the receipt carries the Message-ID and the Sent Items confirmation (see Send receipts). `attachments`: comma-separated file paths (workspace-confined, secrets denylist, 25 MB per file; files over 3 MB go through a Graph upload session). `reply_to` sets the Reply-To header, `importance` low/normal/high. |
 | `outlook_reply_email` | `(email_id, body, account_id?, reply_all=False, is_html=False, attachments?, quote_original=True, mailbox?)` | Reply and send immediately, with the send receipt. Keeps the quoted original under the reply unless `quote_original=False`. |
 | `outlook_draft_reply` | `(email_id, body, reply_all=False, is_html=False, account_id?, attachments?, quote_original=True, mailbox?)` | Unsent reply draft that preserves the conversation and quoted original; reports its Draft ID and Message-ID; send later with `outlook_send_draft`. |
@@ -3192,8 +3223,8 @@ Token refresh requests the scopes stored on the credential (`metadata.scopes`), 
 | `outlook_send_draft` | `(draft_id, account_id?, mailbox?)` | Send an existing draft as-is, with the send receipt. Refuses non-drafts and drafts with no recipients. |
 | `outlook_delete_email` | `(email_id?, account_id?, permanent=False, email_ids?, conversation_id?, mailbox?)` | Move to Deleted Items or permanently delete. Multi-target. |
 | `outlook_mark_email` | `(email_id?, is_read=True, account_id?, email_ids?, conversation_id?, mailbox?)` | Mark read or unread. Multi-target. |
-| `outlook_move_email` | `(email_id?, folder, account_id?, email_ids?, conversation_id?, as_copy=False, mailbox?)` | Move (or copy with `as_copy`) to a folder: well-known name, custom folder name, `Parent/Child` path, or id. An unknown name is refused with a pointer to `outlook_manage_folder`; an ambiguous name lists the candidate ids. Multi-target. |
-| `outlook_forward_email` | `(email_id, to, comment?, account_id?, is_html=False, attachments?, mailbox?)` | Forward an email, optionally with a comment above it and extra attachments, with the send receipt. |
+| `outlook_move_email` | `(email_id?, folder, account_id?, email_ids?, conversation_id?, as_copy=False, mailbox?, mark_read?)` | Move (or copy with `as_copy`) to a folder: well-known name, custom folder name, `Parent/Child` path, or id. An unknown name is refused with a pointer to `outlook_manage_folder`; an ambiguous name lists the candidate ids. Multi-target. `mark_read` marks each message before moving it in the same call (a separate same-turn `outlook_mark_email` runs in parallel and can miss); the result lists each moved message's new id. |
+| `outlook_forward_email` | `(email_id, to, comment?, account_id?, is_html=False, attachments?, mailbox?, draft_only=False, cc?, bcc?)` | Forward an email, optionally with a comment above it, extra attachments and cc/bcc, with the send receipt; `draft_only` leaves it in Drafts. |
 | `outlook_set_category` | `(email_id?, category?, action="add", account_id?, categories?, email_ids?, conversation_id?, mailbox?)` | Add, remove or `replace` category tags on messages (`categories` takes a comma-separated list). Warns when a name is not in the mailbox's master list (it would render without colour); create it first with `outlook_manage_categories`. Multi-target. |
 | `outlook_get_attachments` | `(email_id, skip?, account_id?, save_to?, mailbox?)` | Download and extract text from all attachments: CSV/TXT decoded directly, Excel via openpyxl, DOCX via the platform's document extractor. PDFs go to the user's background model when it reads PDFs (tables intact, tagged `[Transcribed by <model>]`), else, or when that call fails, the PDF's text layer via pypdf with a note that tables may be garbled (a scanned PDF then cannot be read, and neither can one whose fonts garble the text layer: the result says the layer is unreadable and names the remedies, pages of glyph soup are left out, never returned as text). Images are transcribed by a vision-capable background model, else skipped with a note. No Google key is needed. Legacy `.doc` is reported as skipped. `save_to` also writes the raw files into a workspace directory. |
 

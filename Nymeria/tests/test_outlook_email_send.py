@@ -32,7 +32,7 @@ class _Graph:
         self.calls = []
 
     def __call__(self, user_id, method, endpoint, account_id=None, json_data=None, params=None, **kw):
-        self.calls.append({"method": method, "endpoint": endpoint, "json": json_data, "params": params, "mailbox": kw.get("mailbox")})
+        self.calls.append({"method": method, "endpoint": endpoint, "json": json_data, "params": params, "mailbox": kw.get("mailbox"), "headers": kw.get("headers")})
         for i, (m, suffix, response) in enumerate(self.script):
             if m == method and endpoint.endswith(suffix):
                 self.script.pop(i)
@@ -61,6 +61,12 @@ _CONFIRMED = " Confirmed in Sent Items (ID: S1, Message-ID: <mid@x>)."
 @pytest.fixture(autouse=True)
 def _no_sent_check_delay(monkeypatch):
     monkeypatch.setattr(oe, "_SENT_CHECK_DELAY", 0)
+
+
+@pytest.fixture(autouse=True)
+def _utc_mailbox(monkeypatch):
+    """No mailbox-zone lookup unless a test scripts one (the time-zone tests)."""
+    monkeypatch.setattr(oe, "_reply_time_zone", lambda user_id, account_id: "")
 
 
 @pytest.fixture
@@ -334,7 +340,7 @@ def test_plain_reply_goes_via_the_draft_and_confirms_in_sent_items(monkeypatch):
     assert g.find("POST", "/replyAll") == []
     assert g.find("PATCH", "/R1")[0]["json"]["body"] == {
         "contentType": "html",
-        "content": '<div style="white-space:pre-wrap">Thanks</div><br><br><blockquote>original</blockquote>',
+        "content": '<p style="margin:0 0 1em 0">Thanks</p><br><br><blockquote>original</blockquote>',
     }
     # The shared mailbox rides on every call in the chain, the Sent Items check included.
     assert [c["mailbox"] for c in g.calls] == ["s@x.com"] * 4
@@ -376,7 +382,7 @@ def test_plain_reply_with_attachment_escapes_text_over_the_html_quote(monkeypatc
     assert out == "[Success]: Reply sent to sender with attachments: report.txt (16 B)." + _CONFIRMED
     body = g.find("PATCH", "/R1")[0]["json"]["body"]
     assert body["contentType"] == "html"
-    assert body["content"].startswith('<div style="white-space:pre-wrap">1 &lt; 2\nok</div><br><br><blockquote>')
+    assert body["content"].startswith('<p style="margin:0 0 1em 0">1 &lt; 2<br>ok</p><br><br><blockquote>')
 
 
 def test_quote_original_false_replaces_the_body(monkeypatch):
@@ -429,7 +435,7 @@ def test_forward_always_goes_via_create_forward_and_confirms(monkeypatch):
     assert g.find("POST", "/M1/forward") == []
     patch = g.find("PATCH", "/F1")[0]["json"]
     assert patch["toRecipients"] == [{"emailAddress": {"address": "a@x.com"}}]
-    assert patch["body"] == {"contentType": "html", "content": '<div style="white-space:pre-wrap">FYI &lt;3</div><br><br><div>orig</div>'}
+    assert patch["body"] == {"contentType": "html", "content": '<p style="margin:0 0 1em 0">FYI &lt;3</p><br><br><div>orig</div>'}
 
     # HTML comment: placed as-is above the original.
     g = _install(monkeypatch, _forward_script())
@@ -643,3 +649,156 @@ def test_own_mailbox_send_never_consults_the_shared_scope(monkeypatch):
     out = oe.outlook_send_email.invoke({"to": "a@x.com", "subject": "S", "body": "B"}, config=_CFG)
     assert out.startswith("[Success]")
     assert [c["endpoint"] for c in g.calls] == ["/me/messages", "/me/messages/D1/send", "/me/mailFolders/sentitems/messages"]
+
+
+# ---------------------------------------------------------------------------
+# Plain text over an HTML original keeps its line breaks in every renderer
+# (harness reports 2026-11-30: a 24-item list arrived as one paragraph)
+# ---------------------------------------------------------------------------
+
+
+def test_plain_reply_lines_and_paragraphs_become_real_markup(monkeypatch):
+    g = _install(monkeypatch, [
+        ("POST", "/me/messages/M1/createReply", (True, dict(_REPLY_DRAFT))),
+        ("PATCH", "/me/messages/R1", (True, {})),
+        ("POST", "/me/messages/R1/send", (True, {})),
+        _SENT_HIT,
+    ])
+    body = "Hi Jordan,\r\n\r\nActions:\n1. Rotate keys\n  - owner: Priya\n\nRegards,\nNymeria"
+    oe.outlook_reply_email.invoke({"email_id": "M1", "body": body}, config=_CFG)
+
+    content = g.find("PATCH", "/R1")[0]["json"]["body"]["content"]
+    top = content.split("<blockquote>")[0]
+    assert "white-space" not in top
+    assert top.count("<p ") == 3  # three paragraphs from two blank lines
+    assert "Actions:<br>1. Rotate keys<br>&nbsp;&nbsp;- owner: Priya" in top
+    assert "Regards,<br>Nymeria" in top
+    assert "\n" not in top  # no line break depends on the renderer honouring raw newlines
+
+
+def test_plain_forward_comment_keeps_its_lines_too(monkeypatch):
+    g = _install(monkeypatch, _forward_script())
+    oe.outlook_forward_email.invoke({"email_id": "M1", "to": "a@x.com", "comment": "line one\nline two"}, config=_CFG)
+    assert "line one<br>line two" in g.find("PATCH", "/F1")[0]["json"]["body"]["content"]
+
+
+# ---------------------------------------------------------------------------
+# Forward cc / bcc (harness report 2026-11-24)
+# ---------------------------------------------------------------------------
+
+
+def test_forward_with_cc_and_bcc_addresses_the_draft_and_names_cc(monkeypatch):
+    g = _install(monkeypatch, _forward_script())
+    out = oe.outlook_forward_email.invoke(
+        {"email_id": "M1", "to": "sales@x.com", "cc": "jordan@x.com, ann@x.com", "bcc": "log@x.com"}, config=_CFG,
+    )
+    patch = g.find("PATCH", "/F1")[0]["json"]
+    assert patch["ccRecipients"] == [{"emailAddress": {"address": "jordan@x.com"}}, {"emailAddress": {"address": "ann@x.com"}}]
+    assert patch["bccRecipients"] == [{"emailAddress": {"address": "log@x.com"}}]
+    assert out.startswith("[Success]: Email forwarded to sales@x.com (cc jordan@x.com, ann@x.com).")
+
+
+def test_forward_without_cc_sends_no_cc_fields(monkeypatch):
+    g = _install(monkeypatch, _forward_script())
+    oe.outlook_forward_email.invoke({"email_id": "M1", "to": "a@x.com", "comment": "FYI"}, config=_CFG)
+    patch = g.find("PATCH", "/F1")[0]["json"]
+    assert "ccRecipients" not in patch and "bccRecipients" not in patch
+
+
+def test_forward_draft_only_lists_the_cc(monkeypatch):
+    _install(monkeypatch, _forward_script())
+    out = oe.outlook_forward_email.invoke(
+        {"email_id": "M1", "to": "a@x.com", "cc": "h@x.com", "draft_only": True}, config=_CFG,
+    )
+    assert "  CC: h@x.com" in out
+
+
+# ---------------------------------------------------------------------------
+# The quoted "Sent:" line in the mailbox's zone (harness report 2026-11-30)
+# ---------------------------------------------------------------------------
+
+
+_ORIGINAL_REPLY_TIME_ZONE = oe._reply_time_zone
+
+
+def _real_zone(monkeypatch):
+    monkeypatch.setattr(oe, "_reply_time_zone", _ORIGINAL_REPLY_TIME_ZONE)
+
+
+@pytest.mark.parametrize("action,arg", [("createReplyAll", {"reply_all": True}), ("createReply", {})])
+def test_reply_create_names_the_signed_in_mailbox_zone(monkeypatch, action, arg):
+    _real_zone(monkeypatch)
+    g = _install(monkeypatch, [
+        ("GET", "/me/mailboxSettings", (True, {"timeZone": "AUS Eastern Standard Time"})),
+        ("POST", f"/me/messages/M1/{action}", (True, dict(_REPLY_DRAFT))),
+        ("PATCH", "/me/messages/R1", (True, {})),
+        ("POST", "/me/messages/R1/send", (True, {})),
+        _SENT_HIT,
+    ])
+    monkeypatch.setattr(oe, "require_scopes", lambda *a, **k: None)
+    oe.outlook_reply_email.invoke({"email_id": "M1", "body": "Thanks", "mailbox": "s@x.com", **arg}, config=_CFG)
+
+    zone_call = g.find("GET", "/me/mailboxSettings")[0]
+    assert zone_call["mailbox"] is None  # the signed-in account's zone, even for a shared mailbox
+    create = g.find("POST", f"/M1/{action}")[0]
+    assert create["headers"] == {"Prefer": 'outlook.timezone="AUS Eastern Standard Time"'}
+
+
+def test_forward_create_names_the_zone_too(monkeypatch):
+    _real_zone(monkeypatch)
+    g = _install(monkeypatch, [("GET", "/me/mailboxSettings", (True, {"timeZone": "Pacific Standard Time"}))] + _forward_script())
+    oe.outlook_forward_email.invoke({"email_id": "M1", "to": "a@x.com"}, config=_CFG)
+    assert g.find("POST", "/M1/createForward")[0]["headers"] == {"Prefer": 'outlook.timezone="Pacific Standard Time"'}
+
+
+@pytest.mark.parametrize("answer", [(True, {"timeZone": "UTC"}), (True, {}), (False, "API Error (403): denied")])
+def test_reply_without_a_usable_zone_sends_no_prefer_header_and_still_sends(monkeypatch, answer):
+    _real_zone(monkeypatch)
+    g = _install(monkeypatch, [
+        ("GET", "/me/mailboxSettings", answer),
+        ("POST", "/me/messages/M1/createReply", (True, dict(_REPLY_DRAFT))),
+        ("PATCH", "/me/messages/R1", (True, {})),
+        ("POST", "/me/messages/R1/send", (True, {})),
+        _SENT_HIT,
+    ])
+    out = oe.outlook_reply_email.invoke({"email_id": "M1", "body": "Thanks"}, config=_CFG)
+    assert out.startswith("[Success]: Reply sent")
+    assert g.find("POST", "/M1/createReply")[0]["headers"] is None
+
+
+# ---------------------------------------------------------------------------
+# save_to relative paths land in the workspace (harness report 2026-10-09)
+# ---------------------------------------------------------------------------
+
+
+def test_relative_save_to_is_anchored_at_the_workspace_not_the_cwd(monkeypatch, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setenv("NYMERIA_WORKSPACE_DIR", str(workspace))
+    seen = []
+
+    def _resolve(p):
+        seen.append(p)
+        return (tmp_path / "out", None)
+
+    monkeypatch.setattr(fs, "resolve_workspace_write_path", _resolve)
+    oa._save_attachments([], "_prv_a/observe/att")
+    assert seen == [str(workspace.resolve() / "_prv_a/observe/att")]
+
+    seen.clear()
+    oa._save_attachments([], str(tmp_path / "abs"))
+    assert seen == [str(tmp_path / "abs")]
+
+
+def test_a_malformed_zone_name_never_reaches_the_prefer_header(monkeypatch):
+    _real_zone(monkeypatch)
+    g = _install(monkeypatch, [
+        ("GET", "/me/mailboxSettings", (True, {"timeZone": "Bad\r\nX-Injected: 1"})),
+        ("POST", "/me/messages/M1/createReply", (True, dict(_REPLY_DRAFT))),
+        ("PATCH", "/me/messages/R1", (True, {})),
+        ("POST", "/me/messages/R1/send", (True, {})),
+        _SENT_HIT,
+    ])
+    out = oe.outlook_reply_email.invoke({"email_id": "M1", "body": "Thanks"}, config=_CFG)
+    assert out.startswith("[Success]: Reply sent")
+    assert g.find("POST", "/M1/createReply")[0]["headers"] is None

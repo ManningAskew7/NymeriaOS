@@ -35,6 +35,15 @@ dispatch_mod = importlib.import_module("nymeria.core.notification_dispatch")
 PREFIX = "[Nymeria Ops]"
 
 
+def _message_part(mail: dict) -> str:
+    """The email body up to the sender footer every Outlook alert ends with
+    (2026-12-01); the message itself must still arrive whole and unchanged."""
+    content = mail["body"]["content"]
+    message, sep, footer = content.rpartition("\n\n(Sent by Nymeria")
+    assert sep and footer.endswith("Message the thread directly to answer it.)"), content
+    return message
+
+
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setenv("NYMERIA_SECRETS_KEY", Fernet.generate_key().decode())
@@ -144,7 +153,7 @@ def test_long_paragraph_subject_cuts_at_a_sentence_end_and_body_is_whole(env) ->
 
     mail = _mail(env)
     assert _core(mail["subject"]) == FIRST_SENTENCE
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 def test_long_paragraph_without_a_sentence_end_cuts_at_a_word_with_ellipsis(env) -> None:
@@ -167,7 +176,7 @@ def test_long_paragraph_without_a_sentence_end_cuts_at_a_word_with_ellipsis(env)
     # character in the message is the space that ended the last kept word.
     assert message.startswith(kept)
     assert message[len(kept)] == " "
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 # ── 15: a short first line is the subject unchanged ────────────────────────
@@ -181,7 +190,7 @@ def test_short_first_line_is_the_subject_unchanged(env) -> None:
 
     mail = _mail(env)
     assert _core(mail["subject"]) == "Backup finished: 3 warnings"
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 # ── 16: an explicit subject wins; the body is the message only ─────────────
@@ -195,7 +204,7 @@ def test_explicit_subject_is_the_email_subject_and_body_is_the_message(env) -> N
 
     mail = _mail(env)
     assert mail["subject"] == f"{PREFIX} Sales week 45"
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 # ── 17: the prefix appears once ────────────────────────────────────────────
@@ -296,7 +305,7 @@ def test_explicit_subject_leads_the_text_on_non_email_surfaces(env, recorder) ->
     # Email keeps them apart: subject line, plain body.
     mail = _mail(env)
     assert mail["subject"] == f"{PREFIX} Lead times overdue"
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 def test_explicit_subject_leads_the_push_text(env) -> None:
@@ -354,7 +363,7 @@ def test_owner_alert_email_subject_is_the_short_derived_subject(env) -> None:
     assert core.startswith("[SCHEDULED TASK ALERT] Recurring TODO [98ceb835]")
     assert len(core) <= 80
     assert core != message
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 # ── nym.notify passes the subject through ─────────────────────────────────
@@ -374,7 +383,7 @@ async def test_workflow_notify_verb_delivers_the_subject(env) -> None:
 
     mail = _mail(env)
     assert mail["subject"] == f"{PREFIX} URL changed"
-    assert mail["body"]["content"] == "Watcher saw a change."
+    assert _message_part(mail) == "Watcher saw a change."
 
 
 # ── the [Logged] hint names only things that exist ─────────────────────────
@@ -445,7 +454,7 @@ def test_subject_comes_from_the_first_line_that_has_text(env, message) -> None:
 
     mail = _mail(env)
     assert _core(mail["subject"]) == "Real first line here."
-    assert mail["body"]["content"] == message
+    assert _message_part(mail) == message
 
 
 def test_whitespace_only_explicit_subject_falls_back_to_the_derived_one(env) -> None:
@@ -479,4 +488,4 @@ def test_one_very_long_word_is_cut_inside_the_limit_without_splitting_an_emoji(e
     assert len(core) <= 83
     assert core.startswith("x" * 70)
     core.encode("utf-8")  # no lone surrogate
-    assert _mail(env)["body"]["content"] == word
+    assert _message_part(_mail(env)) == word

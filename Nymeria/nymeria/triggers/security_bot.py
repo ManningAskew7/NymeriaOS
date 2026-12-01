@@ -409,10 +409,12 @@ class Enricher:
         return self._bursts_for(event, actor, now)
 
     def _tag_device(self, event: SecurityEvent) -> None:
-        managed_hint = (event.detail.get("device_managed") or "").lower()
-        if managed_hint in {"true", "false"}:
-            event.add_tag("managed" if managed_hint == "true" else "unmanaged-device")
-            if (event.detail.get("device_compliant") or "").lower() == "false":
+        # Entra's own flags (``normalize_signin``: "managed compliant",
+        # "unmanaged", ...) win over the inventory match by host name.
+        flags = set((event.detail.get("device") or "").lower().split())
+        if flags & {"managed", "unmanaged"}:
+            event.add_tag("managed" if "managed" in flags else "unmanaged-device")
+            if "noncompliant" in flags:
                 event.add_tag("device-noncompliant")
             return
         name = normalize_device(event.host)

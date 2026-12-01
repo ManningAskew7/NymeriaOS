@@ -645,6 +645,22 @@ class FCMChannel(_BaseChannel):
             return SendResult.error(f"FCM error: {exc}")
 
 
+def _email_footer(ctx: "SendContext", reply_to: str = "") -> str:
+    """Who sent an alert email, and where a reply goes (never to it).
+
+    The mail goes out as the Outlook account, so a reply lands in THAT
+    mailbox's inbox (and whatever automation reads it), or at the
+    destination's ``reply_to``, never back in the thread that raised the
+    alert (harness report 2026-11-22).
+    """
+    sender = f'Nymeria thread "{ctx.thread_id}"' if ctx.thread_id else "Nymeria"
+    where = f"they go to {reply_to}" if reply_to else "they arrive in the sending mailbox's inbox"
+    return (
+        f"\n\n(Sent by {sender}. Replies to this email are not read by that thread: "
+        f"{where}. Message the thread directly to answer it.)"
+    )
+
+
 class EmailOutlookChannel(_BaseChannel):
     """Email via the user's authenticated Outlook (Microsoft Graph) account.
 
@@ -659,7 +675,12 @@ class EmailOutlookChannel(_BaseChannel):
     # from the message (email_subject). The body is always the full message.
     handles_subject = True
     config_fields = [
-        {"key": "to", "label": "Recipient email", "secret": False, "required": True},
+        {"key": "to", "label": "Recipient email", "secret": False, "required": True,
+         "help": "One or more addresses, comma-separated."},
+        {"key": "cc", "label": "CC", "secret": False, "required": False,
+         "help": "Addresses copied on every message, comma-separated."},
+        {"key": "reply_to", "label": "Reply-To", "secret": False, "required": False,
+         "help": "Where replies go instead of the sending mailbox, e.g. a person who triages alerts."},
         {"key": "subject_prefix", "label": "Subject prefix", "secret": False, "required": False,
          "help": "Prepended to the subject, e.g. '[Nymeria]'"},
         {"key": "account_id", "label": "Outlook account ID", "secret": False, "required": False,
@@ -667,13 +688,14 @@ class EmailOutlookChannel(_BaseChannel):
     ]
 
     def send(self, message, destination, ctx, repo):
-        to_addr = destination.config.get("to")
+        to_addr = str(destination.config.get("to") or "").strip()
         if not to_addr:
             return SendResult.error("Email 'to' missing")
         try:
             from ..tools.outlook_email import (
                 GRAPH_BASE,
                 OAuthAccountSelectionError,
+                _parse_recipients,
                 get_access_token,
             )
         except ImportError:
@@ -693,14 +715,18 @@ class EmailOutlookChannel(_BaseChannel):
             prefix=destination.config.get("subject_prefix") or "",
         )
 
-        payload = {
-            "message": {
-                "subject": subject,
-                "body": {"contentType": "Text", "content": message},
-                "toRecipients": [{"emailAddress": {"address": to_addr}}],
-            },
-            "saveToSentItems": True,
+        reply_to = str(destination.config.get("reply_to") or "").strip()
+        mail: Dict[str, Any] = {
+            "subject": subject,
+            "body": {"contentType": "Text", "content": message + _email_footer(ctx, reply_to)},
+            "toRecipients": _parse_recipients(to_addr),
         }
+        cc = str(destination.config.get("cc") or "").strip()
+        if cc:
+            mail["ccRecipients"] = _parse_recipients(cc)
+        if reply_to:
+            mail["replyTo"] = _parse_recipients(reply_to)
+        payload = {"message": mail, "saveToSentItems": True}
         try:
             response = _send_with_egress_policy(
                 "POST",

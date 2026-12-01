@@ -493,6 +493,95 @@ def _graph_error_text(status: int, payload: Any, fallback: str) -> str:
     return f"API Error ({status}): {message}"
 
 
+# ---------------------------------------------------------------------------
+# Throttling
+# ---------------------------------------------------------------------------
+
+#: Graph's Outlook limit is four concurrent requests per app and mailbox, and
+#: an unordered ``$batch`` alone uses all four, so a parallel call on the same
+#: mailbox is answered 429 ``MailboxConcurrency``. That clears in seconds, so
+#: it is waited out here rather than handed to the model as a result.
+THROTTLE_MAX_RETRIES = 2
+#: Wait used when a throttled response carries no ``Retry-After``.
+THROTTLE_DEFAULT_WAIT_SECONDS = 2.0
+#: Total time one call may spend waiting on throttles. A longer
+#: ``Retry-After`` fails fast with the honest error instead of stalling a tool.
+THROTTLE_MAX_TOTAL_WAIT_SECONDS = 10.0
+#: 503/504 are retried only on a GET and only when Graph names a
+#: ``Retry-After``; 429 always (a 429 is a refusal, so nothing ran). A 504 on
+#: a POST such as ``/send`` may have executed, so it is never replayed.
+_RETRY_AFTER_STATUSES = (503, 504)
+
+#: Test seam: the sleep the throttle waits use.
+_sleep = time.sleep
+
+
+def _retry_after_seconds(headers: Any) -> Optional[float]:
+    """``Retry-After`` in seconds from a response or ``$batch`` sub-response."""
+    if not headers:
+        return None
+    value = None
+    try:
+        for key, raw in dict(headers).items():
+            if str(key).lower() == "retry-after":
+                value = raw
+                break
+    except Exception:
+        return None
+    try:
+        seconds = float(str(value).strip()) if value is not None else None
+    except ValueError:
+        return None
+    if seconds is None or seconds < 0:
+        return None
+    return seconds
+
+
+def _retryable(status: int, method: str) -> bool:
+    """A throttle answer that means the request did not run."""
+    return status == 429 or (status in _RETRY_AFTER_STATUSES and method.upper() == "GET")
+
+
+def _throttle_wait(
+    status: int, headers: Any, waited: float, retries: int, method: str = "GET"
+) -> Optional[float]:
+    """How long to wait before retrying, or None to give up and report.
+
+    Retries a 429 (and a GET's 503/504 that names a ``Retry-After``) at most
+    :data:`THROTTLE_MAX_RETRIES` times inside :data:`THROTTLE_MAX_TOTAL_WAIT_SECONDS`.
+    """
+    if retries >= THROTTLE_MAX_RETRIES or not _retryable(status, method):
+        return None
+    retry_after = _retry_after_seconds(headers)
+    if status == 429:
+        wait = THROTTLE_DEFAULT_WAIT_SECONDS if retry_after is None else retry_after
+    elif retry_after is not None:
+        wait = retry_after
+    else:
+        return None
+    if waited + wait > THROTTLE_MAX_TOTAL_WAIT_SECONDS:
+        return None
+    return wait
+
+
+def _throttled_note(status: int, retries: int, method: str = "GET") -> str:
+    """Appended to a throttle error that survived its retries ("" when the
+    answer does not prove the request never ran: a 503/504 on a write)."""
+    if not _retryable(status, method):
+        return ""
+    tries = f"after {retries} retr{'y' if retries == 1 else 'ies'}" if retries else "without a retry"
+    if status == 429:
+        return (
+            f" [Throttled {tries}: this call did NOT run and returned no results, so it is not an "
+            "empty result. Retry it on its own, or run fewer Outlook calls on one mailbox at once "
+            "(Graph allows 4 concurrent requests per mailbox, and one batch read already uses all 4).]"
+        )
+    return (
+        f" [Service unavailable {tries}: this call did NOT run and returned no results, so it is "
+        "not an empty result. Retry it shortly.]"
+    )
+
+
 def graph_request(
     user_id: str,
     method: str,
@@ -534,20 +623,31 @@ def graph_request(
         request_headers.update(headers)
 
     try:
-        with _http_client(timeout=timeout) as client:
-            response = client.request(
-                method=method,
-                url=url,
-                headers=request_headers,
-                json=json_data,
-                params=params,
+        waited, retries = 0.0, 0
+        while True:
+            with _http_client(timeout=timeout) as client:
+                response = client.request(
+                    method=method,
+                    url=url,
+                    headers=request_headers,
+                    json=json_data,
+                    params=params,
+                )
+            wait = _throttle_wait(
+                response.status_code, getattr(response, "headers", None), waited, retries, method
             )
+            if wait is None:
+                break
+            _sleep(wait)
+            waited += wait
+            retries += 1
         if response.status_code >= 400:
             try:
                 payload = response.json() if response.text else {}
             except Exception:
                 payload = {}
             text = _graph_error_text(response.status_code, payload, response.text)
+            text += _throttled_note(response.status_code, retries, method)
             if mailbox and response.status_code in (403, 404):
                 # Graph answers a mailbox the account cannot see with a bare 404
                 # ("Default folder Inbox not found") or 403: say what that means.
@@ -658,57 +758,100 @@ def graph_batch(
                 item["headers"] = dict(req["headers"])
             payload.append(item)
 
-        chunk_error: Optional[str] = None
-        responses: list[dict] = []
-        try:
-            with _http_client(timeout=60) as client:
-                response = client.request(
-                    method="POST",
-                    url=f"{GRAPH_BASE}/$batch",
-                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                    json={"requests": payload},
-                )
-            if response.status_code >= 400:
-                try:
-                    body = response.json() if response.text else {}
-                except Exception:
-                    body = {}
-                chunk_error = _graph_error_text(response.status_code, body, response.text)
-            else:
-                responses = list((response.json() or {}).get("responses") or [])
-        except Exception as e:
-            chunk_error = f"Request failed: {e}"
+        # Graph throttles each sub-request on its own (an unordered batch runs
+        # four at a time against the mailbox), so only the throttled items are
+        # re-sent, after the longest Retry-After among them.
+        waited, retries = 0.0, 0
+        pending = payload
+        while pending:
+            chunk_error, chunk_headers, chunk_status, responses = _post_batch(token, pending)
+            if chunk_error:
+                # A 503/504 on the envelope is replayed only when every item
+                # is a read: a write inside it may have run.
+                envelope = "GET" if all(item["method"] == "GET" for item in pending) else "POST"
+                wait = _throttle_wait(chunk_status, chunk_headers, waited, retries, envelope)
+                if wait is None:
+                    chunk_error += _throttled_note(chunk_status, retries, envelope)
+                if wait is not None:
+                    _sleep(wait)
+                    waited += wait
+                    retries += 1
+                    continue
+                for item in pending:
+                    results_by_id[item["id"]] = {
+                        "id": item["id"], "status": 0, "ok": False, "body": None, "error": chunk_error,
+                    }
+                break
 
-        if chunk_error:
-            for req in chunk:
-                results_by_id[str(req["id"])] = {
-                    "id": str(req["id"]), "status": 0, "ok": False, "body": None, "error": chunk_error,
-                }
-            continue
-
-        seen: set[str] = set()
-        for resp in responses:
-            rid = str(resp.get("id"))
-            status = int(resp.get("status") or 0)
-            body = resp.get("body")
-            ok = 200 <= status < 300
-            results_by_id[rid] = {
-                "id": rid,
-                "status": status,
-                "ok": ok,
-                "body": body,
-                "error": None if ok else _graph_error_text(status, body, str(body)),
-            }
-            seen.add(rid)
-        for req in chunk:
-            rid = str(req["id"])
-            if rid not in seen:
+            seen: set[str] = set()
+            failed: list[tuple[str, int, Any]] = []
+            methods = {item["id"]: item["method"] for item in pending}
+            for resp in responses:
+                rid = str(resp.get("id"))
+                status = int(resp.get("status") or 0)
+                body = resp.get("body")
+                ok = 200 <= status < 300
                 results_by_id[rid] = {
-                    "id": rid, "status": 0, "ok": False, "body": None,
-                    "error": "No response for this item in the batch reply",
+                    "id": rid,
+                    "status": status,
+                    "ok": ok,
+                    "body": body,
+                    "error": None if ok else _graph_error_text(status, body, str(body)),
                 }
+                seen.add(rid)
+                if not ok:
+                    failed.append((rid, status, resp.get("headers")))
+            for item in pending:
+                if item["id"] not in seen:
+                    results_by_id[item["id"]] = {
+                        "id": item["id"], "status": 0, "ok": False, "body": None,
+                        "error": "No response for this item in the batch reply",
+                    }
+
+            # Each wait already fits the remaining budget, so the longest does too.
+            waits: dict[str, float] = {}
+            for rid, status, headers in failed:
+                method = methods.get(rid, "POST")
+                wait = _throttle_wait(status, headers, waited, retries, method)
+                if wait is not None:
+                    waits[rid] = wait
+                else:
+                    results_by_id[rid]["error"] += _throttled_note(status, retries, method)
+            if not waits:
+                break
+            wait = max(waits.values())
+            _sleep(wait)
+            waited += wait
+            retries += 1
+            pending = [item for item in pending if item["id"] in waits]
 
     return [results_by_id[str(req["id"])] for req in requests]
+
+
+def _post_batch(token: Optional[str], payload: list[dict]) -> tuple[Optional[str], Any, int, list[dict]]:
+    """POST one ``$batch`` body: ``(whole_error, headers, status, responses)``."""
+    try:
+        with _http_client(timeout=60) as client:
+            response = client.request(
+                method="POST",
+                url=f"{GRAPH_BASE}/$batch",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"requests": payload},
+            )
+        if response.status_code >= 400:
+            try:
+                body = response.json() if response.text else {}
+            except Exception:
+                body = {}
+            return (
+                _graph_error_text(response.status_code, body, response.text),
+                getattr(response, "headers", None),
+                response.status_code,
+                [],
+            )
+        return None, None, response.status_code, list((response.json() or {}).get("responses") or [])
+    except Exception as e:
+        return f"Request failed: {e}", None, 0, []
 
 
 # ---------------------------------------------------------------------------

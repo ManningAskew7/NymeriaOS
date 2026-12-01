@@ -375,9 +375,12 @@ def test_device_tags_follow_the_intune_inventory():
 def test_graph_managed_hint_wins_over_the_inventory():
     enricher = _enricher()
     enricher.set_devices([])
-    event = _ev(source="entra_signin", host="LAPTOP1", detail={"device_managed": "true", "device_compliant": "false"})
+    event = _ev(source="entra_signin", host="LAPTOP1", detail={"device": "managed noncompliant"})
     enricher.enrich(event, now=BUSINESS)
     assert "managed" in event.tags and "device-noncompliant" in event.tags
+    unmanaged = _ev(source="entra_signin", host="LAPTOP2", detail={"device": "unmanaged"})
+    enricher.enrich(unmanaged, now=BUSINESS)
+    assert "unmanaged-device" in unmanaged.tags and "device-noncompliant" not in unmanaged.tags
 
 
 def test_destructive_burst_synthesizes_one_high_event():

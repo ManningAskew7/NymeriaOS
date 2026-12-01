@@ -274,7 +274,7 @@ def test_graph_batch_rewrites_item_urls_for_a_shared_mailbox(monkeypatch):
     assert calls[0][2]["json"]["requests"][0]["url"] == "/users/s@x.com/messages/m0"
 
 
-def test_graph_batch_whole_chunk_failure_yields_one_failure_per_request(monkeypatch):
+def test_graph_batch_whole_chunk_failure_yields_one_failure_per_request(monkeypatch, slept):
     _bind_cache(monkeypatch, {"A": _live_account()})
     _stub_policy_client(monkeypatch, lambda m, u, **kw: _resp(429, {"error": {"code": "TooManyRequests", "message": "slow down"}}, text="x"))
     results = og.graph_batch("u1", [{"id": "0", "method": "GET", "url": "/me/messages/a"},
@@ -593,3 +593,198 @@ def test_refresh_token_grant_posts_to_the_tenant_token_endpoint(monkeypatch):
     assert seen[-1] == (
         "https://login.microsoftonline.com/1337dbd8-c8ff-41b5-89e4-7656118e66a0/oauth2/v2.0/token"
     )
+
+
+# ---------------------------------------------------------------------------
+# Throttling: 429 MailboxConcurrency is waited out, never handed back as a result
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def slept(monkeypatch):
+    """Record throttle waits instead of sleeping."""
+    waits: list[float] = []
+    monkeypatch.setattr(og, "_sleep", waits.append)
+    return waits
+
+
+def _throttled(retry_after=None):
+    resp = _resp(429, {"error": {"code": "ApplicationThrottled", "message": "Application is over its MailboxConcurrency limit."}}, text="x")
+    resp.headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+    return resp
+
+
+def _sequence(*responses):
+    seq = iter(responses)
+    return lambda method, url, **kw: next(seq)
+
+
+def test_graph_request_waits_out_a_429_and_returns_the_retried_answer(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, _sequence(_throttled(1), _resp(200, {"value": [{"id": "m1"}]})))
+
+    ok, body = og.graph_request("u1", "GET", "/me/messages")
+
+    assert ok and body == {"value": [{"id": "m1"}]}
+    assert slept == [1.0]
+    assert len(calls) == 2
+
+
+def test_graph_request_without_retry_after_uses_the_default_wait(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    _stub_policy_client(monkeypatch, _sequence(_throttled(), _resp(200, {"value": []})))
+    ok, _ = og.graph_request("u1", "GET", "/me/messages")
+    assert ok and slept == [og.THROTTLE_DEFAULT_WAIT_SECONDS]
+
+
+def test_graph_request_throttled_past_its_retries_says_the_call_did_not_run(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, lambda m, u, **kw: _throttled(1))
+
+    ok, text = og.graph_request("u1", "GET", "/me/messages")
+
+    assert not ok
+    assert len(calls) == 1 + og.THROTTLE_MAX_RETRIES
+    assert text.startswith("API Error (429): ApplicationThrottled")
+    assert "did NOT run" in text and "not an empty result" in text
+    assert "4 concurrent requests per mailbox" in text
+
+
+def test_graph_request_fails_fast_when_retry_after_exceeds_the_wait_budget(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, lambda m, u, **kw: _throttled(og.THROTTLE_MAX_TOTAL_WAIT_SECONDS + 1))
+    ok, text = og.graph_request("u1", "GET", "/me/messages")
+    assert not ok and slept == [] and len(calls) == 1
+    assert "did NOT run" in text
+
+
+def test_graph_request_total_wait_never_exceeds_the_budget(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    _stub_policy_client(monkeypatch, lambda m, u, **kw: _throttled(6))
+    ok, _ = og.graph_request("u1", "GET", "/me/messages")
+    assert not ok
+    assert sum(slept) <= og.THROTTLE_MAX_TOTAL_WAIT_SECONDS
+
+
+def test_graph_request_does_not_retry_an_ordinary_error(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, lambda m, u, **kw: _resp(404, {"error": {"code": "ErrorItemNotFound", "message": "gone"}}, text="x"))
+    ok, text = og.graph_request("u1", "GET", "/me/messages/x")
+    assert not ok and len(calls) == 1 and slept == []
+    assert "did NOT run" not in text
+
+
+def test_graph_batch_resends_only_the_throttled_items_and_merges_the_results(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    rounds = []
+
+    def handler(method, url, **kw):
+        ids = [r["id"] for r in kw["json"]["requests"]]
+        rounds.append(ids)
+        if len(rounds) == 1:
+            return _resp(200, {"responses": [
+                {"id": "0", "status": 200, "body": {"n": 0}},
+                {"id": "1", "status": 429, "headers": {"Retry-After": "1"},
+                 "body": {"error": {"code": "ApplicationThrottled", "message": "MailboxConcurrency"}}},
+                {"id": "2", "status": 200, "body": {"n": 2}},
+            ]})
+        return _resp(200, {"responses": [{"id": i, "status": 200, "body": {"n": int(i)}} for i in ids]})
+
+    _stub_policy_client(monkeypatch, handler)
+    results = og.graph_batch("u1", [{"id": str(i), "method": "GET", "url": f"/me/messages/m{i}"} for i in range(3)])
+
+    assert rounds == [["0", "1", "2"], ["1"]]
+    assert slept == [1.0]
+    assert [r["ok"] for r in results] == [True, True, True]
+    assert results[1]["body"] == {"n": 1}
+
+
+def test_graph_batch_item_still_throttled_after_retries_says_it_did_not_run(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+
+    def handler(method, url, **kw):
+        return _resp(200, {"responses": [
+            {"id": r["id"], "status": 429, "headers": {"retry-after": "1"},
+             "body": {"error": {"code": "ApplicationThrottled", "message": "MailboxConcurrency"}}}
+            for r in kw["json"]["requests"]
+        ]})
+
+    calls = _stub_policy_client(monkeypatch, handler)
+    results = og.graph_batch("u1", [{"id": "0", "method": "GET", "url": "/me/messages/a"}])
+
+    assert len(calls) == 1 + og.THROTTLE_MAX_RETRIES
+    assert not results[0]["ok"] and "did NOT run" in results[0]["error"]
+
+
+def test_graph_batch_whole_batch_429_is_retried(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    _stub_policy_client(monkeypatch, _sequence(
+        _throttled(1), _resp(200, {"responses": [{"id": "0", "status": 200, "body": {}}]})
+    ))
+    results = og.graph_batch("u1", [{"id": "0", "method": "GET", "url": "/me/messages/a"}])
+    assert results[0]["ok"] and slept == [1.0]
+
+
+def _unavailable(status=503, retry_after=None):
+    resp = _resp(status, {"error": {"code": "ServiceUnavailable", "message": "busy"}}, text="x")
+    resp.headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+    return resp
+
+
+def test_graph_request_retries_a_read_503_that_names_retry_after(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, _sequence(_unavailable(503, 1), _resp(200, {"value": []})))
+    ok, _ = og.graph_request("u1", "GET", "/me/messages")
+    assert ok and slept == [1.0] and len(calls) == 2
+
+
+def test_graph_request_does_not_retry_a_503_without_retry_after_but_says_it_did_not_run(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, lambda m, u, **kw: _unavailable(503))
+    ok, text = og.graph_request("u1", "GET", "/me/messages")
+    assert not ok and slept == [] and len(calls) == 1
+    assert "Service unavailable without a retry: this call did NOT run" in text
+
+
+@pytest.mark.parametrize("status", [503, 504])
+def test_graph_request_never_replays_a_write_that_may_have_run(monkeypatch, slept, status):
+    # A /send answered 504 may have gone out; replaying it, or calling it
+    # "did NOT run", would both be wrong.
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, lambda m, u, **kw: _unavailable(status, 1))
+    ok, text = og.graph_request("u1", "POST", "/me/messages/D1/send")
+    assert not ok and slept == [] and len(calls) == 1
+    assert "did NOT run" not in text
+
+
+def test_graph_request_retries_a_429_on_a_write(monkeypatch, slept):
+    # A 429 is a refusal: nothing ran, so even a send is safe to retry.
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    calls = _stub_policy_client(monkeypatch, _sequence(_throttled(1), _resp(202, {})))
+    ok, _ = og.graph_request("u1", "POST", "/me/messages/D1/send")
+    assert ok and len(calls) == 2
+
+
+def test_graph_batch_retries_a_read_items_503_but_not_a_write_items(monkeypatch, slept):
+    _bind_cache(monkeypatch, {"A": _live_account()})
+    rounds = []
+
+    def handler(method, url, **kw):
+        reqs = kw["json"]["requests"]
+        rounds.append([r["id"] for r in reqs])
+        if len(rounds) == 1:
+            return _resp(200, {"responses": [
+                {"id": "0", "status": 503, "headers": {"Retry-After": "1"}, "body": {"error": {"code": "ServiceUnavailable", "message": "busy"}}},
+                {"id": "1", "status": 503, "headers": {"Retry-After": "1"}, "body": {"error": {"code": "ServiceUnavailable", "message": "busy"}}},
+            ]})
+        return _resp(200, {"responses": [{"id": r["id"], "status": 200, "body": {}} for r in reqs]})
+
+    _stub_policy_client(monkeypatch, handler)
+    results = og.graph_batch("u1", [
+        {"id": "0", "method": "GET", "url": "/me/messages/a"},
+        {"id": "1", "method": "POST", "url": "/me/messages/b/move", "body": {"destinationId": "archive"}},
+    ])
+
+    assert rounds == [["0", "1"], ["0"]]
+    assert results[0]["ok"]
+    assert not results[1]["ok"] and "did NOT run" not in results[1]["error"]

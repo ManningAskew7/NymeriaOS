@@ -544,3 +544,67 @@ def test_email_outlook_scopes_accounts_by_thread_and_reports_ambiguity(repo):
     assert result.delivered_to == []
     assert "Several Outlook accounts are connected" in result.errors["mail"]
     assert not send_mock.called
+
+
+# ---------------------------------------------------------------------------
+# email_outlook: several recipients, cc, reply-to and a sender footer
+# (harness reports 2026-11-30 "notify cannot CC" and 2026-11-22 "replies to
+# alerts reach the wrong thread")
+# ---------------------------------------------------------------------------
+
+
+def _send_outlook(repo, config, *, thread_id="agent-securityanalyst-1"):
+    repo.create_destination(user_id="alice", name="mail", type="email_outlook", config=config)
+    repo.create_profile(user_id="alice", name="default", destination_names=["mail"])
+    ctx = SendContext(user_id="alice", thread_id=thread_id, settings=_settings())
+    with patch(
+        "nymeria.tools.outlook_email.get_access_token", return_value="tok",
+    ), patch(
+        "nymeria.core.notification_channels._send_with_egress_policy",
+        return_value=MagicMock(status_code=202),
+    ) as send_mock:
+        result = dispatch_to_profile(message="Alert body", profile_name="default", ctx=ctx, repo=repo)
+    return result, send_mock.call_args.kwargs["json"]["message"]
+
+
+def test_email_outlook_sends_one_message_to_several_recipients_with_cc(repo):
+    result, mail = _send_outlook(repo, {"to": "alex@x.com, owner@x.com", "cc": "jordan@x.com"})
+    assert result.delivered_to == ["mail"]
+    assert mail["toRecipients"] == [
+        {"emailAddress": {"address": "alex@x.com"}},
+        {"emailAddress": {"address": "owner@x.com"}},
+    ]
+    assert mail["ccRecipients"] == [{"emailAddress": {"address": "jordan@x.com"}}]
+    assert "replyTo" not in mail
+
+
+def test_email_outlook_single_address_behaves_as_before(repo):
+    _, mail = _send_outlook(repo, {"to": "person@example.com"})
+    assert mail["toRecipients"] == [{"emailAddress": {"address": "person@example.com"}}]
+    assert "ccRecipients" not in mail
+
+
+def test_email_outlook_reply_to_routes_replies(repo):
+    _, mail = _send_outlook(repo, {"to": "a@x.com", "reply_to": "triage@x.com"})
+    assert mail["replyTo"] == [{"emailAddress": {"address": "triage@x.com"}}]
+    assert "they go to triage@x.com" in mail["body"]["content"]
+
+
+def test_email_outlook_footer_names_the_sending_thread_and_says_replies_do_not_reach_it(repo):
+    _, mail = _send_outlook(repo, {"to": "a@x.com"})
+    content = mail["body"]["content"]
+    assert content.startswith("Alert body")
+    assert 'Sent by Nymeria thread "agent-securityanalyst-1"' in content
+    assert "Replies to this email are not read by that thread" in content
+
+
+def test_email_outlook_footer_without_a_thread_names_nymeria(repo):
+    _, mail = _send_outlook(repo, {"to": "a@x.com"}, thread_id="")
+    assert "(Sent by Nymeria. Replies to this email are not read" in mail["body"]["content"]
+
+
+def test_email_outlook_footer_with_reply_to_names_where_replies_go(repo):
+    _, mail = _send_outlook(repo, {"to": "a@x.com", "reply_to": "triage@x.com"})
+    content = mail["body"]["content"]
+    assert "Replies to this email are not read by that thread: they go to triage@x.com." in content
+    assert "sending mailbox's inbox" not in content

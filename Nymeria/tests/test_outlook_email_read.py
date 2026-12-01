@@ -392,3 +392,123 @@ def test_sync_accepts_graphs_own_delta_link_spellings(monkeypatch, link):
     out = oe.outlook_sync_changes.invoke({"cursor": f"2026-09-15T10:00:00Z|{link}"}, config=_CFG)
     assert out.startswith("[Success]: inbox: 0 new, 0 changed, 0 removed")
     assert calls[0]["endpoint"] == link[len(og.GRAPH_BASE):]
+
+
+# ---------------------------------------------------------------------------
+# Long bodies: never a silent cut; the whole body is saved to the workspace
+# (harness reports 2026-10-11 and 2026-11-26)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def spill_dir(monkeypatch, tmp_path):
+    from nymeria.core import attachment_sandbox
+
+    seen = []
+
+    def _dir(thread_id):
+        seen.append(thread_id)
+        return tmp_path
+
+    monkeypatch.setattr(attachment_sandbox, "get_thread_fetch_dir", _dir)
+    return tmp_path, seen
+
+
+def _spilled_path(out: str) -> str:
+    marker = out.split("The full body is saved to ", 1)[1]
+    return marker.split("; read it with file_read", 1)[0]
+
+
+def test_get_long_body_names_the_true_length_and_saves_the_whole_body(monkeypatch, spill_dir):
+    from pathlib import Path
+
+    tmp, seen = spill_dir
+    body = "".join(f"Section {i}: rule {i}. " for i in range(1200))  # ~20,000 chars
+    assert len(body) > 19000
+    _fake_graph(monkeypatch, [(True, _msg("m1", "2026-09-01T00:00:00Z", body={"contentType": "text", "content": body}))])
+
+    out = oe.outlook_get_email.invoke({"email_id": "m1"}, config=_CFG)
+
+    assert f"[Body truncated: showing 8000 of {len(body)} characters." in out
+    path = Path(_spilled_path(out))
+    assert path.parent == tmp and seen == ["t1"]
+    assert path.read_text(encoding="utf-8") == body
+    # The tail the cut dropped is in the file, not in the tool output.
+    assert "Section 1199" not in out and "Section 1199" in path.read_text(encoding="utf-8")
+
+
+def test_get_long_body_without_a_workspace_says_the_rest_is_not_shown(monkeypatch):
+    from nymeria.core import attachment_sandbox
+
+    def _no_workspace(thread_id):
+        raise OSError("read-only workspace")
+
+    monkeypatch.setattr(attachment_sandbox, "get_thread_fetch_dir", _no_workspace)
+    body = "z" * 9000
+    _fake_graph(monkeypatch, [(True, _msg("m1", "2026-09-01T00:00:00Z", body={"contentType": "text", "content": body}))])
+
+    out = oe.outlook_get_email.invoke({"email_id": "m1"}, config=_CFG)
+
+    assert "[Body truncated: showing 8000 of 9000 characters." in out
+    assert "NOT shown" in out and "The full body is saved to" not in out
+
+
+def test_get_short_body_writes_no_file(monkeypatch, spill_dir):
+    tmp, seen = spill_dir
+    _fake_graph(monkeypatch, [(True, _msg("m1", "2026-09-01T00:00:00Z", body={"contentType": "text", "content": "short"}))])
+    out = oe.outlook_get_email.invoke({"email_id": "m1"}, config=_CFG)
+    assert "truncated" not in out and seen == [] and list(tmp.iterdir()) == []
+
+
+def test_conversation_long_body_is_saved_whole_per_message(monkeypatch, spill_dir):
+    from pathlib import Path
+
+    _owner(monkeypatch, "me@x.com")
+    body = "q" * 5000
+    _fake_graph(monkeypatch, [(True, {"value": [
+        _msg("m1", "2026-09-01T00:00:00Z", sender="them@y.com", body={"contentType": "text", "content": body}),
+    ]})])
+
+    out = oe.outlook_get_conversation.invoke({"conversation_id": "C1", "include_bodies": True}, config=_CFG)
+
+    assert "[Body truncated: showing 4000 of 5000 characters." in out
+    assert Path(_spilled_path(out)).read_text(encoding="utf-8") == body
+
+
+# ---------------------------------------------------------------------------
+# A cursor passed without its "<timestamp>|" prefix (four harness reports)
+# ---------------------------------------------------------------------------
+
+
+def test_sync_bare_cursor_is_a_delta_never_labelled_an_initial_sync(monkeypatch):
+    calls = _fake_graph(monkeypatch, [(True, {
+        "value": [
+            _msg("newer", "2026-09-15T12:00:00Z"),
+            _msg("older", "2026-09-01T00:00:00Z", categories=["FYI"]),
+            {"id": "moved", "@removed": {"reason": "deleted"}},
+        ],
+        "@odata.deltaLink": _DELTA.replace("TOK1", "TOK2"),
+    })])
+
+    out = oe.outlook_sync_changes.invoke({"cursor": _DELTA, "folder": "inbox"}, config=_CFG)
+
+    assert calls[0]["endpoint"] == "/me/mailFolders/INBOXID/messages/delta?$deltatoken=TOK1"
+    assert "initial sync" not in out
+    assert out.startswith("[Success]: inbox: 2 new or changed, 1 removed (delta since the cursor;")
+    assert "\nNew:" not in out  # the older, merely re-categorised message is not called new
+    block = out.split("New or changed:")[1]
+    assert "ID: newer" in block and "ID: older" in block
+    assert "store the WHOLE cursor string" in out
+    # The returned cursor is stamped again, so the next call splits properly.
+    stamp, sep, link = out.splitlines()[-1].split(": ", 1)[1].partition("|")
+    assert sep == "|" and link == _DELTA.replace("TOK1", "TOK2") and stamp.endswith("Z")
+
+
+def test_sync_bare_cursor_with_more_pending_returns_an_unstamped_continuation(monkeypatch):
+    _fake_graph(monkeypatch, [(True, {
+        "value": [_msg(f"m{i}", "2026-09-15T12:00:00Z") for i in range(3)],
+        "@odata.nextLink": _NEXT,
+    })])
+    out = oe.outlook_sync_changes.invoke({"cursor": _DELTA, "max_changes": 2}, config=_CFG)
+    # No sync time to vouch for, so none is invented for the continuation.
+    assert out.splitlines()[-1] == f"Cursor (pass as cursor= next time): {_NEXT}"

@@ -13,7 +13,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import re
 from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import unquote
 
 import httpx
 import jwt
@@ -498,8 +502,8 @@ def test_defender_sources_window_on_the_last_update_and_incidents_expand_their_a
 # ── v2 source: the unified audit log (asynchronous query) ─────────────────
 
 
-def _audit_record(i, operation, **audit):
-    data = {"Workload": "Exchange", "ResultStatus": "True", "ClientIPAddress": "203.0.113.9"}
+def _audit_record(i, operation, **audit) -> dict[str, Any]:
+    data: dict[str, Any] = {"Workload": "Exchange", "ResultStatus": "True", "ClientIPAddress": "203.0.113.9"}
     data.update(audit)
     return {
         "id": f"ar-{i}",
@@ -520,7 +524,8 @@ def _query(status, query_id="q1"):
 
 START_ISO = "2026-11-19T23:00:00+00:00"  # NOW - lookback 60 min - AUDIT_OVERLAP 180 min
 END_ISO = "2026-11-20T02:45:00+00:00"  # NOW - AUDIT_LAG 15 min
-PENDING = f"q:q1|{START_ISO}|{END_ISO}"
+PENDING = f"q:q1|{START_ISO}|{END_ISO}"  # the pre-2026-12-01 shape, without the creation stamp
+PENDING_STAMPED = f"{PENDING}|{NOW.isoformat()}"  # created (or first seen) at NOW
 
 
 def test_m365_audit_first_collect_creates_a_query_and_returns_a_pending_cursor():
@@ -536,22 +541,46 @@ def test_m365_audit_first_collect_creates_a_query_and_returns_a_pending_cursor()
     assert (body["filterStartDateTime"], body["filterEndDateTime"]) == ("2026-11-19T23:00:00Z", "2026-11-20T02:45:00Z")
     assert body["operationFilters"] == list(sg.AUDIT_OPERATIONS)
     assert "New-InboxRule" in body["operationFilters"] and "SharingInvitationCreated" in body["operationFilters"]
+    # The creation stamp (the analyst tool reads it back for its lag warning) and a per-call nonce (recovery).
+    assert re.fullmatch(
+        r"nymeria security bot 2026-11-19T23:00:00Z to 2026-11-20T02:45:00Z created 2026-11-20T03:00:00Z nonce [0-9a-f]{12}",
+        body["displayName"],
+    ), body["displayName"]
     assert result.status == "ok" and result.events == []
-    assert result.cursor == PENDING
+    assert result.cursor == PENDING_STAMPED
     assert "q1" in result.detail
+
+
+def test_m365_audit_a_timed_out_create_recovers_its_query_from_the_list():
+    posted: dict[str, str] = {}
+
+    class Graph(FakeGraph):
+        def __call__(self, method, url, **kwargs):
+            if method == "POST" and url.endswith("/auditLog/queries"):
+                self.calls.append({"method": method, "url": url, **kwargs})
+                posted["name"] = kwargs["json"]["displayName"]
+                raise httpx.ReadTimeout("read timed out")
+            if method == "GET" and url.endswith("/auditLog/queries"):
+                self.calls.append({"method": method, "url": url, **kwargs})
+                return _page([{"id": "q-other", "displayName": "nymeria security bot x"}, {"id": "q-lost", "displayName": posted["name"]}])
+            return super().__call__(method, url, **kwargs)
+
+    result = sg.collect(_client(Graph()), "m365_audit", cursor=None, now=NOW)
+    assert result.status == "ok" and result.cursor == f"q:q-lost|{START_ISO}|{END_ISO}|{NOW.isoformat()}"
+    assert "q-lost" in result.detail
 
 
 def test_m365_audit_a_running_query_is_only_checked_and_the_cursor_is_kept():
     fake = FakeGraph()
     fake.replies.append(_query("running"))
-    result = sg.collect(_client(fake), "m365_audit", cursor=PENDING, now=NOW)
+    result = sg.collect(_client(fake), "m365_audit", cursor=PENDING_STAMPED, now=NOW)
     [call] = fake.graph_calls
     assert (call["method"], call["url"]) == ("GET", "https://graph.microsoft.com/v1.0/security/auditLog/queries/q1")
-    assert (result.status, result.events, result.cursor) == ("ok", [], PENDING)
+    assert (result.status, result.events, result.cursor) == ("ok", [], PENDING_STAMPED)
     assert "running" in result.detail
 
     fake.replies.append(_query("notStarted"))
-    assert sg.collect(_client(fake), "m365_audit", cursor=PENDING, now=NOW).cursor == PENDING
+    assert sg.collect(_client(fake), "m365_audit", cursor=PENDING_STAMPED, now=NOW).cursor == PENDING_STAMPED
 
 
 def test_m365_audit_a_succeeded_query_yields_deduped_events_and_moves_to_the_window_end():
@@ -576,8 +605,9 @@ def test_m365_audit_a_succeeded_query_yields_deduped_events_and_moves_to_the_win
     assert (inbox.source, inbox.kind, inbox.priority, inbox.actor, inbox.ip, inbox.target) == (
         "m365_audit", "audit_new_inboxrule", "high", "mallory@contoso.com", "203.0.113.9", "Invoices"
     )
-    assert inbox.summary == "M365 audit New-InboxRule by mallory@contoso.com on Invoices (forwards, redirects or deletes mail)"
+    assert inbox.summary == "M365 audit New-InboxRule by mallory@contoso.com on Invoices (forwards mail)"
     assert inbox.detail["params"] == "Name=Invoices; ForwardTo=attacker@evil.example"
+    assert inbox.detail["actions"] == "ForwardTo=attacker@evil.example"
     assert (sharing.priority, sharing.ip, sharing.target, sharing.detail["service"], sharing.detail["sharing_scope"]) == (
         "normal", "198.51.100.4", "Budget.xlsx", "SharePoint", "Anonymous"
     )
@@ -639,7 +669,7 @@ def test_m365_audit_creates_no_new_query_until_the_window_adds_thirty_minutes():
     body = fake.graph_calls[0]["json"]
     # [last_end - 180 min overlap, now - 15 min lag]
     assert (body["filterStartDateTime"], body["filterEndDateTime"]) == ("2026-11-19T23:15:00Z", "2026-11-20T02:45:00Z")
-    assert due.cursor == f"q:q2|{(NOW - timedelta(minutes=225)).isoformat()}|{END_ISO}"
+    assert due.cursor == f"q:q2|{(NOW - timedelta(minutes=225)).isoformat()}|{END_ISO}|{NOW.isoformat()}"
 
 
 class _AuditService:
@@ -709,7 +739,9 @@ def test_m365_audit_an_unreadable_cursor_and_a_refused_create_keep_the_bot_going
         ("New-InboxRule", {"Parameters": [{"Name": "Name", "Value": "x"}, {"Name": "ForwardTo", "Value": "a@b.c"}]}, "high"),
         ("Set-InboxRule", {"Parameters": [{"Name": "Identity", "Value": "x"}, {"Name": "RedirectTo", "Value": "a@b.c"}]}, "high"),
         ("New-InboxRule", {"Parameters": [{"Name": "Name", "Value": "x"}, {"Name": "DeleteMessage", "Value": "True"}]}, "high"),
-        ("New-InboxRule", {"Parameters": [{"Name": "Name", "Value": "Forward later"}, {"Name": "MoveToFolder", "Value": "Deleted Items"}]}, "normal"),
+        # Filing into Deleted Items IS a delete (owner decision 2026-12-01); the "Forward" in the NAME is not a forward.
+        ("New-InboxRule", {"Parameters": [{"Name": "Name", "Value": "Forward later"}, {"Name": "MoveToFolder", "Value": "Deleted Items"}]}, "high"),
+        ("New-InboxRule", {"Parameters": [{"Name": "Name", "Value": "Forward later"}, {"Name": "MoveToFolder", "Value": "Projects"}]}, "normal"),
         ("UpdateInboxRules", {"OperationProperties": [{"Name": "RuleOperation", "Value": "AddMailboxRule"},
                                                       {"Name": "RuleActions", "Value": "[{\"Type\":\"ForwardToRecipients\"}]"}]}, "high"),
         ("UpdateInboxRules", {"OperationProperties": [{"Name": "RuleOperation", "Value": "AddMailboxRule"},
@@ -748,11 +780,11 @@ def test_audit_query_helpers_validate_ids_and_the_wait_polls_on_the_client_clock
 
     fake.replies += [_query("notStarted"), _query("running"), _query("succeeded")]
     client = sg.GraphClient(_secret_cred(), request=fake, clock=clock, sleep=tick)
-    assert sg.wait_audit_query(client, "q1", max_wait_seconds=60) == "succeeded"
+    assert sg.wait_audit_query(client, "q1", max_wait_seconds=60) == {"id": "q1", "status": "succeeded"}
     assert slept == [5.0, 5.0] and len(fake.graph_calls) == 3
 
     fake.replies += [_query("running"), _query("running")]
-    assert sg.wait_audit_query(client, "q1", max_wait_seconds=6) == "running"  # one poll fits, the next would not
+    assert sg.wait_audit_query(client, "q1", max_wait_seconds=6)["status"] == "running"  # one poll fits, the next would not
     assert len(fake.graph_calls) == 5
 
 
@@ -1006,7 +1038,7 @@ def test_signin_normaliser_fields_and_risk_priority():
     assert (event.actor, event.host, event.ip, event.target) == (
         "alice@contoso.com", "PC01", "203.0.113.5", "Office 365"
     )
-    assert event.detail["device_managed"] == "true" and event.detail["device_compliant"] == "false"
+    assert event.detail["device"] == "managed noncompliant"
     assert event.detail["country"] == "AU" and event.detail["risk"] == "medium"
     assert event.detail["result"] == "failure 50126 Invalid username or password"
     assert event.priority == "high"
@@ -1130,10 +1162,14 @@ def test_signin_lookup_quotes_odata_and_filters_by_user():
     flt = _filter(fake.graph_calls[0])
     assert "userPrincipalName eq 'o''brien@contoso.com'" in flt
     assert "status/errorCode ne 0" in flt
-    assert fake.graph_calls[0]["url"].startswith("https://graph.microsoft.com/v1.0/") and "signInEventTypes" not in flt
+    # Always beta (v1.0 has no event types and no authentication detail), interactive only unless asked.
+    assert fake.graph_calls[0]["url"] == "https://graph.microsoft.com/beta/auditLogs/signIns"
+    assert "signInEventTypes/any(t: t eq 'interactiveUser')" in flt
 
     fake.replies.append(_page([_beta_signin(2, 3, ["nonInteractiveUser"])]))
-    events, _ = sg.lookup_signins(_client(fake), since=NOW - timedelta(hours=1), until=NOW, include_non_interactive=True)
+    events, _ = sg.lookup_signins(
+        _client(fake), since=NOW - timedelta(hours=1), until=NOW, signin_types=["interactive", "non_interactive"]
+    )
     assert fake.graph_calls[-1]["url"] == "https://graph.microsoft.com/beta/auditLogs/signIns"
     assert "signInEventTypes/any(t: t eq 'interactiveUser' or t eq 'nonInteractiveUser')" in _filter(fake.graph_calls[-1])
     assert events[0].detail["signin_type"] == "nonInteractiveUser"
@@ -1336,3 +1372,411 @@ def test_alert_detail_rejects_path_tricks_before_any_call():
     assert detail["evidence_count"] == 1
     assert detail["evidence"][0]["processCommandLine"] == "powershell -enc AAA"
     assert detail["evidence"][0]["fileName"] == "powershell.exe"
+
+
+# ── 2026-12-01 harness-report fixes: honest empties and richer normalisers ──
+
+UID = "11111111-aaaa-bbbb-cccc-222222222222"
+HOUR_AGO = NOW - timedelta(hours=1)
+LONG_FOLDER_ID = "AAMkAGI2TG93AAA=" + "Q" * 130  # an Exchange folder id, far past the 200-char display cut
+
+
+def _directory_audit(i, actor_upn, actor_id=UID, **extra):
+    record = {
+        "id": f"au-{i}",
+        "activityDateTime": (NOW - timedelta(minutes=i)).isoformat().replace("+00:00", "Z"),
+        "activityDisplayName": "Update user",
+        "category": "UserManagement",
+        "result": "success",
+        "initiatedBy": {"user": {"id": actor_id, "userPrincipalName": actor_upn}},
+        "targetResources": [{"userPrincipalName": "bob@contoso.com", "type": "User"}],
+    }
+    record.update(extra)
+    return record
+
+
+class _CaseSensitiveDirectory:
+    """A Graph that keeps directory audits in the directory's casing and
+    compares ``eq`` case-sensitively (the live tenant, 2026-11-30), while
+    ``/users/{key}`` resolves case-insensitively. ``users`` maps a
+    lower-cased UPN to its object id."""
+
+    def __init__(self, records, users):
+        self.records = records
+        self.users = users
+        self.calls: list[dict] = []
+
+    def __call__(self, method, url, **kwargs):
+        self.calls.append({"method": method, "url": url, **kwargs})
+        if url.startswith(sg.LOGIN_ROOT):
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if "/users/" in url:
+            key = unquote(url.rsplit("/users/", 1)[1]).lower()
+            if key in self.users:
+                return httpx.Response(200, json={"id": self.users[key]})
+            return httpx.Response(404, json={"error": {"code": "Request_ResourceNotFound", "message": "no such user"}})
+        flt = kwargs["params"]["$filter"]
+        wanted_ids = re.findall(r"initiatedBy/user/id eq '([^']+)'", flt)
+        wanted_upns = re.findall(r"initiatedBy/user/userPrincipalName eq '([^']+)'", flt)
+        hits = [
+            r
+            for r in self.records
+            if (not wanted_ids or r["initiatedBy"]["user"]["id"] in wanted_ids)
+            and (not wanted_upns or r["initiatedBy"]["user"]["userPrincipalName"] in wanted_upns)
+        ]
+        return httpx.Response(200, json={"value": hits})
+
+    @property
+    def graph_calls(self):
+        return [c for c in self.calls if not c["url"].startswith(sg.LOGIN_ROOT)]
+
+
+def test_directory_audit_actor_is_resolved_to_its_object_id_so_any_casing_matches():
+    graph = _CaseSensitiveDirectory([_directory_audit(1, "Global-Admin@contoso.com")], {"global-admin@contoso.com": UID})
+    found = sg.lookup_directory_audits(_client(graph), since=HOUR_AGO, until=NOW, actor="global-admin@contoso.com")
+
+    lookup, audits = graph.graph_calls
+    assert lookup["url"] == "https://graph.microsoft.com/v1.0/users/global-admin%40contoso.com"
+    assert lookup["params"] == {"$select": "id"}
+    assert f"initiatedBy/user/id eq '{UID}'" in _filter(audits) and "userPrincipalName" not in _filter(audits)
+    assert [e.source_id for e in found.events] == ["au-1"] and found.actor_note == ""
+    assert found.records[0]["id"] == "au-1" and found.truncated is False
+
+
+def test_an_unresolvable_actor_falls_back_to_the_upn_as_typed_or_lower_cased_and_says_so():
+    stored = _directory_audit(1, "Global-Admin@contoso.com")
+    graph = _CaseSensitiveDirectory([stored], {})  # deleted account: the directory has no entry
+    found = sg.lookup_directory_audits(_client(graph), since=HOUR_AGO, until=NOW, actor="Global-Admin@contoso.com")
+    assert (
+        "(initiatedBy/user/userPrincipalName eq 'Global-Admin@contoso.com' or "
+        "initiatedBy/user/userPrincipalName eq 'global-admin@contoso.com')"
+    ) in _filter(graph.graph_calls[-1])
+    assert [e.source_id for e in found.events] == ["au-1"]
+    assert "not found in the directory" in found.actor_note and "case-sensitively" in found.actor_note
+
+    # Typed in lower case already: one clause, and the stored casing is missed (the note warns of exactly that).
+    graph = _CaseSensitiveDirectory([stored], {})
+    found = sg.lookup_directory_audits(_client(graph), since=HOUR_AGO, until=NOW, actor="global-admin@contoso.com")
+    assert _filter(graph.graph_calls[-1]).count("userPrincipalName eq") == 1 and found.events == []
+    assert "global-admin@contoso.com" in found.actor_note
+
+    # Forbidden (no Directory.Read.All) falls back too and names the permission; a throttle is not a reason to guess.
+    fake = FakeGraph()
+    fake.replies += [httpx.Response(403, json={"error": {"code": "Authorization_RequestDenied", "message": "no"}}), _page([])]
+    found = sg.lookup_directory_audits(_client(fake), since=HOUR_AGO, until=NOW, actor="x@contoso.com")
+    assert "Directory.Read.All" in found.actor_note and "userPrincipalName eq 'x@contoso.com'" in _filter(fake.graph_calls[-1])
+    fake.replies.append(httpx.Response(429, headers={"Retry-After": "7"}))
+    with pytest.raises(sg.GraphError) as info:
+        sg.lookup_directory_audits(_client(fake), since=HOUR_AGO, until=NOW, actor="x@contoso.com")
+    assert info.value.status == "throttled"
+    # A key that is not a UPN or id is never sent to /users.
+    fake.replies.append(_page([]))
+    found = sg.lookup_directory_audits(_client(fake), since=HOUR_AGO, until=NOW, actor="who knows?")
+    assert fake.graph_calls[-1]["url"].endswith("/directoryAudits") and "not a user principal name" in found.actor_note
+
+
+def _app_role_grant() -> dict[str, Any]:
+    return {
+        "id": "au-9",
+        "activityDateTime": "2026-11-20T02:50:00Z",
+        "activityDisplayName": "Add app role assignment grant to user",
+        "category": "ApplicationManagement",
+        "result": "success",
+        "initiatedBy": {"user": {"id": UID, "userPrincipalName": "Global-Admin@contoso.com"}},
+        "targetResources": [
+            {
+                "id": "sp-1",
+                "displayName": "ExampleSharePointApp",
+                "type": "ServicePrincipal",
+                "modifiedProperties": [
+                    {"displayName": "AppRole.Id", "oldValue": None, "newValue": "\"00000000-0000-0000-0000-000000000000\""},
+                    {"displayName": "DelegatedPermissionGrant.Scope", "oldValue": "\"User.Read\"",
+                     "newValue": "[\"User.Read\",\"Mail.ReadWrite\",\"offline_access\"]"},
+                    {"displayName": "User.UPN", "oldValue": None, "newValue": "\"victim@contoso.com\""},
+                ],
+            },
+            {"id": "u-7", "userPrincipalName": "victim@contoso.com", "type": "User", "modifiedProperties": []},
+        ],
+    }
+
+
+def test_a_directory_audit_names_every_target_and_an_allowlisted_activity_carries_old_and_new_values():
+    event = sg.normalize_directory_audit(_app_role_grant())
+    assert event.target == "ExampleSharePointApp (+1 more)"
+    assert event.detail["targets"] == "ExampleSharePointApp, victim@contoso.com"
+    assert event.detail["changed"] == "AppRole.Id, DelegatedPermissionGrant.Scope, User.UPN"
+    assert event.detail["changes"] == (
+        "AppRole.Id: 00000000-0000-0000-0000-000000000000; "
+        "DelegatedPermissionGrant.Scope: User.Read -> User.Read, Mail.ReadWrite, offline_access; "
+        "User.UPN: victim@contoso.com"
+    )
+    # A routine activity keeps the property names only, and one target needs no list.
+    routine = sg.normalize_directory_audit(_audit("Update user"))
+    assert routine.detail["changed"] == "Role.DisplayName"
+    assert "changes" not in routine.detail and "targets" not in routine.detail
+    # A removed value says so; a value cut at 80 on the line is whole for the tool.
+    record = _app_role_grant()
+    props = record["targetResources"][0]["modifiedProperties"]
+    props[1]["newValue"] = json.dumps(["https://evil.example/" + "x" * 200])
+    props[0]["newValue"] = None
+    props[0]["oldValue"] = "\"old-role\""
+    cut = sg.normalize_directory_audit(record).detail["changes"]
+    assert cut.startswith("AppRole.Id: old-role -> (removed); DelegatedPermissionGrant.Scope: User.Read -> https://evil.example/" + "x" * 20)
+    assert "x" * 100 not in cut
+    assert sg.directory_audit_changes(record)[1] == ("DelegatedPermissionGrant.Scope", "User.Read", "https://evil.example/" + "x" * 200)
+
+
+def test_the_target_filter_sees_every_target_of_a_record():
+    fake = FakeGraph()
+    fake.replies.append(_page([_app_role_grant(), _directory_audit(2, "admin@contoso.com")]))
+    found = sg.lookup_directory_audits(_client(fake), since=HOUR_AGO, until=NOW, target="VICTIM@")
+    assert [e.source_id for e in found.events] == ["au-9"] and [r["id"] for r in found.records] == ["au-9"]
+
+
+def test_an_expanded_ipv6_ip_filter_is_compressed_and_a_non_address_is_refused():
+    fake = FakeGraph()
+    fake.replies += [_page([]), _page([])]
+    sg.lookup_signins(_client(fake), since=HOUR_AGO, until=NOW, ip="2001:0db8:0000:0000:0000:0000:0000:0001")
+    assert "ipAddress eq '2001:db8::1'" in _filter(fake.graph_calls[-1])
+    sg.lookup_signins(_client(fake), since=HOUR_AGO, until=NOW, ip=" 203.0.113.5 ")
+    assert "ipAddress eq '203.0.113.5'" in _filter(fake.graph_calls[-1])
+    with pytest.raises(ValueError, match="IPv4 or IPv6"):
+        sg.lookup_signins(_client(fake), since=HOUR_AGO, until=NOW, ip="203.0.113.5:443")
+    assert len(fake.graph_calls) == 2
+
+
+def test_signin_types_and_app_filter_build_one_event_type_clause_on_beta():
+    fake = FakeGraph()
+    fake.replies.append(_page([_beta_signin(1, 1, ["servicePrincipal"], userPrincipalName="", appDisplayName="ExampleSharePointApp",
+                                            servicePrincipalName="ExampleSharePointApp", ipAddress="198.51.100.25")]))
+    events, _ = sg.lookup_signins(
+        _client(fake), since=HOUR_AGO, until=NOW, signin_types=["service_principal"], app="ExampleSharePointApp"
+    )
+    [call] = fake.graph_calls
+    assert call["url"] == "https://graph.microsoft.com/beta/auditLogs/signIns"
+    assert "signInEventTypes/any(t: t eq 'servicePrincipal')" in _filter(call)
+    assert "appDisplayName eq 'ExampleSharePointApp'" in _filter(call) and "appId" not in _filter(call)
+    [event] = events
+    assert (event.detail["signin_type"], event.ip, event.actor) == ("servicePrincipal", "198.51.100.25", "ExampleSharePointApp")
+
+    # A GUID app filters on appId; several types make ONE clause in canonical order.
+    fake.replies.append(_page([]))
+    sg.lookup_signins(_client(fake), since=HOUR_AGO, until=NOW, signin_types=["managed_identity", "interactive"], app="11112222-3333-4444-5555-666677778888")
+    flt = _filter(fake.graph_calls[-1])
+    assert "signInEventTypes/any(t: t eq 'interactiveUser' or t eq 'managedIdentity')" in flt
+    assert "appId eq '11112222-3333-4444-5555-666677778888'" in flt and flt.count("signInEventTypes") == 1
+
+
+def test_parse_signin_types_accepts_spellings_keeps_the_alias_and_rejects_unknown_names():
+    assert sg.parse_signin_types("") == ["interactive"]
+    assert sg.parse_signin_types("", include_non_interactive=True) == ["interactive", "non_interactive"]
+    assert sg.parse_signin_types("service principal, Non-Interactive") == ["non_interactive", "service_principal"]
+    assert sg.parse_signin_types("service_principal", include_non_interactive=True) == ["non_interactive", "service_principal"]
+    with pytest.raises(ValueError, match="unknown: guest"):
+        sg.parse_signin_types("interactive, guest")
+
+
+def test_signin_auth_detail_and_device_flags_fit_the_twelve_key_budget():
+    record = _beta_signin(
+        1, 2, ["interactiveUser"],
+        authenticationRequirement="multiFactorAuthentication",
+        authenticationDetails=[
+            {"authenticationMethod": "Password", "succeeded": True},
+            {"authenticationMethod": "Mobile app notification", "succeeded": False},
+            {"authenticationMethod": "Passkey (device-bound)", "succeeded": True},
+            {"authenticationMethod": "Passkey (device-bound)", "succeeded": True},
+        ],
+        resourceDisplayName="Microsoft Graph", clientAppUsed="Browser", conditionalAccessStatus="success", riskLevelDuringSignIn="low",
+    )
+    record["deviceDetail"]["operatingSystem"] = "Windows 11"
+    event = sg.normalize_signin(record)
+    assert event.detail["auth"] == "mfa: Password + Passkey (device-bound)"
+    assert event.detail["device"] == "managed noncompliant"
+    # Every fact of a full record renders: the dict is exactly the 12 keys SecurityEvent keeps.
+    assert set(event.detail) == {
+        "result", "error_code", "signin_type", "country", "app", "resource", "client_app", "device", "os", "risk", "ca", "auth"
+    }
+    assert sg.normalize_signin(_beta_signin(2, 1, ["interactiveUser"], authenticationRequirement="singleFactorAuthentication")).detail["auth"] == "single"
+    assert sg.normalize_signin(_beta_signin(3, 1, ["interactiveUser"], authenticationDetails=[
+        {"authenticationMethod": "Previously satisfied", "succeeded": True}])).detail["auth"] == "Previously satisfied"
+    assert "auth" not in sg.normalize_signin(_signin(4, 1)).detail  # a v1.0 record
+    assert sg.normalize_signin(_signin(5, 1, deviceDetail={"displayName": "PC", "isManaged": False})).detail["device"] == "unmanaged"
+    assert "device" not in sg.normalize_signin(_signin(6, 1, deviceDetail={})).detail
+
+
+def test_the_auth_method_filter_matches_client_side_over_a_full_fetch():
+    fake = FakeGraph()
+    fake.replies.append(_page([
+        _beta_signin(1, 1, ["interactiveUser"], authenticationDetails=[{"authenticationMethod": "Password", "succeeded": True}]),
+        _beta_signin(2, 2, ["interactiveUser"], authenticationDetails=[{"authenticationMethod": "Passkey (device-bound)", "succeeded": True}]),
+    ]))
+    events, more = sg.lookup_signins(_client(fake), since=HOUR_AGO, until=NOW, auth_method="PASSKEY", limit=1)
+    assert fake.graph_calls[0]["params"]["$top"] == "500"
+    assert [e.source_id for e in events] == ["si-2"] and more is False
+
+
+@pytest.mark.parametrize(
+    ("operation", "params", "priority", "label"),
+    [
+        # Outlook's constant companions must not count (every rule carries them).
+        ("New-InboxRule", {"Name": "Security", "AlwaysDeleteOutlookRulesBlob": "False", "Force": "False", "MoveToFolder": "Security"}, "normal", ""),
+        ("Set-InboxRule", {"Identity": "Rule1", "AlwaysDeleteOutlookRulesBlob": "False", "ApplyCategory": "Blue", "MarkImportance": "High"}, "normal", ""),
+        ("Set-Mailbox", {"Identity": "x", "SCLDeleteEnabled": "False"}, "normal", ""),
+        ("Set-Mailbox", {"Identity": "x", "ForwardingSmtpAddress": "$null", "DeliverToMailboxAndForward": "False"}, "normal", ""),  # a forward REMOVED
+        ("New-InboxRule", {"Name": "Invoices", "AlwaysDeleteOutlookRulesBlob": "False", "ForwardTo": "attacker@evil.example"}, "high", "(forwards mail)"),
+        ("Set-InboxRule", {"Identity": "x", "RedirectTo": "a@b.c"}, "high", "(redirects mail)"),
+        ("New-InboxRule", {"Name": "x", "DeleteMessage": "True"}, "high", "(deletes mail)"),
+        ("New-InboxRule", {"Name": "x", "ForwardAsAttachmentTo": "a@b.c", "SoftDeleteMessage": "True"}, "high", "(forwards and deletes mail)"),
+        ("Set-Mailbox", {"Identity": "x", "ForwardingSmtpAddress": "smtp:a@b.c", "DeliverToMailboxAndForward": "True"}, "high", "(forwards mail)"),
+        ("New-InboxRule", {"Name": ".", "MarkAsRead": "True", "MoveToFolder": "mallory@contoso.com:\\RSS Feeds"}, "high", "(hides mail)"),
+        ("New-InboxRule", {"Name": ".", "MarkAsRead": "True", "MoveToFolder": "Archive"}, "high", "(hides mail)"),
+        ("New-InboxRule", {"Name": ".", "MarkAsRead": "True", "MoveToFolder": "Projects"}, "normal", ""),  # read, but an ordinary folder
+        ("New-InboxRule", {"Name": ".", "MoveToFolder": "RSS Feeds"}, "high", "(hides mail)"),  # the hiding folder alone is the pattern
+        ("UpdateInboxRules", {"RuleOperation": "AddMailboxRule",
+                              "RuleActions": '[{"Type":"MarkAsRead"},{"Type":"MoveToFolder","FolderName":"RSS Subscriptions"}]'}, "high", "(hides mail)"),
+        ("UpdateInboxRules", {"RuleOperation": "AddMailboxRule", "RuleActions": '[{"Type":"ForwardToRecipients"},{"Type":"Delete"}]'}, "high", "(forwards and deletes mail)"),
+        # Review round 1: Deleted Items is a delete; folder names match whole (leaf), not as substrings.
+        ("New-InboxRule", {"Name": ".", "MoveToFolder": "mallory@contoso.com:\\Deleted Items"}, "high", "(deletes mail)"),
+        ("New-InboxRule", {"Name": ".", "MarkAsRead": "True", "MoveToFolder": "Archived Projects"}, "normal", ""),
+        ("UpdateInboxRules", {"RuleOperation": "AddMailboxRule",
+                              "RuleActions": '[{"Type":"MarkAsRead"},{"Type":"MoveToFolder","FolderName":"Release Notes"}]'}, "normal", ""),
+        ("UpdateInboxRules", {"RuleOperation": "AddMailboxRule", "RuleActions": '[{"Type":"MoveToFolder","FolderName":"Junk Email"}]'}, "high", "(hides mail)"),
+        # A forward past the 200-char display cut (a long FolderId before it) must still classify.
+        ("UpdateInboxRules", {"RuleOperation": "AddMailboxRule",
+                              "RuleActions": '[{"Type":"MarkAsRead"},{"Type":"MoveToFolder","FolderId":"' + LONG_FOLDER_ID + '"},'
+                                             '{"Type":"ForwardToRecipients","Recipients":["x@evil.example"]}]'}, "high", "(forwards mail)"),
+    ],
+)
+def test_rule_classification_reads_action_parameters_not_parameter_names(operation, params, priority, label):
+    key = "OperationProperties" if operation == "UpdateInboxRules" else "Parameters"
+    event = sg.normalize_audit_record(_audit_record(1, operation, **{key: [{"Name": n, "Value": v} for n, v in params.items()]}))
+    assert event.priority == priority, event.summary
+    if label:
+        assert event.summary.endswith(label), event.summary
+    else:
+        assert "mail)" not in event.summary, event.summary
+
+
+def test_a_ual_azure_ad_record_takes_its_pairs_from_modified_properties_and_its_target_from_the_user_upn():
+    sp_id = "11112222-3333-4444-5555-666677778888"
+    record = _audit_record(
+        3, "Add app role assignment grant to user.", Workload="AzureActiveDirectory", ClientIPAddress=None, ActorIpAddress="203.0.113.77",
+        ObjectId=sp_id,
+        Target=[{"ID": sp_id, "Type": 2}, {"ID": "victim@contoso.com", "Type": 5}],
+        ModifiedProperties=[
+            {"Name": "AppRole.Id", "NewValue": "00000000-0000-0000-0000-000000000000", "OldValue": ""},
+            {"Name": "User.UPN", "NewValue": "victim@contoso.com", "OldValue": ""},
+            {"Name": "ServicePrincipal.DisplayName", "NewValue": "Backup Agent", "OldValue": "Old Agent"},
+        ],
+        ExtendedProperties=[{"Name": "additionalDetails", "Value": "{\"AppId\":\"" + sp_id + "\"}"}, {"Name": "extendedAuditEventCategory", "Value": "User"}],
+    )
+    record.update(service="AzureActiveDirectory", auditLogRecordType="AzureActiveDirectory", objectId=sp_id)
+    event = sg.normalize_audit_record(record)
+    assert event.detail["params"] == (
+        "AppRole.Id=00000000-0000-0000-0000-000000000000; User.UPN=victim@contoso.com; "
+        f"ServicePrincipal.DisplayName=Backup Agent (was Old Agent); AppId={sp_id}"
+    )
+    assert (event.target, event.ip, event.detail["object"]) == ("victim@contoso.com", "203.0.113.77", sp_id)
+    assert event.summary == "M365 audit Add app role assignment grant to user. by mallory@contoso.com on victim@contoso.com"
+    assert "actions" not in event.detail and event.priority == "normal"
+    # Without a User.UPN property the UPN-shaped Target id is used, then the first id, then the object.
+    del record["auditData"]["ModifiedProperties"][1]
+    assert sg.normalize_audit_record(record).target == "victim@contoso.com"
+    record["auditData"]["Target"] = [{"ID": sp_id, "Type": 2}]
+    assert sg.normalize_audit_record(record).target == sp_id
+
+
+def test_m365_audit_a_query_pending_past_the_age_limit_is_treated_as_failed_and_its_window_retried():
+    fake = FakeGraph()
+    stale = f"{PENDING}|{(NOW - timedelta(hours=2, minutes=1)).isoformat()}"
+    fake.replies.append(_query("running"))
+    result = sg.collect(_client(fake), "m365_audit", cursor=stale, now=NOW)
+    assert result.status == "error" and result.cursor == RETRY and result.events == []
+    assert "running since 2026-11-20T00:59:00Z" in result.detail and "2 h limit" in result.detail
+    assert "queried again after 2026-11-20T03:30:00Z" in result.detail
+
+    # Just inside the limit: still waiting, cursor kept as is.
+    fresh = f"{PENDING}|{(NOW - timedelta(hours=1, minutes=59)).isoformat()}"
+    fake.replies.append(_query("running"))
+    waiting = sg.collect(_client(fake), "m365_audit", cursor=fresh, now=NOW)
+    assert waiting.status == "ok" and waiting.cursor == fresh
+
+    # A cursor written before the stamp existed is stamped when first seen, so it ages from there.
+    fake.replies.append(_query("notStarted"))
+    assert sg.collect(_client(fake), "m365_audit", cursor=PENDING, now=NOW).cursor == PENDING_STAMPED
+
+    # A fourth part that is not a time makes the cursor unreadable (default lookback, new query).
+    fake.replies.append(httpx.Response(201, json={"id": "q5", "status": "notStarted"}))
+    assert "unreadable" in sg.collect(_client(fake), "m365_audit", cursor=f"{PENDING}|nonsense", now=NOW).detail
+
+
+def test_a_query_creation_timeout_recovers_the_id_by_its_nonce_or_says_the_outcome_is_unknown():
+    posted: dict[str, str] = {}
+
+    class TimingOutGraph(FakeGraph):
+        def __call__(self, method, url, **kwargs):
+            if method == "POST" and url.endswith("/auditLog/queries"):
+                self.calls.append({"method": method, "url": url, **kwargs})
+                posted["name"] = kwargs["json"]["displayName"]
+                raise httpx.ReadTimeout("read timed out")
+            return super().__call__(method, url, **kwargs)
+
+    graph = TimingOutGraph()
+    client = _client(graph)
+    name = "nymeria audit search 2026-11-20 00:00Z to 2026-11-20 02:00Z"
+    stamped = f"{name} created 2026-11-20T03:00:00Z nonce abc123def456"
+    graph.replies.append(_page([
+        {"id": "q-old", "displayName": "nymeria audit search 2026-11-19 nonce 000000000000"},
+        {"id": "q-new", "displayName": stamped},
+    ]))
+    query_id = sg.create_audit_query(client, since=NOW - timedelta(hours=3), until=HOUR_AGO, operations=["New-InboxRule"],
+                                     name=name, created=NOW, nonce="abc123def456")
+    assert query_id == "q-new" and posted["name"] == stamped
+    post, listing = graph.graph_calls
+    assert (listing["method"], listing["url"]) == ("GET", "https://graph.microsoft.com/v1.0/security/auditLog/queries")
+
+    # No listed query carries the marker: the outcome is unknown, and said so.
+    graph.replies.append(_page([{"id": "q-old", "displayName": "other"}]))
+    with pytest.raises(sg.GraphError) as info:
+        sg.create_audit_query(client, since=NOW - timedelta(hours=3), until=HOUR_AGO, nonce="abc123def456")
+    assert "unknown" in info.value.detail and "quota" in info.value.detail and "listing" not in info.value.detail
+    # The listing failing too is reported inside that error.
+    graph.replies.append(httpx.Response(503, json={"error": {"code": "ServiceUnavailable", "message": "busy"}}))
+    with pytest.raises(sg.GraphError) as info:
+        sg.create_audit_query(client, since=NOW - timedelta(hours=3), until=HOUR_AGO, nonce="abc123def456")
+    assert "listing the queries" in info.value.detail and "busy" in info.value.detail
+    # Without a nonce the transport error propagates as is, and nothing is listed.
+    calls = len(graph.graph_calls)
+    with pytest.raises(sg.GraphTransportError):
+        sg.create_audit_query(client, since=NOW - timedelta(hours=3), until=HOUR_AGO)
+    assert len(graph.graph_calls) == calls + 1
+
+
+def test_a_connect_failure_never_triggers_the_recovery_scan_and_a_budget_cut_scan_says_so():
+    # Connect phase: the request never reached Graph, so no query can exist; nothing is listed.
+    fake = FakeGraph()
+    fake.replies.append(httpx.ConnectTimeout("no route to host"))
+    with pytest.raises(sg.GraphTransportError) as info:
+        sg.create_audit_query(_client(fake), since=NOW - timedelta(hours=3), until=HOUR_AGO, nonce="abc123def456")
+    assert info.value.reached is False and len(fake.graph_calls) == 1
+    fake.replies.append(httpx.ConnectError("refused"))
+    with pytest.raises(sg.GraphTransportError):
+        sg.create_audit_query(_client(fake), since=NOW - timedelta(hours=3), until=HOUR_AGO, nonce="abc123def456")
+    assert len(fake.graph_calls) == 2
+
+    # Sent, no answer, and the budget runs out after the first page of the list: the error must not claim the
+    # marker is absent from a list it mostly never read.
+    clock = Clock()
+    fake = FakeGraph()
+    link = "https://graph.microsoft.com/v1.0/security/auditLog/queries?$skiptoken=2"
+    fake.replies += [httpx.ReadTimeout("timed out"), _page([{"id": "q-other", "displayName": "x"}], link)]
+    client = sg.GraphClient(_secret_cred(), request=_slow(fake, clock, graph_seconds=45), clock=clock, deadline_seconds=90)
+    with pytest.raises(sg.GraphError) as info:
+        sg.create_audit_query(client, since=NOW - timedelta(hours=3), until=HOUR_AGO, nonce="abc123def456")
+    assert "could only be partly read" in info.value.detail and "unknown" in info.value.detail
+    assert len(fake.graph_calls) == 2  # the POST and one page; the second page did not fit the budget
+    # The helper reports (id, cut): a hit on a fully read list, and no hit on a list the page cap cut.
+    fake.replies.append(_page([{"id": "q-hit", "displayName": "y nonce abc123def456"}]))
+    assert sg.find_audit_query(_client(fake), "nonce abc123def456") == ("q-hit", False)
+    fake.replies.append(_page([{"id": "q-other", "displayName": "x"}], link))
+    assert sg.find_audit_query(_client(fake), "nonce abc123def456", page_cap=1) == ("", True)

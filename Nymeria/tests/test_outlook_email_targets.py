@@ -310,3 +310,66 @@ def test_set_category_reports_the_right_failure_after_a_skipped_target(monkeypat
     patched = recorded[1]
     assert [r["url"] for r in patched] == ["/me/messages/m2", "/me/messages/m3"]
     assert [r["id"] for r in patched] == ["0", "1"]  # batch ids index the patched list
+
+
+# ---------------------------------------------------------------------------
+# move: mark_read in the same call, new ids listed (harness report 2026-11-02)
+# ---------------------------------------------------------------------------
+
+
+def _moved_batch(batches, is_read=True):
+    def _fake(user_id, requests, account_id=None, *, mailbox=None, thread_id=None):
+        batches.append({"requests": requests})
+        if requests[0]["method"] == "PATCH":
+            return [{"id": r["id"], "status": 200, "ok": True, "body": {}, "error": None} for r in requests]
+        return [
+            {"id": r["id"], "status": 201, "ok": True, "body": {"id": "NEW-" + r["id"], "isRead": is_read}, "error": None}
+            for r in requests
+        ]
+
+    return _fake
+
+
+def test_move_with_mark_read_marks_before_moving_and_lists_new_ids(monkeypatch):
+    batches = []
+    fake = _moved_batch(batches)
+    monkeypatch.setattr(og, "graph_batch", fake)
+    monkeypatch.setattr(oe, "graph_batch", fake)
+
+    out = oe.outlook_move_email.invoke({"email_ids": "a,b", "folder": "archive", "mark_read": True}, config=_CFG)
+
+    assert [b["requests"][0]["method"] for b in batches] == ["PATCH", "POST"]  # mark, then move
+    assert batches[0]["requests"][0] == {"id": "0", "method": "PATCH", "url": "/me/messages/a", "body": {"isRead": True}}
+    assert out.startswith("[Success]: 2 messages moved to archive.")
+    assert "New IDs (the old IDs no longer work):" in out
+    assert "a... -> NEW-0" in out and "b... -> NEW-1" in out
+    assert "Warning" not in out
+
+
+def test_move_flags_a_message_that_arrived_in_the_wrong_read_state(monkeypatch):
+    fake = _moved_batch([], is_read=False)
+    monkeypatch.setattr(og, "graph_batch", fake)
+    monkeypatch.setattr(oe, "graph_batch", fake)
+    out = oe.outlook_move_email.invoke({"email_id": "m1", "folder": "archive", "mark_read": True}, config=_CFG)
+    assert "[Warning: arrived unread]" in out
+
+
+def test_move_without_mark_read_issues_no_patch(monkeypatch):
+    batches = _record_batch(monkeypatch)
+    oe.outlook_move_email.invoke({"email_id": "m1", "folder": "archive"}, config=_CFG)
+    assert [b["requests"][0]["method"] for b in batches] == ["POST"]
+
+
+def test_move_warns_when_the_mark_before_the_move_failed(monkeypatch):
+    def _fake(user_id, requests, account_id=None, *, mailbox=None, thread_id=None):
+        if requests[0]["method"] == "PATCH":
+            return [
+                {"id": "0", "status": 200, "ok": True, "body": {}, "error": None},
+                {"id": "1", "status": 404, "ok": False, "body": None, "error": "API Error (404): gone"},
+            ]
+        return [{"id": r["id"], "status": 201, "ok": True, "body": {"id": "N" + r["id"]}, "error": None} for r in requests]
+
+    monkeypatch.setattr(og, "graph_batch", _fake)
+    monkeypatch.setattr(oe, "graph_batch", _fake)
+    out = oe.outlook_move_email.invoke({"email_ids": "a,b", "folder": "archive", "mark_read": True}, config=_CFG)
+    assert "[Warning]: 1 message(s) could not be marked read before the move: b" in out

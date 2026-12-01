@@ -50,7 +50,9 @@ or `account_id` (another connected account).
 
 Search runs on an index that lags a few seconds behind new mail, so a
 message that just arrived can be missing from a keyword search. The
-Message-ID lookup has no lag. Use it to confirm one specific message.
+Message-ID lookup has no lag. Use it to confirm one specific message. A
+search that says its limit was reached is not a total: narrow it (a
+`received>=` / `received<=` range in `kql`) before counting anything.
 
 List and search rows carry an `ID:` (one message) and a `Thread:` value (the
 conversation). The thread value is what `outlook_get_conversation` and the
@@ -59,9 +61,11 @@ triage tools call `conversation_id`, and what `outlook_search_emails` calls
 
 ## Read it
 
-`outlook_get_email` returns the message, up to ten per call. A long body is
-cut at 8,000 characters with a marker, so say so when you answer from a cut
-message instead of treating it as complete. Read
+`outlook_get_email` returns the message, up to ten per call. A body over
+8,000 characters (4,000 per message in `outlook_get_conversation`) shows its
+start and a marker giving the true length and a workspace file holding the
+whole body: read that file with `file_read` before answering from, or
+forwarding, a long message. Read
 attachments with `outlook_get_attachments`: it extracts text from
 spreadsheets, documents, PDFs and images within a time limit, and when it
 runs short it says which ones are left, so call it again with `skip=` naming
@@ -102,6 +106,10 @@ send that draft instead of writing a new one.
 of ids, or a whole conversation, up to 50 per call. Read the result: a
 partial success lists the ids that failed.
 
+- To file mail as read, use `outlook_move_email(mark_read=True)`: one call,
+  marked before it moves. A separate `outlook_mark_email` in the same turn
+  runs in parallel and can miss. A moved message gets a new ID, listed in
+  the result.
 - Moving needs a folder that exists. `outlook_list_folders` shows names,
   paths and ids, and any of the three works as a `folder` argument. Creating
   one is `outlook_manage_folder` (`outlook-organize` kit).
@@ -118,18 +126,23 @@ partial success lists the ids that failed.
 To follow a folder over time (new mail, and what a PERSON moved, read,
 flagged or relabelled since you last looked), use `outlook_sync_changes`. The
 first call returns a cursor. Nothing stores it for you: put it in the thread
-notepad or a file, one cursor per folder, and pass it back next time. A
-cursor that Outlook rejects has expired; start again without one.
+notepad or a file, one cursor per folder, and pass the WHOLE string back next
+time, timestamp and `|` included (without them new and changed mail are
+listed together). A cursor that Outlook rejects has expired; start again
+without one.
 
 For "act when a new message arrives", do not poll with this tool: that is the
 `outlook_email` trigger (`trigger-management` kit).
 
 ## When a trigger woke you
 
-- The prompt is whatever the trigger's author wrote. It carries the message
-  only if that template includes it. With an email id and no body, fetch it
-  with `outlook_get_email`; with neither, find it with `outlook_list_emails`.
-  A preview that was cut names the `outlook_get_email` call for the rest.
+- The prompt is whatever the trigger's author wrote (a trigger with no
+  template sends sender, subject, ids and body). It carries the message only
+  if that template includes it. With an email id and no body, fetch it with
+  `outlook_get_email`; with neither, find it with `outlook_list_emails`. A
+  preview that was cut names the `outlook_get_email` call for the rest, and a
+  reply or forward names the `outlook_get_conversation` call for the earlier
+  messages.
 - The message was already tagged as processed before you ran. A prompt
   marked as a retry means an earlier attempt failed part way: check what it
   already did (a draft in Drafts, a reply in Sent Items) before repeating
@@ -139,6 +152,10 @@ For "act when a new message arrives", do not poll with this tool: that is the
 
 ## Traps
 
+- Graph allows four requests at a time per mailbox, and one multi-id read
+  uses all four. A throttled call is retried for you; one that still fails
+  says it did NOT run. That is not an empty result: rerun it on its own
+  before concluding nothing was found.
 - A shared mailbox needs the user to hold access to it in Exchange. A
   permission error on `mailbox=` is that, not a bug: tell the user what is
   missing.

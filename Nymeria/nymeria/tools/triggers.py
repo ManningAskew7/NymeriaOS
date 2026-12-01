@@ -70,7 +70,18 @@ _CONDITION_SHAPE_HINT = (
 _ACTION_TYPES = ("agent_prompt", "notify", "create_todo", "run_workflow")
 
 
-def _action_config_error(action_type: str, action_config: dict) -> Optional[str]:
+def _source_default_prompt(source_type: str) -> str:
+    """The source's own agent-prompt template ("" when it has none)."""
+    if not source_type:
+        return ""
+    from ..triggers.sources import get_source
+
+    return getattr(get_source(source_type), "default_prompt_template", "") or ""
+
+
+def _action_config_error(
+    action_type: str, action_config: dict, source_type: str = ""
+) -> Optional[str]:
     """Why ``action_config`` cannot serve ``action_type``, or None.
 
     One check for create AND update: an update that swaps the action type
@@ -87,6 +98,7 @@ def _action_config_error(action_type: str, action_config: dict) -> Optional[str]
         action_type == "agent_prompt"
         and not action_config.get("prompt_template")
         and not action_config.get("prompt")
+        and not _source_default_prompt(source_type)
     ):
         return "agent_prompt requires 'prompt_template' in action_config."
     if action_type == "notify" and not action_config.get("message_template"):
@@ -140,7 +152,9 @@ def _trigger_create(
             "create_todo": create a TODO item (no LLM call).
             "run_workflow": run a published workflow tool (no LLM call).
         action_config: Action-specific configuration dict.
-            agent_prompt: {"prompt_template": "..."}
+            agent_prompt: {"prompt_template": "..."} (an outlook_email trigger may
+                omit it: its default prompt carries sender, subject, body,
+                email id and conversation id)
             notify: {"message_template": "...", "platform": "auto"}
             create_todo: {"task_template": "...", "scheduled_for": "...",
             "notes_template": "..."}. The TODO is filed on the trigger's
@@ -205,7 +219,7 @@ def _trigger_create(
         return f"[Error]: Invalid source config for '{source_type}': {msg}"
 
     # Validate action config
-    action_error = _action_config_error(action_type, action_config)
+    action_error = _action_config_error(action_type, action_config, source_type)
     if action_error:
         return f"[Error]: {action_error}"
 
@@ -397,7 +411,7 @@ def _trigger_update(
         new_config = action_config if action_config is not None else existing.action.config
         # The create path checks this; an update swapping the action in must
         # too, or the fire falls back to a placeholder (#411 for create_todo).
-        action_error = _action_config_error(new_type, new_config)
+        action_error = _action_config_error(new_type, new_config, existing.source_type)
         if action_error:
             hint = (
                 " action_config replaces the whole stored config, and changing "

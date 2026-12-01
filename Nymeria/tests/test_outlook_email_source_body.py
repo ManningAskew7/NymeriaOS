@@ -192,7 +192,7 @@ def test_a_body_over_the_read_cap_keeps_the_explicit_truncation_marker():
 
     body = events[0]["body"]
     assert body.startswith("word word")
-    assert body.endswith(f"...[truncated {len(huge.strip()) - 8000} chars]")
+    assert f"showing 8000 of {len(huge.strip())} characters" in body
     # The stored body is cut, so its length is not the email's: the preview
     # marker must not pass it off as the full size.
     assert "the full body is more than 8000 chars" in _prompt_preview(events[0])
@@ -482,3 +482,68 @@ def test_a_broken_or_absent_prompt_view_renders_the_plain_event(manager, monkeyp
     prompt, _ = _fire_with_source(manager, monkeypatch, source)
 
     assert prompt == "Mail: plain"
+
+
+# ---------------------------------------------------------------------------
+# A reply or forward points at its conversation (harness report 2026-11-23:
+# a forwarded chain was invisible behind its sender's one-line question)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("subject", ["Fw: Data Analyst", "RE: quote", "FWD: x", "re[2]: y"])
+def test_a_reply_or_forward_names_its_conversation_in_the_prompt(subject):
+    event = {**_long_event(), "subject": subject}
+    view = OutlookEmailSource().prompt_view(event)
+    for key in ("body_preview", "body"):
+        assert 'outlook_get_conversation(conversation_id="conv-1")' in view[key]
+    # The stored event never carries harness wording.
+    assert "outlook_get_conversation" not in event["body_preview"] + event["body"]
+
+
+@pytest.mark.parametrize("subject", ["Daily summary", "Reminder: renew", "Forward planning"])
+def test_a_fresh_email_gets_no_thread_note(subject):
+    event = {**_long_event(), "subject": subject}
+    assert "outlook_get_conversation" not in str(OutlookEmailSource().prompt_view(event))
+
+
+def test_a_body_over_the_read_cap_says_how_to_read_the_rest():
+    huge = "word " * 3000
+    events, _ = _check(
+        [_graph_message(body={"contentType": "text", "content": huge}, preview=_graph_preview(huge))]
+    )
+    body = events[0]["body"]
+    assert f"[Body truncated: showing 8000 of {len(huge.strip())} characters." in body
+    assert f'outlook_get_email(email_id="{EMAIL_ID}")' in body
+    # {body} is cut at this size, so the preview note must not offer it as whole.
+    assert "{body} in a trigger template" not in _prompt_preview(events[0])
+
+
+def test_an_agent_prompt_without_a_template_renders_the_sources_default(manager, monkeypatch):
+    turns = _Turns()
+    monkeypatch.setattr(manager, "_stream_live", turns)
+    trigger = _trigger()
+    trigger.action.config.clear()
+    event = {**_long_event(), "subject": "Fw: Data Analyst"}
+
+    manager.fire_action(trigger, event, object(), "owner")  # type: ignore[arg-type]
+
+    prompt = turns.prompts[0]
+    assert "From: Alex <m@example.com>" in prompt and "Subject: Fw: Data Analyst" in prompt
+    assert f"Email ID: {EMAIL_ID}" in prompt and "Conversation ID: conv-1" in prompt
+    assert "pat@example.com" in prompt  # {body}, not the cut preview
+    assert 'outlook_get_conversation(conversation_id="conv-1")' in prompt
+
+
+def test_an_explicit_template_is_kept_as_given(manager, monkeypatch):
+    turns = _Turns()
+    monkeypatch.setattr(manager, "_stream_live", turns)
+    manager.fire_action(_trigger(), _long_event(), object(), "owner")  # type: ignore[arg-type]
+    assert turns.prompts[0].startswith("Mail: ") and "Conversation ID:" not in turns.prompts[0]
+
+
+def test_the_trigger_tool_accepts_an_outlook_agent_prompt_without_a_template():
+    from nymeria.tools.triggers import _action_config_error
+
+    assert _action_config_error("agent_prompt", {}, "outlook_email") is None
+    assert _action_config_error("agent_prompt", {}, "webhook") is not None
+    assert _action_config_error("agent_prompt", {}) is not None

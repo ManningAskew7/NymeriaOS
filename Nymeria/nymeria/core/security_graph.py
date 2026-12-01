@@ -60,10 +60,12 @@ gives each source of a multi-source pass a fair share of what is left, so one
 backlogged source cannot starve the others of their first page.
 
 ``m365_audit`` (the unified audit log) is asynchronous ACROSS collects: the
-Graph audit log query API runs a job that takes minutes, so one collect
-creates a query (cursor ``q:<id>|<start>|<end>``) and later collects only
-check it until it succeeds, then page its records and move the cursor to
-``t:<end>``. A new query is created only when the next window would add
+Graph audit log query API runs a job that takes minutes (up to an hour seen
+live), so one collect creates a query (cursor ``q:<id>|<start>|<end>|<created>``)
+and later collects only check it until it succeeds, then page its records and
+move the cursor to ``t:<end>``; a query still pending
+:data:`AUDIT_PENDING_MAX_AGE` after its creation counts as failed. A new
+query is created only when the next window would add
 :data:`AUDIT_MIN_INTERVAL` of new time (the API allows about 200 queries a
 day), for the window ``[last_end - AUDIT_OVERLAP, now - AUDIT_LAG]``: the
 overlap re-reads records the log publishes hours late (a record survives a
@@ -78,6 +80,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
+import json
 import logging
 import re
 import threading
@@ -85,13 +89,16 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 from urllib.parse import quote, urlsplit
+
+import httpx
 
 from .security_events import (
     PRIORITY_HIGH,
     PRIORITY_NORMAL,
     SecurityEvent,
+    and_list,
     flatten,
     parse_time,
     utcnow,
@@ -103,9 +110,11 @@ logger = logging.getLogger(__name__)
 
 GRAPH_ROOT = "https://graph.microsoft.com"
 GRAPH_V1 = GRAPH_ROOT + "/v1.0"
-#: The beta endpoint is read ONLY for sign-in event types (non-interactive
-#: and service principal sign-ins): v1.0 ``signIns`` has no ``signInEventTypes``
-#: and lists interactive sign-ins only (checked live 2026-11-20).
+#: The beta endpoint is read ONLY for sign-ins: v1.0 ``signIns`` has no
+#: ``signInEventTypes`` (so lists interactive sign-ins only) and no
+#: authentication detail (checked live 2026-11-20 and 2026-12-01). The bot's
+#: default interactive source stays on v1.0; the analyst lookup and the
+#: non-interactive and service principal sources read beta.
 GRAPH_BETA = GRAPH_ROOT + "/beta"
 LOGIN_ROOT = "https://login.microsoftonline.com"
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
@@ -163,6 +172,17 @@ AUDIT_MIN_INTERVAL = timedelta(minutes=30)
 #: After a failed or vanished query, wait this long before asking again for
 #: the same window (a persistent failure must not burn the quota).
 AUDIT_RETRY_BACKOFF = timedelta(minutes=30)
+#: A query still ``notStarted``/``running`` this long after it was created is
+#: treated as failed (same backoff and window retry): a job Graph never
+#: finishes would otherwise stall the stream for good with a healthy status.
+#: The longest job seen live took about 55 minutes (2026-11-27).
+AUDIT_PENDING_MAX_AGE = timedelta(hours=2)
+#: ``security_audit_search`` warns when a query's window ends within this
+#: much of the query's creation: the audit log publishes Exchange and
+#: SharePoint records 60 to 90 minutes late, so those records were likely
+#: not ingested when the job ran (a job runs once; re-fetching its records
+#: never adds any).
+AUDIT_INGESTION_LAG = timedelta(minutes=90)
 AUDIT_STATUS_PENDING = ("notStarted", "running")
 AUDIT_STATUS_SUCCEEDED = "succeeded"
 #: The unified audit log operations the bot collects: mailbox rules and
@@ -184,11 +204,51 @@ AUDIT_OPERATIONS: tuple[str, ...] = (
 _AUDIT_ALWAYS_HIGH = frozenset(
     {"add-mailboxpermission", "add-recipientpermission", "new-transportrule", "set-transportrule"}
 )
-#: Operations high only when a parameter forwards, redirects or deletes
-#: (an inbox rule that merely files mail, or a Set-Mailbox that renames, is
-#: routine).
+#: Operations high only when an ACTION parameter forwards, redirects, deletes
+#: or hides mail (an inbox rule that merely files mail, or a Set-Mailbox that
+#: renames, is routine). Matched by exact parameter NAME with a set value:
+#: Outlook sends ``AlwaysDeleteOutlookRulesBlob=False`` with every rule and
+#: ``SCLDeleteEnabled=False`` rides every Set-Mailbox, so the earlier
+#: substring scan of the names marked every rule high (2026-11-23 reports).
 _AUDIT_RULE_OPERATIONS = frozenset({"new-inboxrule", "set-inboxrule", "updateinboxrules", "set-mailbox"})
-_AUDIT_RULE_MARKERS = ("forward", "redirect", "delete")
+_RULE_FORWARD_PARAMS = frozenset(
+    {"forwardto", "forwardasattachmentto", "forwardingsmtpaddress", "forwardingaddress", "delivertomailboxandforward"}
+)
+_RULE_REDIRECT_PARAMS = frozenset({"redirectto"})
+_RULE_DELETE_PARAMS = frozenset({"deletemessage", "softdeletemessage", "permanentdelete"})
+#: The remaining action parameters of a rule, rendered with the three sets
+#: above in ``detail["actions"]`` so a line shows what the rule DOES even
+#: when its long ``params`` value is cut at the render cap. ``RuleActions``
+#: is the Outlook client shape (``UpdateInboxRules``): the actions as one
+#: JSON value.
+_RULE_ACTION_PARAMS = _RULE_FORWARD_PARAMS | _RULE_REDIRECT_PARAMS | _RULE_DELETE_PARAMS | frozenset(
+    {
+        "movetofolder",
+        "copytofolder",
+        "markasread",
+        "markimportance",
+        "flagmessage",
+        "applycategory",
+        "stopprocessingrules",
+        "sendtextmessagenotificationto",
+        "ruleactions",
+    }
+)
+#: Folders a rule files mail into to hide it (the business email compromise
+#: pattern: move it where nobody looks, often marked read too), matched
+#: WHOLE on the last path segment of the folder value, case-insensitively,
+#: so "Archived Projects" or "Release Notes" never count. Filing into
+#: Deleted Items is a delete, not a hide (owner decision 2026-12-01).
+_HIDING_FOLDERS = frozenset(
+    {"rss feeds", "rss subscriptions", "archive", "conversation history", "junk email", "junk e-mail", "notes", "sync issues"}
+)
+_DELETING_FOLDERS = frozenset({"deleted items"})
+#: Parameter values that mean "not set": a cleared forward, a false switch.
+_UNSET_VALUES = frozenset({"", "false", "$false", "$null", "null", "{}", "()", "[]"})
+#: A JSON string literal (the folder names and action types inside a
+#: ``RuleActions`` value, read without trusting the value to be valid JSON).
+_JSON_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_RULE_LABEL_ORDER = ("forwards", "redirects", "deletes", "hides")
 
 INCIDENT_PERMISSION = "SecurityIncident.Read.All"
 HUNTING_PERMISSION = "ThreatHunting.Read.All"
@@ -227,6 +287,7 @@ _INCIDENT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _QUERY_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 #: A user key for ``/users/{key}``: an object id or a UPN (guests carry ``#EXT#``).
 _USER_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+#@'-]{0,254}$")
+_GUID_RE = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 _PEM_KEY_RE = re.compile(
     r"-----BEGIN (?:RSA |ENCRYPTED )?PRIVATE KEY-----.+?-----END (?:RSA |ENCRYPTED )?PRIVATE KEY-----",
     re.S,
@@ -310,6 +371,20 @@ class GraphError(Exception):
         self.detail = detail
         self.retry_after = retry_after
         self.http_status = http_status
+
+
+class GraphTransportError(GraphError):
+    """A Graph request that got no answer (timeout, reset, refused connection).
+
+    ``reached`` is False for a connect-phase failure (the request never left
+    for Graph) and True otherwise, when Graph may still have ACTED on it:
+    :func:`create_audit_query` then looks for the query it may have created
+    rather than leaving it orphaned.
+    """
+
+    def __init__(self, status: str, detail: str, *, reached: bool = True, **kwargs: Any) -> None:
+        super().__init__(status, detail, **kwargs)
+        self.reached = reached
 
 
 # ── Token mint ─────────────────────────────────────────────────────────────
@@ -618,7 +693,11 @@ class GraphClient:
             except GraphError:
                 raise
             except Exception as exc:
-                raise GraphError(STATUS_ERROR, f"Graph request failed: {type(exc).__name__}: {flatten(exc, 200)}") from exc
+                raise GraphTransportError(
+                    STATUS_ERROR,
+                    f"Graph request failed: {type(exc).__name__}: {flatten(exc, 200)}",
+                    reached=not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)),
+                ) from exc
             status_code = int(getattr(response, "status_code", 0) or 0)
             if status_code in (200, 201):
                 payload = _json(response)
@@ -744,9 +823,51 @@ def odata_quote(value: str) -> str:
 # ── Normalisers ────────────────────────────────────────────────────────────
 
 _RISKY = {"medium", "high"}
-#: beta ``signInEventTypes`` values; the first present (in this order) is the
-#: event's ``signin_type``. v1.0 records carry no types (interactive only).
-_SIGNIN_TYPES = ("servicePrincipal", "managedIdentity", "nonInteractiveUser", "interactiveUser")
+#: The analyst-facing sign-in type names and the beta ``signInEventTypes``
+#: value each selects, in the order a filter clause lists them.
+SIGNIN_TYPES: dict[str, str] = {
+    "interactive": "interactiveUser",
+    "non_interactive": "nonInteractiveUser",
+    "service_principal": "servicePrincipal",
+    "managed_identity": "managedIdentity",
+}
+#: Precedence when reading a record's ``signInEventTypes`` (the first present
+#: is the event's ``signin_type``): the workload kinds before the user kinds,
+#: the reverse of the filter order. v1.0 records carry no types.
+_SIGNIN_TYPES = tuple(reversed(SIGNIN_TYPES.values()))
+_AUTH_REQUIREMENTS = {"multifactorauthentication": "mfa", "singlefactorauthentication": "single"}
+
+
+def _auth_text(record: dict[str, Any]) -> str:
+    """``mfa: Password + Passkey (device-bound)``: the requirement Entra
+    applied and the methods whose step SUCCEEDED (deduped, in order), from a
+    beta record's ``authenticationRequirement`` and ``authenticationDetails``
+    (v1.0 records carry neither, checked live 2026-12-01)."""
+    details = record.get("authenticationDetails")
+    steps = [d for d in details if isinstance(d, dict)] if isinstance(details, list) else []
+    methods = list(
+        dict.fromkeys(
+            _s(step.get("authenticationMethod"))
+            for step in steps
+            if step.get("succeeded") is True and _s(step.get("authenticationMethod"))
+        )
+    )
+    requirement = _s(record.get("authenticationRequirement")).lower()
+    requirement = _AUTH_REQUIREMENTS.get(requirement, requirement)
+    if requirement and methods:
+        return f"{requirement}: " + " + ".join(methods)
+    return requirement or " + ".join(methods)
+
+
+def _device_text(device: dict[str, Any]) -> str:
+    """``managed compliant``, ``unmanaged``, ...: the Entra device flags in
+    one detail key (the bot's ``_tag_device`` reads these words)."""
+    words = []
+    if isinstance(device.get("isManaged"), bool):
+        words.append("managed" if device["isManaged"] else "unmanaged")
+    if isinstance(device.get("isCompliant"), bool):
+        words.append("compliant" if device["isCompliant"] else "noncompliant")
+    return " ".join(words)
 
 
 def normalize_signin(record: dict[str, Any]) -> SecurityEvent:
@@ -755,8 +876,9 @@ def normalize_signin(record: dict[str, Any]) -> SecurityEvent:
     Detail contract with the bot: ``signin_type`` is present only for a beta
     record (``interactiveUser``, ``nonInteractiveUser``, ``servicePrincipal``
     or ``managedIdentity``), ``error_code`` is always present as a string
-    (``"0"`` on success) and ``country`` is the sign-in location. The
-    SecurityEvent detail keeps 12 keys, so every key here counts.
+    (``"0"`` on success), ``country`` is the sign-in location and ``device``
+    holds the managed/compliant words. The SecurityEvent detail keeps 12
+    keys and this dict has exactly 12, so a new key must replace one.
     """
     status = record.get("status") if isinstance(record.get("status"), dict) else {}
     device = record.get("deviceDetail") if isinstance(record.get("deviceDetail"), dict) else {}
@@ -788,11 +910,11 @@ def normalize_signin(record: dict[str, Any]) -> SecurityEvent:
         "app": app,
         "resource": resource,
         "client_app": _s(record.get("clientAppUsed")),
-        "device_managed": _bool_text(device.get("isManaged")),
-        "device_compliant": _bool_text(device.get("isCompliant")),
+        "device": _device_text(device),
         "os": _s(device.get("operatingSystem")),
         "risk": risk if risk and risk not in {"none", "hidden"} else "",
         "ca": _s(record.get("conditionalAccessStatus")),
+        "auth": _auth_text(record),
     }
     verb = "succeeded" if success else "failed"
     if workload:
@@ -840,7 +962,82 @@ def _audit_is_high(activity: str) -> bool:
     return a in {"add user", "delete user", "hard delete user"}
 
 
+#: Activities whose modified-property VALUES go on the event line
+#: (``changes=``): what was consented to, which app role, which credential,
+#: what a policy now says. Other activities keep the property names only
+#: (``changed=``); the analyst tool's ``detail="full"`` prints every value.
+_AUDIT_VALUE_ACTIVITIES = (
+    "consent to application",
+    "permission grant",
+    "permissiongrant",
+    "app role assignment",
+    "update service principal",
+    "update application",
+    "service principal credentials",
+    "certificates and secrets",
+    "conditional access policy",
+    "named location",
+)
+_CHANGE_VALUE_CAP = 80
+
+
+def _audit_shows_values(activity: str) -> bool:
+    a = activity.lower()
+    return any(marker in a for marker in _AUDIT_VALUE_ACTIVITIES)
+
+
+def _json_text(raw: Any) -> str:
+    """A ``modifiedProperties`` value as plain text. Graph encodes each value
+    as JSON inside a string (``"\\"Enabled\\""``, ``"[\\"a\\",\\"b\\"]"``): a
+    string decodes to itself, a list to its items, anything else stays
+    compact JSON; text that is not JSON is kept as is."""
+    if raw is None:
+        return ""
+    text = str(raw)
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return ", ".join(v if isinstance(v, str) else json.dumps(v, separators=(",", ":")) for v in value)
+    return json.dumps(value, separators=(",", ":"))
+
+
+def directory_audit_changes(record: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Every ``(property, old, new)`` across a directory audit's targets, in
+    order, values decoded by :func:`_json_text` (uncapped: callers cap)."""
+    changes: list[tuple[str, str, str]] = []
+    for target in record.get("targetResources") or []:
+        if not isinstance(target, dict):
+            continue
+        for prop in target.get("modifiedProperties") or []:
+            if isinstance(prop, dict) and _s(prop.get("displayName")):
+                changes.append((_s(prop.get("displayName")), _json_text(prop.get("oldValue")), _json_text(prop.get("newValue"))))
+    return changes
+
+
+def change_text(name: str, old: str, new: str, cap: int) -> str:
+    """``Name: new`` (added), ``Name: old -> new`` (changed) or
+    ``Name: old -> (removed)``, each value flattened to ``cap``."""
+    old, new = flatten(old, cap), flatten(new, cap)
+    if old and old != new:
+        return f"{flatten(name, 80)}: {old} -> {new or '(removed)'}"
+    return f"{flatten(name, 80)}: {new}"
+
+
+def _target_name(target: dict[str, Any]) -> str:
+    return _s(target.get("userPrincipalName")) or _s(target.get("displayName")) or _s(target.get("id"))
+
+
 def normalize_directory_audit(record: dict[str, Any]) -> SecurityEvent:
+    """A directory audit. ``target`` is the FIRST target (the summary's "on
+    X"); when there are several, ``detail["targets"]`` names them all, since
+    the second target is often the one that matters (the user an app role
+    was granted to)."""
     initiated = record.get("initiatedBy") if isinstance(record.get("initiatedBy"), dict) else {}
     user = initiated.get("user") if isinstance(initiated.get("user"), dict) else {}
     app = initiated.get("app") if isinstance(initiated.get("app"), dict) else {}
@@ -849,14 +1046,14 @@ def normalize_directory_audit(record: dict[str, Any]) -> SecurityEvent:
         actor = "app:" + (_s(app.get("displayName")) or _s(app.get("servicePrincipalName")) or _s(app.get("appId")))
     targets = [t for t in (record.get("targetResources") or []) if isinstance(t, dict)]
     first = targets[0] if targets else {}
-    target = _s(first.get("userPrincipalName")) or _s(first.get("displayName")) or _s(first.get("id"))
+    target = _target_name(first)
     if len(targets) > 1:
         target += f" (+{len(targets) - 1} more)"
-    changed: list[str] = []
-    for t in targets:
-        for prop in t.get("modifiedProperties") or []:
-            if isinstance(prop, dict) and _s(prop.get("displayName")):
-                changed.append(_s(prop.get("displayName")))
+    names = list(dict.fromkeys(name for name in map(_target_name, targets) if name))
+    all_targets = ""
+    if len(targets) > 1:
+        all_targets = ", ".join(names[:8]) + (f" (+{len(names) - 8} more)" if len(names) > 8 else "")
+    changes = directory_audit_changes(record)
     activity = _s(record.get("activityDisplayName"))
     category = _s(record.get("category"))
     result = _s(record.get("result"))
@@ -866,8 +1063,14 @@ def normalize_directory_audit(record: dict[str, Any]) -> SecurityEvent:
         "result": result,
         "reason": _s(record.get("resultReason")),
         "target_type": _s(first.get("type")),
+        "targets": all_targets,
         "service": _s(record.get("loggedByService")),
-        "changed": ", ".join(dict.fromkeys(changed))[:300],
+        "changed": ", ".join(dict.fromkeys(name for name, _, _ in changes))[:300],
+        "changes": (
+            "; ".join(change_text(name, old, new, _CHANGE_VALUE_CAP) for name, old, new in changes)[:500]
+            if _audit_shows_values(activity)
+            else ""
+        ),
         "actor_app": _s(app.get("displayName")) if user else "",
     }
     summary = f"{activity or 'Directory change'} by {actor or 'unknown'}"
@@ -1002,31 +1205,91 @@ def normalize_incident(record: dict[str, Any]) -> SecurityEvent:
 
 def _audit_pairs(audit: dict[str, Any], key: str) -> list[tuple[str, str]]:
     """``[(Name, Value)]`` from an audit record's ``Parameters`` or
-    ``OperationProperties`` list (the Exchange admin and inbox-rule shapes)."""
+    ``OperationProperties`` list (the Exchange admin and inbox-rule shapes),
+    values RAW: :func:`_rule_labels` classifies on the whole value (a display
+    cut once hid a ForwardToRecipients behind a long folder id); the caller
+    caps them for display."""
     pairs: list[tuple[str, str]] = []
     for item in audit.get(key) or []:
         if isinstance(item, dict):
             name = _s(item.get("Name"))
             if name:
-                pairs.append((name, flatten(item.get("Value"), 200)))
+                value = item.get("Value")
+                pairs.append((name, "" if value is None else str(value)))
     return pairs
 
 
-def _ual_is_high(operation: str, pairs: list[tuple[str, str]]) -> bool:
-    op = operation.lower()
-    if op in _AUDIT_ALWAYS_HIGH:
-        return True
-    if op not in _AUDIT_RULE_OPERATIONS:
-        return False
-    # Parameter NAMES carry the intent (ForwardTo, RedirectTo, DeleteMessage,
-    # ForwardingSmtpAddress, DeliverToMailboxAndForward); the Outlook client
-    # shape (UpdateInboxRules) puts the actions in the RuleActions VALUE.
-    # Values are otherwise not scanned, so a rule that files mail into
-    # "Deleted Items" stays routine.
-    text = " ".join(name for name, _ in pairs)
-    text += " " + " ".join(value for name, value in pairs if name.lower() == "ruleactions")
-    text = text.lower()
-    return any(marker in text for marker in _AUDIT_RULE_MARKERS)
+def _modified_property_pairs(audit: dict[str, Any]) -> list[tuple[str, str]]:
+    """``[(Name, Value)]`` for an AzureActiveDirectory record, which keeps its
+    data in ``ModifiedProperties`` (``Name``, ``NewValue``, ``OldValue``) and
+    the ``additionalDetails`` JSON inside ``ExtendedProperties`` rather than
+    in ``Parameters`` (checked live 2026-12-01)."""
+    pairs: list[tuple[str, str]] = []
+    for item in audit.get("ModifiedProperties") or []:
+        if isinstance(item, dict) and _s(item.get("Name")):
+            new, old = flatten(item.get("NewValue"), 200), flatten(item.get("OldValue"), 200)
+            value = f"{new} (was {old})" if old.lower() not in _UNSET_VALUES and old != new else new
+            pairs.append((_s(item.get("Name")), value))
+    for item in audit.get("ExtendedProperties") or []:
+        if isinstance(item, dict) and _s(item.get("Name")) == "additionalDetails":
+            try:
+                details = json.loads(str(item.get("Value") or ""))
+            except ValueError:
+                details = None
+            if isinstance(details, dict):
+                pairs.extend((str(k), flatten(v, 200)) for k, v in details.items() if _s(k))
+    return pairs
+
+
+def _aad_target(audit: dict[str, Any], named: dict[str, str]) -> str:
+    """The user an AzureActiveDirectory record acted on: ``User.UPN`` from its
+    modified properties, else a UPN-shaped ``Target[]`` id, else the first."""
+    if named.get("user.upn"):
+        return named["user.upn"]
+    ids = [_s(t.get("ID")) for t in (audit.get("Target") or []) if isinstance(t, dict) and _s(t.get("ID"))]
+    return next((i for i in ids if "@" in i), ids[0] if ids else "")
+
+
+def _folder_leaf(value: str) -> str:
+    """``rss feeds`` from ``user@x:\\Inbox\\RSS Feeds`` (a MoveToFolder value)."""
+    return re.split(r"[\\/:]", value)[-1].strip().lower()
+
+
+def _rule_labels(operation: str, pairs: list[tuple[str, str]]) -> list[str]:
+    """What a mailbox-rule operation does to mail, from its ACTION parameters
+    (RAW values): ``forwards``, ``redirects``, ``deletes`` (a delete action,
+    or filing into Deleted Items) and ``hides`` (filing into a folder nobody
+    reads, such as RSS Feeds or Archive; marking read is not required).
+    Empty for a rule that merely files elsewhere, flags or categorises, and
+    for every other operation."""
+    if operation.lower() not in _AUDIT_RULE_OPERATIONS:
+        return []
+    named = {name.lower(): value for name, value in pairs}
+    found: set[str] = set()
+    for name, value in named.items():
+        if value.strip().lower() in _UNSET_VALUES:
+            continue
+        if name in _RULE_FORWARD_PARAMS:
+            found.add("forwards")
+        elif name in _RULE_REDIRECT_PARAMS:
+            found.add("redirects")
+        elif name in _RULE_DELETE_PARAMS:
+            found.add("deletes")
+    # Folder names: the MoveToFolder value (PowerShell shape) and every string
+    # literal of the RuleActions JSON (the Outlook client shape, which carries
+    # the actions as that one value), each compared WHOLE on its last path
+    # segment, so "Archived Projects" or "Release Notes" never match.
+    actions = named.get("ruleactions", "")
+    folders = {_folder_leaf(named.get("movetofolder", ""))} | {_folder_leaf(s) for s in _JSON_STRING_RE.findall(actions)}
+    if folders & _HIDING_FOLDERS:
+        found.add("hides")
+    if folders & _DELETING_FOLDERS:
+        found.add("deletes")
+    lowered = actions.lower()
+    for marker, label in (("forward", "forwards"), ("redirect", "redirects"), ("delete", "deletes")):
+        if marker in lowered:
+            found.add(label)
+    return [label for label in _RULE_LABEL_ORDER if label in found]
 
 
 def normalize_audit_record(record: dict[str, Any]) -> SecurityEvent:
@@ -1034,7 +1297,8 @@ def normalize_audit_record(record: dict[str, Any]) -> SecurityEvent:
     level plus the service's own ``auditData`` (Management Activity schema,
     checked live 2026-11-20: Exchange carries ``ClientIPAddress`` and
     ``Parameters``, SharePoint ``ClientIP``, ``ObjectId`` and
-    ``SourceFileName``)."""
+    ``SourceFileName``; AzureActiveDirectory ``ModifiedProperties``). The
+    detail dict has exactly the 12 keys SecurityEvent keeps."""
     audit = record.get("auditData") if isinstance(record.get("auditData"), dict) else {}
     operation = _s(record.get("operation")) or _s(audit.get("Operation"))
     actor = _s(record.get("userPrincipalName")) or _s(audit.get("UserId")) or _s(audit.get("MailboxOwnerUPN"))
@@ -1044,21 +1308,28 @@ def normalize_audit_record(record: dict[str, Any]) -> SecurityEvent:
         or _s(audit.get("ClientIPAddress"))
         or _s(audit.get("ActorIpAddress"))
     )
-    pairs = _audit_pairs(audit, "Parameters") + _audit_pairs(audit, "OperationProperties")
+    raw_pairs = _audit_pairs(audit, "Parameters") + _audit_pairs(audit, "OperationProperties")
+    pairs = [(name, flatten(value, 200)) for name, value in raw_pairs]
+    if not pairs:
+        raw_pairs = pairs = _modified_property_pairs(audit)
     named = {name.lower(): value for name, value in pairs}
     obj = _s(record.get("objectId")) or _s(audit.get("ObjectId"))
     target = (
         _s(audit.get("TargetUserOrGroupName"))
         or named.get("name", "")
         or _s(audit.get("SourceFileName"))
+        or _aad_target(audit, named)
         or obj
     )
-    high = _ual_is_high(operation, pairs)
+    labels = _rule_labels(operation, raw_pairs)
+    high = operation.lower() in _AUDIT_ALWAYS_HIGH or bool(labels)
+    rule = operation.lower() in _AUDIT_RULE_OPERATIONS
     detail = {
         "operation": operation,
         "service": _s(record.get("service")) or _s(audit.get("Workload")),
         "record_type": _s(record.get("auditLogRecordType")),
         "result": _s(audit.get("ResultStatus")),
+        "actions": "; ".join(f"{name}={value}" for name, value in pairs if name.lower() in _RULE_ACTION_PARAMS)[:300] if rule else "",
         "params": "; ".join(f"{name}={value}" for name, value in pairs)[:300],
         "target_type": _s(audit.get("TargetUserOrGroupType")),
         "object": obj,
@@ -1070,8 +1341,8 @@ def normalize_audit_record(record: dict[str, Any]) -> SecurityEvent:
     summary = f"M365 audit {operation or 'event'} by {actor or 'unknown'}"
     if target:
         summary += f" on {target}"
-    if high and operation.lower() in _AUDIT_RULE_OPERATIONS:
-        summary += " (forwards, redirects or deletes mail)"
+    if labels:
+        summary += f" ({and_list(labels)} mail)"
     kind = re.sub(r"[^a-z0-9]+", "_", operation.lower()).strip("_") or "audit"
     return SecurityEvent(
         source=M365_AUDIT_SOURCE,
@@ -1421,6 +1692,16 @@ def _check_query_id(query_id: str) -> str:
     return query_id
 
 
+_AUDIT_QUERIES_PATH = "/v1.0/security/auditLog/queries"
+#: Pages of the queries list searched for a lost query's marker (the list
+#: documents no order, filter or page size; the tenant holds some hundreds).
+_AUDIT_RECOVERY_PAGE_CAP = 20
+#: The creation stamp :func:`create_audit_query` writes into a query's
+#: display name (Graph keeps no creation time on the object), read back by
+#: ``security_audit_search`` for its ingestion-lag warning.
+AUDIT_CREATED_RE = re.compile(r"created (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
+
+
 def create_audit_query(
     client: GraphClient,
     *,
@@ -1429,16 +1710,33 @@ def create_audit_query(
     operations: tuple[str, ...] | list[str] = (),
     user: str = "",
     name: str = "nymeria security",
+    created: Optional[datetime] = None,
+    nonce: str = "",
 ) -> str:
     """Start an audit log query; returns its id. Raises :class:`GraphError`.
 
     Request body field names checked live 2026-11-20 (``filterStartDateTime``,
     ``filterEndDateTime``, ``operationFilters``, ``userPrincipalNameFilters``;
     the response echoes them with ``status`` ``notStarted``).
+
+    The display name is ``<name> created <iso> nonce <hex>``: ``created``
+    stamps the creation time (:data:`AUDIT_CREATED_RE`), ``nonce`` is a
+    per-call marker. When the POST reached Graph but got no answer (a
+    timeout), the queries list is searched for the nonce, so a query Graph
+    did create is used rather than orphaned (it spends a unit of the daily
+    quota either way); when none is found the error says the outcome is
+    unknown, and whether the list was fully read. A connect-phase failure
+    (the request never left) and a call without a nonce propagate as is.
     """
+    display = flatten(name, 80)
+    if created is not None:
+        display += f" created {_graph_time(created)}"
+    marker = f"nonce {nonce.strip()}" if nonce.strip() else ""
+    if marker:
+        display += f" {marker}"
     body: dict[str, Any] = {
         "@odata.type": "#microsoft.graph.security.auditLogQuery",
-        "displayName": flatten(name, 120),
+        "displayName": display,
         "filterStartDateTime": _graph_time(since),
         "filterEndDateTime": _graph_time(until, ceil=True),
     }
@@ -1447,28 +1745,77 @@ def create_audit_query(
         body["operationFilters"] = ops
     if user.strip():
         body["userPrincipalNameFilters"] = [user.strip()]
-    payload = client.post("/v1.0/security/auditLog/queries", body, permission=AUDIT_PERMISSION)
+    try:
+        payload = client.post(_AUDIT_QUERIES_PATH, body, permission=AUDIT_PERMISSION)
+    except GraphTransportError as exc:
+        if not marker or not exc.reached:
+            raise
+        try:
+            recovered, cut = find_audit_query(client, marker)
+        except GraphError as listing:
+            recovered, cut = "", False
+            looked = f"listing the queries to look for it failed too ({flatten(listing.detail, 120)})"
+        else:
+            if recovered:
+                return recovered
+            looked = (
+                "the query list could only be partly read before the time budget or page cap ran out, and the part "
+                "read carried no query with this call's marker"
+                if cut
+                else "no listed query carried this call's marker"
+            )
+        raise GraphError(
+            STATUS_ERROR,
+            f"the audit query request got no answer ({flatten(exc.detail, 120)}) and {looked}; whether Graph "
+            "created it is unknown, so a retry may spend a second query of the daily quota",
+        ) from exc
     query_id = _s(payload.get("id"))
     if not _QUERY_ID_RE.match(query_id):
         raise GraphError(STATUS_ERROR, "Graph created the audit query without a usable id")
     return query_id
 
 
-def audit_query_status(client: GraphClient, query_id: str) -> str:
-    """``notStarted``, ``running``, ``succeeded``, ``failed`` or ``cancelled``."""
+def find_audit_query(
+    client: GraphClient, marker: str, *, page_cap: int = _AUDIT_RECOVERY_PAGE_CAP
+) -> tuple[str, bool]:
+    """``(id, cut)``: the first listed query whose display name carries
+    ``marker`` (``""`` when none), and whether the page cap or the time
+    budget stopped the listing short. Raises :class:`GraphError` when the
+    list cannot be read at all."""
+    queries, cut = client.pages(_AUDIT_QUERIES_PATH, {}, permission=AUDIT_PERMISSION, page_cap=page_cap)
+    for query in queries:
+        query_id = _s(query.get("id"))
+        if marker in _s(query.get("displayName")) and _QUERY_ID_RE.match(query_id):
+            return query_id, cut
+    return "", cut
+
+
+def audit_query(client: GraphClient, query_id: str) -> dict[str, Any]:
+    """The query object: ``status`` (``notStarted``, ``running``,
+    ``succeeded``, ``failed`` or ``cancelled``), ``displayName``, the
+    ``filterStartDateTime``/``filterEndDateTime`` window and, once run,
+    ``approximateReturnedRecordCount`` and ``isRecordCountLimitExceeded``
+    (keys checked live 2026-12-01; there is no creation time)."""
     query_id = _check_query_id(query_id)
-    payload = client.get(f"/v1.0/security/auditLog/queries/{quote(query_id, safe='')}", permission=AUDIT_PERMISSION)
-    return _s(payload.get("status")) or "unknown"
+    return client.get(f"{_AUDIT_QUERIES_PATH}/{quote(query_id, safe='')}", permission=AUDIT_PERMISSION)
 
 
-def wait_audit_query(client: GraphClient, query_id: str, *, max_wait_seconds: float, poll_seconds: float = 5.0) -> str:
+def audit_query_status(client: GraphClient, query_id: str) -> str:
+    """The query's ``status``, ``unknown`` when Graph sends none."""
+    return _s(audit_query(client, query_id).get("status")) or "unknown"
+
+
+def wait_audit_query(
+    client: GraphClient, query_id: str, *, max_wait_seconds: float, poll_seconds: float = 5.0
+) -> dict[str, Any]:
     """Poll the query until it leaves ``notStarted``/``running`` or
-    ``max_wait_seconds`` pass; returns the last status seen."""
+    ``max_wait_seconds`` pass; returns the last query object seen."""
     deadline = client._clock() + max_wait_seconds
     while True:
-        status = audit_query_status(client, query_id)
+        query = audit_query(client, query_id)
+        status = _s(query.get("status")) or "unknown"
         if status not in AUDIT_STATUS_PENDING or client._clock() + poll_seconds > deadline:
-            return status
+            return query
         client._sleep(poll_seconds)
 
 
@@ -1489,17 +1836,21 @@ def audit_query_records(
 @dataclass(frozen=True)
 class _AuditCursor:
     """``t:<last_end>[|<not_before>]`` (nothing pending; ``not_before`` is a
-    retry backoff after a failed query) or ``q:<id>|<start>|<end>``."""
+    retry backoff after a failed query) or ``q:<id>|<start>|<end>|<created>``
+    (``created`` is when the query was made, for the pending age limit; a
+    cursor written before it existed is stamped at the next collect)."""
 
     last_end: Optional[datetime] = None
     query_id: str = ""
     start: Optional[datetime] = None
     end: Optional[datetime] = None
     not_before: Optional[datetime] = None
+    created: Optional[datetime] = None
 
     def encode(self) -> str:
         if self.query_id and self.start and self.end:
-            return f"q:{self.query_id}|{_iso(self.start)}|{_iso(self.end)}"
+            created = f"|{_iso(self.created)}" if self.created else ""
+            return f"q:{self.query_id}|{_iso(self.start)}|{_iso(self.end)}{created}"
         if not self.last_end:
             return ""
         backoff = f"|{_iso(self.not_before)}" if self.not_before else ""
@@ -1519,10 +1870,11 @@ def _parse_audit_cursor(raw: Optional[str]) -> tuple[_AuditCursor, str]:
             return _AuditCursor(last_end=end, not_before=not_before), ""
     elif text.startswith("q:"):
         parts = text[2:].split("|")
-        if len(parts) == 3 and _QUERY_ID_RE.match(parts[0]):
+        if len(parts) in (3, 4) and _QUERY_ID_RE.match(parts[0]):
             start, end = parse_time(parts[1]), parse_time(parts[2])
-            if start is not None and end is not None and start < end:
-                return _AuditCursor(query_id=parts[0], start=start, end=end), ""
+            created = parse_time(parts[3]) if len(parts) == 4 else None
+            if start is not None and end is not None and start < end and (len(parts) == 3 or created is not None):
+                return _AuditCursor(query_id=parts[0], start=start, end=end, created=created), ""
     return _AuditCursor(), "the cursor was unreadable, so the default lookback was used; "
 
 
@@ -1556,8 +1908,22 @@ def _collect_m365_audit(
                 )
             return CollectResult(source, exc.status, exc.detail, cursor=cursor, retry_after_seconds=exc.retry_after)
         if status in AUDIT_STATUS_PENDING:
+            created = state.created or now
+            if now - created > AUDIT_PENDING_MAX_AGE:
+                hours = int(AUDIT_PENDING_MAX_AGE.total_seconds() // 3600)
+                return CollectResult(
+                    source,
+                    STATUS_ERROR,
+                    f"audit query {state.query_id} has been {status} since {_graph_time(created)}, past the {hours} h "
+                    f"limit; treated as failed, its window ({window_text}) is queried again after "
+                    f"{_graph_time(now + AUDIT_RETRY_BACKOFF)}",
+                    cursor=retry_cursor,
+                )
             return CollectResult(
-                source, STATUS_OK, f"audit query {state.query_id} is {status} ({window_text}); records follow when it succeeds", cursor=cursor
+                source,
+                STATUS_OK,
+                f"audit query {state.query_id} is {status} ({window_text}); records follow when it succeeds",
+                cursor=_AuditCursor(query_id=state.query_id, start=state.start, end=state.end, created=created).encode(),
             )
         if status != AUDIT_STATUS_SUCCEEDED:
             return CollectResult(
@@ -1628,13 +1994,15 @@ def _collect_m365_audit(
         until=window_end,
         operations=AUDIT_OPERATIONS,
         name=f"nymeria security bot {_graph_time(window_start)} to {_graph_time(window_end)}",
+        created=now,
+        nonce=uuid.uuid4().hex[:12],
     )
     return CollectResult(
         source,
         STATUS_OK,
         note + f"audit query {query_id} created for {_graph_time(window_start)} to {_graph_time(window_end)}; "
-        "records follow once it succeeds (usually two to three minutes)",
-        cursor=_AuditCursor(query_id=query_id, start=window_start, end=window_end).encode(),
+        "records follow once it succeeds (usually minutes, up to an hour)",
+        cursor=_AuditCursor(query_id=query_id, start=window_start, end=window_end, created=now).encode(),
     )
 
 
@@ -1726,6 +2094,34 @@ def _window_filter(time_field: str, since: datetime, until: datetime) -> str:
     return f"{time_field} ge {_graph_time(since)} and {time_field} le {_graph_time(until, ceil=True)}"
 
 
+def parse_signin_types(text: str, *, include_non_interactive: bool = False) -> list[str]:
+    """The :data:`SIGNIN_TYPES` keys a comma list names, in filter order;
+    ``interactive`` alone when it names none. ``include_non_interactive`` adds
+    ``non_interactive`` (the older boolean argument). Raises ``ValueError``
+    for an unknown name, before any request."""
+    names = {n.strip().lower().replace("-", "_").replace(" ", "_") for n in text.split(",") if n.strip()}
+    unknown = sorted(names - set(SIGNIN_TYPES))
+    if unknown:
+        raise ValueError(
+            f"signin_types must be a comma list of {', '.join(SIGNIN_TYPES)}; unknown: {', '.join(unknown)}"
+        )
+    if not names:
+        names = {"interactive"}
+    if include_non_interactive:
+        names.add("non_interactive")
+    return [name for name in SIGNIN_TYPES if name in names]
+
+
+def normalize_ip(ip: str) -> str:
+    """The address in canonical form (an IPv6 address compressed, as Graph
+    stores it; a hand-expanded one would match nothing). Raises
+    ``ValueError`` for text that is not an address."""
+    try:
+        return str(ipaddress.ip_address(ip.strip()))
+    except ValueError:
+        raise ValueError("ip must be an IPv4 or IPv6 address (Graph matches it exactly)") from None
+
+
 def lookup_signins(
     client: GraphClient,
     *,
@@ -1733,32 +2129,83 @@ def lookup_signins(
     until: datetime,
     user: str = "",
     ip: str = "",
+    app: str = "",
+    auth_method: str = "",
     failures_only: bool = False,
-    include_non_interactive: bool = False,
+    signin_types: Iterable[str] = (),
     limit: int = 50,
 ) -> tuple[list[SecurityEvent], bool]:
-    """Sign-ins in a time range, optionally by UPN and/or IP; newest first.
+    """Sign-ins in a time range, newest first, from the beta endpoint (v1.0
+    carries neither ``signInEventTypes`` nor the authentication detail).
 
-    ``include_non_interactive`` reads the beta endpoint for interactive AND
-    non-interactive user sign-ins (v1.0 lists interactive only)."""
-    clauses = [_window_filter("createdDateTime", since, until)]
-    if include_non_interactive:
-        clauses.append("signInEventTypes/any(t: t eq 'interactiveUser' or t eq 'nonInteractiveUser')")
+    ``signin_types`` are :data:`SIGNIN_TYPES` keys (see
+    :func:`parse_signin_types`), interactive only when empty; ``user``
+    (UPN, lower-cased: sign-ins store it that way, checked live 2026-11-30),
+    ``ip``, ``app`` (display name, or app id for a GUID) and
+    ``failures_only`` filter server-side; ``auth_method`` is a case-insensitive
+    substring of the ``auth`` detail, matched client-side (Graph cannot
+    filter on authenticationDetails), so it reads up to five full pages.
+    Raises ``ValueError`` for an unusable ``ip``."""
+    types = [name for name in SIGNIN_TYPES if name in set(signin_types)] or ["interactive"]
+    clauses = [
+        _window_filter("createdDateTime", since, until),
+        "signInEventTypes/any(t: " + " or ".join(f"t eq '{SIGNIN_TYPES[name]}'" for name in types) + ")",
+    ]
     if user.strip():
         clauses.append(f"userPrincipalName eq {odata_quote(user.strip().lower())}")
     if ip.strip():
-        clauses.append(f"ipAddress eq {odata_quote(ip.strip())}")
+        clauses.append(f"ipAddress eq {odata_quote(normalize_ip(ip))}")
+    if app.strip():
+        field_name = "appId" if _GUID_RE.match(app.strip()) else "appDisplayName"
+        clauses.append(f"{field_name} eq {odata_quote(app.strip())}")
     if failures_only:
         clauses.append("status/errorCode ne 0")
+    client_side = bool(auth_method.strip())
     records, truncated = client.pages(
-        "/beta/auditLogs/signIns" if include_non_interactive else "/v1.0/auditLogs/signIns",
-        {"$filter": " and ".join(clauses), "$top": str(min(500, max(limit, 1)))},
+        "/beta/auditLogs/signIns",
+        {"$filter": " and ".join(clauses), "$top": "500" if client_side else str(min(500, max(limit, 1)))},
         permission=SOURCES["entra_signins"].permission,
         page_cap=5,
-        item_cap=limit,
+        item_cap=0 if client_side else limit,
     )
-    events = sorted((normalize_signin(r) for r in records), key=lambda e: e.event_time, reverse=True)
+    events = [normalize_signin(r) for r in records]
+    if client_side:
+        wanted = auth_method.strip().lower()
+        events = [e for e in events if wanted in e.detail.get("auth", "").lower()]
+    events.sort(key=lambda e: e.event_time, reverse=True)
     return events[:limit], truncated or len(events) > limit
+
+
+def resolve_user_id(client: GraphClient, user: str) -> tuple[str, str]:
+    """``(object id, "")`` for a UPN or id the directory knows, else ``("",
+    why)``: the key is malformed, the directory has no such user (404) or
+    the app may not read users (403, ``Directory.Read.All``). Any other
+    failure raises, since the caller's next request would hit it too."""
+    key = str(user or "").strip()
+    if not _USER_KEY_RE.match(key):
+        return "", "is not a user principal name or object id"
+    try:
+        payload = client.get(f"/v1.0/users/{quote(key, safe='')}", {"$select": "id"}, permission=DIRECTORY_PERMISSION)
+    except GraphError as exc:
+        if exc.http_status == 404:
+            return "", "was not found in the directory (deleted, a guest under another name, or mistyped)"
+        if exc.http_status == 403:
+            return "", f"could not be looked up ({flatten(exc.detail, 160)})"
+        raise
+    user_id = _s(payload.get("id"))
+    return (user_id, "") if _CLIENT_ID_RE.match(user_id) else ("", "was returned by the directory without an object id")
+
+
+@dataclass
+class DirectoryAuditLookup:
+    events: list[SecurityEvent]
+    #: The Graph records behind ``events``, same order (``detail="full"``
+    #: reads their modified properties in full).
+    records: list[dict[str, Any]]
+    truncated: bool
+    #: How a given ``actor`` was matched when NOT by object id (the header
+    #: says so, since a case-sensitive UPN match can miss).
+    actor_note: str = ""
 
 
 def lookup_directory_audits(
@@ -1770,13 +2217,31 @@ def lookup_directory_audits(
     target: str = "",
     activity: str = "",
     limit: int = 50,
-) -> tuple[list[SecurityEvent], bool]:
-    """Directory audits in a time range; ``actor`` (initiating UPN) filters
-    server-side, ``target`` and ``activity`` (case-insensitive substrings)
-    client-side. Newest first."""
+) -> DirectoryAuditLookup:
+    """Directory audits in a time range, newest first. ``actor`` filters
+    server-side on the initiating user's OBJECT ID (resolved through
+    ``/users/{upn}``, which is case-insensitive: ``initiatedBy/user/
+    userPrincipalName eq`` is case-sensitive and audits keep the directory's
+    casing, so ``global-admin@x`` missed ``Global-Admin@x`` live,
+    2026-11-30); an actor the directory cannot resolve falls back to the UPN
+    as typed OR lower-cased, and ``actor_note`` says so. ``target`` and
+    ``activity`` (case-insensitive substrings; ``target`` also searches every
+    target of a multi-target record) filter client-side."""
     clauses = [_window_filter("activityDateTime", since, until)]
+    actor_note = ""
     if actor.strip():
-        clauses.append(f"initiatedBy/user/userPrincipalName eq {odata_quote(actor.strip().lower())}")
+        typed = actor.strip()
+        user_id, problem = resolve_user_id(client, typed)
+        if user_id:
+            clauses.append(f"initiatedBy/user/id eq {odata_quote(user_id)}")
+        else:
+            casings = list(dict.fromkeys([typed, typed.lower()]))
+            upn_clauses = [f"initiatedBy/user/userPrincipalName eq {odata_quote(c)}" for c in casings]
+            clauses.append(f"({' or '.join(upn_clauses)})" if len(upn_clauses) > 1 else upn_clauses[0])
+            actor_note = (
+                f"actor {problem}, so records were matched on the UPN text ({' or '.join(casings)}), which "
+                "Graph compares case-sensitively"
+            )
     client_side = bool(target.strip() or activity.strip())
     records, truncated = client.pages(
         "/v1.0/auditLogs/directoryAudits",
@@ -1789,14 +2254,19 @@ def lookup_directory_audits(
         page_cap=5,
         item_cap=0 if client_side else limit,
     )
-    events = [normalize_directory_audit(r) for r in records]
+    rows = [(normalize_directory_audit(r), r) for r in records]
     target_l, activity_l = target.strip().lower(), activity.strip().lower()
     if target_l:
-        events = [e for e in events if target_l in e.target.lower()]
+        rows = [(e, r) for e, r in rows if target_l in e.target.lower() or target_l in e.detail.get("targets", "").lower()]
     if activity_l:
-        events = [e for e in events if activity_l in e.detail.get("activity", "").lower()]
-    events.sort(key=lambda e: e.event_time, reverse=True)
-    return events[:limit], truncated or len(events) > limit
+        rows = [(e, r) for e, r in rows if activity_l in e.detail.get("activity", "").lower()]
+    rows.sort(key=lambda row: row[0].event_time, reverse=True)
+    return DirectoryAuditLookup(
+        events=[e for e, _ in rows[:limit]],
+        records=[r for _, r in rows[:limit]],
+        truncated=truncated or len(rows) > limit,
+        actor_note=actor_note,
+    )
 
 
 _EVIDENCE_KEYS = (
