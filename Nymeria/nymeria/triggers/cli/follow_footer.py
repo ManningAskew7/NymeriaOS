@@ -83,6 +83,12 @@ class FollowFooterEngine:
         self._pinned_terminal_size: tuple[int, int] | None = None
         self._pinned_footer_needs_full_repaint = False
         self._pinned_input_cursor_position: tuple[int, int] | None = None
+        # Where the transcript write cursor sits while pinned. None means the
+        # usual invariant: on scroll_bottom. After a footer SHRINK it can sit
+        # higher (the freed rows wait below it and fill as output arrives),
+        # tracked as (row at that moment, transcript line count then): every
+        # counted line moves it down one row until it reaches scroll_bottom.
+        self._pinned_cursor_mark: tuple[int, int] | None = None
         # Bumped when transcript geometry is rebuilt (resize/deactivate;
         # activation deliberately does NOT bump, see _activate_pinned_footer).
         # Live tool-row registrations in the renderer are only valid while
@@ -215,7 +221,7 @@ class FollowFooterEngine:
         if self._pinned_footer_active:
             if self._pinned_scroll_bottom <= 0:
                 return None
-            return (self._pinned_scroll_bottom, self._transcript_generation)
+            return (self._pinned_cursor_row(), self._transcript_generation)
         snapshot = self._float_cursor_snapshot
         if snapshot is None:
             return None
@@ -245,6 +251,28 @@ class FollowFooterEngine:
         if anchor <= 1:
             return None
         return (anchor, self._transcript_generation)
+
+    def _pinned_cursor_row(self) -> int:
+        """Best estimate of the pinned transcript write-cursor row.
+
+        Counted transcript lines only ever move the cursor down (or scroll
+        once it is on scroll_bottom), so a missed line can only make this an
+        UNDERestimate, which keeps the live-row on-screen guard conservative.
+        """
+
+        bottom = self._pinned_scroll_bottom
+        mark = self._pinned_cursor_mark
+        if mark is None:
+            return bottom
+        row, counter_then = mark
+        counter_now = self._transcript_line_count()
+        if counter_now is None:
+            return min(row, bottom)
+        estimate = row + max(0, counter_now - counter_then)
+        if estimate >= bottom:
+            self._pinned_cursor_mark = None
+            return bottom
+        return estimate
 
     def footer_height_is_known(self) -> bool:
         """Keep the Rich footer visible after prompt_toolkit has placed it once."""
@@ -445,6 +473,7 @@ class FollowFooterEngine:
         # This trusts the pt_scroll estimate above, the same estimate pinned
         # placement itself already rests on.
         self._float_cursor_snapshot = None
+        self._pinned_cursor_mark = None
 
     def _prepare_pinned_footer_render(self) -> None:
         app = self.application
@@ -500,46 +529,73 @@ class FollowFooterEngine:
             self._deactivate_pinned_footer(reset_terminal=True)
             return
 
+        # Live tool rows survive the resize (see the generation note at the
+        # end), but first drop any slot whose row is already off screen under
+        # the OLD geometry, so no stale slot can be re-measured as on screen
+        # against the new one.
+        prune = getattr(self.renderer, "prune_live_tool_rows", None)
+        if callable(prune):
+            with suppress(Exception):
+                prune()
+
+        cursor_row = self._pinned_cursor_row()
+        delta = footer_height - old_footer_height
+        footer_top = scroll_bottom + 1
         output.hide_cursor()
         output.write_raw("\x1b[r")
-        if footer_height > old_footer_height:
+        if delta > 0:
+            # GROW: from the REAL saved cursor, LF delta times inside the old
+            # region: LFs first walk down any blank rows below the cursor and
+            # only scroll (into scrollback, as before) for the rest, then CUU
+            # delta lands the cursor at min(cursor, new scroll_bottom) with the
+            # content tail directly above it. Purely relative, so it is right
+            # whether or not the cursor was on the region bottom.
             output.write_raw(f"\x1b[1;{old_scroll_bottom}r")
             output.write_raw("\x1b8")
-            output.write_raw("\r\n" * (footer_height - old_footer_height))
-            output.write_raw("\x1b[r")
-
-        footer_top = scroll_bottom + 1
-        clear_top = min(old_footer_top, footer_top)
-        if footer_height < old_footer_height:
-            # SHRINK: the region grows DOWNWARD. Clear the vacated footer rows
-            # FIRST (they sit inside the enlarged region), then scroll the region
-            # down by the delta so content slides to sit directly above the new
-            # footer top. That preserves the invariant exactly (tail at
-            # scroll_bottom - 1, write cursor at scroll_bottom) instead of
-            # stranding the cursor below a gap, and loses nothing: the rows that
-            # fall off the bottom are the footer rows just cleared. Blank rows
-            # appear at the TOP of the region and scroll away as output arrives.
-            # Content and anchor move in lockstep, so the geometry stays
-            # self-consistent; the generation bump below is belt-and-braces and
-            # only costs one appended tool row instead of an in-place flip.
-            # No clear afterwards: it would erase what we just scrolled in.
-            output.write_raw(f"\x1b[{clear_top};1H\x1b[J")
-            output.write_raw(f"\x1b[1;{scroll_bottom}r")
-            output.write_raw(f"\x1b[{old_footer_height - footer_height}T")
-            output.write_raw("\x1b[r")
-            output.write_raw(f"\x1b[{scroll_bottom};1H")
+            output.write_raw("\r\n" * delta)
+            output.write_raw(f"\x1b[{delta}A")
             output.write_raw("\x1b7")
+            output.write_raw("\x1b[r")
+            cursor_row = min(cursor_row, scroll_bottom)
+            output.write_raw(f"\x1b[{footer_top};1H\x1b[J")
         else:
-            output.write_raw(f"\x1b[{scroll_bottom};1H")
-            output.write_raw("\x1b7")
-            output.write_raw(f"\x1b[{clear_top};1H\x1b[J")
+            # SHRINK: move NOTHING. The transcript and its write cursor stay
+            # put; the freed footer rows are cleared and simply wait below the
+            # cursor, filling as output arrives (exactly like the float phase).
+            # This used to scroll the region down to re-pin the tail to the
+            # new footer top, which inserted `delta` blank rows at the top of
+            # the screen: a footer-tall gap that ended up mid-transcript in
+            # scrollback (most visibly after sending a multi-line prompt).
+            # Terminals without SD (CSI T) instead left the cursor parked
+            # below the tail, a gap right above the next output.
+            output.write_raw(f"\x1b[{old_footer_top};1H\x1b[J")
         output.flush()
+        counter_now = self._transcript_line_count()
+        if cursor_row >= scroll_bottom:
+            self._pinned_cursor_mark = None
+        elif counter_now is not None:
+            self._pinned_cursor_mark = (cursor_row, counter_now)
+        else:
+            # No line counter: the cursor row cannot be tracked, so retire
+            # live tool rows rather than let them address a guessed row.
+            self._pinned_cursor_mark = None
+            self._transcript_generation += 1
         self._follow_footer_transcript_cursor_saved = True
         self._pinned_footer_height = footer_height
         self._pinned_scroll_bottom = scroll_bottom
         self._pinned_terminal_size = (int(size.columns), int(size.rows))
         self._pinned_footer_needs_full_repaint = True
-        self._transcript_generation += 1
+        # Deliberately NOT bumping _transcript_generation (same reasoning as
+        # _activate_pinned_footer). Content and write cursor move in lockstep
+        # (grow scrolls both up together; shrink moves neither), so relative
+        # distances from the cursor, which is all a live tool-row flip uses,
+        # are unchanged, and live_row_context reports the tracked cursor row
+        # so the on-screen guard stays honest for rows the grow pushed into
+        # scrollback. Bumping here killed
+        # every running row whenever the footer changed height mid-turn (a
+        # queued prompt, the slash panel, a wrapping composer line): timers
+        # froze and each completion appended a duplicate row beneath the stale
+        # "running" one.
         self._float_cursor_snapshot = None
 
     def finish_follow_footer_render(self) -> None:
@@ -603,6 +659,7 @@ class FollowFooterEngine:
         self._follow_footer_pin_probe_pending = False
         self._transcript_generation += 1
         self._float_cursor_snapshot = None
+        self._pinned_cursor_mark = None
 
     # ----- resize handling ------------------------------------------------ #
 

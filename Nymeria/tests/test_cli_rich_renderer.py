@@ -1174,13 +1174,15 @@ def test_rich_runtime_resizes_pinned_footer_when_composer_grows() -> None:
     assert runtime.footer._pinned_scroll_bottom == 17
     assert ("raw", "\x1b[1;19r") in output.ops
     assert ("raw", "\r\n\r\n") in output.ops
-    assert ("raw", "\x1b[17;1H") in output.ops
+    # The cursor is parked RELATIVELY (LF x delta then CUU delta) from the real
+    # saved cursor, so the grow is right whether or not it sat on the bottom.
+    assert ("raw", "\x1b[2A") in output.ops
     assert ("raw", "\x1b[18;1H\x1b[J") in output.ops
     assert ("erase", False) not in output.ops
     assert prompt_renderer._last_screen is None
 
 
-def test_rich_runtime_slides_transcript_down_when_pinned_footer_shrinks() -> None:
+def test_rich_runtime_keeps_transcript_in_place_when_pinned_footer_shrinks() -> None:
     """A shrinking footer is pure geometry and must NEVER erase or replay.
 
     This test was deliberately inverted (it previously asserted the erase +
@@ -1189,10 +1191,10 @@ def test_rich_runtime_slides_transcript_down_when_pinned_footer_shrinks() -> Non
     panels and the header are printed straight to the Rich console and are not
     in reducer state, which is how submitting a form ate an entire transcript.
 
-    The region grows downward instead, and the enlarged region is scrolled down
-    by the delta so the transcript tail lands directly above the new footer top.
-    Nothing falls off the bottom but the footer rows just cleared, so no output
-    can be lost. Do not restore the rebuild here.
+    The region grows downward and NOTHING moves: the freed rows wait below the
+    write cursor and fill as output arrives. (Sliding the transcript down to
+    meet the footer inserted a footer-tall blank gap into the scrollback.)
+    Do not restore the rebuild here, nor the slide.
     """
 
     runtime, output, prompt_renderer, controller = _make_scroll_region_runtime(
@@ -1220,19 +1222,17 @@ def test_rich_runtime_slides_transcript_down_when_pinned_footer_shrinks() -> Non
     assert ("erase_screen", None) not in output.ops
     assert ("raw", "\x1b[3J") not in output.ops
 
-    scroll_bottom = runtime.footer._pinned_scroll_bottom
-    delta = 7 - new_footer_height
+    # The transcript does NOT move: no region scroll-down (that inserted a
+    # footer-tall blank band at the top of the screen, which then sat in the
+    # middle of the scrollback) and no re-park/re-save of the write cursor.
+    # Only the vacated footer rows are cleared; they wait below the cursor.
     ops = output.ops
-    # Vacated footer rows cleared, then the enlarged region scrolled down.
     assert ("raw", "\x1b[18;1H\x1b[J") in ops
-    assert ("raw", f"\x1b[1;{scroll_bottom}r") in ops
-    assert ("raw", f"\x1b[{delta}T") in ops
-    assert ("raw", "\x1b7") in ops  # transcript cursor re-saved
-    # Ordering matters: clear before the slide, or the slide re-fills cleared
-    # rows; and the cursor park lands after it.
-    assert ops.index(("raw", "\x1b[18;1H\x1b[J")) < ops.index(("raw", f"\x1b[{delta}T"))
-    assert ops.index(("raw", f"\x1b[{delta}T")) < ops.index(("raw", "\x1b7"))
-
+    assert not any(kind == "raw" and str(data).endswith("T") for kind, data in ops)
+    assert ("raw", "\x1b7") not in ops
+    # The write cursor is tracked above the new region bottom until output
+    # fills the freed rows.
+    assert runtime.footer._pinned_cursor_row() == 17
 
 def test_rich_runtime_streams_through_resized_pinned_scroll_region() -> None:
     async def exercise() -> tuple[list[tuple[str, object]], list[str]]:
@@ -1497,31 +1497,34 @@ def test_rich_renderer_buffers_unstable_paragraph_until_turn_done() -> None:
     assert "  Streaming now." in output.stdout_text
 
 
-def test_rich_renderer_scroll_region_mode_streams_lines_before_done() -> None:
+def test_rich_renderer_scroll_region_mode_streams_paragraph_rows_before_done() -> None:
+    # Live tail: the already-final rows of an in-progress paragraph print
+    # before the block (or turn) completes; the last, still-growing row waits.
     output = CapturedRenderOutput()
     renderer = RichReplRenderer(
         capabilities=FakeTerminalCapabilities(no_color=True),
         stdout=output.stdout,
         stderr=output.stderr,
-        width=100,
+        width=40,
         stream_rich_response_lines=True,
     )
     renderer.start_turn("stream", thread_id="thread-1", now=0.0)
 
     renderer.render_event(
-        {"type": "response", "content": "Line one\nLine two"},
+        {"type": "response", "content": "alpha beta gamma delta epsilon zeta eta theta iota kappa"},
         now=1.0,
     )
-
-    assert "Line one" in output.stdout_text
-    assert "Line two" not in output.stdout_text
+    assert "alpha beta" in output.stdout_text
+    assert "kappa" not in output.stdout_text
 
     renderer.render_event({"type": "done", "tool_call_count": 0}, now=2.0)
+    assert "kappa" in output.stdout_text
 
-    assert "Line two" in output.stdout_text
 
-
-def test_rich_renderer_scroll_region_mode_streams_sentence_before_done() -> None:
+def test_rich_renderer_scroll_region_mode_never_flushes_partial_lines() -> None:
+    # A short sentence or a soft line break is NOT printed early: partial-line
+    # flushes broke paragraphs mid-row and diverged from the replay render
+    # (where "Line one\nLine two" is one Markdown paragraph).
     output = CapturedRenderOutput()
     renderer = RichReplRenderer(
         capabilities=FakeTerminalCapabilities(no_color=True),
@@ -1532,13 +1535,11 @@ def test_rich_renderer_scroll_region_mode_streams_sentence_before_done() -> None
     )
     renderer.start_turn("stream", thread_id="thread-1", now=0.0)
 
-    renderer.render_event({"type": "response", "content": "Streaming "}, now=1.0)
+    renderer.render_event({"type": "response", "content": "Streaming now. Line one\nLine two"}, now=1.0)
     assert "Streaming" not in output.stdout_text
 
-    renderer.render_event({"type": "response", "content": "now."}, now=1.1)
-
-    assert "Streaming now." in output.stdout_text
-
+    renderer.render_event({"type": "done", "tool_call_count": 0}, now=2.0)
+    assert "Streaming now. Line one Line two" in output.stdout_text
 
 def test_rich_renderer_scroll_region_mode_uses_rich_markdown_for_blocks() -> None:
     output = CapturedRenderOutput()

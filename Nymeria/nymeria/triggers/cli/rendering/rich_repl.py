@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -65,6 +66,8 @@ from .transcript import (
 
 THINKING_PREVIEW_MIN_CELLS = 12
 _INLINE_MARKDOWN_MARKERS = ("**", "__", "~~", "](", "`")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_COMPLETE_LINK_RE = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)")
 
 
 class _TranscriptLineCounter:
@@ -194,6 +197,12 @@ class RichReplRenderer:
         self._markdown_stream = MarkdownStreamBuffer()
         self._stream_rich_response_lines = stream_rich_response_lines
         self._stream_line_buffer = ""
+        # Live tail (scroll-region streaming): rows of the still-pending
+        # paragraph already printed, and whether its separator/block start
+        # was emitted. See _print_live_markdown_tail.
+        self._live_tail_rows = 0
+        self._live_tail_started = False
+        self._live_tail_provisional: tuple[int, int, str] | None = None
         self._turn_seen_tool = False
         self.transcript_verbose = False
         # Optional end-of-turn summary line source (state -> text), wired by
@@ -281,6 +290,7 @@ class RichReplRenderer:
         self._response_stream_active = False
         self._markdown_stream.reset()
         self._stream_line_buffer = ""
+        self._reset_live_tail()
         self._turn_seen_tool = False
 
     def start_turn(
@@ -315,6 +325,7 @@ class RichReplRenderer:
         self._response_stream_active = False
         self._markdown_stream.reset()
         self._stream_line_buffer = ""
+        self._reset_live_tail()
         self._turn_seen_tool = False
         if len(self.state.messages) >= 2 and isinstance(
             self.state.messages[-2],
@@ -402,13 +413,10 @@ class RichReplRenderer:
         """Render buffered response markdown."""
 
         if not self._ascii_only():
-            if self._stream_rich_response_lines:
-                block_kind = "final" if self._turn_seen_tool else "preamble"
-                self._flush_rich_scroll_region_stream(
-                    block_kind=block_kind,
-                    force=True,
-                )
-                return
+            # One path for both modes: scroll-region streaming used to print
+            # partial lines through a separate plain wrapper, which broke
+            # paragraphs at punctuation/72 cols, left stray leading spaces,
+            # and lost blank lines around lists (all fixed by a replay).
             block_kind = "final" if self._turn_seen_tool else "preamble"
             self._flush_rich_markdown_blocks(block_kind=block_kind, force=True)
             return
@@ -935,17 +943,16 @@ class RichReplRenderer:
         if not text:
             return
         if not self._ascii_only():
-            if self._stream_rich_response_lines:
-                self._begin_assistant_block(block_kind)
-                self._stream_line_buffer += text
-                self._response_stream_active = True
-                self._flush_complete_rich_scroll_region_lines(block_kind)
-                self._flush_rich_scroll_region_tail_if_ready(block_kind)
-                return
+            # Stable Markdown blocks only, exactly like a replay from history,
+            # so live output and re-rendered output cannot diverge. In
+            # scroll-region mode the in-progress paragraph additionally shows
+            # its already-final rows (see _print_live_markdown_tail).
             blocks = self._markdown_stream.append(text)
-            self._response_stream_active = self._markdown_stream.has_pending
             if blocks:
                 self._print_rich_markdown_blocks(blocks, block_kind=block_kind)
+            if self._stream_rich_response_lines:
+                self._print_live_markdown_tail(block_kind)
+            self._response_stream_active = self._markdown_stream.has_pending
             return
 
         self._begin_assistant_block(block_kind)
@@ -1038,6 +1045,23 @@ class RichReplRenderer:
             markdown_block = _coerce_markdown_block(block)
             if not markdown_block.text.strip():
                 continue
+            if self._live_tail_started:
+                # The first block out of the splitter is the one whose leading
+                # rows already went out live: block start and separator were
+                # printed then. Finalise the provisional row in place, then
+                # print only the rows after it.
+                skip = self._live_tail_rows
+                provisional = self._live_tail_provisional
+                self._reset_live_tail()
+                rendered = True
+                remaining = self._render_markdown_to_lines(markdown_block.text)[skip:]
+                if provisional is not None:
+                    final_row = remaining[0] if remaining else ""
+                    if self._rewrite_provisional_row(provisional, final_row):
+                        remaining = remaining[1:]
+                self._write_rendered_lines(remaining)
+                self._last_markdown_block = markdown_block
+                continue
             if not rendered:
                 self._begin_assistant_block(
                     block_kind,
@@ -1058,6 +1082,109 @@ class RichReplRenderer:
         if rendered:
             self._flush_console_file()
 
+    # ----- live tail (scroll-region streaming) -------------------------- #
+    #
+    # The in-progress block is rendered with the same Rich adapter its final
+    # print will use. Rows above the last are final (Rich wraps greedily, so
+    # appended text only changes the last row) and are printed for good. The
+    # last, still-growing row is printed as a PROVISIONAL row and rewritten in
+    # place on each delta (one row, the same relative-move mechanism live
+    # tool rows use), so text appears word by word without redrawing. When
+    # in-place writes are unsafe (no live-row context), only final rows print.
+
+    def _reset_live_tail(self) -> None:
+        self._live_tail_rows = 0
+        self._live_tail_started = False
+        # (line count right after it printed, generation, text) or None.
+        self._live_tail_provisional = None
+
+    def _render_markdown_to_lines(self, text: str) -> list[str]:
+        """Render one block exactly as print_rich_markdown would, as lines."""
+
+        with self.console.capture() as capture:
+            print_rich_markdown(self.console, text, theme=self.theme)
+        lines = capture.get().split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        return lines
+
+    def _write_rendered_lines(self, lines: Sequence[str]) -> None:
+        if not lines:
+            return
+        # Through console.file so the shared transcript line counter (live
+        # tool rows, float-phase anchor) sees every newline.
+        self.console.file.write("".join(f"{line}\n" for line in lines))
+        self._flush_console_file()
+
+    def _rewrite_provisional_row(
+        self,
+        provisional: tuple[int, int, str],
+        line: str,
+    ) -> bool:
+        """Rewrite the provisional row in place; False if no longer safe."""
+
+        counter_after, generation, _text = provisional
+        context = self._live_context()
+        if context is None:
+            return False
+        anchor_row, current_generation = context
+        if current_generation != generation:
+            return False
+        up_distance = self._line_counter.count - counter_after + 1
+        if up_distance < 1 or up_distance >= anchor_row:
+            return False
+        file = self.console.file
+        file.write(f"\x1b[{up_distance}A\r\x1b[2K{line}\r\x1b[{up_distance}B")
+        self._flush_console_file()
+        return True
+
+    def _print_live_markdown_tail(self, block_kind: str) -> None:
+        """Show the in-progress block early: final rows + a provisional row."""
+
+        pending = self._markdown_stream.pending
+        stripped = pending.lstrip("\n")
+        if not _live_tail_is_streamable(stripped):
+            return
+        lines = self._render_markdown_to_lines(_live_tail_block_text(stripped))
+        while lines and not _ANSI_ESCAPE_RE.sub("", lines[-1]).strip():
+            lines.pop()
+        if not lines:
+            return
+        stable = len(lines) - 1
+        tail = lines[-1]
+        provisional = self._live_tail_provisional
+        context = self._live_context() if not self.transcript_verbose else None
+        new_rows = lines[self._live_tail_rows : stable] if stable > self._live_tail_rows else []
+        tail_changed = provisional is None or provisional[2] != tail
+        if not new_rows and not (context is not None and tail_changed):
+            return
+        if not self._live_tail_started:
+            leading_blank_lines = pending[: len(pending) - len(stripped)].count("\n")
+            block = MarkdownBlock.from_text(
+                stripped,
+                leading_blank_lines=leading_blank_lines,
+            )
+            self._begin_assistant_block(block_kind, flush_pending_markdown=False)
+            if should_print_markdown_separator(self._last_markdown_block, block):
+                self.console.print()
+            self._live_tail_started = True
+        if new_rows:
+            if provisional is not None:
+                # The provisional row became final: overwrite it with its
+                # final rendering instead of printing the row a second time.
+                if self._rewrite_provisional_row(provisional, new_rows[0]):
+                    new_rows = new_rows[1:]
+                self._live_tail_provisional = provisional = None
+            self._write_rendered_lines(new_rows)
+            self._live_tail_rows = stable
+        if context is None:
+            return
+        if provisional is not None:
+            if provisional[2] != tail and self._rewrite_provisional_row(provisional, tail):
+                self._live_tail_provisional = (provisional[0], provisional[1], tail)
+            return
+        self._write_rendered_lines([tail])
+        self._live_tail_provisional = (self._line_counter.count, context[1], tail)
     def _render_assistant_message(self, message: AssistantMessage) -> None:
         self._turn_seen_tool = False
         rendered_body = False
@@ -1527,6 +1654,80 @@ def _tool_steps(state: CLIUIState) -> list[ToolCallStep]:
 def _stream_flush_width(width: int | None) -> int:
     return max(32, min(72, coerce_width(width) - 8))
 
+
+def _live_tail_block_text(text: str) -> str:
+    """The part of the pending buffer the splitter will emit as ONE block.
+
+    A list block ends at the first line that is neither a list item nor an
+    indented continuation (rich_markdown._pop_section_block). While that line
+    is still incomplete the splitter keeps it pending, but rendering it with
+    the list would make it a lazy continuation of the last item and reflow
+    rows the final, separately rendered blocks will not have.
+    """
+
+    lines = text.split("\n")
+    if not (BULLET_RE.match(lines[0]) or NUMBERED_RE.match(lines[0])):
+        return text
+    kept = [lines[0]]
+    for line in lines[1:]:
+        if not line.strip():
+            break
+        if BULLET_RE.match(line) or NUMBERED_RE.match(line) or line.startswith(("  ", "\t")):
+            kept.append(line)
+            continue
+        break
+    return "\n".join(kept)
+
+def _live_tail_is_streamable(text: str) -> bool:
+    """True when early rows of this pending block cannot change later.
+
+    Paragraphs and (tight) lists qualify: the splitter ends a list at its
+    first blank line, so a pending list never turns loose. Everything else
+    (fences, tables, headings, quotes, HTML, indented code) waits for the
+    whole block.
+    """
+
+    if not text.strip():
+        return False
+    first = text.split("\n", 1)[0]
+    # The block kind is decided by the first line's start (and, for tables,
+    # by the SECOND line): "1" may become "1. item", "-" a bullet or a rule,
+    # "| a" a table. Wait until the start is settled so a provisional row is
+    # never printed with the separator of the wrong kind.
+    if "\n" not in text and len(first.strip()) < 8:
+        return False
+    if "|" in first:
+        return False
+    if (
+        FENCE_RE.match(first)
+        or HEADING_RE.match(first)
+        or HR_RE.match(first)
+        or BLOCKQUOTE_RE.match(first)
+        or _looks_like_pipe_table_row(first.strip())
+        or first.startswith(("    ", "\t", "<"))
+    ):
+        return False
+    if any(FENCE_RE.match(line) for line in text.split("\n")[1:]):
+        return False
+    # Rich widens the number column at item 10, re-indenting every item.
+    if sum(1 for line in text.split("\n") if NUMBERED_RE.match(line)) >= 9:
+        return False
+    # An open inline marker ("**bol", "`cod", "[link](htt") renders
+    # literally now and styled later, which would reflow earlier rows.
+    for marker in ("`", "**", "__", "~~"):
+        if text.count(marker) % 2:
+            return False
+    if (text.replace("**", "").count("*") - _list_marker_stars(text)) % 2:
+        return False
+    if text.count("[") != len(_COMPLETE_LINK_RE.findall(text)):
+        return False
+    return True
+
+
+def _list_marker_stars(text: str) -> int:
+    """Count '* ' bullet markers so they are not mistaken for emphasis."""
+
+    return sum(1 for line in text.split("\n") if re.match(r"^\s{0,3}\*\s", line))
 
 def _line_prefers_rich_markdown(line: str) -> bool:
     stripped = str(line or "").strip()

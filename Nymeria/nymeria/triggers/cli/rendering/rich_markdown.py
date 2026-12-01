@@ -217,6 +217,12 @@ class MarkdownStreamBuffer:
     def has_pending(self) -> bool:
         return bool(self._buffer)
 
+    @property
+    def pending(self) -> str:
+        """The not-yet-stable tail (read-only; used for live tail rows)."""
+
+        return self._buffer
+
     def reset(self) -> None:
         self._buffer = ""
 
