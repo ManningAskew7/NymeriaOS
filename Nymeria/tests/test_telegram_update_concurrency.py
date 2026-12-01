@@ -123,6 +123,10 @@ class _BlockingTurns:
 
 def _make_bot(api: _FakeAPI | None = None) -> tuple[NymeriaTelegramBot, _BlockingTurns]:
     bot = NymeriaTelegramBot(api=api or _FakeAPI(), bot_token="test-token")
+    # Bound private chats: an UNBOUND one is a router whose every message
+    # must lead with @thread (``test_telegram_router_dm.py``); these tests
+    # are about the ordinary turn flow.
+    bot._bindings.update({1: "thread-chat-1", 2: "thread-chat-2"})
 
     async def resolve_user_id(telegram_user_id: int) -> str:
         return "user-1"

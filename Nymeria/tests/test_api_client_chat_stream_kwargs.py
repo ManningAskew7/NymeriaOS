@@ -54,12 +54,26 @@ class _RecordingStreamContext:
         return None
 
 
+class _RecordingResponse:
+    status_code = 200
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return {"response": "ok", "tool_call_count": 0}
+
+
 class _RecordingClient:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
 
     def stream(self, method: str, url: str, **kwargs: Any) -> _RecordingStreamContext:
         return _RecordingStreamContext(self, method, url, kwargs)
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _RecordingResponse:
+        self.requests.append({"method": method, "url": url, "json": kwargs.get("json")})
+        return _RecordingResponse()
 
 
 def _drive(client: NymeriaAPIClient, **kwargs: Any) -> list[dict[str, Any]]:
@@ -175,3 +189,29 @@ def test_chat_stream_returns_parsed_chunks():
     # Implicit: no surprising extras.
     extra = set(body) - {"message", "thread_id", "user_id"}
     assert extra == set(), f"unexpected fields: {extra}"
+
+
+def test_chat_stream_sends_require_mention_only_when_set():
+    """The router contract: a chat bot's unbound private chat asks the
+    backend to refuse a message without a resolvable @thread."""
+    client, recording = _make_client()
+
+    _drive(client, message="@Research hi", thread_id="t", user_id="u", require_mention=True)
+    _drive(client, message="hi", thread_id="t", user_id="u", require_mention=False)
+
+    with_flag, without_flag = (request["json"] for request in recording.requests)
+    assert with_flag["require_mention"] is True
+    assert "require_mention" not in without_flag
+
+
+def test_chat_sync_sends_require_mention_only_when_set():
+    """The bots' sync fallback (``/chat/sync``) carries the same flag."""
+    client, recording = _make_client()
+
+    asyncio.run(client.chat("@Research hi", "t", "u", require_mention=True))
+    asyncio.run(client.chat("hi", "t", "u"))
+
+    with_flag, without_flag = recording.requests
+    assert with_flag["url"].endswith("/chat/sync")
+    assert with_flag["json"]["require_mention"] is True
+    assert "require_mention" not in without_flag["json"]

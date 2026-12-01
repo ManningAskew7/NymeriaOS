@@ -486,10 +486,26 @@ If streaming fails, the bot falls back to the sync `POST /chat/sync` endpoint au
 
 ### In Private Chats (DMs)
 
-The bot responds to all text messages  -  no command prefix needed. Just type naturally.
+A private chat is one of two things, decided by whether a thread is bound to
+it (`/bind`, `/new`, `/switch`, or the desktop wizard):
 
-To route a single turn to another owned Nymeria thread without switching the
-current Telegram binding, prefix the message with a thread mention:
+- **Bound**: the chat IS that thread. The bot responds to every message, no
+  command prefix needed; just type naturally.
+- **Unbound (a router)**: the chat runs no thread of its own. Every message
+  must lead with a thread mention and goes to that thread; a message without
+  one is answered with a notice saying so, and nothing runs. Slash commands,
+  button presses and reactions are unaffected. Attachment-only messages, photo
+  captions and voice transcripts all count as the message text, so an
+  unaddressed photo gets the same notice. Text with a slash command on any
+  line (a photo captioned `/auth set <key>`) skips the notice and goes to the
+  backend, so a command that carries a secret is refused there and the
+  message deleted rather than left standing in the chat. The bot judges
+  "unbound" from its binding cache, so until that cache has loaded once (at
+  startup; retried every minute if the API was unreachable) a private chat
+  runs its own `telegram_<chat_id>` thread as it always did.
+
+A thread mention is `@` plus the thread's title, callable name or id prefix,
+as the first token of the message:
 
 ```text
 @Research summarize the latest notes
@@ -497,11 +513,37 @@ current Telegram binding, prefix the message with a thread mention:
 @abc1234 continue this task
 ```
 
-The backend resolves the prefix against the linked user's visible thread
-titles, callable names, and ID prefixes. Telegram preserves the prefix and
-streams the response back into the current chat with a `Response from <thread>`
-reference line. The target thread owns the saved conversation history for that
-turn.
+The backend resolves the prefix against the linked user's visible threads and
+runs the turn on the target thread, which owns the saved history for it. The
+chat shows one acknowledgement, `Sent to <thread>.`, and nothing else of
+that turn's output: the target thread answers through its `notify` tool, and
+the answer arrives as a notification (see below). The chat is free as soon as
+the acknowledgement is posted (the next message does not wait for the target
+turn), while the bot keeps listening to that turn in the background for the
+prompts only its sender can answer (a credential request, a hook's approval
+of a tool call, a model-fallback consent) and posts those to the chat; this
+listening is best effort (a dropped connection ends it, the prompts stay
+answerable through `/auth`, `/hook` and `/fallback`) and stops with the bot.
+In a router chat a mention that resolves to nothing is refused by the backend
+(`mention_required`) instead of running on the chat's own thread; an
+ambiguous one lists the candidates as `Label (id)`. Bound chats also accept
+the prefix as a one-off route to another thread.
+
+**Replying to a thread's notification.** A notification a thread sent carries
+its label as a bold first line (`Research`, or `Research (id)` when the label
+alone would be ambiguous). Swipe-reply to it, or to the `Sent to <thread>.`
+acknowledgement, and the reply is addressed to that thread (`@<thread id>
+<your text>`) before the normal flow, in any chat; a reply that already
+starts with `@` is left as typed. The bot remembers which of its messages
+were notifications and acknowledgements only in memory; after a restart, and
+only in a router chat, it reads the thread from the replied message's first
+line instead: `Label (id)` gives `@<id>` when the parenthesised part is
+shaped like a thread id (eight or more hex characters, or containing `-` or
+`_`), otherwise the whole line is the label and gives `@"Label"` (`Budget
+(2026)` is a title, not a label plus id); `Sent to <thread>.` is read the
+same way; a `[Label]` line from a direct-HTTP notification loses its
+brackets first. In a bound chat a reply to an ordinary bot message is never
+rewritten.
 
 ### In Groups
 
@@ -599,7 +641,7 @@ The bot maintains a background SSE connection to `GET /autonomous/stream`; a str
 - No wrapper header  -  bubbles look identical to a regular reply, with the chat itself providing the autonomous-vs-user provenance.
 - `task_completed.content` is used only as a fallback when no live `response` chunks were received, so long streamed responses are not duplicated at completion.
 - On `task_completed` with `error: true`, a single short `Autonomous task error: ...` line is posted instead.
-- Explicit `notify` tool calls arrive as `notification` SSE events and are posted to the bound Telegram chat unless Telegram autonomous delivery is `off`.
+- Explicit `notify` tool calls arrive as `notification` SSE events and are posted to the bound Telegram chat unless Telegram autonomous delivery is `off`. An event carrying `sender_label` is posted with that label as a bold first line on every chunk (the chunking keeps the whole bubble under Telegram's limit), and each posted chunk is remembered against the event's `sender_thread_id` so a swipe-reply to it routes back to that thread (see "In Private Chats"). Without a label the bubble is exactly what it was before.
 
 TODOs created via `/todo_add` in a Telegram chat have their results delivered back to that chat automatically.
 

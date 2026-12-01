@@ -129,9 +129,60 @@ def _format_result(result, profile_name: str) -> str:
     )
 
 
+def _sender_label(user_id: str, thread_id: str) -> str:
+    """This thread's display label for the user (``Label``, or ``Label (id)``
+    when another of their threads shares it), or "" when it has none."""
+    if not thread_id or thread_id == "default":
+        return ""
+    try:
+        from ..core.agent import get_current_agent
+        from ..core.mention import thread_label
+
+        agent = get_current_agent()
+        if agent is None:
+            return ""
+        label = thread_label(
+            thread_id,
+            user_id=user_id,
+            thread_metadata_manager=agent.thread_metadata_manager,
+            accounts_repo=agent.accounts_repo,
+            thread_config_manager=agent.thread_config_manager,
+        )
+        return label.display if label is not None else ""
+    except Exception as exc:  # noqa: BLE001 - a label is decoration
+        logger.debug("notify: sender label failed for %s: %s", thread_id, exc)
+        return ""
+
+
+def _show_sender_label(user_id: str) -> bool:
+    """The user's ``show_sender_label`` preference (default on)."""
+    try:
+        from ..core.agent import get_current_agent
+
+        agent = get_current_agent()
+        profile_manager = getattr(agent, "profile_manager", None) if agent else None
+        if profile_manager is None:
+            return True
+        prefs = profile_manager.get_profile(user_id).get_notification_preferences()
+        return bool(prefs.get("show_sender_label", True))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("notify: label preference lookup failed for %s: %s", user_id, exc)
+        return True
+
+
+def _format_origin_result(result) -> str:
+    """Status line for a reply sent to a request's origin chat."""
+    if result.delivered_to:
+        where = ", ".join(result.delivered_to)
+        return f"[Success]: delivered to {where} (where the request came from)"
+    err = "; ".join(f"{k}: {v}" for k, v in result.errors.items()) or "nothing was delivered"
+    return f"[Error]: the reply to the request did not go out - {err}"
+
+
 @tool
 def notify(
     message: str,
+    request_id: Optional[str] = None,
     profile: Optional[str] = None,
     platform: Optional[str] = None,
     subject: Optional[str] = None,
@@ -139,24 +190,36 @@ def notify(
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """
-    Send a notification to the user through their configured channels.
+    Message the user. This is how a thread reaches the user when they are
+    not watching it: results, key progress, alerts, questions for them.
 
-    The user maintains named "profiles" that bundle one or more delivery
-    destinations (Telegram, email, webhook, push, etc.). Omit ``profile`` to
-    route through whichever profile the user has set as the default for
-    this thread (or globally). Override with a profile name for one-off
-    routing changes ("urgent", "quiet", etc.).
+    Write for someone reading on a phone. Lead with the point, then short
+    bullet points carrying enough for the full picture at a high level:
+    what happened, why it matters, what you did or what you need from them.
+    Be succinct without dropping context they need; there is no hard length
+    limit. The message is labelled with this thread's name automatically, so
+    do not sign it or introduce yourself. The user can answer by starting a
+    message with @ and that name, which arrives here as a new prompt.
 
-    Every call also creates a row in the in-app notifications feed so the
-    user has an audit trail regardless of which external channels were
-    used.
+    Answering a user request: when the user addressed this thread with @
+    from a chat or app, the prompt opens with a [User Request] block holding
+    a request_id. The user sees only what you send with this tool, not your
+    ordinary replies. Pass that request_id to answer in the chat they wrote
+    from, and reuse it for every message about that request. Without it the
+    message still reaches them through their notification channels.
+
+    Every call also creates a row in the in-app notifications feed.
 
     Args:
-        message: The message text to send. Always delivered in full (it is
-            the email body on email destinations).
-        profile: Optional profile name to override the default. Ask the user
-            which profiles they have configured (or list them via the
-            notification setup tools) if you're unsure.
+        message: The message text. Always delivered in full (it is the email
+            body on email destinations).
+        request_id: The id from a [User Request] block ("ureq-..."). Sends to
+            the chat that request came from instead of the notification
+            profile. An unknown or expired id falls back to the profile and
+            the result says so.
+        profile: Optional notification profile name to route through instead
+            of the default ("urgent", "quiet", etc.). Not used with a valid
+            request_id.
         subject: Optional short headline, one line (newlines are flattened,
             anything past 150 characters is cut). On email destinations it
             is the mail's subject line, after the destination's own subject
@@ -188,9 +251,37 @@ def notify(
                 _LEGACY_PLATFORM_TO_DESTINATION[platform],
             )
 
+    fallback_note = ""
+    if request_id and str(request_id).strip():
+        from ..core.notification_dispatch import send_to_request_origin
+        from ..core.user_requests import lookup_for
+
+        request, reason = lookup_for(
+            str(request_id).strip(), user_id=user_id, thread_id=thread_id,
+        )
+        if request is not None:
+            logger.info(
+                "notify called: user=%s thread=%s request=%s origin=%s msg=%s...",
+                user_id, thread_id, request.id, request.origin_thread_id, message[:50],
+            )
+            origin_result = send_to_request_origin(
+                message=message,
+                user_id=user_id,
+                sender_thread_id=thread_id,
+                sender_label=_sender_label(user_id, thread_id) or thread_id,
+                origin_thread_id=request.origin_thread_id,
+                origin_platform=request.origin_platform,
+                subject=subject,
+            )
+            return _format_origin_result(origin_result)
+        fallback_note = (
+            f"[Note]: {reason}, so this went through the notification profile instead. "
+        )
+
     in_app_level = _resolve_thread_in_app_level(thread_id)
     thread_default = _resolve_thread_default_profile(thread_id)
     user_default = _resolve_user_default_profile(user_id)
+    sender_label = _sender_label(user_id, thread_id) if _show_sender_label(user_id) else ""
 
     logger.info(
         "notify called: user=%s thread=%s profile=%s thread_default=%s user_default=%s msg=%s...",
@@ -207,6 +298,7 @@ def notify(
         in_app_level=in_app_level,
         settings=settings,
         subject=subject,
+        sender_label=sender_label,
     )
 
     if result.delivered_to:
@@ -228,7 +320,7 @@ def notify(
         except Exception:
             logger.debug("Activity logging failed for notification")
 
-    return _format_result(result, result.profile_name)
+    return fallback_note + _format_result(result, result.profile_name)
 
 
 # Single unified tool. Exported list kept for tools/__init__.py registration.

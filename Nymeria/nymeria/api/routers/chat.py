@@ -31,8 +31,11 @@ from ...core.event_bus import (
 from ...core.mention import (
     MentionAmbiguity,
     MentionTarget,
+    ambiguity_message,
+    mention_required_message,
     resolve_thread_mention,
 )
+from ...core.user_requests import REQUEST_REPLY_SURFACES
 from ...core.notification_dispatch import (
     create_autonomous_notification as default_create_autonomous_notification,
     should_notify_autonomous as default_should_notify_autonomous,
@@ -325,6 +328,50 @@ def _dispatch_stream_fields(
     }
 
 
+def _mention_required_error(message: str, *, thread_id: str) -> dict[str, Any]:
+    """The ``require_mention`` refusal (a router chat whose message did not
+    address a resolvable thread). No turn runs."""
+    return {
+        "type": "error",
+        "code": "mention_required",
+        "content": mention_required_message(message),
+        "thread_id": thread_id,
+    }
+
+
+def _open_user_request(
+    agent: Any,
+    *,
+    user_id: str,
+    origin_thread_id: str,
+    origin_platform: str,
+    target_thread_id: str,
+) -> str:
+    """Record a user's ``@thread`` prompt and return the ``[User Request]``
+    block for the addressed thread's prompt ("" when the record failed: the
+    prompt still runs, and the thread's notify still reaches the user
+    through the profile). Also binds ``notify`` on a thread that lacks it,
+    permanently. Blocking (file I/O, a tool selection): run it off the loop.
+    """
+    from ...core import user_requests
+
+    user_requests.ensure_notify_bound(agent, user_id, target_thread_id)
+    try:
+        request = user_requests.record_user_request(
+            user_id=user_id,
+            origin_thread_id=origin_thread_id,
+            origin_platform=origin_platform,
+            target_thread_id=target_thread_id,
+        )
+    except Exception:  # noqa: BLE001 - routing key only; the prompt still runs
+        logger.warning(
+            "could not record a user request %s -> %s",
+            origin_thread_id, target_thread_id, exc_info=True,
+        )
+        return ""
+    return user_requests.format_user_request_block(request)
+
+
 def _mention_ambiguity_error(
     ambiguity: MentionAmbiguity,
     *,
@@ -334,15 +381,10 @@ def _mention_ambiguity_error(
         {"thread_id": candidate.thread_id, "title": candidate.title}
         for candidate in ambiguity.candidates
     ]
-    labels = ", ".join(
-        f"{candidate.title} ({candidate.thread_id})"
-        for candidate in ambiguity.candidates[:5]
-    )
-    suffix = "..." if len(ambiguity.candidates) > 5 else ""
     return {
         "type": "error",
         "code": "mention_ambiguous",
-        "content": f"@{ambiguity.reference} matches multiple threads: {labels}{suffix}",
+        "content": ambiguity_message(ambiguity),
         "thread_id": thread_id,
         "details": {
             "reference": ambiguity.reference,
@@ -672,6 +714,7 @@ def create_chat_router(
         original_thread_id = thread_id
         message = request.message
         dispatched_target: MentionTarget | None = None
+        mention_refusal: dict[str, Any] | None = None
         # Set by the /quick intercept below: this turn runs in a fresh throwaway
         # thread and its response should carry a "continue this thread" footer.
         is_quick = False
@@ -734,6 +777,13 @@ def create_chat_router(
                 dispatched_target = mention_resolution
                 thread_id = mention_resolution.thread_id
                 message = mention_resolution.message
+            elif request.require_mention:
+                # Refused below, AFTER the secret-command check: a key typed
+                # into a router chat must still be refused as sensitive (the
+                # bot deletes the message), not merely as unaddressed.
+                mention_refusal = _mention_required_error(
+                    message, thread_id=original_thread_id,
+                )
 
         # A secret-carrying command is refused before anything else looks at
         # the message, the log line below included.
@@ -753,6 +803,21 @@ def create_chat_router(
                     original_thread_id if dispatched_target else thread_id,
                     sensitive_input=True,
                 )
+
+        if mention_refusal is not None:
+            refusal = mention_refusal
+
+            async def mention_required_response():
+                yield "data: " + json.dumps(refusal) + "\n\n"
+                yield "data: " + json.dumps({
+                    "type": "done", "thread_id": original_thread_id, "status": "error",
+                }) + "\n\n"
+
+            return StreamingResponse(
+                mention_required_response(),
+                media_type="text/event-stream",
+                headers=SSE_RESPONSE_HEADERS,
+            )
 
         # Handle slash commands (e.g., /compact [focus instruction])
         msg_stripped = message.strip().lower()
@@ -1174,6 +1239,24 @@ def create_chat_router(
             source, source_id, source_label = _agent_prompt_source(request)
             source_occurrence = _agent_prompt_occurrence(request, source)
             origin = _effective_platform_origin(request, _privileged_platform_caller(user))
+            if (
+                dispatched_target is not None
+                and not is_quick
+                and not request.is_self_invoke
+                and origin is not None
+                and origin.platform in REQUEST_REPLY_SURFACES
+            ):
+                # A user addressed this thread with @ from a chat whose bot
+                # shows only an ack: it answers through notify(request_id=...).
+                # Every other origin still renders the dispatched stream.
+                message = await asyncio.to_thread(
+                    _open_user_request,
+                    agent,
+                    user_id=user_id,
+                    origin_thread_id=original_thread_id,
+                    origin_platform=origin.platform if origin is not None else "",
+                    target_thread_id=thread_id,
+                ) + message
             dispatch_fields = _dispatch_stream_fields(dispatched_target, original_thread_id)
             trigger_fields = {
                 key: value for key, value in {
@@ -1287,6 +1370,8 @@ def create_chat_router(
         # JSON error response since this endpoint is non-streaming.
         _enforce_attachment_caps(request, agent, thread_id)
 
+        sync_dispatched = False
+        sync_mention_refused = False
         if not request.is_self_invoke:
             mention_resolution = resolve_thread_mention(
                 message,
@@ -1313,6 +1398,9 @@ def create_chat_router(
                     require_thread_access_fn(user, mention_resolution.thread_id)
                 thread_id = mention_resolution.thread_id
                 message = mention_resolution.message
+                sync_dispatched = True
+            elif request.require_mention:
+                sync_mention_refused = True
 
         # Sync parity with the streaming door: a secret-carrying command is
         # refused, never run as a turn.
@@ -1329,6 +1417,13 @@ def create_chat_router(
                 return _slash_sync_response(
                     secret_refusal, "error", thread_id, sensitive_input=True
                 )
+        if sync_mention_refused:
+            # After the secret check, as on the streaming door.
+            return ChatResponse(
+                response=mention_required_message(message),
+                thread_id=thread_id,
+                tool_call_count=0,
+            )
 
         msg_stripped = message.strip().lower()
 
@@ -1358,6 +1453,7 @@ def create_chat_router(
                 )
             message = quick_prompt
             is_quick = True
+            sync_dispatched = False  # stream parity: /quick answers inline
             thread_epoch = get_thread_epoch(thread_id)
 
         # /done <prompt>: sync parity with the streaming intercept above.
@@ -1411,6 +1507,20 @@ def create_chat_router(
             message = prepared.message
 
         prompt_source, prompt_source_id, prompt_source_label = _agent_prompt_source(request)
+        sync_origin = _effective_platform_origin(request, _privileged_platform_caller(user))
+        if (
+            sync_dispatched
+            and sync_origin is not None
+            and sync_origin.platform in REQUEST_REPLY_SURFACES
+        ):
+            message = await asyncio.to_thread(
+                _open_user_request,
+                agent,
+                user_id=user_id,
+                origin_thread_id=typed_thread_id,
+                origin_platform=sync_origin.platform if sync_origin is not None else "",
+                target_thread_id=thread_id,
+            ) + message
         attachments = _attachment_dicts(request)
         images = (
             [

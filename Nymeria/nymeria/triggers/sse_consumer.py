@@ -29,12 +29,14 @@ import inspect
 import json
 import logging
 import re
+from collections import OrderedDict
 from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterable,
     Awaitable,
     Callable,
+    Coroutine,
     Dict,
     List,
     Optional,
@@ -362,6 +364,120 @@ def _expiry_minutes(value: Any) -> int:
     return max(1, seconds // 60)
 
 
+# ---------------------------------------------------------------------------
+# @thread routing: the dispatched ack, labelled notifications, swipe-replies
+# ---------------------------------------------------------------------------
+
+
+def _dispatched_target(event: Dict[str, Any]) -> Dict[str, Any]:
+    dispatched_to = event.get("dispatched_to")
+    return dispatched_to if isinstance(dispatched_to, dict) else {}
+
+
+def format_dispatched_ack(event: Dict[str, Any]) -> str:
+    """The one line a router chat posts for a ``dispatched`` event
+    (``_ACK_LINE_RE`` reads it back for a reply after a restart)."""
+    title = str(event.get("title") or _dispatched_target(event).get("title") or "thread")
+    return f"Sent to {title}."
+
+
+_ACK_LINE_RE = re.compile(r"^Sent to (?P<title>.+)\.$")
+
+
+def dispatched_target_thread_id(event: Dict[str, Any]) -> str:
+    """The thread a ``dispatched`` event sent the prompt to ("" if unsaid)."""
+    return str(event.get("target_thread_id") or _dispatched_target(event).get("thread_id") or "")
+
+
+def unbound_private_chat_notice(bind_commands: str) -> str:
+    """Refusal for a message in a private chat that no thread is bound to.
+
+    Such a chat is a router: every message must lead with ``@<thread>``.
+    ``bind_commands`` names the bot's own commands that give the chat a
+    thread of its own (Telegram has ``/new``, Discord ``/switch``).
+    """
+    return (
+        "This chat isn't bound to a thread. Start your message with "
+        "@<thread name or id> to message one, or use "
+        f"{bind_commands} to give this chat a thread."
+    )
+
+
+def starts_with_mention(text: str) -> bool:
+    """Does the message lead with ``@``, the backend's thread-mention prefix?"""
+    return text.lstrip().startswith("@")
+
+
+def prefix_reply_with_mention(text: str, mention: str) -> str:
+    """Address ``text`` to ``mention`` (``@<thread>``) unless it already
+    leads with a mention of its own, which the user chose deliberately."""
+    if starts_with_mention(text):
+        return text
+    return f"{mention} {text}".rstrip()
+
+
+_LABEL_WITH_ID_RE = re.compile(r"^(?P<label>.*\S)\s+\((?P<id>[^()\s]+)\)$")
+# What a thread id looks like: one the backend minted (hex, 8 or more
+# characters) or a platform one (``telegram_123``, ``discord_dm_5``, a
+# callable's ``name-abc123``), never a bare word or a year.
+_THREAD_ID_SHAPE_RE = re.compile(r"^(?:[0-9a-f]{8,}|[^()\s]*[-_][^()\s]*)$", re.IGNORECASE)
+
+
+def mention_for_label_line(line: str) -> Optional[str]:
+    """The ``@ref`` that addresses the thread a notification's label line
+    names, or None for an empty line.
+
+    The label is ``Label (id)`` when the label alone is ambiguous among the
+    user's threads (then the id is the only safe reference), else the bare
+    label, quoted so a name with spaces survives the backend's parser. The
+    parenthesised part is taken as an id only when it is shaped like one
+    (``_THREAD_ID_SHAPE_RE``): ``Budget (2026)`` is a title, and ``@2026``
+    would resolve by id PREFIX against the user's threads. A dispatch ack
+    (``Sent to <title>.``) names its thread the same way, and a notification
+    delivered by direct HTTP carries the label as a plain ``[Label]`` line
+    (``core/notification_channels.py::with_label_line``), so one pair of
+    surrounding brackets is dropped first.
+    """
+    line = line.strip()
+    if line.startswith("[") and line.endswith("]"):
+        line = line[1:-1].strip()
+    if not line:
+        return None
+    ack = _ACK_LINE_RE.match(line)
+    if ack is not None:
+        line = ack.group("title")
+    match = _LABEL_WITH_ID_RE.match(line)
+    if match is not None and _THREAD_ID_SHAPE_RE.match(match.group("id")):
+        return f"@{match.group('id')}"
+    return f'@"{line}"'
+
+
+class NotificationReplyRoutes:
+    """Which thread each posted notification message came from, bounded.
+
+    A bot records every chunk it posts for a ``notification`` event that
+    carries ``sender_thread_id``; a user's reply to one of those messages is
+    then addressed to that thread. Keys are the bot's own ``(chat, message
+    id)`` pairs. In-memory only: after a restart the bot falls back to the
+    message's label line (``mention_for_label_line``).
+    """
+
+    def __init__(self, capacity: int = 500) -> None:
+        self._capacity = capacity
+        self._routes: "OrderedDict[Any, str]" = OrderedDict()
+
+    def remember(self, key: Any, sender_thread_id: Any) -> None:
+        if not sender_thread_id:
+            return
+        self._routes[key] = str(sender_thread_id)
+        self._routes.move_to_end(key)
+        while len(self._routes) > self._capacity:
+            self._routes.popitem(last=False)
+
+    def sender_for(self, key: Any) -> Optional[str]:
+        return self._routes.get(key)
+
+
 _MAX_ARGS_PREVIEW_RENDER_CHARS = 300
 """Cap on the tool-args preview in bot-rendered approval prompts. The full
 preview (up to 2000 chars) stays available on the REST surface; chat bubbles
@@ -555,11 +671,16 @@ class SSEEventHandler(Protocol):
     events (compacting, compacted, context_attached, error, tool_reload)
     so handlers don't need to remember to flush.
 
-    Two more hooks are optional and looked up by name:
+    Three more hooks are optional and looked up by name:
     ``on_auth_prompt(event)`` renders a credential request for the handler's
-    own chat, and ``delete_invoking_message()`` deletes the user's message
+    own chat; ``delete_invoking_message()`` deletes the user's message
     this stream answers (truthy when it is gone; raises when the platform
-    refuses), for platforms where a bot may do that.
+    refuses), for platforms where a bot may do that; ``on_dispatched(event)``
+    marks a ROUTER handler (the Telegram and Discord chat handlers): it
+    posts the ack for a ``dispatched`` event itself and the consumer then
+    renders nothing more of the stream (see
+    :func:`consume_chat_stream_with_recovery`). Without it a dispatched
+    turn streams in full, as on every other surface.
     """
 
     async def flush_text(self, final: bool = False) -> None:
@@ -637,10 +758,19 @@ async def dispatch_event(
         await handler.on_thinking()
 
     elif etype == "dispatched":
-        dispatched_to = event.get("dispatched_to")
-        target = dispatched_to if isinstance(dispatched_to, dict) else {}
-        title = str(event.get("title") or target.get("title") or "thread")
-        await handler.on_response_chunk(f"[Response from {title}]\n\n")
+        # A leading ``@thread`` sent the prompt to another thread. A router
+        # handler posts only its ack (the target answers through ``notify``,
+        # and ``consume_chat_stream_with_recovery`` renders nothing more of
+        # the stream); every other surface gets the heading and then the
+        # target's turn as it streams.
+        callback = getattr(handler, "on_dispatched", None)
+        if callable(callback):
+            result = callback(event)
+            if inspect.isawaitable(result):
+                await result
+        else:
+            title = str(event.get("title") or _dispatched_target(event).get("title") or "thread")
+            await handler.on_response_chunk(f"[Response from {title}]\n\n")
 
     elif etype == "response":
         content = event.get("content", "")
@@ -882,6 +1012,63 @@ async def _safe_stream_end(handler: SSEEventHandler, tool_call_count: int) -> No
         logger.warning("Handler on_stream_end failed", exc_info=True)
 
 
+async def _close_stream(stream: Any) -> None:
+    """Close a chat stream left mid-way (the HTTP response with it).
+
+    ``chat_stream`` is an async generator; a test fake may hand over a bare
+    async iterator with nothing to close.
+    """
+    aclose = getattr(stream, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception:  # noqa: BLE001 - best-effort close
+        logger.debug("Closing the chat stream after dispatch failed", exc_info=True)
+
+
+# The events of a dispatched turn that need the user who sent it: a
+# credential request, a hook's approval of a tool call, a model-fallback
+# consent, and the retractions of the last two. The firehose routes them by
+# the TARGET thread, which has no chat of its own in a router DM, so the
+# dispatched stream is the only copy that reaches that user.
+DISPATCHED_PROMPT_EVENT_TYPES = frozenset(
+    {
+        "auth_prompt",
+        "hook_approval",
+        "hook_approval_resolved",
+        "fallback_prompt",
+        "fallback_prompt_resolved",
+    }
+)
+
+
+async def drain_dispatched_prompts(stream: Any, handler: SSEEventHandler) -> None:
+    """Read the rest of a dispatched chat stream for the target turn's
+    prompts (``DISPATCHED_PROMPT_EVENT_TYPES``) and render only those.
+
+    Everything else the target turn emits (its text, thinking, tool events,
+    the terminal) is dropped: the reply arrives through ``notify`` and the
+    ack already said so. Best effort, no re-attach: a dropped connection
+    ends the drain and the prompts stay answerable through their commands.
+    Runs as a bot background task so the chat's turn lock is free meanwhile
+    and shutdown cancels it.
+    """
+    try:
+        async for event in stream:
+            etype = event.get("type")
+            if etype in DISPATCHED_PROMPT_EVENT_TYPES:
+                await dispatch_event(event, handler, 0)
+            elif etype in ("done", "error"):
+                break
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - best effort by contract
+        logger.debug("Dispatched-turn prompt drain ended early", exc_info=True)
+    finally:
+        await _close_stream(stream)
+
+
 async def consume_chat_stream_with_recovery(
     api: Any,
     handler: SSEEventHandler,
@@ -890,6 +1077,7 @@ async def consume_chat_stream_with_recovery(
     thread_id: str,
     user_id: str,
     chat_kwargs: Optional[Dict[str, Any]] = None,
+    spawn_task: Optional[Callable[[Coroutine[Any, Any, None]], Any]] = None,
 ) -> str:
     """Consume ``POST /chat`` SSE with CLI-style dropped-turn recovery.
 
@@ -922,6 +1110,23 @@ async def consume_chat_stream_with_recovery(
       event goes through :func:`dispatch_event` exactly once and
       ``on_stream_end`` fires exactly once at the true end.
 
+    A ``dispatched`` event (the prompt led with ``@thread`` and went to that
+    thread) is rendered two ways. A ROUTER handler (one defining
+    ``on_dispatched``, the Telegram and Discord chat handlers) posts its ack
+    and this returns ``"dispatched"`` at once, so nothing of the target's
+    turn (which answers through ``notify``) is rendered and the caller's
+    chat lock is not held for it; the rest of the stream goes to
+    :func:`drain_dispatched_prompts` through ``spawn_task`` (the bot's
+    background-task spawner) so the target turn's prompts still reach the
+    user, or is closed when the caller gave none. The server keeps running
+    the turn (or keeps the prompt queued) after the client leaves. Any
+    failure after the ack also ends here: that turn is live elsewhere, so a
+    re-raise into the caller's sync fallback would run it twice and a
+    recovery poll of THIS thread would report a spurious loss. Every other
+    handler streams the dispatched turn in full (heading, then the target's
+    events) and only skips recovery for it, since its buffer lives under the
+    target thread.
+
     Returns one of ``"completed"`` (terminal event on the primary stream),
     ``"queued"``, ``"dispatched"``, ``"recovered"`` (finished via
     re-attach), or ``"lost"``. No production caller branches on it today;
@@ -934,9 +1139,11 @@ async def consume_chat_stream_with_recovery(
     terminal_seen = False
     prompt_queued_seen = False
     dispatched_seen = False
+    router = callable(getattr(handler, "on_dispatched", None))
     recovery_cause: Exception
+    stream = api.chat_stream(message, thread_id, user_id, **kwargs)
     try:
-        async for event in api.chat_stream(message, thread_id, user_id, **kwargs):
+        async for event in stream:
             etype = event.get("type")
             if etype == "turn_replay_gap":
                 from ..core.turn_stream_buffer import TURN_REPLAY_GAP_MESSAGE
@@ -959,9 +1166,16 @@ async def consume_chat_stream_with_recovery(
             elif etype == "dispatched":
                 dispatched_seen = True
             tool_call_count = await dispatch_event(event, handler, tool_call_count)
+            if dispatched_seen and router:
+                break
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - split into raise vs recover below
+        if dispatched_seen and router:
+            # The ack itself failed to render; nothing to drain into.
+            await _close_stream(stream)
+            await _safe_stream_end(handler, tool_call_count)
+            return "dispatched"
         if turn_id is None:
             raise
         if terminal_seen:
@@ -971,6 +1185,13 @@ async def consume_chat_stream_with_recovery(
             return "completed"
         recovery_cause = exc
     else:
+        if dispatched_seen and router:
+            await _safe_stream_end(handler, tool_call_count)
+            if spawn_task is not None:
+                spawn_task(drain_dispatched_prompts(stream, handler))
+            else:
+                await _close_stream(stream)
+            return "dispatched"
         if terminal_seen or prompt_queued_seen or dispatched_seen or turn_id is None:
             # Ended properly, was a queued/ack shape that never held a turn,
             # or was dispatched to another thread (whose buffer this stream

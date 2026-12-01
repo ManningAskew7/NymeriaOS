@@ -2178,6 +2178,7 @@ def test_approval_record_stores_are_registered_operational_dirs():
         hook_approvals,
         mcp_install_approval,
         thread_requests,
+        user_requests,
     )
     from nymeria.core.resource_map import _OPERATIONAL_DIRS
     from nymeria.core.workflows import approvals as workflow_approvals
@@ -2188,6 +2189,7 @@ def test_approval_record_stores_are_registered_operational_dirs():
         workflow_approvals._STORE,
         thread_requests._store(),
         mcp_install_approval._STORE,
+        user_requests._STORE,
     ]
     for store in stores:
         key = f"{store.subdir}/"

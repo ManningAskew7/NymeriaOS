@@ -62,20 +62,28 @@ from .sse_consumer import (
     AUTH_PROMPT_EVENT_TYPES,
     AUTH_PROMPT_SEEN_TTL_SECONDS,
     AutonomousTurnAttach,
+    NotificationReplyRoutes,
     auth_prompt_dedupe_key,
     auth_prompt_outcome_echoes_command,
     consume_autonomous_firehose,
     consume_chat_stream_with_recovery,
     dispatch_event,
+    dispatched_target_thread_id,
     finish_autonomous_delivery,
     fallback_hold_phrase,
     format_auth_prompt_message,
     format_auth_prompt_outcome_message,
+    format_dispatched_ack,
     format_fallback_prompt_message,
     format_hook_approval_message,
     format_fallback_hold_reclaimed_message,
     format_provider_fallback_message,
+    mention_for_label_line,
+    prefix_reply_with_mention,
+    starts_with_mention,
+    unbound_private_chat_notice,
 )
+from ..core.command_text import has_command_line
 from ..core.service_health import HEARTBEAT_INTERVAL_SECONDS, write_service_heartbeat
 
 try:  # pragma: no cover - python-telegram-bot ships in nymeriaos[telegram].
@@ -562,6 +570,9 @@ class NymeriaTelegramBot:
         # Filtered to bindings served by THIS bot (user_telegram_bot_id matches).
         self._bindings: Dict[int, str] = {}              # chat_id -> thread_id
         self._reverse_bindings: Dict[str, int] = {}      # thread_id -> chat_id
+        # True once a refresh has succeeded: until then "no binding" means
+        # "unknown", and a private chat is not judged a router on it.
+        self._bindings_loaded = False
         # chat_id -> (expires_at_monotonic, thread choices). Lets users run
         # /threads first, then /switch 2 without relying on fragile titles.
         self._thread_picker_cache: Dict[int, tuple[float, List[dict]]] = {}
@@ -582,6 +593,9 @@ class NymeriaTelegramBot:
         self._auth_prompt_seen = SeenEventCache(
             ttl_seconds=AUTH_PROMPT_SEEN_TTL_SECONDS
         )
+        # (chat_id, message_id) of each labelled notification this bot
+        # posted -> the thread it came from, so a swipe-reply routes there.
+        self._notification_routes = NotificationReplyRoutes()
         # Per-chat turn locks: handlers run as tasks (``_register_handlers``),
         # so this is what keeps one chat's interactive turns from overlapping
         # while buttons and commands stay answerable mid-turn.
@@ -667,6 +681,49 @@ class NymeriaTelegramBot:
         """
         return self._reverse_bindings.get(thread_id)
 
+    def _is_unbound_private_chat(self, chat_id: int) -> bool:
+        """A 1:1 chat with no thread bound to it: a ROUTER.
+
+        Its messages each lead with ``@<thread>`` and go to that thread
+        (``require_mention``); the chat's own ``telegram_<chat_id>`` thread
+        is never run. Groups and bound chats keep the ordinary flow, and so
+        does every chat until the binding cache has loaded once: an empty
+        cache would otherwise read a bound chat as a router and refuse it.
+        """
+        return (
+            self._bindings_loaded
+            and is_private_chat_id(chat_id)
+            and int(chat_id) not in self._bindings
+        )
+
+    def _reply_route_mention(
+        self,
+        message: Message,
+        *,
+        chat_id: int,
+        bot_id: Optional[int],
+        unbound_private: bool,
+    ) -> Optional[str]:
+        """``@<thread>`` for the thread a swipe-replied notification came
+        from, or None when the message is not such a reply.
+
+        A reply to a notification this bot posted routes to its recorded
+        sender thread. That record dies with the process, so in a router
+        chat (where a bot message worth replying to is a notification) the
+        replied message's first line, the label, stands in after a restart.
+        In a bound chat an unrecorded bot message is an ordinary reply and
+        is left alone.
+        """
+        reply = message.reply_to_message
+        if reply is None or reply.from_user is None or reply.from_user.id != bot_id:
+            return None
+        sender = self._notification_routes.sender_for((int(chat_id), reply.message_id))
+        if sender:
+            return f"@{sender}"
+        if not unbound_private:
+            return None
+        return mention_for_label_line((reply.text or "").split("\n", 1)[0])
+
     async def _refresh_bindings(self) -> None:
         """Pull the current chat<->thread map from the API into local cache.
 
@@ -706,6 +763,7 @@ class NymeriaTelegramBot:
         # Atomic swap (no awaits between the two assignments).
         self._bindings = new_chat_to_thread
         self._reverse_bindings = new_thread_to_chat
+        self._bindings_loaded = True
         logger.debug(
             "chat-app bindings refreshed for bot=%s: %d entries",
             self.user_telegram_bot_id,
@@ -1967,6 +2025,22 @@ class NymeriaTelegramBot:
                 self._chat_id, event, context=self._context
             )
 
+        async def on_dispatched(self, event: Dict[str, Any]) -> None:
+            # The prompt went to another thread: the ack is this chat's whole
+            # reply (the consumer renders nothing more of the stream). Its
+            # own message, so a swipe-reply to it routes to that thread like
+            # a reply to one of the thread's notifications; no Stop button,
+            # since the turn runs on a thread this chat does not own, and
+            # not in the response buffer, so no voice note reads it out.
+            await self.flush_text(final=True)
+            self._first_msg_sent = True
+            sent = await self._context.bot.send_message(
+                chat_id=self._chat_id, text=format_dispatched_ack(event)
+            )
+            self._bot._notification_routes.remember(
+                (self._chat_id, sent.message_id), dispatched_target_thread_id(event)
+            )
+
         async def on_provider_fallback(self, event: Dict[str, Any]) -> None:
             # Applied model swap mid-turn: notice + inline Revert button.
             await self._bot._send_fallback_swap_notice(
@@ -2047,6 +2121,7 @@ class NymeriaTelegramBot:
         source_label: Optional[str] = None,
         publish_autonomous_events: Optional[bool] = None,
         invoking_message: Optional[Message] = None,
+        require_mention: bool = False,
     ) -> None:
         """Stream SSE chat events to a Telegram chat with progressive editing.
 
@@ -2066,7 +2141,15 @@ class NymeriaTelegramBot:
         backend refuses text that is really a command carrying a secret
         (``/ask /auth set ...``, a photo captioned with one), and the bot
         then deletes that message if it may.
+
+        ``require_mention`` (a router chat, ``_is_unbound_private_chat``)
+        has the backend refuse a message whose leading ``@thread`` resolves
+        to nothing instead of running it on this chat's own thread. A
+        dispatched prompt's stream is handed to a background task after the
+        ack (``spawn_task``) so the target turn's credential and approval
+        prompts still reach this chat while its turn lock is free.
         """
+        router_kwargs = {"require_mention": True} if require_mention else {}
         handler = self._ChatSSEHandler(
             self,
             chat_id,
@@ -2105,7 +2188,9 @@ class NymeriaTelegramBot:
                     source_label=source_label,
                     publish_autonomous_events=publish_autonomous_events,
                     platform_origin=platform_origin,
+                    **router_kwargs,
                 ),
+                spawn_task=self._spawn_background_task,
             )
             streamed_ok = True
         except Exception as e:
@@ -2130,6 +2215,7 @@ class NymeriaTelegramBot:
                     attachments=attachments,
                     force_unsupported_attachments=bool(attachments),
                     platform_origin=platform_origin,
+                    **router_kwargs,
                 )
                 if data.get("suppress_reply"):
                     # The turn's react call hid the reply; the reaction was
@@ -3457,6 +3543,33 @@ class NymeriaTelegramBot:
             # that the user sent only attachment(s).
             text = "[attachment]" if len(attachments) == 1 else "[attachments]"
 
+        unbound_private = self._is_unbound_private_chat(chat_id)
+        route = self._reply_route_mention(
+            message,
+            chat_id=chat_id,
+            bot_id=getattr(context.bot, "id", None),
+            unbound_private=unbound_private,
+        )
+        if route is not None:
+            text = prefix_reply_with_mention(text, route)
+        if (
+            unbound_private
+            and not starts_with_mention(text)
+            and not has_command_line(text)
+        ):
+            # A router chat runs no thread of its own: say how to address
+            # one instead of running the message nowhere. Text carrying a
+            # slash command (a photo captioned ``/auth set <key>``: typed
+            # commands never reach here) still goes to the backend, whose
+            # secret refusal comes first and has the message deleted.
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id, text=unbound_private_chat_notice("/bind or /new")
+                )
+            except Exception:
+                logger.warning("Failed to send router notice to Telegram", exc_info=True)
+            return
+
         message_id = getattr(message, "message_id", None)
         thread_id = self.resolve_thread_id_for_chat(chat_id)
         await self._stream_to_chat(
@@ -3475,6 +3588,7 @@ class NymeriaTelegramBot:
                 "kind": "message",
             } if message_id is not None else None,
             invoking_message=message,
+            require_mention=unbound_private,
         )
 
     # =========================================================================
@@ -4791,11 +4905,21 @@ class NymeriaTelegramBot:
             )
             if not str(message).strip():
                 return
-            for chunk in split_message(markdown_to_html(str(message)), 4000):
+            # The sending thread's label leads every chunk, so the reader
+            # knows which thread speaks; a swipe-reply to any chunk is then
+            # addressed to that thread (``_reply_route_mention``).
+            label = str(event.get("sender_label") or "").strip()
+            header = f"<b>{escape_html(label)}</b>\n" if label else ""
+            sender_thread_id = str(event.get("sender_thread_id") or "")
+            for chunk in split_message(markdown_to_html(str(message)), 4000 - len(header)):
                 try:
-                    await self._send_html(chat_id, chunk)
+                    sent = await self._send_html(chat_id, header + chunk)
                 except Exception as e:
                     logger.warning(f"Failed to send Telegram notification event: {e}")
+                    continue
+                self._notification_routes.remember(
+                    (chat_id, sent.message_id), sender_thread_id
+                )
             return
 
         if delivery_mode == "off":

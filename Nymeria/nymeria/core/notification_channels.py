@@ -93,6 +93,13 @@ class SendContext:
     ``handles_subject = True`` (email) reads it here; for every other
     channel :func:`dispatch_to_profile` puts it on the message's first line
     instead, so the channel ``send`` signature never changes.
+
+    ``sender_label`` is the sending thread's display label (``Label``, or
+    ``Label (id)`` when another of the user's threads shares the label), or
+    ``""`` for an unlabelled send. Same split as the subject: a channel that
+    declares ``handles_label = True`` places it itself (Telegram renders it
+    bold, and not at all in the sender's own chat; email names it in the
+    footer); every other channel gets it as a ``[Label]`` first line.
     """
 
     user_id: str
@@ -100,6 +107,7 @@ class SendContext:
     settings: Any
     task_id: str = ""
     subject: str = ""
+    sender_label: str = ""
 
 
 @dataclass
@@ -236,6 +244,15 @@ def _already_prefixed(subject: str, prefix: str) -> bool:
     return False
 
 
+def with_label_line(message: str, label: str) -> str:
+    """The text a channel without its own label placement carries: the
+    sending thread's label as a ``[Label]`` first line, then the message.
+    No label: the message, byte-identical."""
+    if not label:
+        return message
+    return f"[{label}]\n{message}"
+
+
 def with_subject_line(message: str, subject: str) -> str:
     """The text a subject-less surface carries: the subject as its first
     line, then the message. No subject: the message, byte-identical."""
@@ -274,6 +291,10 @@ class _BaseChannel:
     name: str = ""
     description: str = ""
     config_fields: List[Dict[str, Any]] = []
+    #: True when the channel places ``SendContext.sender_label`` itself.
+    #: Otherwise :func:`dispatch_to_profile` puts it on the first line.
+    handles_label: bool = False
+
     #: True when the channel has its own subject field and reads
     #: ``SendContext.subject`` itself. Otherwise (the default, and for any
     #: registered channel without the attribute) dispatch puts a caller
@@ -307,9 +328,16 @@ class TelegramChannel(_BaseChannel):
        Telegram route went nowhere whenever no default chat was set, even
        though the user talks to the bot every day (2026-10-19: a trigger
        paused for a month, its alert undelivered).
+
+    The sender label (``ctx.sender_label``) is placed here, not by the
+    dispatcher: routes 1 and 3 hand it to the bot as event fields so it is
+    rendered bold on every chunk (and swipe-replies can route back), route 1
+    drops it (the chat IS the sender's), route 2 puts it on the first line
+    of the text it sends itself.
     """
 
     name = "telegram"
+    handles_label = True
     description = "Send via the Telegram Bot API"
     config_fields = [
         {"key": "chat_id", "label": "Chat ID", "secret": False, "required": False,
@@ -325,6 +353,7 @@ class TelegramChannel(_BaseChannel):
             send_telegram_default,
         )
 
+        # Route 1: the sender's own chat, so no label.
         routed = publish_telegram_thread_notification(
             message, ctx.user_id, ctx.thread_id,
         )
@@ -339,6 +368,8 @@ class TelegramChannel(_BaseChannel):
             if own_thread:
                 routed = publish_telegram_thread_notification(
                     message, ctx.user_id, own_thread,
+                    sender_label=ctx.sender_label,
+                    sender_thread_id=ctx.thread_id if ctx.sender_label else "",
                 )
                 if routed is not None:
                     return _queued_result(routed, "Queued to your own Telegram chat")
@@ -352,7 +383,7 @@ class TelegramChannel(_BaseChannel):
             telegram_bot_token = bot_token
             telegram_default_chat_id = chat_id
 
-        result = send_telegram_default(message, _Shim())
+        result = send_telegram_default(with_label_line(message, ctx.sender_label), _Shim())
         if result is None:
             return SendResult.error("Telegram not configured")
         if result.startswith("Sent") or result.startswith("Queued"):
@@ -653,7 +684,12 @@ def _email_footer(ctx: "SendContext", reply_to: str = "") -> str:
     destination's ``reply_to``, never back in the thread that raised the
     alert (harness report 2026-11-22).
     """
-    sender = f'Nymeria thread "{ctx.thread_id}"' if ctx.thread_id else "Nymeria"
+    if ctx.sender_label:
+        sender = f'Nymeria thread "{ctx.sender_label}"'
+        if ctx.thread_id and ctx.thread_id not in ctx.sender_label:
+            sender += f" ({ctx.thread_id})"
+    else:
+        sender = f'Nymeria thread "{ctx.thread_id}"' if ctx.thread_id else "Nymeria"
     where = f"they go to {reply_to}" if reply_to else "they arrive in the sending mailbox's inbox"
     return (
         f"\n\n(Sent by {sender}. Replies to this email are not read by that thread: "
@@ -674,6 +710,8 @@ class EmailOutlookChannel(_BaseChannel):
     # Subject: destination prefix + the caller's subject, or one derived
     # from the message (email_subject). The body is always the full message.
     handles_subject = True
+    # The sender label goes in the footer (_email_footer), not the body.
+    handles_label = True
     config_fields = [
         {"key": "to", "label": "Recipient email", "secret": False, "required": True,
          "help": "One or more addresses, comma-separated."},
@@ -995,6 +1033,8 @@ def dispatch_to_profile(
             result.errors[dest_name] = f"unknown channel type '{destination.type}'"
             continue
         text = message if getattr(channel, "handles_subject", False) else lined
+        if not getattr(channel, "handles_label", False):
+            text = with_label_line(text, ctx.sender_label)
         try:
             send_result = channel.send(text, destination, ctx, repo)
         except Exception as exc:

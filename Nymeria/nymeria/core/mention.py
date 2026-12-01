@@ -71,6 +71,94 @@ def resolve_thread_mention(
     return resolved
 
 
+@dataclass(frozen=True, slots=True)
+class ThreadLabel:
+    """How a thread is named to the user, the way the resolver names it.
+
+    ``label`` is the callable name, else the metadata title, else the id
+    (exactly the candidate title ``resolve_thread_mention`` matches).
+    ``unique`` is False when another of the user's threads answers to the
+    same label, so ``@label`` would be ambiguous and the id must be shown.
+    """
+
+    thread_id: str
+    label: str
+    unique: bool
+
+    @property
+    def display(self) -> str:
+        """``label``, or ``label (id)`` when the label alone is ambiguous."""
+        if self.unique or not self.label or self.label == self.thread_id:
+            return self.label or self.thread_id
+        return f"{self.label} ({self.thread_id})"
+
+
+def thread_label(
+    thread_id: str,
+    *,
+    user_id: str,
+    thread_metadata_manager: Any,
+    accounts_repo: Any,
+    thread_config_manager: Any | None = None,
+) -> ThreadLabel | None:
+    """The user-facing label of ``thread_id`` among ``user_id``'s threads.
+
+    None when the thread is not one of the user's (nothing to name it by).
+    Never raises: a label is decoration, never worth a failed send.
+    """
+    if not thread_id:
+        return None
+    try:
+        candidates = _visible_threads(
+            user_id=user_id,
+            thread_metadata_manager=thread_metadata_manager,
+            accounts_repo=accounts_repo,
+            thread_config_manager=thread_config_manager,
+        )
+    except Exception:  # noqa: BLE001 - decoration only
+        return None
+    own = next((c for c in candidates if c.thread_id == thread_id), None)
+    if own is None:
+        return None
+    key = own.title.casefold()
+    shared = any(
+        other.thread_id != thread_id
+        and any(alias.casefold() == key for alias in (other.aliases or (other.title,)))
+        for other in candidates
+    )
+    return ThreadLabel(thread_id=thread_id, label=own.title, unique=not shared)
+
+
+def ambiguity_message(ambiguity: "MentionAmbiguity", *, limit: int = 5) -> str:
+    """The user-facing refusal for an ambiguous ``@ref``: every match as
+    ``label (id)`` and the way out (address it by id)."""
+    shown = ambiguity.candidates[:limit]
+    labels = ", ".join(f"{c.title} ({c.thread_id})" for c in shown)
+    suffix = "..." if len(ambiguity.candidates) > limit else ""
+    example = shown[0].thread_id if shown else "<thread id>"
+    return (
+        f"@{ambiguity.reference} matches multiple threads: {labels}{suffix}. "
+        f"Nothing was sent. Address one by its id instead, for example @{example}."
+    )
+
+
+def mention_required_message(message: str) -> str:
+    """Refusal copy for a router chat (``require_mention``) whose message did
+    not address a thread it could resolve."""
+    if not message.lstrip().startswith("@"):
+        return (
+            "This chat is not bound to a thread, so a message must start with "
+            "@<thread name or id> to reach one. Nothing was sent."
+        )
+    parsed = _parse_mention_prefix(message)
+    if parsed is None:
+        return "Write your message after the @<thread>. Nothing was sent."
+    return (
+        f"No thread of yours matches @{parsed[0]}. Use the thread's name or "
+        "id (a name with spaces goes in quotes). Nothing was sent."
+    )
+
+
 def _parse_mention_prefix(message: str) -> tuple[str, str] | None:
     stripped = message.lstrip()
     if not stripped.startswith("@"):
@@ -230,5 +318,9 @@ __all__ = [
     "MentionCandidate",
     "MentionResolution",
     "MentionTarget",
+    "ThreadLabel",
+    "ambiguity_message",
+    "mention_required_message",
     "resolve_thread_mention",
+    "thread_label",
 ]

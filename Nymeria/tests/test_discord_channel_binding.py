@@ -156,7 +156,7 @@ class _Channel:
 
     async def send(self, content=None, **kwargs):
         self.sent.append(content)
-        return SimpleNamespace(content=content)
+        return SimpleNamespace(content=content, id=len(self.sent))
 
 
 def _message(author: int, channel: _Channel, guild: Optional[int] = GUILD):
@@ -231,11 +231,17 @@ def test_unbound_channel_keeps_its_native_thread():
     assert [s["thread_id"] for s in bot.streamed] == [f"discord_{GUILD}_{OTHER_CHANNEL}"]
 
 
-def test_dm_keeps_its_native_thread():
+def test_unbound_dm_routes_from_its_native_thread():
+    """An unbound DM is a router (``test_discord_router_dm.py``): an
+    ``@thread`` message leaves on the DM's own native thread id, flagged
+    ``require_mention`` so the backend refuses an unresolved one."""
     bot = _bound_bot()
     channel = _Channel(OTHER_CHANNEL)
-    asyncio.run(bot.on_message(_message(SILK, channel, guild=None)))
+    message = _message(SILK, channel, guild=None)
+    message.content = "@Research rewrite my last title"
+    asyncio.run(bot.on_message(message))
     assert [s["thread_id"] for s in bot.streamed] == [f"discord_dm_{OTHER_CHANNEL}"]
+    assert [s["require_mention"] for s in bot.streamed] == [True]
 
 
 # --- B3, B4: only the binding's account may use a bound channel --------------

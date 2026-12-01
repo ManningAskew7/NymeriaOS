@@ -434,6 +434,10 @@ def create_notifications_config_router(
                 profile.set_notification_preference(
                     "default_profile", request.default_profile,
                 )
+            if request.show_sender_label is not None:
+                profile.set_notification_preference(
+                    "show_sender_label", bool(request.show_sender_label),
+                )
             prefs = profile.get_notification_preferences()
         return NotificationPreferencesResponse(**prefs)
 

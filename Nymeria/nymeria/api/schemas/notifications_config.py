@@ -97,10 +97,18 @@ class ProfilesListResponse(BaseModel):
 
 class NotificationPreferencesResponse(BaseModel):
     default_profile: str
+    show_sender_label: bool = True
 
 
 class NotificationPreferencesUpdateRequest(BaseModel):
     default_profile: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    show_sender_label: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Open every notify message with the sending thread's label "
+            "(its name, plus its id when another thread shares the name)."
+        ),
+    )
 
 
 class ExternalNotificationRequest(BaseModel):

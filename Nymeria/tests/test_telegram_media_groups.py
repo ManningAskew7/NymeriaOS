@@ -109,7 +109,9 @@ class _FakeMessage:
         self.audio = audio
         self.media_group_id = media_group_id
         self.reply_to_message = (
-            SimpleNamespace(from_user=SimpleNamespace(id=BOT_ID)) if reply_to_bot else None
+            SimpleNamespace(message_id=1, text="Earlier answer.", from_user=SimpleNamespace(id=BOT_ID))
+            if reply_to_bot
+            else None
         )
         self.replies: list[str] = []
 
@@ -208,6 +210,10 @@ def _files(call: dict[str, Any]) -> list[str]:
 
 def _make_bot(*, linked: bool = True) -> tuple[NymeriaTelegramBot, _Turns]:
     bot = NymeriaTelegramBot(api=_FakeAPI(), bot_token="test-token")  # type: ignore[arg-type]
+    # Bound private chats: an UNBOUND one is a router whose every message
+    # must lead with @thread (``test_telegram_router_dm.py``); these tests
+    # are about the ordinary turn flow.
+    bot._bindings.update({1: "thread-chat-1", 2: "thread-chat-2"})
 
     async def resolve_user_id(telegram_user_id: int) -> Optional[str]:
         return "user-1" if linked else None

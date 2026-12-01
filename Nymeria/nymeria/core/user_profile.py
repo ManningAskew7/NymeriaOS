@@ -330,6 +330,12 @@ DEFAULT_RAG_PREFERENCES = {
 # given. The profile itself lives in the notification_destinations DB.
 DEFAULT_NOTIFICATION_PREFERENCES = {
     "default_profile": "default",
+    # A notify message opens with the sending thread's label (callable name
+    # or title, plus the id when the label is not unique), so a user who
+    # hears from several threads in one chat knows which one is talking and
+    # can answer it with @<label>. Replies to an @thread request are always
+    # labelled, whatever this says.
+    "show_sender_label": True,
 }
 
 

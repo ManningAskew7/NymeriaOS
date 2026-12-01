@@ -2064,3 +2064,252 @@ def test_a_dispatched_turn_is_recorded_as_shown_where_it_was_typed(
 
     assert during == [True]
     assert turn_render_targets("work") == ()
+
+
+# -- @thread requests answered through notify (2026-12-01) -------------------
+
+
+def _dispatch_to_work(monkeypatch, bound: list[str]):
+    """Resolve `@work ...` to thread `work`; record notify-binding calls."""
+    import nymeria.api.routers.chat as chat_mod
+    from nymeria.core import user_requests
+    from nymeria.core.mention import MentionTarget
+
+    def _resolve(message, **_kwargs):
+        if not message.startswith("@work "):
+            return None
+        return MentionTarget(
+            thread_id="work", title="Work", reference="work",
+            message=message.removeprefix("@work "),
+        )
+
+    monkeypatch.setattr(chat_mod, "resolve_thread_mention", _resolve)
+    monkeypatch.setattr(
+        user_requests, "ensure_notify_bound",
+        lambda _agent, user_id, thread_id: bound.append(f"{user_id}:{thread_id}") or False,
+    )
+
+
+def _request_id(message: str) -> str:
+    import re
+
+    match = re.search(r'request_id="(ureq-[0-9a-f]+)"', message)
+    assert match, message
+    return match.group(1)
+
+
+def _bot_headers(agent, api_client_builder):
+    agent.accounts_repo.create_user("bot", "bot@example.com", "Bot", role="admin")
+    return api_client_builder.auth(
+        agent.accounts_repo.issue_token("bot"), **{"X-Nymeria-Act-As": "alice"}
+    )
+
+
+def test_an_at_dispatch_tells_the_thread_to_answer_with_notify_and_records_the_origin(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    from nymeria.core import user_requests
+
+    bound: list[str] = []
+    _dispatch_to_work(monkeypatch, bound)
+    client, agent, _token = _chat_client(tmp_path, api_client_builder)
+    headers = _bot_headers(agent, api_client_builder)
+
+    with client.stream(
+        "POST", "/chat", headers=headers,
+        json={
+            "message": "@work why did it fire?", "thread_id": "telegram_111",
+            "platform_origin": {"platform": "telegram", "channel_id": "111",
+                                "message_id": "9", "kind": "message"},
+        },
+    ) as response:
+        events = _sse_events("".join(response.iter_text()))
+
+    assert response.status_code == 200
+    assert any(e["type"] == "dispatched" for e in events)
+    (call,) = agent.astream_calls
+    assert call["thread_id"] == "work"
+    assert call["message"].startswith("[User Request]\n")
+    assert call["message"].endswith("[/User Request]\n\nwhy did it fire?")
+    request, reason = user_requests.lookup_for(
+        _request_id(call["message"]), user_id="alice", thread_id="work",
+    )
+    assert reason == ""
+    assert request is not None
+    assert (request.origin_thread_id, request.origin_platform) == ("telegram_111", "telegram")
+    assert bound == ["alice:work"]
+
+
+def test_a_plain_message_carries_no_request_block(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    bound: list[str] = []
+    _dispatch_to_work(monkeypatch, bound)
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    with client.stream(
+        "POST", "/chat", headers=api_client_builder.auth(token),
+        json={"message": "@nobody hello", "thread_id": "caller-1"},
+    ) as response:
+        "".join(response.iter_text())
+
+    (call,) = agent.astream_calls
+    assert (call["thread_id"], call["message"]) == ("caller-1", "@nobody hello")
+    assert bound == []
+
+
+def test_sync_dispatch_gets_the_same_request_block(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    from nymeria.core import user_requests
+
+    bound: list[str] = []
+    _dispatch_to_work(monkeypatch, bound)
+    client, agent, _token = _chat_client(tmp_path, api_client_builder)
+
+    response = client.post(
+        "/chat/sync", headers=_bot_headers(agent, api_client_builder),
+        json={
+            "message": "@work status?", "thread_id": "discord_dm_5",
+            "platform_origin": {"platform": "discord", "channel_id": "5",
+                                "message_id": "7", "kind": "message"},
+        },
+    )
+
+    assert response.status_code == 200
+    (call,) = agent.chat_calls
+    assert call["thread_id"] == "work"
+    assert call["message"].startswith("[User Request]\n")
+    assert call["message"].endswith("status?")
+    assert "from Discord" in call["message"]
+    request, _ = user_requests.lookup_for(
+        _request_id(call["message"]), user_id="alice", thread_id="work",
+    )
+    assert request is not None and request.origin_thread_id == "discord_dm_5"
+    assert bound == ["alice:work"]
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+@pytest.mark.parametrize("platform", [None, "slack"])
+def test_an_origin_that_renders_the_stream_gets_no_request(
+    tmp_path: Path, api_client_builder, monkeypatch, door, platform
+):
+    """Desktop, CLI and MCP (no platform) and Slack/Teams/WhatsApp/Twitch
+    render the dispatched stream, so the thread is NOT told the user sees
+    only notify: no block, no record, notify left alone."""
+    bound: list[str] = []
+    _dispatch_to_work(monkeypatch, bound)
+    client, agent, _token = _chat_client(tmp_path, api_client_builder)
+    payload: dict[str, Any] = {"message": "@work status?", "thread_id": "desk-1"}
+    if platform:
+        payload["platform_origin"] = {"platform": platform, "channel_id": "c",
+                                      "message_id": "m", "kind": "message"}
+    headers = _bot_headers(agent, api_client_builder)
+
+    if door == "sync":
+        assert client.post("/chat/sync", headers=headers, json=payload).status_code == 200
+        (call,) = agent.chat_calls
+    else:
+        with client.stream("POST", "/chat", headers=headers, json=payload) as response:
+            "".join(response.iter_text())
+        (call,) = agent.astream_calls
+
+    assert (call["thread_id"], call["message"]) == ("work", "status?")
+    assert bound == []
+    assert not any(user_requests_dir(tmp_path).glob("*.json"))
+
+
+def user_requests_dir(_tmp_path: Path) -> Path:
+    from nymeria.core import user_requests
+
+    return user_requests._STORE.dir()
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+def test_a_secret_in_a_router_chat_is_refused_as_sensitive_not_as_unaddressed(
+    tmp_path: Path, api_client_builder, monkeypatch, door
+):
+    _dispatch_to_work(monkeypatch, [])
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+    payload = {"message": f"/auth set K7Q2 {_TYPED_SECRET}", "thread_id": "telegram_111",
+               "require_mention": True}
+
+    if door == "sync":
+        data = client.post("/chat/sync", headers=api_client_builder.auth(token), json=payload).json()
+        assert data["sensitive_input"] is True
+        assert "Nothing was sent" not in data["response"]
+    else:
+        with client.stream("POST", "/chat", headers=api_client_builder.auth(token), json=payload) as r:
+            events = _sse_events("".join(r.iter_text()))
+        assert events[0].get("sensitive_input") is True
+        assert all(e.get("code") != "mention_required" for e in events)
+    _assert_no_turn_ran(agent)
+
+
+@pytest.mark.parametrize("text", ["hello there", "@nobody hello"])
+def test_require_mention_refuses_a_message_that_addresses_no_thread(
+    tmp_path: Path, api_client_builder, monkeypatch, text
+):
+    _dispatch_to_work(monkeypatch, [])
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    with client.stream(
+        "POST", "/chat", headers=api_client_builder.auth(token),
+        json={"message": text, "thread_id": "telegram_111", "require_mention": True},
+    ) as response:
+        events = _sse_events("".join(response.iter_text()))
+
+    assert [e["type"] for e in events] == ["error", "done"]
+    assert events[0]["code"] == "mention_required"
+    assert "Nothing was sent" in events[0]["content"]
+    assert events[1]["status"] == "error"
+    assert agent.astream_calls == []
+
+    sync = client.post(
+        "/chat/sync", headers=api_client_builder.auth(token),
+        json={"message": text, "thread_id": "telegram_111", "require_mention": True},
+    )
+    assert sync.status_code == 200
+    assert "Nothing was sent" in sync.json()["response"]
+    assert agent.chat_calls == []
+
+
+def test_require_mention_lets_a_resolved_mention_through(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    _dispatch_to_work(monkeypatch, [])
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    with client.stream(
+        "POST", "/chat", headers=api_client_builder.auth(token),
+        json={"message": "@work go", "thread_id": "telegram_111", "require_mention": True},
+    ) as response:
+        "".join(response.iter_text())
+
+    (call,) = agent.astream_calls
+    assert call["thread_id"] == "work"
+    assert call["message"].endswith("go")
+
+
+def test_sync_quick_after_a_mention_records_no_request(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """`@work /quick ...` answers inline from a throwaway thread on both
+    doors: no request, no notify bind on the quick thread."""
+    bound: list[str] = []
+    _dispatch_to_work(monkeypatch, bound)
+    client, agent, _token = _chat_client(tmp_path, api_client_builder)
+
+    response = client.post(
+        "/chat/sync", headers=_bot_headers(agent, api_client_builder),
+        json={
+            "message": "@work /quick what time is it", "thread_id": "telegram_111",
+            "platform_origin": {"platform": "telegram", "channel_id": "111",
+                                "message_id": "9", "kind": "message"},
+        },
+    )
+
+    assert response.status_code == 200
+    (call,) = agent.chat_calls
+    assert call["message"] == "what time is it"
+    assert bound == []

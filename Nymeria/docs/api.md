@@ -750,6 +750,7 @@ subscribers using the same `client_id` can suppress their own echoes.
 | `trigger_name` | string | No | - | Human-readable trigger name for `trigger_override=="trigger"` calls. Surfaced on `task_started` and `task_completed`. |
 | `source_occurrence` | string | No | - | Opaque key (max 64 chars) for the one run this turn stands for: the TODO scheduler sends the occurrence's due time as an ISO instant, a polled trigger fire its fire time. Honoured only with `is_self_invoke=true`, a `source` of `ticker` or `trigger`, and a `source_id`; ignored otherwise. When such a turn fails before the model returns a response, its prompt is replaced in history by one compact missed-run record, and consecutive repeat attempts with the same key update that record (see `agent-systems/user-todo-management.md`, "Missed-run records in thread history"). |
 | `platform_origin` | object | No | - | Chat-bot provenance for the turn: `{platform, channel_id, message_id, kind}` (`kind` is `message` or `reaction`). Lets the `react` tool target the originating platform message and arms per-turn reply suppression; `kind="reaction"` also appends the react-tool guidance block to the prompt. Honored only when the authenticated caller is an admin or an admin acting-as (the bots and worker use the service token); silently ignored otherwise. A request without an honored origin clears the thread's recorded origin when it ARRIVES (a prompt queued behind a running turn included), so `react` targets the latest message. That registry is therefore not what says where a turn is shown: each chat door records that per turn (the thread the request named plus this origin, `core/turn_render.py`), which is what `request_credential` reads. Set by the Discord, Telegram, Slack and Twitch bots; other callers omit it. |
+| `require_mention` | bool | No | `false` | The message must address a thread with a leading `@<thread name or id>` that resolves to one of the user's threads; otherwise the request is refused with `code: "mention_required"` (an `error` then `done` with `status: "error"` on `/chat`, the refusal as `response` on `/chat/sync`) and no turn runs. Set by the Telegram and Discord bots for a direct chat bound to no thread (a router chat). Ignored for self-invoke turns. |
 | `supports_reclaim_offers` | bool | No | `false` | Declares that this client renders a `fallback_hold_reclaimed` OFFER (see the turn-stream event table). Only a human's turn from a chat bot (judged by its `platform_origin`) or from a declaring client spends a held thread's one revert offer; every other turn leaves it pending. The CLI sends it. |
 
 Messages can start with a thread mention to route the turn to another thread:
@@ -758,9 +759,22 @@ The backend resolves the mention against threads visible to the authenticated
 user by metadata title, callable name, or ID prefix, strips the mention before
 invoking the agent, and persists the user message plus assistant response only
 in the target thread. If the mention does not match any thread, the message is
-treated as normal chat. If it matches multiple threads, `/chat` emits an `error`
-event with
-`code: "mention_ambiguous"` and candidate thread IDs.
+treated as normal chat (unless `require_mention` is set). If it matches
+multiple threads, `/chat` emits an `error` event with
+`code: "mention_ambiguous"` and candidate thread IDs, and the copy names every
+match as `Label (id)` and recommends addressing it by id.
+
+A user's `@thread` prompt from a Telegram or Discord chat (judged by an
+honoured `platform_origin`; not `/quick`, not self-invoke) is recorded as a
+user request (`core/user_requests.py`) and reaches the addressed thread
+prefixed with a `[User Request]` block carrying a `request_id`: the user is
+not watching that thread, sees only what it sends with `notify`, and
+`notify(request_id=...)` answers in the chat the request came from. The
+route also binds `notify` on that thread permanently if it lacks it. The
+persisted user message is the prompt without the block on the caller's
+side (`message_added`); the target's own history keeps the block. Every
+other origin dispatches as before, with no block. Detail:
+`agent-systems/notifications.md`, "Answering an @thread request".
 
 **Thread deletion:** a request targeting a thread being deleted returns HTTP
 409 before streaming. If deletion starts after authorization but before the

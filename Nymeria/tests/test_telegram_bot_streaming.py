@@ -727,8 +727,13 @@ def test_telegram_export_command_reads_history_as_linked_user():
 
 
 def test_telegram_plain_message_preserves_thread_mention_for_backend_dispatch():
+    """Chat 123 is a private chat with no binding, a router: the mention is
+    passed through untouched for the backend to resolve, and the request
+    carries ``require_mention`` so an unresolvable one is refused there
+    (the router rules themselves: ``test_telegram_router_dm.py``)."""
     api = _CaptureAPI(user_map={"42": "user-1"})
     bot = NymeriaTelegramBot(api=api, bot_token="test-token")
+    bot._bindings_loaded = True  # the startup refresh has run
     fake_bot = _FakeBot()
     update = _fake_update(text='@"Research Notes" summarize this', telegram_user_id=42)
     context = SimpleNamespace(bot=fake_bot)
@@ -748,6 +753,7 @@ def test_telegram_plain_message_preserves_thread_mention_for_backend_dispatch():
             "source_label": None,
             "publish_autonomous_events": None,
             "platform_origin": None,
+            "require_mention": True,
         }
     ]
 
@@ -765,7 +771,10 @@ def test_telegram_ask_command_preserves_thread_mention_for_backend_dispatch():
     assert api.chat_calls[0]["user_id"] == "user-1"
 
 
-def test_telegram_stream_renders_dispatched_thread_reference():
+def test_telegram_stream_posts_only_the_dispatch_ack():
+    """After ``dispatched`` the rest of the stream is the TARGET thread's
+    turn, which answers the user through notify: the chat gets one ack and
+    none of that turn's text."""
     fake_bot = _FakeBot()
     bot = NymeriaTelegramBot(
         api=_FakeEventAPI([
@@ -780,6 +789,8 @@ def test_telegram_stream_renders_dispatched_thread_reference():
                     "original_thread_id": "telegram_123",
                 },
             },
+            {"type": "turn_started", "turn_id": "t-research"},
+            {"type": "tool_call", "id": "c1", "name": "web_search", "args": {}},
             {"type": "response", "content": "Done."},
             {"type": "done"},
         ]),
@@ -798,9 +809,7 @@ def test_telegram_stream_renders_dispatched_thread_reference():
         )
     )
 
-    sent_text = "".join(msg.text for msg in fake_bot.messages)
-    assert "Response from Research" in sent_text
-    assert "Done." in sent_text
+    assert [msg.text for msg in fake_bot.messages] == ["Sent to Research."]
 
 
 def test_telegram_stream_renders_ambiguous_mention_error():

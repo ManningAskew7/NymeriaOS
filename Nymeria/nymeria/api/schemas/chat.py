@@ -169,6 +169,17 @@ class ChatRequest(BaseModel):
             "otherwise emit duplicates."
         ),
     )
+    require_mention: bool = Field(
+        default=False,
+        description=(
+            "The message must address a thread with a leading @<thread name "
+            "or id>. Set by chat-app bots for a direct chat that is not bound "
+            "to any thread (a router chat). When the message has no leading "
+            "@reference that resolves to one of the user's threads, the "
+            "request is refused with error code 'mention_required' and no "
+            "turn runs. Ignored for self-invoke turns."
+        ),
+    )
     supports_reclaim_offers: bool = Field(
         default=False,
         description=(

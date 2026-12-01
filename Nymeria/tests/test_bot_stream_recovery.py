@@ -252,6 +252,189 @@ def test_dispatched_stream_finalizes_locally_without_recovery():
     assert handler.stream_ends == [0]
 
 
+class _DispatchAPI:
+    """A chat stream that counts how far it was read and whether it was
+    closed: after ``dispatched`` a router bot must leave the TARGET turn's
+    events on the wire, not merely hide them. An ``{"_raise": exc}`` item
+    drops the connection there."""
+
+    def __init__(self, events: List[Dict[str, Any]]) -> None:
+        self._events = events
+        self.pulled = 0
+        self.closed = False
+
+    async def chat_stream(self, message: str, thread_id: str, user_id: str, **kwargs):
+        try:
+            for event in self._events:
+                if "_raise" in event:
+                    raise event["_raise"]
+                self.pulled += 1
+                yield event
+        finally:
+            self.closed = True
+
+
+class _RouterHandler(_Handler):
+    """A router chat's handler (Telegram, Discord): posts its own ack."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.acks: List[Dict[str, Any]] = []
+        self.auth_prompts: List[Dict[str, Any]] = []
+
+    async def on_dispatched(self, event: Dict[str, Any]) -> None:
+        self.acks.append(event)
+
+    async def on_auth_prompt(self, event: Dict[str, Any]) -> None:
+        self.auth_prompts.append(event)
+
+
+_DISPATCHED = {"type": "dispatched", "title": "Other", "target_thread_id": "thr-2"}
+_TARGET_TURN = [
+    {"type": "turn_started", "turn_id": "t-target", "seq": 1},
+    {"type": "tool_call", "id": "c1", "name": "web_search", "args": {}, "seq": 2},
+    {"type": "response", "content": "Done.", "seq": 3},
+    {"type": "done", "seq": 4},
+]
+
+
+def _run_with_tail(api: Any, handler: Any) -> tuple[str, List[Any]]:
+    """Run the consumer with a task spawner that only COLLECTS the tail
+    drain, so the state at the moment the consumer returned is observable;
+    the collected coroutines are then awaited in the same loop."""
+    spawned: List[Any] = []
+    snapshot: Dict[str, Any] = {}
+
+    async def go() -> str:
+        outcome = await consume_chat_stream_with_recovery(
+            api, handler, message="hi", thread_id="th", user_id="u1",
+            spawn_task=spawned.append,
+        )
+        snapshot.update(pulled=api.pulled, closed=api.closed, chunks=list(handler.chunks))
+        for coro in spawned:
+            await coro
+        return outcome
+
+    outcome = asyncio.run(go())
+    return outcome, [snapshot]
+
+
+def test_without_a_router_hook_a_dispatched_turn_streams_in_full():
+    """Slack, Teams, WhatsApp, Twitch and the security bot render a
+    dispatched turn as before this pass: the heading, then the target's
+    turn; only the #88 recovery is skipped for it."""
+    api = _DispatchAPI([_DISPATCHED, *_TARGET_TURN])
+    handler = _Handler()
+
+    assert _run(api, handler) == "dispatched"
+    assert handler.chunks == ["[Response from Other]\n\n", "Done."]
+    assert handler.done == [1]
+    assert handler.stream_ends == [1]
+    assert api.pulled == 5
+
+
+def test_a_router_handler_gets_the_ack_and_nothing_of_the_target_turn():
+    api = _DispatchAPI([_DISPATCHED, *_TARGET_TURN])
+    handler = _RouterHandler()
+
+    assert _run(api, handler) == "dispatched"
+    assert handler.acks == [_DISPATCHED]
+    assert handler.chunks == []
+    assert handler.done == []
+    assert handler.stream_ends == [0]
+    # No task spawner: the stream is closed at the ack.
+    assert api.pulled == 1
+    assert api.closed is True
+
+
+def test_a_router_handler_dispatched_into_a_busy_target_also_stops_at_the_ack():
+    api = _DispatchAPI(
+        [
+            {"type": "dispatched", "title": "Other"},
+            {"type": "queued", "content": "Waiting for current turn to halt..."},
+            {"type": "prompt_queued", "prompt_id": "p1"},
+            {"type": "response", "content": "the holder's output", "fanout": True},
+        ]
+    )
+    handler = _RouterHandler()
+
+    assert _run(api, handler) == "dispatched"
+    assert handler.acks == [{"type": "dispatched", "title": "Other"}]
+    assert handler.chunks == []
+    assert api.pulled == 1
+
+
+def test_a_render_failure_on_the_ack_never_reraises_into_the_sync_fallback():
+    """The target turn is already running when ``dispatched`` arrives, so a
+    re-POST via the caller's fallback would run it twice."""
+
+    class _AckExplodes(_RouterHandler):
+        async def on_dispatched(self, event: Dict[str, Any]) -> None:
+            raise RuntimeError("render exploded")
+
+    api = _DispatchAPI([_DISPATCHED, *_TARGET_TURN])
+    handler = _AckExplodes()
+
+    assert _run(api, handler) == "dispatched"
+    assert handler.stream_ends == [0]
+    assert api.closed is True
+
+
+def test_the_dispatched_tail_forwards_only_the_target_turns_prompts():
+    """The consumer returns at the ack (the chat lock frees) and leaves the
+    stream to a background drain that renders the target turn's prompts and
+    drops everything else, stopping at the terminal."""
+    auth_prompt = {"type": "auth_prompt", "prompt_id": "p1", "mode": "oauth",
+                   "url": "https://example.test/login", "seq": 2}
+    hook_approval = {"type": "hook_approval", "record_id": "r1",
+                     "tool_name": "web_search", "seq": 3}
+    api = _DispatchAPI(
+        [
+            _DISPATCHED,
+            {"type": "turn_started", "turn_id": "t-target", "seq": 1},
+            auth_prompt,
+            hook_approval,
+            {"type": "response", "content": "Done.", "seq": 4},
+            {"type": "done", "seq": 5},
+            {"type": "response", "content": "never read", "seq": 6},
+        ]
+    )
+    handler = _RouterHandler()
+
+    outcome, [at_return] = _run_with_tail(api, handler)
+
+    assert outcome == "dispatched"
+    assert at_return == {"pulled": 1, "closed": False, "chunks": []}
+    assert handler.auth_prompts == [auth_prompt]
+    assert [c for c in handler.chunks if "web_search" in c and "/hook approve r1" in c]
+    assert "Done." not in handler.chunks
+    assert handler.done == []
+    assert handler.stream_ends == [0]
+    assert api.pulled == 6
+    assert api.closed is True
+
+
+def test_the_dispatched_tail_ends_quietly_on_a_dropped_connection():
+    """Best effort, no #88 re-attach: the prompts stay answerable through
+    their commands, and nothing is rendered as an error."""
+    api = _DispatchAPI(
+        [
+            _DISPATCHED,
+            {"type": "turn_started", "turn_id": "t-target", "seq": 1},
+            {"type": "auth_prompt", "prompt_id": "p1", "seq": 2},
+            {"_raise": httpx.ReadError("dropped")},
+        ]
+    )
+    handler = _RouterHandler()
+
+    outcome, _ = _run_with_tail(api, handler)
+
+    assert outcome == "dispatched"
+    assert [e["prompt_id"] for e in handler.auth_prompts] == ["p1"]
+    assert handler.errors == []
+    assert api.closed is True
+
+
 def test_api_with_identity_but_no_reattach_degrades_to_honest_message():
     """#88 behavior 18, for a client that HAS turn identity but no
     re-attach capability: honest message, never silent truncation, never a

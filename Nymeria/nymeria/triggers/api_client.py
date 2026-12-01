@@ -232,6 +232,7 @@ class NymeriaAPIClient:
         force_unsupported_attachments: bool = False,
         trigger_override: Optional[str] = None,
         platform_origin: Optional[Dict[str, Any]] = None,
+        require_mention: bool = False,
     ) -> dict:
         """Send a message and get a response (non-streaming).
 
@@ -247,6 +248,10 @@ class NymeriaAPIClient:
         ``platform_origin`` carries the originating platform message
         (``{platform, channel_id, message_id, kind}``) so the backend can
         target the ``react`` tool; same shape as :meth:`chat_stream`.
+
+        ``require_mention`` is the router contract (same as
+        :meth:`chat_stream`): the reply is the ``mention_required`` refusal
+        when the message does not lead with a resolvable ``@thread``.
 
         Returns dict with 'response' (str), 'tool_call_count' (int), and
         'suppress_reply' (bool; when True the caller should not post the
@@ -265,6 +270,8 @@ class NymeriaAPIClient:
             body["trigger_override"] = trigger_override
         if platform_origin:
             body["platform_origin"] = platform_origin
+        if require_mention:
+            body["require_mention"] = True
         return await self._post("/chat/sync", json=body, act_as=user_id)
 
     # ── Workflows ─────────────────────────────────────────────────────────
@@ -441,6 +448,7 @@ class NymeriaAPIClient:
         platform_origin: Optional[Dict[str, Any]] = None,
         supports_reclaim_offers: bool = False,
         source_occurrence: Optional[str] = None,
+        require_mention: bool = False,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream chat events via SSE (POST /chat).
 
@@ -473,6 +481,11 @@ class NymeriaAPIClient:
         ``fallback_hold_reclaimed`` offer (#439); without it (and without a
         chat-bot ``platform_origin``) a turn never spends a hold's one revert
         offer. The CLI sets it.
+
+        ``require_mention`` makes the chat a router: unless the message leads
+        with an ``@thread`` that resolves, the stream is one ``error`` event
+        (``code: "mention_required"``) and an error ``done``, and no turn
+        runs. Chat bots set it for a private chat bound to no thread.
 
         Autonomous self-invoke calls switch to a no-read-timeout pool so
         a queued prompt waiting on a busy thread can drain whenever the
@@ -510,6 +523,8 @@ class NymeriaAPIClient:
             body["publish_autonomous_events"] = publish_autonomous_events
         if supports_reclaim_offers:
             body["supports_reclaim_offers"] = True
+        if require_mention:
+            body["require_mention"] = True
         stream_timeout = _SSE_TIMEOUT if is_self_invoke else _CHAT_TIMEOUT
         yielded = False
         retried = False

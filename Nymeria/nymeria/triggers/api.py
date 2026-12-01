@@ -1294,6 +1294,7 @@ def create_api_app(
     # process in both shapes (the worker's Ticker has no agent).
     _register_stale_request_sweep_lifecycle(app, agent_getter=get_agent)
     _register_credential_request_sweep_lifecycle(app)
+    _register_user_request_sweep_lifecycle(app)
 
     # Warn admins ahead of service-token expiry (backlog #107). Unconditional:
     # the accounts repo lives in the API process in both shapes.
@@ -1708,6 +1709,35 @@ def _register_workflow_approval_sweep_lifecycle(app: FastAPI) -> None:
         startup_delay_seconds=120,
         start_log="Workflow approval sweep task started",
         error_label="Workflow approval sweep",
+    )
+
+
+def _register_user_request_sweep_lifecycle(app: FastAPI) -> None:
+    """Delete expired ``@thread`` routing keys (hygiene only).
+
+    A key (``core/user_requests.py``) is deleted when a lookup finds it
+    expired, but most are never looked up again after their thread's last
+    ``notify``; this pass keeps the store from growing forever. Runs in the
+    API process, where the chat route writes them.
+    """
+
+    async def _run_pass() -> None:
+        import asyncio as _asyncio
+
+        from ..core.user_requests import sweep_expired
+
+        removed = await _asyncio.to_thread(sweep_expired)
+        if removed:
+            logger.info("User request sweep removed %d expired key(s)", removed)
+
+    _register_periodic_task(
+        app,
+        state_prefix="user_request_sweep",
+        run_pass=_run_pass,
+        interval_seconds=6 * 3600,
+        startup_delay_seconds=240,
+        start_log="User request sweep task started",
+        error_label="User request sweep",
     )
 
 

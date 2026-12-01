@@ -25,10 +25,10 @@ The Discord bot communicates exclusively via the REST API. Chat responses are st
 | Context | Thread ID | Account |
 |---------|-----------|---------|
 | Guild channel | `discord_<guild_id>_<channel_id>` | the sender's linked account (or the default-account fallback, below) |
-| DM | `discord_dm_<channel_id>` | the sender's linked account |
-| Bound channel (`/bind`) | the bound thread's own id (e.g. a desktop thread) | the binding's account only |
+| DM | `discord_dm_<channel_id>`, as the ORIGIN of `@thread` routes only | the sender's linked account |
+| Bound channel or DM (`/bind`, `/switch`) | the bound thread's own id (e.g. a desktop thread) | the binding's account only |
 
-Each Discord channel maps to one Nymeria thread. Per-thread config (model, tools, instructions) applies per-channel. A channel bound with `/bind` uses an existing thread instead of its own (see [Channel Binding](#channel-binding)).
+Each guild channel maps to one Nymeria thread. Per-thread config (model, tools, instructions) applies per-channel. A channel bound with `/bind` uses an existing thread instead of its own (see [Channel Binding](#channel-binding)). An unbound DM is a router rather than a thread of its own (see [DMs route to threads](#dms-route-to-threads)).
 
 ## Setup
 
@@ -569,6 +569,7 @@ The bot maintains one background SSE connection to `GET /autonomous/stream` per 
 - `tool_reload`, compaction, context summary, iteration-limit, and error events are surfaced inline.
 - `workspace_artifact` events are uploaded as Discord attachments, with legacy `[attach:/path]` tags still supported as a fallback.
 - `task_completed` ends the stream and only falls back to the aggregate `content` field if no live response chunks were received.
+- `notification` events (the `notify` tool) are posted as plain messages. One carrying `sender_label` gets that label as a bold first line on every chunk (markdown in the label is escaped), and each posted chunk is remembered against the event's `sender_thread_id` so a reply to it routes back to that thread (see "DMs route to threads"). Without a label the message is exactly what it was before.
 
 This means TODOs created via `/todos add` in a Discord channel will have their results delivered back to that channel automatically. Events for a thread bound to a channel (`/bind`) are routed to that channel through the binding cache; events for any other non-`discord_*` thread are ignored.
 
@@ -591,6 +592,53 @@ feed the execution-failure accounting).
 The client covers all API endpoints: chat, thread management, settings, tools, memories, TODOs, and models. It could be reused by other async integrations.
 
 ## Message Handling
+
+### DMs route to threads
+
+A DM with the bot is one of two things, decided by whether a thread is bound
+to it (`/bind` or `/switch` from that DM):
+
+- **Bound**: the DM IS that thread, and every message runs on it.
+- **Unbound (a router)**: the DM runs no thread of its own. Every message must
+  lead with a thread mention (`@Research ...`, `@"Thread With Spaces" ...`,
+  `@abc1234 ...`: title, callable name or id prefix, as the first token) and
+  goes to that thread; a message without one is answered with a notice saying
+  so, and nothing runs. Attachment-only messages count as unaddressed. A typed
+  `/command` line keeps its backend relay, and text with a slash command on a
+  later line (`/auth set <key>` under a sentence) still goes to the backend,
+  whose secret refusal answers it; guild channels are unaffected. The bot
+  judges "unbound" from its binding cache, so until that cache has loaded
+  once (on ready; retried every 10 seconds if the API was unreachable) a DM
+  runs its own `discord_dm_<channel_id>` thread as it always did.
+
+A routed message is sent bare (no context block in front, which would hide the
+mention from the backend) and the DM shows one acknowledgement, `Sent to
+<thread>.`, and nothing else of that turn's output: the target thread answers
+through its `notify` tool, and the answer arrives as a notification. Nothing
+waits on the target turn after the acknowledgement, while the bot keeps
+listening to it in the background for the prompts only its sender can answer
+(a credential request, a hook's approval of a tool call, a model-fallback
+consent) and posts those to the DM; this listening is best effort (a dropped
+connection ends it, the prompts stay answerable through `/auth`, `/hook` and
+`/fallback`) and stops with the bot. In a router DM a mention that resolves to
+nothing is refused by the backend (`mention_required`) instead of running on
+the DM's own thread; an ambiguous one lists the candidates as `Label (id)`.
+
+**Replying to a thread's notification.** A notification a thread sent carries
+its label as a bold first line (`Research`, or `Research (id)` when the label
+alone would be ambiguous). Reply to that message (Discord's message
+reference), or to the `Sent to <thread>.` acknowledgement, and the reply is
+addressed to that thread (`@<thread id> <your text>`) before the normal flow,
+in any channel; a reply that already starts with `@` is left as typed. The
+bot remembers which of its messages were notifications and acknowledgements
+only in memory; after a restart, and only in a router DM, it reads the thread
+from the replied message's first line instead: `Label (id)` gives `@<id>`
+when the parenthesised part is shaped like a thread id (eight or more hex
+characters, or containing `-` or `_`), otherwise the whole line is the label
+and gives `@"Label"` (`Budget (2026)` is a title, not a label plus id); `Sent
+to <thread>.` is read the same way; a `[Label]` line from a direct-HTTP
+notification loses its brackets first. In a bound chat a reply to an ordinary
+bot message is never rewritten.
 
 ### Response Splitting
 
@@ -647,7 +695,7 @@ The name is the sender's server nickname (falling back to their username), the s
 
 - The context block helps Nymeria follow the ongoing conversation even when invoked via `/ask` rather than a direct @mention.
 - The `[Message from ...]` label matters most on shared-account deployments (`DISCORD_DEFAULT_ACCOUNT`), where every sender in the server resolves to one Nymeria account, so the message text is the only thing that distinguishes one asker from another. An `/ask` is a slash-command interaction rather than a channel message, so it never appears in the context block either: without the label, Nymeria has no way at all to tell who asked.
-- **Direct messages are not labelled.** A DM is a 1:1 conversation and the account already identifies the sender.
+- **Direct messages are not labelled.** A DM is a 1:1 conversation and the account already identifies the sender. A DM message leading with `@thread` also gets no context block: the backend reads the mention only as the first token, so the block would demote it to prose (see "DMs route to threads").
 - **A message beginning with `/` is forwarded verbatim**, with neither the context block nor the label, and the bot's own @mention is stripped first so it cannot get in the way. Nymeria recognizes a chat-executed backend command (`/compact`, `/resume`, `/quick`, `/done`, `/skill`, `/kit`, `/orchestrate`) only when the command is the message's first token, so anything prepended to it would silently demote the command to ordinary prose. The check is a leading slash rather than that exact list, so a message that merely starts with a slash (a file path, a subreddit) is also forwarded bare.
 
 ## Model-Swap Consent (LLM Fallback)

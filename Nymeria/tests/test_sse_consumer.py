@@ -7,14 +7,20 @@ from typing import Any, Dict, List
 
 
 from nymeria.triggers.sse_consumer import (
+    NotificationReplyRoutes,
     SSEEventHandler,
     consume_sse_stream,
     dispatch_event,
+    dispatched_target_thread_id,
     format_auth_prompt_message,
+    format_dispatched_ack,
     format_fallback_prompt_message,
     format_hook_approval_message,
+    mention_for_label_line,
     parse_attach_paths,
     parse_sse_data_line,
+    prefix_reply_with_mention,
+    unbound_private_chat_notice,
 )
 
 
@@ -433,22 +439,134 @@ def test_dispatch_fallback_prompt_resolved_is_silent_by_default():
     assert h.calls == []
 
 
-def test_dispatch_dispatched_emits_response_reference_line():
+_DISPATCHED = {
+    "type": "dispatched",
+    "title": "Research",
+    "target_thread_id": "thread-2",
+    "dispatched_to": {"thread_id": "thread-2", "title": "Research"},
+}
+
+
+def test_dispatch_dispatched_without_a_router_hook_renders_the_heading():
+    """Every surface but the router chats (Slack, Teams, the security bot)
+    keeps the pre-routing rendering: a heading, then the target's turn."""
     h = RecordingHandler()
-    asyncio.run(
-        dispatch_event(
-            {
-                "type": "dispatched",
-                "title": "Research",
-                "dispatched_to": {"thread_id": "thread-2", "title": "Research"},
-            },
-            h,
-            0,
-        )
-    )
+    asyncio.run(dispatch_event(_DISPATCHED, h, 0))
     assert h.calls == [
         ("on_response_chunk", {"content": "[Response from Research]\n\n"})
     ]
+
+
+def test_dispatch_dispatched_heading_falls_back_to_the_target_block_title():
+    h = RecordingHandler()
+    asyncio.run(
+        dispatch_event(
+            {"type": "dispatched", "dispatched_to": {"title": "Ops"}}, h, 0
+        )
+    )
+    assert h.calls == [("on_response_chunk", {"content": "[Response from Ops]\n\n"})]
+
+
+def test_dispatch_dispatched_hands_a_router_handler_the_event_and_nothing_else():
+    """A handler defining ``on_dispatched`` posts its own ack; the dispatcher
+    renders no heading for it."""
+
+    class _Router(RecordingHandler):
+        async def on_dispatched(self, event: Dict[str, Any]) -> None:
+            self.calls.append(("on_dispatched", event))
+
+    h = _Router()
+    asyncio.run(dispatch_event(_DISPATCHED, h, 0))
+    assert h.calls == [("on_dispatched", _DISPATCHED)]
+
+
+def test_format_dispatched_ack_and_target_read_both_event_shapes():
+    assert format_dispatched_ack(_DISPATCHED) == "Sent to Research."
+    assert dispatched_target_thread_id(_DISPATCHED) == "thread-2"
+    legacy = {"type": "dispatched", "dispatched_to": {"thread_id": "t-9", "title": "Ops"}}
+    assert format_dispatched_ack(legacy) == "Sent to Ops."
+    assert dispatched_target_thread_id(legacy) == "t-9"
+    assert dispatched_target_thread_id({"type": "dispatched"}) == ""
+
+
+# ---------------------------------------------------------------------------
+# @thread routing helpers shared by the chat bots
+# ---------------------------------------------------------------------------
+
+
+def test_mention_for_label_line_prefers_the_id_of_an_ambiguous_label():
+    assert mention_for_label_line("Research (thr-1)") == "@thr-1"
+    assert mention_for_label_line("  Research Notes (a1b2c3d4)  ") == "@a1b2c3d4"
+    assert mention_for_label_line("Alerts (telegram_12345)") == "@telegram_12345"
+    assert mention_for_label_line("Ops (research-620aa139)") == "@research-620aa139"
+
+
+def test_mention_for_label_line_keeps_a_parenthesised_word_or_year_in_the_label():
+    """``@2026`` would resolve by id PREFIX against the user's threads, so
+    only something shaped like a thread id is read as one."""
+    assert mention_for_label_line("Budget (2026)") == '@"Budget (2026)"'
+    assert mention_for_label_line("Notes (draft)") == '@"Notes (draft)"'
+    assert mention_for_label_line("Notes (abc123)") == '@"Notes (abc123)"'
+
+
+def test_mention_for_label_line_quotes_a_bare_label():
+    assert mention_for_label_line("Research") == '@"Research"'
+    assert mention_for_label_line("Research Notes") == '@"Research Notes"'
+
+
+def test_mention_for_label_line_drops_the_brackets_of_a_direct_http_label():
+    """Route 2 notifications (sent by direct HTTP as the bot itself) carry
+    the label as a plain ``[Label]`` line, which must not become a mention
+    of a thread called "[Label]"."""
+    assert mention_for_label_line("[SecurityAnalyst]") == '@"SecurityAnalyst"'
+    assert mention_for_label_line("[Research (thr-1)]") == "@thr-1"
+    assert mention_for_label_line("[Budget (2026)]") == '@"Budget (2026)"'
+    assert mention_for_label_line("[]") is None
+
+
+def test_mention_for_label_line_reads_a_dispatch_ack():
+    """After a restart a reply to "Sent to X." has only that line to go on."""
+    assert mention_for_label_line("Sent to Research.") == '@"Research"'
+    assert mention_for_label_line("Sent to Research (thr-1).") == "@thr-1"
+    assert mention_for_label_line("Sent to Budget (2026).") == '@"Budget (2026)"'
+
+
+def test_mention_for_label_line_has_nothing_for_an_empty_line():
+    assert mention_for_label_line("") is None
+    assert mention_for_label_line("   ") is None
+
+
+def test_prefix_reply_with_mention_addresses_the_text_unless_it_already_does():
+    assert prefix_reply_with_mention("thanks", "@thr-1") == "@thr-1 thanks"
+    assert prefix_reply_with_mention("@Ops take over", "@thr-1") == "@Ops take over"
+    assert prefix_reply_with_mention("", "@thr-1") == "@thr-1"
+
+
+def test_notification_reply_routes_remember_and_evict_oldest():
+    routes = NotificationReplyRoutes(capacity=2)
+    routes.remember((1, 10), "thr-a")
+    routes.remember((1, 11), "thr-b")
+    routes.remember((1, 12), "thr-c")
+
+    assert routes.sender_for((1, 10)) is None
+    assert routes.sender_for((1, 11)) == "thr-b"
+    assert routes.sender_for((1, 12)) == "thr-c"
+
+
+def test_notification_reply_routes_ignore_an_empty_sender():
+    routes = NotificationReplyRoutes()
+    routes.remember((1, 10), "")
+    routes.remember((1, 11), None)
+
+    assert routes.sender_for((1, 10)) is None
+    assert routes.sender_for((1, 11)) is None
+
+
+def test_unbound_private_chat_notice_names_the_bots_own_commands():
+    notice = unbound_private_chat_notice("/bind or /new")
+    assert notice.startswith("This chat isn't bound to a thread.")
+    assert "@<thread name or id>" in notice
+    assert notice.endswith("use /bind or /new to give this chat a thread.")
 
 
 def test_dispatch_compacting_flushes_first():

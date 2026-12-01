@@ -43,20 +43,27 @@ from .sse_consumer import (
     AUTH_PROMPT_EVENT_TYPES,
     AUTH_PROMPT_SEEN_TTL_SECONDS,
     AutonomousTurnAttach,
+    NotificationReplyRoutes,
     auth_prompt_dedupe_key,
     auth_prompt_outcome_echoes_command,
     consume_autonomous_firehose,
     consume_chat_stream_with_recovery,
     dispatch_event,
+    dispatched_target_thread_id,
     finish_autonomous_delivery,
     fallback_hold_phrase,
     format_auth_prompt_message,
     format_auth_prompt_outcome_message,
+    format_dispatched_ack,
     format_fallback_prompt_message,
     format_hook_approval_message,
     format_fallback_hold_reclaimed_message,
     format_provider_fallback_message,
+    mention_for_label_line,
     parse_attach_paths,
+    prefix_reply_with_mention,
+    starts_with_mention,
+    unbound_private_chat_notice,
 )
 from ..core.command_text import has_command_line
 from ..core.service_health import HEARTBEAT_INTERVAL_SECONDS, write_service_heartbeat
@@ -230,11 +237,15 @@ def compose_incoming_prompt(
     user's text so the live question still stands out from the history.
 
     DMs are exempt: the conversation is 1:1 and the account already
-    identifies the sender.
+    identifies the sender. A DM message leading with ``@thread`` is also
+    sent bare: the backend reads the mention only as the message's first
+    token, so a context block in front would silently demote it to prose.
     """
     if is_backend_command(text):
         return text
     if is_dm:
+        if starts_with_mention(text):
+            return text
         return f"{context}{text}"
     return f"{context}[Message from {sender_name}]\n{text}"
 
@@ -370,12 +381,42 @@ class NymeriaDiscordBot(_BotBase):
         self._auth_prompt_seen = SeenEventCache(
             ttl_seconds=AUTH_PROMPT_SEEN_TTL_SECONDS
         )
+        # (channel_id, message_id) of each labelled notification this bot
+        # posted -> the thread it came from, so a reply routes there.
+        self._notification_routes = NotificationReplyRoutes()
         self._user_resolver = UserResolver(self.api, "discord", logger=logger)
         self._health_task: Optional[asyncio.Task] = None
         # The ONE autonomous firehose listener (see _start_sse_listener).
         self._sse_task: Optional[asyncio.Task] = None
         # The ONE binding-cache refresh loop (see _start_bindings_refresh).
         self._bindings_task: Optional[asyncio.Task] = None
+        # Short-lived tasks that outlive the handler that started them (a
+        # dispatched turn's prompt drain), cancelled on close().
+        self._background_tasks: set[asyncio.Task] = set()
+
+    def _spawn_background_task(self, coro: Any) -> asyncio.Task:
+        """Start a background task and keep a handle for graceful shutdown."""
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
+    async def _cancel_background_tasks(self) -> None:
+        current = asyncio.current_task()
+        tasks = [
+            task
+            for task in self._background_tasks
+            if task is not current and not task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._background_tasks.difference_update(tasks)
+
+    async def close(self) -> None:
+        await self._cancel_background_tasks()
+        await super().close()
 
     async def _request_self_restart(self) -> None:
         """Gracefully stop this bot process so the supervisor restarts it."""
@@ -456,6 +497,59 @@ class NymeriaDiscordBot(_BotBase):
             except ValueError:
                 return None
         return self._thread_channels.get(thread_id)
+
+    def _is_unbound_dm(self, message: "discord.Message") -> bool:
+        """A DM with no thread bound to it: a ROUTER.
+
+        Its messages each lead with ``@<thread>`` and go to that thread
+        (``require_mention``); the DM's own ``discord_dm_<channel>`` thread
+        is never run. Guild channels and bound DMs keep the ordinary flow,
+        and so does every DM until the binding cache has loaded once: an
+        empty cache would otherwise read a bound DM as a router and refuse it.
+        """
+        return (
+            self._bindings_loaded
+            and message.guild is None
+            and int(message.channel.id) not in self._channel_bindings
+        )
+
+    async def _reply_route_mention(
+        self, message: "discord.Message", *, unbound_dm: bool
+    ) -> Optional[str]:
+        """``@<thread>`` for the thread a replied-to notification came from,
+        or None when the message is not such a reply.
+
+        A reply to a notification this bot posted routes to its recorded
+        sender thread. That record dies with the process, so in a router DM
+        (where a bot message worth replying to is a notification) the
+        replied message's first line, the label, stands in after a restart.
+        In a bound chat an unrecorded bot message is an ordinary reply and
+        is left alone.
+        """
+        reference = getattr(message, "reference", None)
+        if reference is None or reference.message_id is None:
+            return None
+        replied_id = reference.message_id
+        sender = self._notification_routes.sender_for((int(message.channel.id), replied_id))
+        if sender:
+            return f"@{sender}"
+        if not unbound_dm:
+            return None
+        replied = reference.resolved
+        if getattr(replied, "content", None) is None:
+            # Not in the gateway payload (a deleted or uncached message).
+            try:
+                replied = await message.channel.fetch_message(replied_id)
+            except Exception:  # noqa: BLE001 - then there is nothing to route by
+                return None
+        author_id = getattr(getattr(replied, "author", None), "id", None)
+        if self.user is None or author_id != self.user.id:
+            return None
+        first_line = str(replied.content or "").split("\n", 1)[0].strip()
+        if first_line.startswith("**") and first_line.endswith("**") and len(first_line) > 4:
+            first_line = first_line[2:-2]
+        # Undo the escape_markdown the label was rendered with.
+        return mention_for_label_line(re.sub(r"\\(.)", r"\1", first_line))
 
     def bound_channel_refusal(
         self, channel_id: Optional[int], user_id: str
@@ -1046,6 +1140,17 @@ class NymeriaDiscordBot(_BotBase):
             # the react tool suppressed the reply.
             await self._bot._announce_auth_prompt(self._channel, event)
 
+        async def on_dispatched(self, event: Dict[str, Any]) -> None:
+            # The prompt went to another thread: the ack is this channel's
+            # whole reply (the consumer renders nothing more of the stream).
+            # Its own message, so a reply to it routes to that thread like a
+            # reply to one of the thread's notifications.
+            await self.flush_text(final=True)
+            sent = await self._send(format_dispatched_ack(event))
+            self._bot._notification_routes.remember(
+                (int(self._channel.id), sent.id), dispatched_target_thread_id(event)
+            )
+
         async def on_provider_fallback(self, event: Dict[str, Any]) -> None:
             # Applied model swap mid-turn: notice + Revert button.
             await self._bot._send_fallback_swap_notice(
@@ -1102,6 +1207,7 @@ class NymeriaDiscordBot(_BotBase):
         publish_autonomous_events: Optional[bool] = None,
         invoking_message: Optional[discord.Message] = None,
         delete_invocation: Any = None,
+        require_mention: bool = False,
     ) -> None:
         """Stream SSE chat events to a Discord channel as multiple messages.
 
@@ -1115,7 +1221,15 @@ class NymeriaDiscordBot(_BotBase):
         the backend refuses a message that is really a command carrying a
         secret (``/auth set ...`` typed as text; slash commands are a
         separate Discord feature), and the bot then deletes it if it may.
+
+        ``require_mention`` (a router DM, ``_is_unbound_dm``) has the backend
+        refuse a message whose leading ``@thread`` resolves to nothing
+        instead of running it on the DM's own thread. A dispatched prompt's
+        stream is handed to a background task after the ack (``spawn_task``)
+        so the target turn's credential and approval prompts still reach
+        this channel while nothing waits on its turn.
         """
+        router_kwargs = {"require_mention": True} if require_mention else {}
         handler = self._InteractiveChatHandler(
             self,
             channel,
@@ -1147,7 +1261,9 @@ class NymeriaDiscordBot(_BotBase):
                     source_label=source_label,
                     publish_autonomous_events=publish_autonomous_events,
                     platform_origin=platform_origin,
+                    **router_kwargs,
                 ),
+                spawn_task=self._spawn_background_task,
             )
         except Exception as e:
             if is_self_invoke:
@@ -1171,6 +1287,7 @@ class NymeriaDiscordBot(_BotBase):
                     force_unsupported_attachments=bool(attachments),
                     trigger_override=trigger_override,
                     platform_origin=platform_origin,
+                    **router_kwargs,
                 )
                 if data.get("suppress_reply"):
                     # The turn's react call hid the reply; the reaction was
@@ -1412,6 +1529,26 @@ class NymeriaDiscordBot(_BotBase):
             return
         thread_id = self.thread_id_for_channel(guild_id, message.channel.id)
 
+        unbound_dm = self._is_unbound_dm(message)
+        route = await self._reply_route_mention(message, unbound_dm=unbound_dm)
+        if route is not None:
+            content = prefix_reply_with_mention(content, route)
+        if (
+            unbound_dm
+            and not starts_with_mention(content)
+            and not has_command_line(content)
+        ):
+            # A router DM runs no thread of its own: say how to address one
+            # instead of running the message nowhere. Text carrying a slash
+            # command still reaches the backend: a leading one takes the
+            # relay below, any other line (``/auth set <key>`` under a
+            # sentence) the chat route, whose secret refusal comes first.
+            try:
+                await message.channel.send(unbound_private_chat_notice("/bind or /switch"))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Could not send router notice: %s", e)
+            return
+
         if is_private_channel(message.channel) and is_backend_command(content):
             # A DM has no slash-command picker (commands are registered per
             # server), so a command typed there is relayed as one, as on the
@@ -1435,11 +1572,13 @@ class NymeriaDiscordBot(_BotBase):
                 return
 
         # Fetch recent channel messages as context (if enabled). Skipped for
-        # backend commands: the composer discards it there, so fetching is
-        # a wasted history call.
+        # backend commands and DM thread mentions: the composer discards it
+        # there, so fetching is a wasted history call.
         context = ""
-        if not is_backend_command(content) and self._context_enabled.get(
-            message.channel.id, True
+        if (
+            not is_backend_command(content)
+            and not (is_dm and starts_with_mention(content))
+            and self._context_enabled.get(message.channel.id, True)
         ):
             bot_id = self.user.id if self.user else None
             context = await fetch_channel_context(
@@ -1466,6 +1605,7 @@ class NymeriaDiscordBot(_BotBase):
                 "kind": "message",
             },
             invoking_message=message,
+            require_mention=unbound_dm,
         )
 
     # =========================================================================
@@ -2662,13 +2802,19 @@ class NymeriaDiscordBot(_BotBase):
                     or event.get("content")
                     or ""
                 )
-                if str(message).strip():
-                    notifier = (
-                        state["handler"]
-                        if state is not None
-                        else self._AutonomousSSEHandler(self, channel, channel_id, thread_id)
+                if not str(message).strip():
+                    return
+                # The sending thread's label leads every chunk, so the
+                # reader knows which thread speaks; a reply to any chunk is
+                # then addressed to that thread (``_reply_route_mention``).
+                label = str(event.get("sender_label") or "").strip()
+                header = f"**{discord.utils.escape_markdown(label)}**\n" if label else ""
+                sender_thread_id = str(event.get("sender_thread_id") or "")
+                for chunk in split_message(str(message), 2000 - len(header)):
+                    sent = await channel.send(header + chunk)
+                    self._notification_routes.remember(
+                        (channel_id, sent.id), sender_thread_id
                     )
-                    await notifier._send_text(str(message))
                 return
 
             # Get or create handler for this thread

@@ -221,10 +221,15 @@ def test_on_message_dispatches_the_askers_name():
 
 
 def test_on_message_dm_from_a_linked_user_is_not_prefixed():
+    """An unbound DM is a router (its messages lead with ``@thread``, see
+    ``test_discord_router_dm.py``); what reaches the backend is the text
+    itself, with no sender label and no context block in front of the
+    mention."""
     channel = _Channel()
-    bot, dispatched = _wired_bot(channel, linked="alice")
-    asyncio.run(bot.on_message(_message(None, channel)))
-    assert [d["message"] for d in dispatched] == ["hello there"]
+    bot, dispatched = _wired_bot(channel, linked="alice", context_enabled=True)
+    asyncio.run(bot.on_message(_message(None, channel, content="@Research hello there")))
+    assert [d["message"] for d in dispatched] == ["@Research hello there"]
+    assert channel.history_calls == 0
 
 
 def test_on_message_command_survives_an_enabled_context_block():

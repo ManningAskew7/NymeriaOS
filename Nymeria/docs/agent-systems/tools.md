@@ -1049,14 +1049,15 @@ nym_todo_list(filter_status: Optional[str] = None)
 
 ### notify
 
-Send a notification to the user through their configured channels.
+Message the user: how a thread reaches the user when they are not watching it. The description asks for the point first, short bullet points, and the full picture at a high level with no hard length limit, and says the harness labels the message with the thread's name (so the agent never signs it).
 
 ```python
-notify(message: str, profile: Optional[str] = None, platform: Optional[str] = None, subject: Optional[str] = None)
+notify(message: str, request_id: Optional[str] = None, profile: Optional[str] = None, platform: Optional[str] = None, subject: Optional[str] = None)
 ```
 
 **Parameters:**
 - `message` (`str`): The message text to send. Always delivered in full (on email it is the body).
+- `request_id` (`Optional[str]`): The `ureq-...` id from a `[User Request]` block (a user who addressed this thread with `@`). Sends to the chat that request came from instead of the profile; reusable for every message about that request. An unknown, expired, or other thread's id falls back to the profile with a `[Note]`. Routing, labels and the `show_sender_label` preference: `notifications.md` ("Sender labels", "Answering an @thread request").
 - `profile` (`Optional[str]`): Name of a destination profile to route through. Omit to use the per-thread or per-user default profile.
 - `subject` (`Optional[str]`): Optional one-line headline, flattened to one line and shortened to at most 150 characters. See "Subject" below.
 

@@ -60,7 +60,7 @@ Built-in types:
 
 | Name | Description | Notable secrets |
 |------|-------------|-----------------|
-| `telegram` | Telegram bot. Route order, first that applies wins: (1) the current thread's own Telegram chat (a `telegram_<chat>` thread or a bound thread), queued via the event bus for the bot serving that chat; (2) an explicit default chat (the destination's `chat_id`, else `TELEGRAM_DEFAULT_CHAT_ID`), sent directly; (3) the user's own Telegram chat, only when the account has exactly one linked Telegram identity (an account two people share gets no guess): the thread bound to that DM when the user owns the binding and its bot is enabled, else (shared bot configured) the per-sender `telegram_<linked id>` thread. Route 3 never picks a group or another account's chat. So a trigger or TODO alert from a thread with no Telegram route still reaches its owner with no default chat set. Routes 1 and 3 are best-effort: "queued" means published to the bus, and a bus-queued thread route resolves bindings in every process (the Docker worker included). | `bot_token` |
+| `telegram` | Telegram bot. A message over Telegram's length limit is split into parts on route 2 (the bot splits on routes 1 and 3). Route order, first that applies wins: (1) the current thread's own Telegram chat (a `telegram_<chat>` thread or a bound thread), queued via the event bus for the bot serving that chat; (2) an explicit default chat (the destination's `chat_id`, else `TELEGRAM_DEFAULT_CHAT_ID`), sent directly; (3) the user's own Telegram chat, only when the account has exactly one linked Telegram identity (an account two people share gets no guess): the thread bound to that DM when the user owns the binding and its bot is enabled, else (shared bot configured) the per-sender `telegram_<linked id>` thread. Route 3 never picks a group or another account's chat. So a trigger or TODO alert from a thread with no Telegram route still reaches its owner with no default chat set. Routes 1 and 3 are best-effort: "queued" means published to the bus, and a bus-queued thread route resolves bindings in every process (the Docker worker included). | `bot_token` |
 | `discord` | Discord incoming webhook. | `webhook_url` |
 | `slack` | Slack incoming webhook. | `webhook_url` |
 | `teams` | Microsoft Teams Graph API. Uses the user's authenticated Outlook OAuth token. | (none: uses OAuth token cache) |
@@ -91,6 +91,61 @@ signature is unchanged.
   line, then the message. No subject: the message is passed unchanged.
 - Owner alerts pass no subject, so their email subject is the derived
   opening of the message, which starts with the alert's `[TAG]`.
+
+### Sender labels
+
+A `notify` message opens with the sending thread's label: its callable
+name, else its title, exactly the name `@` resolves (`core/mention.py::thread_label`).
+When another of the user's threads answers to the same label, the label
+carries the id, `Label (id)`, because `@Label` would be ambiguous. The
+account preference `show_sender_label` (default on) turns it off; off,
+output is byte-identical to the pre-label shape. Only the `notify` tool
+labels: owner alerts and trigger alerts are ABOUT a thread, not from it.
+
+It travels as `SendContext.sender_label`, split like the subject:
+
+- `telegram` (`handles_label = True`): routes 1 and 3 hand it to the bot as
+  bus event fields (`sender_label`, `sender_thread_id`; the bot renders it
+  bold on every chunk, and a swipe-reply to it routes to
+  `sender_thread_id`); route 1 drops it (the chat is the sender's own);
+  route 2 puts `[Label]` on the first line of the text it sends.
+- `email_outlook` (`handles_label = True`): named in the footer,
+  `Sent by Nymeria thread "Label" (id)`.
+- Every other channel and the in-app row: a `[Label]` first line.
+
+### Answering an @thread request
+
+A user who writes `@<thread> <prompt>` in a Telegram or Discord chat
+(`core/mention.py`, resolved in the chat route) is not watching that
+thread: those bots show only a `Sent to X.` ack. For those origins
+(`user_requests.REQUEST_REPLY_SURFACES`, judged by the turn's
+`platform_origin`) the route records the request (`core/user_requests.py`: id, the thread they wrote from and its
+platform, the addressed thread; durable, 30-day expiry), binds `notify` on
+the addressed thread permanently if it lacks it (one prompt-cache miss,
+once; never a per-request toggle), and prefixes the prompt with a
+`[User Request]` block: the user sees only what is sent with `notify`, and
+`notify(request_id=...)` answers in the chat they wrote from. There is no
+open/close, reminder or exactly-once: the id is a routing key, usable any
+number of times by that thread for that user until it expires.
+
+- Every other origin (desktop, CLI, MCP, Slack, Teams, WhatsApp, Twitch)
+  renders the dispatched stream as before and gets no request and no block:
+  telling the thread "the user sees only notify" would be false there.
+- `notify(request_id=...)` skips the profile: a bus `notification` on the
+  origin thread (always labelled, whatever the preference) plus an in-app
+  row there. Expired keys are swept every 6 hours by the API.
+- An unknown, expired, or other thread's id falls back to the profile and
+  the result opens with a `[Note]` saying why. A thread that forgets the id
+  (or lost it to compaction) still reaches the user through the profile.
+- The Telegram and Discord bots show only an ack for an `@` dispatch (a
+  native reply to the ack, like one to a labelled notification, routes back
+  to that thread); mid-turn prompts from the dispatched turn (approvals,
+  credential requests, model-swap consent) still reach the chat. A Telegram private chat
+  or Discord DM with no binding is a router chat: a message must start with
+  `@`, sent with `require_mention` (`public/api.md`). Chat-app details:
+  `public/chat-apps/telegram-bot.md`, `discord-bot.md`.
+- An ambiguous `@ref` is refused with every match as `Label (id)` and the
+  advice to address it by id.
 
 ### Adding a new channel type
 
@@ -248,8 +303,8 @@ DELETE /notifications/profiles/{id}                 delete
 ### Preferences
 
 ```
-GET   /notifications/preferences                    -> {"default_profile": "default"}
-PATCH /notifications/preferences                    body: {"default_profile": "urgent"}
+GET   /notifications/preferences                    -> {"default_profile": "default", "show_sender_label": true}
+PATCH /notifications/preferences                    body: {"default_profile": "urgent", "show_sender_label": false}
 ```
 
 ### In-app feed (existing, with extended payload)
@@ -298,6 +353,8 @@ agent calls `_channel_types` to see what's available ->
 | Profile-based send entry point | `nymeria/core/notification_dispatch.py::send_via_profile` |
 | In-app feed store (audit log) | `nymeria/core/notifications.py` |
 | Notify tool | `nymeria/tools/notify.py` |
+| @thread request routing keys | `nymeria/core/user_requests.py` |
+| Thread labels, @ resolution | `nymeria/core/mention.py` |
 | REST routes (destinations/profiles/prefs) | `nymeria/api/routers/notifications_config.py` |
 | REST routes (in-app feed) | `nymeria/api/routers/activity.py` |
 | MCP setup tools | `nymeria/mcp_server.py` |

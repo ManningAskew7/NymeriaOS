@@ -64,8 +64,37 @@ def should_notify_autonomous(
 # through the channel registry in notification_channels.py.
 
 
+#: Telegram rejects a message over 4096 characters; parts stay under this.
+TELEGRAM_PART_MAX_CHARS = 4000
+
+
+def split_telegram_text(text: str, limit: int = TELEGRAM_PART_MAX_CHARS) -> List[str]:
+    """Split ``text`` into parts Telegram accepts, preferring a paragraph
+    break, then a line break, then a space, then a hard cut. Short text is
+    one part, unchanged."""
+    parts: List[str] = []
+    rest = text
+    while len(rest) > limit:
+        window = rest[:limit]
+        cut = max(window.rfind("\n\n"), window.rfind("\n"))
+        if cut < limit // 2:
+            cut = window.rfind(" ")
+        if cut < limit // 2:
+            cut = limit
+        parts.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip("\n ")
+    if rest or not parts:
+        parts.append(rest)
+    return parts
+
+
 def send_telegram_default(message: str, settings) -> Optional[str]:
-    """Send via the configured default Telegram chat (direct HTTP, no bot)."""
+    """Send via the configured default Telegram chat (direct HTTP, no bot).
+
+    A message over Telegram's length limit goes as several parts, in order;
+    the send stops at the first part that fails (later parts would read out
+    of context) and says how many were delivered.
+    """
     bot_token = settings.telegram_bot_token
     if not bot_token:
         return None
@@ -74,21 +103,34 @@ def send_telegram_default(message: str, settings) -> Optional[str]:
         return None
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    payload = {"chat_id": chat_id, "text": message}
+    parts = split_telegram_text(message)
+    message_ids: List[str] = []
     try:
         with httpx.Client(timeout=HTTP_TIMEOUT) as client:
-            response = client.post(url, json=payload)
-        if response.status_code == 200:
-            result = response.json()
-            if result.get("ok"):
-                message_id = result.get("result", {}).get("message_id")
-                logger.info("Telegram notification sent: message_id=%s", message_id)
-                return f"Sent to Telegram (message_id: {message_id})"
-            return f"Telegram API error: {result.get('description', 'Unknown')}"
-        return f"Telegram HTTP error: {response.status_code}"
+            for part in parts:
+                response = client.post(url, json={"chat_id": chat_id, "text": part})
+                failure = None
+                if response.status_code != 200:
+                    failure = f"Telegram HTTP error: {response.status_code}"
+                else:
+                    result = response.json()
+                    if not result.get("ok"):
+                        failure = f"Telegram API error: {result.get('description', 'Unknown')}"
+                    else:
+                        message_ids.append(str(result.get("result", {}).get("message_id")))
+                if failure:
+                    if message_ids:
+                        return f"{failure} (after {len(message_ids)} of {len(parts)} parts were sent)"
+                    return failure
     except Exception as e:
         logger.error("Telegram notification failed: %s", e)
+        if message_ids:
+            return f"Telegram error: {e} (after {len(message_ids)} of {len(parts)} parts were sent)"
         return f"Telegram error: {e}"
+    logger.info("Telegram notification sent: message_ids=%s", message_ids)
+    if len(message_ids) == 1:
+        return f"Sent to Telegram (message_id: {message_ids[0]})"
+    return f"Sent to Telegram in {len(message_ids)} parts (message_ids: {', '.join(message_ids)})"
 
 
 def thread_has_telegram_route(thread_id: str) -> bool:
@@ -158,8 +200,34 @@ def own_telegram_chat_thread(user_id: str, settings) -> Optional[str]:
         return None
 
 
+def notification_event_data(
+    message: str, *, sender_label: str = "", sender_thread_id: str = "",
+) -> Dict[str, str]:
+    """The bus ``notification`` payload a chat bot renders.
+
+    ``message`` is the body WITHOUT the label; ``sender_label`` (the sending
+    thread's display label) is rendered by the bot on every chunk it posts,
+    and ``sender_thread_id`` is what a swipe-reply to that post routes to.
+    Both keys are omitted when there is no label, so an unlabelled event is
+    byte-identical to the pre-label shape.
+    """
+    data = {
+        "message": message,
+        "summary": message[:NOTIFICATION_SUMMARY_MAX_CHARS],
+    }
+    if sender_label:
+        data["sender_label"] = sender_label
+        data["sender_thread_id"] = sender_thread_id
+    return data
+
+
 def publish_telegram_thread_notification(
-    message: str, user_id: str, thread_id: str,
+    message: str,
+    user_id: str,
+    thread_id: str,
+    *,
+    sender_label: str = "",
+    sender_thread_id: str = "",
 ) -> Optional[str]:
     """Queue a ``notification`` autonomous event for a Telegram-bound thread."""
     if not thread_has_telegram_route(thread_id):
@@ -172,10 +240,9 @@ def publish_telegram_thread_notification(
             thread_id=thread_id,
             user_id=user_id,
             task_id="",
-            data={
-                "message": message,
-                "summary": message[:NOTIFICATION_SUMMARY_MAX_CHARS],
-            },
+            data=notification_event_data(
+                message, sender_label=sender_label, sender_thread_id=sender_thread_id,
+            ),
         )
         logger.info("Telegram thread notification queued for thread=%s", thread_id)
         return "Queued to Telegram thread"
@@ -259,10 +326,16 @@ def send_via_profile(
     in_app_level: Optional[str] = None,
     settings=None,
     subject: Optional[str] = None,
+    sender_label: str = "",
 ) -> "DispatchResult":
     """Resolve a notification profile and dispatch to every destination it
     references, then write a single in-app audit-log row capturing the
     outcome.
+
+    ``sender_label`` is the sending thread's display label (the ``notify``
+    tool passes it when the user's ``show_sender_label`` preference is on);
+    each channel places it (``SendContext.sender_label``). Harness alerts
+    pass none: they are about a thread, not from it.
 
     Resolution order: explicit ``profile_name`` arg > per-thread default >
     per-user default > built-in ``"default"`` profile (auto-seeded from env
@@ -281,6 +354,7 @@ def send_via_profile(
         dispatch_to_profile,
         ensure_seeded_destinations,
         resolve_profile_name,
+        with_label_line,
         with_subject_line,
     )
     from .notification_destinations import get_destinations_repo
@@ -304,6 +378,7 @@ def send_via_profile(
         settings=settings,
         task_id=task_id or "",
         subject=cleaned_subject,
+        sender_label=sender_label or "",
     )
     result = dispatch_to_profile(
         message=message,
@@ -314,7 +389,7 @@ def send_via_profile(
 
     if in_app_level != "off":
         create_in_app_notification(
-            with_subject_line(message, cleaned_subject),
+            with_label_line(with_subject_line(message, cleaned_subject), sender_label or ""),
             user_id=user_id,
             thread_id=thread_id,
             task_id=task_id,
@@ -325,6 +400,68 @@ def send_via_profile(
             errors=result.errors,
         )
 
+    return result
+
+
+def send_to_request_origin(
+    *,
+    message: str,
+    user_id: str,
+    sender_thread_id: str,
+    sender_label: str,
+    origin_thread_id: str,
+    origin_platform: str,
+    subject: Optional[str] = None,
+) -> "DispatchResult":
+    """Answer a user's ``@thread`` request in the chat it came from.
+
+    The notification profile is NOT used: the user asked from a specific
+    place and the answer goes back there. A Telegram or Discord origin gets
+    a bus ``notification`` on the origin thread (the bot serving that chat
+    posts it, labelled); every origin also gets an in-app row on the origin
+    thread, which is the delivery itself for a desktop, CLI or MCP origin
+    and the audit trail otherwise. Always labelled: an unlabelled reply in a
+    chat several threads answer into is unreadable. Never raises.
+    """
+    from .notification_channels import DispatchResult, clean_subject, with_label_line, with_subject_line
+    from .user_requests import REQUEST_REPLY_SURFACES
+
+    text = with_subject_line(message, clean_subject(subject))
+    # Only Telegram and Discord origins get requests (REQUEST_REPLY_SURFACES);
+    # the in-app branch covers a record from any other origin defensively.
+    surface = REQUEST_REPLY_SURFACES.get((origin_platform or "").lower())
+    target = f"{surface} chat" if surface else "in-app feed"
+    result = DispatchResult(profile_name="")
+    result.attempted.append(target)
+    if surface:
+        try:
+            from .event_bus import publish_autonomous_event
+
+            publish_autonomous_event(
+                event_type="notification",
+                thread_id=origin_thread_id,
+                user_id=user_id,
+                task_id="",
+                data=notification_event_data(
+                    text, sender_label=sender_label, sender_thread_id=sender_thread_id,
+                ),
+            )
+            result.delivered_to.append(target)
+        except Exception as e:  # noqa: BLE001 - reported in the result
+            logger.error("Request reply to %s failed: %s", origin_thread_id, e)
+            result.errors[target] = str(e)
+    outcome = create_in_app_notification(
+        with_label_line(text, sender_label),
+        user_id=user_id,
+        thread_id=origin_thread_id,
+        delivered_to=list(result.delivered_to),
+        errors=dict(result.errors),
+    )
+    if not surface:
+        if outcome and outcome.startswith("Sent"):
+            result.delivered_to.append(target)
+        else:
+            result.errors[target] = outcome or "in-app notification failed"
     return result
 
 

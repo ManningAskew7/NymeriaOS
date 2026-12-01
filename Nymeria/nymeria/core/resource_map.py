@@ -529,6 +529,11 @@ _OPERATIONAL_DIRS: dict[str, bool] = {
     "thread_requests/": False,          # ApprovalRecordStore; path composed at runtime (#385)
     "todos/": False,
     "tool_drafts/": False,
+    # @thread routing keys (ApprovalRecordStore; path composed at runtime).
+    # Honoured only for the user who wrote and the thread they addressed
+    # (core/user_requests.py::lookup_for), so a planted file cannot steer a
+    # thread's notify into a chat that did not write to it.
+    "user_requests/": False,
     "users/": False,            # other users' data, not credentials, see below
     "voice/": False,
     "workflows/pending/": False,

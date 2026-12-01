@@ -511,6 +511,22 @@ def _hermetic_credential_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     monkeypatch.setattr(auth_prompt_coordinator, "_coordinator", None)
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_user_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Give every test its own ``@thread`` request store.
+
+    The chat route records a request (``core/user_requests.py``) for every
+    user prompt it dispatches to a mentioned thread, under
+    ``get_settings().data_dir / "user_requests"``: the checkout's own
+    ``Nymeria/data/`` under the suite. Sibling-placed and lazy like the
+    credential-request pin above.
+    """
+    from nymeria.core import user_requests
+
+    store_root = tmp_path.parent / f"{tmp_path.name}-user-requests"
+    monkeypatch.setattr(user_requests._STORE, "dir", lambda: store_root)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _hermetic_activity_log_base(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Session floor under ``_hermetic_activity_log``: never ``None``.

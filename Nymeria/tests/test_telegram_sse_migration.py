@@ -113,7 +113,7 @@ class _FakeTelegramBot:
 
     async def send_message(self, chat_id: Any = None, text: str = "", **kwargs) -> Any:
         self.sent.append(text)
-        return SimpleNamespace(chat_id=chat_id, text=text)
+        return SimpleNamespace(chat_id=chat_id, text=text, message_id=len(self.sent))
 
 
 class _FakeAPI:
@@ -276,7 +276,9 @@ def test_autonomous_midstream_error_now_surfaces():
 
 
 def test_autonomous_dispatched_reference_now_surfaces():
-    """Intended delta: a `dispatched` event now renders a thread reference."""
+    """Intended delta: a `dispatched` event now renders a thread reference.
+    The autonomous handler is not a router handler (no ``on_dispatched``), so
+    it keeps the shared dispatcher's heading, not the chat ack."""
     bot, fake = _make_bot()
 
     asyncio.run(_deliver(bot, [
