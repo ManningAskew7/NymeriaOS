@@ -272,8 +272,11 @@ def register_default_commands(service: "CommandService") -> None:
         # ``thread_new`` stays FIRST: a chat bot names a command after its
         # first single-token alias, so reordering here would silently rename
         # the Telegram menu entry. The old ``thread new`` path follows as a
-        # whole-path compatibility alias (backlog #131).
-        aliases=("thread_new", "thread n", "thread_create", "thread new"),
+        # whole-path compatibility alias (backlog #131). ``new`` is the
+        # agentic-CLI habit for a fresh session (``/clear`` resets the
+        # current thread's context instead); it stays last for the same
+        # menu reason, and the CLI exposes it as a hidden root like ``branch``.
+        aliases=("thread_new", "thread n", "thread_create", "thread new", "new"),
         mutates_state=True,
         danger_level="normal",
         agent_allowed=False,

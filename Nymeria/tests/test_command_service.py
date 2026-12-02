@@ -6382,6 +6382,23 @@ def test_thread_new_creates_and_returns_switch_state_hint() -> None:
     assert ("create_thread", ("alice",), {"thread_id": None, "title": "Draft title"}) in api.calls
 
 
+
+def test_new_creates_a_thread_and_switches_to_it_like_thread_create() -> None:
+    """`/new` is a whole-path alias of `thread create`: same thread, same
+    switch hint. `/clear` resets a thread's context; `/new` starts another."""
+    service = CommandService()
+    api = FakeCommandApi()
+
+    result = run(service.execute(_cli_ctx(), "/new Draft title", api=api))
+    assert result.success is True
+    assert result.data == {
+        "state": {
+            "switch_thread": {"thread_id": "thread-new", "thread_label": "Draft title"}
+        }
+    }
+    assert ("create_thread", ("alice",), {"thread_id": None, "title": "Draft title"}) in api.calls
+    assert service.find_command("new").id == "thread.create"
+
 def test_thread_rename_updates_metadata_and_returns_label_hint() -> None:
     service = CommandService()
     api = FakeCommandApi()

@@ -792,3 +792,25 @@ def test_flat_family_aliases_do_not_become_cli_roots():
 
     for flat in ("/thread_new", "/thread_create", "/hook_log", "/mcp_rm", "/tools_core"):
         assert registry.resolve(flat) is None, f"{flat} should not be a CLI root"
+
+
+def test_new_is_a_typeable_root_for_thread_create():
+    """`/new` (the agentic-CLI habit for a fresh session) reaches
+    `thread create` from the CLI root: typeable and Tab-completable, not
+    advertised, forwarded raw so the backend's alias expansion decides."""
+    registry = merged_registry()
+
+    match = registry.resolve("/new")
+    assert match is not None, "/new did not resolve"
+    assert match.command.hidden is True
+    assert match.command.metadata.get("backend_path") == ("new",)
+
+    client = _FakeCommandClient()
+    result = run(
+        registry.dispatch_async(
+            make_context(client, ListCommandOutputSink()),
+            "/new Draft title",
+        )
+    )
+    assert result.ok is True
+    assert client.calls[0]["command"] == "/new Draft title"
