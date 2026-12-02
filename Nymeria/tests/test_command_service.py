@@ -521,9 +521,13 @@ class _FakeThreadLocks:
 class _FakeThreadMetadataManager:
     def __init__(self) -> None:
         self.deleted: list[tuple[str, str]] = []
+        self.ensured: list[tuple[str, str]] = []
 
     def delete_thread(self, user_id: str, thread_id: str) -> None:
         self.deleted.append((user_id, thread_id))
+
+    def ensure_thread_unless_deleting(self, user_id: str, thread_id: str) -> None:
+        self.ensured.append((user_id, thread_id))
 
 
 class _FakeAsyncGraph:
@@ -555,6 +559,10 @@ class _FakeAgent:
         self.aborted: list[str] = []
         self.thread_metadata_manager = _FakeThreadMetadataManager()
         self._default_async_graph = _FakeAsyncGraph()
+        self._memory_seeded_threads: set[str] = set()
+        from nymeria.core.token_tracker import TokenTracker
+
+        self._token_tracker = TokenTracker()
         self.flushed: list[tuple[str, str]] = []
 
     def get_context_stats(self, thread_id: str) -> dict[str, Any]:
@@ -3591,7 +3599,10 @@ def test_clear_clears_history_and_preserves_notepad(
     assert result.success is True
     assert "cleared" in result.markdown.lower()
     assert "notepad" in result.markdown.lower()
-    assert fake_agent.thread_metadata_manager.deleted == [("alice", "thread-1")]
+    # A clear keeps the thread's row (it stays listable and addressable);
+    # only the conversation goes.
+    assert fake_agent.thread_metadata_manager.deleted == []
+    assert fake_agent.thread_metadata_manager.ensured == [("alice", "thread-1")]
     assert deleted_checkpoints == ["thread-1"]
 
 
@@ -9981,6 +9992,25 @@ def test_in_process_compact_thread_refuses_while_processing() -> None:
     assert result["success"] is True
     assert compactions == [("thread-1", "alice")]
 
+
+
+def test_backend_client_prune_mirrors_the_routes_mid_turn_409() -> None:
+    """CommandBackendClient.prune_thread turns the prune's busy refusal into
+    the same 409 the route sends, so /prune renders one cause on every door."""
+    from nymeria.core.agent_prune import PRUNE_BUSY_MESSAGE
+
+    async def busy_prune(thread_id: str, user_id: str, **_kwargs):
+        return {"success": False, "busy": True, "reason": PRUNE_BUSY_MESSAGE}
+
+    agent = SimpleNamespace(
+        accounts_repo=SimpleNamespace(claim_thread=lambda tid, uid: uid),
+        prune_now=busy_prune,
+    )
+    user = _CommandBackendUser(id="alice", role="admin")
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        run(CommandBackendClient(agent, user=user).prune_thread("thread-1"))
+    assert excinfo.value.response.status_code == 409
+    assert PRUNE_BUSY_MESSAGE in excinfo.value.response.text
 
 def test_thread_compact_renders_the_busy_refusal_as_a_typed_error() -> None:
     """Through execute(): the 409 arrives as an error result naming the cause,

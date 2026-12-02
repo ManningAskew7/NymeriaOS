@@ -386,12 +386,15 @@ def create_thread_operations_router(
         linkage stays valid). ``mode=full`` (default) drops the body to a
         placeholder; ``mode=soft`` keeps the first 500 chars. The agent retains
         the full reasoning trail; re-invoking a tool fetches the real result.
-        Idempotent; skips ToolMessages already pruned and ones below the mode's
-        threshold.
+        Idempotent; skips ToolMessages already pruned, ones below the mode's
+        threshold, and the memory_read results of a memory seed. Refuses a
+        processing thread with 409 (the prune runs under the turn lock).
         """
         require_thread_access_fn(user, thread_id)
         agent = get_agent_fn()
         result = await agent.prune_now(thread_id, user.id, mode=mode)
+        if result.get("busy"):
+            raise HTTPException(status_code=409, detail=result.get("reason"))
         return result
 
     @router.post(

@@ -20,6 +20,18 @@ Skipped by design:
 - ToolMessages already tagged as pruned (idempotent across modes)
 - ToolMessages whose content is <= the mode's threshold (pruning would not save
   space)
+- The ``memory_read`` results of a memory seed (the fresh-thread init exchange
+  and compaction's resume tail). They are the agent's memory baseline, injected
+  by the framework rather than called by the agent, so a placeholder telling it
+  to "call this tool again" would silently cost it its notepad and profile.
+  A ``memory_read`` the agent made itself is ordinary output and prunes.
+
+/prune holds the thread's turn lock for its read-modify-write and refuses a
+thread mid-turn (``PRUNE_BUSY_MESSAGE``): a running turn writes its next
+checkpoint from its own in-memory state, so a rewrite landed underneath it
+would be undone. Like a clear it is model-free, so the thread is marked
+releasing while it runs and a contender waits to be the next turn instead of
+queueing behind a holder that never drains.
 
 This is separate from /compact (which calls an LLM and replaces the entire
 conversation with a summary).
@@ -30,8 +42,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Tuple
 
-from langchain_core.messages import BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
+from .agent_memory_seed import MEMORY_INIT_TYPE, MEMORY_SEED_MARKER_TYPE
 from .time_utils import utc_now
 
 if TYPE_CHECKING:
@@ -44,6 +57,30 @@ PRUNED_INTERNAL_TYPE = "pruned_tool_result"
 SKIP_BELOW_CHARS = 200
 SOFT_TRUNCATE_CHARS = 500
 PRUNE_MODES = ("soft", "full")
+PRUNE_BUSY_MESSAGE = "Cannot prune while the thread is processing"
+_SEED_OPENER_TYPES = frozenset({MEMORY_INIT_TYPE, MEMORY_SEED_MARKER_TYPE})
+
+
+def _memory_seed_call_ids(messages: Sequence[BaseMessage]) -> set[str]:
+    """Tool-call ids of the ``memory_read`` calls made by a memory seed.
+
+    A seed is an internal opener (``memory_init`` for a fresh thread,
+    ``memory_seed_marker`` after compaction) followed directly by the AIMessage
+    carrying its ``memory_read`` calls; see ``agent_memory_seed``.
+    """
+    seed_ids: set[str] = set()
+    after_opener = False
+    for msg in messages:
+        kind = (getattr(msg, "additional_kwargs", None) or {}).get("internal_type")
+        if kind in _SEED_OPENER_TYPES:
+            after_opener = True
+            continue
+        if after_opener and isinstance(msg, AIMessage):
+            for call in msg.tool_calls or []:
+                if call.get("name") == "memory_read" and call.get("id"):
+                    seed_ids.add(call["id"])
+        after_opener = False
+    return seed_ids
 
 
 def _format_marker(original_chars: int, status_label: str) -> str:
@@ -84,15 +121,20 @@ def build_pruned_replacements(
     """
     threshold = SOFT_TRUNCATE_CHARS if mode == "soft" else SKIP_BELOW_CHARS
     replacements: List[ToolMessage] = []
+    seed_call_ids = _memory_seed_call_ids(messages)
     pruned_count = 0
     skipped_already_pruned = 0
     skipped_too_short = 0
+    skipped_memory_seed = 0
     chars_before = 0
     chars_after = 0
     timestamp = utc_now().isoformat()
 
     for msg in messages:
         if not isinstance(msg, ToolMessage):
+            continue
+        if msg.tool_call_id in seed_call_ids:
+            skipped_memory_seed += 1
             continue
         kwargs = dict(msg.additional_kwargs or {})
         if kwargs.get("internal_type") == PRUNED_INTERNAL_TYPE:
@@ -144,6 +186,7 @@ def build_pruned_replacements(
         "pruned_count": pruned_count,
         "skipped_already_pruned": skipped_already_pruned,
         "skipped_too_short": skipped_too_short,
+        "skipped_memory_seed": skipped_memory_seed,
         "chars_before": chars_before,
         "chars_after": chars_after,
         "chars_saved": chars_before - chars_after,
@@ -171,6 +214,28 @@ class PruneManager:
                 "success": False,
                 "reason": f"Unknown prune mode '{mode}'. Use 'soft' or 'full'.",
             }
+        from .pending_prompt_queue import get_pending_queue
+
+        thread_locks = self._agent._thread_locks
+        lock = thread_locks.get_lock(thread_id)
+        # Refuse rather than wait: the holder is a turn, and turns run for
+        # minutes. /prune is not agent-callable, so a turn never prunes its
+        # own thread and this cannot refuse its caller.
+        if not lock.acquire(blocking=False):
+            return {"success": False, "busy": True, "reason": PRUNE_BUSY_MESSAGE}
+        backend = get_pending_queue()
+        try:
+            backend.begin_release(thread_id)
+            thread_locks.set_lock_info(thread_id, "pruning")
+            try:
+                return await self._prune_locked(thread_id, mode)
+            finally:
+                thread_locks.clear_lock_info(thread_id)
+        finally:
+            backend.release_lock(thread_id, lock)
+
+    async def _prune_locked(self, thread_id: str, mode: str) -> Dict[str, Any]:
+        """The read-modify-write, run under the thread's turn lock."""
         agent = self._agent
         config = {"configurable": {"thread_id": thread_id}}
 

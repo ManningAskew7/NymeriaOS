@@ -1121,6 +1121,11 @@ class CommandHttpClient:
             act_as=user_id,
         )
 
+    async def prune_thread(self, thread_id: str, mode: str = "full") -> dict:
+        return await self._post(
+            f"/threads/{_path_param(thread_id)}/prune", params={"mode": mode}
+        )
+
     async def get_settings(self, user_id: Optional[str] = None) -> dict:
         return await self._get("/settings", act_as=user_id)
 
@@ -1683,8 +1688,12 @@ class CommandBackendClient:
 
     async def prune_thread(self, thread_id: str, mode: str = "full") -> dict:
         """Deterministically compress tool returns in a thread (no LLM)."""
+        # Mirrors POST /threads/{id}/prune, its mid-turn 409 included.
         self._require_thread_access(thread_id)
-        return await self.agent.prune_now(thread_id, self.user.id, mode=mode)
+        result = await self.agent.prune_now(thread_id, self.user.id, mode=mode)
+        if result.get("busy"):
+            _raise_http_status(409, str(result.get("reason")))
+        return result
 
     async def get_context_stats(self, thread_id: str, user_id: Optional[str] = None) -> dict:
         # Read-only door: never TOFU-claim (see _require_thread_access).
@@ -8549,7 +8558,10 @@ class _CommandExecutor(
         if thread_error:
             return thread_error
         await self.api.clear_thread(self.thread_id)
-        return command_success("Conversation history cleared. Notepad and tool config preserved.")
+        return command_success(
+            "Conversation history cleared. Notepad and tool config preserved.",
+            data=command_data(state={"thread_context_updated": True}),
+        )
 
     async def _cmd_prune(self, bound: BoundArgs) -> str | CommandOutput:
         thread_error = self._require_thread()
@@ -8564,17 +8576,25 @@ class _CommandExecutor(
         saved = int(result.get("chars_saved", 0))
         already = int(result.get("skipped_already_pruned", 0))
         too_short = int(result.get("skipped_too_short", 0))
+        memory_seed = int(result.get("skipped_memory_seed", 0))
+        kept_memory = (
+            f" Kept {memory_seed} loaded memory read{'' if memory_seed == 1 else 's'} whole."
+            if memory_seed
+            else ""
+        )
         if pruned == 0:
-            if already or too_short:
+            if already or too_short or memory_seed:
                 return (
                     f"Nothing to prune. Already-pruned: {already}, "
-                    f"too small to compress: {too_short}."
+                    f"too small to compress: {too_short}.{kept_memory}"
                 )
             return "Nothing to prune - no tool results found in this thread."
         word = "result" if pruned == 1 else "results"
         return command_success(
             f"Pruned {pruned} tool {word} ({mode}), "
-            f"reclaimed {saved:,} chars."
+            f"reclaimed {saved:,} chars.{kept_memory}",
+            # The context bar drops at once; tell clients to refetch it.
+            data=command_data(state={"thread_context_updated": True}),
         )
 
     async def _cmd_restart_api(self, args: list[str], rest: str) -> str | CommandOutput:

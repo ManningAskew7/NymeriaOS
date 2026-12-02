@@ -436,3 +436,177 @@ def test_busy_delete_says_it_aborted_the_turn_and_that_nothing_was_deleted(tmp_p
     assert "not deleted" in message.lower()
     # ...and what to do about it.
     assert "again" in message.lower()
+
+
+# -- /clear is a context reset, not a partial delete --------------------------
+#
+# A clear deletes the conversation (checkpoints) and nothing that makes the
+# thread a thread: its metadata row stays (the listing and every by-name
+# command resolve against it, #272), and the next turn is seeded with the same
+# memory-read exchange a fresh thread gets.
+
+
+def _clearable_agent(tmp_path: Path, target: str) -> FakeAgent:
+    from types import SimpleNamespace
+
+    agent = FakeAgent(tmp_path)
+    agent.accounts_repo.create_user("default", "owner@example.test", "Owner")
+    agent.accounts_repo.claim_thread(target, "default")
+
+    async def state(config):
+        return SimpleNamespace(values={"messages": []})
+
+    agent._default_async_graph = SimpleNamespace(aget_state=state)
+    agent._flush_memories_before_trim = lambda *args: None
+    agent._memory_seeded_threads = set()
+    agent._thread_skip_memory_seed = lambda thread_id: False
+    return agent
+
+
+def test_clear_keeps_the_threads_row_untouched_and_drops_only_its_history(
+    tmp_path: Path, api_client_builder
+):
+    import asyncio
+
+    from nymeria.core.command_executor_threads import resolve_thread_reference
+    from nymeria.core.thread_deletion import clear_thread_history
+
+    target, survivor = "cleared-thread", "other-thread"
+    settings = api_client_builder.settings(tmp_path)
+    _create_checkpoint_rows(settings.db_path, target, survivor)
+    agent = _clearable_agent(tmp_path, target)
+    metadata = agent.thread_metadata_manager
+    metadata.upsert_thread("default", target, title="Browser demo", title_source="user", pinned=True)
+    metadata.upsert_thread("default", survivor, title="Untouched")
+    before = metadata.get_thread("default", target).model_dump()
+    agent.thread_config_manager.save_config(ThreadConfig(thread_id=target, callable_name="kept_bot"))
+    notes_dir = tmp_path / "thread_notes"
+    notes_dir.mkdir()
+    (notes_dir / f"{target}.md").write_text("kept notes", encoding="utf-8")
+
+    asyncio.run(clear_thread_history(agent, settings, "default", target))
+
+    # History gone, for this thread only.
+    for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
+        assert _count_rows(settings.db_path, table, target) == 0
+        assert _count_rows(settings.db_path, table, survivor) == 1
+    # The row is byte-for-byte what it was: title, its source, pin, timestamps, cost.
+    assert metadata.get_thread("default", target).model_dump() == before
+    # Config, notepad and ownership survive.
+    assert agent.thread_config_manager.get_config(target).callable_name == "kept_bot"
+    assert (notes_dir / f"{target}.md").read_text(encoding="utf-8") == "kept notes"
+    assert agent.accounts_repo.get_thread_owner(target) == "default"
+    # And it is still addressable by id, the way /thread switch and --resume look it up.
+    rows = [{"thread_id": m.thread_id, "title": m.title} for m in metadata.list_threads("default")]
+    assert resolve_thread_reference(rows, target).thread == {"thread_id": target, "title": "Browser demo"}
+
+
+def test_clear_gives_a_thread_without_a_row_a_default_one(tmp_path: Path, api_client_builder):
+    import asyncio
+
+    from nymeria.core.thread_deletion import clear_thread_history
+
+    target = "never-titled"
+    settings = api_client_builder.settings(tmp_path)
+    agent = _clearable_agent(tmp_path, target)
+    assert agent.thread_metadata_manager.get_thread("default", target) is None
+
+    asyncio.run(clear_thread_history(agent, settings, "default", target))
+
+    row = agent.thread_metadata_manager.get_thread("default", target)
+    assert row is not None
+    assert (row.title, row.title_source) == ("New Chat", "default")
+
+
+def test_the_turn_after_a_clear_is_seeded_with_the_memory_reads_again(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """The seed guard is in-memory and once-per-thread; a clear must re-arm it
+    or the next turn in the same process starts with no memory reads."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from langchain_core.messages import HumanMessage
+
+    from nymeria.core import agent_memory_seed
+    from nymeria.core.agent import NymeriaAgent
+    from nymeria.core.thread_deletion import clear_thread_history
+
+    target = "reseeded-thread"
+    settings = api_client_builder.settings(tmp_path)
+    agent = _clearable_agent(tmp_path, target)
+    seed = [HumanMessage(content="seed", additional_kwargs={"internal": True, "internal_type": "memory_init"})]
+    monkeypatch.setattr(agent_memory_seed, "build_init_seed_exchange", lambda user_id, thread_id: list(seed))
+
+    class Graph:
+        def __init__(self):
+            self.messages: list = []
+
+        async def aget_state(self, config):
+            return SimpleNamespace(values={"messages": list(self.messages)})
+
+        async def aupdate_state(self, config, payload):
+            self.messages.extend(payload["messages"])
+
+    graph = Graph()
+    agent._default_async_graph = graph
+    # The thread's first turn seeds it.
+    assert asyncio.run(NymeriaAgent._seed_memory_init_if_empty(agent, graph, {}, target, "default")) is True
+
+    graph.messages = []  # what the checkpoint delete leaves behind
+    asyncio.run(clear_thread_history(agent, settings, "default", target))
+
+    assert asyncio.run(NymeriaAgent._seed_memory_init_if_empty(agent, graph, {}, target, "default")) is True
+    assert graph.messages == seed
+
+
+def test_a_cleared_thread_stays_in_the_thread_list_over_rest(tmp_path: Path, api_client_builder):
+    from types import SimpleNamespace
+
+    target = "rest-cleared"
+    settings = api_client_builder.settings(tmp_path)
+    _create_checkpoint_rows(settings.db_path, target, "rest-other")
+    agent = FakeAgent(tmp_path)
+
+    async def state(config):
+        return SimpleNamespace(values={"messages": []})
+
+    agent._default_async_graph = SimpleNamespace(aget_state=state)
+    agent._flush_memories_before_trim = lambda *args: None
+    agent._memory_seeded_threads = set()
+    client, token = api_client_builder.authenticated_client(agent, settings, user_id="default")
+    agent.accounts_repo.claim_thread(target, "default")
+    agent.thread_metadata_manager.upsert_thread("default", target, title="Keep listing me")
+    headers = api_client_builder.auth(token)
+
+    response = client.post(f"/threads/{target}/clear", headers=headers)
+    assert response.status_code == 200, response.text
+
+    listed = {row["thread_id"]: row for row in client.get("/threads", headers=headers).json()["threads"]}
+    assert listed[target]["title"] == "Keep listing me"
+
+
+def test_clear_resets_the_measured_context_so_a_stale_figure_cannot_drive_the_next_turn(
+    tmp_path: Path, api_client_builder
+):
+    import asyncio
+
+    from nymeria.core.thread_deletion import clear_thread_history
+
+    target, other = "measured-thread", "other-measured"
+    settings = api_client_builder.settings(tmp_path)
+    agent = _clearable_agent(tmp_path, target)
+    for thread_id in (target, other):
+        agent._token_tracker.seed_rehydrated(
+            thread_id, total_input_tokens=900_000, total_output_tokens=4_000,
+            context_tokens=190_000, message_index=60,
+        )
+    assert agent._token_tracker.should_compact(target, 200_000, 0.9)
+
+    asyncio.run(clear_thread_history(agent, settings, "default", target))
+
+    usage = agent._token_tracker.get_usage(target)
+    assert usage.context_tokens == 0
+    assert usage.last_recorded_message_index == 0  # post-clear turns are billed from message 0
+    assert not agent._token_tracker.should_compact(target, 200_000, 0.9)
+    assert agent._token_tracker.get_usage(other).context_tokens == 190_000

@@ -372,6 +372,8 @@ Use `/prune` when the conversation flow is still useful but the tool returns the
 2. For each ToolMessage:
    - Skip if additional_kwargs.internal_type == 'pruned_tool_result' (idempotent)
    - Skip if len(content) <= 200 chars (compression wouldn't save anything)
+   - Skip the memory_read results of a memory seed (the memory_init opener or
+     compaction's memory_seed_marker, then its memory_read calls)
    - Build marker: "[/prune placeholder - original tool result removed
                     (<N> chars, success|error). Call this tool again to get the
                     real result.]"
@@ -390,6 +392,8 @@ Use `/prune` when the conversation flow is still useful but the tool returns the
 - **No token tracker reset**: unlike `/compact`, `/prune` does not call `reset_after_compact`. It subtracts the estimated tokens it removed from the tracked occupancy (`adjust_context_estimate`, floored at the remaining messages) so the context bar and the auto-compact check drop at once with the fixed prompt overhead still counted; the next turn's real `input_tokens` replace the figure.
 - **No checkpoint pruning**: `/prune` does not delete historical checkpoint rows. It only mutates the latest state. Older `checkpoint_blobs` still contain the original tool results.
 - **Idempotent**: running `/prune` twice on the same thread yields `pruned_count=0` on the second call.
+- **Memory baseline kept**: the seeded `memory_read` results (fresh-thread seed, compaction resume tail) are the agent's notepad and profile, injected by the framework; a "call this tool again" placeholder there would silently cost the agent its memory, so they are skipped (`skipped_memory_seed`). A `memory_read` the agent made itself is ordinary output.
+- **Turn-locked**: the read-modify-write holds the thread's turn lock (a running turn writes its next checkpoint from its own in-memory state, so a rewrite under it would be undone). A thread mid-turn refuses with 409 `PRUNE_BUSY_MESSAGE`; while the prune holds the lock the thread is marked releasing, so an arriving prompt waits to run next instead of queueing behind it.
 - **Agent-blocked**: `agent_allowed=False` (matches `/compact`)  -  prevents the agent from pruning its own in-flight tool results mid-turn.
 
 ### Marker contract

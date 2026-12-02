@@ -1470,8 +1470,11 @@ POST /threads/{thread_id}/clear
 Authorization: Bearer <token>
 ```
 
-Deletes checkpoint history for the thread and removes its metadata entry while
-preserving thread config, notepad content, and other thread settings. Use
+Resets the thread's context window: deletes its checkpoint history and
+nothing else. The thread keeps its metadata entry (title, pin, cost), config,
+notepad and other settings, so it stays in `GET /threads` and addressable by
+id; a thread that had no metadata entry gains a default one. The next turn
+starts from the same memory-read seed a new thread gets. Use
 `DELETE /threads/{thread_id}` for full cascade deletion. The clear holds the
 thread lock through its off-loop memory flush and checkpoint deletion, so a
 new prompt waits to run afterward. If the current holder does not release the
@@ -1531,6 +1534,13 @@ selects the rewrite: `full` replaces each result body with a short placeholder;
 both as `/prune [soft|full]`. The thread's context occupancy drops at once by
 the estimated tokens the prune removed (the fixed prompt overhead stays
 counted); the next turn's measured usage replaces the estimate.
+
+The `memory_read` results of a memory seed (a new thread's opening exchange,
+or compaction's resume tail) are never pruned; the result counts them as
+`skipped_memory_seed`. A `memory_read` the agent called itself prunes like any
+other result. The prune runs under the thread's turn lock: a thread that is
+mid-turn refuses with **409** `Cannot prune while the thread is processing`
+and nothing is rewritten.
 
 ---
 

@@ -66,12 +66,30 @@ async def clear_thread_history(
             logger.warning("Pre-clear RAG flush failed for %s: %s", thread_id, error)
         from .thread_metadata import incidental_metadata_write
 
-        with incidental_metadata_write("thread row removal for a clear"):
-            agent.thread_metadata_manager.delete_thread(user_id, thread_id)
+        # A clear resets the context window, it does not delete the thread:
+        # the metadata row (title, pin, cost) is what the listing and every
+        # by-name command resolve against, so removing it left a cleared
+        # thread unaddressable until its next turn (#272 from the other side).
+        # Ensure, never touch: a thread that had no row gains a default one.
+        # A full delete takes this turn lock before it marks the thread
+        # deleting, so holding the lock here leaves no resurrection window.
+        with incidental_metadata_write("thread row for a clear"):
+            agent.thread_metadata_manager.ensure_thread_unless_deleting(user_id, thread_id)
         try:
             delete_thread_checkpoints(settings, thread_id)
         except Exception as error:
             logger.warning("Failed to delete checkpoints for %s: %s", thread_id, error)
+        # The memory-init seed is guarded once per thread per process; re-arm
+        # it so the next turn starts from the same memory reads a fresh
+        # thread gets (its checkpoint-emptiness check then decides).
+        agent._memory_seeded_threads.discard(thread_id)
+        # And the context it measured is gone with it. A stale row would keep
+        # the context bar at the old occupancy, could fire pre-flight
+        # auto-compaction on the near-empty thread, and its old
+        # last_recorded_message_index would make post-clear turns bill
+        # nothing. The next read rehydrates from the empty checkpoint and
+        # re-seeds the cumulative cost from the metadata row kept above.
+        agent._token_tracker.clear_thread(thread_id)
     finally:
         agent._thread_locks.clear_lock_info(thread_id)
         backend.release_lock(thread_id, lock)

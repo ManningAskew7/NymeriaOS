@@ -44,6 +44,7 @@ from nymeria.core.thread_metadata import (
     ThreadMetadataUnavailableError,
 )
 from nymeria.core.workflows import verbs_state
+from nymeria.core.token_tracker import TokenTracker
 
 USER = "owner"
 
@@ -978,7 +979,9 @@ def test_clear_still_deletes_checkpoints_when_the_thread_list_is_unavailable(mon
         _thread_locks=ThreadLockManager(),
         _default_async_graph=SimpleNamespace(aget_state=_state),
         _flush_memories_before_trim=lambda *a: None,
-        thread_metadata_manager=SimpleNamespace(delete_thread=_refuse),
+        thread_metadata_manager=SimpleNamespace(ensure_thread_unless_deleting=_refuse),
+        _memory_seeded_threads=set(),
+        _token_tracker=TokenTracker(),
     )
     monkeypatch.setattr(
         "nymeria.core.checkpoint_cleanup.delete_thread_checkpoints",

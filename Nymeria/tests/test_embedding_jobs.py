@@ -16,6 +16,7 @@ from nymeria.core.embedding_jobs import (
     schedule_embedding_job,
     wait_for_pending_embedding_jobs,
 )
+from nymeria.core.token_tracker import TokenTracker
 
 
 def test_worker_keeps_loop_responsive_and_serializes_sync_async_jobs():
@@ -197,9 +198,9 @@ def test_flush_surfaces_preserve_history_off_loop(surface, tmp_path, monkeypatch
 
     cleared = []
 
-    def clear_metadata(*args):
+    def discard_history(settings, thread_id):
         assert stored(), "clear must flush before discarding history"
-        cleared.append(args)
+        cleared.append(thread_id)
 
     host = SimpleNamespace(
         settings=SimpleNamespace(compact_keep_messages=2),
@@ -207,7 +208,9 @@ def test_flush_surfaces_preserve_history_off_loop(surface, tmp_path, monkeypatch
         _get_memory_index=lambda uid: index,
         profile_manager=SimpleNamespace(get_profile=lambda uid: SimpleNamespace(get_rag_preferences=lambda: {})),
         _default_async_graph=SimpleNamespace(aget_state=get_state),
-        thread_metadata_manager=SimpleNamespace(delete_thread=clear_metadata),
+        thread_metadata_manager=SimpleNamespace(ensure_thread_unless_deleting=lambda *args: None),
+        _memory_seeded_threads=set(),
+        _token_tracker=TokenTracker(),
     )
     host._flush_memories_before_trim = partial(flush_memories_before_trim, host)
 
@@ -226,7 +229,7 @@ def test_flush_surfaces_preserve_history_off_loop(surface, tmp_path, monkeypatch
             # lands on the worker afterwards. Drain before reading the index.
             await wait_for_pending_embedding_jobs()
             return result
-        monkeypatch.setattr("nymeria.core.checkpoint_cleanup.delete_thread_checkpoints", lambda *args: None)
+        monkeypatch.setattr("nymeria.core.checkpoint_cleanup.delete_thread_checkpoints", discard_history)
         if surface == "clear_command":
             client = CommandBackendClient(host, user=SimpleNamespace(id="user-a"), settings_fn=lambda: host.settings)
             monkeypatch.setattr(client, "_require_thread_access", lambda tid: None)
@@ -254,7 +257,7 @@ def test_flush_surfaces_preserve_history_off_loop(surface, tmp_path, monkeypatch
              {"role": "conversation_turn", "source": "pre_trim_flush", "chunk_index": 0, "total_chunks": 1}, "thread-a"),
         ]
         if surface.startswith("clear"):
-            assert cleared == [("user-a", "thread-a")]
+            assert cleared == ["thread-a"]
     finally:
         index.close()
 
@@ -446,7 +449,11 @@ def test_clear_excludes_new_turns_while_flushing_and_releases_on_cancel(cancel, 
             _thread_locks=locks,
             _default_async_graph=SimpleNamespace(aget_state=state),
             _flush_memories_before_trim=flush,
-            thread_metadata_manager=SimpleNamespace(delete_thread=lambda *args: removed.append("metadata")),
+            thread_metadata_manager=SimpleNamespace(
+                ensure_thread_unless_deleting=lambda *args: removed.append("row kept")
+            ),
+            _memory_seeded_threads=set(),
+            _token_tracker=TokenTracker(),
         )
         monkeypatch.setattr("nymeria.core.checkpoint_cleanup.delete_thread_checkpoints",
                             lambda *args: removed.append("checkpoints"))
@@ -471,7 +478,7 @@ def test_clear_excludes_new_turns_while_flushing_and_releases_on_cancel(cancel, 
         assert await asyncio.to_thread(finished.wait, 5)
         assert not locks.get_lock(thread_id).locked()
         assert not get_pending_queue().is_releasing(thread_id)
-        assert removed == ([] if cancel else ["metadata", "checkpoints"])
+        assert removed == ([] if cancel else ["row kept", "checkpoints"])
 
     asyncio.run(exercise())
 

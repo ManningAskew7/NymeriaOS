@@ -946,3 +946,83 @@ def test_compact_route_refuses_a_processing_thread(tmp_path: Path, api_client_bu
     )
     assert response.status_code == 200
     assert agent.compactions == [(thread_id, "owner", None)]
+
+
+def _real_prune(agent: FakeAgent, thread_id: str):
+    """Put the real PruneManager (and a real turn lock) behind the route."""
+    from types import SimpleNamespace
+
+    from langchain_core.messages import ToolMessage
+
+    from nymeria.core.agent_prune import PruneManager
+    from nymeria.core.thread_lock_manager import ThreadLockManager
+    from nymeria.core.token_tracker import TokenTracker
+
+    class Graph:
+        def __init__(self):
+            self.messages = [ToolMessage(content="x" * 900, tool_call_id="tc1", id="t1")]
+
+        async def aget_state(self, config):
+            return SimpleNamespace(values={"messages": list(self.messages)})
+
+        async def aupdate_state(self, config, payload):
+            by_id = {m.id: m for m in payload["messages"]}
+            self.messages = [by_id.get(m.id, m) for m in self.messages]
+
+    host = SimpleNamespace(
+        _default_async_graph=Graph(),
+        _thread_locks=ThreadLockManager(),
+        _token_tracker=TokenTracker(),
+        _compaction=SimpleNamespace(
+            _estimate_messages_tokens=lambda msgs, _model="": 0, _model_for=lambda _tid: "m"
+        ),
+    )
+    agent.prune_now = PruneManager(host).prune_now
+    return host, host._thread_locks.get_lock(thread_id)
+
+
+def test_prune_refuses_a_processing_thread_over_rest_and_over_the_http_command_client(
+    tmp_path: Path, api_client_builder
+):
+    """POST /threads/{id}/prune answers 409 while a turn holds the thread, and
+    /prune through the out-of-process command client renders that cause."""
+    import asyncio
+
+    import httpx
+
+    from nymeria.core.agent_prune import PRUNE_BUSY_MESSAGE
+    from nymeria.core.command_service import CommandContext, CommandHttpClient, CommandService
+
+    client, agent, token = _client(tmp_path, api_client_builder)
+    thread_id = "thread-prune-busy"
+    agent.accounts_repo.claim_thread(thread_id, "owner")
+    host, lock = _real_prune(agent, thread_id)
+    headers = api_client_builder.auth(token)
+    ctx = CommandContext(user_id="owner", thread_id=thread_id, actor="user", surface="cli")
+
+    async def prune_over_http():
+        http = CommandHttpClient("http://api.test", token, use_act_as=False)
+        http._client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=client.app), base_url="http://api.test"
+        )
+        try:
+            return await CommandService().execute(ctx, "/prune", api=http)
+        finally:
+            await http.aclose()
+
+    assert lock.acquire(blocking=False)
+    try:
+        response = client.post(f"/threads/{thread_id}/prune", headers=headers)
+        assert response.status_code == 409
+        assert response.json()["detail"] == PRUNE_BUSY_MESSAGE
+        busy = asyncio.run(prune_over_http())
+    finally:
+        lock.release()
+    assert busy.success is False
+    assert PRUNE_BUSY_MESSAGE in busy.markdown
+    assert host._default_async_graph.messages[0].content == "x" * 900
+
+    done = asyncio.run(prune_over_http())
+    assert done.success is True, done.markdown
+    assert "Pruned 1 tool result" in done.markdown
+    assert host._default_async_graph.messages[0].content != "x" * 900

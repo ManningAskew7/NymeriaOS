@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from typing import Any, List
 
@@ -49,10 +50,13 @@ def _make_manager(messages: List[Any]) -> tuple[PruneManager, _FakeAsyncGraph]:
         // 4,
         _model_for=lambda _tid: "test-model",
     )
+    from nymeria.core.thread_lock_manager import ThreadLockManager
+
     agent = SimpleNamespace(
         _default_async_graph=graph,
         _compaction=compaction,
         _token_tracker=TokenTracker(),
+        _thread_locks=ThreadLockManager(),
     )
     mgr = PruneManager(agent)
     return mgr, graph
@@ -312,10 +316,14 @@ class TestPruneNow:
             async def aget_state(self, config):
                 raise RuntimeError("db down")
 
-        agent = SimpleNamespace(_default_async_graph=_BrokenGraph())
+        from nymeria.core.thread_lock_manager import ThreadLockManager
+
+        agent = SimpleNamespace(_default_async_graph=_BrokenGraph(), _thread_locks=ThreadLockManager())
         mgr = PruneManager(agent)
         result = await mgr.prune_now("t")
         assert result["success"] is False
+        # A failed prune still hands the thread back.
+        assert not agent._thread_locks.get_lock("t").locked()
         assert "db down" in result["reason"]
 
     @pytest.mark.asyncio
@@ -329,10 +337,14 @@ class TestPruneNow:
             async def aupdate_state(self, config, payload):
                 raise RuntimeError("write failed")
 
-        agent = SimpleNamespace(_default_async_graph=_BrokenGraph())
+        from nymeria.core.thread_lock_manager import ThreadLockManager
+
+        agent = SimpleNamespace(_default_async_graph=_BrokenGraph(), _thread_locks=ThreadLockManager())
         mgr = PruneManager(agent)
         result = await mgr.prune_now("t")
         assert result["success"] is False
+        # A failed prune still hands the thread back.
+        assert not agent._thread_locks.get_lock("t").locked()
         assert "write failed" in result["reason"]
 
 
@@ -458,3 +470,165 @@ class TestPruneSoftMode:
         assert result["success"] is False
         assert "mode" in result["reason"].lower()
         assert graph.updates == []
+
+
+# -- The memory baseline survives /prune ---------------------------------------
+#
+# A fresh thread is seeded with a memory_read exchange (global + thread memory),
+# and compaction rebuilds the thread around the same exchange. Those reads are
+# the agent's memory baseline, not ordinary tool output: pruning them leaves
+# "call this tool again" where the notepad was, and nothing prompts the agent to.
+
+
+def _seed(internal_type: str, *, size: int = 900) -> list:
+    from nymeria.core.agent_memory_seed import build_memory_exchange
+
+    return build_memory_exchange(
+        opener_internal_type=internal_type,
+        opener_text="[Session start]",
+        global_text="G" * size,
+        thread_text="T" * size,
+        team_text="M" * size,
+        trailing_text="Memory loaded.",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["full", "soft"])
+@pytest.mark.parametrize("internal_type", ["memory_init", "memory_seed_marker"])
+async def test_prune_leaves_the_seeded_memory_reads_whole(internal_type, mode):
+    seed = _seed(internal_type)
+    ordinary = ToolMessage(content=_big_content(900), tool_call_id="tc-web", name="web_fetch", id="web")
+    messages = [*seed, HumanMessage(content="go", id="h1"), AIMessage(content="", id="a1"), ordinary]
+    mgr, graph = _make_manager(messages)
+
+    result = await mgr.prune_now("t", mode=mode)
+
+    assert result["success"] is True
+    assert result["pruned_count"] == 1
+    assert result["skipped_memory_seed"] == 3
+    by_id = {m.id: m for m in graph._messages}
+    for original in seed:
+        assert by_id[original.id].content == original.content
+    assert by_id["web"].content != ordinary.content
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_memory_read_is_still_prunable():
+    """Only the SEED is protected: a memory_read the agent made itself mid
+    conversation is ordinary tool output."""
+    seed = _seed("memory_init")
+    later_call = AIMessage(
+        content="",
+        id="a-mem",
+        tool_calls=[{"id": "tc-mem", "name": "memory_read", "args": {"scope": "thread"}, "type": "tool_call"}],
+    )
+    later_read = ToolMessage(content="N" * 900, tool_call_id="tc-mem", name="memory_read", id="mem")
+    mgr, graph = _make_manager([*seed, HumanMessage(content="go", id="h1"), later_call, later_read])
+
+    result = await mgr.prune_now("t")
+
+    assert result["pruned_count"] == 1
+    assert [m for m in graph._messages if m.id == "mem"][0].content != later_read.content
+
+
+@pytest.mark.asyncio
+async def test_prune_on_a_seed_only_thread_reports_the_seed_not_an_empty_thread():
+    from nymeria.core.command_service import CommandContext, CommandService
+
+    mgr, graph = _make_manager(_seed("memory_init"))
+    result = await mgr.prune_now("t")
+    assert result["pruned_count"] == 0
+    assert result["skipped_memory_seed"] == 3
+    assert graph.updates == []
+
+    class _Api:
+        async def prune_thread(self, thread_id, mode="full"):
+            return result
+
+    ctx = CommandContext(user_id="u", thread_id="t", actor="user", surface="cli", is_admin=True)
+    rendered = await CommandService().execute(ctx, "/prune", api=_Api())
+    assert "no tool results found" not in rendered.markdown.lower()
+    assert "memory" in rendered.markdown.lower()
+
+
+# -- /prune never races a running turn -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prune_refuses_a_thread_whose_turn_lock_is_held():
+    from nymeria.core.agent_prune import PRUNE_BUSY_MESSAGE
+
+    messages = [ToolMessage(content=_big_content(900), tool_call_id="tc1", id="t1")]
+    mgr, graph = _make_manager(messages)
+    lock = mgr._agent._thread_locks.get_lock("busy")
+    assert lock.acquire(blocking=False)
+    try:
+        result = await mgr.prune_now("busy")
+    finally:
+        lock.release()
+
+    assert result == {"success": False, "busy": True, "reason": PRUNE_BUSY_MESSAGE}
+    assert graph.updates == []
+
+    # Idle again: the same prune goes through and leaves the lock free.
+    result = await mgr.prune_now("busy")
+    assert result["pruned_count"] == 1
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_arriving_mid_prune_waits_instead_of_queueing_behind_it():
+    """While the prune holds the lock the thread is 'releasing': a contender
+    waits to run as the next turn rather than enqueueing for absorption by a
+    holder that never drains (the clear-history contract)."""
+    from nymeria.core.pending_prompt_queue import (
+        PendingPrompt,
+        PendingPromptQueueClosingError,
+        get_pending_queue,
+    )
+
+    refused: list[bool] = []
+    mgr, graph = _make_manager([ToolMessage(content=_big_content(900), tool_call_id="tc1", id="t1")])
+    original_update = graph.aupdate_state
+
+    async def contender_arrives(config, payload):
+        assert mgr._agent._thread_locks.get_lock("live").locked()
+        prompt = PendingPrompt(
+            message="hi", source="user", source_id=None, source_label="User", user_id="u",
+            enqueued_at=0.0, is_autonomous=False, fanout_mailbox=None,
+            notify_event=threading.Event(), consumer_loop=None,
+        )
+        try:
+            get_pending_queue().enqueue("live", prompt)
+            refused.append(False)
+        except PendingPromptQueueClosingError:
+            refused.append(True)
+        await original_update(config, payload)
+
+    graph.aupdate_state = contender_arrives
+    await mgr.prune_now("live")
+
+    assert refused == [True]
+    assert get_pending_queue().size("live") == 0
+    assert not get_pending_queue().is_releasing("live")
+    assert not mgr._agent._thread_locks.get_lock("live").locked()
+
+
+
+@pytest.mark.asyncio
+async def test_a_prune_that_removed_something_tells_clients_to_refresh_the_context_bar():
+    from nymeria.core.command_service import CommandContext, CommandService
+
+    class _Api:
+        def __init__(self, pruned):
+            self.pruned = pruned
+
+        async def prune_thread(self, thread_id, mode="full"):
+            return {"success": True, "pruned_count": self.pruned, "chars_saved": 900 * self.pruned}
+
+    ctx = CommandContext(user_id="u", thread_id="t", actor="user", surface="cli", is_admin=True)
+    did = await CommandService().execute(ctx, "/prune", api=_Api(1))
+    assert did.data == {"state": {"thread_context_updated": True}}
+    nothing = await CommandService().execute(ctx, "/prune", api=_Api(0))
+    assert not (nothing.data or {}).get("state")
