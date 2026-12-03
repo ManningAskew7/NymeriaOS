@@ -463,7 +463,7 @@ def test_search_filters_and_isolates_users(tmp_path):
     SecuritySpool(spool_root(tmp_path, "bob"), clock=_Clock()).append(
         [_event(summary="bob's secret event", actor="alex.lee")]
     )
-    hits = search_spool(spool_root(tmp_path, "alice"), actor="JOE")
+    hits = search_spool(spool_root(tmp_path, "alice"), actor="ALEX")
     assert [h["summary"] for h in hits] == ["alex.lee accessed COMPANY DATA"]
     assert search_spool(spool_root(tmp_path, "alice"), query="secret") == []
     recent = search_spool(spool_root(tmp_path, "alice"), since=NOW - timedelta(hours=1))

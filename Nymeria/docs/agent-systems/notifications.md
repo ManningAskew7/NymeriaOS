@@ -142,8 +142,8 @@ number of times by that thread for that user until it expires.
   to that thread); mid-turn prompts from the dispatched turn (approvals,
   credential requests, model-swap consent) still reach the chat. A Telegram private chat
   or Discord DM with no binding is a router chat: a message must start with
-  `@`, sent with `require_mention` (`public/api.md`). Chat-app details:
-  `public/chat-apps/telegram-bot.md`, `discord-bot.md`.
+  `@`, sent with `require_mention` (`../api.md`). Chat-app details:
+  `../chat-apps/telegram-bot.md`, `discord-bot.md`.
 - An ambiguous `@ref` is refused with every match as `Label (id)` and the
   advice to address it by id.
 

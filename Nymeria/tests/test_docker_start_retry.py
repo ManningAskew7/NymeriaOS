@@ -25,9 +25,9 @@ spec.loader.exec_module(dsr)
 
 MOUNT_ERR = (
     "error while mounting volume '/var/lib/docker/volumes/nymeria_nas_fast_automation/_data': "
-    "failed to mount local volume: mount //192.168.2.10/fast automation:/var/lib/docker/"
+    "failed to mount local volume: mount //192.168.2.10/company data:/var/lib/docker/"
     "volumes/nymeria_nas_fast_automation/_data, flags: 0x1, data: addr=192.168.2.10,"
-    "username=nymeria.beta,password=********,vers=3.1.1: interrupted system call"
+    "username=svc.backup,password=********,vers=3.1.1: interrupted system call"
 )
 
 

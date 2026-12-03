@@ -128,7 +128,7 @@ def _core(subject: str) -> str:
 
 # ── 14: a long single paragraph gets a short subject, full body ────────────
 
-FIRST_SENTENCE = "Weekly _PRV_A sales summary for the week ending 7 November is ready."
+FIRST_SENTENCE = "Weekly sales summary for the week ending 7 November is ready."
 FILLER = (
     " Seventeen quotes went out, four orders landed, and two customers are"
     " still waiting on Acme lead times that the distributor has not yet"
@@ -352,7 +352,7 @@ def test_owner_alert_email_subject_is_the_short_derived_subject(env) -> None:
     message = (
         "[SCHEDULED TASK ALERT] Recurring TODO [98ceb835] has failed 2 consecutive"
         " runs; it pauses after 5. Check the run errors with /todo show 98ceb835."
-        ' Task: "_PRV_A sales@ hourly READ-ONLY observation and learning pass".'
+        ' Task: "Sales inbox hourly READ-ONLY observation and learning pass".'
     )
     _email_profile(env)
 
@@ -426,7 +426,7 @@ def test_the_reported_subject_with_an_agent_written_family_tag_is_not_doubled(en
         ("Nym", "Nymph colony report is ready", "Nym Nymph colony report is ready"),
         ("Nym", "Nym: colony report is ready", "Nym: colony report is ready"),
         # A different tag that merely shares leading letters is not the family.
-        ("[Nymeria Ops]", "[Nymeria FAQ] updated", "[Nymeria Ops] [Nymeria FAQ] updated"),
+        ("[Nymeria Ops]", "[Nymeria Opsec] updated", "[Nymeria Ops] [Nymeria Opsec] updated"),
         # Case differences do not defeat the check.
         ("[Nymeria Ops]", "[nymeria ops] lower-case tag", "[nymeria ops] lower-case tag"),
         # The subject is exactly the prefix.

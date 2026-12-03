@@ -409,7 +409,7 @@ prompt is replaced, in place, by ONE compact record per missed occurrence
 (`core/missed_run.py`):
 
 ```
-[Missed run] Scheduled TODO 98ceb835 ("_PRV_A sales@ hourly observation") due
+[Missed run] Scheduled TODO 98ceb835 ("Sales inbox hourly observation") due
 2026-11-07 11:20 AEDT did not run: 3 attempts failed before the model
 returned a response, the last at 2026-11-07 11:20 AEDT. Error as reported:
 "503 auth_unavailable". No tool ran and nothing was saved for this run. Look

@@ -782,8 +782,8 @@ def test_relative_save_to_is_anchored_at_the_workspace_not_the_cwd(monkeypatch, 
         return (tmp_path / "out", None)
 
     monkeypatch.setattr(fs, "resolve_workspace_write_path", _resolve)
-    oa._save_attachments([], "_prv_a/observe/att")
-    assert seen == [str(workspace.resolve() / "_prv_a/observe/att")]
+    oa._save_attachments([], "acme/observe/att")
+    assert seen == [str(workspace.resolve() / "acme/observe/att")]
 
     seen.clear()
     oa._save_attachments([], str(tmp_path / "abs"))

@@ -48,13 +48,13 @@ from test_agent_turn_loops import _stream_agent
 from test_api_client_chat_stream_kwargs import _drive, _make_client
 from test_turn_executor import _RecordingAPIClient
 
-THREAD = "_prv_a-sales"
+THREAD = "sales-inbox"
 HEADER = (
     "[Time: Saturday, November 07, 2026 at 11:20 AM (Australia/Sydney)]\n"
     "[Trigger: Scheduled TODO]"
 )
 TODO_ID = "98ceb835"
-LABEL = "_PRV_A sales@ hourly READ-ONLY observation"
+LABEL = "Sales inbox hourly READ-ONLY observation"
 NOTES = "NOTES-BODY: read the last hour of mail, never send, log to the notepad."
 PROMPT = f"Work on TODO {TODO_ID}: {LABEL}\n\nNotes: {NOTES}"
 # 11:20 AM and 12:20 PM Sydney (AEDT, UTC+11) on Sat 7 Nov 2026.
