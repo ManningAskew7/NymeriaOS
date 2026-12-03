@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -6,6 +7,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+DESKTOP_PACKAGE_JSON = ROOT / "nymeria-desktop" / "package.json"
+DESKTOP_CARGO_LOCK = ROOT / "nymeria-desktop" / "src-tauri" / "Cargo.lock"
 TAURI_CONFIG = ROOT / "nymeria-desktop" / "src-tauri" / "tauri.conf.json"
 TAURI_PROCESS_MANAGER = ROOT / "nymeria-desktop" / "src-tauri" / "src" / "process_manager.rs"
 FORBIDDEN_DESKTOP_BACKEND_BUNDLE_PATTERNS = (
@@ -126,6 +129,45 @@ def test_release_workflow_builds_windows_desktop_installer() -> None:
         == "nymeria-desktop/src-tauri/target/release/bundle/nsis/*.exe"
         for step in windows_job["steps"]
     )
+
+
+def _tauri_npm_ranges() -> dict[str, str]:
+    """Declared npm ranges for the Tauri packages `tauri build` version-checks."""
+    with DESKTOP_PACKAGE_JSON.open("r", encoding="utf-8") as handle:
+        package = json.load(handle)
+    declared = {**package.get("devDependencies", {}), **package.get("dependencies", {})}
+    return {
+        name: spec
+        for name, spec in declared.items()
+        if name == "@tauri-apps/api" or name.startswith("@tauri-apps/plugin-")
+    }
+
+
+def _locked_crate_version(crate: str) -> str:
+    lock = DESKTOP_CARGO_LOCK.read_text(encoding="utf-8")
+    match = re.search(rf'^name = "{re.escape(crate)}"\nversion = "([^"]+)"', lock, re.MULTILINE)
+    assert match, f"{crate} is not in Cargo.lock"
+    return match.group(1)
+
+
+def test_tauri_npm_packages_are_pinned_to_their_crates_minor() -> None:
+    # `tauri build` refuses to run when an npm package and its Rust crate are
+    # on different major.minor releases. The desktop has no npm lockfile, so
+    # a caret range floats to the newest release at build time while
+    # Cargo.lock holds the crate still: the 0.2.0-beta.7 Windows installer
+    # failed on exactly that (plugin-opener `^2` resolved 2.7 against a 2.5
+    # crate). A tilde range on the crate's own minor cannot drift.
+    ranges = _tauri_npm_ranges()
+    assert "@tauri-apps/api" in ranges and len(ranges) >= 2
+    for name, spec in ranges.items():
+        crate = "tauri" if name == "@tauri-apps/api" else name.replace("@tauri-apps/", "tauri-")
+        major, minor = _locked_crate_version(crate).split(".")[:2]
+        match = re.fullmatch(r"~(\d+)\.(\d+)\.\d+", spec)
+        assert match, f"{name} is declared {spec!r}: pin it with a tilde range (~{major}.{minor}.0)"
+        assert match.groups() == (major, minor), (
+            f"{name} {spec} is not on {crate} {major}.{minor} (Cargo.lock): "
+            "tauri build rejects mismatched minors"
+        )
 
 
 def test_tauri_config_does_not_bundle_backend_resource() -> None:
