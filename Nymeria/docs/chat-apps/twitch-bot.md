@@ -534,11 +534,11 @@ listener's model alone, leaving `STT_MODEL` to voice notes). Each speaker
 turn becomes its own line:
 
 ```
-[20:14:03] [STREAM] Silk: okay chat we're going left
+[20:14:03] [STREAM] Nova: okay chat we're going left
 [20:14:09] [STREAM] Speaker A: no no go right
 ```
 
-- **Names**: `TWITCH_LISTEN_SPEAKERS=Silk=/data/voices/silk.wav`
+- **Names**: `TWITCH_LISTEN_SPEAKERS=Nova=/data/voices/nova.wav`
   (comma-separated, at most 4) sends each clip as a reference with every
   request, and a voice that matches is labelled by name. A clip is a
   16-bit PCM WAV of 2 to 10 s of that person alone (no game audio or
@@ -563,7 +563,7 @@ turn becomes its own line:
   the in-process faster-whisper path, or a provider with no default
   diarizing model and no `TWITCH_LISTEN_STT_MODEL`, transcribes without
   labels. Each problem is logged once and listed in the heartbeat's
-  `listener_warnings`; `!status` adds `(speakers: Silk)` and only a
+  `listener_warnings`; `!status` adds `(speakers: Nova)` and only a
   count of warnings, because it posts to public chat. If the provider
   refuses the speaker-labelled request itself (HTTP 400, 404 or 422: a
   model or endpoint that cannot diarize, such as an `STT_BASE_URL`
@@ -621,7 +621,7 @@ only ever fires from a `[STREAM]` line.
 - **Name wake**: a `[STREAM]` line containing the bot's login, its display
   name, or any entry of `TWITCH_LISTEN_WAKE_WORDS` (whole word, any case;
   Whisper mangles unusual handles, so add the phonetic spellings it
-  produces, e.g. `silk gpt,silky`) relays a wake turn immediately with the
+  produces, e.g. `nova bot,novy`) relays a wake turn immediately with the
   unseen lines. 30 s cooldown; never while stopped; chat mentions are not
   wakes (they are `!ask` territory) and the echo is the bot itself.
 
@@ -797,8 +797,8 @@ never a display name (anyone can take one).
 ## Moderation Event Awareness
 
 The bot subscribes to EventSub moderation events so mod actions appear in the
-chat buffer as `[MOD]` system lines (for example `[MOD] fuzzyoce banned
-scrappypad`), giving the agent awareness of ongoing moderation. It tries the
+chat buffer as `[MOD]` system lines (for example `[MOD] mod_fuzz banned
+rowdy_pad`), giving the agent awareness of ongoing moderation. It tries the
 unified `channel.moderate` v2 subscription first (needs
 `moderator:read:warnings` among others), falling back to individual
 `channel.ban` / `channel.unban` / `channel.chat.message_delete`

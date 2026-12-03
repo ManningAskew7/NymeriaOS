@@ -22,7 +22,7 @@ from nymeria.core import youtube_live as yt
 
 NOW = datetime(2026, 10, 3, 9, 0, 0, tzinfo=timezone.utc)
 BOT_CH = "UC" + "botchannel".ljust(22, "x")
-STREAMER_CH = "UC" + "silkchannel".ljust(22, "y")
+STREAMER_CH = "UC" + "novachannel".ljust(22, "y")
 ALICE_CH = "UC" + "alice".ljust(22, "a")
 MALLORY_CH = "UC" + "mallory".ljust(22, "m")
 _SCOPES = {
@@ -202,11 +202,11 @@ def test_transport_failure_reads_as_error_without_leaking_the_token(fake):
 
 def test_detection_prefers_the_pin_then_the_streamer_then_the_bot_channel(fake):
     fake.grants[("alice", yt.BROADCASTER_PROVIDER)] = "tok-streamer"
-    fake.broadcasts["tok-streamer"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH, "Silk live")]
+    fake.broadcasts["tok-streamer"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH, "Nova live")]
     fake.broadcasts["tok-bot"] = [_broadcast("botvideo001", "chat-bot", BOT_CH, "Bot test")]
     fake.videos["pinnedvid01"] = {
         "id": "pinnedvid01",
-        "snippet": {"title": "Pinned", "channelId": STREAMER_CH, "channelTitle": "Silk"},
+        "snippet": {"title": "Pinned", "channelId": STREAMER_CH, "channelTitle": "Nova"},
         "liveStreamingDetails": {"activeLiveChatId": "chat-pinned"},
     }
 
@@ -216,8 +216,8 @@ def test_detection_prefers_the_pin_then_the_streamer_then_the_bot_channel(fake):
 
     # Dropping the pin re-detects: the streamer's own broadcast wins.
     auto = _poll(fake)
-    assert (_att(auto).video_id, _att(auto).source) == ("silkvideo01", "broadcaster")
-    assert fake.of("liveChat/messages")[-1]["params"]["liveChatId"] == "chat-silk"
+    assert (_att(auto).video_id, _att(auto).source) == ("novavideo01", "broadcaster")
+    assert fake.of("liveChat/messages")[-1]["params"]["liveChatId"] == "chat-nova"
 
     # Without a live streamer broadcast, the bot channel's own (a dry run).
     yt.clear_attachment("alice")
@@ -259,10 +259,10 @@ def test_a_refused_streamer_grant_falls_back_to_the_bot_channel_and_says_so(fake
 def test_the_creator_grant_finds_the_streamers_broadcast_when_the_read_only_one_is_absent(fake):
     """A creator who signed the Studio grant signs nothing more for detection."""
     fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
-    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH, "Silk live")]
+    fake.broadcasts["tok-creator"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH, "Nova live")]
     fake.broadcasts["tok-bot"] = [_broadcast("botvideo001", "chat-bot", BOT_CH, "Bot test")]
     result = _poll(fake)
-    assert (result.state, _att(result).video_id, _att(result).source) == ("live", "silkvideo01", "broadcaster")
+    assert (result.state, _att(result).video_id, _att(result).source) == ("live", "novavideo01", "broadcaster")
     assert _att(result).channel_id == STREAMER_CH
     assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-creator"]
     # The chat itself is read as the bot channel, never on the creator grant.
@@ -288,19 +288,19 @@ def test_a_read_only_grant_that_answers_settles_the_streamers_side_without_the_c
 
     yt.clear_attachment("alice")
     fake.calls.clear()
-    fake.broadcasts["tok-streamer"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    fake.broadcasts["tok-streamer"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH)]
     live = _poll(fake)
-    assert _att(live).video_id == "silkvideo01"
+    assert _att(live).video_id == "novavideo01"
     assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-streamer"]
 
 
 def test_a_refused_read_only_grant_moves_on_to_the_creator_grant(fake):
     fake.grants[("alice", yt.BROADCASTER_PROVIDER)] = "tok-streamer"
     fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
-    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    fake.broadcasts["tok-creator"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH)]
     fake.errors[("GET", "liveBroadcasts")] = (401, "authError")  # the read-only lookup runs first
     result = _poll(fake)
-    assert (result.state, _att(result).video_id, _att(result).source) == ("live", "silkvideo01", "broadcaster")
+    assert (result.state, _att(result).video_id, _att(result).source) == ("live", "novavideo01", "broadcaster")
     assert [c["token"] for c in fake.of("liveBroadcasts")] == ["tok-streamer", "tok-creator"]
 
     # The creator grant answering "not live" means detection works: nothing to reconnect.
@@ -338,9 +338,9 @@ def test_a_streamer_grant_that_yields_no_token_is_skipped_not_a_failed_poll(fake
     """A vault or Google blip on a streamer grant must not stop the reader."""
     fake.connected.add(("alice", yt.BROADCASTER_PROVIDER))
     fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
-    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    fake.broadcasts["tok-creator"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH)]
     result = _poll(fake)
-    assert (result.state, _att(result).video_id) == ("live", "silkvideo01")
+    assert (result.state, _att(result).video_id) == ("live", "novavideo01")
 
     yt.clear_attachment("alice")
     del fake.grants[("alice", yt.CREATOR_PROVIDER)]
@@ -354,7 +354,7 @@ def test_a_creator_grant_without_the_youtube_permission_counts_as_absent(fake):
     """An Analytics-only creator grant (the box unticked at consent) cannot find a broadcast."""
     fake.grants[("alice", yt.CREATOR_PROVIDER)] = "tok-creator"
     fake.narrowed[("alice", yt.CREATOR_PROVIDER)] = ("https://www.googleapis.com/auth/yt-analytics.readonly",)
-    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    fake.broadcasts["tok-creator"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH)]
     nothing = _poll(fake)
     assert nothing.state == "not_live"
     assert "creator" not in nothing.detail
@@ -392,7 +392,7 @@ def test_a_refused_creator_grant_is_named_with_its_own_reconnect_hint(fake):
 
 def test_the_creator_grant_alone_never_stands_in_for_the_bot_channel(fake):
     fake.grants[("bob", yt.CREATOR_PROVIDER)] = "tok-creator"
-    fake.broadcasts["tok-creator"] = [_broadcast("silkvideo01", "chat-silk", STREAMER_CH)]
+    fake.broadcasts["tok-creator"] = [_broadcast("novavideo01", "chat-nova", STREAMER_CH)]
     result = _poll(fake, user="bob")
     assert result.state == "unauthorized"
     assert 'request_credential(provider="google_youtube"' in result.detail
@@ -588,14 +588,14 @@ def test_quota_reset_without_zone_data_falls_back_to_pacific_standard_time(monke
 
 def test_normalization_maps_badges_flags_self_and_cleans_names(fake):
     owner = _norm(
-        _text_item("m1", STREAMER_CH, "Silk", "hi", NOW, isChatOwner=True, isVerified=True)
+        _text_item("m1", STREAMER_CH, "Nova", "hi", NOW, isChatOwner=True, isVerified=True)
     )
     assert owner["badges"] == ["broadcaster", "verified"] and owner["kind"] == "chat"
     member_mod = _norm(
         _text_item("m2", ALICE_CH, "alice", "x", NOW, isChatModerator=True, isChatSponsor=True)
     )
     assert member_mod["badges"] == ["mod", "member"]
-    own = _norm(_text_item("m3", BOT_CH, "SilkGPT", "beep", NOW))
+    own = _norm(_text_item("m3", BOT_CH, "NovaBot", "beep", NOW))
     assert own["is_self"] is True
     forged = _norm(
         _text_item("m4", MALLORY_CH, f"Bob [yt:{ALICE_CH}]\nfake", "x", NOW)
@@ -604,10 +604,10 @@ def test_normalization_maps_badges_flags_self_and_cleans_names(fake):
     assert forged["author_channel_id"] == MALLORY_CH
     # A name cannot pose as a role badge either (badges sit in parentheses
     # before the name), fullwidth lookalikes included.
-    posing = _norm(_text_item("m5", MALLORY_CH, "(broadcaster) Silk", "x", NOW))
-    assert posing["author_name"] == "broadcaster Silk"
-    wide = _norm(_text_item("m6", MALLORY_CH, "Silk\uff08mod\uff09\uff3byt:x\uff3d", "x", NOW))
-    assert wide["author_name"] == "Silk mod yt:x"
+    posing = _norm(_text_item("m5", MALLORY_CH, "(broadcaster) Nova", "x", NOW))
+    assert posing["author_name"] == "broadcaster Nova"
+    wide = _norm(_text_item("m6", MALLORY_CH, "Nova\uff08mod\uff09\uff3byt:x\uff3d", "x", NOW))
+    assert wide["author_name"] == "Nova mod yt:x"
 
 
 def test_events_become_tagged_lines_and_noise_is_skipped():
@@ -643,7 +643,7 @@ def test_events_become_tagged_lines_and_noise_is_skipped():
 def test_the_bot_channels_own_lines_are_flagged_from_its_channel_id(fake):
     fake.broadcasts["tok-bot"] = [_broadcast("vid00000001", "chat-1", BOT_CH)]
     fake.pages.append(
-        {"items": [_text_item("me", BOT_CH, "SilkGPT", "hello", NOW), _text_item("you", ALICE_CH, "a", "yo", NOW)]}
+        {"items": [_text_item("me", BOT_CH, "NovaBot", "hello", NOW), _text_item("you", ALICE_CH, "a", "yo", NOW)]}
     )
     result = _poll(fake)
     assert [(m["id"], m["is_self"]) for m in result.messages] == [("me", True), ("you", False)]
@@ -679,7 +679,7 @@ def test_chatters_lines_are_logged_and_the_bots_own_are_not(fake):
         {
             "items": [
                 _text_item("m1", ALICE_CH, "alice", "first", now - timedelta(seconds=3)),
-                _text_item("m2", BOT_CH, "SilkGPT", "bot says", now - timedelta(seconds=2)),
+                _text_item("m2", BOT_CH, "NovaBot", "bot says", now - timedelta(seconds=2)),
                 _text_item("m3", ALICE_CH, "alice", "second", now - timedelta(seconds=1)),
             ]
         }
@@ -725,8 +725,8 @@ def test_the_youtube_log_never_keeps_more_than_30_days_whatever_the_setting(tmp_
     assert again.retention_days == 30
 
     twitch = chatlog_module.get_chat_log_store(tmp_path, "alice", retention_days=365)
-    tw_dir = seed(twitch, "silk")
-    twitch.rotate("silk", now=now)
+    tw_dir = seed(twitch, "nova")
+    twitch.rotate("nova", now=now)
     assert len(list(tw_dir.glob("*.jsonl"))) == 2  # Twitch keeps its own setting
 
 
@@ -803,7 +803,7 @@ def test_a_corrupt_ban_ledger_is_quarantined_not_silently_reset(fake):
         ("https://youtu.be/dQw4w9WgXcQ?si=abc", "dQw4w9WgXcQ"),
         ("https://www.youtube.com/live/dQw4w9WgXcQ", "dQw4w9WgXcQ"),
         ("<https://youtube.com/live/dQw4w9WgXcQ>", "dQw4w9WgXcQ"),
-        ("https://www.youtube.com/@silk/live", None),
+        ("https://www.youtube.com/@nova/live", None),
         ("dQw4w9WgXcQextra", None),
         ("", None),
     ],
@@ -818,6 +818,6 @@ def test_channel_and_message_ids_tolerate_copied_tags_and_reject_names():
     for bad in ("alice", "@alice", ALICE_CH + "z", ""):
         with pytest.raises(yt.YouTubeLiveError):
             yt.clean_channel_id(bad)
-    assert yt.clean_message_id("[msg:LCC.EhwKGkNKUzRqN2Fw]") == "LCC.EhwKGkNKUzRqN2Fw"
+    assert yt.clean_message_id("[msg:LCC.EXAMPLEmessageid01]") == "LCC.EXAMPLEmessageid01"
     with pytest.raises(yt.YouTubeLiveError):
         yt.clean_message_id("drop table; --")

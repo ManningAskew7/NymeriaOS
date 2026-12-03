@@ -688,7 +688,7 @@ def test_google_drive_upload_text_file_converts_text_into_a_google_doc(monkeypat
     """Drive converts by the TARGET type in the metadata and the SOURCE type
     on the media; sending the Google type as the media's type is a 400
     "Invalid MIME type provided for the uploaded content" (measured live on
-    Silk's instance, 2026-11-19, intake a003's exact call)."""
+    a production deployment, 2026-11-19)."""
     from nymeria.tools import google_workspace_service_integrations as tools
 
     files = _CapturingUploadFiles()

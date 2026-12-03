@@ -196,7 +196,7 @@ def test_reready_keeps_one_listener_and_delivers_completion_once(bus):
         assert bus.consumes_started == 1
         assert len(bus.queues) == 1
 
-        bus.publish(_completed("WARDOGS Gold Bar rate: $447,691/bar."))
+        bus.publish(_completed("AIRWARS Gold Bar rate: $447,691/bar."))
         await bus.drain()
         await _settle()  # the delivery report is fire-and-forget
         await _shutdown(bus)
@@ -204,7 +204,7 @@ def test_reready_keeps_one_listener_and_delivers_completion_once(bus):
     asyncio.run(scenario())
 
     assert [m.content for m in channel.messages] == [
-        "WARDOGS Gold Bar rate: $447,691/bar."
+        "AIRWARS Gold Bar rate: $447,691/bar."
     ]
     assert api.delivery_reports == [("2d70f9c7", "delivered")]
 

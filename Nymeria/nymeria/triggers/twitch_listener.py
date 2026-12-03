@@ -31,7 +31,7 @@ in the buffer, which is the order the agent wants.
 Speaker labels (``diarize=True``, opt-in): each window goes to the
 provider's diarizing endpoint instead (``SupportsDiarize``) and comes back
 as segments with a speaker label. Consecutive segments of one speaker merge
-into a turn and each turn becomes its own line, ``Silk: ...`` for a voice
+into a turn and each turn becomes its own line, ``Nova: ...`` for a voice
 that matched a configured reference clip, ``Speaker A: ...`` for one that did
 not. The provider assigns those letters per request, so they mean nothing
 across windows; the bot's prompt header says so. A crosstalk window the

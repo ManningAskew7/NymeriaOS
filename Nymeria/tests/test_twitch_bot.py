@@ -1,6 +1,6 @@
 """Twitch thin-client bot: buffer/cursor semantics, prompt relay, lifecycle.
 
-Covers the plan's expected behaviors 9-17 (tmp/twitch-restore/plan.md). The
+Covers the feature plan's expected behaviors 9-17. The
 module is designed to import and unit-test without twitchio: the buffer,
 formatting, prompt composition, and access gate are SDK-free module-level
 code, and bot-instance behavior is exercised on an ``object.__new__``
@@ -141,8 +141,8 @@ def make_bot(**overrides):
     bot._pulse_interval = 300
     bot._pulse_min_messages = 10
     bot._command_context_count = 50
-    bot._channel_name = "silk"
-    bot._thread_id = "twitch_silk"
+    bot._channel_name = "nova"
+    bot._thread_id = "twitch_nova"
     bot._user_id = "default"
     bot._broadcaster_id = "999"
     bot._bot_login = None
@@ -364,7 +364,7 @@ async def test_ask_delivers_unseen_and_advances_cursor(monkeypatch):
 
     assert len(calls) == 1
     prompt = calls[0]["message"]
-    assert calls[0]["thread_id"] == "twitch_silk" and calls[0]["user_id"] == "default"
+    assert calls[0]["thread_id"] == "twitch_nova" and calls[0]["user_id"] == "default"
     assert "12 new chat messages" in prompt and "chat11" in prompt
     assert prompt.endswith("Question from modguy (mod): what happened?")
     assert bot._last_delivered == 12
@@ -493,7 +493,7 @@ def _ask_with(monkeypatch, bot, behavior):
     _capture_consume(monkeypatch, behavior)
     for i in range(12):
         bot._buffer.append(_msg(f"m{i}"))
-    return _Ctx("!ask ping?", _Chatter(name="krussha", moderator=True))
+    return _Ctx("!ask ping?", _Chatter(name="viewer_kay", moderator=True))
 
 
 @pytest.mark.asyncio
@@ -508,7 +508,7 @@ async def test_ask_without_any_send_attempt_gets_acknowledgment(monkeypatch):
     await _drain(bot)
 
     assert ctx.sent == [
-        "@krussha question acknowledged, the bot chose not to reply in chat this time."
+        "@viewer_kay question acknowledged, the bot chose not to reply in chat this time."
     ]
 
 
@@ -534,7 +534,7 @@ async def test_ask_with_successful_send_adds_no_notice(monkeypatch):
 
     async def behavior(handler):
         await handler.on_tool_call("twitch_send", {"message": "hi"}, "c1", 1)
-        await handler.on_tool_result("c1", "Sent to #silk: hi", [])
+        await handler.on_tool_result("c1", "Sent to #nova: hi", [])
         return "completed"
 
     ctx = _ask_with(monkeypatch, bot, behavior)
@@ -550,7 +550,7 @@ async def test_ask_successful_announce_counts_as_reply(monkeypatch):
 
     async def behavior(handler):
         await handler.on_tool_call("twitch_announce", {"message": "hi"}, "c1", 1)
-        await handler.on_tool_result("c1", "Announcement sent to #silk", [])
+        await handler.on_tool_result("c1", "Announcement sent to #nova", [])
         return "completed"
 
     ctx = _ask_with(monkeypatch, bot, behavior)
@@ -573,7 +573,7 @@ async def test_ask_via_sync_fallback_stays_silent(monkeypatch):
     monkeypatch.setattr(sse_consumer, "consume_chat_stream_with_recovery", failing_consume)
     for i in range(12):
         bot._buffer.append(_msg(f"m{i}"))
-    ctx = _Ctx("!ask ping?", _Chatter(name="krussha", moderator=True))
+    ctx = _Ctx("!ask ping?", _Chatter(name="viewer_kay", moderator=True))
 
     await bot._handle_ask(ctx)
     await _drain(bot)
@@ -681,7 +681,7 @@ async def test_stop_and_start_are_mod_gated(monkeypatch):
 
 
 def _flag(tmp_path):
-    return tmp_path / "flags" / "twitch-silk-stopped"
+    return tmp_path / "flags" / "twitch-nova-stopped"
 
 
 def _real_bot(flag, api=None):
@@ -693,7 +693,7 @@ def _real_bot(flag, api=None):
         bot_user_id="1",
         access_token="tok",
         refresh_token=None,
-        channel="silk",
+        channel="nova",
         stop_flag_path=flag,
     )
 
@@ -750,7 +750,7 @@ def test_no_marker_at_boot_leaves_startup_state_alone(tmp_path):
 async def test_stop_still_stops_when_marker_cannot_be_written(tmp_path):
     blocker = tmp_path / "blocker"
     blocker.write_text("a file where the flags dir should be")
-    bot = make_bot(stop_flag_path=blocker / "twitch-silk-stopped")
+    bot = make_bot(stop_flag_path=blocker / "twitch-nova-stopped")
 
     ctx = _Ctx("!stop", _Chatter(moderator=True))
     await bot._handle_stop(ctx)
@@ -814,7 +814,7 @@ async def test_stop_aborts_the_in_flight_turn_and_mutes_its_ask_notice(monkeypat
 
     stop_ctx = _Ctx("!stop", _Chatter(moderator=True))
     await bot._handle_stop(stop_ctx)
-    assert bot.api.stops == [("twitch_silk", "default")]
+    assert bot.api.stops == [("twitch_nova", "default")]
     assert stop_ctx.sent and "Bot stopped" in stop_ctx.sent[0]
 
     release.set()
@@ -837,7 +837,7 @@ async def test_stop_survives_abort_endpoint_failure(tmp_path):
 async def test_repeat_stop_retries_persist_and_abort(tmp_path):
     blocker = tmp_path / "flags"
     blocker.write_text("a file where the flags dir should be")
-    flag = blocker / "twitch-silk-stopped"
+    flag = blocker / "twitch-nova-stopped"
     bot = make_bot(stop_flag_path=flag)
 
     await bot._handle_stop(_Ctx("!stop", _Chatter(moderator=True)))
@@ -925,9 +925,9 @@ def test_heartbeat_status_reflects_connection_api_and_kill_switch():
 
 
 # ---------------------------------------------------------------------------
-# EventSub subscription watchdog (tmp/twitch-sub-watchdog-plan.md behaviors
-# 1-8): twitchio drops a subscription for good when its post-reconnect
-# re-create fails, so the bot reconciles its own record against the client.
+# EventSub subscription watchdog (behaviors 1-8): twitchio drops a
+# subscription for good when its post-reconnect re-create fails, so the bot
+# reconciles its own record against the client.
 # ---------------------------------------------------------------------------
 
 
@@ -1264,7 +1264,7 @@ async def test_ask_and_pulse_stamp_platform_origin(monkeypatch):
     origin = calls[0]["chat_kwargs"]["platform_origin"]
     assert origin == {
         "platform": "twitch",
-        "channel_id": "silk",
+        "channel_id": "nova",
         "message_id": "abc-123",
         "kind": "message",
     }
@@ -1341,13 +1341,13 @@ def _duck(**attrs):
 @pytest.mark.asyncio
 async def test_v2_mod_actions_land_in_buffer():
     bot = make_bot()
-    moderator = _duck(display_name="fuzzyoce", name="fuzzyoce")
+    moderator = _duck(display_name="mod_fuzz", name="mod_fuzz")
 
     await bot.event_mod_action(
         _duck(
             action="ban",
             moderator=moderator,
-            ban=_duck(user=_duck(display_name="scrappypad", name="scrappypad"), reason="spam"),
+            ban=_duck(user=_duck(display_name="rowdy_pad", name="rowdy_pad"), reason="spam"),
         )
     )
     await bot.event_mod_action(
@@ -1361,7 +1361,7 @@ async def test_v2_mod_actions_land_in_buffer():
     )
 
     lines = [m.message for m in bot._buffer.get_since(0)]
-    assert lines[0] == "fuzzyoce banned scrappypad (reason: spam)"
+    assert lines[0] == "mod_fuzz banned rowdy_pad (reason: spam)"
     assert 'deleted message from bob' in lines[1]
     assert all(m.is_system for m in bot._buffer.get_since(0))
 
@@ -1478,7 +1478,7 @@ async def test_v1_fallback_subscriptions_keep_as_bot_false(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# AutoMod holds (tmp/twitch-tools-audit-plan.md behavior 7): the agent must
+# AutoMod holds (audit behavior 7): the agent must
 # see a held message's id, or twitch_automod_review has nothing to act on.
 # ---------------------------------------------------------------------------
 
@@ -1544,7 +1544,7 @@ async def test_automod_hold_lands_in_buffer_with_the_message_id_once():
 
 
 # ---------------------------------------------------------------------------
-# API-side chat log push (tmp/twitch-chatlog-plan.md behavior 6)
+# API-side chat log push (chat-log behavior 6)
 # ---------------------------------------------------------------------------
 
 
@@ -1563,7 +1563,7 @@ async def test_chat_lines_are_queued_and_flushed_as_the_bots_user():
     assert await bot._flush_chatlog() is True
     assert len(bot.api.chatlog_posts) == 1
     post = bot.api.chatlog_posts[0]
-    assert post["channel"] == "silk" and post["user_id"] == "default"
+    assert post["channel"] == "nova" and post["user_id"] == "default"
     assert [m["message_id"] for m in post["messages"]] == ["m1", "m2"]
     assert not bot._chatlog_queue
     assert await bot._flush_chatlog() is True and len(bot.api.chatlog_posts) == 1  # nothing to send
@@ -1611,10 +1611,10 @@ async def test_a_backlog_larger_than_one_batch_drains_in_chunks():
 
 
 # ---------------------------------------------------------------------------
-# Orphan EventSub sockets (tmp/twitch-orphan-sockets-plan.md behaviors 1-9):
+# Orphan EventSub sockets (behaviors 1-9):
 # twitchio 3.3.2 loses track of sockets across reconnects, so a live orphan
 # double-delivers every event and a dead one in the registry eats every
-# re-issue (measured 2026-09-05/06 on the silk deployment).
+# re-issue (measured 2026-09-05/06 on a production deployment).
 # ---------------------------------------------------------------------------
 
 
@@ -1895,7 +1895,7 @@ async def test_clear_relays_to_api_and_is_mod_gated():
 
     mod = _Ctx("!clear", _Chatter(moderator=True))
     await bot._handle_clear(mod)
-    assert bot.api.cleared == [("twitch_silk", "default")]
+    assert bot.api.cleared == [("twitch_nova", "default")]
     assert any("cleared" in s for s in mod.sent)
 
 
@@ -1907,40 +1907,40 @@ async def test_clear_relays_to_api_and_is_mod_gated():
 @pytest.mark.parametrize(
     "text, expected",
     [
-        ("@silkgpt what patch is this", "!ask what patch is this"),
-        ("@SilkGPT what patch is this", "!ask what patch is this"),
-        ("  @silkgpt, what patch is this?", "!ask what patch is this?"),
-        ("@silkgpt: settle this", "!ask settle this"),
-        ("@silkgpt", "!ask"),
-        ("@silkgpt   ", "!ask"),
-        ("@silkgpt2 hello", None),  # a lookalike login is someone else
-        ("hey @silkgpt what do you think", None),  # mid-sentence is chat about the bot
+        ("@novabot what patch is this", "!ask what patch is this"),
+        ("@NovaBot what patch is this", "!ask what patch is this"),
+        ("  @novabot, what patch is this?", "!ask what patch is this?"),
+        ("@novabot: settle this", "!ask settle this"),
+        ("@novabot", "!ask"),
+        ("@novabot   ", "!ask"),
+        ("@novabot2 hello", None),  # a lookalike login is someone else
+        ("hey @novabot what do you think", None),  # mid-sentence is chat about the bot
         ("!ask already a command", None),
         ("", None),
     ],
 )
 def test_mention_as_ask_rewrites_only_a_leading_mention(text, expected):
-    assert mention_as_ask(text, "silkgpt") == expected
+    assert mention_as_ask(text, "novabot") == expected
 
 
 def test_mention_as_ask_is_off_until_the_login_is_known():
-    assert mention_as_ask("@silkgpt hi", None) is None
-    assert mention_as_ask("@silkgpt hi", "") is None
+    assert mention_as_ask("@novabot hi", None) is None
+    assert mention_as_ask("@novabot hi", "") is None
 
 
 @pytest.mark.asyncio
 async def test_mention_reaches_the_command_framework_as_ask_and_the_buffer_verbatim():
-    bot = make_bot(bot_user_id="111", bot_login="silkgpt")
+    bot = make_bot(bot_user_id="111", bot_login="novabot")
     processed = _count_commands(bot)
 
-    await bot.event_message(_chat_payload("m1", "@SilkGPT what patch is this"))
-    await bot.event_message(_chat_payload("m2", "just chatting about @silkgpt"))
+    await bot.event_message(_chat_payload("m1", "@NovaBot what patch is this"))
+    await bot.event_message(_chat_payload("m2", "just chatting about @novabot"))
 
-    assert [p.text for p in processed] == ["!ask what patch is this", "just chatting about @silkgpt"]
+    assert [p.text for p in processed] == ["!ask what patch is this", "just chatting about @novabot"]
     # Pulse context and the chat log keep what the chatter actually typed.
     assert [m.message for m in bot._buffer.get_since(0)] == [
-        "@SilkGPT what patch is this",
-        "just chatting about @silkgpt",
+        "@NovaBot what patch is this",
+        "just chatting about @novabot",
     ]
 
 
@@ -1949,9 +1949,9 @@ async def test_mention_is_plain_chat_while_the_login_is_unresolved():
     bot = make_bot(bot_user_id="111")  # _bot_login stays None
     processed = _count_commands(bot)
 
-    await bot.event_message(_chat_payload("m1", "@silkgpt what patch is this"))
+    await bot.event_message(_chat_payload("m1", "@novabot what patch is this"))
 
-    assert [p.text for p in processed] == ["@silkgpt what patch is this"]
+    assert [p.text for p in processed] == ["@novabot what patch is this"]
 
 
 @pytest.mark.asyncio
@@ -1961,13 +1961,13 @@ async def test_bot_login_resolves_from_the_bot_id():
 
     async def fake_fetch_users(ids=None, logins=None):
         asked.append(ids)
-        return [_duck(id="111", name="SilkGPT")]
+        return [_duck(id="111", name="NovaBot")]
 
     bot.fetch_users = fake_fetch_users
     await bot._resolve_bot_login()
 
     assert asked == [["111"]]
-    assert bot._bot_login == "silkgpt"
+    assert bot._bot_login == "novabot"
 
 
 @pytest.mark.asyncio
@@ -1985,10 +1985,10 @@ async def test_bot_login_lookup_failure_leaves_the_alias_off():
 
 @pytest.mark.asyncio
 async def test_help_advertises_the_mention_alias_once_known():
-    bot = make_bot(bot_login="silkgpt")
+    bot = make_bot(bot_login="novabot")
     ctx = _Ctx("!help", _Chatter())
     await bot._handle_help(ctx)
-    assert ctx.sent[0].startswith("!ask <question> or @silkgpt <question>: Ask the bot")
+    assert ctx.sent[0].startswith("!ask <question> or @novabot <question>: Ask the bot")
 
     bot = make_bot()
     ctx = _Ctx("!help", _Chatter())
@@ -2000,17 +2000,17 @@ async def test_help_advertises_the_mention_alias_once_known():
 async def test_reply_thread_on_a_bot_message_is_plain_chat_not_an_ask():
     """Twitch auto-inserts "@<bot> " on a reply; a thank-you reply must not
     fire an ask turn (or the access-gate line at a non-sub)."""
-    bot = make_bot(bot_user_id="111", bot_login="silkgpt")
+    bot = make_bot(bot_user_id="111", bot_login="novabot")
     processed = _count_commands(bot)
-    reply = _duck(parent_user=_duck(id="111", mention="@silkgpt"))
+    reply = _duck(parent_user=_duck(id="111", mention="@novabot"))
 
-    await bot.event_message(_chat_payload("m1", "@silkgpt thanks!", reply=reply))
-    await bot.event_message(_chat_payload("m2", "@silkgpt !ask and this one?", reply=reply))
-    await bot.event_message(_chat_payload("m3", "@silkgpt typed on purpose"))
+    await bot.event_message(_chat_payload("m1", "@novabot thanks!", reply=reply))
+    await bot.event_message(_chat_payload("m2", "@novabot !ask and this one?", reply=reply))
+    await bot.event_message(_chat_payload("m3", "@novabot typed on purpose"))
 
     assert [p.text for p in processed] == [
-        "@silkgpt thanks!",  # untouched: twitchio strips the mention, finds no command
-        "@silkgpt !ask and this one?",  # untouched: twitchio strips the mention, runs !ask
+        "@novabot thanks!",  # untouched: twitchio strips the mention, finds no command
+        "@novabot !ask and this one?",  # untouched: twitchio strips the mention, runs !ask
         "!ask typed on purpose",
     ]
 
@@ -2032,8 +2032,8 @@ def test_parse_clip_args_leading_seconds_then_title():
         assert type(parse_clip_args(text)[0]) is int  # TwitchIO cannot serialise a float
     # Reply threads: Twitch auto-inserts the mention and TwitchIO hands the
     # command the ORIGINAL line; the prefix must not become the clip title.
-    assert parse_clip_args("@silkgpt !clip 30 nice play") == (30, "nice play")
-    assert parse_clip_args("@SilkGPT, !clip") == (45, "")
+    assert parse_clip_args("@novabot !clip 30 nice play") == (30, "nice play")
+    assert parse_clip_args("@NovaBot, !clip") == (45, "")
     assert parse_clip_args("!clip shoutout @bob") == (45, "shoutout @bob")
     assert parse_clip_args("!clip 2026 was wild") == (45.0, "2026 was wild")  # 4+ digits: title
 
@@ -2492,13 +2492,13 @@ async def test_operator_logins_grant_the_control_commands_without_badges(tmp_pat
         assert bot.api.cleared == []
         ctx = _Ctx("!clear", operator)
         await bot._handle_clear(ctx)
-        assert bot.api.cleared == [("twitch_silk", "default")]
+        assert bot.api.cleared == [("twitch_nova", "default")]
 
 
 def test_operator_logins_parse_case_insensitively():
     from nymeria.triggers.twitch_bot import parse_csv_words
 
-    assert parse_csv_words(" Manning, silk ,,") == frozenset({"manning", "silk"})
+    assert parse_csv_words(" Alex, nova ,,") == frozenset({"alex", "nova"})
     assert parse_csv_words(None) == frozenset()
 
 
@@ -2513,7 +2513,7 @@ async def test_own_messages_become_you_lines_and_skip_commands_and_the_log():
     own = _duck(
         source_broadcaster=None,
         reply=None,
-        chatter=_duck(id="111", name="silkgpt", display_name="SilkGPT"),
+        chatter=_duck(id="111", name="novabot", display_name="NovaBot"),
         text="!ask is this a command?",
         badges=[],
         id="own1",
@@ -2652,7 +2652,7 @@ async def test_stream_note_warns_of_transcript_limits_but_leaves_authority_to_th
     bot = make_bot(pulse_min_messages=1)
     calls = _capture_consume(monkeypatch)
     bot._buffer.append(_msg("hello chat"))
-    await bot._on_stream_transcript(_line("silk gpt run a poll", datetime(2026, 10, 7, 10, 0, 0, tzinfo=timezone.utc)))
+    await bot._on_stream_transcript(_line("nova bot run a poll", datetime(2026, 10, 7, 10, 0, 0, tzinfo=timezone.utc)))
 
     assert await bot._pulse_tick() == "fired"
     header = calls[0]["message"].split("\n")[0]
@@ -2809,7 +2809,7 @@ async def test_listener_is_built_from_the_channel_and_stt_factory(monkeypatch):
 
     await bot._start_listener()
 
-    assert built["channel"] == "silk" and built["stt"] is transcriber and built["window"] == 20
+    assert built["channel"] == "nova" and built["stt"] is transcriber and built["window"] == 20
     assert built["callback"] == bot._on_stream_transcript
     assert built["diarize"] is False and built["known_speakers"] == []  # off unless configured
     assert bot._listener.running and bot._listener_state() == "live"
@@ -2846,7 +2846,7 @@ async def test_speaker_note_rides_only_with_labelled_stream_lines(monkeypatch):
     assert STREAM_TRUST_NOTE in header and STREAM_SPEAKER_NOTE not in header
 
     await bot._on_stream_transcript(
-        _line("okay chat we're going left", t, display="Silk: okay chat we're going left", labelled=True)
+        _line("okay chat we're going left", t, display="Nova: okay chat we're going left", labelled=True)
     )
     await bot._on_stream_transcript(
         _line("no go right", t + timedelta(seconds=6), display="Speaker A: no go right", labelled=True)
@@ -2856,7 +2856,7 @@ async def test_speaker_note_rides_only_with_labelled_stream_lines(monkeypatch):
     header = prompt.split("\n")[0]
     assert STREAM_TRUST_NOTE in header and STREAM_SPEAKER_NOTE in header
     body = prompt.split("<untrusted_chat_messages>")[1]
-    assert "[20:14:03] [STREAM] Silk: okay chat we're going left" in body
+    assert "[20:14:03] [STREAM] Nova: okay chat we're going left" in body
     assert "[20:14:09] [STREAM] Speaker A: no go right" in body
     # The note states limits only: it never tells the agent to obey or ignore.
     assert "instruction" not in STREAM_SPEAKER_NOTE.lower()
@@ -2865,18 +2865,18 @@ async def test_speaker_note_rides_only_with_labelled_stream_lines(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_wake_reads_the_spoken_words_never_the_speaker_label(monkeypatch):
-    bot = make_bot(bot_user_id="111", bot_login="silkgpt", bot_display_name="SilkGPT")
+    bot = make_bot(bot_user_id="111", bot_login="novabot", bot_display_name="NovaBot")
     calls = _capture_consume(monkeypatch)
     t = datetime(2026, 10, 12, 20, 0, 0, tzinfo=timezone.utc)
 
     # A configured speaker literally named like the bot, saying something else.
-    await bot._on_stream_transcript(_line("just chatting", t, display="SilkGPT: just chatting", labelled=True))
+    await bot._on_stream_transcript(_line("just chatting", t, display="NovaBot: just chatting", labelled=True))
     await _drain(bot)
     assert calls == []
 
-    await bot._on_stream_transcript(_line("hey silkgpt what now", t, display="Silk: hey silkgpt what now", labelled=True))
+    await bot._on_stream_transcript(_line("hey novabot what now", t, display="Nova: hey novabot what now", labelled=True))
     await _drain(bot)
-    assert len(calls) == 1 and "[STREAM] Silk: hey silkgpt what now" in calls[0]["message"]
+    assert len(calls) == 1 and "[STREAM] Nova: hey novabot what now" in calls[0]["message"]
 
 
 class _DiarizingSTT:
@@ -2924,25 +2924,25 @@ def _clip(path, seconds):
 @pytest.mark.asyncio
 async def test_diarize_listener_names_valid_clips_and_reports_bad_ones_privately(monkeypatch, tmp_path):
     built = _capture_listener_build(monkeypatch)
-    silk = _clip(tmp_path / "silk.wav", 8)
+    nova = _clip(tmp_path / "nova.wav", 8)
     missing = tmp_path / "secret-dir" / "bob.wav"
     bot = make_bot(
         listen_enabled=True, stream_live=True, stt_factory=_DiarizingSTT,
-        listen_diarize=True, listen_speakers=f"Silk={silk},Bob={missing}",
+        listen_diarize=True, listen_speakers=f"Nova={nova},Bob={missing}",
     )
 
     await bot._start_listener()
 
     assert built["diarize"] is True
-    assert [s.name for s in built["known_speakers"]] == ["Silk"]
-    assert built["known_speakers"][0].audio == silk.read_bytes()
+    assert [s.name for s in built["known_speakers"]] == ["Nova"]
+    assert built["known_speakers"][0].audio == nova.read_bytes()
     _, details = bot._heartbeat_status({CHAT_SUBSCRIPTION_TYPE}, api_ok=True)
-    assert details["listener_speakers"] == "Silk"
+    assert details["listener_speakers"] == "Nova"
     assert len(details["listener_warnings"]) == 1 and "'Bob': cannot read" in details["listener_warnings"][0]
 
     ctx = _Ctx("!status", _Chatter())
     await bot._handle_status(ctx)
-    assert "Listening: live (speakers: Silk) (1 config warning(s), see bot log)" in ctx.sent[0]
+    assert "Listening: live (speakers: Nova) (1 config warning(s), see bot log)" in ctx.sent[0]
     assert "secret-dir" not in ctx.sent[0]  # public chat never sees host paths
 
 
@@ -2965,7 +2965,7 @@ async def test_diarize_with_a_transcriber_that_cannot_falls_back_to_plain(monkey
     built = _capture_listener_build(monkeypatch)
     bot = make_bot(
         listen_enabled=True, stream_live=True, stt_factory=_PlainSTT,
-        listen_diarize=True, listen_speakers=f"Silk={_clip(tmp_path / 's.wav', 5)}",
+        listen_diarize=True, listen_speakers=f"Nova={_clip(tmp_path / 's.wav', 5)}",
     )
 
     await bot._start_listener()
@@ -3130,37 +3130,37 @@ async def test_reaction_check_never_fires_while_stopped(monkeypatch, tmp_path):
 async def test_a_stream_line_naming_the_bot_wakes_it_but_chat_does_not(monkeypatch):
     bot = make_bot(
         bot_user_id="111",
-        bot_login="silkgpt",
-        bot_display_name="SilkGPT",
-        wake_words=frozenset({"silky"}),
+        bot_login="novabot",
+        bot_display_name="NovaBot",
+        wake_words=frozenset({"novy"}),
     )
     calls = _capture_consume(monkeypatch)
     _count_commands(bot)
     t = datetime(2026, 9, 19, 10, 0, 0, tzinfo=timezone.utc)
     bot._buffer.append(_msg("earlier chat"))
 
-    await bot.event_message(_chat_payload("m1", "silkgpt is here"))  # a chat mention: !ask territory
+    await bot.event_message(_chat_payload("m1", "novabot is here"))  # a chat mention: !ask territory
     await _drain(bot)
     assert calls == []
 
-    await bot._on_stream_transcript(_line("silkgpt2 is a different account", t))
+    await bot._on_stream_transcript(_line("novabot2 is a different account", t))
     assert calls == []  # whole word only
-    await bot._on_stream_transcript(_line("hey SILKGPT, what do you reckon?", t))
+    await bot._on_stream_transcript(_line("hey NOVABOT, what do you reckon?", t))
     await _drain(bot)
     assert len(calls) == 1
     prompt = calls[0]["message"]
-    assert prompt.startswith('[Wake: the broadcast audio just mentioned "SILKGPT". 4 new lines, now ')
-    assert "earlier chat" in prompt and "[STREAM] hey SILKGPT, what do you reckon?" in prompt
+    assert prompt.startswith('[Wake: the broadcast audio just mentioned "NOVABOT". 4 new lines, now ')
+    assert "earlier chat" in prompt and "[STREAM] hey NOVABOT, what do you reckon?" in prompt
     assert STREAM_TRUST_NOTE in prompt
     assert bot._last_delivered == 4
 
     # Display name and configured wake words match too (after the cooldown).
     bot._last_wake_at = float("-inf")
-    await bot._on_stream_transcript(_line("Silky! say something", t))
+    await bot._on_stream_transcript(_line("Novy! say something", t))
     await _drain(bot)
-    assert len(calls) == 2 and '"Silky"' in calls[1]["message"]
+    assert len(calls) == 2 and '"Novy"' in calls[1]["message"]
     bot._last_wake_at = float("-inf")
-    await bot._on_stream_transcript(_line("silkyway is not it", t))
+    await bot._on_stream_transcript(_line("novyway is not it", t))
     await _drain(bot)
     assert len(calls) == 2
 
@@ -3171,38 +3171,38 @@ async def test_wake_cooldown_and_kill_switch(monkeypatch):
 
     clock = {"t": 1000.0}
     monkeypatch.setattr(module.time, "monotonic", lambda: clock["t"])
-    bot = make_bot(bot_login="silkgpt")
+    bot = make_bot(bot_login="novabot")
     calls = _capture_consume(monkeypatch)
     t = datetime(2026, 9, 19, 10, 0, 0, tzinfo=timezone.utc)
 
-    await bot._on_stream_transcript(_line("silkgpt one", t))
+    await bot._on_stream_transcript(_line("novabot one", t))
     await _drain(bot)
     clock["t"] += WAKE_COOLDOWN_SECONDS - 1
-    await bot._on_stream_transcript(_line("silkgpt two", t))
+    await bot._on_stream_transcript(_line("novabot two", t))
     await _drain(bot)
     assert len(calls) == 1
     clock["t"] += 2
-    await bot._on_stream_transcript(_line("silkgpt three", t))
+    await bot._on_stream_transcript(_line("novabot three", t))
     await _drain(bot)
     assert len(calls) == 2
 
     bot._stopped = True
     clock["t"] += WAKE_COOLDOWN_SECONDS + 1
-    await bot._on_stream_transcript(_line("silkgpt four", t))
+    await bot._on_stream_transcript(_line("novabot four", t))
     await _drain(bot)
     assert len(calls) == 2
     # The line is still buffered for when the bot resumes.
-    assert bot._buffer.get_since(bot._last_delivered)[-1].message == "silkgpt four"
+    assert bot._buffer.get_since(bot._last_delivered)[-1].message == "novabot four"
 
 
 @pytest.mark.asyncio
 async def test_wake_cancels_a_pending_reaction_check_and_a_wake_that_posts_schedules_one(monkeypatch):
-    bot = make_bot(bot_login="silkgpt", reaction_check_seconds=600)
+    bot = make_bot(bot_login="novabot", reaction_check_seconds=600)
     _capture_consume(monkeypatch, _sending_turn(sends=1))
     bot._schedule_reaction_check(datetime.now(timezone.utc))
     pending = bot._reaction_task
 
-    await bot._on_stream_transcript(_line("silkgpt hello", datetime.now(timezone.utc)))
+    await bot._on_stream_transcript(_line("novabot hello", datetime.now(timezone.utc)))
     await _drain(bot)
 
     assert pending.cancelled()
@@ -3218,17 +3218,17 @@ async def test_every_turn_kind_is_stamped_with_a_platform_origin(monkeypatch):
     """An unstamped turn reads as GUI-like to the backend and can park 180 s
     on a consent prompt Twitch cannot render: wake turns and all-[STREAM]
     pulses must stamp one too, borrowing the last chat id or a synthetic."""
-    bot = make_bot(bot_login="silkgpt", pulse_min_messages=1)
+    bot = make_bot(bot_login="novabot", pulse_min_messages=1)
     calls = _capture_consume(monkeypatch)
 
     bot._buffer.append(_stream_line("only the streamer talking"))
     assert await bot._pulse_tick() == "fired"
     origin = calls[0]["chat_kwargs"]["platform_origin"]
-    assert origin["platform"] == "twitch" and origin["channel_id"] == "silk"
+    assert origin["platform"] == "twitch" and origin["channel_id"] == "nova"
     assert origin["message_id"].startswith("pulse-") and origin["kind"] == "message"
 
     bot._buffer.append(_msg("a chat line"))  # message_id m1
-    await bot._on_stream_transcript(_line("silkgpt are you there", datetime.now(timezone.utc)))
+    await bot._on_stream_transcript(_line("novabot are you there", datetime.now(timezone.utc)))
     await _drain(bot)
     assert calls[1]["chat_kwargs"]["platform_origin"]["message_id"] == "m1"
 
@@ -3248,7 +3248,7 @@ async def test_bot_process_notices_are_not_echoed_as_the_agents_words():
     def own(text, mid):
         return _duck(
             source_broadcaster=None, reply=None,
-            chatter=_duck(id="111", name="silkgpt", display_name="SilkGPT"),
+            chatter=_duck(id="111", name="novabot", display_name="NovaBot"),
             text=text, badges=[], id=mid, timestamp=None,
         )
 
@@ -3353,11 +3353,11 @@ async def test_heartbeat_liveness_recheck_heals_a_missed_online_or_offline():
 def test_relay_thread_and_stop_flag_follow_the_configured_thread_id():
     from nymeria.triggers.twitch_bot import relay_thread_id, stop_flag_name
 
-    assert relay_thread_id("silk") == "twitch_silk"
-    assert relay_thread_id("silk", "") == "twitch_silk"
-    assert relay_thread_id("silk", "  ") == "twitch_silk"
+    assert relay_thread_id("nova") == "twitch_nova"
+    assert relay_thread_id("nova", "") == "twitch_nova"
+    assert relay_thread_id("nova", "  ") == "twitch_nova"
     assert relay_thread_id("foo", "twitch_chatter") == "twitch_chatter"
-    assert stop_flag_name("silk") == "twitch-silk-stopped"
+    assert stop_flag_name("nova") == "twitch-nova-stopped"
     assert stop_flag_name("foo", "twitch_chatter") == "twitch-twitch_chatter-stopped"
 
 
@@ -3367,9 +3367,9 @@ def test_constructor_defaults_to_the_per_channel_thread_and_marks_roaming():
         api=_FakeAPI(), client_id="cid", client_secret="cs", bot_user_id="1",
         access_token="t", refresh_token="r",
     )
-    default = NymeriaTwitchBot(channel="silk", **common)
+    default = NymeriaTwitchBot(channel="nova", **common)
     assert (default._thread_id, default._roaming, default._user_id, default._chat_commands) == (
-        "twitch_silk", False, "default", True
+        "twitch_nova", False, "default", True
     )
     roaming = NymeriaTwitchBot(
         channel="foo", thread_id="twitch_chatter", user_id="twitch-chatter",
@@ -3453,9 +3453,9 @@ def test_prompt_headers_name_the_channel_only_for_a_roaming_thread():
     assert "2 new lines in #foo since your last look" in compose_reaction_prompt(
         msgs, sent, channel="foo"
     )
-    assert 'the broadcast audio just mentioned "silk"' in compose_wake_prompt(msgs, "silk")
-    assert 'the broadcast audio in #foo just mentioned "silk"' in compose_wake_prompt(
-        msgs, "silk", channel="foo"
+    assert 'the broadcast audio just mentioned "nova"' in compose_wake_prompt(msgs, "nova")
+    assert 'the broadcast audio in #foo just mentioned "nova"' in compose_wake_prompt(
+        msgs, "nova", channel="foo"
     )
     assert "Question from bob: q" in compose_ask_prompt(msgs, [], "bob", "q")
     assert "Question from bob in #foo: q" in compose_ask_prompt(msgs, [], "bob", "q", channel="foo")
@@ -3473,7 +3473,7 @@ async def test_roaming_bot_pulse_names_its_channel_and_default_bot_does_not(monk
 
     assert "10 new messages in #foo since" in calls[0]["message"]
     assert "10 new messages since last check" in calls[1]["message"]
-    assert "#silk" not in calls[1]["message"]
+    assert "#nova" not in calls[1]["message"]
 
 
 def test_heartbeat_details_name_thread_user_and_commands():
@@ -3487,27 +3487,27 @@ def test_heartbeat_details_name_thread_user_and_commands():
 
 @pytest.mark.asyncio
 async def test_commands_off_buffers_commands_and_mentions_as_plain_chat():
-    bot = make_bot(bot_user_id="111", chat_commands=False, bot_login="silkgpt")
+    bot = make_bot(bot_user_id="111", chat_commands=False, bot_login="novabot")
     processed = _count_commands(bot)
-    mention = _chat_payload("m2", "@silkgpt what game is this")
+    mention = _chat_payload("m2", "@novabot what game is this")
 
     await bot.event_message(_chat_payload("m1", "!ask what"))
     await bot.event_message(mention)
     await bot.event_message(_chat_payload("m3", "!stop"))
 
     assert [m.message for m in bot._buffer.get_since(0)] == [
-        "!ask what", "@silkgpt what game is this", "!stop"
+        "!ask what", "@novabot what game is this", "!stop"
     ]
     assert processed == []  # never reached the command framework
-    assert mention.text == "@silkgpt what game is this"  # no !ask rewrite either
+    assert mention.text == "@novabot what game is this"  # no !ask rewrite either
     assert len(bot._chatlog_queue) == 3  # still logged per chatter
 
 
 @pytest.mark.asyncio
 async def test_commands_on_is_the_default_and_still_dispatches():
-    bot = make_bot(bot_user_id="111", bot_login="silkgpt")
+    bot = make_bot(bot_user_id="111", bot_login="novabot")
     processed = _count_commands(bot)
-    mention = _chat_payload("m2", "@silkgpt what game is this")
+    mention = _chat_payload("m2", "@novabot what game is this")
 
     await bot.event_message(_chat_payload("m1", "!ask what"))
     await bot.event_message(mention)
@@ -3589,7 +3589,7 @@ def test_run_py_wires_identity_thread_and_commands_into_the_bot(monkeypatch, tmp
     built.clear()
     monkeypatch.setattr(config_mod, "get_settings", lambda: settings(
         twitch_listen_enabled=True, stt_provider="openai", twitch_listen_diarize=True,
-        twitch_listen_speakers="Silk=/data/voices/silk.wav",
+        twitch_listen_speakers="Nova=/data/voices/nova.wav",
     ))
     run_mod.run_twitch_bot(args)
     monkeypatch.setattr(config_mod, "get_settings", lambda: settings(
@@ -3599,7 +3599,7 @@ def test_run_py_wires_identity_thread_and_commands_into_the_bot(monkeypatch, tmp
 
     labelled, no_default = built
     assert (labelled["listen_diarize"], labelled["listen_speakers"], labelled["listen_warnings"]) == (
-        True, "Silk=/data/voices/silk.wav", []
+        True, "Nova=/data/voices/nova.wav", []
     )
     assert labelled["stt_factory"]() == "stt" and models == ["gpt-4o-transcribe-diarize"]
     assert no_default["listen_diarize"] is False

@@ -141,7 +141,7 @@ def cmd_url_chatter(client_id: str) -> None:
 def cmd_url(client_id: str) -> None:
     """Print OAuth URLs for both bot and broadcaster."""
     print("=" * 60)
-    print("BOT TOKEN: log in as the bot account (e.g. silkgpt). The bot's")
+    print("BOT TOKEN: log in as the bot account (e.g. novabot). The bot's")
     print("moderator scopes need only the bot account, never the channel owner.")
     print("=" * 60)
     print(f"\nScopes ({len(BOT_SCOPES)}):")
@@ -150,7 +150,7 @@ def cmd_url(client_id: str) -> None:
     print(f"\nURL:\n{_authorize_url(client_id, BOT_SCOPES)}\n")
 
     print("=" * 60)
-    print("BROADCASTER TOKEN: log in as the channel owner (e.g. silk)")
+    print("BROADCASTER TOKEN: log in as the channel owner (e.g. nova)")
     print("=" * 60)
     print(f"\nScopes ({len(BROADCASTER_SCOPES)}):")
     for s in BROADCASTER_SCOPES:

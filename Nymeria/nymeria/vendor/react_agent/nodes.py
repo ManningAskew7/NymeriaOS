@@ -1487,7 +1487,7 @@ def _turn_did_tool_work(state_messages: Any) -> bool:
     """True when this turn (since its last HumanMessage) already ran tools.
 
     The silent-stop guard's blind spot (incident 2026-09-13, thread
-    twitch_silk on gpt-6-astra): a "tool-only voice" prompt ("communicate
+    twitch_nova on gpt-6-astra): a "tool-only voice" prompt ("communicate
     ONLY by calling twitch_send; your final text is never shown") is obeyed
     literally by Codex-family models, which end the round with a genuinely
     empty message once their calls are done. That is a legitimate

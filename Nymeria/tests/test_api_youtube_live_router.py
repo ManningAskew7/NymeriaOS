@@ -33,7 +33,7 @@ def test_poll_reads_with_the_callers_grant_and_logs_under_the_caller(
     alice = _token(agent, "alice")
     bob = _token(agent, "bob")
     now = datetime.now(timezone.utc)
-    fake.broadcasts["tok-bot"] = [_broadcast("vid00000001", "chat-1", STREAMER_CH, "Silk live")]
+    fake.broadcasts["tok-bot"] = [_broadcast("vid00000001", "chat-1", STREAMER_CH, "Nova live")]
     fake.pages.append(
         {
             "items": [_text_item("m1", ALICE_CH, "alice [mod]", "hello", now - timedelta(seconds=5))],
@@ -46,7 +46,7 @@ def test_poll_reads_with_the_callers_grant_and_logs_under_the_caller(
     assert resp.status_code == 200
     body = resp.json()
     assert (body["state"], body["video_id"], body["title"], body["attached_via"]) == (
-        "live", "vid00000001", "Silk live", "bot"
+        "live", "vid00000001", "Nova live", "bot"
     )
     assert body["next_page_token"] == "p1" and body["poll_after_seconds"] == 6.0
     [line] = body["messages"]

@@ -1569,7 +1569,7 @@ def shown_in():
         # What cannot be shown to be private is shared.
         ("work", "work", "matrix", "!room", True),
         ("work", "work", "telegram", "", True),
-        ("work", "work", "twitch", "silk", True),
+        ("work", "work", "twitch", "nova", True),
         # A turn in the thread's own chat is judged by the thread.
         ("telegram_4242", "telegram_4242", "telegram", "4242", False),
         ("discord_dm_333", "discord_dm_333", "discord", "333", False),

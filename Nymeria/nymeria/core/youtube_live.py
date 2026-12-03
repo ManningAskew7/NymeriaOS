@@ -632,7 +632,7 @@ def attachment_for_tools(user_id: str) -> Attachment:
 
 #: Brackets, parentheses, and their lookalikes: a line puts the badges in
 #: parentheses BEFORE the name and the ids in brackets after it, so a name
-#: carrying any of these could pose as a badge ("(broadcaster) Silk") or an id.
+#: carrying any of these could pose as a badge ("(broadcaster) Nova") or an id.
 _NAME_BRACKETS = re.compile(r"[\[\](){}<>\uff08\uff09\uff3b\uff3d\uff5b\uff5d\u3010\u3011\u3014\u3015\u27e8\u27e9\ufe59\ufe5a\ufe5d\ufe5e]")
 
 

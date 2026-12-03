@@ -116,7 +116,7 @@ describe('applyRoute', () => {
     model: 'gpt-6-astra',
     base_url: 'http://cli-proxy-api:8317/v1',
     api_mode: 'responses',
-    thread_id: 'twitch_silk',
+    thread_id: 'twitch_nova',
     restart_required: false,
   };
 
@@ -125,13 +125,13 @@ describe('applyRoute', () => {
     const applied = await cliproxyStore.applyRoute('codex', {
       model: 'gpt-6-astra',
       scope: 'thread',
-      threadId: 'twitch_silk',
+      threadId: 'twitch_nova',
     });
     expect(api.applyCLIProxyRoute).toHaveBeenCalledWith({
       provider: 'codex',
       model: 'gpt-6-astra',
       scope: 'thread',
-      thread_id: 'twitch_silk',
+      thread_id: 'twitch_nova',
       gatekeeper_key: undefined,
     });
     expect(applied).toEqual(APPLIED_THREAD);
@@ -167,7 +167,7 @@ describe('applyRoute', () => {
     );
     const applied = await cliproxyStore.applyRoute('codex', {
       scope: 'thread',
-      threadId: 'twitch_silk',
+      threadId: 'twitch_nova',
     });
     expect(applied).toBeNull();
     expect(cliproxyStore.message).toBeNull();

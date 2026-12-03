@@ -415,7 +415,7 @@ def test_owned_only_listing_adds_platform_threads_for_admins_on_request(
     )
     agent.accounts_repo.claim_thread("twitch_chatter", "viewer")
     # Ran turns through the bot relay, never titled by anyone, no owner row.
-    _insert_checkpoint_thread(api_client_builder, tmp_path, "twitch_silk")
+    _insert_checkpoint_thread(api_client_builder, tmp_path, "twitch_nova")
     # Known only to the ownership index (claimed, no checkpoint yet, untitled).
     agent.accounts_repo.claim_thread("twitch_owned", "viewer")
 
@@ -431,15 +431,15 @@ def test_owned_only_listing_adds_platform_threads_for_admins_on_request(
     ).json()
     rows = {r["thread_id"]: r for r in with_platform["threads"]}
     # Own threads first, then platform rows: pinned, then by id.
-    assert list(rows) == ["personal", "twitch_chatter", "twitch_owned", "twitch_silk"]
+    assert list(rows) == ["personal", "twitch_chatter", "twitch_nova", "twitch_owned"]
     assert rows["twitch_owned"]["shared"] is True and rows["twitch_owned"]["title"] == "twitch_owned"
     assert rows["twitch_chatter"]["shared"] is True
     assert rows["twitch_chatter"]["title"] == "Twitch chatter"
     assert rows["twitch_chatter"]["pinned"] is True
-    assert rows["twitch_silk"]["shared"] is True
-    assert rows["twitch_silk"]["title"] == "twitch_silk"  # never "New Chat" for a channel
-    assert rows["twitch_silk"]["title_source"] == "platform"
-    assert rows["twitch_silk"]["platform"] == "twitch"
+    assert rows["twitch_nova"]["shared"] is True
+    assert rows["twitch_nova"]["title"] == "twitch_nova"  # never "New Chat" for a channel
+    assert rows["twitch_nova"]["title_source"] == "platform"
+    assert rows["twitch_nova"]["platform"] == "twitch"
     assert with_platform["total"] == 4
 
     as_viewer = client.get(
@@ -448,4 +448,4 @@ def test_owned_only_listing_adds_platform_threads_for_admins_on_request(
     ).json()
     assert [r["thread_id"] for r in as_viewer["threads"]] == ["twitch_chatter", "twitch_owned"]
     assert all(r["shared"] is True for r in as_viewer["threads"])  # their own, flagged
-    assert "twitch_silk" not in {r["thread_id"] for r in as_viewer["threads"]}
+    assert "twitch_nova" not in {r["thread_id"] for r in as_viewer["threads"]}

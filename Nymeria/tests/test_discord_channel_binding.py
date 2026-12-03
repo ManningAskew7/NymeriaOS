@@ -26,17 +26,17 @@ from nymeria.triggers.discord_cogs.autocomplete import AUTOCOMPLETE_RESOLVERS
 GUILD = 100000000000000001
 CHANNEL = 100000000000000002
 OTHER_CHANNEL = 777
-SILK = 100000000000000003  # linked to "default", the binding's account
+NOVA = 100000000000000003  # linked to "default", the binding's account
 STRANGER = 42  # linked to a different account
 UNLINKED = 99
 
-LINKS = {SILK: "default", STRANGER: "someone-else"}
+LINKS = {NOVA: "default", STRANGER: "someone-else"}
 
 THREADS = [
     {"thread_id": "youtube_seo", "title": "YouTube SEO: @ExampleCreator"},
     {"thread_id": "ideas-1", "title": "Ideas"},
     {"thread_id": "ideas-2", "title": "IDEAS"},
-    {"thread_id": "twitch_silk", "title": "Twitch mod bot: #silk"},
+    {"thread_id": "twitch_nova", "title": "Twitch mod bot: #nova"},
 ]
 
 
@@ -162,7 +162,7 @@ class _Channel:
 def _message(author: int, channel: _Channel, guild: Optional[int] = GUILD):
     return SimpleNamespace(
         id=888,
-        author=SimpleNamespace(id=author, bot=False, display_name="Silk"),
+        author=SimpleNamespace(id=author, bot=False, display_name="Nova"),
         guild=SimpleNamespace(id=guild) if guild is not None else None,
         content="rewrite my last title",
         channel=channel,
@@ -196,8 +196,8 @@ class _Followup:
 
 
 class _Interaction:
-    def __init__(self, user: int = SILK, channel_id: int = CHANNEL) -> None:
-        self.user = SimpleNamespace(id=user, display_name="Silk")
+    def __init__(self, user: int = NOVA, channel_id: int = CHANNEL) -> None:
+        self.user = SimpleNamespace(id=user, display_name="Nova")
         self.guild_id = GUILD
         self.channel_id = channel_id
         self.channel = _Channel(channel_id)
@@ -218,7 +218,7 @@ class _Interaction:
 def test_message_in_bound_channel_runs_on_the_bound_thread():
     bot = _bound_bot()
     channel = _Channel()
-    asyncio.run(bot.on_message(_message(SILK, channel)))
+    asyncio.run(bot.on_message(_message(NOVA, channel)))
     assert [s["thread_id"] for s in bot.streamed] == ["youtube_seo"]
     assert [s["user_id"] for s in bot.streamed] == ["default"]
     assert channel.sent == []
@@ -227,7 +227,7 @@ def test_message_in_bound_channel_runs_on_the_bound_thread():
 def test_unbound_channel_keeps_its_native_thread():
     bot = _bound_bot()
     channel = _Channel(OTHER_CHANNEL)
-    asyncio.run(bot.on_message(_message(SILK, channel)))
+    asyncio.run(bot.on_message(_message(NOVA, channel)))
     assert [s["thread_id"] for s in bot.streamed] == [f"discord_{GUILD}_{OTHER_CHANNEL}"]
 
 
@@ -237,7 +237,7 @@ def test_unbound_dm_routes_from_its_native_thread():
     ``require_mention`` so the backend refuses an unresolved one."""
     bot = _bound_bot()
     channel = _Channel(OTHER_CHANNEL)
-    message = _message(SILK, channel, guild=None)
+    message = _message(NOVA, channel, guild=None)
     message.content = "@Research rewrite my last title"
     asyncio.run(bot.on_message(message))
     assert [s["thread_id"] for s in bot.streamed] == [f"discord_dm_{OTHER_CHANNEL}"]
@@ -309,7 +309,7 @@ def test_other_account_reaction_in_bound_channel_is_ignored(monkeypatch):
         asyncio.run(bot.on_raw_reaction_add(payload))
         assert bot.streamed == []
         # The owner's reaction on the same message does fire, on the bound thread.
-        payload.user_id = SILK
+        payload.user_id = NOVA
         payload.message_id = 6
         asyncio.run(bot.on_raw_reaction_add(payload))
         assert [s["thread_id"] for s in bot.streamed] == ["youtube_seo"]
@@ -416,7 +416,7 @@ def test_event_for_native_discord_thread_still_delivers():
 # --- B7..B9: /bind --------------------------------------------------------------
 
 
-def _bind(bot: NymeriaDiscordBot, thread: str, *, user: int = SILK) -> _Interaction:
+def _bind(bot: NymeriaDiscordBot, thread: str, *, user: int = NOVA) -> _Interaction:
     interaction = _Interaction(user=user)
     asyncio.run(BindingCog.cmd_bind.callback(BindingCog(bot), interaction, thread))
     return interaction
@@ -476,7 +476,7 @@ def test_bind_to_unknown_thread_does_not_bind():
 def test_bind_to_platform_thread_does_not_bind():
     api = _FakeAPI()
     bot = _bot(api)
-    interaction = _bind(bot, "twitch_silk")
+    interaction = _bind(bot, "twitch_nova")
     assert api.switch_calls == []
     assert "can't be connected" in interaction.text()
 
@@ -494,7 +494,7 @@ def test_bind_conflict_reports_the_backend_reason_and_keeps_routing():
 # --- B10: /unbind -----------------------------------------------------------------
 
 
-def _unbind(bot: NymeriaDiscordBot, *, user: int = SILK) -> _Interaction:
+def _unbind(bot: NymeriaDiscordBot, *, user: int = NOVA) -> _Interaction:
     interaction = _Interaction(user=user)
     asyncio.run(BindingCog.cmd_unbind.callback(BindingCog(bot), interaction))
     return interaction
@@ -567,7 +567,7 @@ def test_bind_autocomplete_hides_platform_threads():
     api = _FakeAPI()
     api.options = [
         {"id": "youtube_seo", "label": "YouTube SEO: @ExampleCreator"},
-        {"id": "twitch_silk", "label": "Twitch mod bot: #silk"},
+        {"id": "twitch_nova", "label": "Twitch mod bot: #nova"},
         {"id": f"discord_{GUILD}_{CHANNEL}", "label": "New Chat"},
     ]
     bot = _bot(api)
@@ -681,7 +681,7 @@ def test_approval_button_in_bound_channel_refuses_another_account():
     assert resolved == []
     assert stranger.replies == [{"content": stranger.replies[0]["content"], "ephemeral": True}]
     assert "different Nymeria account" in stranger.text()
-    owner = _Interaction(user=SILK)
+    owner = _Interaction(user=NOVA)
     asyncio.run(view._resolve(owner, True))
     assert resolved == [("rec-1", True, "default")]
 

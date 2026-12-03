@@ -6,7 +6,7 @@ preview (``core/youtube_studio.py``), which refuses a write on any
 ``reject`` finding. A model cannot count characters reliably, so every limit
 YouTube enforces is counted here instead.
 
-Sources (read 2026-10-18; full citations in the YouTube SEO research notes):
+Sources (read 2026-10-18; each is the Data API reference or YouTube's help centre):
 
 - Title: 1 to 100 characters, no ``<`` or ``>`` (Data API ``videos``
   resource). The unit is undefined for emoji, so code points are counted and
@@ -20,7 +20,7 @@ Sources (read 2026-10-18; full citations in the YouTube SEO research notes):
 - Hashtags: more than 60 on one video and YouTube ignores all of them; up to
   3 (YouTube picks the "most engaging") show by the title. A tag that is
   only digits (``#1``) is not a hashtag, which matters for titles like
-  "#1 PILOT".
+  "#1 GUNNER".
 - Chapters: the first timestamp is 0:00, at least 3, ascending, each chapter
   at least 10 seconds.
 
@@ -188,7 +188,7 @@ def parse_tags(value: Union[str, Sequence[str], None]) -> list[str]:
     """Tags from a comma- or newline-separated string, or a list.
 
     Each tag is trimmed and loses surrounding double quotes (people paste
-    ``"war dogs"`` the way YouTube displays a multi-word tag); empty entries
+    ``"air wars"`` the way YouTube displays a multi-word tag); empty entries
     are dropped. Order is kept and duplicates are kept (the checker reports
     them).
     """

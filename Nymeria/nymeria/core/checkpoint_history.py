@@ -438,8 +438,8 @@ class _TimestampCache:
     """Per-thread memo of the resolved map, plus decoded checkpoint id sets.
 
     The web client polls ``/history`` every 5 s while a thread is open; a
-    chatty thread's writes scan costs about a second (18k rows on the Twitch
-    mod thread), so between state changes the answer is reused. It is valid
+    chatty thread's writes scan costs about a second (18k rows on one
+    long-running thread), so between state changes the answer is reused. It is valid
     while both ends of the chain are unchanged: every state change (a step,
     ``update_state``, a compaction, a rewind fork) mints a newer checkpoint,
     and a prune mints nothing but moves the oldest one, which changes what

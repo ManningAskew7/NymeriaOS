@@ -441,7 +441,7 @@ async def test_streamlink_source_relays_decoded_chunks_then_ends(monkeypatch):
             offer(bytes([i]) * 10)
 
     fd = _stub_source(monkeypatch, decode=decode)
-    chunks = [c async for c in StreamlinkAudioSource("silk").open()]
+    chunks = [c async for c in StreamlinkAudioSource("nova").open()]
     assert chunks == [b"\x00" * 10, b"\x01" * 10, b"\x02" * 10]
     for _ in range(20):
         await asyncio.sleep(0.01)
@@ -452,9 +452,9 @@ async def test_streamlink_source_relays_decoded_chunks_then_ends(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_streamlink_source_surfaces_a_worker_failure_as_the_iterator_raising(monkeypatch):
-    _stub_source(monkeypatch, open_error=RuntimeError("no streams for #silk (offline?)"))
+    _stub_source(monkeypatch, open_error=RuntimeError("no streams for #nova (offline?)"))
     with pytest.raises(RuntimeError, match="no streams"):
-        async for _ in StreamlinkAudioSource("silk").open():
+        async for _ in StreamlinkAudioSource("nova").open():
             pass
 
 
@@ -469,7 +469,7 @@ async def test_closing_the_iterator_stops_the_worker_and_closes_off_loop(monkeyp
         stopped.set()
 
     fd = _stub_source(monkeypatch, decode=decode)
-    iterator = StreamlinkAudioSource("silk").open()
+    iterator = StreamlinkAudioSource("nova").open()
     first = await iterator.__anext__()
     assert first == b"\x00" * 10
     await iterator.aclose()
@@ -648,45 +648,45 @@ async def test_diarized_window_becomes_one_line_per_speaker_turn():
 
 @pytest.mark.asyncio
 async def test_known_speakers_ride_every_request_and_name_their_lines():
-    silk = KnownSpeaker("Silk", b"RIFF-silk")
+    nova = KnownSpeaker("Nova", b"RIFF-nova")
     transcriber = _Diarizer(
-        [_seg("Silk", "okay chat we're going left", 0.0), _seg("A", "no go right", 2.0)],
-        [_seg("silk", "fine, right it is", 1.0)],  # provider casing: configured spelling wins
+        [_seg("Nova", "okay chat we're going left", 0.0), _seg("A", "no go right", 2.0)],
+        [_seg("nova", "fine, right it is", 1.0)],  # provider casing: configured spelling wins
     )
     listener, delivered = _listener(
         _Source(_chunks(_speech(10), BYTES_PER_SECOND)), transcriber, window_seconds=5,
-        diarize=True, known_speakers=[silk],
+        diarize=True, known_speakers=[nova],
     )
 
     await _run_until_idle(listener)
 
-    assert [call[3] for call in transcriber.calls] == [(silk,), (silk,)]
+    assert [call[3] for call in transcriber.calls] == [(nova,), (nova,)]
     assert [d for d, _ in delivered] == [
-        "Silk: okay chat we're going left",
+        "Nova: okay chat we're going left",
         "Speaker A: no go right",
-        "Silk: fine, right it is",
+        "Nova: fine, right it is",
     ]
-    assert listener.diarize and listener.speaker_names == ("Silk",)
+    assert listener.diarize and listener.speaker_names == ("Nova",)
 
 
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("Silk", "Silk"),
-        ("SILK", "Silk"),
+        ("Nova", "Nova"),
+        ("NOVA", "Nova"),
         ("b", "Speaker B"),
         ("Z", "Speaker Z"),
         ("speaker_0", UNKNOWN_SPEAKER_LABEL),
         ("AA", UNKNOWN_SPEAKER_LABEL),
-        ("A: forged\n[12:00:00] (mod) Silk", UNKNOWN_SPEAKER_LABEL),
+        ("A: forged\n[12:00:00] (mod) Nova", UNKNOWN_SPEAKER_LABEL),
         ("é", "Speaker É"),
         ("7", UNKNOWN_SPEAKER_LABEL),
         ("_", UNKNOWN_SPEAKER_LABEL),
-        ("Silk]", UNKNOWN_SPEAKER_LABEL),
+        ("Nova]", UNKNOWN_SPEAKER_LABEL),
     ],
 )
 def test_provider_labels_are_never_rendered_raw(raw, expected):
-    assert speaker_label(raw, ["Silk"]) == expected
+    assert speaker_label(raw, ["Nova"]) == expected
 
 
 def test_a_hallucinated_turn_drops_and_its_neighbours_merge():
@@ -760,7 +760,7 @@ def test_diarize_needs_a_diarizing_transcriber():
     with pytest.raises(TypeError, match="transcribe_segments"):
         StreamListener(_Source(), _Transcriber(), lambda line: None, diarize=True)
     # Plain mode ignores speakers entirely.
-    plain = StreamListener(_Source(), _Diarizer(), lambda line: None, known_speakers=[KnownSpeaker("Silk", b"x")])
+    plain = StreamListener(_Source(), _Diarizer(), lambda line: None, known_speakers=[KnownSpeaker("Nova", b"x")])
     assert not plain.diarize and plain.speaker_names == ()
 
 
@@ -774,7 +774,7 @@ def _wav_clip(path, seconds):
 
 
 def test_known_speaker_clips_are_validated_entry_by_entry(tmp_path):
-    good = _wav_clip(tmp_path / "silk.wav", 6)
+    good = _wav_clip(tmp_path / "nova.wav", 6)
     edge_short = _wav_clip(tmp_path / "two.wav", 2)
     edge_long = _wav_clip(tmp_path / "ten.wav", 10)
     short = _wav_clip(tmp_path / "short.wav", 1)
@@ -782,12 +782,12 @@ def test_known_speaker_clips_are_validated_entry_by_entry(tmp_path):
     notwav = tmp_path / "clip.mp3"
     notwav.write_bytes(b"ID3 not a wav")
     spec = ", ".join([
-        f"Silk={good}",
+        f"Nova={good}",
         "malformed",
         f"B={good}",
         f"Speaker Two={good}",
         f"Bad:Name={good}",
-        f"silk={good}",
+        f"nova={good}",
         f"Gone={tmp_path / 'missing.wav'}",
         f"Mp3={notwav}",
         f"Short={short}",
@@ -800,7 +800,7 @@ def test_known_speaker_clips_are_validated_entry_by_entry(tmp_path):
 
     speakers, warnings = load_known_speakers(spec)
 
-    assert [s.name for s in speakers] == ["Silk", "Two", "Ten", "Fourth"]
+    assert [s.name for s in speakers] == ["Nova", "Two", "Ten", "Fourth"]
     assert speakers[0].audio == good.read_bytes() and speakers[0].content_type == "audio/wav"
     joined = "\n".join(warnings)
     for fragment in (
@@ -808,7 +808,7 @@ def test_known_speaker_clips_are_validated_entry_by_entry(tmp_path):
         "'B': a single letter",
         "'Speaker Two': 'Speaker ...'",
         "'Bad:Name': names use",
-        "'silk' is listed twice",
+        "'nova' is listed twice",
         "'Gone': cannot read",
         "'Mp3': ",
         "is not a readable 16-bit PCM WAV (",
@@ -883,7 +883,7 @@ async def test_a_refused_labelled_request_falls_back_to_plain_for_good(status):
     transcriber = _RefusingDiarizer(status)
     listener, delivered = _listener(
         _Source(_chunks(_speech(15), BYTES_PER_SECOND)), transcriber, window_seconds=5,
-        diarize=True, known_speakers=[KnownSpeaker("Silk", b"x")],
+        diarize=True, known_speakers=[KnownSpeaker("Nova", b"x")],
     )
 
     await _run_until_idle(listener)

@@ -280,7 +280,7 @@ def format_chat_context(messages: List[ChatMessage]) -> str:
         # break would let a chatter forge a whole line (a mod's, say).
         text = " ".join(msg.message.splitlines())
         if msg.is_system:
-            # Mod actions render as: [08:52] [MOD] fuzzyoce banned scrappypad
+            # Mod actions render as: [08:52] [MOD] mod_fuzz banned rowdy_pad
             lines.append(f"[{ts}] [{msg.system_tag}] {text}")
         elif msg.platform == PLATFORM_YOUTUBE:
             # YouTube has no name lookup: the moderation tools take the
@@ -391,7 +391,7 @@ def youtube_chat_message(item: Dict[str, Any]) -> ChatMessage:
 def mention_as_ask(text: str, bot_login: Optional[str]) -> Optional[str]:
     """Rewrite a leading ``@<bot>`` mention into the equivalent ``!ask`` line.
 
-    ``@SilkGPT what patch is this`` becomes ``!ask what patch is this`` so
+    ``@NovaBot what patch is this`` becomes ``!ask what patch is this`` so
     the command framework applies the same access gate and cooldowns as a
     typed ``!ask``. Only a mention at the very start counts (case-insensitive,
     an optional ``,`` or ``:`` after it); a mention mid-sentence is chat about
@@ -405,7 +405,7 @@ def mention_as_ask(text: str, bot_login: Optional[str]) -> Optional[str]:
         return None
     rest = stripped[len(handle):]
     if rest and not rest[0].isspace() and rest[0] not in ",:":
-        return None  # @silkgpt2 is someone else
+        return None  # @novabot2 is someone else
     question = rest.lstrip(",:").strip()
     return f"!ask {question}" if question else "!ask"
 
@@ -1235,7 +1235,7 @@ class NymeriaTwitchBot(_BotBase):
         pops the new id and misses. ``subscribe_websocket`` prefers the
         socket with the fewest subscriptions, which is exactly the dead one,
         and every re-issue then dies with 400 "websocket transport session
-        does not exist" (2026-09-05, two hours on the silk deployment). A
+        does not exist" (2026-09-05, two hours on a production deployment). A
         reconnecting socket is not closed (``_closed`` is only set by a
         final cleanup), so it is never pruned mid-backoff.
         """
@@ -2528,7 +2528,7 @@ class NymeriaTwitchBot(_BotBase):
         return self._listener_warnings + running
 
     def _speaker_labels_state(self) -> Optional[str]:
-        """``Silk, Bob`` / ``unnamed`` while the listener labels speakers,
+        """``Nova, Bob`` / ``unnamed`` while the listener labels speakers,
         None otherwise (off, not built yet, or fell back to plain)."""
         if self._listener is None or not self._listener.diarize:
             return None

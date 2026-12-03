@@ -27,7 +27,7 @@ from test_youtube_live import (  # noqa: F401  (fake is a fixture)
 
 
 def _cfg(user: str = "alice") -> dict:
-    return {"configurable": {"user_id": user, "thread_id": "twitch_silk"}}
+    return {"configurable": {"user_id": user, "thread_id": "twitch_nova"}}
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def live(fake, monkeypatch):  # noqa: F811
 
     import nymeria.config as config_mod
 
-    fake.broadcasts["tok-bot"] = [_broadcast("vid00000001", "chat-1", STREAMER_CH, "Silk live")]
+    fake.broadcasts["tok-bot"] = [_broadcast("vid00000001", "chat-1", STREAMER_CH, "Nova live")]
     settings = SimpleNamespace(data_dir=fake.data_dir, twitch_chatlog_retention_days=14)
     monkeypatch.setattr(config_mod, "get_settings", lambda: settings)
     return fake
@@ -223,7 +223,7 @@ def test_tools_act_in_the_chat_the_reader_is_pinned_to(live):
 
 def test_timeout_takes_the_copied_yt_tag_and_bounds_the_seconds(live):
     ok = tools.youtube_chat_timeout.func(channel_id=f"[yt:{MALLORY_CH}]", seconds=120, config=_cfg())
-    assert ok == f'Timed out {MALLORY_CH} for 120s in the YouTube live chat of "Silk live".'
+    assert ok == f'Timed out {MALLORY_CH} for 120s in the YouTube live chat of "Nova live".'
     snippet = live.of("liveChat/bans", "POST")[-1]["json"]["snippet"]
     assert (snippet["type"], snippet["banDurationSeconds"]) == ("temporary", 120)
 
@@ -249,12 +249,12 @@ def test_ban_then_unban_round_trip_and_unknown_bans_point_to_studio(live):
 
 
 def test_delete_takes_the_copied_msg_tag(live):
-    result = tools.youtube_chat_delete_message.func(message_id="[msg:LCC.EhwKGkNKUzRq]", config=_cfg())
-    assert result == 'Deleted message LCC.EhwKGkNKUzRq from the YouTube live chat of "Silk live".'
-    assert live.of("liveChat/messages", "DELETE")[-1]["params"] == {"id": "LCC.EhwKGkNKUzRq"}
+    result = tools.youtube_chat_delete_message.func(message_id="[msg:LCC.EXAMPLEmessageid01]", config=_cfg())
+    assert result == 'Deleted message LCC.EXAMPLEmessageid01 from the YouTube live chat of "Nova live".'
+    assert live.of("liveChat/messages", "DELETE")[-1]["params"] == {"id": "LCC.EXAMPLEmessageid01"}
 
     live.errors[("DELETE", "liveChat/messages")] = (403, "modificationNotAllowed")
-    refused = tools.youtube_chat_delete_message.func(message_id="LCC.EhwKGkNKUzRq", config=_cfg())
+    refused = tools.youtube_chat_delete_message.func(message_id="LCC.EXAMPLEmessageid01", config=_cfg())
     assert refused.startswith("[Error]") and "owner or a moderator" in refused
 
 
@@ -312,7 +312,7 @@ def test_chatter_log_matches_the_channel_id_never_a_display_name(live):
 def test_status_reports_the_attached_stream(live):
     live.videos["vid00000001"] = {
         "id": "vid00000001",
-        "snippet": {"title": "Silk live", "channelTitle": "Silk", "channelId": STREAMER_CH},
+        "snippet": {"title": "Nova live", "channelTitle": "Nova", "channelId": STREAMER_CH},
         "liveStreamingDetails": {"activeLiveChatId": "chat-1", "concurrentViewers": "321"},
     }
     status = tools.youtube_chat_status.func(config=_cfg())

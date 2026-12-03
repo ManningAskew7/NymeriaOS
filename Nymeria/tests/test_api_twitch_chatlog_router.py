@@ -1,4 +1,4 @@
-"""Twitch chat-log routes (tmp/twitch-chatlog-plan.md behaviors 4, 5, 8)."""
+"""Twitch chat-log routes (chat-log behaviors 4, 5, 8)."""
 
 from __future__ import annotations
 
@@ -53,29 +53,29 @@ def test_push_is_bound_to_the_caller_and_lookup_is_per_account(
     pushed = client.post(
         "/twitch/chat-log",
         json={
-            "channel": "#Silk",
+            "channel": "#Nova",
             "user_id": "bob",  # ignored: the log belongs to the caller
             "messages": [_line("m1", "kid", "hello"), _line("m1", "kid", "dup"), {"text": "no login"}],
         },
         headers=api_client_builder.auth(alice),
     )
     assert pushed.status_code == 200 and pushed.json() == {"stored": 1, "dropped": 2}
-    assert (tmp_path / "users" / "alice" / "twitch_chatlog" / "silk").is_dir()
+    assert (tmp_path / "users" / "alice" / "twitch_chatlog" / "nova").is_dir()
     assert not (tmp_path / "users" / "bob").exists()
 
     mine = client.get(
         "/twitch/chat-log",
-        params={"channel": "silk", "login": "Kid", "hours": 2},
+        params={"channel": "nova", "login": "Kid", "hours": 2},
         headers=api_client_builder.auth(alice),
     )
     assert mine.status_code == 200
     body = mine.json()
-    assert body["channel"] == "silk" and body["login"] == "kid" and body["count"] == 1
+    assert body["channel"] == "nova" and body["login"] == "kid" and body["count"] == 1
     assert body["entries"][0]["text"] == "hello" and body["entries"][0]["message_id"] == "m1"
 
     theirs = client.get(
         "/twitch/chat-log",
-        params={"channel": "silk", "login": "kid"},
+        params={"channel": "nova", "login": "kid"},
         headers=api_client_builder.auth(bob),
     )
     assert theirs.status_code == 200 and theirs.json()["count"] == 0
@@ -87,7 +87,7 @@ def test_push_rejects_a_malformed_batch_and_anonymous_calls(
     client, agent = _client(tmp_path, monkeypatch, api_client_builder)
     alice = _token(agent, "alice")
 
-    assert client.post("/twitch/chat-log", json={"channel": "silk", "messages": []}).status_code == 401
+    assert client.post("/twitch/chat-log", json={"channel": "nova", "messages": []}).status_code == 401
     bad = client.post(
         "/twitch/chat-log",
         json={"channel": "", "messages": [_line("m1", "kid", "x")]},
@@ -96,7 +96,7 @@ def test_push_rejects_a_malformed_batch_and_anonymous_calls(
     assert bad.status_code == 422
     not_a_list = client.post(
         "/twitch/chat-log",
-        json={"channel": "silk", "messages": {"m": 1}},
+        json={"channel": "nova", "messages": {"m": 1}},
         headers=api_client_builder.auth(alice),
     )
     assert not_a_list.status_code == 422
@@ -104,9 +104,9 @@ def test_push_rejects_a_malformed_batch_and_anonymous_calls(
 
     too_many = client.post(
         "/twitch/chat-log",
-        json={"channel": "silk", "messages": [_line(f"m{i}", "kid", "x") for i in range(CHATLOG_BATCH_MAX + 1)]},
+        json={"channel": "nova", "messages": [_line(f"m{i}", "kid", "x") for i in range(CHATLOG_BATCH_MAX + 1)]},
         headers=api_client_builder.auth(alice),
     )
     assert too_many.status_code == 422
-    assert client.get("/twitch/chat-log", params={"channel": "silk"}, headers=api_client_builder.auth(alice)).status_code == 422
+    assert client.get("/twitch/chat-log", params={"channel": "nova"}, headers=api_client_builder.auth(alice)).status_code == 422
     assert not (tmp_path / "users" / "alice" / "twitch_chatlog").exists()

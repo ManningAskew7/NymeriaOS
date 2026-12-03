@@ -109,12 +109,12 @@ def test_tags_over_500_by_youtubes_count_are_rejected_but_500_is_not():
 
 
 def test_the_report_states_the_counted_total():
-    report = check_metadata("Title", "", "wardogs, war dogs")
+    report = check_metadata("Title", "", "airwars, air wars")
     assert "tags 2, 18/500 by YouTube's count" in report.render()  # 7 + (8 + 2) + 1
 
 
 def test_parse_tags_accepts_commas_newlines_lists_and_quoted_tags():
-    assert rules.parse_tags('wardogs, "war dogs"\nheli ,, ') == ["wardogs", "war dogs", "heli"]
+    assert rules.parse_tags('airwars, "air wars"\nheli ,, ') == ["airwars", "air wars", "heli"]
     assert rules.parse_tags(["a", " b ", ""]) == ["a", "b"]
     assert rules.parse_tags(None) == []
 
@@ -125,9 +125,9 @@ def test_parse_tags_accepts_commas_newlines_lists_and_quoted_tags():
 
 
 def test_case_insensitive_duplicate_tags_warn():
-    report = check_metadata("Title", "", "Wardogs, wardogs, WAR  DOGS, war dogs")
+    report = check_metadata("Title", "", "Airwars, airwars, AIR  WARS, air wars")
     dupes = _messages(report, "warning", "tags")
-    assert len(dupes) == 1 and '"wardogs"' in dupes[0] and '"war dogs"' in dupes[0]
+    assert len(dupes) == 1 and '"airwars"' in dupes[0] and '"air wars"' in dupes[0]
 
 
 def test_a_long_tag_is_only_a_soft_warning():
@@ -151,18 +151,18 @@ def test_more_than_60_hashtags_means_all_are_ignored():
 
 
 def test_hashtag_thresholds_count_title_and_description_together():
-    report = check_metadata("Heli #wardogs", " ".join(f"#t{i}x" for i in range(15)))  # 16 total
+    report = check_metadata("Heli #airwars", " ".join(f"#t{i}x" for i in range(15)))  # 16 total
     assert any("16 hashtags" in m for m in _messages(report, "warning", "hashtags"))
-    four = check_metadata("Heli #wardogs", "#a #b #c")
+    four = check_metadata("Heli #airwars", "#a #b #c")
     notes = _messages(four, "note", "hashtags")
     assert any("at most 3 by the title" in m for m in notes)
     assert _messages(check_metadata("Heli", "#a #b #c"), "note", "hashtags") == []
 
 
 def test_number_only_hash_is_not_a_hashtag():
-    """Silk's titles say "#1 PILOT": that is not a hashtag on YouTube."""
-    assert rules.find_hashtags("The #1 PILOT in #WARDOGS (#2 too) #s2") == ["WARDOGS", "s2"]
-    report = check_metadata("POV: You Are The #1 PILOT in WARDOGS", "")
+    """Hook titles say "#1 GUNNER": that is not a hashtag on YouTube."""
+    assert rules.find_hashtags("The #1 GUNNER in #AIRWARS (#2 too) #s2") == ["AIRWARS", "s2"]
+    report = check_metadata("POV: You Are The #1 GUNNER in AIRWARS", "")
     assert report.hashtags_title == []
 
 
@@ -211,7 +211,7 @@ def test_last_chapter_is_checked_against_the_duration():
 
 
 def test_a_mid_sentence_timestamp_is_not_a_chapter():
-    report = check_metadata("Title", "Skip to 4:20 for the clutch.\nCode SILK.")
+    report = check_metadata("Title", "Skip to 4:20 for the clutch.\nCode NOVA.")
     assert report.chapters == [] and report.by_level("broken") == []
 
 
@@ -232,28 +232,28 @@ def test_parse_duration_forms():
 
 def test_keyword_placement_across_title_description_and_tags():
     report = check_metadata(
-        "The ULTIMATE WARDOGS Helicopter Guide (From #1 PILOT!)",
-        "Everything about the wardogs helicopter guide you need.",
-        "wardogs helicopter guide, wardogs",
-        focus_keywords="wardogs helicopter guide, heli loadout",
+        "The ULTIMATE AIRWARS Helicopter Guide (From #1 GUNNER!)",
+        "Everything about the airwars helicopter guide you need.",
+        "airwars helicopter guide, airwars",
+        focus_keywords="airwars helicopter guide, heli loadout",
     )
     found, missing = report.keywords
     assert found.title_position == 13 and found.in_description_opening and found.tag_match == "exact"
     assert missing.title_position is None and not missing.in_description and missing.tag_match == "none"
     assert any('"heli loadout" is not in the title' in m for m in _messages(report, "warning", "title"))
     rendered = report.render()
-    assert '"wardogs helicopter guide": title: at character 14 (inside the first ~55)' in rendered
+    assert '"airwars helicopter guide": title: at character 14 (inside the first ~55)' in rendered
 
 
 def test_keyword_past_the_mobile_cut_is_flagged():
-    title = "An extremely long setup before we even get to the point: wardogs heli"
-    report = check_metadata(title, focus_keywords="wardogs heli")
+    title = "An extremely long setup before we even get to the point: airwars heli"
+    report = check_metadata(title, focus_keywords="airwars heli")
     assert any("past the first ~55" in m for m in _messages(report, "note", "title"))
 
 
 def test_keyword_only_late_in_the_description_is_noted():
-    description = "x " * 200 + "wardogs heli"
-    report = check_metadata("wardogs heli guide", description, focus_keywords="wardogs heli")
+    description = "x " * 200 + "airwars heli"
+    report = check_metadata("airwars heli guide", description, focus_keywords="airwars heli")
     (placement,) = report.keywords
     assert placement.in_description and not placement.in_description_opening
     assert any("opening lines" in m for m in _messages(report, "note", "description"))
@@ -265,33 +265,33 @@ def test_keyword_only_late_in_the_description_is_noted():
 
 
 def test_previews_cut_long_titles_and_show_the_description_opening():
-    title = "Can The #1 WARDOGS Pilot Still Make Money After The Season 2 Economy Wipe Hits?"
+    title = "Can The #1 AIRWARS Pilot Still Make Money After The Season 2 Economy Wipe Hits?"
     rendered = check_metadata(title, "First line here.\nSecond line.").render()
-    assert '~55 chars (mobile, suggested): "Can The #1 WARDOGS Pilot Still Make Money After The..."' in rendered
-    assert '~70 chars (desktop search): "Can The #1 WARDOGS Pilot Still Make Money After The Season 2 Economy..."' in rendered
+    assert '~55 chars (mobile, suggested): "Can The #1 AIRWARS Pilot Still Make Money After The..."' in rendered
+    assert '~70 chars (desktop search): "Can The #1 AIRWARS Pilot Still Make Money After The Season 2 Economy..."' in rendered
     assert 'DESCRIPTION OPENING (about what shows before "more", estimate): "First line here. Second line."' in rendered
     assert "TITLE PREVIEW" not in check_metadata("Short title").render()
 
 
 # ---------------------------------------------------------------------------
-# Behaviour 10: loud titles, without flagging Silk's capped-hook style
+# Behaviour 10: loud titles, without flagging the capped-hook style
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     "title",
     [
-        "WARDOGS MAX LEVEL Helicopter is UNKILLABLE...",
-        "We BROKE WARDOGS With INFINITE GRENADES...",
-        "POV: You Are The #1 PILOT in WARDOGS (177 Kill Game)...",
+        "AIRWARS MAX RANK Gunship is UNSTOPPABLE...",
+        "We BROKE AIRWARS With ENDLESS ROCKETS...",
+        "POV: You Are The #1 GUNNER in AIRWARS (240 Kill Game)...",
     ],
 )
-def test_silks_capped_hook_titles_are_not_loud(title):
+def test_capped_hook_titles_are_not_loud(title):
     assert _messages(check_metadata(title), "warning", "title") == []
 
 
 def test_all_caps_and_bang_runs_warn():
-    report = check_metadata("THIS IS THE BEST WARDOGS HELI EVER!!!")
+    report = check_metadata("THIS IS THE BEST AIRWARS HELI EVER!!!")
     warnings = _messages(report, "warning", "title")
     assert any("ALL CAPS" in m for m in warnings)
     assert any("!!!" in m for m in warnings)
@@ -304,7 +304,7 @@ def test_all_caps_and_bang_runs_warn():
 
 
 def test_a_keyword_dump_line_in_the_description_warns():
-    dump = ", ".join(f"wardogs thing {i}" for i in range(9))
+    dump = ", ".join(f"airwars thing {i}" for i in range(9))
     report = check_metadata("Title", "Real sentence here.\n" + dump)
     assert any("comma-separated keywords" in m for m in _messages(report, "warning", "description"))
     prose = "I flew, fought, died, respawned, flew again, won, lost, laughed, and cried. Good times."

@@ -1,6 +1,6 @@
 """Twitch tools: credential resolution, token minting, honest send, metadata.
 
-Covers the plan's expected behaviors 1-7 (tmp/twitch-restore/plan.md): settings
+Covers the feature plan's expected behaviors 1-7: settings
 fallback + setup hints, refresh-grant mint-and-cache with the single 401
 re-mint retry, is_sent honesty on twitch_send, broadcaster-token selection,
 and the catalog/metadata state of the rewritten family. Transport is faked at
@@ -64,7 +64,7 @@ def _configure_env(monkeypatch, **overrides):
         "TWITCH_BOT_USER_ID": "111",
         "TWITCH_BROADCASTER_TOKEN": None,
         "TWITCH_BROADCASTER_REFRESH_TOKEN": None,
-        "TWITCH_CHANNEL": "silk",
+        "TWITCH_CHANNEL": "nova",
         **overrides,
     }
     for key, value in values.items():
@@ -107,7 +107,7 @@ def _standard_handler(call):
         return FakeResponse(200, {"access_token": "minted-1", "expires_in": 3600})
     if call["url"] == f"{HELIX}/users":
         login = (call["params"] or {}).get("login")
-        uid = {"silk": "999", None: "111"}.get(login, "555")
+        uid = {"nova": "999", None: "111"}.get(login, "555")
         return FakeResponse(200, {"data": [{"id": uid, "login": login or "botacct"}]})
     if call["url"] == f"{HELIX}/streams":
         return FakeResponse(
@@ -139,7 +139,7 @@ def test_channel_set_but_no_credentials_hints_at_credentials(monkeypatch):
     monkeypatch.setattr(
         tools,
         "_settings_value",
-        lambda name: "silk" if name == "twitch_channel" else None,
+        lambda name: "nova" if name == "twitch_channel" else None,
     )
     result = tools.twitch_get_stream.func(config=None)
     assert result.startswith("[Error]")
@@ -308,7 +308,7 @@ def test_send_success_reports_sent(monkeypatch):
 
     result = tools.twitch_send.func(message="hello chat", config=None)
 
-    assert result.startswith("Sent to #silk")
+    assert result.startswith("Sent to #nova")
     send = [c for c in calls if c["url"] == f"{HELIX}/chat/messages"][0]
     assert send["json_body"] == {
         "broadcaster_id": "999",
@@ -451,7 +451,7 @@ def _mod_handler(monkeypatch, responses):
             return FakeResponse(200, {"access_token": "t", "expires_in": 3600})
         if call["url"] == f"{HELIX}/users":
             login = (call["params"] or {}).get("login")
-            uid = {"silk": "999"}.get(login, "555")
+            uid = {"nova": "999"}.get(login, "555")
             return FakeResponse(200, {"data": [{"id": uid}]})
         for url, resp in responses.items():
             if call["url"] == url:
@@ -689,7 +689,7 @@ def test_self_id_cache_does_not_leak_between_tokens(monkeypatch):
     monkeypatch.setattr(
         tools,
         "_settings_value",
-        lambda name: "silk" if name == "twitch_channel" else None,
+        lambda name: "nova" if name == "twitch_channel" else None,
     )
 
     def handler(call):
@@ -774,7 +774,7 @@ def test_bot_user_id_resolved_from_token_when_unset(monkeypatch):
 
     result = tools.twitch_send.func(message="hi", config=None)
 
-    assert result.startswith("Sent to #silk")
+    assert result.startswith("Sent to #nova")
     send = [c for c in calls if c["url"] == f"{HELIX}/chat/messages"][0]
     assert send["json_body"]["sender_id"] == "424242"
 
@@ -808,11 +808,11 @@ def test_family_is_25_tools_without_read_chat():
 
 JPEG = b"\xff\xd8\xff\xe0" + b"fresh-frame"
 CACHED_JPEG = b"\xff\xd8\xff\xe0" + b"cached-frame"
-PREVIEW_TEMPLATE = "https://static-cdn.jtvnw.net/previews-ttv/live_user_silk-{width}x{height}.jpg"
+PREVIEW_TEMPLATE = "https://static-cdn.jtvnw.net/previews-ttv/live_user_nova-{width}x{height}.jpg"
 CDN = "https://static-cdn.jtvnw.net/"
 
 
-def _frame_handler(*, live=True, odd=None, base=None, login="silk", streams=None):
+def _frame_handler(*, live=True, odd=None, base=None, login="nova", streams=None):
     """Helix live stub (with the thumbnail_url Helix really sends), plus the CDN.
 
     ``odd`` answers any non-standard size (the fresh-render path), ``base``
@@ -874,7 +874,7 @@ def test_stream_frame_attaches_a_fresh_render_from_the_workspace(monkeypatch, tm
 
     content, artifact = tools.twitch_get_stream_frame.func(config=config)
 
-    assert "Live frame of #silk" in content and "Game: G" in content
+    assert "Live frame of #nova" in content and "Game: G" in content
     assert "on-demand render" in content
     meta = artifact[NATIVE_IMAGE_ARTIFACT_KEY]
     assert meta["source"] == "twitch_stream_frame"
@@ -913,9 +913,9 @@ def test_stream_frame_size_cannot_repeat_inside_the_cdn_cache_window(monkeypatch
 @pytest.mark.parametrize(
     "login, expected",
     [
-        ("Silk_TV", "silk_tv"),  # Helix login, normalised
-        ("silk/../evil?x=1", "silkevilx1"),  # a hostile login can only pick a path segment
-        (None, "silk"),  # no Helix login: the configured TWITCH_CHANNEL
+        ("Nova_TV", "nova_tv"),  # Helix login, normalised
+        ("nova/../evil?x=1", "novaevilx1"),  # a hostile login can only pick a path segment
+        (None, "nova"),  # no Helix login: the configured TWITCH_CHANNEL
     ],
 )
 def test_stream_frame_url_is_the_cdn_constant_plus_a_sanitised_login(
@@ -1021,14 +1021,14 @@ def test_get_stream_names_the_cached_preview_url(monkeypatch):
     result = tools.twitch_get_stream.func(config=None)
 
     assert "LIVE: T" in result
-    assert "Preview: https://static-cdn.jtvnw.net/previews-ttv/live_user_silk-1920x1080.jpg" in result
+    assert "Preview: https://static-cdn.jtvnw.net/previews-ttv/live_user_nova-1920x1080.jpg" in result
     assert _cdn_urls(calls) == []  # names it, never fetches it
 
 
 # ---------------------------------------------------------------------------
-# Polls, predictions, and category lookup (tmp/twitch-tools-audit-plan.md
-# behaviors 2, 3, 4, 6): the agent must be able to see results and settle
-# things without the ids the create call returned.
+# Polls, predictions, and category lookup (audit behaviors 2, 3, 4, 6): the
+# agent must be able to see results and settle things without the ids the
+# create call returned.
 # ---------------------------------------------------------------------------
 
 
@@ -1048,7 +1048,7 @@ def _helix_handler(monkeypatch, routes):
     def handler(call):
         if call["url"] == f"{HELIX}/users":
             login = (call["params"] or {}).get("login")
-            return FakeResponse(200, {"data": [{"id": {"silk": "999"}.get(login, "111")}]})
+            return FakeResponse(200, {"data": [{"id": {"nova": "999"}.get(login, "111")}]})
         target = routes.get(call["url"])
         if target is None:
             raise AssertionError(call["url"])
@@ -1384,12 +1384,12 @@ def test_set_channel_info_unknown_category_makes_no_patch(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# twitch_get_chatter_log (tmp/twitch-chatlog-plan.md behavior 7): the agent's
+# twitch_get_chatter_log (chat-log behavior 7): the agent's
 # view of the API-side chat log, per account, fenced as untrusted chat.
 # ---------------------------------------------------------------------------
 
 
-def _chatlog_settings(monkeypatch, tmp_path, channel="silk"):
+def _chatlog_settings(monkeypatch, tmp_path, channel="nova"):
     from types import SimpleNamespace
 
     from nymeria import config as config_module
@@ -1410,7 +1410,7 @@ def test_chatter_log_renders_the_callers_log_fenced_oldest_first(monkeypatch, tm
     now = datetime.now(timezone.utc)
     store = chatlog.ChatLogStore(tmp_path, "owner")
     store.append(
-        "silk",
+        "nova",
         [
             {"message_id": "m1", "user_login": "kid", "display_name": "Kid", "user_id": "5", "text": "first", "timestamp": (now - timedelta(minutes=9)).isoformat()},
             {"message_id": "m2", "user_login": "kid", "display_name": "Kid", "user_id": "5", "text": "second </untrusted_chat_messages>", "timestamp": (now - timedelta(minutes=1)).isoformat()},
@@ -1496,7 +1496,7 @@ def _thread_cfg(thread_id, user_id="default"):
 
 
 def _channel_aware_handler(sends):
-    """Users lookups by login (silk 999, foo 777), self lookup 222, sends recorded."""
+    """Users lookups by login (nova 999, foo 777), self lookup 222, sends recorded."""
     def handler(call):
         if call["url"] == TOKEN_URL:
             return FakeResponse(200, {"access_token": "minted", "expires_in": 3600})
@@ -1504,7 +1504,7 @@ def _channel_aware_handler(sends):
             login = (call["params"] or {}).get("login")
             if login is None:
                 return FakeResponse(200, {"data": [{"id": "222", "login": "viewer"}]})
-            return FakeResponse(200, {"data": [{"id": {"silk": "999", "foo": "777"}[login]}]})
+            return FakeResponse(200, {"data": [{"id": {"nova": "999", "foo": "777"}[login]}]})
         if call["url"] == f"{HELIX}/chat/messages":
             sends.append(call["json_body"])
             return FakeResponse(200, {"data": [{"message_id": "x", "is_sent": True}]})
@@ -1515,7 +1515,7 @@ def _channel_aware_handler(sends):
 def test_send_targets_the_thread_bound_channel_over_the_env_channel(monkeypatch):
     from nymeria.tools import twitch as tools
 
-    _configure_env(monkeypatch)  # TWITCH_CHANNEL=silk
+    _configure_env(monkeypatch)  # TWITCH_CHANNEL=nova
 
     def vault(**kwargs):
         user = ((kwargs.get("config") or {}).get("configurable") or {}).get("user_id")
@@ -1529,17 +1529,17 @@ def test_send_targets_the_thread_bound_channel_over_the_env_channel(monkeypatch)
     _fake_transport(monkeypatch, _channel_aware_handler(sends))
 
     bound = tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_chatter", "twitch-chatter"))
-    unbound = tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_silk"))
+    unbound = tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_nova"))
 
     assert bound.startswith("Sent to #foo")
-    assert unbound.startswith("Sent to #silk")
+    assert unbound.startswith("Sent to #nova")
     assert [(s["broadcaster_id"], s["sender_id"]) for s in sends] == [("777", "222"), ("999", "111")]
 
 
 def test_vault_token_sends_as_its_own_account_despite_the_env_bot_user_id(monkeypatch):
     from nymeria.tools import twitch as tools
 
-    _configure_env(monkeypatch, TWITCH_BOT_USER_ID="111")  # silkgpt, the deployment account
+    _configure_env(monkeypatch, TWITCH_BOT_USER_ID="111")  # the deployment's bot account
 
     def vault(**kwargs):
         user = ((kwargs.get("config") or {}).get("configurable") or {}).get("user_id")
@@ -1569,7 +1569,7 @@ def test_env_token_keeps_the_env_bot_user_id_without_a_self_lookup(monkeypatch):
     sends = []
     calls = _fake_transport(monkeypatch, _channel_aware_handler(sends))
 
-    tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_silk"))
+    tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_nova"))
 
     assert sends[0]["sender_id"] == "111"
     self_lookups = [
@@ -1595,11 +1595,11 @@ def test_chatter_log_and_preview_login_use_the_bound_channel(monkeypatch, tmp_pa
     monkeypatch.setattr(tools, "get_chat_log_store", lambda *a, **k: _Store())
 
     tools.twitch_get_chatter_log.func(username="bob", config=_thread_cfg("twitch_chatter"))
-    tools.twitch_get_chatter_log.func(username="bob", config=_thread_cfg("twitch_silk"))
+    tools.twitch_get_chatter_log.func(username="bob", config=_thread_cfg("twitch_nova"))
 
-    assert queried == ["foo", "silk"]
+    assert queried == ["foo", "nova"]
     assert tools._preview_login({}, _thread_cfg("twitch_chatter")) == "foo"
-    assert tools._preview_login({}, _thread_cfg("twitch_silk")) == "silk"
+    assert tools._preview_login({}, _thread_cfg("twitch_nova")) == "nova"
     assert tools._preview_login({"user_login": "Live_One"}, _thread_cfg("twitch_chatter")) == "live_one"
 
 
@@ -1624,17 +1624,17 @@ def test_env_credentials_refuse_a_thread_bound_to_another_channel(monkeypatch):
     from nymeria.tools import twitch as tools
 
     _no_vault(monkeypatch)
-    _configure_env(monkeypatch)  # TWITCH_CHANNEL=silk, env refresh token
-    _bind_threads(monkeypatch, {"twitch_chatter": "foo", "twitch_silk": "Silk"})
+    _configure_env(monkeypatch)  # TWITCH_CHANNEL=nova, env refresh token
+    _bind_threads(monkeypatch, {"twitch_chatter": "foo", "twitch_nova": "Nova"})
     sends = []
     calls = _fake_transport(monkeypatch, _channel_aware_handler(sends))
 
     refused = tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_chatter"))
-    same = tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_silk"))
+    same = tools.twitch_send.func(message="hi", config=_thread_cfg("twitch_nova"))
 
     assert refused.startswith("[Error]")
-    assert same.startswith("Sent to #silk")  # bound to its own channel: env pair allowed
-    assert "#foo" in refused and "#silk" in refused and "credential record" in refused
+    assert same.startswith("Sent to #nova")  # bound to its own channel: env pair allowed
+    assert "#foo" in refused and "#nova" in refused and "credential record" in refused
     assert sends == [{"broadcaster_id": "999", "sender_id": "111", "message": "hi"}]
     assert not any(c["url"] == f"{HELIX}/users" and (c["params"] or {}).get("login") == "foo"
                    for c in calls)  # refused before any Helix traffic for the foreign channel

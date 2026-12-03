@@ -35,7 +35,7 @@ describe('platform (shared-channel) threads in the list', () => {
         shared: true,
         title_source: 'user',
       }),
-      backendRow({ thread_id: 'twitch_silk', title: 'twitch_silk', platform: 'twitch', shared: true }),
+      backendRow({ thread_id: 'twitch_nova', title: 'twitch_nova', platform: 'twitch', shared: true }),
     ]);
 
     const byId = new Map(threadsStore.threads.map((t) => [t.id, t]));
@@ -48,6 +48,6 @@ describe('platform (shared-channel) threads in the list', () => {
     });
     // A never-titled channel thread keeps the id the backend sent as its
     // title instead of collapsing to the "New Thread" placeholder.
-    expect(byId.get('twitch_silk')?.title).toBe('twitch_silk');
+    expect(byId.get('twitch_nova')?.title).toBe('twitch_nova');
   });
 });

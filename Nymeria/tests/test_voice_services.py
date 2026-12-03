@@ -306,14 +306,14 @@ def test_diarized_request_carries_paired_speaker_references_and_parses_segments(
         {
             "text": "hi chat hello",
             "segments": [
-                {"speaker": "Silk", "start": 0.4, "end": 1.9, "text": " hi chat "},
+                {"speaker": "Alice", "start": 0.4, "end": 1.9, "text": " hi chat "},
                 {"speaker": "A", "start": "2.5", "end": 3.0, "text": "hello"},
                 {"speaker": "B", "start": 4.0, "end": 4.2, "text": "   "},  # empty: dropped
                 {"speaker": " C ", "start": "soon", "text": "no time"},  # bad start: None
                 "not a segment",
             ],
         },
-        known_speakers=[voice.KnownSpeaker("Silk", b"RIFFsilk"), voice.KnownSpeaker("Bob", b"RIFFbob")],
+        known_speakers=[voice.KnownSpeaker("Alice", b"RIFFalice"), voice.KnownSpeaker("Bob", b"RIFFbob")],
     )
     req = fake_http[0]
     assert req["url"] == "http://x/v1/audio/transcriptions"
@@ -324,14 +324,14 @@ def test_diarized_request_carries_paired_speaker_references_and_parses_segments(
         "chunking_strategy": "auto",
         "language": "en",
         # Names and references pair by position; references are WAV data URLs.
-        "known_speaker_names[]": ["Silk", "Bob"],
+        "known_speaker_names[]": ["Alice", "Bob"],
         "known_speaker_references[]": [
-            "data:audio/wav;base64,UklGRnNpbGs=",
+            "data:audio/wav;base64,UklGRmFsaWNl",
             "data:audio/wav;base64,UklGRmJvYg==",
         ],
     }
     assert segments == [
-        voice.SpeechSegment("Silk", "hi chat", 0.4, 1.9),
+        voice.SpeechSegment("Alice", "hi chat", 0.4, 1.9),
         voice.SpeechSegment("A", "hello", 2.5, 3.0),
         voice.SpeechSegment("C", "no time", None, None),
     ]

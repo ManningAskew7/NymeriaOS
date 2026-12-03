@@ -1194,7 +1194,7 @@ def _tool_round_state() -> list:
 class TestQuietCompletion:
     """A silent stop AFTER completed tool work in the same turn is a
     legitimate ending, not the Gemini leaked-call fault (incident
-    2026-09-13, thread twitch_silk on gpt-6-astra: every tool-only pulse
+    2026-09-13, thread twitch_nova on gpt-6-astra: every tool-only pulse
     was retried twice and stamped with the first-person "no output or tool
     call from me" note, which was false: the turn had tool calls)."""
 

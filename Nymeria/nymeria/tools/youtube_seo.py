@@ -185,9 +185,9 @@ def youtube_seo_suggest(
 
     Args:
         seeds: One to 5 seed phrases, separated by commas or new lines
-            (e.g. "wardogs, war dogs game").
+            (e.g. "airwars, air wars game").
         expand_alphabet: Also query the FIRST seed followed by each letter
-            ("wardogs a" to "wardogs z") to surface long-tail phrases. Adds up
+            ("airwars a" to "airwars z") to surface long-tail phrases. Adds up
             to 26 requests; the 30-request budget still applies, and queries
             past it are reported as skipped.
         language: Interface language code, sent as hl (default "en").

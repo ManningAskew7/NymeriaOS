@@ -550,7 +550,7 @@ POST /twitch/chat-log
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"channel": "silk", "messages": [{"message_id": "…", "user_login": "alice", "display_name": "Alice", "user_id": "5", "text": "hi", "timestamp": "2026-09-06T05:48:00Z", "badges": ["subscriber"]}]}
+{"channel": "nova", "messages": [{"message_id": "…", "user_login": "alice", "display_name": "Alice", "user_id": "5", "text": "hi", "timestamp": "2026-09-06T05:48:00Z", "badges": ["subscriber"]}]}
 ```
 
 The Twitch bot's push: Twitch has no chat-history endpoint, so the API keeps
@@ -570,7 +570,7 @@ chunks a backlog to that).
 ```
 
 ```http
-GET /twitch/chat-log?channel=silk&login=alice&limit=50&hours=24
+GET /twitch/chat-log?channel=nova&login=alice&limit=50&hours=24
 Authorization: Bearer <token>
 ```
 
@@ -581,7 +581,7 @@ account's log is invisible. The agent-side view of the same data is the
 
 **Response:**
 ```json
-{"channel": "silk", "login": "alice", "hours": 24, "count": 1, "entries": [{"message_id": "…", "user_login": "alice", "display_name": "Alice", "user_id": "5", "text": "hi", "timestamp": "2026-09-06T05:48:00+00:00", "badges": ["subscriber"]}]}
+{"channel": "nova", "login": "alice", "hours": 24, "count": 1, "entries": [{"message_id": "…", "user_login": "alice", "display_name": "Alice", "user_id": "5", "text": "hi", "timestamp": "2026-09-06T05:48:00+00:00", "badges": ["subscriber"]}]}
 ```
 
 ---
