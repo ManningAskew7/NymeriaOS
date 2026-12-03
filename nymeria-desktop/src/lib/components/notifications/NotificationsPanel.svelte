@@ -487,7 +487,7 @@
     border-radius: var(--radius-sm);
   }
 
-  /* Inline config (e.g. chat_id 884213709) reads as data, so it's monospace
+  /* Inline config (e.g. chat_id 5551234567) reads as data, so it's monospace
      and muted, sitting on the same line as the name and type. */
   .entity-config {
     font-family: var(--font-mono);

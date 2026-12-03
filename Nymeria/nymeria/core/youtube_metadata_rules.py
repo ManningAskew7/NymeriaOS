@@ -222,7 +222,7 @@ def find_hashtags(text: str) -> list[str]:
     """Hashtags in ``text`` as YouTube links them (without the ``#``).
 
     A hashtag is ``#`` followed by letters, digits, or underscores and must
-    contain at least one letter, so ``#1`` (as in "#1 PILOT") is not one.
+    contain at least one letter, so ``#1`` (as in "#1 GUNNER") is not one.
     """
     found = []
     for match in _HASHTAG_RE.finditer(text or ""):
