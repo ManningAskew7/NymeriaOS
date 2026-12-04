@@ -3,6 +3,20 @@
   import { fly } from 'svelte/transition';
   import { TAB_FADE } from '$lib/utils/transitions';
   import { countChangedFields } from '$lib/utils/settingsDirty';
+  import {
+    MODEL_NAV_GROUP_LABEL,
+    MODEL_PAGES,
+    countModelChangesByPage,
+    isModelPage,
+    modelSectionFor,
+    normalizeGlobalSettingsTab,
+    type GlobalAgentField,
+    type GlobalAgentWireKey,
+    type GlobalModelField,
+    type GlobalModelWireKey,
+    type ModelPageId,
+  } from '$lib/utils/settingsLayout';
+  import { globalReasoningChoice } from '$lib/utils/reasoningEffort';
   import { applyChatBubblePreference, readChatBubblePreference } from '$lib/utils/chatBubbles';
   import { configStore } from '$lib/stores/config.svelte';
   import { defaultToolsStore } from '$lib/stores/defaultTools.svelte';
@@ -24,15 +38,6 @@
     ProviderRoute,
   } from '$lib/types';
   import { getThemeList, getThemePreviewColors } from '$lib/themes';
-  import { modelOptions } from '$lib/utils/modelOptions';
-  import { formatNumberField } from '$lib/utils/numberField';
-  import {
-    REASONING_EFFORT_LEVELS,
-    effortExceedsModelMax,
-    effortOptionDisabled,
-    reasoningEffortLabel,
-    supportedEffortSet,
-  } from '$lib/utils/reasoningEffort';
   import { modelsStore } from '$lib/stores/models.svelte';
   import { serverSettingsStore } from '$lib/stores/serverSettings.svelte';
   import { createBackendScopedValue } from '$lib/stores/backendScopedValue.svelte';
@@ -48,8 +53,11 @@
   import DreamPromptEditor from './DreamPromptEditor.svelte';
   import GlobalMemoryEditor from './GlobalMemoryEditor.svelte';
   import ProviderSetupWizard from './ProviderSetupWizard.svelte';
-  import ProviderSelect from './ProviderSelect.svelte';
-  import SegmentedTabs from './SegmentedTabs.svelte';
+  import GlobalAgentSettings from './GlobalAgentSettings.svelte';
+  import GlobalModelSettings from './GlobalModelSettings.svelte';
+  import SettingsField from './SettingsField.svelte';
+  import SettingsSection from './SettingsSection.svelte';
+  import SliderField from './SliderField.svelte';
   import { AccountTab, UsersTab } from '../account';
   import { backendProcessStore } from '$lib/stores/backendProcess.svelte';
   import { keepAvailableModelsLoaded, refreshAvailableModels } from '$lib/stores/availableModels.svelte';
@@ -67,8 +75,6 @@
   import {
     coerceProviderRoute,
     hasRouteChoice,
-    providerRouteLabel,
-    supportedRoutesForProvider,
   } from '$lib/utils/providerRoutes';
 
   interface Props {
@@ -120,10 +126,7 @@
   let llmFallbackSwitchMode = $state<'auto' | 'ask'>('auto');
   let llmFallbackPromptTimeoutSeconds = $state(180);
   let llmRefusalSwapMode = $state<'off' | 'ask' | 'auto'>('ask');
-  // LLM tab sub-view toggle: main provider / background model and fallback chain.
-  let llmSubView = $state<'main' | 'fallback'>('main');
   let llmTemperature = $state(1);
-  let showModelHelp = $state(false);
   // Advanced LLM settings
   let llmMaxTokens = $state<number | null>(null);
   let llmTopP = $state<number | null>(null);
@@ -139,7 +142,6 @@
   let llmContextLength = $state<number | null | undefined>(null);
   let llmOllamaNumCtx = $state<number | null | undefined>(null);
   let openaiApiMode = $state<OpenAIApiMode>('responses');
-  let showAdvancedLlm = $state(false);
   // Agent settings
   let contextManagement = $state<string>('auto_compact');
   let compactThreshold = $state(0.8);
@@ -530,14 +532,6 @@
     );
   }
 
-  // Model metadata (reactive lookup based on current model ID). Every
-  // provider's /models listing is merged into the store by the picker
-  // below, so this works beyond OpenRouter.
-  const currentModelMeta = $derived(modelsStore.getById(llmModel));
-  const currentEffortSet = $derived(
-    supportedEffortSet(currentModelMeta?.supported_reasoning_efforts)
-  );
-
   // Sync llmProvider from displayProvider.
   $effect(() => {
     const { provider } = fromDisplayProvider(displayProvider);
@@ -598,11 +592,14 @@
   });
 
   // UI state
-  type SettingsTab = 'connection' | 'appearance' | 'memory' | 'llm' | 'agent' | 'rag' | 'ragengine' | 'persona' | 'dream' | 'tools' | 'mcp' | 'credentials' | 'skills' | 'notifications' | 'voice' | 'proxy' | 'account' | 'users';
-  const adminServerTabs: SettingsTab[] = ['llm', 'agent', 'ragengine', 'persona', 'dream', 'voice', 'proxy', 'users'];
+  type SettingsTab = 'connection' | 'appearance' | 'memory' | ModelPageId | 'agent' | 'rag' | 'ragengine' | 'persona' | 'dream' | 'tools' | 'mcp' | 'credentials' | 'skills' | 'notifications' | 'voice' | 'proxy' | 'account' | 'users';
+  const adminServerTabs: SettingsTab[] = [
+    ...MODEL_PAGES.map((page) => page.id),
+    'agent', 'ragengine', 'persona', 'dream', 'voice', 'proxy', 'users',
+  ];
 
   function getInitialTab(): SettingsTab {
-    return (initialTab as SettingsTab) || 'connection';
+    return (normalizeGlobalSettingsTab(initialTab) as SettingsTab | undefined) ?? 'connection';
   }
 
   function isAdminServerTab(tab: SettingsTab): boolean {
@@ -633,8 +630,9 @@
   // body hides.
   let footerVisible = $derived(
     (activeTab === 'connection' && showConnectionAdvanced) ||
-    (activeTab === 'llm' && isAdmin) ||
+    (isModelPage(activeTab) && isAdmin) ||
     (activeTab === 'agent' && isAdmin) ||
+    (activeTab === 'memory' && isAdmin) ||
     activeTab === 'rag' ||
     (activeTab === 'ragengine' && isAdmin) ||
     (activeTab === 'persona' && isAdmin) ||
@@ -678,8 +676,12 @@
   // Per-tab form snapshots. Baselines capture the same records right after
   // load and after each successful save, so a field is dirty iff it differs
   // from the last loaded/saved state.
-  function llmTabValues(): Record<string, unknown> {
+  // The four Model pages share one save group. Which page owns which field
+  // lives in utils/settingsLayout.ts; these Record types fail the type check
+  // if a field is added here without a page there (or the reverse).
+  function modelGroupValues(): Record<GlobalModelField, unknown> {
     return {
+      // Model page
       displayProvider,
       // Snapshot the same coercion the route $effect applies, so the
       // post-load coercion never reads as a phantom unsaved change.
@@ -687,47 +689,54 @@
         ? coerceProviderRoute(llmProvider, providerCatalog, llmProviderRoute)
         : null,
       llmModel,
-      llmBackgroundModel,
-      llmBackgroundBaseUrl,
-      llmFallbackModels,
-      llmFallbackHoldSeconds,
-      llmFallbackSwitchMode,
-      llmFallbackPromptTimeoutSeconds,
-      llmRefusalSwapMode,
+      // One select drives both the effort and the thinking flag.
+      llmReasoningEffort: globalReasoningChoice(llmExtendedThinking, llmReasoningEffort),
+      llmContextLength,
+      llmOllamaNumCtx,
+      llmBaseUrl,
+      openaiApiMode,
+      // Generation page
+      llmUseModelDefaults,
       llmTemperature,
-      llmMaxTokens,
       llmTopP,
       llmTopK,
       llmFrequencyPenalty,
       llmPresencePenalty,
-      llmReasoningEffort,
-      llmExtendedThinking,
-      dynamicToolBinding,
-      sequentialToolExecution,
-      llmUseModelDefaults,
-      llmBaseUrl,
-      llmContextLength,
-      llmOllamaNumCtx,
-      openaiApiMode,
-    };
-  }
-
-  function agentTabValues(): Record<string, unknown> {
-    return {
+      // Context page
+      llmMaxTokens,
       contextManagement,
-      compactThreshold,
       compactThresholdMode,
+      compactThreshold,
       compactThresholdTokens,
+      slidingWindowCycles,
       compactProactiveEnabled,
       compactProactiveIdleSeconds,
       compactProactiveMinPct,
-      slidingWindowCycles,
-      memoryCharLimit,
-      logLevel,
+      // Other models page
+      llmFallbackModels,
+      llmFallbackHoldSeconds,
+      llmFallbackSwitchMode,
+      llmRefusalSwapMode,
+      llmFallbackPromptTimeoutSeconds,
+      llmBackgroundModel,
+      llmBackgroundBaseUrl,
+    };
+  }
+
+  function agentGroupValues(): Record<GlobalAgentField, unknown> {
+    return {
+      dynamicToolBinding,
+      sequentialToolExecution,
       watchdogEnabled,
       watchdogIntervalMinutes,
       todoStalenessMinutes,
+      logLevel,
     };
+  }
+
+  // Server-wide limit shown on the Global Memory page (admins only).
+  function memoryTabValues(): Record<string, unknown> {
+    return { memoryCharLimit };
   }
 
   function dreamTabValues(): Record<string, unknown> {
@@ -780,25 +789,30 @@
     };
   }
 
-  function valuesForTab(tab: SettingsTab): Record<string, unknown> | null {
-    switch (tab) {
-      case 'llm': return llmTabValues();
-      case 'agent': return agentTabValues();
+  // A save group is the set of fields one footer Save commits. The four
+  // Model pages are one group; every other tab with a form is its own.
+  type SaveGroup = 'model' | 'agent' | 'memory' | 'dream' | 'voice' | 'ragengine' | 'rag';
+
+  function valuesForGroup(group: SaveGroup): Record<string, unknown> {
+    switch (group) {
+      case 'model': return modelGroupValues();
+      case 'agent': return agentGroupValues();
+      case 'memory': return memoryTabValues();
       case 'dream': return dreamTabValues();
       case 'voice': return voiceTabValues();
       case 'ragengine': return ragEngineTabValues();
       case 'rag': return ragUserTabValues();
-      default: return null;
     }
   }
 
-  let baselines = $state<Partial<Record<SettingsTab, Record<string, unknown>>>>({});
+  let baselines = $state<Partial<Record<SaveGroup, Record<string, unknown>>>>({});
 
   function snapshotServerBaselines() {
     baselines = {
       ...baselines,
-      llm: llmTabValues(),
-      agent: agentTabValues(),
+      model: modelGroupValues(),
+      agent: agentGroupValues(),
+      memory: memoryTabValues(),
       dream: dreamTabValues(),
       voice: voiceTabValues(),
       ragengine: ragEngineTabValues(),
@@ -811,8 +825,10 @@
         { apiUrl, apiKey },
         { apiUrl: configStore.apiUrl, apiKey: configStore.apiKey }
       ),
-      llm: countChangedFields(llmTabValues(), baselines.llm),
-      agent: countChangedFields(agentTabValues(), baselines.agent),
+      // Per page, so the nav badge lands on the page that holds the edit.
+      ...countModelChangesByPage(modelGroupValues(), baselines.model),
+      agent: countChangedFields(agentGroupValues(), baselines.agent),
+      memory: countChangedFields(memoryTabValues(), baselines.memory),
       rag: countChangedFields(ragUserTabValues(), baselines.rag),
       ragengine: countChangedFields(ragEngineTabValues(), baselines.ragengine),
       dream: countChangedFields(dreamTabValues(), baselines.dream) + dreamPromptDirtyCount,
@@ -823,6 +839,15 @@
     };
     return counts;
   });
+
+  // The Model pages save together, so the footer counts the whole group
+  // while each nav badge counts its own page.
+  const modelDirtyCount = $derived(
+    MODEL_PAGES.reduce((sum, page) => sum + (dirtyByTab[page.id] ?? 0), 0)
+  );
+  const activeDirtyCount = $derived(
+    isModelPage(activeTab) ? modelDirtyCount : (dirtyByTab[activeTab] ?? 0)
+  );
 
   // Close guard for the host (Sidebar): any unsaved edits anywhere?
   export function hasUnsavedChanges(): boolean {
@@ -874,10 +899,20 @@
       ],
     },
     {
+      // The same pages, in the same order, as the per-thread Model group.
+      label: MODEL_NAV_GROUP_LABEL,
+      adminOnly: true,
+      entries: MODEL_PAGES.map((page) => ({
+        tab: page.id,
+        label: page.label,
+        icon: page.icon,
+        needsServer: true,
+      })),
+    },
+    {
       label: 'Server',
       adminOnly: true,
       entries: [
-        { tab: 'llm', label: 'Model', icon: 'terminal', needsServer: true },
         { tab: 'agent', label: 'Agent', icon: 'cog', needsServer: true },
         { tab: 'persona', label: 'System Prompt', icon: 'fileText', needsServer: true },
         { tab: 'dream', label: 'Dreaming', icon: 'clock', needsServer: true },
@@ -1046,14 +1081,6 @@
     return hasRouteChoice(provider, providerCatalog);
   }
 
-  function showOpenAiApiMode(provider: string = llmProvider): boolean {
-    if (!provider || provider === 'anthropic' || provider === 'bedrock') return false;
-    if (hasRouteChoice(provider, providerCatalog)) {
-      return coerceProviderRoute(provider, providerCatalog, llmProviderRoute) === 'openai_compat';
-    }
-    return provider !== 'google' && provider !== 'ollama';
-  }
-
   async function handleSaveConnection() {
     connectionSaving = true;
     try {
@@ -1165,11 +1192,14 @@
     original: number | null | undefined
   ): number | null | undefined => value == null ? (original != null ? null : undefined) : value;
 
-  // Scoped per-tab server-settings payloads: each footer Save PATCHes only
-  // its own tab's fields, so tabs cannot clobber each other's unsaved edits.
-  function serverUpdateFor(tab: SettingsTab): ServerSettingsUpdate | null {
-    switch (tab) {
-      case 'llm': {
+  // Scoped per-group server-settings payloads: each footer Save PATCHes only
+  // its own group's fields, so groups cannot clobber each other's unsaved
+  // edits. The Model and Agent payloads are type-checked against their
+  // snapshot's fields (GLOBAL_SETTINGS_WIRE_KEYS); keep the others in step
+  // with their *TabValues() snapshot by hand.
+  function serverUpdateFor(group: SaveGroup): ServerSettingsUpdate | null {
+    switch (group) {
+      case 'model': {
         const { provider: actualProvider, clearBaseUrl } = fromDisplayProvider(displayProvider);
         const effectiveBaseUrl = clearBaseUrl
           ? ''
@@ -1194,18 +1224,12 @@
           llm_presence_penalty: llmPresencePenalty,
           llm_reasoning_effort: llmReasoningEffort,
           llm_extended_thinking: llmExtendedThinking,
-          dynamic_tool_binding: dynamicToolBinding,
-          sequential_tool_execution: sequentialToolExecution,
           llm_use_model_defaults: llmUseModelDefaults,
           llm_base_url: effectiveBaseUrl,
           llm_context_length: optionalNumberUpdate(llmContextLength, serverSettings?.llm_context_length),
           llm_ollama_num_ctx: optionalNumberUpdate(llmOllamaNumCtx, serverSettings?.llm_ollama_num_ctx),
           llm_provider_route: showProviderRouteSelect(actualProvider) ? llmProviderRoute : null,
           openai_api_mode: openaiApiMode,
-        };
-      }
-      case 'agent':
-        return {
           context_management: contextManagement,
           compact_threshold: compactThreshold,
           compact_threshold_mode: compactThresholdMode,
@@ -1214,12 +1238,19 @@
           compact_proactive_idle_seconds: compactProactiveIdleSeconds,
           compact_proactive_min_pct: compactProactiveMinPct,
           sliding_window_cycles: slidingWindowCycles,
-          memory_char_limit: memoryCharLimit,
+        } satisfies Record<GlobalModelWireKey | 'llm_extended_thinking', unknown>;
+      }
+      case 'agent':
+        return {
+          dynamic_tool_binding: dynamicToolBinding,
+          sequential_tool_execution: sequentialToolExecution,
           log_level: logLevel,
           watchdog_enabled: watchdogEnabled,
           watchdog_interval_minutes: watchdogIntervalMinutes,
           todo_staleness_minutes: todoStalenessMinutes,
-        };
+        } satisfies Record<GlobalAgentWireKey, unknown>;
+      case 'memory':
+        return { memory_char_limit: memoryCharLimit };
       case 'dream':
         // Empty model string clears the override
         return {
@@ -1258,8 +1289,8 @@
     }
   }
 
-  async function saveServerTab(tab: SettingsTab): Promise<boolean> {
-    // The tab is sent whole, so it must have been seeded from THIS backend:
+  async function saveServerGroup(group: SaveGroup): Promise<boolean> {
+    // The group is sent whole, so it must have been seeded from THIS backend:
     // after a switch whose reload failed, the form still holds the previous
     // backend's values (#242).
     if (!serverSettings) {
@@ -1267,7 +1298,7 @@
       testMessage = 'Settings have not loaded from this backend yet. Reopen Settings to retry.';
       return false;
     }
-    const update = serverUpdateFor(tab);
+    const update = serverUpdateFor(group);
     if (!update) return false;
     savingSettings = true;
     testMessage = '';
@@ -1277,11 +1308,10 @@
       testMessage = result.restart_required
         ? 'Settings saved! Restart the server for changes to take effect.'
         : 'Settings saved and applied!';
-      const snapshot = valuesForTab(tab);
-      if (snapshot) baselines = { ...baselines, [tab]: snapshot };
+      baselines = { ...baselines, [group]: valuesForGroup(group) };
       serverSettingsStore.refresh();
       // The backend lists models by its saved provider config.
-      if (tab === 'llm') refreshAvailableModels();
+      if (group === 'model') refreshAvailableModels();
       return true;
     } catch (e) {
       testStatus = 'error';
@@ -1296,7 +1326,7 @@
   // PATCH) and any edited dream prompts (the editor's own API) in one action.
   async function handleSaveDreamTab() {
     if (countChangedFields(dreamTabValues(), baselines.dream) > 0) {
-      const ok = await saveServerTab('dream');
+      const ok = await saveServerGroup('dream');
       if (!ok) return;
     }
     if (dreamPromptDirtyCount > 0) {
@@ -1799,730 +1829,71 @@
     </div>
   {/if}
 
-  <!-- Provider Tab -->
-  {#if activeTab === 'llm' && isAdmin}
-    <div class="tab-content">
+  <!-- Model pages (Model, Context, Other models, Generation): the same four
+       pages, in the same order, as the per-thread Model group
+       (utils/settingsLayout.ts). One Save commits all four. -->
+  {#if isModelPage(activeTab) && isAdmin}
+    <div class="tab-content tab-content-sectioned">
       {#if loadingSettings}
         <p class="loading"><InlineLoader text="Loading model settings…" /></p>
       {:else}
-        <div class="llm-subview-toggle">
-          <SegmentedTabs
-            ariaLabel="Provider configuration view"
-            tabs={[
-              { id: 'main', label: 'Main' },
-              { id: 'fallback', label: 'Background & fallback' },
-            ]}
-            active={llmSubView}
-            onSelect={(id) => (llmSubView = id as 'main' | 'fallback')}
-            fill
-          />
-        </div>
-
-        {#if llmSubView === 'main'}
-        <div class="provider-setup-callout">
-          <div>
-            <span class="group-label section-label">Provider Setup</span>
-            <p class="hint">Test and save a direct provider key or configure a backend to use an existing CLIProxy OAuth endpoint.</p>
-          </div>
-          <Button variant="secondary" onclick={() => (showProviderSetupWizard = true)}>
-            <Icon name="settings" size={14} />
-            Open Wizard
-          </Button>
-        </div>
-
-        <div class="field">
-          <label for="llm-provider">Provider</label>
-          <ProviderSelect
-            id="llm-provider"
-            bind:value={displayProvider}
-            groups={settingsProviderGroups}
-          />
-          <p class="hint">
-            {#if displayProvider === 'anthropic_proxy'}
-              Routes through CLIProxy using your Claude subscription
-            {:else if displayProvider === 'anthropic_direct'}
-              Direct Anthropic API. Pay-per-token (requires ANTHROPIC_API_KEY)
-            {:else if displayProvider === 'local_openai'}
-              Local OpenAI-compatible server (e.g. llama.cpp llama-server, LM Studio). Edit the API Base URL under Advanced Settings.
-            {:else if displayProvider === 'openai_custom'}
-              OpenAI-compatible endpoint such as CLIProxy Codex OAuth. Edit the API Base URL under Advanced Settings.
-            {:else}
-              LLM provider. Save credentials in Connections or set the provider key in the server environment.
-            {/if}
-          </p>
-        </div>
-
-        {#if showProviderRouteSelect()}
-          <div class="field">
-            <label for="llm-provider-route">Provider Route</label>
-            <select id="llm-provider-route" bind:value={llmProviderRoute}>
-              {#each supportedRoutesForProvider(llmProvider, providerCatalog) as route}
-                <option value={route}>{providerRouteLabel(route)}</option>
-              {/each}
-            </select>
-            <p class="hint">
-              {#if llmProviderRoute === 'openai_compat'}
-                Uses the provider's OpenAI-compatible API surface.
-              {:else}
-                Uses the dedicated LangChain provider package when available.
-              {/if}
-            </p>
-          </div>
-        {/if}
-
-        <div class="field">
-          <label for="llm-model">Model</label>
-          {#if availableModelsState.models.length > 0}
-            <select id="llm-model" bind:value={llmModel}>
-              {#each availableModelsState.models as model}
-                <option value={model.id}>{model.name || model.id}</option>
-              {/each}
-            </select>
-            <p class="hint">{availableModelsState.models.length} models available</p>
-          {:else if availableModelsState.loading}
-            <select id="llm-model" disabled>
-              <option>Loading models…</option>
-            </select>
-            <p class="hint">Fetching available models…</p>
-          {:else}
-            <select id="llm-model" bind:value={llmModel}>
-              {#if (modelOptions[llmProvider] ?? []).length > 0}
-                {#each modelOptions[llmProvider] ?? [] as model}
-                  <option value={model.value}>{model.label}</option>
-                {/each}
-              {:else}
-                <option value={llmModel}>{llmModel || 'Type a model ID below'}</option>
-              {/if}
-            </select>
-          {/if}
-          <div class="model-custom-row">
-            <input
-              type="text"
-              bind:value={llmModel}
-              placeholder={
-                displayProvider === 'local_openai' ? 'Local model alias (e.g. local-llm)' :
-                llmProvider === 'openrouter' ? 'e.g. meta-llama/llama-4-scout' :
-                'Custom model ID'
-              }
-              class="model-custom"
-            />
-            <button
-              type="button"
-              class="info-btn"
-              data-tooltip="How to use a custom model"
-              aria-label="How to use a custom model"
-              onclick={() => showModelHelp = !showModelHelp}
-            >
-              <Icon name="info" size={14} />
-            </button>
-          </div>
-          <p class="hint">
-            {#if displayProvider === 'local_openai'}
-              Enter the model alias your local server reports (the <code>--alias</code> flag value, or the model file basename)
-            {:else if llmProvider === 'openrouter'}
-              Use the dropdown or paste a model ID from <a href="https://openrouter.ai/models" target="_blank" rel="noopener">openrouter.ai/models</a>
-            {:else if llmProvider === 'openai'}
-              Use the live model list when available, or enter an OpenAI model name
-            {:else}
-              Use the live model list when available, or enter an exact model ID
-            {/if}
-          </p>
-          {#if showModelHelp}
-            <div class="model-help-box">
-              <strong>Using a custom model</strong>
-              {#if llmProvider === 'openrouter'}
-                <ol>
-                  <li>Go to <a href="https://openrouter.ai/models" target="_blank" rel="noopener">openrouter.ai/models</a></li>
-                  <li>Find the model you want and open its page</li>
-                  <li>Copy the model ID (e.g. <code>meta-llama/llama-4-scout</code>)</li>
-                  <li>Paste it into the text field above</li>
-                </ol>
-                <p>The model ID is shown at the top of every model page on OpenRouter, in the format <code>provider/model-name</code>.</p>
-              {:else}
-                <ol>
-                  <li>Find the model name in your provider's documentation</li>
-                  <li>Enter the exact model identifier in the text field above</li>
-                </ol>
-              {/if}
-            </div>
-          {/if}
-          {#if currentModelMeta}
-            <div class="model-meta-hint">
-              <span class="meta-name">{currentModelMeta.name}</span>
-              <span class="meta-details">
-                {modelsStore.formatContext(currentModelMeta.context_length)} ctx
-                {#if currentModelMeta.pricing_prompt != null}
-                  &middot; In: {modelsStore.formatPrice(currentModelMeta.pricing_prompt)}
-                {/if}
-                {#if currentModelMeta.pricing_completion != null}
-                  &middot; Out: {modelsStore.formatPrice(currentModelMeta.pricing_completion)}
-                {/if}
-                {#if currentModelMeta.input_modalities.includes('image')}
-                  &middot; Vision
-                {/if}
-                {#if currentModelMeta.supported_parameters.includes('reasoning')}
-                  &middot; Reasoning
-                {/if}
-              </span>
-            </div>
-          {/if}
-        </div>
-
-        <div class="field">
-          <label class="toggle-label" for="llm-use-model-defaults">
-            <input type="checkbox" id="llm-use-model-defaults" bind:checked={llmUseModelDefaults} />
-            Use model defaults
-          </label>
-          <p class="hint">
-            Let the provider apply model-specific optimal defaults for temperature, top_p, and frequency penalty
-            {#if llmUseModelDefaults && currentModelMeta}
-              {#if currentModelMeta.default_temperature != null}
-                &mdash; temp: {currentModelMeta.default_temperature}
-              {/if}
-              {#if currentModelMeta.default_top_p != null}
-                , top_p: {currentModelMeta.default_top_p}
-              {/if}
-            {/if}
-          </p>
-        </div>
-
-        <div class="field" class:field-disabled={llmUseModelDefaults}>
-          <label for="llm-temperature">Temperature: {llmTemperature}</label>
-          <input
-            id="llm-temperature"
-            type="range"
-            min="0"
-            max="2"
-            step="0.1"
-            bind:value={llmTemperature}
-            disabled={llmUseModelDefaults}
-          />
-          <p class="hint">0 = deterministic, 2 = creative</p>
-        </div>
-
-        <div class="field">
-          <label class="toggle-label" for="llm-extended-thinking">
-            <input type="checkbox" id="llm-extended-thinking" bind:checked={llmExtendedThinking} />
-            Enable Reasoning
-          </label>
-          <p class="hint">Enable/disable thinking tokens for compatible models</p>
-        </div>
-
-        {#if showOpenAiApiMode()}
-          <div class="field">
-            <label for="openai-api-mode">API Mode</label>
-            <select id="openai-api-mode" bind:value={openaiApiMode}>
-              <option value="responses">Responses API</option>
-              <option value="chat_completions">Chat Completions (not recommended if thinking is enabled)</option>
-            </select>
-            <p class="hint">Responses API is the default path for OpenAI reasoning models, CLIProxy Codex OAuth, and OpenRouter beta.</p>
-          </div>
-        {/if}
-
-        <!-- Advanced Settings Collapsible -->
-        <div class="advanced-section">
-          <button
-            class="advanced-toggle"
-            onclick={() => (showAdvancedLlm = !showAdvancedLlm)}
-          >
-            <span class="toggle-icon">{showAdvancedLlm ? '▼' : '▶'}</span>
-            Advanced Settings
-          </button>
-
-          {#if showAdvancedLlm}
-            <div class="advanced-content">
-              <div class="field">
-                <label for="llm-max-tokens">Max Tokens (optional)</label>
-                <input
-                  id="llm-max-tokens"
-                  type="number"
-                  min="1"
-                  max="32000"
-                  placeholder="Default (model limit)"
-                  bind:value={llmMaxTokens}
-                />
-                <p class="hint">Maximum output tokens (1-32000)</p>
-              </div>
-
-              <div class="field" class:field-disabled={llmUseModelDefaults}>
-                <label for="llm-top-p">Top P: {llmTopP !== null ? llmTopP.toFixed(2) : 'Default'}</label>
-                <div class="slider-with-clear">
-                  <input
-                    id="llm-top-p"
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={llmTopP ?? 1}
-                    oninput={(e) => (llmTopP = parseFloat(e.currentTarget.value))}
-                    disabled={llmUseModelDefaults}
-                  />
-                  <button class="clear-btn" onclick={() => (llmTopP = null)} data-tooltip="Reset to default" aria-label="Reset to default" disabled={llmUseModelDefaults}>×</button>
-                </div>
-                <p class="hint">
-                  Nucleus sampling threshold (0-1)
-                  {#if llmUseModelDefaults && currentModelMeta?.default_top_p != null}
-                    &mdash; Model default: {currentModelMeta.default_top_p}
-                  {/if}
-                </p>
-              </div>
-
-              <div class="field">
-                <label for="llm-top-k">Top K (optional)</label>
-                <input
-                  id="llm-top-k"
-                  type="number"
-                  min="1"
-                  max="100"
-                  placeholder="Default"
-                  bind:value={llmTopK}
-                />
-                <p class="hint">Top-k sampling (1-100)</p>
-              </div>
-
-              <div class="field" class:field-disabled={llmUseModelDefaults}>
-                <label for="llm-freq-penalty">Frequency Penalty: {llmFrequencyPenalty !== null ? llmFrequencyPenalty.toFixed(1) : 'Default'}</label>
-                <div class="slider-with-clear">
-                  <input
-                    id="llm-freq-penalty"
-                    type="range"
-                    min="-2"
-                    max="2"
-                    step="0.1"
-                    value={llmFrequencyPenalty ?? 0}
-                    oninput={(e) => (llmFrequencyPenalty = parseFloat(e.currentTarget.value))}
-                    disabled={llmUseModelDefaults}
-                  />
-                  <button class="clear-btn" onclick={() => (llmFrequencyPenalty = null)} data-tooltip="Reset to default" aria-label="Reset to default" disabled={llmUseModelDefaults}>×</button>
-                </div>
-                <p class="hint">
-                  Reduce repetition of token sequences (-2 to 2)
-                  {#if llmUseModelDefaults && currentModelMeta?.default_frequency_penalty != null}
-                    &mdash; Model default: {currentModelMeta.default_frequency_penalty}
-                  {/if}
-                </p>
-              </div>
-
-              <div class="field" class:field-disabled={llmUseModelDefaults}>
-                <label for="llm-pres-penalty">Presence Penalty: {llmPresencePenalty !== null ? llmPresencePenalty.toFixed(1) : 'Default'}</label>
-                <div class="slider-with-clear">
-                  <input
-                    id="llm-pres-penalty"
-                    type="range"
-                    min="-2"
-                    max="2"
-                    step="0.1"
-                    value={llmPresencePenalty ?? 0}
-                    oninput={(e) => (llmPresencePenalty = parseFloat(e.currentTarget.value))}
-                    disabled={llmUseModelDefaults}
-                  />
-                  <button class="clear-btn" onclick={() => (llmPresencePenalty = null)} data-tooltip="Reset to default" aria-label="Reset to default" disabled={llmUseModelDefaults}>×</button>
-                </div>
-                <p class="hint">Encourage new topics (-2 to 2)</p>
-              </div>
-
-              <div class="field">
-                <label for="llm-reasoning">Reasoning Effort</label>
-                <select id="llm-reasoning" bind:value={llmReasoningEffort}>
-                  <option value={null}>Default</option>
-                  {#each REASONING_EFFORT_LEVELS as level (level)}
-                    {@const unsupported = effortOptionDisabled(level, currentEffortSet, llmReasoningEffort)}
-                    <option value={level} disabled={unsupported}>
-                      {reasoningEffortLabel(level)}{unsupported ? ' (not supported)' : ''}
-                    </option>
-                  {/each}
-                </select>
-                {#if effortExceedsModelMax(llmReasoningEffort, currentModelMeta?.max_reasoning_effort)}
-                  <div class="effort-clamp-note">
-                    This model supports up to {reasoningEffortLabel(currentModelMeta?.max_reasoning_effort ?? '')}. Higher settings are reduced automatically.
-                  </div>
-                {/if}
-                <p class="hint">For reasoning models (o1, Claude with thinking). Off disables thinking where the model allows it.</p>
-              </div>
-
-              <div class="field">
-                <label for="llm-base-url">API Base URL (optional)</label>
-                <input
-                  id="llm-base-url"
-                  type="text"
-                  placeholder={displayProvider === 'openai_custom' ? DEFAULT_OPENAI_CLIPROXY_BASE_URL : "Default (provider's standard URL)"}
-                  bind:value={llmBaseUrl}
-                />
-                <p class="hint">
-                  Override the API endpoint (e.g., <code>http://cli-proxy-api-latest:8317/v1</code> for OpenAI/Codex CLIProxy).
-                  Leave empty to use the provider's default URL.
-                </p>
-              </div>
-
-              <div class="field">
-                <label for="llm-context-length">Context Window Tokens</label>
-                <input
-                  id="llm-context-length"
-                  type="number"
-                  min="1000"
-                  max="2000000"
-                  step="1"
-                  bind:value={llmContextLength}
-                  placeholder="Auto-detect"
-                />
-                <p class="hint">Manual context window override for local servers or proxies that do not report it.</p>
-              </div>
-
-              <div class="field">
-                <label for="llm-ollama-num-ctx">Ollama num_ctx</label>
-                <input
-                  id="llm-ollama-num-ctx"
-                  type="number"
-                  min="1000"
-                  max="2000000"
-                  step="1"
-                  bind:value={llmOllamaNumCtx}
-                  placeholder="Auto-detect"
-                />
-                <p class="hint">Passed to Ollama as options.num_ctx. Leave empty unless you need a VRAM cap.</p>
-              </div>
-
-              <div class="field">
-                <label class="toggle-label" for="dynamic-tool-binding">
-                  <input type="checkbox" id="dynamic-tool-binding" bind:checked={dynamicToolBinding} />
-                  Dynamic tool binding
-                </label>
-                <p class="hint">
-                  Default. Resolves tools per-step in the model node instead of
-                  rebuilding the graph when tools are enabled mid-turn. Newly
-                  created or installed tools are resolved from the live registry
-                  before dispatch. Uncheck to force the legacy
-                  <code>tool_reload_resume</code> rebuild path for the whole
-                  installation.
-                </p>
-              </div>
-
-              <div class="field">
-                <label class="toggle-label" for="sequential-tool-execution">
-                  <input type="checkbox" id="sequential-tool-execution" bind:checked={sequentialToolExecution} />
-                  Sequential tool execution
-                </label>
-                <p class="hint">
-                  Run each turn's tool calls one at a time, in the order the model
-                  emitted them, instead of concurrently. Off by default. Slower for
-                  independent calls, but avoids parallel-execution races. Threads can
-                  override this in their Behavior settings.
-                </p>
-              </div>
-
-            </div>
-          {/if}
-        </div>
-        {/if}
-
-        {#if llmSubView === 'fallback'}
-        <p class="hint">
-          Optional models besides the main one: a background model for utility
-          work, and a fallback chain for when the main model fails. Each value
-          may be a model id, or <code>provider:model</code> to use a different
-          provider with its own credentials.
-        </p>
-
-        <div class="field">
-          <label for="llm-background-model">Background model</label>
-          <input
-            id="llm-background-model"
-            type="text"
-            bind:value={llmBackgroundModel}
-            placeholder="blank = off (e.g. claude-haiku-4-5 or ollama:qwen3:8b)"
-          />
-          <p class="hint">
-            Optional. A cheap or local model for utility work (extraction,
-            attachment reading, thread titles, workflow LLM steps) and
-            background sub-agents. Leave blank to turn those features off;
-            nothing else changes. Also settable from chat with
-            <code>/background set &lt;model&gt;</code>, and offered as a
-            quick pick on each thread's Model tab.
-          </p>
-        </div>
-
-        <div class="field">
-          <label for="llm-background-base-url">Background base URL (optional)</label>
-          <input
-            id="llm-background-base-url"
-            type="text"
-            bind:value={llmBackgroundBaseUrl}
-            placeholder="blank = inherit provider base URL; e.g. http://host.docker.internal:1234/v1"
-          />
-          <p class="hint">
-            Point the background model at a local server or CLIProxy
-            independently of the main provider. Blank inherits the resolved
-            provider's base URL.
-          </p>
-        </div>
-
-        <div class="field">
-          <h3 class="section-heading">Fallback chain</h3>
-          <p class="hint">
-            Tried in order when the primary model exhausts its retries. One
-            entry per line or comma-separated; entries may be
-            <code>provider:model</code>.
-          </p>
-          <textarea
-            id="llm-fallback-models"
-            rows="3"
-            bind:value={llmFallbackModels}
-            placeholder="anthropic:claude-haiku-4-5-20251001, openai:gpt-4o-mini"
-          ></textarea>
-        </div>
-
-        <div class="field">
-          <label for="llm-fallback-hold">Fallback hold (seconds)</label>
-          <input
-            id="llm-fallback-hold"
-            type="number"
-            min="0"
-            max="604800"
-            bind:value={llmFallbackHoldSeconds}
-          />
-          <p class="hint">
-            How long an activated fallback stays pinned to a thread after the
-            primary recovers. 0 disables the timed hold.
-          </p>
-        </div>
-
-        <div class="field">
-          <h3 class="section-heading">Model-switch consent</h3>
-          <p class="hint">
-            Whether a model switch asks first. When a watched interactive turn
-            hits a failing or refusing model, an in-chat card offers the swap;
-            an unanswered card auto-swaps when the prompt times out.
-            Autonomous and bot turns always swap silently.
-          </p>
-        </div>
-
-        <div class="field">
-          <label for="llm-fallback-switch-mode">Error fallback (provider failures)</label>
-          <select id="llm-fallback-switch-mode" bind:value={llmFallbackSwitchMode}>
-            <option value="auto">Swap silently (default)</option>
-            <option value="ask">Ask first</option>
-          </select>
-          <p class="hint">
-            Applies when the primary model exhausts its retries and the
-            fallback chain takes over.
-          </p>
-        </div>
-
-        <div class="field">
-          <label for="llm-refusal-swap-mode">Refusal swap (safety classifier refusals)</label>
-          <select id="llm-refusal-swap-mode" bind:value={llmRefusalSwapMode}>
-            <option value="ask">Ask first (default)</option>
-            <option value="auto">Swap silently</option>
-            <option value="off">Off (rewind and explain instead)</option>
-          </select>
-          <p class="hint">
-            A refusal is not a provider error: the model returned a clean
-            response with no content because its safety classifier flagged the
-            request, often a false positive. Swapping retries the turn on the
-            fallback model; off keeps the rewind-and-rephrase recovery.
-          </p>
-        </div>
-
-        <div class="field">
-          <label for="llm-fallback-prompt-timeout">Consent prompt timeout (seconds)</label>
-          <input
-            id="llm-fallback-prompt-timeout"
-            type="number"
-            min="10"
-            max="600"
-            bind:value={llmFallbackPromptTimeoutSeconds}
-          />
-          <p class="hint">
-            How long the in-chat card waits for an answer before auto-swapping.
-          </p>
-        </div>
-        {/if}
+        <GlobalModelSettings
+          section={modelSectionFor(activeTab)}
+          bind:displayProvider
+          bind:llmProviderRoute
+          bind:llmModel
+          bind:llmExtendedThinking
+          bind:llmReasoningEffort
+          bind:llmContextLength
+          bind:llmOllamaNumCtx
+          bind:llmBaseUrl
+          bind:openaiApiMode
+          bind:llmBackgroundModel
+          bind:llmBackgroundBaseUrl
+          bind:llmMaxTokens
+          bind:llmUseModelDefaults
+          bind:llmTemperature
+          bind:llmTopP
+          bind:llmTopK
+          bind:llmFrequencyPenalty
+          bind:llmPresencePenalty
+          bind:contextManagement
+          bind:compactThresholdMode
+          bind:compactThreshold
+          bind:compactThresholdTokens
+          bind:slidingWindowCycles
+          bind:compactProactiveEnabled
+          bind:compactProactiveIdleSeconds
+          bind:compactProactiveMinPct
+          bind:llmFallbackModels
+          bind:llmFallbackHoldSeconds
+          bind:llmFallbackSwitchMode
+          bind:llmRefusalSwapMode
+          bind:llmFallbackPromptTimeoutSeconds
+          {llmProvider}
+          {providerCatalog}
+          providerGroups={settingsProviderGroups}
+          availableModels={availableModelsState}
+          onOpenWizard={() => (showProviderSetupWizard = true)}
+        />
       {/if}
     </div>
   {/if}
 
   <!-- Agent Tab -->
   {#if activeTab === 'agent' && isAdmin}
-    <div class="tab-content">
+    <div class="tab-content tab-content-sectioned">
       {#if loadingSettings}
         <p class="loading"><InlineLoader text="Loading agent settings…" /></p>
       {:else}
-        <div class="field">
-          <label for="context-management">Context Management</label>
-          <select id="context-management" bind:value={contextManagement}>
-            <option value="auto_compact">Auto-Compact (default)</option>
-            <option value="sliding_window">Sliding Window</option>
-            <option value="none">None</option>
-          </select>
-          <p class="hint">
-            {#if contextManagement === 'auto_compact'}
-              Automatically summarizes old messages when context gets large
-            {:else if contextManagement === 'sliding_window'}
-              Keeps only the N most recent conversation cycles
-            {:else}
-              No context management. Conversation history grows unbounded
-            {/if}
-          </p>
-        </div>
-
-        {#if contextManagement === 'auto_compact'}
-          <div class="field">
-            <label for="compact-threshold-mode">Auto-Compact Trigger</label>
-            <select id="compact-threshold-mode" bind:value={compactThresholdMode}>
-              <option value="percentage">Percentage of context window</option>
-              <option value="tokens">Absolute input-token count</option>
-            </select>
-            <p class="hint">
-              {#if compactThresholdMode === 'percentage'}
-                Triggers at a fraction of the model's context window.
-              {:else}
-                Triggers at a fixed input-token count regardless of model. Clamped to the model's context window.
-              {/if}
-            </p>
-          </div>
-
-          {#if compactThresholdMode === 'percentage'}
-            <div class="field">
-              <label for="compact-threshold">Auto-Compact Threshold: {Math.round(compactThreshold * 100)}%</label>
-              <input
-                id="compact-threshold"
-                type="range"
-                min="0.05"
-                max="0.95"
-                step="0.01"
-                bind:value={compactThreshold}
-              />
-              <p class="hint">Context usage percentage that triggers summarization</p>
-            </div>
-          {:else}
-            <div class="field">
-              <label for="compact-threshold-tokens">Auto-Compact Token Threshold: {formatNumberField(compactThresholdTokens, 'tokens')}</label>
-              <input
-                id="compact-threshold-tokens"
-                type="number"
-                min="1000"
-                max="2000000"
-                step="1000"
-                bind:value={compactThresholdTokens}
-              />
-              <p class="hint">Token count from the most recent provider response that triggers summarization (1,000-2,000,000)</p>
-            </div>
-          {/if}
-
-          <div class="field">
-            <label class="toggle-label" for="compact-proactive-enabled">
-              <input type="checkbox" id="compact-proactive-enabled" bind:checked={compactProactiveEnabled} />
-              Proactive idle compaction
-            </label>
-            <p class="hint">
-              Compact idle threads in the background once they sit near the auto-compact trigger,
-              while the provider's prompt cache is still warm. Threads can override this per-thread.
-            </p>
-          </div>
-
-          {#if compactProactiveEnabled}
-            <div class="field">
-              <label for="compact-proactive-idle">Proactive Idle Delay: {compactProactiveIdleSeconds}s</label>
-              <input
-                id="compact-proactive-idle"
-                type="number"
-                min="30"
-                max="3600"
-                step="10"
-                bind:value={compactProactiveIdleSeconds}
-              />
-              <p class="hint">Seconds a thread must sit idle after a turn before it is compacted (30-3600)</p>
-            </div>
-
-            <div class="field">
-              <label for="compact-proactive-pct">Proactive Occupancy Floor: {compactProactiveMinPct}%</label>
-              <input
-                id="compact-proactive-pct"
-                type="range"
-                min="10"
-                max="100"
-                step="5"
-                bind:value={compactProactiveMinPct}
-              />
-              <p class="hint">Only compact once context usage reaches this percentage of the auto-compact trigger</p>
-            </div>
-          {/if}
-        {/if}
-
-        {#if contextManagement === 'sliding_window'}
-          <div class="field">
-            <label for="context-cycles">Context Window Cycles: {slidingWindowCycles}</label>
-            <input
-              id="context-cycles"
-              type="range"
-              min="1"
-              max="20"
-              step="1"
-              bind:value={slidingWindowCycles}
-            />
-            <p class="hint">Number of conversation cycles to keep in context</p>
-          </div>
-        {/if}
-
-        <div class="field">
-          <label for="memory-char-limit">Memory Character Limit</label>
-          <input
-            id="memory-char-limit"
-            type="number"
-            min="1"
-            max="2000000"
-            step="500"
-            bind:value={memoryCharLimit}
-          />
-          <p class="hint">Maximum saved characters for global memories and thread notepads before the agent must consolidate.</p>
-        </div>
-
-        <div class="field">
-          <label for="log-level">Log Level</label>
-          <select id="log-level" bind:value={logLevel}>
-            <option value="DEBUG">DEBUG</option>
-            <option value="INFO">INFO</option>
-            <option value="WARNING">WARNING</option>
-            <option value="ERROR">ERROR</option>
-          </select>
-        </div>
-
-        <div class="field checkbox-field">
-          <input
-            id="watchdog-enabled"
-            type="checkbox"
-            bind:checked={watchdogEnabled}
-          />
-          <label for="watchdog-enabled">Enable Watchdog</label>
-          <p class="hint">Monitor task staleness</p>
-        </div>
-
-        {#if watchdogEnabled}
-          <div class="field">
-            <label for="watchdog-interval">Watchdog Interval: {watchdogIntervalMinutes} min</label>
-            <input
-              id="watchdog-interval"
-              type="range"
-              min="5"
-              max="60"
-              step="5"
-              bind:value={watchdogIntervalMinutes}
-            />
-          </div>
-
-          <div class="field">
-            <label for="staleness-minutes">Staleness Threshold: {todoStalenessMinutes} minutes</label>
-            <input
-              id="staleness-minutes"
-              type="range"
-              min="5"
-              max="240"
-              step="5"
-              bind:value={todoStalenessMinutes}
-            />
-          </div>
-        {/if}
-
+        <GlobalAgentSettings
+          bind:dynamicToolBinding
+          bind:sequentialToolExecution
+          bind:watchdogEnabled
+          bind:watchdogIntervalMinutes
+          bind:todoStalenessMinutes
+          bind:logLevel
+        />
       {/if}
     </div>
   {/if}
@@ -2578,10 +1949,14 @@
           <input id="rag-inc-tool" type="checkbox" bind:checked={ragIncludeTools} />
           <label for="rag-inc-tool">Tool results</label>
         </div>
-        <div class="field">
-          <label for="rag-max-chunks">Max results per search: {ragMaxChunks}</label>
-          <input id="rag-max-chunks" type="range" min="1" max="10" step="1" bind:value={ragMaxChunks} />
-        </div>
+        <SliderField
+          id="rag-max-chunks"
+          label="Max results per search"
+          bind:value={ragMaxChunks}
+          min={1}
+          max={10}
+          step={1}
+        />
         <div class="field checkbox-field">
           <input id="rag-auto-flush" type="checkbox" bind:checked={ragAutoFlush} />
           <label for="rag-auto-flush">Auto-flush before context trims</label>
@@ -2736,6 +2111,24 @@
   {#if activeTab === 'memory'}
     <div class="tab-content">
       <GlobalMemoryEditor />
+      {#if isAdmin}
+        <!-- Server-wide, so admins only; it has its own Save in the footer. -->
+        <div class="memory-limit">
+        <SettingsSection
+          title="Limit"
+          description="Server-wide: applies to every account on this backend."
+        >
+          <SettingsField
+            label="Memory character limit"
+            for="memory-char-limit"
+            hint="Most characters a global memory or thread notepad may hold before the agent must consolidate. A thread can set its own on its Memory tab."
+            narrow
+          >
+            <input id="memory-char-limit" type="number" min="1" max="2000000" step="500" bind:value={memoryCharLimit} disabled={loadingSettings} />
+          </SettingsField>
+        </SettingsSection>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -2875,17 +2268,15 @@
               </div>
             {/if}
 
-            <div class="field">
-              <label for="tts-speed">Speed: {ttsSpeed.toFixed(2)}x</label>
-              <input
-                id="tts-speed"
-                type="range"
-                min="0.25"
-                max="4.0"
-                step="0.25"
-                bind:value={ttsSpeed}
-              />
-            </div>
+            <SliderField
+              id="tts-speed"
+              label="Speed"
+              bind:value={ttsSpeed}
+              min={0.25}
+              max={4}
+              step={0.25}
+              format={(v) => `${v.toFixed(2)}x`}
+            />
           {/if}
         {/if}
 
@@ -2986,9 +2377,9 @@
             {/if}
             {footerStatus.text}
           </span>
-        {:else if (dirtyByTab[activeTab] ?? 0) > 0}
+        {:else if activeDirtyCount > 0}
           <span class="footer-status-text">
-            {dirtyByTab[activeTab]} unsaved {(dirtyByTab[activeTab] ?? 0) === 1 ? 'change' : 'changes'}
+            {activeDirtyCount} unsaved {activeDirtyCount === 1 ? 'change' : 'changes'}
           </span>
         {/if}
       </div>
@@ -3009,12 +2400,16 @@
               {connectionSaving ? 'Saving…' : 'Save Connection'}
             </Button>
           {/if}
-        {:else if activeTab === 'llm' && isAdmin}
-          <Button variant="primary" onclick={() => saveServerTab('llm')} disabled={savingSettings || loadingSettings || !(dirtyByTab.llm ?? 0)}>
+        {:else if isModelPage(activeTab) && isAdmin}
+          <Button variant="primary" onclick={() => saveServerGroup('model')} disabled={savingSettings || loadingSettings || !modelDirtyCount}>
             {savingSettings ? 'Saving…' : 'Save Model Settings'}
           </Button>
+        {:else if activeTab === 'memory' && isAdmin}
+          <Button variant="primary" onclick={() => saveServerGroup('memory')} disabled={savingSettings || loadingSettings || !(dirtyByTab.memory ?? 0)}>
+            {savingSettings ? 'Saving…' : 'Save Memory Limit'}
+          </Button>
         {:else if activeTab === 'agent' && isAdmin}
-          <Button variant="primary" onclick={() => saveServerTab('agent')} disabled={savingSettings || loadingSettings || !(dirtyByTab.agent ?? 0)}>
+          <Button variant="primary" onclick={() => saveServerGroup('agent')} disabled={savingSettings || loadingSettings || !(dirtyByTab.agent ?? 0)}>
             {savingSettings ? 'Saving…' : 'Save Agent Settings'}
           </Button>
         {:else if activeTab === 'rag'}
@@ -3022,7 +2417,7 @@
             {ragUserSaving ? 'Saving…' : 'Save RAG Settings'}
           </Button>
         {:else if activeTab === 'ragengine' && isAdmin}
-          <Button variant="primary" onclick={() => saveServerTab('ragengine')} disabled={savingSettings || loadingSettings || !(dirtyByTab.ragengine ?? 0)}>
+          <Button variant="primary" onclick={() => saveServerGroup('ragengine')} disabled={savingSettings || loadingSettings || !(dirtyByTab.ragengine ?? 0)}>
             {savingSettings ? 'Saving…' : 'Save RAG Engine'}
           </Button>
         {:else if activeTab === 'persona' && isAdmin}
@@ -3037,7 +2432,7 @@
             {savingSettings ? 'Saving…' : 'Save Dreaming Settings'}
           </Button>
         {:else if activeTab === 'voice' && isAdmin}
-          <Button variant="primary" onclick={() => saveServerTab('voice')} disabled={savingSettings || loadingSettings || !(dirtyByTab.voice ?? 0)}>
+          <Button variant="primary" onclick={() => saveServerGroup('voice')} disabled={savingSettings || loadingSettings || !(dirtyByTab.voice ?? 0)}>
             {savingSettings ? 'Saving…' : 'Save Voice Settings'}
           </Button>
         {:else if activeTab === 'tools'}
@@ -3139,7 +2534,8 @@
     flex: 0 0 220px;
     display: flex;
     flex-direction: column;
-    gap: var(--spacing-lg);
+    /* Dense enough that every group fits the panel without scrolling. */
+    gap: var(--spacing-md);
     padding: var(--spacing-md) var(--spacing-sm) var(--spacing-lg) var(--spacing-md);
     border-right: 1px solid var(--border-subtle);
     background: var(--bg-base);
@@ -3162,7 +2558,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 7px 10px;
+    padding: 5px 10px;
     background: transparent;
     border: none;
     border-radius: var(--radius-md);
@@ -3278,6 +2674,24 @@
     min-height: 0;
   }
 
+  /* Lines the limit section up with the memory editor above it, which pads
+     itself. */
+  .memory-limit {
+    padding: 0 var(--spacing-lg);
+  }
+
+  /* Tab bodies built from SettingsSection blocks: the sections carry their
+     own spacing, the same as in the per-thread settings tabs. */
+  .tab-content-sectioned {
+    display: block;
+  }
+
+  /* A shared row component used in a gap-spaced tab body: the tab's own row
+     gap does the spacing. */
+  .tab-content:not(.tab-content-sectioned) :global(.settings-row) {
+    margin-bottom: 0;
+  }
+
   .field {
     display: flex;
     flex-direction: column;
@@ -3289,17 +2703,12 @@
      controls and reading text; grids and rich pickers (theme cards,
      provider select) keep the full column. */
   .field > input,
-  .field > select,
-  .field > textarea {
+  .field > select {
     max-width: 720px;
   }
 
   .field .hint {
     max-width: 70ch;
-  }
-
-  .llm-subview-toggle {
-    margin-bottom: var(--spacing-md);
   }
 
   .section-heading {
@@ -3357,191 +2766,21 @@
     box-shadow: 0 0 0 3px var(--accent-tint-bg);
   }
 
-  /* Custom range slider — replaces the browser's chunky default with a thin
-     rounded track + accent-coloured thumb. accent-color is kept for Firefox
-     (it fills the progress portion natively); WebKit doesn't fill a styled
-     track, so the prominent thumb is what indicates position there. */
-  input[type='range'] {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 100%;
-    height: 18px;
-    background: transparent;
-    cursor: pointer;
-    accent-color: var(--accent-primary);
-  }
-
-  input[type='range']:focus {
-    outline: none;
-  }
-
-  /* Track — WebKit */
-  input[type='range']::-webkit-slider-runnable-track {
-    height: 4px;
-    background: var(--border-subtle);
-    border-radius: 2px;
-    border: none;
-  }
-
-  /* Track — Firefox */
-  input[type='range']::-moz-range-track {
-    height: 4px;
-    background: var(--border-subtle);
-    border-radius: 2px;
-    border: none;
-  }
-
-  /* Filled portion left of the thumb — Firefox only (WebKit ignores this
-     when the track is custom-styled). */
-  input[type='range']::-moz-range-progress {
-    height: 4px;
-    background: var(--accent-primary);
-    border-radius: 2px;
-  }
-
-  /* Thumb — WebKit */
-  input[type='range']::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--accent-primary);
-    border: 2px solid var(--bg-base);
-    /* Pull the 14px thumb up so its centre lines up with the 4px track:
-       (14 - 4) / 2 = 5px. */
-    margin-top: -5px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-    cursor: pointer;
-    transition: transform var(--transition-fast), box-shadow var(--transition-fast);
-  }
-
-  /* Thumb — Firefox */
-  input[type='range']::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--accent-primary);
-    border: 2px solid var(--bg-base);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-    cursor: pointer;
-    transition: transform var(--transition-fast), box-shadow var(--transition-fast);
-  }
-
-  /* Hover / focus — thumb grows slightly and picks up an accent glow. */
-  input[type='range']:hover::-webkit-slider-thumb,
-  input[type='range']:focus::-webkit-slider-thumb {
-    transform: scale(1.15);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-primary) 18%, transparent);
-  }
-
-  input[type='range']:hover::-moz-range-thumb,
-  input[type='range']:focus::-moz-range-thumb {
-    transform: scale(1.15);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-primary) 18%, transparent);
-  }
-
-  input[type='range']:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-
   input[type='checkbox'] {
     width: 18px;
     height: 18px;
     accent-color: var(--accent-primary);
   }
 
-  .toggle-label {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    cursor: pointer;
-  }
-
   select {
     cursor: pointer;
   }
 
-  .model-custom-row {
-    display: flex;
-    gap: var(--spacing-xs);
-    margin-top: var(--spacing-xs);
-    align-items: center;
-  }
-
-  .model-custom {
-    flex: 1;
-    font-size: var(--font-size-sm);
-  }
-
-  .info-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    flex-shrink: 0;
-    background: transparent;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-full);
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: all var(--transition-fast);
-  }
-
-  .info-btn:hover {
-    color: var(--accent-primary);
-    border-color: var(--accent-primary);
-  }
-
-  .model-help-box {
-    margin-top: var(--spacing-sm);
-    padding: var(--spacing-sm) var(--spacing-md);
-    background: var(--bg-elevated-2);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    font-size: var(--font-size-xs);
-    color: var(--text-secondary);
-    line-height: 1.6;
-  }
-
-  .model-help-box strong {
-    display: block;
-    margin-bottom: var(--spacing-xs);
-    color: var(--text-primary);
-    font-size: var(--font-size-sm);
-  }
-
-  .model-help-box ol {
-    margin: 0;
-    padding-left: var(--spacing-lg);
-  }
-
-  .model-help-box li {
-    margin-bottom: 2px;
-  }
-
-  .model-help-box p {
-    margin: var(--spacing-xs) 0 0;
-  }
-
-  .model-help-box code {
-    font-family: var(--font-mono);
-    font-size: var(--font-size-xs);
-    background: var(--bg-elevated);
-    padding: 1px 4px;
-    border-radius: var(--radius-sm);
-  }
-
-  .model-help-box a,
   .hint a {
     color: var(--accent-secondary);
     text-decoration: none;
   }
 
-  .model-help-box a:hover,
   .hint a:hover {
     text-decoration: underline;
   }
@@ -3550,44 +2789,6 @@
     margin: 0;
     font-size: var(--font-size-xs);
     color: var(--text-muted);
-  }
-
-  .effort-clamp-note {
-    margin: var(--spacing-xs) 0;
-    padding: var(--spacing-sm) var(--spacing-md);
-    border: 1px solid var(--warning);
-    border-radius: var(--radius-sm);
-    background: rgba(var(--warning-rgb), 0.08);
-    font-size: var(--font-size-xs);
-    color: var(--text-primary);
-    line-height: 1.45;
-  }
-
-  .model-meta-hint {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--spacing-xs);
-    margin-top: var(--spacing-xs);
-    padding: 6px 10px;
-    background: var(--glass-bg);
-    border: 1px solid var(--glass-border);
-    border-radius: var(--radius-sm);
-    font-size: var(--font-size-xs);
-  }
-
-  .meta-name {
-    color: var(--text-primary);
-    font-weight: 500;
-  }
-
-  .meta-details {
-    color: var(--text-muted);
-  }
-
-  .field-disabled {
-    opacity: 0.5;
-    pointer-events: none;
   }
 
   .loading {
@@ -3910,79 +3111,6 @@
     line-height: 1.3;
   }
 
-  /* Advanced settings section */
-  .advanced-section {
-    margin-top: var(--spacing-sm);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-  }
-
-  .advanced-toggle {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    padding: var(--spacing-sm) var(--spacing-md);
-    background: var(--bg-elevated-2);
-    border: none;
-    border-radius: var(--radius-md);
-    color: var(--text-secondary);
-    font-size: var(--font-size-sm);
-    font-weight: 500;
-    cursor: pointer;
-    transition: all var(--transition-fast);
-  }
-
-  .advanced-toggle:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .toggle-icon {
-    font-size: var(--font-size-3xs);
-    color: var(--text-muted);
-  }
-
-  .advanced-content {
-    padding: var(--spacing-md);
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-md);
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .slider-with-clear {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-  }
-
-  .slider-with-clear input[type='range'] {
-    flex: 1;
-  }
-
-  .clear-btn {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-elevated-2);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    color: var(--text-muted);
-    font-size: var(--font-size-sm);
-    cursor: pointer;
-    transition: all var(--transition-fast);
-  }
-
-  .clear-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-    border-color: var(--border-default);
-  }
-
   input[type='number'] {
     width: 100%;
     padding: var(--spacing-sm) var(--spacing-md);
@@ -4055,24 +3183,6 @@
     height: 1px;
     background: var(--glass-border);
     margin: var(--spacing-lg) 0;
-  }
-
-  .provider-setup-callout {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--spacing-md);
-    padding: var(--spacing-md);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    background: var(--bg-elevated-2);
-  }
-
-  .provider-setup-callout > div {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-xs);
   }
 
   .connections-list {

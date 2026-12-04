@@ -15,7 +15,13 @@
   import CLIProxyPanel from '$lib/components/common/CLIProxyPanel.svelte';
   import Icon from '$lib/components/common/Icon.svelte';
   import Modal from '$lib/components/common/Modal.svelte';
+  import ModelMetaHint from '$lib/components/common/ModelMetaHint.svelte';
   import ProviderSelect from '$lib/components/common/ProviderSelect.svelte';
+  import SettingsCallout from '$lib/components/common/SettingsCallout.svelte';
+  import SettingsField from '$lib/components/common/SettingsField.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
+  import SliderField from '$lib/components/common/SliderField.svelte';
+  import { threadShowsOllamaNumCtx, type ModelSection } from '$lib/utils/settingsLayout';
   import { fallbackHoldChip, fallbackHoldExpiresIn, fallbackRevertLabel } from '$lib/utils/fallbackHold';
   import {
     DEFAULT_CUSTOM_OPENAI_BASE_URL,
@@ -35,15 +41,20 @@
   } from '$lib/utils/providerRoutes';
   import {
     REASONING_EFFORT_LEVELS,
+    REASONING_FLAG_OFF,
+    REASONING_INHERIT,
+    REASONING_ON,
     effortExceedsModelMax,
     effortOptionDisabled,
     reasoningEffortLabel,
     supportedEffortSet,
+    threadReasoningChoice,
+    threadReasoningFields,
   } from '$lib/utils/reasoningEffort';
 
   interface Props {
-    /** Which model section this pane renders. */
-    section?: 'provider' | 'generation' | 'context';
+    /** Which of the shared Model pages this pane renders. */
+    section?: ModelSection;
     threadDisplayProvider: ThreadDisplayProvider;
     llmProvider: string;
     llmModel: string;
@@ -66,6 +77,8 @@
     proactiveCompactMinPct: string;
     fallbackSwitchMode: 'default' | 'auto' | 'ask';
     refusalSwapMode: 'default' | 'off' | 'ask' | 'auto';
+    /** Images kept in context ('' keeps up to the model's maximum). */
+    imageWindowSize: string | number;
     /** Active fallback hold on this thread (read-only status row + Revert). */
     activeFallback?: ActiveLLMFallback | null;
     fallbackRevertBusy?: boolean;
@@ -103,6 +116,7 @@
     proactiveCompactMinPct = $bindable(),
     fallbackSwitchMode = $bindable(),
     refusalSwapMode = $bindable(),
+    imageWindowSize = $bindable(),
     activeFallback = null,
     fallbackRevertBusy = false,
     fallbackRevertError = '',
@@ -132,6 +146,14 @@
       + (applied.api_mode ? ` (${applied.api_mode === 'responses' ? 'Responses API' : 'Chat Completions'})` : '')
       + '. Saved for this thread.';
   }
+
+  // Thread overrides are held as text ('' inherits the global value); the
+  // sliders speak number | null, so they bind through these two.
+  const toNumber = (text: string | number): number | null => {
+    const trimmed = String(text ?? '').trim();
+    return trimmed === '' || Number.isNaN(Number(trimmed)) ? null : Number(trimmed);
+  };
+  const toText = (value: number | null): string => (value == null ? '' : String(value));
 
   const threadModelMeta = $derived(modelsStore.getById(llmModel));
   let providerCatalog = $state<LLMProviderSpec[]>([]);
@@ -197,6 +219,13 @@
   const showEffortClampHint = $derived(
     effortExceedsModelMax(llmReasoningEffort, effortClampMax)
   );
+  const reasoningChoice = $derived(threadReasoningChoice(llmExtendedThinking, llmReasoningEffort));
+
+  function setReasoningChoice(choice: string) {
+    const fields = threadReasoningFields(choice);
+    llmExtendedThinking = fields.thinking;
+    llmReasoningEffort = fields.effort;
+  }
 
   function getEffectiveProvider(): string {
     return llmProvider || serverSettingsStore.provider || '';
@@ -271,50 +300,55 @@
   });
 </script>
 
+{#snippet fallbackBanner()}
+  {#if liveFallback}
+    <!-- Active fallback hold (llm-fallback-consent): this thread is pinned to
+         its fallback model. Revert mirrors /fallback revert (the PATCH
+         clear_active_fallback flag) and leaves the model-facing end note. -->
+    <div class="active-fallback-row">
+      <span class="active-fallback-text">
+        Fallback active: <strong>{liveFallback.model}</strong>
+        {liveFallback.reason === 'refusal' ? 'after a refusal' : 'after provider errors'}
+        {#if liveFallback.expiresAt}
+          (until {new Date(liveFallback.expiresAt).toLocaleString()})
+        {:else}
+          (until reverted)
+        {/if}
+      </span>
+      <button
+        type="button"
+        class="revert-fallback-btn"
+        onclick={() => onRevertFallback?.()}
+        disabled={fallbackRevertBusy || !onRevertFallback}
+      >
+        {revertFallbackLabel}
+      </button>
+    </div>
+    {#if fallbackRevertError}
+      <p class="revert-error">{fallbackRevertError}</p>
+    {/if}
+  {/if}
+{/snippet}
+
+<!-- Page and section order follow utils/settingsLayout.ts, in step with the
+     global counterpart (common/GlobalModelSettings.svelte). A global-only
+     row is simply absent here. -->
 <div class="tab-body">
   {#if section === 'provider'}
-    {#if liveFallback}
-      <!-- Active fallback hold (llm-fallback-consent): this thread is pinned
-           to its fallback model. Revert mirrors /fallback revert (the PATCH
-           clear_active_fallback flag) and leaves the model-facing end note. -->
-      <div class="active-fallback-row">
-        <span class="active-fallback-text">
-          Fallback active: <strong>{liveFallback.model}</strong>
-          {liveFallback.reason === 'refusal' ? 'after a refusal' : 'after provider errors'}
-          {#if liveFallback.expiresAt}
-            (until {new Date(liveFallback.expiresAt).toLocaleString()})
-          {:else}
-            (until reverted)
-          {/if}
-        </span>
-        <button
-          type="button"
-          class="revert-fallback-btn"
-          onclick={() => onRevertFallback?.()}
-          disabled={fallbackRevertBusy || !onRevertFallback}
-        >
-          {revertFallbackLabel}
-        </button>
-      </div>
-      {#if fallbackRevertError}
-        <span class="field-hint revert-error">{fallbackRevertError}</span>
-      {/if}
-    {/if}
+    <!-- Shown here as well as on Fallback: it explains why the model in use
+         differs from the one configured below. -->
+    {@render fallbackBanner()}
 
     {#if showRouteWalkthrough}
-      <!-- Same idiom as the global Settings "Provider Setup" callout: the
-           guided path sits above the raw fields it would otherwise take
-           hand-typing (the /v1 URL, the cpx gatekeeper key) to fill. -->
-      <div class="route-callout">
-        <div>
-          <span class="route-callout-title">Subscription route</span>
-          <span class="field-hint">Log in to a CLIProxy subscription target and route only this thread through it; the base URL, API mode and gatekeeper key are filled for you.</span>
-        </div>
+      <SettingsCallout
+        title="Subscription route"
+        description="Log in to a CLIProxy subscription target and route only this thread through it; the base URL, API mode and gatekeeper key are filled for you."
+      >
         <Button variant="secondary" onclick={() => { routeNotice = ''; routeModalOpen = true; }}>
           <Icon name="key" size={14} />
           Route via CLIProxy
         </Button>
-      </div>
+      </SettingsCallout>
       <!-- Persistent live region (ChatContainer idiom): a node inserted
            together with its text is not reliably announced. -->
       <div class="route-notice" class:shown={Boolean(routeNotice)} role="status" aria-live="polite">
@@ -325,196 +359,110 @@
       </div>
     {/if}
 
-    <div class="field-group">
-      <label class="field-label" for="llm-provider">Provider</label>
-      <ProviderSelect
-        id="llm-provider"
-        bind:value={threadDisplayProvider}
-        groups={threadProviderGroups}
-        includeDefault={true}
-        defaultLabel="Default (inherit global)"
-        defaultDescription="Use the provider configured in global Settings."
-      />
-    </div>
+    <SettingsSection title="Model" description="The provider and model this thread uses.">
+      <SettingsField label="Provider" for="llm-provider">
+        <ProviderSelect
+          id="llm-provider"
+          bind:value={threadDisplayProvider}
+          groups={threadProviderGroups}
+          includeDefault={true}
+          defaultLabel="Default (inherit global)"
+          defaultDescription="Use the provider configured in global Settings."
+        />
+      </SettingsField>
 
-    {#if showProviderRouteSelect()}
-      <div class="field-group">
-        <label class="field-label" for="llm-provider-route">Provider route</label>
-        <select id="llm-provider-route" class="field-select" bind:value={llmProviderRoute}>
-          <option value="default">Default (inherit global)</option>
-          {#each supportedRoutesForProvider(getEffectiveProvider(), providerCatalog) as route}
-            <option value={route}>{providerRouteLabel(route)}</option>
-          {/each}
-        </select>
-        <span class="field-hint">Current route: {providerRouteLabel(selectedRoute())}</span>
-      </div>
-    {/if}
-
-    {#if showAnthropicRouteNudge()}
-      <div class="route-nudge">
-        <p class="route-nudge-text">
-          This gateway's OpenAI-compatible path drops Claude's reasoning (thinking) signatures, so multi-turn reasoning passback breaks. Switch this thread to the Anthropic Messages route for native thinking via the gateway's /v1/messages endpoint.
-        </p>
-        <button
-          type="button"
-          class="route-nudge-button"
-          onclick={() => (llmProviderRoute = 'anthropic_messages')}
+      {#if showProviderRouteSelect()}
+        <SettingsField
+          label="Provider route"
+          for="llm-provider-route"
+          hint={`Current route: ${providerRouteLabel(selectedRoute())}`}
         >
-          Use Anthropic Messages route
-        </button>
-      </div>
-    {/if}
+          <select id="llm-provider-route" bind:value={llmProviderRoute}>
+            <option value="default">Default (inherit global)</option>
+            {#each supportedRoutesForProvider(getEffectiveProvider(), providerCatalog) as route (route)}
+              <option value={route}>{providerRouteLabel(route)}</option>
+            {/each}
+          </select>
+        </SettingsField>
+      {/if}
 
-    {#if supportsConnectionOverride()}
-      <div class="grid-2">
-        <div class="field-group">
-          <label class="field-label" for="llm-base-url">API base URL</label>
+      {#if showAnthropicRouteNudge()}
+        <div class="route-nudge">
+          <p class="route-nudge-text">
+            This gateway's OpenAI-compatible path drops Claude's reasoning (thinking) signatures, so multi-turn reasoning passback breaks. Switch this thread to the Anthropic Messages route for native thinking via the gateway's /v1/messages endpoint.
+          </p>
+          <button
+            type="button"
+            class="chip-btn"
+            onclick={() => (llmProviderRoute = 'anthropic_messages')}
+          >
+            Use Anthropic Messages route
+          </button>
+        </div>
+      {/if}
+
+      <SettingsField label="Model" for="llm-model">
+        {#if availableModelsState.models.length > 0}
+          <select id="llm-model" bind:value={llmModel}>
+            <option value="">Default (inherit global{globalModel ? `: ${globalModel}` : ''})</option>
+            {#each availableModelsState.models as model (model.id)}
+              <option value={model.id}>{model.name || model.id}</option>
+            {/each}
+            {#if llmModel && !availableModelsState.models.some((m) => m.id === llmModel)}
+              <option value={llmModel}>{llmModel} (custom)</option>
+            {/if}
+          </select>
           <input
-            id="llm-base-url"
-            class="field-input"
             type="text"
-            bind:value={llmBaseUrl}
-            placeholder={threadDisplayProvider === 'openai_custom' ? 'http://cli-proxy-api-latest:8317/v1' : 'Provider default'}
+            bind:value={llmModel}
+            aria-label="Exact model ID"
+            placeholder="…or type an exact model ID"
           />
-          <span class="field-hint">Optional OpenAI-compatible endpoint override. Leave empty to inherit.</span>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="llm-api-key">API key (optional)</label>
-          <input
-            id="llm-api-key"
-            class="field-input"
-            type="password"
-            bind:value={llmApiKey}
-            placeholder="Inherit global provider key"
-            autocomplete="off"
-          />
-          <span class="field-hint">Per-thread key, stored in the NymeriaOS data directory.</span>
-        </div>
-      </div>
-    {/if}
-
-    {#if supportsApiMode(getEffectiveProvider())}
-      <div class="field-group">
-        <label class="field-label" for="llm-openai-api-mode">API mode</label>
-        <select id="llm-openai-api-mode" class="field-select" bind:value={llmOpenAiApiMode}>
-          <option value="default">Default (inherit global)</option>
-          <option value="chat_completions">Chat Completions</option>
-          <option value="responses">Responses API</option>
-        </select>
-        <span class="field-hint">Responses API is the default for OpenAI-compatible reasoning models. Chat Completions remains a compatibility override.</span>
-      </div>
-    {/if}
-
-    <div class="grid-2">
-      <div class="field-group">
-        <label class="field-label" for="llm-fallback-switch-mode">Error fallback consent</label>
-        <select id="llm-fallback-switch-mode" class="field-select" bind:value={fallbackSwitchMode}>
-          <option value="default">Default (inherit global)</option>
-          <option value="auto">Swap silently</option>
-          <option value="ask">Ask first</option>
-        </select>
-        <span class="field-hint">Whether a provider-failure fallback swap asks before switching this thread's model.</span>
-      </div>
-      <div class="field-group">
-        <label class="field-label" for="llm-refusal-swap-mode">Refusal swap</label>
-        <select id="llm-refusal-swap-mode" class="field-select" bind:value={refusalSwapMode}>
-          <option value="default">Default (inherit global)</option>
-          <option value="ask">Ask first</option>
-          <option value="auto">Swap silently</option>
-          <option value="off">Off (rewind and explain)</option>
-        </select>
-        <span class="field-hint">What happens when the model's safety classifier refuses a turn (a clean response, not an error).</span>
-      </div>
-    </div>
-
-    <div class="field-group last">
-      <label class="field-label" for="llm-model">Model</label>
-      {#if availableModelsState.models.length > 0}
-        <select id="llm-model" class="field-select" bind:value={llmModel}>
-          <option value="">Default (inherit global{globalModel ? `: ${globalModel}` : ''})</option>
-          {#each availableModelsState.models as model}
-            <option value={model.id}>{model.name || model.id}</option>
-          {/each}
-          {#if llmModel && !availableModelsState.models.some((m) => m.id === llmModel)}
-            <option value={llmModel}>{llmModel} (custom)</option>
-          {/if}
-        </select>
-        <input
-          class="field-input model-text-input"
-          type="text"
-          bind:value={llmModel}
-          placeholder="…or type an exact model ID"
-        />
-      {:else}
-        <input
-          id="llm-model"
-          class="field-input"
-          type="text"
-          bind:value={llmModel}
-          placeholder={availableModelsState.loading
-            ? 'Loading models… or type one (e.g. claude-opus-5)'
-            : (globalModel ? `Default: ${globalModel}` : 'Leave empty for global default')}
-        />
-        {#if availableModelsState.loading}
-          <span class="field-hint">Fetching available models from {getEffectiveProvider()}…</span>
-        {/if}
-      {/if}
-      <span class="field-hint">
-        {#if inheritsGlobalModel && globalModel}
-          Inheriting the global default <strong>{globalModel}</strong>. Pick or type a model to override for this thread only.
         {:else}
-          Model lists come from the provider's models endpoint when available. You can still enter an exact model ID manually.
+          <input
+            id="llm-model"
+            type="text"
+            bind:value={llmModel}
+            placeholder={availableModelsState.loading
+              ? 'Loading models… or type one (e.g. claude-opus-5)'
+              : (globalModel ? `Default: ${globalModel}` : 'Leave empty for global default')}
+          />
         {/if}
-      </span>
-      {#if threadModelMeta && llmModel}
-        <div class="model-meta-hint">
-          <span class="meta-name">{threadModelMeta.name}</span>
-          <span class="meta-details">
-            {modelsStore.formatContext(threadModelMeta.context_length)} ctx
-            {#if threadModelMeta.pricing_prompt != null}&middot; In: {modelsStore.formatPrice(threadModelMeta.pricing_prompt)}{/if}
-            {#if threadModelMeta.pricing_completion != null}&middot; Out: {modelsStore.formatPrice(threadModelMeta.pricing_completion)}{/if}
-            {#if threadModelMeta.input_modalities.includes('image')}&middot; Vision{/if}
-            {#if threadModelMeta.supported_parameters.includes('reasoning')}&middot; Reasoning{/if}
-          </span>
-        </div>
-      {/if}
-      {#if backgroundRef}
-        <div class="model-quickpick">
-          <span class="field-hint">Quick pick:</span>
-          <button type="button" class="quickpick-btn" onclick={applyBackgroundModel} data-tooltip={`Background model: ${backgroundRef}`}>Background</button>
-        </div>
-      {/if}
-    </div>
-  {:else if section === 'generation'}
-    <div class="grid-2">
-      <div class="field-group">
-        <label class="field-label" for="llm-use-defaults">Use model defaults</label>
-        <select id="llm-use-defaults" class="field-select" bind:value={llmUseModelDefaults}>
-          <option value="default">Default (inherit global)</option>
-          <option value="true">On</option>
-          <option value="false">Off</option>
-        </select>
-      </div>
-      <div class="field-group">
-        <label class="field-label" for="llm-temp">Temperature</label>
-        <input id="llm-temp" class="field-input" type="number" min="0" max="2" step="0.1" bind:value={llmTemperature} placeholder="Default" disabled={llmUseModelDefaults === 'true'} />
-      </div>
-      <div class="field-group">
-        <label class="field-label" for="llm-max-tokens">Max output tokens</label>
-        <input id="llm-max-tokens" class="field-input" type="number" min="1" max="128000" step="1" bind:value={llmMaxTokens} placeholder="Default" />
-      </div>
-      <div class="field-group">
-        <label class="field-label" for="llm-ext-thinking">Extended thinking</label>
-        <select id="llm-ext-thinking" class="field-select" bind:value={llmExtendedThinking}>
-          <option value="default">Default (inherit global)</option>
-          <option value="true">Enabled</option>
-          <option value="false">Disabled</option>
-        </select>
-      </div>
-      <div class="field-group">
-        <label class="field-label" for="llm-reasoning">Reasoning effort</label>
-        <select id="llm-reasoning" class="field-select" bind:value={llmReasoningEffort}>
-          <option value="">Default (inherit global)</option>
+        {#if threadModelMeta && llmModel}
+          <ModelMetaHint meta={threadModelMeta} />
+        {/if}
+        {#if backgroundRef}
+          <div class="model-quickpick">
+            <span class="quickpick-label">Quick pick:</span>
+            <button type="button" class="chip-btn" onclick={applyBackgroundModel} data-tooltip={`Background model: ${backgroundRef}`}>Background</button>
+          </div>
+        {/if}
+        {#snippet help()}
+          {#if availableModelsState.loading}
+            Fetching available models from {getEffectiveProvider()}…
+          {:else if inheritsGlobalModel && globalModel}
+            Inheriting the global default <strong>{globalModel}</strong>. Pick or type a model to override it for this thread only.
+          {:else}
+            Pick from the provider's list, or enter an exact model ID.
+          {/if}
+        {/snippet}
+      </SettingsField>
+    </SettingsSection>
+
+    <SettingsSection title="Reasoning" description="Thinking before the answer, on models that support it.">
+      <SettingsField
+        label="Reasoning effort"
+        for="llm-reasoning"
+        hint="How hard the model thinks before answering. Off turns thinking off where the model allows it."
+      >
+        <select id="llm-reasoning" bind:value={() => reasoningChoice, setReasoningChoice}>
+          <option value={REASONING_INHERIT}>Default (inherit global)</option>
+          {#if reasoningChoice === REASONING_ON}
+            <option value={REASONING_ON}>On (effort inherited)</option>
+          {/if}
+          {#if reasoningChoice === REASONING_FLAG_OFF}
+            <option value={REASONING_FLAG_OFF}>Off unless a global effort is set</option>
+          {/if}
           {#each REASONING_EFFORT_LEVELS as level (level)}
             {@const unsupported = effortOptionDisabled(level, effortSet, llmReasoningEffort)}
             <option value={level} disabled={unsupported}>
@@ -527,67 +475,252 @@
             This model supports up to {reasoningEffortLabel(effortClampMax)}. Higher settings are reduced automatically.
           </div>
         {/if}
-      </div>
-    </div>
+      </SettingsField>
+    </SettingsSection>
+
+    <SettingsSection
+      title="Context window"
+      description="Detected from the model. Override it only for a local server or proxy that does not report its window."
+    >
+      <SettingsField
+        label="Context window tokens (NOT context compaction threshold)"
+        for="llm-context-length"
+        hint="Manual context window size for this thread. Leave blank to inherit."
+      >
+        <input id="llm-context-length" type="number" min="1000" max="2000000" step="1" bind:value={llmContextLength} placeholder="Inherit" />
+      </SettingsField>
+
+      {#if threadShowsOllamaNumCtx({
+        provider: getEffectiveProvider(),
+        overridesProvider: Boolean(threadDisplayProvider),
+        threadBaseUrl: llmBaseUrl,
+        globalBaseUrl: serverSettingsStore.baseUrl,
+        value: llmOllamaNumCtx,
+      })}
+      <SettingsField
+        label="Ollama num_ctx"
+        for="llm-ollama-num-ctx"
+        hint="Passed to Ollama as options.num_ctx for this thread. Leave blank to inherit."
+      >
+        <input id="llm-ollama-num-ctx" type="number" min="1000" max="2000000" step="1" bind:value={llmOllamaNumCtx} placeholder="Inherit" />
+      </SettingsField>
+      {/if}
+    </SettingsSection>
+
+    {#if supportsConnectionOverride() || supportsApiMode(getEffectiveProvider())}
+      <SettingsSection title="Connection" description="Where this thread's requests are sent.">
+        {#if supportsConnectionOverride()}
+          <SettingsField
+            label="API base URL"
+            for="llm-base-url"
+            hint="OpenAI-compatible endpoint override. Leave blank to inherit."
+          >
+            <input
+              id="llm-base-url"
+              type="text"
+              bind:value={llmBaseUrl}
+              placeholder={threadDisplayProvider === 'openai_custom' ? 'http://cli-proxy-api-latest:8317/v1' : 'Provider default'}
+            />
+          </SettingsField>
+
+          <SettingsField
+            label="API key"
+            for="llm-api-key"
+            hint="Optional per-thread key, stored in the NymeriaOS data directory. Leave blank to inherit the global provider key."
+          >
+            <input
+              id="llm-api-key"
+              type="password"
+              bind:value={llmApiKey}
+              placeholder="Inherit"
+              autocomplete="off"
+            />
+          </SettingsField>
+        {/if}
+
+        {#if supportsApiMode(getEffectiveProvider())}
+          <SettingsField
+            label="API mode"
+            for="llm-openai-api-mode"
+            hint="Responses API is the default for OpenAI-compatible reasoning models. Chat Completions remains a compatibility override."
+          >
+            <select id="llm-openai-api-mode" bind:value={llmOpenAiApiMode}>
+              <option value="default">Default (inherit global)</option>
+              <option value="responses">Responses API</option>
+              <option value="chat_completions">Chat Completions</option>
+            </select>
+          </SettingsField>
+        {/if}
+      </SettingsSection>
+    {/if}
+  {:else if section === 'generation'}
+    <SettingsSection title="Sampling" description="How varied the model's wording is.">
+      <SettingsField
+        label="Use model defaults"
+        for="llm-use-defaults"
+        hint="Let the provider apply the model's own defaults for temperature, top P and frequency penalty."
+      >
+        <select id="llm-use-defaults" bind:value={llmUseModelDefaults}>
+          <option value="default">Default (inherit global)</option>
+          <option value="true">On</option>
+          <option value="false">Off</option>
+        </select>
+      </SettingsField>
+
+      <SliderField
+        id="llm-temp"
+        label="Temperature"
+        bind:value={() => toNumber(llmTemperature), (v) => (llmTemperature = toText(v))}
+        min={0}
+        max={2}
+        step={0.1}
+        format={(v) => v.toFixed(1)}
+        nullable
+        nullPosition={1}
+        nullLabel="Inherit"
+        disabled={llmUseModelDefaults === 'true'}
+        hint="0 is deterministic, 2 is most varied."
+      />
+    </SettingsSection>
   {:else if section === 'context'}
-    <div class="grid-2">
-      <div class="field-group">
-        <label class="field-label" for="llm-context-length">Context window tokens</label>
-        <input id="llm-context-length" class="field-input" type="number" min="1000" max="2000000" step="1" bind:value={llmContextLength} placeholder="Default" />
-        <span class="field-hint">Manual local-model context override.</span>
-      </div>
-      <div class="field-group">
-        <label class="field-label" for="llm-ollama-num-ctx">Ollama num_ctx</label>
-        <input id="llm-ollama-num-ctx" class="field-input" type="number" min="1000" max="2000000" step="1" bind:value={llmOllamaNumCtx} placeholder="Default" />
-        <span class="field-hint">Per-thread Ollama options.num_ctx override.</span>
-      </div>
-    </div>
+    <SettingsSection title="Output limit" description="The most the model may write in one response.">
+      <SettingsField
+        label="Max output tokens"
+        for="llm-max-tokens"
+        hint="Leave blank to inherit."
+      >
+        <input id="llm-max-tokens" type="number" min="1" max="1000000" step="1" bind:value={llmMaxTokens} placeholder="Inherit" />
+      </SettingsField>
+    </SettingsSection>
 
-    <div class="field-group">
-      <label class="field-label" for="thread-compact-mode">Auto-compact trigger</label>
-      <select id="thread-compact-mode" class="field-select" bind:value={compactThresholdMode}>
-        <option value="default">Default (inherit global)</option>
-        <option value="percentage">Percentage of context window</option>
-        <option value="tokens">Absolute input-token count</option>
-      </select>
-      <span class="field-hint">Overrides the global compact trigger for this thread only.</span>
-    </div>
+    <SettingsSection title="Compaction" description="When this thread's history is summarized to stay inside the context window.">
+      <SettingsField
+        label="Compaction trigger"
+        for="thread-compact-mode"
+        hint={compactThresholdMode === 'percentage'
+          ? "Triggers at a fraction of the model's context window."
+          : compactThresholdMode === 'tokens'
+            ? "Triggers at a fixed input-token count, clamped to the model's context window."
+            : 'Uses the trigger set in global Settings.'}
+      >
+        <select id="thread-compact-mode" bind:value={compactThresholdMode}>
+          <option value="default">Default (inherit global)</option>
+          <option value="percentage">Percentage of context window</option>
+          <option value="tokens">Absolute input-token count</option>
+        </select>
+      </SettingsField>
 
-    {#if compactThresholdMode === 'percentage'}
-      <div class="field-group">
-        <label class="field-label" for="thread-compact-pct">Compact threshold (0.05 – 0.95)</label>
-        <input id="thread-compact-pct" class="field-input narrow" type="number" min="0.05" max="0.95" step="0.01" bind:value={compactThresholdPct} placeholder="Inherit global" />
-      </div>
-    {:else if compactThresholdMode === 'tokens'}
-      <div class="field-group">
-        <label class="field-label" for="thread-compact-tokens">Compact token threshold</label>
-        <input id="thread-compact-tokens" class="field-input narrow" type="number" min="1000" max="2000000" step="1000" bind:value={compactThresholdTokens} placeholder="Inherit global" />
-        <span class="field-hint">Clamped to the model's context window at runtime.</span>
-      </div>
-    {/if}
+      {#if compactThresholdMode === 'percentage'}
+        <SliderField
+          id="thread-compact-pct"
+          label="Compaction threshold"
+          bind:value={() => toNumber(compactThresholdPct), (v) => (compactThresholdPct = toText(v))}
+          min={0.05}
+          max={0.95}
+          step={0.01}
+          format={(v) => `${Math.round(v * 100)}%`}
+          nullable
+          nullPosition={0.8}
+          nullLabel="Inherit"
+          hint="Context usage that triggers summarization."
+        />
+      {:else if compactThresholdMode === 'tokens'}
+        <SettingsField
+          label="Token threshold"
+          for="thread-compact-tokens"
+          hint="Input tokens in the latest provider response that trigger summarization. Leave blank to inherit."
+        >
+          <input id="thread-compact-tokens" type="number" min="1000" max="2000000" step="1000" bind:value={compactThresholdTokens} placeholder="Inherit" />
+        </SettingsField>
+      {/if}
+    </SettingsSection>
 
-    <div class="field-group" class:last={proactiveCompactEnabled !== 'true'}>
-      <label class="field-label" for="thread-proactive-compact">Proactive idle compaction</label>
-      <select id="thread-proactive-compact" class="field-select" bind:value={proactiveCompactEnabled}>
-        <option value="default">Default (inherit global)</option>
-        <option value="true">Enabled</option>
-        <option value="false">Disabled</option>
-      </select>
-      <span class="field-hint">Compact this thread in the background once it sits idle near the compact trigger.</span>
-    </div>
+    <SettingsSection
+      title="Proactive compaction"
+      description="Compact this thread in the background while the provider's prompt cache is still warm."
+    >
+      <SettingsField
+        label="Proactive idle compaction"
+        for="thread-proactive-compact"
+        hint="Compact this thread once it sits idle near the compaction trigger."
+      >
+        <select id="thread-proactive-compact" bind:value={proactiveCompactEnabled}>
+          <option value="default">Default (inherit global)</option>
+          <option value="true">Enabled</option>
+          <option value="false">Disabled</option>
+        </select>
+      </SettingsField>
 
-    {#if proactiveCompactEnabled === 'true'}
-      <div class="grid-2">
-        <div class="field-group last">
-          <label class="field-label" for="thread-proactive-idle">Idle delay (seconds)</label>
-          <input id="thread-proactive-idle" class="field-input" type="number" min="30" max="3600" step="10" bind:value={proactiveCompactIdleSeconds} placeholder="Inherit global" />
-        </div>
-        <div class="field-group last">
-          <label class="field-label" for="thread-proactive-pct">Occupancy floor (% of trigger)</label>
-          <input id="thread-proactive-pct" class="field-input" type="number" min="10" max="100" step="5" bind:value={proactiveCompactMinPct} placeholder="Inherit global" />
-        </div>
-      </div>
-    {/if}
+      {#if proactiveCompactEnabled === 'true'}
+        <SettingsField
+          label="Idle delay (seconds)"
+          for="thread-proactive-idle"
+          hint="How long the thread must sit idle after a turn before it is compacted (30 to 3600)."
+        >
+          <input id="thread-proactive-idle" type="number" min="30" max="3600" step="10" bind:value={proactiveCompactIdleSeconds} placeholder="Inherit" />
+        </SettingsField>
+
+        <SliderField
+          id="thread-proactive-pct"
+          label="Occupancy floor"
+          bind:value={() => toNumber(proactiveCompactMinPct), (v) => (proactiveCompactMinPct = toText(v))}
+          min={10}
+          max={100}
+          step={5}
+          format={(v) => `${v}%`}
+          nullable
+          nullPosition={85}
+          nullLabel="Inherit"
+          hint="Only compact once context usage reaches this share of the compaction trigger."
+        />
+      {/if}
+    </SettingsSection>
+
+    <SettingsSection
+      title="Images"
+      description="How many images stay visible to the model at once. The newest are kept; older ones drop out of context but stay on disk, so the agent can view them again with file_read."
+    >
+      <SettingsField
+        label="Max images in context"
+        for="image-window-input"
+        hint="Leave blank to keep up to the model's maximum. Lower it to cap image token cost."
+        narrow
+      >
+        <input id="image-window-input" type="number" min="1" max="3000" step="1" bind:value={imageWindowSize} placeholder="Model maximum" />
+      </SettingsField>
+    </SettingsSection>
+  {:else if section === 'fallback'}
+    {@render fallbackBanner()}
+
+    <SettingsSection
+      title="Model-switch consent"
+      description="Whether a model switch asks first on this thread. The fallback chain itself is set in global Settings."
+    >
+      <SettingsField
+        label="Error fallback"
+        for="llm-fallback-switch-mode"
+        hint="When the main model exhausts its retries and the fallback chain takes over."
+      >
+        <select id="llm-fallback-switch-mode" bind:value={fallbackSwitchMode}>
+          <option value="default">Default (inherit global)</option>
+          <option value="auto">Swap silently</option>
+          <option value="ask">Ask first</option>
+        </select>
+      </SettingsField>
+
+      <SettingsField
+        label="Refusal swap"
+        for="llm-refusal-swap-mode"
+        hint="When the model's safety classifier refuses a turn: a clean empty response, not an error, and often a false positive."
+      >
+        <select id="llm-refusal-swap-mode" bind:value={refusalSwapMode}>
+          <option value="default">Default (inherit global)</option>
+          <option value="ask">Ask first</option>
+          <option value="auto">Swap silently</option>
+          <option value="off">Off (rewind and explain)</option>
+        </select>
+      </SettingsField>
+    </SettingsSection>
   {/if}
 </div>
 
@@ -611,28 +744,6 @@
     padding: var(--spacing-lg);
   }
 
-  .route-callout {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--spacing-md);
-    padding: var(--spacing-md);
-    margin-bottom: var(--spacing-md);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    background: var(--bg-elevated-2);
-  }
-  .route-callout > div {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-xs);
-  }
-  .route-callout-title {
-    font-size: var(--font-size-sm);
-    font-weight: 500;
-    color: var(--text-primary);
-  }
   .route-notice {
     display: flex;
     align-items: center;
@@ -642,41 +753,6 @@
   }
   .route-notice.shown {
     margin-bottom: var(--spacing-md);
-  }
-
-  .grid-2 {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--spacing-md);
-  }
-  .grid-2 .field-group { margin-bottom: var(--spacing-md); }
-
-  .field-group {
-    margin-bottom: var(--spacing-md);
-  }
-  .field-group.last {
-    margin-bottom: 0;
-  }
-
-  .field-label {
-    display: block;
-    font-size: var(--font-size-sm);
-    font-weight: 500;
-    /* §4 — labels recede behind the input value (which is --text-primary),
-       so the eye finds the answer before the question. */
-    color: var(--text-secondary);
-    margin-bottom: 4px;
-  }
-
-  .field-hint {
-    display: block;
-    font-size: var(--font-size-xs);
-    color: var(--text-muted);
-    line-height: 1.45;
-    margin-top: var(--spacing-xs);
-    /* §5 — reading text capped to 60ch so multi-line hints stay readable
-       on wide displays instead of stretching the full panel width. */
-    max-width: 60ch;
   }
 
   .active-fallback-row {
@@ -720,34 +796,38 @@
   }
 
   .revert-error {
+    margin: 0 0 var(--spacing-md);
+    font-size: var(--font-size-xs);
     color: var(--error, #e5484d);
-    margin-bottom: var(--spacing-md);
   }
 
   .model-quickpick {
     display: flex;
     align-items: center;
     gap: var(--spacing-xs);
-    margin-top: var(--spacing-xs);
   }
-  .model-quickpick .field-hint {
-    margin-top: 0;
+  .quickpick-label {
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
   }
-  .quickpick-btn {
+
+  /* Small inline action (quick pick, route nudge). */
+  .chip-btn {
     padding: var(--spacing-xs) var(--spacing-sm);
     font-size: var(--font-size-xs);
     color: var(--text-primary);
-    background: var(--bg-base);
+    background: var(--bg-elevated-2);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-sm);
     cursor: pointer;
     transition: border-color var(--transition-fast);
   }
-  .quickpick-btn:hover {
+  .chip-btn:hover {
     border-color: var(--accent-primary);
   }
 
   .route-nudge {
+    max-width: 720px;
     margin-bottom: var(--spacing-md);
     padding: var(--spacing-sm) var(--spacing-md);
     border: 1px solid var(--error);
@@ -760,22 +840,8 @@
     color: var(--text-primary);
     line-height: 1.45;
   }
-  .route-nudge-button {
-    padding: var(--spacing-xs) var(--spacing-sm);
-    font-size: var(--font-size-xs);
-    color: var(--text-primary);
-    background: var(--bg-base);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    transition: border-color var(--transition-fast);
-  }
-  .route-nudge-button:hover {
-    border-color: var(--accent-primary);
-  }
 
   .effort-clamp-note {
-    margin-top: var(--spacing-xs);
     padding: var(--spacing-sm) var(--spacing-md);
     border: 1px solid var(--warning);
     border-radius: var(--radius-sm);
@@ -783,59 +849,5 @@
     font-size: var(--font-size-xs);
     color: var(--text-primary);
     line-height: 1.45;
-  }
-
-  .field-input,
-  .field-select {
-    width: 100%;
-    padding: var(--spacing-sm);
-    font-size: var(--font-size-sm);
-    color: var(--text-primary);
-    background: var(--bg-base);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-sm);
-    outline: none;
-    transition: border-color var(--transition-fast);
-  }
-  .field-input.narrow { max-width: 280px; }
-
-  .field-input:focus,
-  .field-select:focus {
-    border-color: var(--accent-primary);
-    box-shadow: 0 0 0 2px var(--accent-tint-bg);
-  }
-
-  .field-input::placeholder {
-    color: var(--text-muted);
-  }
-
-  .field-select {
-    cursor: pointer;
-  }
-
-  .model-text-input {
-    margin-top: var(--spacing-xs);
-  }
-
-  .model-meta-hint {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--spacing-xs);
-    margin-top: var(--spacing-xs);
-    padding: 5px 8px;
-    background: var(--bg-elevated-2);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    font-size: var(--font-size-xs);
-  }
-
-  .meta-name {
-    color: var(--text-primary);
-    font-weight: 500;
-  }
-
-  .meta-details {
-    color: var(--text-muted);
   }
 </style>

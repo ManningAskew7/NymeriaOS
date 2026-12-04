@@ -646,7 +646,7 @@
         type="button"
         data-tooltip={holdChipTooltip}
         aria-label="Configure fallback hold"
-        onclick={() => onOpenSettings('model')}
+        onclick={() => onOpenSettings('model-fallback')}
       >{holdChip.label}</button>
     {/if}
   {:else if metaParts.length > 0}

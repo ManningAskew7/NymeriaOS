@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Icon } from '$lib/components/common';
-  import ThreadSettingsSection from './ThreadSettingsSection.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
   import { hooksStore } from '$lib/stores/hooks.svelte';
   import {
     hookCategory,
@@ -77,7 +77,7 @@
 </script>
 
 <div class="tab-body">
-  <ThreadSettingsSection
+  <SettingsSection
     title="Hooks"
     description="Lifecycle hooks run deterministic actions around a turn: guard tool calls, inject context, or react when the turn ends. This tab controls which hooks run on THIS thread. Create and edit hooks from the dashboard Hooks panel or the /hook command."
   >
@@ -129,7 +129,7 @@
         <strong>Default</strong> uses the hook's own enabled state. <strong>On</strong> / <strong>Off</strong> override it for this thread only.
       </p>
     {/if}
-  </ThreadSettingsSection>
+  </SettingsSection>
 </div>
 
 <style>

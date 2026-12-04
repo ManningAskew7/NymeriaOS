@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ThreadSettingsSection from './ThreadSettingsSection.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
   import TeamMemorySection from './TeamMemorySection.svelte';
   import InlineLoader from '../common/InlineLoader.svelte';
 
@@ -31,7 +31,7 @@
 </script>
 
 <div class="tab-body">
-  <ThreadSettingsSection
+  <SettingsSection
     title="Notepad"
     description="The agent's persistent memory for this thread. It survives context compaction and is reloaded each session, and is the same notepad the agent reads and writes with its memory tools."
   >
@@ -66,7 +66,7 @@
         Caps the notepad for this thread. Leave blank to inherit the global limit{globalMemoryLimit ? ` (${globalMemoryLimit.toLocaleString()} chars)` : ''}.
       </span>
     </div>
-  </ThreadSettingsSection>
+  </SettingsSection>
 
   {#if teamId}
     <TeamMemorySection {teamId} {teamName} />

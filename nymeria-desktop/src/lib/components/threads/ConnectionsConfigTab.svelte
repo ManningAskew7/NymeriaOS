@@ -7,7 +7,7 @@
   import { Button } from '$lib/components/common';
   import ConnectTelegramWizard from './ConnectTelegramWizard.svelte';
   import ConnectMyTelegramBotWizard from './ConnectMyTelegramBotWizard.svelte';
-  import ThreadSettingsSection from './ThreadSettingsSection.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
 
   type TelegramAutonomousDelivery = ThreadConfig['telegramAutonomousDelivery'];
   type InAppNotificationLevel = ThreadConfig['inAppNotificationLevel'];
@@ -71,7 +71,7 @@
 </script>
 
 <div class="tab-body">
-  <ThreadSettingsSection
+  <SettingsSection
     title="Notifications & Delivery"
     description="How this thread's autonomous output is delivered and where notifications route."
   >
@@ -110,9 +110,9 @@
         Manage profiles in Settings → Notifications.
       </span>
     </div>
-  </ThreadSettingsSection>
+  </SettingsSection>
 
-  <ThreadSettingsSection
+  <SettingsSection
     title="Chat Apps"
     description="Bind this thread to a chat-app conversation so messages flow both ways. You can keep using the desktop app for the same thread."
   >
@@ -151,7 +151,7 @@
       </ul>
       <p class="field-hint" style="margin-top: 0.5rem;">Only one chat per thread at a time. Unbind first to switch.</p>
     {/if}
-  </ThreadSettingsSection>
+  </SettingsSection>
 </div>
 
 {#if showChatAppWizard}

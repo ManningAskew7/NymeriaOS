@@ -76,3 +76,74 @@ export function effortOptionDisabled(
   if (level === currentValue) return false;
   return !supported.has(level);
 }
+
+/**
+ * One Reasoning select instead of a thinking toggle plus an effort select.
+ *
+ * The backend keeps two fields (a thinking flag and an effort), but the flag
+ * only matters while no effort is set: "off" wins over it, and any level turns
+ * thinking on whatever the flag says. The select therefore shows one choice
+ * and writes both fields the way the `/think` command does. The states only
+ * the flag can express stay selectable while they are the saved value, so
+ * opening and saving a settings page never rewrites them.
+ */
+export const REASONING_DEFAULT = 'default';
+export const REASONING_ON = 'on';
+export const REASONING_INHERIT = 'inherit';
+export const REASONING_FLAG_OFF = 'flag-off';
+
+/** Global Settings: the select value for a saved thinking flag and effort. */
+export function globalReasoningChoice(
+  thinking: boolean,
+  effort: string | null | undefined
+): string {
+  if (effort) return effort;
+  return thinking ? REASONING_ON : REASONING_DEFAULT;
+}
+
+/** Global Settings: the two fields a select value saves. */
+export function globalReasoningFields(choice: string): {
+  thinking: boolean;
+  effort: string | null;
+} {
+  if (choice === REASONING_DEFAULT) return { thinking: false, effort: null };
+  if (choice === REASONING_ON) return { thinking: true, effort: null };
+  return { thinking: choice !== 'off', effort: choice };
+}
+
+export type ThreadThinking = 'default' | 'true' | 'false';
+
+/** Thread Settings: the select value for a thread's flag and effort override. */
+export function threadReasoningChoice(thinking: ThreadThinking, effort: string): string {
+  if (effort) return effort;
+  if (thinking === 'true') return REASONING_ON;
+  if (thinking === 'false') return REASONING_FLAG_OFF;
+  return REASONING_INHERIT;
+}
+
+/** Thread Settings: the two override fields a select value saves. */
+export function threadReasoningFields(choice: string): {
+  thinking: ThreadThinking;
+  effort: string;
+} {
+  if (choice === REASONING_INHERIT) return { thinking: 'default', effort: '' };
+  if (choice === REASONING_ON) return { thinking: 'true', effort: '' };
+  if (choice === REASONING_FLAG_OFF) return { thinking: 'false', effort: '' };
+  return { thinking: choice === 'off' ? 'false' : 'true', effort: choice };
+}
+
+/**
+ * Thread Settings: the `llm_config` keys the two override fields save as.
+ * Inherit sends an explicit null for BOTH, because the backend keeps every key
+ * a request omits: leaving the flag out would strand a stored `true` and keep
+ * thinking on after the user chose to inherit.
+ */
+export function threadReasoningPayload(
+  thinking: ThreadThinking,
+  effort: string
+): { extended_thinking: boolean | null; reasoning_effort: string | null } {
+  return {
+    extended_thinking: thinking === 'default' ? null : thinking === 'true',
+    reasoning_effort: effort || null,
+  };
+}

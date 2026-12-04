@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Button } from '$lib/components/common';
-  import ThreadSettingsSection from './ThreadSettingsSection.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
 
   /**
    * Dreaming tab: background self-reflection scheduler. Dream turns run in a
@@ -42,7 +42,7 @@
 </script>
 
 <div class="tab-body">
-  <ThreadSettingsSection
+  <SettingsSection
     title="Dreaming (experimental)"
     description="Lets this thread reflect on its own. When the conversation goes quiet, Nymeria wakes in a private shadow copy of this thread, re-reads the recent conversation and its memory, consolidates or prunes notes, and can schedule follow-up tasks. A dream never replies here and never interrupts you; it only updates memory and todos in the background."
   >
@@ -130,7 +130,7 @@
     <p class="input-hint">
       Run Dream triggers one dream right now and ignores the thresholds above (it still needs dreaming enabled and your changes saved first). Use it to preview what a dream does for this thread.
     </p>
-  </ThreadSettingsSection>
+  </SettingsSection>
 </div>
 
 <style>

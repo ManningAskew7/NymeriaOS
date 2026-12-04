@@ -5,10 +5,10 @@
   import Icon from '$lib/components/common/Icon.svelte';
 
   /**
-   * Section primitive for the per-thread settings tabs. Mirrors the app's
-   * shared settings idiom (an underlined `.section-heading` with a muted hint
-   * and a plain body) rather than a bespoke card, so the panel keeps the global
-   * menu's visual language and only its layout (top tabs + sub-tabs) differs.
+   * Section primitive shared by the global Settings panel and the per-thread
+   * settings tabs: an underlined heading, a muted description, and a plain
+   * body (not a card). Both menus render the same section through this one
+   * component, so a section looks and reads the same wherever it appears.
    */
   interface Props {
     title: string;

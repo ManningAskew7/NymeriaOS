@@ -34,6 +34,7 @@ import { errorsStore } from './errors.svelte';
 const SETTINGS = {
   llm_provider: 'anthropic',
   llm_provider_route: 'anthropic_messages',
+  llm_base_url: 'http://localhost:8318',
   llm_model: 'claude-fable-5',
   llm_background_model_resolved: 'claude-haiku-4-5',
   llm_background_base_url: 'http://localhost:1234/v1',
@@ -162,12 +163,14 @@ describe('serverSettingsStore', () => {
     const store = createServerSettingsStore();
     await store.load();
     expect(store.model).toBe('claude-fable-5');
+    expect(store.baseUrl).toBe('http://localhost:8318');
 
     hooks.reload!();
     expect(store.loaded).toBe(false);
     expect(store.settled).toBe(false);
     expect(store.provider).toBeNull();
     expect(store.providerRoute).toBeNull();
+    expect(store.baseUrl).toBeNull();
     expect(store.model).toBeNull();
     expect(store.backgroundModelResolved).toBeNull();
     expect(store.backgroundBaseUrl).toBeNull();
@@ -176,11 +179,14 @@ describe('serverSettingsStore', () => {
     (api.getServerSettings as Mock).mockResolvedValue({
       ...SETTINGS,
       llm_model: 'claude-opus-5',
+      llm_base_url: '',
       llm_background_model_resolved: 'ollama:qwen3:8b',
       llm_background_base_url: 'http://host.docker.internal:11434',
     });
     await store.load();
     expect(store.model).toBe('claude-opus-5');
+    // A blank base URL means the provider's own endpoint.
+    expect(store.baseUrl).toBeNull();
     expect(store.backgroundModelResolved).toBe('ollama:qwen3:8b');
     expect(store.backgroundBaseUrl).toBe('http://host.docker.internal:11434');
   });

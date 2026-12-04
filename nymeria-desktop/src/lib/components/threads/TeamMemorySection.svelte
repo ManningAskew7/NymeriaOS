@@ -2,7 +2,7 @@
   // Read-only "what the agent sees" view of the thread's shared team memory
   // (backlog #100 phase 3). Self-fetching; editing lives in the sidebar team
   // settings modal (right-click the team header). Desktop-only.
-  import ThreadSettingsSection from './ThreadSettingsSection.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
   import InlineLoader from '../common/InlineLoader.svelte';
   import { api } from '$lib/services/api.svelte';
   import type { TeamMemoryEntryApi } from '$lib/types';
@@ -37,7 +37,7 @@
   });
 </script>
 
-<ThreadSettingsSection
+<SettingsSection
   title={teamName ? `Team memory (${teamName})` : 'Team memory'}
   description="Shared key/value facts every thread in this team reads at session start. Read-only here; edit them from the team's header in the sidebar (right-click, Team settings), or let the agents share facts with their memory tools."
 >
@@ -57,7 +57,7 @@
       {/each}
     </ul>
   {/if}
-</ThreadSettingsSection>
+</SettingsSection>
 
 <style>
   .field-hint {

@@ -9,7 +9,7 @@
   import { computeEffectiveToolCounts, isMcpToolName, liveTemporaryToolNames } from '$lib/utils/toolCounts';
   import { getCategoryInfo } from '$lib/utils/toolCategories';
   import type { GroupedToolItem, TemporaryToolEntry, ToolSearchResult } from '$lib/types';
-  import ThreadSettingsSection from './ThreadSettingsSection.svelte';
+  import SettingsSection from '$lib/components/common/SettingsSection.svelte';
   import ToolGroupedList from '$lib/components/tools/ToolGroupedList.svelte';
 
   /**
@@ -385,7 +385,7 @@
     {/if}
 
     {#if section === 'native'}
-      <ThreadSettingsSection title="Enabled for this thread" count={nativeEnabled.length} description="Native tools the agent can use in this thread." flush collapsible bind:open={enabledOpen}>
+      <SettingsSection title="Enabled for this thread" count={nativeEnabled.length} description="Native tools the agent can use in this thread." flush collapsible bind:open={enabledOpen}>
         {#if nativeEnabled.length === 0}
           <div class="tools-msg subtle">
             {searchActive ? 'No enabled native tools match your search.' : 'No native tools enabled for this thread.'}
@@ -393,9 +393,9 @@
         {:else}
           <ToolGroupedList items={nativeEnabled} {searchActive} poolKey="nat-enab" defaultOpenTopLevel bind:expanded bind:collapsed row={toolRow} />
         {/if}
-      </ThreadSettingsSection>
+      </SettingsSection>
 
-      <ThreadSettingsSection title="Available to add" count={nativeAvail.length} description="Not enabled here. Toggle on to add for this thread only." flush collapsible bind:open={availableOpen}>
+      <SettingsSection title="Available to add" count={nativeAvail.length} description="Not enabled here. Toggle on to add for this thread only." flush collapsible bind:open={availableOpen}>
         {#if nativeAvail.length === 0}
           <div class="tools-msg subtle">
             {searchActive ? 'No other native tools match your search.' : 'Every native tool is already enabled.'}
@@ -403,9 +403,9 @@
         {:else}
           <ToolGroupedList items={nativeAvail} {searchActive} poolKey="nat-avail" bind:expanded bind:collapsed row={toolRow} />
         {/if}
-      </ThreadSettingsSection>
+      </SettingsSection>
     {:else}
-      <ThreadSettingsSection title="Enabled for this thread" count={mcpEnabled.length} description="MCP server tools enabled in this thread." flush collapsible bind:open={enabledOpen}>
+      <SettingsSection title="Enabled for this thread" count={mcpEnabled.length} description="MCP server tools enabled in this thread." flush collapsible bind:open={enabledOpen}>
         {#if mcpEnabled.length === 0}
           <div class="tools-msg subtle">
             {searchActive ? 'No enabled MCP tools match your search.' : 'No MCP tools enabled for this thread.'}
@@ -413,9 +413,9 @@
         {:else}
           <ToolGroupedList items={mcpEnabled} {searchActive} mode="server" poolKey="mcp-enab" defaultOpenTopLevel bind:expanded bind:collapsed row={toolRow} />
         {/if}
-      </ThreadSettingsSection>
+      </SettingsSection>
 
-      <ThreadSettingsSection title="Available to add" count={mcpAvail.length + (searchActive ? 0 : emptyMcpServers.length)} description="MCP tools not enabled here. Add or remove servers in Settings -> MCP." flush collapsible bind:open={availableOpen}>
+      <SettingsSection title="Available to add" count={mcpAvail.length + (searchActive ? 0 : emptyMcpServers.length)} description="MCP tools not enabled here. Add or remove servers in Settings -> MCP." flush collapsible bind:open={availableOpen}>
         {#if mcpAvail.length === 0 && (searchActive || emptyMcpServers.length === 0)}
           <div class="tools-msg subtle">
             {#if searchActive}
@@ -435,7 +435,7 @@
         {:else}
           <ToolGroupedList items={mcpAvail} {searchActive} mode="server" poolKey="mcp-avail" emptyServers={emptyMcpServers} bind:expanded bind:collapsed row={toolRow} />
         {/if}
-      </ThreadSettingsSection>
+      </SettingsSection>
     {/if}
 
     <p class="tools-foot-hint">

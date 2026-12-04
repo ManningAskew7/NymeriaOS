@@ -24,6 +24,7 @@
   import { detectThreadPlatform, isNativeDisplayPlatform } from '$lib/utils/platform';
   import { isTopOverlay, pushOverlay, removeOverlay } from '$lib/utils/overlayStack';
   import { llmRouteConfigFrom, llmRouteFieldsFrom, type ThreadLlmRouteFields } from '$lib/utils/threadLlmSeed';
+  import { threadReasoningPayload } from '$lib/utils/reasoningEffort';
   import BehaviorConfigTab from './BehaviorConfigTab.svelte';
   import ModelConfigTab from './ModelConfigTab.svelte';
   import ToolsConfigTab from './ToolsConfigTab.svelte';
@@ -32,14 +33,19 @@
   import DreamingConfigTab from './DreamingConfigTab.svelte';
   import HooksConfigTab from './HooksConfigTab.svelte';
   import AgentConfigTab from './AgentConfigTab.svelte';
+  import {
+    MODEL_NAV_GROUP_LABEL,
+    MODEL_PAGES,
+    isModelPage,
+    modelSectionFor,
+    type ModelPageId,
+  } from '$lib/utils/settingsLayout';
   import ConnectionsConfigTab from './ConnectionsConfigTab.svelte';
 
   type ThreadSettingsTab =
     | 'behavior'
     | 'memory'
-    | 'model-provider'
-    | 'model-generation'
-    | 'model-context'
+    | ModelPageId
     | 'tools-native'
     | 'tools-mcp'
     | 'skills'
@@ -50,9 +56,9 @@
   type TelegramAutonomousDelivery = ThreadConfig['telegramAutonomousDelivery'];
   type InAppNotificationLevel = ThreadConfig['inAppNotificationLevel'];
 
-  // Vertical sidebar nav, grouped in the global Settings panel's idiom. The old
-  // in-pane sub-tabs (Model: Provider/Generation/Context; Tools: Native/MCP) are
-  // promoted to first-class nav items here.
+  // Vertical sidebar nav, grouped in the global Settings panel's idiom. The
+  // Model group is the shared page list (utils/settingsLayout.ts): the same
+  // pages, in the same order, as the global Settings panel.
   const NAV_GROUPS: { label: string; items: { id: ThreadSettingsTab; label: string; icon: string }[] }[] = [
     {
       label: 'Prompt',
@@ -62,12 +68,8 @@
       ],
     },
     {
-      label: 'Model',
-      items: [
-        { id: 'model-provider', label: 'Provider', icon: 'server' },
-        { id: 'model-generation', label: 'Generation', icon: 'settings' },
-        { id: 'model-context', label: 'Context', icon: 'sort' },
-      ],
+      label: MODEL_NAV_GROUP_LABEL,
+      items: MODEL_PAGES.map((page) => ({ id: page.id, label: page.label, icon: page.icon })),
     },
     {
       label: 'Capabilities',
@@ -97,6 +99,8 @@
       case 'model-provider': return 'model-provider';
       case 'model-generation': return 'model-generation';
       case 'model-context': return 'model-context';
+      case 'fallback':
+      case 'model-fallback': return 'model-fallback';
       case 'tools':
       case 'tools-native': return 'tools-native';
       case 'mcp':
@@ -501,26 +505,29 @@
   const behaviorCustomized = $derived(
     Boolean(instructions.trim() || systemPrompt.trim() || injectTodosInPrompt || showAutonomousPrompts || showPromptMetadata)
   );
+  // One flag per shared Model page; the fields follow the page map in
+  // utils/settingsLayout.ts.
   const modelProviderCustomized = $derived(
     Boolean(
       threadDisplayProvider || llmModel || llmBaseUrl || llmApiKey ||
       llmProviderRoute !== 'default' || llmOpenAiApiMode !== 'default' ||
-      fallbackSwitchMode !== 'default' || refusalSwapMode !== 'default'
+      llmExtendedThinking !== 'default' || llmReasoningEffort ||
+      llmContextLength || llmOllamaNumCtx
     )
   );
   const modelGenerationCustomized = $derived(
-    Boolean(
-      llmTemperature || llmMaxTokens || llmExtendedThinking !== 'default' ||
-      llmReasoningEffort || llmUseModelDefaults !== 'default'
-    )
+    Boolean(llmTemperature || llmUseModelDefaults !== 'default')
   );
   const modelContextCustomized = $derived(
     Boolean(
-      llmContextLength || llmOllamaNumCtx || compactThresholdMode !== 'default' ||
+      llmMaxTokens || compactThresholdMode !== 'default' ||
       compactThresholdPct || compactThresholdTokens ||
       proactiveCompactEnabled !== 'default' || proactiveCompactIdleSeconds ||
-      proactiveCompactMinPct
+      proactiveCompactMinPct || String(imageWindowSize ?? '').trim()
     )
+  );
+  const modelFallbackCustomized = $derived(
+    fallbackSwitchMode !== 'default' || refusalSwapMode !== 'default'
   );
   const memoryCustomized = $derived(Boolean(String(memoryCharLimit ?? '').trim()));
   const skillsCustomized = $derived(threadEnabledSkills.size + threadDisabledSkills.size > 0);
@@ -528,7 +535,7 @@
   const nativeToolsCustomized = $derived(toolOverrides.some((n) => !isMcpToolName(n)));
   const mcpToolsCustomized = $derived(toolOverrides.some((n) => isMcpToolName(n)));
   const dreamingActive = $derived(dreamEnabled);
-  const agentActive = $derived(isCallable);
+  const agentActive = $derived(isCallable || sequentialToolExecution !== 'default');
   const hooksActive = $derived(
     hooksEnabled !== null || Object.keys(hookOverrides).length > 0
   );
@@ -539,6 +546,7 @@
     'model-provider': modelProviderCustomized,
     'model-generation': modelGenerationCustomized,
     'model-context': modelContextCustomized,
+    'model-fallback': modelFallbackCustomized,
     'tools-native': nativeToolsCustomized,
     'tools-mcp': mcpToolsCustomized,
     skills: skillsCustomized,
@@ -551,11 +559,9 @@
   // Which content group is mounted. Switching sub-items within Model or Tools
   // keeps the same component instance (no remount, no provider/model refetch).
   const contentKey = $derived(
-    activeTab.startsWith('model-') ? 'model' : activeTab.startsWith('tools-') ? 'tools' : activeTab
+    isModelPage(activeTab) ? 'model' : activeTab.startsWith('tools-') ? 'tools' : activeTab
   );
-  const modelSection = $derived(
-    activeTab === 'model-generation' ? 'generation' : activeTab === 'model-context' ? 'context' : 'provider'
-  );
+  const modelSection = $derived(modelSectionFor(activeTab));
   const toolSection = $derived(activeTab === 'tools-mcp' ? 'mcp' : 'native');
 
   const effectiveModelLabel = $derived(llmModel || serverSettingsStore.model || 'Global default');
@@ -862,10 +868,7 @@
         llm.max_tokens = llmMaxTokens ? parseInt(llmMaxTokens, 10) : null;
         llm.context_length = llmContextLength ? parseInt(llmContextLength, 10) : null;
         llm.ollama_num_ctx = llmOllamaNumCtx ? parseInt(llmOllamaNumCtx, 10) : null;
-        if (llmExtendedThinking !== 'default') {
-          llm.extended_thinking = llmExtendedThinking === 'true';
-        }
-        llm.reasoning_effort = llmReasoningEffort || null;
+        Object.assign(llm, threadReasoningPayload(llmExtendedThinking, llmReasoningEffort));
         if (llmUseModelDefaults !== 'default') {
           llm.use_model_defaults = llmUseModelDefaults === 'true';
         } else {
@@ -1266,7 +1269,6 @@
                 bind:injectTodosInPrompt
                 bind:showAutonomousPrompts
                 bind:showPromptMetadata
-                bind:sequentialToolExecution
               />
             {:else if activeTab === 'memory'}
               <MemoryConfigTab
@@ -1278,7 +1280,7 @@
                 teamId={threadConfig?.callableTeamId ?? null}
                 teamName={threadConfig?.callableTeamName ?? null}
               />
-            {:else if activeTab === 'model-provider' || activeTab === 'model-generation' || activeTab === 'model-context'}
+            {:else if isModelPage(activeTab)}
               <ModelConfigTab
                 section={modelSection}
                 bind:threadDisplayProvider
@@ -1303,6 +1305,7 @@
                 bind:proactiveCompactMinPct
                 bind:fallbackSwitchMode
                 bind:refusalSwapMode
+                bind:imageWindowSize
                 activeFallback={threadConfig?.activeLlmFallback ?? null}
                 {fallbackRevertBusy}
                 {fallbackRevertError}
@@ -1371,7 +1374,7 @@
                 bind:isCallable
                 bind:callableName
                 bind:callableDescription
-                bind:imageWindowSize
+                bind:sequentialToolExecution
               />
             {:else if activeTab === 'connections'}
               <ConnectionsConfigTab
@@ -1579,7 +1582,8 @@
   .settings-sidebar-inner {
     display: flex;
     flex-direction: column;
-    gap: var(--spacing-lg);
+    /* Same density as the global Settings sidebar. */
+    gap: var(--spacing-md);
   }
 
   .nav-group {
@@ -1598,7 +1602,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 7px 10px;
+    padding: 5px 10px;
     background: transparent;
     border: none;
     border-radius: var(--radius-md);
