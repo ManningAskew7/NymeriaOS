@@ -2,10 +2,9 @@
   import { onMount } from 'svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { teamedThreadIds, visibleThreadIds } from '$lib/utils/threadSections';
-  import { chatStore } from '$lib/stores/chat.svelte';
   import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
   import { identityReloadGeneration } from '$lib/stores/config.svelte';
-  import { switchToThread } from '$lib/stores/navigation.svelte';
+  import { removeThreadsAndSettlePane, switchToThread } from '$lib/stores/navigation.svelte';
   import { api } from '$lib/services/api.svelte';
   import { humanizeErrorText } from '$lib/services/api/humanizeError';
   import ThreadItem from './ThreadItem.svelte';
@@ -312,10 +311,9 @@
       return;
     }
 
-    threadsStore.deleteThread(threadId);
-    if (threadsStore.currentThreadId === threadId) {
-      chatStore.clearMessages();
-    }
+    // Through the shared path: deleting the open thread must also load the
+    // thread the store moves to (utils/threadDelete.ts).
+    removeThreadsAndSettlePane([threadId], (id) => threadsStore.deleteThread(id));
     if (selectedIds.has(threadId)) {
       const next = new Set(selectedIds);
       next.delete(threadId);
@@ -457,14 +455,10 @@
   }
 
   function executeBulkDelete() {
-    const needsClear = threadsStore.currentThreadId !== null && selectedIds.has(threadsStore.currentThreadId);
-    for (const id of selectedIds) {
+    removeThreadsAndSettlePane([...selectedIds], (id) => {
       threadsStore.deleteThread(id);
       api.deleteThreadConfig(id).catch(() => {});
-    }
-    if (needsClear) {
-      chatStore.clearMessages();
-    }
+    });
     selectedIds = new Set();
     lastClickedId = null;
   }

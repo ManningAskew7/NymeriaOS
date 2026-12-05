@@ -9,6 +9,7 @@ import { configStore } from './config.svelte';
 import { clientId } from './clientId.svelte';
 import { chatStore } from './chat.svelte';
 import { threadsStore } from './threads.svelte';
+import { removeThreadsAndSettlePane } from './navigation.svelte';
 import { activityStore } from './activity.svelte';
 import { todosStore } from './todos.svelte';
 import { notificationStore } from './notifications.svelte';
@@ -950,8 +951,10 @@ function createAutonomousStore() {
         break;
 
       case 'thread_deleted':
-        // Another client deleted a thread
-        threadsStore.deleteThreadLocal(event.thread_id);
+        // Another client deleted a thread. If it is the one open here, the
+        // pane moves to the thread the store selects instead of keeping the
+        // deleted thread's messages under that thread's title.
+        removeThreadsAndSettlePane([event.thread_id], (id) => threadsStore.deleteThreadLocal(id));
         break;
 
       case 'thread_teams_changed':

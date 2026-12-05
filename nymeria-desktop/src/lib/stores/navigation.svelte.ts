@@ -2,6 +2,7 @@ import { threadsStore } from './threads.svelte';
 import { chatStore } from './chat.svelte';
 import { startSyncPoll } from './syncPoll.svelte';
 import { api, hasActiveStreamForThread } from '$lib/services/api.svelte';
+import { deleteAndSettlePane } from '$lib/utils/threadDelete';
 
 export type SwitchResult =
   | { success: true }
@@ -100,4 +101,21 @@ export async function switchToThread(
     const message = error instanceof Error ? error.message : 'Could not open that thread.';
     return { success: false, error: message };
   }
+}
+
+/**
+ * Remove threads (through `remove`: a user delete or a delete synced from
+ * another client) and keep the chat pane truthful. Every path that deletes a
+ * thread goes through here; the rule is in utils/threadDelete.ts.
+ */
+export function removeThreadsAndSettlePane(
+  ids: readonly string[],
+  remove: (threadId: string) => void
+): void {
+  deleteAndSettlePane(ids, remove, {
+    currentThreadId: () => threadsStore.currentThreadId,
+    clearMessages: () => chatStore.clearMessages(),
+    clearCurrent: () => threadsStore.clearCurrent(),
+    openThread: (threadId) => void switchToThread(threadId),
+  });
 }
