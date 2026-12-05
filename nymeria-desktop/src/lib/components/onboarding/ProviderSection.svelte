@@ -56,7 +56,7 @@
 
   let initializedFor = $state<ServerSettings | null>(null);
   // Guard so the provider-change effect reacts to USER picks, not the
-  // settings prefill (the same lastProvider pattern ProviderSetupWizard uses).
+  // settings prefill.
   let lastProviderId = $state('anthropic');
 
   const providerGroups = $derived(registryProviderGroups(providerCatalog));

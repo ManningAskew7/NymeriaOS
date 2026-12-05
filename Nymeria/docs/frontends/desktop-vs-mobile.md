@@ -227,12 +227,14 @@ are admin-only UI surfaces. Non-admin users still manage their client
 connection and account state, and any server-side writes remain protected by
 the backend admin dependencies.
 
-Desktop Provider settings include a separate `ProviderSetupWizard.svelte` for
-admin users. It tests direct provider keys or already-running CLIProxy OAuth
-endpoints through `POST /settings/llm/test`, then saves deployment-wide settings
-with `PATCH /settings`. This wizard is not CLIProxy process management; installed
-desktop builds remain client-only and can only point the backend at a proxy URL
-that is already reachable from the backend.
+Desktop Global Settings opens its Model group with a Providers page
+(`ProvidersPage.svelte`) for admin users, split by how you authenticate.
+Subscription logins run a guided flow against the backend's `/cliproxy` routes
+and finish with `POST /cliproxy/apply-route`. API keys and local or custom
+endpoints are inline forms that test through `POST /settings/llm/test`, then
+save deployment-wide settings with `PATCH /settings`. None of this is CLIProxy
+process management; installed desktop builds remain client-only and can only
+use a proxy that is already reachable from the backend.
 
 #### Mobile Provider Setup Scope
 
@@ -420,8 +422,9 @@ centralized in mobile `app.css`, so component scroll containers only need their
 | `components/threads/ThreadHeader.svelte` | Current thread title + platform indicator; callable count badge uses the per-thread `/threads/{id}/callable-tools` endpoint; an active fallback hold shows a `fallback: <model>` chip that opens the Model group's Other models page | Integrated into `ChatPanel` header with the same per-thread callable count lookup; the hold shows as an inert `fallback: <model>` badge (no 44px target fits the badge strip; the gear is the way in). Both come from `fallbackHoldChip` and drop when the hold expires |
 | `components/threads/FolderItem.svelte` | Folder display in thread list | Not needed (folders not in mobile UI) |
 | Thread config sharing UI | Import `.nymeria-thread.json` files from the desktop thread list and export portable config-only shares from thread context menus | Backend API exists for mobile, but mobile has no UI in v1 |
-| `components/common/CLIProxyPanel.svelte` | CLIProxy management UI; also hosted in thread scope by the thread Model tab (admin-only "Route via CLIProxy" walkthrough, apply-route scope thread) | Desktop-only; mobile's `CLIProxySection` applies globally only (backlog #377) |
-| `components/common/ProviderSetupWizard.svelte` | Admin provider credential setup and test flow | Desktop-only for now; configures the connected backend through settings APIs |
+| `components/common/ProvidersPage.svelte` | Global Settings Providers page: subscription logins, API keys, local and custom endpoints, proxy settings (logic in `utils/providerConnect.ts`) | Desktop-only for now; configures the connected backend through the settings and `/cliproxy` APIs |
+| `components/common/SubscriptionsPanel.svelte` + `SubscriptionLoginFlow.svelte` | CLIProxy subscription list and the guided login flow; also hosted in thread scope by the thread Model tab (admin-only "Route via CLIProxy" walkthrough, apply-route scope thread) | Desktop-only; mobile's `CLIProxySection` applies globally only (backlog #377) |
+| `components/common/DirectProviderForm.svelte` | Inline API key and endpoint form with test-before-save | Desktop-only for now |
 | `components/common/StartupOverlay.svelte` | Tauri startup/readiness overlay | Source-checkout dev mode can display local backend startup; release client-only builds normally transition to ready immediately |
 | `components/common/ToggleSwitch.svelte` | Shared desktop switch primitive used by tool, trigger, and MCP management surfaces | Mobile still uses platform-specific switch markup pending a touch-target-focused mobile primitive |
 | `components/chat/AgentActivityIndicator.svelte` | Inline animated phase text for silent assistant phases (`Processing...`, `Thinking...`, `Formulating...`, `Compacting...`, `Processing results...`, `Waiting...`); `Compacting...` shows while the backend is compacting context (`chatStore.isCompacting`); visible response chunks render directly without a separate typing label or cursor | Desktop-only v1; mobile still uses its existing dots/ThinkingIndicator flow |

@@ -12,7 +12,9 @@
     ProviderRoute,
   } from '$lib/types';
   import Button from '$lib/components/common/Button.svelte';
-  import CLIProxyPanel from '$lib/components/common/CLIProxyPanel.svelte';
+  import SubscriptionsPanel from '$lib/components/common/SubscriptionsPanel.svelte';
+  import { cliproxyStore } from '$lib/stores/cliproxy.svelte';
+  import { threadModelRoute } from '$lib/utils/providerConnect';
   import Icon from '$lib/components/common/Icon.svelte';
   import Modal from '$lib/components/common/Modal.svelte';
   import ModelMetaHint from '$lib/components/common/ModelMetaHint.svelte';
@@ -163,6 +165,23 @@
 
   const inheritsGlobalModel = $derived(!llmModel);
   const globalModel = $derived(serverSettingsStore.model || '');
+  // The route this thread runs on, so the subscription walkthrough starts on
+  // the model already in use instead of the catalog default.
+  const threadRoute = $derived(
+    threadModelRoute(
+      {
+        provider: getEffectiveProvider(),
+        overridesProvider: Boolean(threadDisplayProvider),
+        threadModel: llmModel,
+        globalModel,
+        threadBaseUrl: llmBaseUrl,
+        globalBaseUrl: serverSettingsStore.baseUrl,
+        threadApiMode: llmOpenAiApiMode === 'default' ? null : llmOpenAiApiMode,
+        globalApiMode: serverSettingsStore.openaiApiMode,
+      },
+      cliproxyStore.providers
+    )
+  );
   // The Revert button names what the revert restores: the SAVED config (the
   // store the host's activeFallback comes from), not the form's unsaved
   // edits, and never the hold's sourceModel (#236).
@@ -731,9 +750,11 @@
     onClose={() => (routeModalOpen = false)}
   >
     <!-- Modal unmounts its children on close, so the panel mounts fresh
-         each time and its onDestroy dismisses an in-flight OAuth poller. -->
-    <CLIProxyPanel
+         each time and the login flow's onDestroy dismisses an in-flight
+         OAuth poller. -->
+    <SubscriptionsPanel
       scope={{ kind: 'thread', threadId }}
+      modelRoute={threadRoute}
       onRouteApplied={handleRouteApplied}
     />
   </Modal>

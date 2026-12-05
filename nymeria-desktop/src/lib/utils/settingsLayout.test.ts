@@ -166,6 +166,12 @@ describe('normalizeGlobalSettingsTab', () => {
     expect(normalizeGlobalSettingsTab('model')).toBe('model-provider');
   });
 
+  it('lands the old CLI Proxy tab on the Providers page', () => {
+    expect(normalizeGlobalSettingsTab('proxy')).toBe('providers');
+    expect(normalizeGlobalSettingsTab('cliproxy')).toBe('providers');
+    expect(normalizeGlobalSettingsTab('providers')).toBe('providers');
+  });
+
   it('passes current tab ids through and leaves an unset tab unset', () => {
     expect(normalizeGlobalSettingsTab('agent')).toBe('agent');
     expect(normalizeGlobalSettingsTab('model-context')).toBe('model-context');

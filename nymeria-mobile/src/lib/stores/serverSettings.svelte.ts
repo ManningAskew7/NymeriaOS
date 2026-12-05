@@ -11,6 +11,8 @@ export function createServerSettingsStore() {
   // The main model's base URL, or null on the provider's own endpoint. Lets a
   // thread that inherits the provider tell a local server from the hosted one.
   let baseUrl = $state<string | null>(null);
+  // The main model's OpenAI API surface, for a thread that inherits it.
+  let openaiApiMode = $state<string | null>(null);
   let model = $state<string | null>(null);
   // The background model's effective ref (bare model on the main provider,
   // else provider:model), or null when no background model is set.
@@ -54,6 +56,7 @@ export function createServerSettingsStore() {
     provider = null;
     providerRoute = null;
     baseUrl = null;
+    openaiApiMode = null;
     model = null;
     backgroundModelResolved = null;
     backgroundBaseUrl = null;
@@ -68,6 +71,7 @@ export function createServerSettingsStore() {
     get provider() { return provider; },
     get providerRoute() { return providerRoute; },
     get baseUrl() { return baseUrl; },
+    get openaiApiMode() { return openaiApiMode; },
     get model() { return model; },
     get backgroundModelResolved() { return backgroundModelResolved; },
     get backgroundBaseUrl() { return backgroundBaseUrl; },
@@ -89,6 +93,7 @@ export function createServerSettingsStore() {
         provider = settings.llm_provider;
         providerRoute = settings.llm_provider_route;
         baseUrl = settings.llm_base_url || null;
+        openaiApiMode = settings.openai_api_mode ?? null;
         model = settings.llm_model;
         backgroundModelResolved = settings.llm_background_model_resolved ?? null;
         backgroundBaseUrl = settings.llm_background_base_url || null;

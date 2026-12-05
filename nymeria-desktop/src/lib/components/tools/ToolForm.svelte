@@ -12,7 +12,7 @@
   let { tool, onSubmit, onCancel }: Props = $props();
 
   // In-flight guard so the submit button shows a spinner and can't be
-  // double-fired while the create/update round-trips (model: ProviderSetupWizard).
+  // double-fired while the create/update round-trips (model: DirectProviderForm).
   let submitting = $state(false);
 
   function getInitialHttpHeaders(): string {

@@ -25,11 +25,9 @@
     supportedEffortSet,
   } from '$lib/utils/reasoningEffort';
   import { showsOllamaNumCtx, type ModelSection } from '$lib/utils/settingsLayout';
-  import Button from './Button.svelte';
   import Icon from './Icon.svelte';
   import ModelMetaHint from './ModelMetaHint.svelte';
   import ProviderSelect, { type ProviderSelectGroup } from './ProviderSelect.svelte';
-  import SettingsCallout from './SettingsCallout.svelte';
   import SettingsField from './SettingsField.svelte';
   import SettingsSection from './SettingsSection.svelte';
   import SliderField from './SliderField.svelte';
@@ -87,7 +85,7 @@
     providerCatalog: LLMProviderSpec[];
     providerGroups: ProviderSelectGroup[];
     availableModels: AvailableModelsState;
-    onOpenWizard: () => void;
+    onOpenProviders: () => void;
   }
 
   let {
@@ -127,7 +125,7 @@
     providerCatalog,
     providerGroups,
     availableModels,
-    onOpenWizard,
+    onOpenProviders,
   }: Props = $props();
 
   let showModelHelp = $state(false);
@@ -161,16 +159,6 @@
 </script>
 
 {#if section === 'provider'}
-  <SettingsCallout
-    title="Provider setup"
-    description="Test and save a direct provider key, or point the backend at an existing CLIProxy OAuth endpoint."
-  >
-    <Button variant="secondary" onclick={onOpenWizard}>
-      <Icon name="settings" size={14} />
-      Open Wizard
-    </Button>
-  </SettingsCallout>
-
   <SettingsSection title="Model" description="The provider and model every thread uses unless it overrides them.">
     <SettingsField label="Provider" for="llm-provider">
       <ProviderSelect id="llm-provider" bind:value={displayProvider} groups={providerGroups} />
@@ -178,14 +166,17 @@
         {#if displayProvider === 'anthropic_proxy'}
           Routes through CLIProxy using your Claude subscription.
         {:else if displayProvider === 'anthropic_direct'}
-          Direct Anthropic API, pay-per-token (requires ANTHROPIC_API_KEY).
+          Direct Anthropic API, pay per token.
         {:else if displayProvider === 'local_openai'}
-          Local OpenAI-compatible server (llama.cpp llama-server, LM Studio). Set its address under Connection below.
+          Local OpenAI-compatible server (llama.cpp llama-server, LM Studio). Its address is under Connection below.
         {:else if displayProvider === 'openai_custom'}
-          OpenAI-compatible endpoint such as CLIProxy Codex OAuth. Set its address under Connection below.
+          OpenAI-compatible endpoint. Its address is under Connection below.
         {:else}
-          Save credentials in Integrations, or set the provider key in the server environment.
+          Pay per token with this provider's API key.
         {/if}
+        <button type="button" class="link-btn" onclick={onOpenProviders}>
+          Logins and keys are set up under Providers.
+        </button>
       {/snippet}
     </SettingsField>
 
@@ -362,8 +353,7 @@
         placeholder={displayProvider === 'openai_custom' ? DEFAULT_OPENAI_CLIPROXY_BASE_URL : "Provider default"}
       />
       {#snippet help()}
-        Override the API endpoint, e.g. <code>http://cli-proxy-api-latest:8317/v1</code> for OpenAI/Codex CLIProxy.
-        Leave blank for the provider's own URL.
+        Filled in for you when a route is set up under Providers. Leave blank for the provider's own address.
       {/snippet}
     </SettingsField>
 
@@ -683,6 +673,18 @@
 {/if}
 
 <style>
+  .link-btn {
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    color: var(--accent-primary);
+    cursor: pointer;
+  }
+  .link-btn:hover {
+    text-decoration: underline;
+  }
+
   .model-custom-row {
     display: flex;
     align-items: center;

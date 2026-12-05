@@ -6,6 +6,7 @@
   import {
     MODEL_NAV_GROUP_LABEL,
     MODEL_PAGES,
+    PROVIDERS_PAGE,
     countModelChangesByPage,
     isModelPage,
     modelSectionFor,
@@ -48,11 +49,10 @@
   import { MCPManagementPanel, ToolManagementPanel } from '../tools';
   import SkillsPanel from '../skills/SkillsPanel.svelte';
   import NotificationsPanel from '../notifications/NotificationsPanel.svelte';
-  import CLIProxyPanel from './CLIProxyPanel.svelte';
   import SystemPromptEditor from './SystemPromptEditor.svelte';
   import DreamPromptEditor from './DreamPromptEditor.svelte';
   import GlobalMemoryEditor from './GlobalMemoryEditor.svelte';
-  import ProviderSetupWizard from './ProviderSetupWizard.svelte';
+  import ProvidersPage from './ProvidersPage.svelte';
   import GlobalAgentSettings from './GlobalAgentSettings.svelte';
   import GlobalModelSettings from './GlobalModelSettings.svelte';
   import SettingsField from './SettingsField.svelte';
@@ -592,10 +592,11 @@
   });
 
   // UI state
-  type SettingsTab = 'connection' | 'appearance' | 'memory' | ModelPageId | 'agent' | 'rag' | 'ragengine' | 'persona' | 'dream' | 'tools' | 'mcp' | 'credentials' | 'skills' | 'notifications' | 'voice' | 'proxy' | 'account' | 'users';
+  type SettingsTab = 'connection' | 'appearance' | 'memory' | ModelPageId | 'agent' | 'rag' | 'ragengine' | 'persona' | 'dream' | 'tools' | 'mcp' | 'credentials' | 'skills' | 'notifications' | 'voice' | 'providers' | 'account' | 'users';
   const adminServerTabs: SettingsTab[] = [
+    PROVIDERS_PAGE.id,
     ...MODEL_PAGES.map((page) => page.id),
-    'agent', 'ragengine', 'persona', 'dream', 'voice', 'proxy', 'users',
+    'agent', 'ragengine', 'persona', 'dream', 'voice', 'users',
   ];
 
   function getInitialTab(): SettingsTab {
@@ -623,8 +624,6 @@
   // Cleared by the next explicit load (save, provider switch) or a switch.
   let settingsLoadFailed = $derived(serverSettingsSource.failed);
   let savingSettings = $state(false);
-  let showProviderSetupWizard = $state(false);
-
   // Tabs whose commit actions ride the sticky footer (#25). Mirrors each tab
   // block's own admin/server gate so the footer never offers an action the
   // body hides.
@@ -899,15 +898,19 @@
       ],
     },
     {
-      // The same pages, in the same order, as the per-thread Model group.
+      // Providers (global only: logins, keys, endpoints), then the same
+      // pages, in the same order, as the per-thread Model group.
       label: MODEL_NAV_GROUP_LABEL,
       adminOnly: true,
-      entries: MODEL_PAGES.map((page) => ({
-        tab: page.id,
-        label: page.label,
-        icon: page.icon,
-        needsServer: true,
-      })),
+      entries: [
+        { tab: PROVIDERS_PAGE.id, label: PROVIDERS_PAGE.label, icon: PROVIDERS_PAGE.icon, needsServer: true },
+        ...MODEL_PAGES.map((page) => ({
+          tab: page.id,
+          label: page.label,
+          icon: page.icon,
+          needsServer: true,
+        })),
+      ],
     },
     {
       label: 'Server',
@@ -918,7 +921,6 @@
         { tab: 'dream', label: 'Dreaming', icon: 'clock', needsServer: true },
         { tab: 'voice', label: 'Voice', icon: 'chat', needsServer: true },
         { tab: 'ragengine', label: 'RAG Engine', icon: 'bolt', needsServer: true },
-        { tab: 'proxy', label: 'CLI Proxy', icon: 'server' },
         { tab: 'users', label: 'Users', icon: 'users' },
       ],
     },
@@ -1366,13 +1368,14 @@
     }
   }
 
-  async function handleProviderSetupSaved() {
-    // The wizard may have saved a key: the model picker asks again.
+  // The Providers page applies its changes at once (a route, a key). Reload
+  // the snapshot so the Model page shows the new route instead of stale
+  // fields that its next save would write back over it.
+  async function handleProvidersChanged() {
+    // A key may have been saved: the model picker asks again.
     refreshAvailableModels();
     await loadServerSettings();
     serverSettingsStore.refresh();
-    testStatus = 'success';
-    testMessage = 'Provider setup saved and applied!';
   }
 
   function handleThemeChange(theme: ThemeName) {
@@ -1557,12 +1560,30 @@
     </div>
   {/if}
 
-  <!-- Proxy Tab. CLIProxy management is backend-first (the admin /cliproxy
-       REST routes), so it works from any client incl. the served web UI;
-       only the local-sidecar start/stop controls inside the panel stay
-       behind the desktop shell (they self-gate on Tauri-derived state). -->
-  {#if activeTab === 'proxy' && isAdmin}
-    <CLIProxyPanel />
+  <!-- Providers: subscription logins, API keys, local and custom endpoints.
+       Backend-first (PATCH /settings and the admin /cliproxy routes), so it
+       works from any client incl. the served web UI; only the local
+       container controls stay behind the desktop shell (they self-gate on
+       Tauri-derived state). No footer: every action applies at once. -->
+  {#if activeTab === 'providers' && isAdmin}
+    <div class="tab-content tab-content-sectioned">
+      <!-- Gated on the FIRST load only. Every save here reloads the
+           settings; swapping the page for a loader then would unmount it and
+           take the "Saved" banner, the typed fields and the open login flow
+           with it. The forms seed themselves once, so the page must also
+           not mount before the settings exist (a load that failed still
+           shows it: the subscription list does not need them). -->
+      {#if !serverSettings && !settingsLoadFailed}
+        <p class="loading"><InlineLoader text="Loading provider settings…" /></p>
+      {:else}
+        <ProvidersPage
+          settings={serverSettings}
+          {providerCatalog}
+          onChanged={handleProvidersChanged}
+          onOpenModelPage={() => selectTab('model-provider')}
+        />
+      {/if}
+    </div>
   {/if}
 
   <!-- Account Tab (current user identity + sign out) -->
@@ -1874,7 +1895,7 @@
           {providerCatalog}
           providerGroups={settingsProviderGroups}
           availableModels={availableModelsState}
-          onOpenWizard={() => (showProviderSetupWizard = true)}
+          onOpenProviders={() => selectTab('providers')}
         />
       {/if}
     </div>
@@ -2454,12 +2475,6 @@
     </footer>
   {/if}
 
-  <ProviderSetupWizard
-    isOpen={showProviderSetupWizard}
-    currentSettings={serverSettings}
-    onClose={() => (showProviderSetupWizard = false)}
-    onSaved={handleProviderSetupSaved}
-  />
 </div>
 
 <style>

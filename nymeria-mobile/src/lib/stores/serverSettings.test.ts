@@ -35,6 +35,7 @@ const SETTINGS = {
   llm_provider: 'anthropic',
   llm_provider_route: 'anthropic_messages',
   llm_base_url: 'http://localhost:8318',
+  openai_api_mode: 'chat_completions',
   llm_model: 'claude-fable-5',
   llm_background_model_resolved: 'claude-haiku-4-5',
   llm_background_base_url: 'http://localhost:1234/v1',
@@ -164,6 +165,7 @@ describe('serverSettingsStore', () => {
     await store.load();
     expect(store.model).toBe('claude-fable-5');
     expect(store.baseUrl).toBe('http://localhost:8318');
+    expect(store.openaiApiMode).toBe('chat_completions');
 
     hooks.reload!();
     expect(store.loaded).toBe(false);
@@ -171,6 +173,7 @@ describe('serverSettingsStore', () => {
     expect(store.provider).toBeNull();
     expect(store.providerRoute).toBeNull();
     expect(store.baseUrl).toBeNull();
+    expect(store.openaiApiMode).toBeNull();
     expect(store.model).toBeNull();
     expect(store.backgroundModelResolved).toBeNull();
     expect(store.backgroundBaseUrl).toBeNull();

@@ -15,6 +15,10 @@
 //   Other models : Fallback chain (global only), Model-switch consent,
 //                  Background model (global only)
 //   Generation   : Sampling (least used, so last)
+//
+// Global Settings alone opens the group with a Providers page (logins, keys
+// and endpoints are set up once, for the whole backend). Its actions apply at
+// once, so it is not part of the shared pages or their save.
 
 import type { LLMProvider, ServerSettingsUpdate } from '$lib/types';
 import { toSettingsDisplayProvider } from './providerMapping';
@@ -40,6 +44,9 @@ export const MODEL_PAGES = [
 ] as const satisfies readonly ModelPage[];
 
 export type ModelPageId = (typeof MODEL_PAGES)[number]['id'];
+
+/** Global Settings only: the page that leads the Model nav group. */
+export const PROVIDERS_PAGE = { id: 'providers', label: 'Providers', icon: 'key' } as const;
 
 export function isModelPage(tab: string | undefined | null): tab is ModelPageId {
   return MODEL_PAGES.some((page) => page.id === tab);
@@ -186,11 +193,13 @@ export function countModelChangesByPage(
 
 /**
  * Deep-link aliases for the global Settings panel. `llm` was the single Model
- * tab before it split into the four shared pages.
+ * tab before it split into the four shared pages; `proxy` was the CLI Proxy
+ * tab before subscription logins moved onto the Providers page.
  */
 export function normalizeGlobalSettingsTab(tab: string | undefined | null): string | undefined {
   if (!tab) return undefined;
   if (tab === 'llm' || tab === 'model') return 'model-provider';
+  if (tab === 'proxy' || tab === 'cliproxy') return PROVIDERS_PAGE.id;
   return tab;
 }
 

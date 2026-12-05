@@ -2,9 +2,10 @@
   import type { Snippet } from 'svelte';
 
   /**
-   * A guided-path callout that sits above the raw fields it would otherwise
-   * take hand-typing to fill (the provider wizard, the CLIProxy route
-   * walkthrough). Title and description on the left, one action on the right.
+   * A callout that leads a page: the route in use on the Providers page, or
+   * a guided path above the raw fields it would otherwise take hand-typing to
+   * fill (the thread CLIProxy route walkthrough). Title and description on the
+   * left, one action on the right.
    */
   interface Props {
     title: string;

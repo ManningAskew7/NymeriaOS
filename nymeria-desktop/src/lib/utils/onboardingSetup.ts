@@ -32,7 +32,7 @@ export const DEFAULT_LOCAL_MODEL_BASE_URL = 'http://localhost:11434';
 /**
  * Normalize a CLIProxy base URL to the shape the selected CLI expects:
  * `root` CLIs use the bare proxy origin (no /v1), `v1` CLIs need the /v1
- * suffix. Mirrors ProviderSetupWizard's getNormalizedBaseUrl.
+ * suffix.
  */
 export function normalizeCliproxyBaseUrl(raw: string, shape: 'root' | 'v1'): string {
   const normalized = normalizeBaseUrl(raw);
@@ -68,8 +68,7 @@ export interface ProviderSaveInput {
  *   one code path covers the whole registry.
  * - cliproxy path keeps the dedicated gateway slots: the cpx- gatekeeper goes
  *   to the spec's key slot (ANTHROPIC_API_KEY, OPENAI_API_KEY, or
- *   GEMINI_API_KEY), never a *_DIRECT_* slot, exactly as
- *   ProviderSetupWizard saves today.
+ *   GEMINI_API_KEY), never a *_DIRECT_* slot.
  * - local path stores no key (Ollama), only provider/model/base URL.
  */
 export function buildProviderSaveUpdate(input: ProviderSaveInput): ServerSettingsUpdate {
@@ -172,8 +171,9 @@ export function registryProviderGroups(catalog: LLMProviderSpec[]): ProviderSele
 
 /**
  * Recover which CLIProxy catalog entry a saved settings pair points at, so the
- * section prefills correctly for a CLI-configured backend. Shared with
- * ProviderSetupWizard: anthropic = claude; google = the native-Gemini entry;
+ * section prefills correctly for a CLI-configured backend. Shared with the
+ * Providers page (utils/providerConnect.ts): anthropic = claude; google = the
+ * native-Gemini entry;
  * then an exact default-model match across the catalog (grok-4.3 vs gpt-5.5
  * disambiguate the two Responses-mode openai routes since grok moved to
  * responses on 2026-08-07), then a model-name family fallback for the two

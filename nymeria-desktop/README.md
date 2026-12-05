@@ -175,7 +175,7 @@ nymeria-desktop/
 │   │   │   ├── dashboard/     # ActivityFeed, ConnectionStatus, ScheduledTasksFeed
 │   │   │   ├── notifications/ # NotificationCenter, NotificationItem
 │   │   │   └── common/        # Button, Spinner, Modal, SettingsPanel, SetupWizard,
-│   │   │                      #   ErrorToast, CLIProxyPanel
+│   │   │                      #   ErrorToast, ProvidersPage
 │   │   ├── services/
 │   │   │   ├── api.svelte.ts  # Compat entrypoint; re-exports from api/
 │   │   │   └── api/           # Typed API facade (one file per domain):
