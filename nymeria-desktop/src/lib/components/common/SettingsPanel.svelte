@@ -1628,16 +1628,20 @@
       </div>
 
       <div class="field">
-        <span class="field-label">Message bubbles</span>
-        <p class="hint">Show a soft background behind AI responses, or let them flow flat on the page.</p>
-        <label class="bubble-toggle">
-          <input
-            type="checkbox"
-            checked={showChatBubbles}
-            onchange={(e) => handleChatBubblesChange((e.currentTarget as HTMLInputElement).checked)}
-          />
-          <span>Show message bubble around AI responses</span>
-        </label>
+        <span class="field-label">Chat layout</span>
+        <p class="hint">Bubbles sets each reply in a chat-app card. Centered sets the whole conversation in one reading column, with replies as plain text and the message box at the same width.</p>
+        <div class="spacing-control" role="radiogroup" aria-label="Chat layout">
+          {#each [{ on: true, label: 'Bubbles' }, { on: false, label: 'Centered' }] as opt (opt.label)}
+            <button
+              class="spacing-seg"
+              class:active={showChatBubbles === opt.on}
+              type="button"
+              role="radio"
+              aria-checked={showChatBubbles === opt.on}
+              onclick={() => handleChatBubblesChange(opt.on)}
+            >{opt.label}</button>
+          {/each}
+        </div>
       </div>
 
       <div class="field">

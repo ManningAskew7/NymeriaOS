@@ -7,6 +7,7 @@
   import { formatMessageTime } from '$lib/utils/time';
   import { renderMarkdown, renderMarkdownStreaming } from '$lib/utils/markdown';
   import { messageToMarkdown, messageToResponseText } from '$lib/utils/messageToMarkdown';
+  import { shouldFoldPrompt } from '$lib/utils/chatLayout';
   import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
@@ -25,6 +26,9 @@
   }
 
   let { message }: Props = $props();
+
+  // Centered layout: a long prompt folds until asked for (utils/chatLayout.ts).
+  let promptExpanded = $state(false);
 
   // Pattern to detect time context prefix (added by backend to all messages)
   // Format: [Current Time: ...]\n[Trigger: ...]\n\n{actual message}
@@ -152,6 +156,7 @@
   );
 
   let isUser = $derived(message.role === 'user');
+  let promptIsLong = $derived(isUser && shouldFoldPrompt(parsedUserContent.text));
   let isStreaming = $derived(message.status === 'streaming');
   let hasSteps = $derived(message.steps && message.steps.length > 0);
   // Legacy fallbacks for messages without steps array
@@ -612,7 +617,20 @@
         </div>
       {/if}
       {#if parsedUserContent.text}
-        <p class="user-text">{parsedUserContent.text}</p>
+        <p id="prompt-{message.id}" class="user-text" class:folded={promptIsLong && !promptExpanded}>{parsedUserContent.text}</p>
+        {#if promptIsLong}
+          <!-- Centered layout only: CSS hides this in bubble mode, where the
+               prompt is never folded. -->
+          <button
+            type="button"
+            class="prompt-toggle"
+            aria-expanded={promptExpanded}
+            aria-controls="prompt-{message.id}"
+            onclick={() => (promptExpanded = !promptExpanded)}
+          >
+            {promptExpanded ? 'Show less' : 'Show more'}
+          </button>
+        {/if}
       {/if}
     {:else}
       <!-- Assistant message: render steps in arrival order for proper interleaving -->
@@ -1657,5 +1675,230 @@
   .report-success p {
     margin: var(--spacing-sm) 0 0 0;
     color: var(--text-secondary);
+  }
+
+  /* Bubble mode never folds a prompt, so its toggle does not exist there. */
+  .prompt-toggle {
+    display: none;
+  }
+
+  /* ====================================================================
+     Centered layout (Settings > Appearance, "Centered").
+
+     Everything below applies only under html[data-chat-bubbles="off"], so
+     bubble mode is untouched. The transcript is one reading column
+     (ChatContainer centers it; the composer shares its width): replies are
+     flat text across the column, a user turn is a compact block on the
+     column's right edge, a run of tool calls is one joined stack of
+     dropdowns, and message actions stay hidden until a message is pointed
+     at.
+     ==================================================================== */
+  :global(html[data-chat-bubbles="off"]) .message-bubble,
+  :global(html[data-chat-bubbles="off"]) .message-bubble.assistant {
+    align-self: stretch;
+    max-width: 100%;
+  }
+
+  :global(html[data-chat-bubbles="off"]) .bubble-content {
+    /* One step up from the 14px UI text: the column is wide enough to carry
+       it, and reading copy should not be the smallest text on screen. */
+    font-size: var(--chat-reading-size, 0.9375rem);
+    line-height: 1.65;
+  }
+
+  :global(html[data-chat-bubbles="off"]) .assistant .bubble-content {
+    padding: 0;
+  }
+
+  /* --- User turn --- */
+  :global(html[data-chat-bubbles="off"]) .message-bubble.user {
+    align-self: flex-end;
+    max-width: min(80%, 36rem);
+    /* A new turn starts further from the reply above it than a reply sits
+       from its own prompt: the gap is what groups a prompt with its answer. */
+    margin-top: var(--spacing-md);
+  }
+  :global(html[data-chat-bubbles="off"]) .message-bubble.user:first-child {
+    margin-top: 0;
+  }
+
+  /* The same surface as the composer the text was typed into: neutral, no
+     shadow, no chat-app tail. An autonomous prompt keeps its dashed look. */
+  :global(html[data-chat-bubbles="off"]) .user:not(.autonomous-prompt) .bubble-content {
+    padding: var(--spacing-sm) var(--spacing-sm-plus);
+    background: var(--bg-elevated-2);
+    border-radius: var(--radius-lg);
+    box-shadow: none;
+  }
+
+  :global(html[data-chat-bubbles="off"]) .autonomous-prompt .bubble-content {
+    padding: var(--spacing-sm) var(--spacing-sm-plus);
+    border-radius: var(--radius-lg);
+  }
+  /* A document chip uses the block's own fill by default and would vanish
+     into it. */
+  :global(html[data-chat-bubbles="off"]) .user .user-document {
+    background: var(--bg-elevated);
+  }
+
+  :global(html[data-chat-bubbles="off"]) .user-text.folded {
+    max-height: calc(1.65em * 6);
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+    mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  }
+
+  :global(html[data-chat-bubbles="off"]) .prompt-toggle {
+    display: inline-flex;
+    margin-top: var(--spacing-xs);
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    color: var(--accent-primary);
+    cursor: pointer;
+  }
+  :global(html[data-chat-bubbles="off"]) .prompt-toggle:hover {
+    text-decoration: underline;
+  }
+  :global(html[data-chat-bubbles="off"]) .prompt-toggle:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+
+  /* --- Reply text rhythm --- */
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(p) {
+    margin-bottom: 0.85em;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(p:last-child) {
+    margin-bottom: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(ul),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(ol) {
+    margin: 0.75em 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(li) {
+    margin-bottom: 0.35em;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h1),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h2),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h3),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h4) {
+    margin: 1.5em 0 0.5em;
+    line-height: 1.3;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h1:first-child),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h2:first-child),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h3:first-child),
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h4:first-child) {
+    margin-top: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h1) {
+    font-size: 1.35em;
+    letter-spacing: -0.01em;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h2) {
+    font-size: 1.2em;
+    letter-spacing: -0.01em;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(h3) {
+    font-size: 1.05em;
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(pre) {
+    margin: 0.9em 0;
+    border: 1px solid var(--border-subtle);
+  }
+  :global(html[data-chat-bubbles="off"]) .assistant .markdown-content :global(hr) {
+    margin: var(--spacing-lg) 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .message-content:first-child {
+    margin-top: 0;
+  }
+
+  /* --- Tool calls: a run is one joined stack of dropdowns ---
+     Each call keeps its own dropdown; consecutive calls share borders and
+     the rule under every call is gone. A thinking row or text between two
+     calls ends the stack, so the stack always means "these ran together". */
+  :global(html[data-chat-bubbles="off"]) .tool-calls {
+    margin: var(--spacing-sm) 0 var(--spacing-sm-plus);
+    padding-bottom: 0;
+    border-bottom: none;
+    gap: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .tool-calls:has(+ .tool-calls) {
+    margin-bottom: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .tool-calls + .tool-calls {
+    /* Overlap the neighbour's border so the seam is one hairline. */
+    margin-top: -1px;
+  }
+  :global(html[data-chat-bubbles="off"]) .tool-calls:has(+ .tool-calls) > :global(*) {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .tool-calls + .tool-calls > :global(*) {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+  /* A card's own outer margin (the skill card has one) would reopen the
+     seam. The dropdown inside a tool or skill card draws a second, rounded
+     border just inside the card's own: one border per row is enough, and
+     the inner one would notch every seam. */
+  :global(html[data-chat-bubbles="off"]) .tool-calls > :global(*) {
+    margin: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .tool-calls > :global(* > .collapsible) {
+    border: 0;
+    border-radius: 0;
+  }
+  /* History loaded without ordered steps renders every call in one block. */
+  :global(html[data-chat-bubbles="off"]) .tool-calls > :global(* + *) {
+    margin-top: -1px;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+  :global(html[data-chat-bubbles="off"]) .tool-calls > :global(*:has(+ *)) {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  /* A thinking row starts on the same edge as the reply text. */
+  :global(html[data-chat-bubbles="off"]) .assistant :global(.thinking-header) {
+    padding-left: 0;
+  }
+
+  /* --- Footer: actions and time on demand ---
+     Hidden until the message is hovered or holds focus, and always shown on
+     the latest message. The row keeps its height either way, so revealing
+     it never moves the text. */
+  :global(html[data-chat-bubbles="off"]) .message-footer {
+    min-height: 24px;
+    padding: 0;
+    gap: var(--spacing-sm);
+  }
+  /* Time first, actions after it: the actions only exist once a reply has
+     finished, so anything placed before the time would shove it sideways at
+     the end of every turn. */
+  :global(html[data-chat-bubbles="off"]) .assistant .message-footer {
+    justify-content: flex-start;
+  }
+  :global(html[data-chat-bubbles="off"]) .message-footer .timestamp {
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+  }
+  :global(html[data-chat-bubbles="off"]) .message-bubble:hover .timestamp,
+  :global(html[data-chat-bubbles="off"]) .message-bubble:focus-within .timestamp,
+  :global(html[data-chat-bubbles="off"]) .message-bubble:last-child .timestamp,
+  :global(html[data-chat-bubbles="off"]) .message-bubble:last-child .message-actions {
+    opacity: 1;
+  }
+
+  /* --- Notices fill the column they already sit in --- */
+  :global(html[data-chat-bubbles="off"]) .compaction-notice,
+  :global(html[data-chat-bubbles="off"]) .command-result {
+    width: 100%;
   }
 </style>

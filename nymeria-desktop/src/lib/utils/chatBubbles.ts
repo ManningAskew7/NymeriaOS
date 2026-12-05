@@ -1,11 +1,18 @@
 /**
- * Chat-bubble appearance preference (Settings > Appearance).
+ * Chat layout preference (Settings > Appearance): Bubbles or Centered.
  *
  * Bubbles are the default look. The contract is deliberately one-sided so the
  * default never depends on any script having run: only an explicit 'off' is
- * stored, and only 'off' is applied as `html[data-chat-bubbles]`, which the
- * MessageBubble CSS uses to flatten AI responses. Anything else (no key, or
- * the legacy 'on' value from when bubbles were opt-in) means bubbles.
+ * stored, and only 'off' is applied as `html[data-chat-bubbles]`. Anything
+ * else (no key, or the legacy 'on' value from when bubbles were opt-in) means
+ * bubbles.
+ *
+ * 'off' is the Centered layout, and it is all CSS gated on that attribute:
+ * the reading column (`--chat-column` on MainPanel's root, shared by the
+ * transcript in ChatContainer and the composer in MainPanel) and the message
+ * styles at the end of MessageBubble's style block. Every centered rule
+ * carries the attribute, so bubble mode cannot change by accident. The one
+ * decision CSS cannot make (folding a long prompt) is in `chatLayout.ts`.
  *
  * The pre-boot script in `src/app.html` applies the same rule before first
  * paint; keep the two in step.

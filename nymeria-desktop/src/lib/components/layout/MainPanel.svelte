@@ -1360,6 +1360,12 @@
     flex-direction: column;
     height: 100%;
     background: var(--bg-base);
+    /* Reading column of the centered chat layout (Settings > Appearance).
+       The transcript (ChatContainer) and the composer below both size
+       themselves from this one value, so they cannot drift apart. */
+    --chat-column: 46rem;
+    /* Reading size of that layout: one step up from the 14px UI text. */
+    --chat-reading-size: 0.9375rem;
   }
 
   .chat-area {
@@ -1501,6 +1507,29 @@
     /* The InputBar component handles its own internal padding. The divider
        between context bar and input is drawn by the sliding pseudo in
        .input-section::before so it moves with the bg. */
+  }
+
+  /* Centered chat layout: the composer, its hint line and the context
+     status line share the transcript's reading column. Only the CONTENT
+     narrows; the sliding bands behind it (::before / ::after above) keep
+     spanning the pane. The percentages resolve against the pane width, so
+     the column follows a sidebar collapse frame by frame instead of
+     snapping when the animation ends. */
+  :global(html[data-chat-bubbles="off"]) .input-area {
+    padding-inline: max(var(--spacing-md), calc((100% - var(--chat-column)) / 2));
+  }
+  :global(html[data-chat-bubbles="off"]) .input-section :global(.context-status-bar) {
+    margin-inline: max(0px, calc((100% - var(--chat-column)) / 2));
+  }
+  /* With a sidebar closed the bands above slide away and the transcript
+     scrolls behind the composer. In the centered layout the composer sits
+     in the SAME column as the text, so a line of reply would run straight
+     through the status line and show under the message box. Fade the
+     transcript out into the page instead. While both sidebars are open the
+     opaque bands cover all of this except the top strip when the status
+     line is hidden with its dot, where the same fade is what should show. */
+  :global(html[data-chat-bubbles="off"]) .input-section {
+    background: linear-gradient(to bottom, transparent, var(--bg-base) 28px);
   }
 
   /* Override InputBar's default 18px hint margin-top. Normally this equals the

@@ -278,4 +278,37 @@
     flex-direction: column;
     min-height: 100%;
   }
+
+  /* Centered chat layout (Settings > Appearance): one reading column,
+     centered in the pane. --chat-column comes from MainPanel, which sizes
+     the composer from the same value. A pane narrower than the column just
+     fills, with the container's own gutters. */
+  :global(html[data-chat-bubbles="off"]) .messages {
+    width: 100%;
+    max-width: var(--chat-column, 46rem);
+    margin-inline: auto;
+  }
+  /* The cards that sit between messages (a paused turn, a model-switch
+     prompt, a tool reload) size themselves for the bubble layout; in the
+     column they line up with everything else. */
+  :global(html[data-chat-bubbles="off"]) .messages > :global(.paused-message),
+  :global(html[data-chat-bubbles="off"]) .messages > :global(.fallback-card),
+  :global(html[data-chat-bubbles="off"]) .messages > :global(.reload-message) {
+    width: 100%;
+  }
+  /* The jump button rides in the margin beside the column, not at the far
+     edge of a wide pane; a pane with no margin keeps today's spot. */
+  :global(html[data-chat-bubbles="off"]) .jump-to-bottom {
+    right: max(18px, calc((100% - var(--chat-column, 46rem)) / 2 - 48px));
+  }
+  /* Reserve the scrollbar's width on both sides, so the column centers on
+     the pane (as the composer does) and not on the pane minus a scrollbar.
+     The side padding then makes up the difference to the composer's own
+     16px gutter (the app's scrollbar is a constant 8px, app.css), so in a
+     pane too narrow for the full column the text and the message box still
+     share their edges. */
+  :global(html[data-chat-bubbles="off"]) .chat-container {
+    scrollbar-gutter: stable both-edges;
+    padding-inline: calc(var(--spacing-md) - 8px);
+  }
 </style>
