@@ -366,7 +366,9 @@ security_signins and security_directory_audits (what else that user or address
 did), security_device_lookup (whether a host is a managed company device),
 security_alert_detail and security_incidents (a Defender alert or incident in
 full), and security_log_search (the spool: the operations behind a NAS folder
-line, and events a pulse did not show). Escalate when a check leaves something
+line, and events a pulse did not show; with group_by it counts instead of
+listing, so a rule like "N reads per hour" is checked with
+group_by="actor,hour" and min_count, never escalated as uncountable). Escalate when a check leaves something
 unexplained or confirms a risk; when it explains the event (for example failures
 by a disabled account from a known managed device), note that in your notepad
 and take no action. Keep each check short: a new batch arrives every few minutes.

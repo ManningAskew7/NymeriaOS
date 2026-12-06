@@ -1958,9 +1958,25 @@ tools it serves.
 - `security_device_lookup(name, user, limit)`: the Intune inventory (cached
   five minutes) by device name (domain suffix ignored) or user; a host absent
   from it is unmanaged. Needs `DeviceManagementManagedDevices.Read.All`.
-- `security_log_search(query, actor, host, source, hours, since, until, limit)`:
+- `security_log_search(query, actor, host, source, kind, hours, since, until, limit, group_by, min_count, skip_noise)`:
   the CALLER's own spool (`<data>/security/<user>/`, written by the bot), the
-  only tool that sees NAS syslog events. No credential, no network.
+  only tool that sees NAS syslog events. No credential, no network. Rows mode
+  (empty `group_by`) returns up to 200 events, newest first. Count mode
+  (`group_by` = one or two of `actor`, `host`, `ip`, `target`, `source`,
+  `kind`, `detail.<name>`, plus at most one fixed UTC bucket `10min`, `hour`
+  or `day`) counts EVERY match with no row cap and prints one line per group
+  (count, first and last event time); `min_count` hides groups under a
+  threshold, so `group_by="actor,hour", kind="file_read", min_count=500` is
+  one threshold check. Text keys group case-insensitively; a trailing
+  window's start is floored to its bucket so the oldest bucket is whole;
+  past 50,000 distinct groups the rest fold into `(other groups)`. The
+  header says how many matches are NAS bookkeeping reads (`is_noise`;
+  `skip_noise=true` drops them in both modes) and flags a recording cap whose
+  coverage overlaps the window whatever the other filters (a
+  `spool_day_cap` covers its trip to the next UTC midnight; a
+  `syslog_rate_cap` notice trails its drops by up to the bot's 60 s health
+  check), calling the counts a lower bound; a `source` the caps never touch
+  (Graph sources) skips the check. Most non-interactive sign-ins never reach the spool.
 
 Output contract: a one-line trusted header, then the records inside
 `<untrusted_security_events>` with every field flattened to one line and

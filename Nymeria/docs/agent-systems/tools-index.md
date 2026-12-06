@@ -1005,7 +1005,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `security_directory_audits` | `nymeria/tools/security_logs.py` | Read Microsoft Entra directory audit logs for the tenant (read-only, Microsoft Graph). |
 | `security_hunting_query` | `nymeria/tools/security_logs.py` | Run a Microsoft Defender XDR advanced hunting query in KQL (read-only, Microsoft Graph runHuntingQuery). |
 | `security_incidents` | `nymeria/tools/security_logs.py` | Read Microsoft Defender incidents (read-only, Microsoft Graph security/incidents). |
-| `security_log_search` | `nymeria/tools/security_logs.py` | Search the security bot's spooled events for this account (read-only, local). |
+| `security_log_search` | `nymeria/tools/security_logs.py` | Search or count the security bot's spooled events for this account (read-only, local). |
 | `security_signins` | `nymeria/tools/security_logs.py` | Read Microsoft Entra sign-in logs for the tenant (read-only, Microsoft Graph). |
 | `security_tenant_posture` | `nymeria/tools/security_logs.py` | Report the tenant's identity security posture (read-only, Microsoft Graph). |
 | `security_user_profile` | `nymeria/tools/security_logs.py` | Profile one Microsoft Entra user for an investigation (read-only, Microsoft Graph). |

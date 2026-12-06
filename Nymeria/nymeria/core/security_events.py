@@ -1156,28 +1156,74 @@ def search_spool(
     actor: str = "",
     host: str = "",
     source: str = "",
+    kind: str = "",
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     limit: int = 50,
+    skip_noise: bool = False,
 ) -> list[dict[str, Any]]:
     """Spooled events matching every given filter, newest first.
 
     ``query`` is a case-insensitive substring over the summary, actor, host,
     ip, target and detail values; ``actor``/``host`` are case-insensitive
     substrings of those fields; ``since``/``until`` bound the EVENT time.
-    Files are skipped by date with a day of slack either side (a file is named
-    for the day its events were received, which trails event time). Memory
-    stays bounded by ``limit``: matches are kept in a heap, never all at once.
+    ``kind`` is an exact, case-insensitive match; ``skip_noise`` leaves out
+    the bookkeeping reads :func:`is_noise` names. Files are skipped by date
+    with a day of slack either side (a file is named for the day its events
+    were received, which trails event time). Memory stays bounded by
+    ``limit``: matches are kept in a heap, never all at once.
     """
     limit = max(1, min(int(limit), 500))
+    heap: list[tuple[datetime, int, int, SecurityEvent]] = []
+    order = 0
+    for event in _matching_events(
+        root,
+        query=query,
+        actor=actor,
+        host=host,
+        source=source,
+        kind=kind,
+        since=since,
+        until=until,
+        skip_noise=skip_noise,
+    ):
+        order += 1
+        item = (event.event_time, event.seq, order, event)
+        if len(heap) < limit:
+            heapq.heappush(heap, item)
+        elif item[:3] > heap[0][:3]:
+            heapq.heapreplace(heap, item)
+    ranked = sorted(heap, key=lambda item: item[:3], reverse=True)
+    return [item[3].to_dict() for item in ranked]
+
+
+def _matching_events(
+    root: Path,
+    *,
+    query: str = "",
+    actor: str = "",
+    host: str = "",
+    source: str = "",
+    kind: str = "",
+    since: Optional[datetime] = None,
+    until: Optional[datetime] = None,
+    skip_noise: bool = False,
+    observe: Optional[Callable[[SecurityEvent], None]] = None,
+) -> Iterator[SecurityEvent]:
+    """Every spooled event matching the filters, in file order (no ranking).
+
+    ``observe`` (if given) is called for every scanned event BEFORE the time
+    checks and the other filters, so a caller can notice a recording cap whose
+    notice lies outside the window but whose coverage overlaps it. Scanned
+    files are those within the date slack above.
+    """
     query_l = query.strip().lower()
     actor_l = actor.strip().lower()
     host_l = host.strip().lower()
     source_l = source.strip().lower()
+    kind_l = kind.strip().lower()
     since = parse_time(since) if since else None
     until = parse_time(until) if until else None
-    heap: list[tuple[datetime, int, int, SecurityEvent]] = []
-    order = 0
     for path in _iter_event_files(Path(root)):
         file_date = _event_file_date(path)
         if file_date is not None:
@@ -1186,11 +1232,17 @@ def search_spool(
             if since is not None and file_date + timedelta(days=2) < since:
                 break
         for event in _read_events(path):
-            if source_l and event.source.lower() != source_l:
+            if observe is not None:
+                observe(event)
+            if until is not None and event.event_time > until:
                 continue
             if since is not None and event.event_time < since:
                 continue
-            if until is not None and event.event_time > until:
+            if skip_noise and is_noise(event):
+                continue
+            if source_l and event.source.lower() != source_l:
+                continue
+            if kind_l and event.kind.lower() != kind_l:
                 continue
             if actor_l and actor_l not in event.actor.lower():
                 continue
@@ -1203,11 +1255,210 @@ def search_spool(
                 ).lower()
                 if query_l not in haystack:
                     continue
-            order += 1
-            item = (event.event_time, event.seq, order, event)
-            if len(heap) < limit:
-                heapq.heappush(heap, item)
-            elif item[:3] > heap[0][:3]:
-                heapq.heapreplace(heap, item)
-    ranked = sorted(heap, key=lambda item: item[:3], reverse=True)
-    return [item[3].to_dict() for item in ranked]
+            yield event
+
+
+#: Event fields ``count_spool`` can group by (grouped case-insensitively).
+COUNT_FIELDS = ("actor", "host", "ip", "target", "source", "kind")
+#: Clock buckets ``count_spool`` can group by, as bucket width in minutes.
+COUNT_BUCKETS = {"10min": 10, "hour": 60, "day": 1440}
+#: Prefix for grouping by one ``detail`` value (``detail.share``).
+COUNT_DETAIL_PREFIX = "detail."
+#: Most group keys one count may combine.
+COUNT_MAX_KEYS = 2
+#: Distinct groups held before new ones fold into :data:`COUNT_OVERFLOW_KEY`.
+COUNT_MAX_GROUPS = 50_000
+COUNT_OVERFLOW_KEY = "(other groups)"
+COUNT_NONE = "(none)"
+#: Collector kinds that mean the spool stopped recording some lines.
+RECORDING_CAP_KINDS = frozenset({"spool_day_cap", "syslog_rate_cap"})
+#: How long after its drops a ``syslog_rate_cap`` notice can be written: the
+#: bot's health-check period (``triggers/security_bot.py::HEALTH_CHECK_SECONDS``,
+#: kept in step by a test; core must not import the bot).
+RATE_CAP_NOTICE_LAG = timedelta(seconds=60)
+_DETAIL_NAME_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+@dataclass
+class SpoolGroup:
+    """One group of a :func:`count_spool` result."""
+
+    key: tuple[str, ...]
+    count: int
+    first: datetime
+    last: datetime
+
+
+@dataclass
+class SpoolCounts:
+    """Exact counts of every matching event, grouped.
+
+    ``groups`` is sorted by count, highest first (ties: earliest first event).
+    ``overflowed`` is true when more than :data:`COUNT_MAX_GROUPS` distinct
+    groups appeared and the rest were folded into one overflow group.
+    ``caps`` non-empty means the window has a recording hole: the counts are
+    a lower bound.
+    """
+
+    keys: tuple[str, ...]
+    total: int
+    groups: list[SpoolGroup]
+    overflowed: bool = False
+    #: Matching events that are bookkeeping noise (:func:`is_noise`); 0 when skipped.
+    noise: int = 0
+    #: In-window recording-cap notices (:data:`RECORDING_CAP_KINDS`), whatever
+    #: the filters, one tally per cap kind (``key`` is ``(kind,)``).
+    caps: list[SpoolGroup] = field(default_factory=list)
+
+
+def parse_group_by(group_by: str) -> tuple[str, ...]:
+    """Validate a comma-separated ``group_by`` into its keys.
+
+    Raises ValueError naming what is accepted. At most
+    :data:`COUNT_MAX_KEYS` keys, no repeats, and at most one clock bucket.
+    """
+    keys = tuple(part.strip().lower() for part in group_by.split(",") if part.strip())
+    if not keys:
+        raise ValueError("group_by is empty")
+    accepted = (
+        ", ".join(COUNT_FIELDS)
+        + ", "
+        + ", ".join(COUNT_BUCKETS)
+        + f", or {COUNT_DETAIL_PREFIX}<name> (name: letters, digits, underscore)"
+    )
+    for key in keys:
+        known = key in COUNT_FIELDS or key in COUNT_BUCKETS
+        detail_ok = key.startswith(COUNT_DETAIL_PREFIX) and bool(
+            _DETAIL_NAME_RE.match(key[len(COUNT_DETAIL_PREFIX) :])
+        )
+        if not (known or detail_ok):
+            raise ValueError(f"group_by key {flatten(key, 40)!r} is not one of {accepted}")
+    if len(keys) > COUNT_MAX_KEYS:
+        raise ValueError(f"group_by takes at most {COUNT_MAX_KEYS} keys")
+    if len(set(keys)) != len(keys):
+        raise ValueError("group_by repeats a key")
+    if sum(1 for key in keys if key in COUNT_BUCKETS) > 1:
+        raise ValueError("group_by takes at most one time bucket (10min, hour or day)")
+    return keys
+
+
+def bucket_start(moment: datetime, minutes: int) -> datetime:
+    """The start of the fixed UTC clock bucket ``minutes`` wide holding ``moment``
+    (widths divide a day: 10, 60, 1440)."""
+    moment = moment.astimezone(timezone.utc)
+    day_minutes = moment.hour * 60 + moment.minute
+    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(minutes=day_minutes - day_minutes % minutes)
+
+
+def _cap_span(event: SecurityEvent) -> tuple[datetime, datetime]:
+    """The stretch of time a recording-cap notice says lines went unrecorded."""
+    if event.kind == "spool_day_cap":
+        # Recording stops at the trip and resumes at the next UTC midnight.
+        return event.event_time, bucket_start(event.event_time, 1440) + timedelta(days=1)
+    # A rate-cap notice is written at the bot's next health check after the drops.
+    return event.event_time - RATE_CAP_NOTICE_LAG, event.event_time
+
+
+def _group_value(event: SecurityEvent, key: str) -> str:
+    minutes = COUNT_BUCKETS.get(key)
+    if minutes is not None:
+        floored = bucket_start(event.event_time, minutes)
+        return f"{floored:%Y-%m-%d}" if minutes == 1440 else f"{floored:%Y-%m-%d %H:%M}Z"
+    if key.startswith(COUNT_DETAIL_PREFIX):
+        wanted = key[len(COUNT_DETAIL_PREFIX):]
+        value = next((v for k, v in event.detail.items() if k.lower() == wanted), "")
+    else:
+        value = getattr(event, key)
+    value = str(value or "").strip().lower()
+    return value or COUNT_NONE
+
+
+def count_spool(
+    root: Path,
+    *,
+    group_by: str,
+    query: str = "",
+    actor: str = "",
+    host: str = "",
+    source: str = "",
+    kind: str = "",
+    since: Optional[datetime] = None,
+    until: Optional[datetime] = None,
+    skip_noise: bool = False,
+) -> SpoolCounts:
+    """Count EVERY spooled event matching the filters, grouped by ``group_by``.
+
+    Same filters as :func:`search_spool`, but nothing is capped: the total is
+    exact however many events match. Text keys group case-insensitively
+    (an empty value groups as ``(none)``); clock buckets are fixed UTC
+    windows (``10min``, ``hour``, ``day``). Memory is bounded by distinct
+    groups, at most :data:`COUNT_MAX_GROUPS` before the rest fold together.
+    Recording caps whose coverage overlaps the window are collected whatever
+    the other filters (a ``kind=file_read`` count must still learn that NAS
+    lines went unrecorded, including after a day cap that tripped before the
+    window began), unless ``source`` names a source the caps never touch.
+    """
+    keys = parse_group_by(group_by)
+    since = parse_time(since) if since else None
+    until = parse_time(until) if until else None
+    tally: dict[tuple[str, ...], list[Any]] = {}
+    overflow_key = (COUNT_OVERFLOW_KEY,) * len(keys)
+    overflowed = False
+    total = 0
+    noise = 0
+    caps: dict[str, SpoolGroup] = {}
+    watch_caps = not source.strip() or source.strip().lower() in _CAPPED_SOURCES
+
+    def observe(event: SecurityEvent) -> None:
+        if not watch_caps or event.source != "collector" or event.kind not in RECORDING_CAP_KINDS:
+            return
+        span_start, span_end = _cap_span(event)
+        if (until is not None and span_start > until) or (since is not None and span_end < since):
+            return
+        cap = caps.get(event.kind)
+        if cap is None:
+            caps[event.kind] = SpoolGroup((event.kind,), 1, event.event_time, event.event_time)
+        else:
+            cap.count += 1
+            cap.first = min(cap.first, event.event_time)
+            cap.last = max(cap.last, event.event_time)
+
+    for event in _matching_events(
+        root,
+        query=query,
+        actor=actor,
+        host=host,
+        source=source,
+        kind=kind,
+        since=since,
+        until=until,
+        skip_noise=skip_noise,
+        observe=observe,
+    ):
+        total += 1
+        if not skip_noise and is_noise(event):
+            noise += 1
+        group = tuple(_group_value(event, key) for key in keys)
+        entry = tally.get(group)
+        if entry is None:
+            if len(tally) >= COUNT_MAX_GROUPS:
+                overflowed = True
+                group = overflow_key
+                entry = tally.get(group)
+            if entry is None:
+                tally[group] = [1, event.event_time, event.event_time]
+                continue
+        entry[0] += 1
+        entry[1] = min(entry[1], event.event_time)
+        entry[2] = max(entry[2], event.event_time)
+    groups = [SpoolGroup(key, n, first, last) for key, (n, first, last) in tally.items()]
+    groups.sort(key=lambda g: (-g.count, g.first, g.key))
+    return SpoolCounts(
+        keys=keys,
+        total=total,
+        groups=groups,
+        overflowed=overflowed,
+        noise=noise,
+        caps=sorted(caps.values(), key=lambda g: g.first),
+    )
