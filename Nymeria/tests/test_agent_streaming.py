@@ -708,6 +708,60 @@ def test_graph_stream_processor_recovers_midstream_provider_failure_from_checkpo
     ]
 
 
+def test_graph_stream_processor_stamps_a_midstream_failure_with_no_candidate_left():
+    """Post-chunk recovery with no fallback configured re-raises the stream
+    error stamped as exhausted, so the turn's error copy says how to add one."""
+    from nymeria.vendor.react_agent.nodes import fallback_gap_for_error
+
+    exc = _RetryableStreamError("server_error after partial stream")
+    exc.nymeria_stream_chunks_before_error = 1
+    graph = _FlakyGraph(
+        first_events=[
+            {"event": "on_chat_model_start", "run_id": "model-1"},
+            {
+                "event": "on_chat_model_stream",
+                "run_id": "model-1",
+                "data": {
+                    "chunk": SimpleNamespace(
+                        tool_call_chunks=[],
+                        content="partial",
+                        additional_kwargs={},
+                    )
+                },
+            },
+        ],
+        second_events=[],
+        exc=exc,
+    )
+    llm_config = LLMConfig(
+        provider="custom",
+        model="primary",
+        stream_max_retries=0,
+        stream_retry_initial_delay=0.0,
+        stream_retry_max_delay=0.0,
+    )
+    processor = GraphStreamProcessor(
+        thread_id="thread-a",
+        config={"configurable": {"thread_id": "thread-a"}},
+        abort_event=threading.Event(),
+        is_self_invoke=False,
+        response_parts=[],
+        clean_tool_result=lambda result: result,
+        tool_result_extra_events=lambda *args: [],
+        llm_config=llm_config,
+    )
+
+    async def drain():
+        async for _ in processor.drive(graph, {"messages": ["input"]}):
+            pass
+
+    with pytest.raises(_RetryableStreamError) as raised:
+        asyncio.run(drain())
+
+    assert raised.value is exc
+    assert fallback_gap_for_error(raised.value, llm_config) == "no_fallbacks"
+
+
 def test_graph_stream_processor_switches_fallback_after_midstream_retry_budget():
     response_parts = []
     exc = _RetryableStreamError("server_error after partial stream")

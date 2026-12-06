@@ -28,6 +28,7 @@ from ..vendor.react_agent.nodes import (
     llm_retry_delay,
     llm_retry_payload_for_active_candidate,
     llm_stamp_pending_fallback_note,
+    mark_llm_fallback_exhausted,
 )
 from ..vendor.react_agent.reasoning_passback import reasoning_enabled_for_config
 from .agent_compaction import COMPACTING_MESSAGE
@@ -305,6 +306,7 @@ class GraphStreamProcessor:
                         hold_overrides=llm_fallback_hold_overrides(consent),
                     )
                     if payload is None:
+                        mark_llm_fallback_exhausted(exc)
                         raise
                     # This site switches the model OUTSIDE the graph and then
                     # re-drives it, so it cannot attach the model-facing swap

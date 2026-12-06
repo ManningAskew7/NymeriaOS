@@ -95,6 +95,24 @@ def test_compose_watchdog_default_matches_documented_default() -> None:
     assert api_env["NYMERIA_WATCHDOG_DISABLED"] == "${NYMERIA_WATCHDOG_DISABLED:-}"
 
 
+def test_compose_passes_an_unset_fallback_chain_through_as_no_chain(monkeypatch) -> None:
+    """An unset or cleared LLM_FALLBACK_MODELS must reach the containers as no
+    chain: compose used to substitute a literal Haiku default, so a fresh
+    stack got a fallback nobody configured and `/fallback clear` (an empty
+    value) silently restored it."""
+    from nymeria.config.settings import Settings
+
+    services = _load_compose("docker-compose.yml")["services"]
+    for name in ("api", "worker"):
+        value = services[name]["environment"]["LLM_FALLBACK_MODELS"]
+        assert value == "${LLM_FALLBACK_MODELS:-}", name
+
+    # What the container sees when the variable is unset or empty upstream:
+    # an empty env value, which the env source drops, leaving the code default.
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "")
+    assert Settings(_env_file=None).llm_fallback_models is None
+
+
 def test_no_standalone_watchdog_service_remains() -> None:
     """Backlog #78 folded the watchdog into the worker's ticker; a watchdog
     service reappearing in compose means the fold regressed."""

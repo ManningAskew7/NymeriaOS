@@ -80,17 +80,61 @@ def extract_http_status_code(error: Exception) -> Optional[int]:
     return None
 
 
+_NO_FALLBACK_HINT = (
+    "No fallback model is configured, so Nymeria could not switch to another"
+    " model after this error. Add one with /fallback add <provider:model> (an"
+    " entry on a different provider also covers login and key failures), in"
+    " Settings > Model > Other models > Fallback chain, or with"
+    " LLM_FALLBACK_MODELS."
+)
+_SAME_ROUTE_FALLBACK_HINT = (
+    "Every configured fallback model uses the same provider and route as the"
+    " model that failed, and switching models there cannot fix a login, key,"
+    " or request-format failure. Add a fallback on a different provider with"
+    " /fallback add <provider:model>."
+)
+_FALLBACK_HINTS = {
+    "no_fallbacks": _NO_FALLBACK_HINT,
+    "same_route": _SAME_ROUTE_FALLBACK_HINT,
+}
+
+
+def _fallback_gap(error: Exception, llm_config: Any) -> Optional[str]:
+    """The vendored ``fallback_gap_for_error`` verdict, or None on any fault.
+
+    Function-local import, same reason as the CLIProxy hint: this module's
+    import graph stays free of the vendored runtime.
+    """
+    if llm_config is None:
+        return None
+    try:
+        from ..vendor.react_agent.nodes import fallback_gap_for_error
+
+        return fallback_gap_for_error(error, llm_config)
+    except Exception:  # noqa: BLE001 - the hint must never break error reporting
+        return None
+
+
 def classify_stream_exception(
-    error: Exception, *, base_url: Optional[str] = None
+    error: Exception,
+    *,
+    base_url: Optional[str] = None,
+    llm_config: Any = None,
 ) -> Dict[str, Any]:
     """Map raw exceptions into frontend-friendly structured error payloads.
 
     ``base_url`` is the active LLM destination when the caller knows it; on a
     CLIProxy-shaped base the known model/auth failure shapes get the same
-    actionable hint ``/provider test`` renders (backlog #148). This seam runs
-    only AFTER the retry/fallback machinery has exhausted (the exception
-    escaped to the terminal handlers), so appending copy here cannot change
-    retry or fallback classification.
+    actionable hint ``/provider test`` renders (backlog #148). ``llm_config``
+    is the thread's CONFIGURED config (hold ignored); when the failure escaped
+    the LLM retry/fallback machinery (``mark_llm_fallback_exhausted``) and is
+    one a fallback model would have taken over, but the chain had none that
+    could serve it (none configured, or none on a different route for an
+    auth/invalid-request failure), the copy says how to add one and
+    ``details.fallback`` names the gap (there is no code-default chain). This
+    seam runs only AFTER the retry/fallback machinery has exhausted (the
+    exception escaped to the terminal handlers), so appending copy here cannot
+    change retry or fallback classification.
     """
     raw_message = str(error)
     status_code = extract_http_status_code(error)
@@ -173,7 +217,11 @@ def classify_stream_exception(
             },
         }
 
-    details = {"http_status": status_code} if status_code is not None else {}
+    details: Dict[str, Any] = (
+        {"http_status": status_code} if status_code is not None else {}
+    )
+    content = f"An error occurred: {raw_message}"
+    code = "agent_runtime_error"
 
     if base_url:
         # Function-local: keeps this module's import graph unchanged (the
@@ -182,17 +230,18 @@ def classify_stream_exception(
 
         hint = cliproxy_failure_hint(base_url, raw_message, status_code=status_code)
         if hint:
-            return {
-                "type": "error",
-                "content": f"An error occurred: {raw_message}\n\n{hint}",
-                "code": "cliproxy_model_error",
-                "details": details,
-            }
+            content = f"{content}\n\n{hint}"
+            code = "cliproxy_model_error"
+
+    gap = _fallback_gap(error, llm_config)
+    if gap in _FALLBACK_HINTS:
+        content = f"{content}\n\n{_FALLBACK_HINTS[gap]}"
+        details["fallback"] = gap
 
     return {
         "type": "error",
-        "content": f"An error occurred: {raw_message}",
-        "code": "agent_runtime_error",
+        "content": content,
+        "code": code,
         "details": details,
     }
 

@@ -220,7 +220,7 @@ These variables are deployment-wide server defaults, not per-user account prefer
 | `LLM_MODEL` | Yes | `claude-sonnet-4-6` | Model identifier for the provider. This is the `main` model role: wherever a model name is accepted (`spawn_thread`'s `llm_model`, `nym.llm`, `nym.thread`, kit thread templates), `main` (legacy spellings `default` and `smart`) means `LLM_PROVIDER` + `LLM_MODEL`, whatever provider the calling thread uses. |
 | `LLM_BACKGROUND_MODEL` | No | (unset) | Optional background model, the `background` model role (legacy spelling `fast`). Global only; also set with `/background set` or the Background model field in Settings. Powers `extraction_prompt` (`fetch_url_nymeria`, `file_read`, `chrome_read_text`), `chrome_find`, PDF and image reading in `outlook_get_attachments` (without it, PDFs fall back to their text layer and images are skipped), LLM thread titles (a short title replaces the first-message title after a thread's first turn; without it titles stay heuristic), RAG contextual blurbs and the `llm` reranker (skipped without it), the default model of `nym.llm`, `nym.thread(schema=...)` extraction, and sub-agents spawned with `llm_model="background"`. A model id on `LLM_PROVIDER`, or `provider:model-id` for another provider with its own credentials; a cheap cloud model or a small local one. One-shot background calls run at the lowest reasoning effort the model allows, bind no tools, send no sampling overrides, and never retry on the main model. When unset, nothing picks a model on your behalf: those features return an error naming how to set one (or how to carry on without it), and nothing falls back to `LLM_MODEL`. The retired `LLM_FAST_MODEL` and `LLM_SMART_MODEL` are ignored if still set. |
 | `LLM_BACKGROUND_BASE_URL` | No | (inherit provider) | Optional base URL override for the background model (e.g. a local model server or CLIProxy), used by one-shot background calls and by threads spawned on the `background` role. Blank inherits the resolved provider's base URL. |
-| `LLM_FALLBACK_MODELS` | No | `anthropic:claude-haiku-4-5-20251001` | Comma-separated ordered fallback models tried by the backend after primary retries are exhausted for a transient provider/transport error before output starts. Auth (401/403) and invalid-request (400) failures also advance the chain, immediately and only to an entry on a different provider (same-provider entries are skipped for those classes since they share the failing credential or wire). Entries use the active provider by default, or `provider:model-id` for any known provider in the LLM registry (so one provider's outage does not also disable the fallback). CLI shortcut: `/fallback`. |
+| `LLM_FALLBACK_MODELS` | No | unset (no fallback) | Comma-separated ordered fallback models tried by the backend after primary retries are exhausted for a transient provider/transport error before output starts. Auth (401/403) and invalid-request (400) failures also advance the chain, immediately and only to an entry on a different provider (same-provider entries are skipped for those classes since they share the failing credential or wire). Entries use the active provider by default, or `provider:model-id` for any known provider in the LLM registry (so one provider's outage does not also disable the fallback). Unset means no fallback: a failure a fallback would have taken over ends the turn with copy naming `/fallback add`, and an auth or invalid-request failure whose chain has no entry on a different provider or base URL says so. CLI shortcut: `/fallback`. |
 | `LLM_TEMPERATURE` | No | `1.0` | Sampling temperature (0.0 - 2.0) |
 
 #### Native partner-package providers
@@ -278,7 +278,7 @@ streaming failure happens after partial output, Nymeria discards the uncommitted
 model output, re-enters the graph from the latest checkpoint, and retries from
 that stable boundary. Live frontends receive `provider_retry` events with the
 backoff delay and a `rewound` flag when replay was needed. If retries are
-exhausted, Nymeria emits
+exhausted and a fallback is configured, Nymeria emits
 `provider_fallback`, switches to the next configured fallback, and keeps that
 fallback active for the thread for `LLM_FALLBACK_HOLD_SECONDS` seconds
 (default: 2 hours). Expiry is lazy: a hold that expired between turns ends
@@ -295,6 +295,11 @@ user ends a hold: an agent's model change (or a workflow's) saves but keeps
 it. Bare `/model` and `/status` show an active hold. After
 streaming starts, Nymeria does not switch models because that would duplicate
 visible output.
+With no fallback configured (the default) the turn fails with the provider's
+error plus instructions to add one (`/fallback add <provider:model>`, the
+desktop Fallback chain setting, or this variable); the error payload's
+`details.fallback` is `no_fallbacks`, or `same_route` for an auth or
+invalid-request failure whose chain has no entry on another route.
 
 ### API Keys
 

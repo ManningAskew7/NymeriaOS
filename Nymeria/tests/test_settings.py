@@ -51,6 +51,24 @@ def test_cors_default_is_restricted_to_local_ui_origins():
     ]
 
 
+def test_fallback_chain_defaults_to_none_not_a_hardcoded_model(monkeypatch):
+    """An install that never configured a fallback must not get one: the old
+    code default (Haiku) silently switched such a thread for 2h hold windows.
+    An explicitly cleared value ("" from /fallback clear or compose's empty
+    interpolation) means the same."""
+    monkeypatch.delenv("LLM_FALLBACK_MODELS", raising=False)
+    assert Settings(_env_file=None).llm_fallback_models is None
+    assert Settings(_env_file=None, llm_fallback_models="").llm_fallback_models is None
+
+    # Compose's `${LLM_FALLBACK_MODELS:-}` hands the container an empty value.
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "")
+    assert Settings(_env_file=None).llm_fallback_models is None
+    assert (
+        Settings(_env_file=None, llm_fallback_models="openai:gpt-5.5").llm_fallback_models
+        == "openai:gpt-5.5"
+    )
+
+
 @pytest.mark.parametrize("cors_origins", ["*", " http://localhost:1420 , * "])
 def test_cors_wildcard_is_rejected_with_credentials(cors_origins):
     with pytest.raises(ValidationError, match="CORS_ORIGINS cannot include '\\*'"):

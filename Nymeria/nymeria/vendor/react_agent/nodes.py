@@ -2103,6 +2103,74 @@ class _RetryFallbackController:
         self.retry_attempt = 0
 
 
+FallbackGap = Literal["no_fallbacks", "same_route"]
+
+# Set on an exception the retry/fallback machinery gave up on: the controller
+# decided "raise" (sync helper and async node), or the post-chunk recovery in
+# ``core/agent_streaming.py`` found no candidate left. Only such an exception
+# is an LLM-call failure as far as the add-a-fallback copy is concerned; a
+# ``ConnectionError`` from a checkpointer or Redis reaching the same terminal
+# handler is not, even though the retryable predicate would match its name.
+_LLM_FALLBACK_EXHAUSTED_ATTR = "nymeria_llm_fallback_exhausted"
+
+
+def mark_llm_fallback_exhausted(exc: BaseException) -> None:
+    """Stamp ``exc`` as escaping the LLM retry/fallback machinery."""
+    try:
+        setattr(exc, _LLM_FALLBACK_EXHAUSTED_ATTR, True)
+    except Exception:  # noqa: BLE001 - an unstampable exception keeps no copy
+        logger.debug("Failed to stamp an exhausted LLM failure", exc_info=True)
+
+
+def _llm_fallback_exhausted(exc: BaseException) -> bool:
+    return any(
+        getattr(current, _LLM_FALLBACK_EXHAUSTED_ATTR, False) is True
+        for current in _iter_exception_chain(exc)
+    )
+
+
+def fallback_gap_for_error(
+    exc: BaseException, llm_config: Optional[LLMConfig]
+) -> Optional[FallbackGap]:
+    """Why no fallback candidate could take over from ``exc``, or None.
+
+    The error-copy twin of ``_RetryFallbackController.classify``, judged after
+    the turn already failed, so the copy can name the configuration gap that
+    let the error through. Only an exception the machinery itself gave up on
+    (``mark_llm_fallback_exhausted``) qualifies. Pass the thread's CONFIGURED
+    config (``ignore_active_fallback=True``), not the effective one: during a
+    hold the effective chain omits the held model, so a thread held on its only
+    fallback would read as having none.
+
+    - ``"no_fallbacks"``: the error is one the chain acts on (retryable, or a
+      model-switchable auth/invalid-request failure) and the config has no
+      fallback candidate at all.
+    - ``"same_route"``: a model-switchable failure (401/403/400) with
+      candidates configured, none of which ``_cross_provider_switch_target``
+      accepts (every one shares the failing provider and base URL, so the
+      same credential or wire would fail again).
+
+    None when a candidate could have served (the chain ran and still failed,
+    so the provider's own error is the whole story) or when no model switch
+    helps at all (context overflow, image payloads, the preserved-thinking
+    400s, a 402, a non-provider bug): those own their recovery paths.
+    Decorative only; never feeds a retry or fallback decision.
+    """
+    if not _llm_fallback_exhausted(exc):
+        return None
+    retryable = _is_retryable_llm_error(exc)
+    if not retryable and not _is_model_switchable_llm_error(exc):
+        return None
+    controller = _RetryFallbackController(llm_config)
+    if controller.candidate_count <= 1:
+        return "no_fallbacks"
+    if retryable:
+        return None
+    if controller._cross_provider_switch_target(exc) is None:
+        return "same_route"
+    return None
+
+
 def _invoke_llm_with_retries(
     invoke: Callable[[BaseChatModel], AIMessage],
     llm_config: Optional[LLMConfig],
@@ -2135,6 +2203,7 @@ def _invoke_llm_with_retries(
         except Exception as exc:
             decision = controller.classify(exc)
             if decision.action == "raise":
+                mark_llm_fallback_exhausted(exc)
                 raise
 
             if decision.action == "retry":
@@ -3584,6 +3653,7 @@ def create_agent_node(
 
                 decision = controller.classify(exc)
                 if decision.action == "raise":
+                    mark_llm_fallback_exhausted(exc)
                     raise
 
                 if decision.action == "retry":

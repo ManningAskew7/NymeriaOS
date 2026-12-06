@@ -4,7 +4,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from nymeria.config.settings import DEFAULT_LLM_FALLBACK_MODELS
 from nymeria.core.agent import NymeriaAgent
 from nymeria.core.agent_llm_config import (
     LLMConfigHost,
@@ -14,6 +13,9 @@ from nymeria.core.agent_llm_config import (
 from nymeria.core.thread_config import ActiveLLMFallback, ThreadConfig, ThreadLLMConfig
 from nymeria.core.time_utils import utc_now
 
+# A configured chain (the code default is no chain); tests that need one say so.
+FALLBACK_CHAIN = "anthropic:claude-haiku-4-5-20251001"
+
 
 _NO_THREAD_CONFIG = object()
 
@@ -21,7 +23,7 @@ _NO_THREAD_CONFIG = object()
 class _Settings:
     llm_provider = "anthropic"
     llm_model = "claude-sonnet-4-6"
-    llm_fallback_models = DEFAULT_LLM_FALLBACK_MODELS
+    llm_fallback_models = FALLBACK_CHAIN
     llm_temperature = 1.0
     llm_max_tokens = None
     llm_top_p = 0.9
@@ -245,6 +247,32 @@ def test_llm_config_resolution_builds_global_fallback_chain():
     ]
     assert [fallback.provider for fallback in config.fallbacks] == ["anthropic"]
     assert config.fallbacks[0].api_key == "anthropic-direct-key"
+
+
+def test_unconfigured_fallback_chain_fails_the_turn_instead_of_switching():
+    """No chain (the code default, or one cleared to "") resolves to no
+    candidates, so a primary that keeps answering 503 retries and then raises:
+    no fallback decision, so no provider_fallback event and no hold."""
+    from nymeria.config.settings import Settings
+    from nymeria.vendor.react_agent.nodes import _RetryFallbackController
+
+    class _Server503(RuntimeError):
+        status_code = 503
+
+    default_chain = Settings.model_fields["llm_fallback_models"].default
+    for unset in (default_chain, ""):
+        config = _make_agent(llm_fallback_models=unset)._get_llm_config_for_thread(
+            "thread-1"
+        )
+        assert config.fallbacks == []
+
+        controller = _RetryFallbackController(config)
+        actions = [
+            controller.classify(_Server503("overloaded")).action
+            for _ in range(controller.max_retries + 1)
+        ]
+        assert actions == ["retry"] * controller.max_retries + ["raise"]
+        assert controller.candidate_index == 0
 
 
 def test_model_defaults_clear_sampling_parameters_after_thread_resolution():

@@ -757,7 +757,7 @@
               class="setting-input"
               rows="2"
               bind:value={llmFallbackModels}
-              placeholder="anthropic:claude-haiku-4-5-20251001, openai:gpt-4o-mini"
+              placeholder="None (e.g. openai:gpt-4o-mini, anthropic:claude-haiku-4-5-20251001)"
             ></textarea>
             <label class="setting-label">Fallback hold (seconds)</label>
             <input

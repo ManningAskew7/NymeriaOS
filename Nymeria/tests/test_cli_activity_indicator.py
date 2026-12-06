@@ -131,6 +131,136 @@ def test_compacting_state_renders_compacting_label() -> None:
     assert rendered.text.count("Compacting") == 1
 
 
+def _autonomous_run_compacting(now: float = 1.0):
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = reduce_stream_event(
+        state,
+        {"type": "task_started", "task_id": "todo-1", "todo_id": "todo-1"},
+        now=now,
+    )
+    state = reduce_stream_event(
+        state,
+        {"type": "compacting", "message": "Compacting thread context..."},
+        now=now + 0.1,
+    )
+    assert activity_state_from_ui_state(state, now=now + 0.2).phase == "compacting"
+    return state
+
+
+def test_failed_autonomous_run_after_compacting_leaves_no_compacting_status() -> None:
+    # Dev report 2026-12-07: an autonomous TODO run compacted, then failed on a
+    # provider error; the run ends on task_completed (no done, and a failed
+    # compaction sends no compacted), and the status bar sat on
+    # "Compacting... 15m53s" with the backend idle.
+    state = _autonomous_run_compacting()
+    state = reduce_stream_event(
+        state,
+        {
+            "type": "task_completed",
+            "task_id": "todo-1",
+            "error": True,
+            "error_message": "Error code: 403 - permission_error",
+        },
+        now=2.0,
+    )
+
+    assert state.is_compacting is False
+    assert activity_state_from_ui_state(state, now=900.0) is None
+
+
+def test_successful_autonomous_run_after_compacting_leaves_no_compacting_status() -> None:
+    state = _autonomous_run_compacting()
+    state = reduce_stream_event(
+        state,
+        {"type": "task_completed", "task_id": "todo-1", "content": "Done."},
+        now=2.0,
+    )
+
+    assert activity_state_from_ui_state(state, now=900.0) is None
+
+
+def test_stream_error_after_compacting_ends_compacting_status() -> None:
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(
+        state, {"type": "compacting", "message": "Compacting..."}, now=1.1
+    )
+    state = reduce_stream_event(
+        state,
+        {"type": "error", "content": "An error occurred: 503", "code": "agent_runtime_error"},
+        now=2.0,
+    )
+
+    assert activity_state_from_ui_state(state, now=900.0) is None
+    assert state.compacting_message == ""
+
+
+def test_next_autonomous_run_starts_without_stale_compacting_status() -> None:
+    state = _autonomous_run_compacting()
+    state = reduce_stream_event(
+        state,
+        {"type": "task_started", "task_id": "todo-2", "todo_id": "todo-2"},
+        now=5.0,
+    )
+
+    activity = activity_state_from_ui_state(state, now=5.1)
+    assert activity is not None
+    assert activity.phase == "processing"
+
+
+def test_model_output_after_failed_compaction_shows_streaming_not_compacting() -> None:
+    # A compaction that fails at a turn's start sends no compacted event and
+    # the turn carries on: its first response chunk proves compaction ended.
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(
+        state, {"type": "compacting", "message": "Compacting..."}, now=1.1
+    )
+    state = reduce_stream_event(
+        state, {"type": "response", "content": "Here is"}, now=2.0
+    )
+    assert activity_state_from_ui_state(state, now=2.1).phase == "typing"
+
+    state = start_turn(state, "again", now=3.0)
+    state = reduce_stream_event(
+        state, {"type": "compacting", "message": "Compacting..."}, now=3.1
+    )
+    state = reduce_stream_event(
+        state,
+        {"type": "tool_call", "tool_call_id": "c1", "name": "bash_execute", "arguments": {}},
+        now=4.0,
+    )
+    activity = activity_state_from_ui_state(state, now=4.1)
+    assert activity is not None
+    assert activity.phase != "compacting"
+
+
+def test_thinking_after_failed_compaction_shows_thinking_not_compacting() -> None:
+    # A long reasoning phase after a failed pre-turn compaction must read as
+    # thinking, not as a compaction that is still running.
+    state = _autonomous_run_compacting()
+    state = reduce_stream_event(
+        state, {"type": "thinking", "content": "..."}, now=1.5
+    )
+
+    assert activity_state_from_ui_state(state, now=60.0).phase == "thinking"
+
+
+def test_new_turn_starts_without_stale_compacting_status() -> None:
+    # A stale flag (its ending event lost, e.g. in a firehose reconnect gap)
+    # must not label the user's next turn "Compacting...".
+    state = _autonomous_run_compacting()
+    state = start_turn(state, "hello", now=5.0)
+
+    assert activity_state_from_ui_state(state, now=5.1).phase == "processing"
+
+
+def test_compacting_status_holds_until_compaction_ends() -> None:
+    state = _autonomous_run_compacting()
+
+    assert activity_state_from_ui_state(state, now=300.0).phase == "compacting"
+
+
 def test_typing_phase_renders_animated_streaming_indicator() -> None:
     caps = FakeTerminalCapabilities()
     indicator = ActivityIndicator()

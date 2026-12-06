@@ -150,7 +150,6 @@ _WEB_SEARCH_BACKEND_SETTINGS: Mapping[str, str] = {
     "SEARXNG_BASE_URL": "searxng_base_url",
 }
 WEB_SEARCH_BACKEND_ENV_VARS: Tuple[str, ...] = tuple(_WEB_SEARCH_BACKEND_SETTINGS)
-DEFAULT_LLM_FALLBACK_MODELS = "anthropic:claude-haiku-4-5-20251001"
 ReasoningEffort = Literal["off", "low", "medium", "high", "xhigh", "max"]
 
 
@@ -1806,11 +1805,14 @@ class Settings(BaseSettings):
         ),
     )
     llm_fallback_models: Optional[str] = Field(
-        default=DEFAULT_LLM_FALLBACK_MODELS,
+        default=None,
         description=(
             "Comma-separated ordered fallback model chain. Entries may be "
             "model IDs for the active provider or provider:model for any "
-            "known provider."
+            "known provider. Unset means no fallback: a primary failure ends "
+            "the turn with copy naming how to add one (there is deliberately "
+            "no code-default model, which silently switched every install "
+            "that never configured one)."
         ),
     )
     llm_fallback_hold_seconds: int = Field(

@@ -18,10 +18,12 @@ from pydantic import BaseModel, Field
 
 from nymeria.api.routers import settings as settings_router
 from nymeria.config.model_capabilities import get_context_limit, get_model_defaults
-from nymeria.config.settings import DEFAULT_LLM_FALLBACK_MODELS
 from nymeria.api.schemas.settings import server_settings_env_mapping
 from nymeria.core.accounts import AccountsRepo
 from nymeria.triggers import api as api_module
+
+# A configured chain (the code default is no chain); tests that need one say so.
+FALLBACK_CHAIN = "anthropic:claude-haiku-4-5-20251001"
 
 
 @dataclass
@@ -41,7 +43,7 @@ class FakeSettings:
     llm_model: str = "claude-test"
     llm_background_model: str | None = None
     llm_background_base_url: str | None = None
-    llm_fallback_models: str = DEFAULT_LLM_FALLBACK_MODELS
+    llm_fallback_models: str = FALLBACK_CHAIN
     llm_temperature: float = 1.0
     llm_max_tokens: int | None = None
     llm_top_p: float | None = None
@@ -2106,16 +2108,16 @@ def test_patch_settings_hot_reloads_fallback_models(
     response = client.patch(
         "/settings",
         headers=_auth(token),
-        json={"llm_fallback_models": DEFAULT_LLM_FALLBACK_MODELS},
+        json={"llm_fallback_models": FALLBACK_CHAIN},
     )
 
     assert response.status_code == 200
     assert response.json()["updated"] == ["llm_fallback_models"]
     env_text = (tmp_path / ".env").read_text(encoding="utf-8")
-    assert f"LLM_FALLBACK_MODELS={DEFAULT_LLM_FALLBACK_MODELS}" in env_text
-    assert os.environ["LLM_FALLBACK_MODELS"] == DEFAULT_LLM_FALLBACK_MODELS
+    assert f"LLM_FALLBACK_MODELS={FALLBACK_CHAIN}" in env_text
+    assert os.environ["LLM_FALLBACK_MODELS"] == FALLBACK_CHAIN
     assert provider.cache_clear_count == 1
-    assert agent.settings.llm_fallback_models == DEFAULT_LLM_FALLBACK_MODELS
+    assert agent.settings.llm_fallback_models == FALLBACK_CHAIN
     assert agent.graph_rebuilds == ["sync", "async"]
 
 

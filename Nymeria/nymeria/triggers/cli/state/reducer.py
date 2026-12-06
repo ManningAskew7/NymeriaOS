@@ -65,6 +65,32 @@ from .selectors import (
     select_tool_calls,
 )
 
+# Events that prove a compaction is no longer running. The backend sends
+# `compacted` only when a compaction SUCCEEDS; a failed one sends nothing, so
+# the phase must also end on whatever the turn does next. Before this, only
+# `compacted` and `done` cleared it, and an autonomous run that failed after
+# compacting ends on `task_completed` (no `done`), so "Compacting..." stayed
+# on screen with its clock running, outranking every other phase, until the
+# next interactive turn finished.
+# - task_completed / error: the run ended (a terminal error, or a stop).
+# - task_started: a new run holds the thread lock, so no compaction is live.
+# - every model-activity event: each compaction site awaits the compaction
+#   before its stream yields anything else, and the summary call runs outside
+#   the graph drive, so it streams none of these.
+# `start_turn` clears it too (a new turn either queues, whose waiting phase
+# outranks this one, or holds the lock; a pre-turn compaction re-announces).
+_COMPACTION_OVER_EVENTS = (
+    TaskCompletedEvent,
+    TaskStartedEvent,
+    ErrorEvent,
+    LLMCallStartedEvent,
+    ThinkingEvent,
+    ResponseEvent,
+    ToolCallDeltaEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
+
 
 def create_initial_state(
     *,
@@ -116,6 +142,8 @@ def start_turn(
         is_queued=False,
         queue=None,
         queued_request_ids=(),
+        is_compacting=False,
+        compacting_message="",
         active_tool_calls={},
         tool_call_delta_buffer="",
         updated_at=timestamp,
@@ -162,6 +190,8 @@ def reduce_stream_event(
     normalized = _normalize(event, default_thread_id=state.thread_id)
     timestamp = _timestamp(now)
     state = _with_event_thread(state, normalized, timestamp)
+    if state.is_compacting and isinstance(normalized, _COMPACTION_OVER_EVENTS):
+        state = replace(state, is_compacting=False, compacting_message="")
 
     if isinstance(normalized, QueuedEvent):
         return _reduce_queued(state, normalized, timestamp)

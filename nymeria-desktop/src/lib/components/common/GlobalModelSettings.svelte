@@ -580,7 +580,7 @@
         id="llm-fallback-models"
         rows="3"
         bind:value={llmFallbackModels}
-        placeholder="anthropic:claude-haiku-4-5-20251001, openai:gpt-4o-mini"
+        placeholder="None (e.g. openai:gpt-4o-mini, anthropic:claude-haiku-4-5-20251001)"
       ></textarea>
       {#snippet help()}
         One entry per line or comma-separated. An entry is a model id, or

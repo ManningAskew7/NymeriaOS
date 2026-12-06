@@ -1339,7 +1339,28 @@ class NymeriaAgent:
                 )
         except Exception:  # noqa: BLE001 - hint resolution is decorative
             base_url = None
-        return classify_stream_exception(error, base_url=base_url)
+        # The add-a-fallback copy judges the CONFIGURED chain, not the
+        # effective one: during a hold the effective chain omits the held
+        # model, so a thread held on its only fallback would read as having
+        # none. ignore_active_fallback is a pure read (no eviction, latch or
+        # callbacks).
+        configured: Any = None
+        try:
+            if thread_id:
+                configured = self._get_configured_llm_config_for_thread(thread_id)
+        except Exception:  # noqa: BLE001 - hint resolution is decorative
+            configured = None
+        return classify_stream_exception(
+            error, base_url=base_url, llm_config=configured
+        )
+
+    def _get_configured_llm_config_for_thread(self, thread_id: str) -> LLMConfig:
+        """The thread's configured LLMConfig with any fallback hold ignored."""
+        from .agent_llm_config import get_llm_config_for_thread
+
+        return get_llm_config_for_thread(
+            self, thread_id, ignore_active_fallback=True
+        )
 
     @classmethod
     def _parse_subagent_error_marker(cls, result: str) -> Optional[Dict[str, Any]]:

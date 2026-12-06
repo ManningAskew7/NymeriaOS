@@ -73,6 +73,22 @@ class _RetryableBeforeChunkModel(BaseChatModel):
         yield chunk
 
 
+class _AlwaysTransientBeforeChunkModel(BaseChatModel):
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "always-transient-before-chunk-fake"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="sync"))])
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        self.calls += 1
+        raise _TransientStreamError("server_error: upstream still down")
+        yield  # pragma: no cover - makes this an async generator
+
+
 class _FailAfterChunkModel(BaseChatModel):
     calls: int = 0
 
@@ -256,6 +272,44 @@ def test_async_graph_retries_retryable_stream_failure_before_chunks():
     assert model.calls == 3
     assert stream_chunks == ["ok"]
     assert end_outputs[-1] == "ok"
+
+
+def test_async_graph_stamps_the_failure_it_gives_up_on():
+    """The async node's give-up raise carries the exhausted stamp, which the
+    add-a-fallback copy requires (a non-LLM error never gets that copy)."""
+    from nymeria.vendor.react_agent.nodes import fallback_gap_for_error
+
+    model = _AlwaysTransientBeforeChunkModel()
+    llm = LLMConfig(
+        provider="custom",
+        custom_llm=model,
+        stream_max_retries=1,
+        stream_retry_initial_delay=0.0,
+        stream_retry_max_delay=0.0,
+    )
+    graph = create_graph(
+        config=AgentConfig(
+            llm=llm,
+            checkpointer=CheckpointerConfig(backend="memory"),
+            system_prompt="test system",
+        ),
+        tools=[],
+    )
+
+    async def collect_until_error():
+        with pytest.raises(_TransientStreamError) as raised:
+            async for _ in graph.astream_events(
+                {"messages": [HumanMessage(content="hi")]},
+                config={"configurable": {"thread_id": "stamp-test"}},
+                version="v2",
+            ):
+                pass
+        return raised.value
+
+    error = asyncio.run(collect_until_error())
+
+    assert model.calls == 2
+    assert fallback_gap_for_error(error, llm) == "no_fallbacks"
 
 
 def test_async_graph_does_not_retry_stream_failure_after_chunk():

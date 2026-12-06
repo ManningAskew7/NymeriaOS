@@ -638,3 +638,22 @@ def test_proxy_model_unavailable_reason_and_note_copy():
     # The reclaim probe hits the same 400 while the model is unregistered:
     # it must keep probing (doubling backoff), not stop as probe_invalid.
     assert fallback_reclaim.classify_probe_failure(exc) == "model_unavailable"
+
+
+def test_invoke_llm_with_retries_stamps_the_failure_it_gives_up_on():
+    """An error the controller gives up on carries the exhausted stamp, so the
+    terminal copy can tell an LLM-call failure from any other exception (a
+    checkpointer ConnectionError matches the retryable predicate too)."""
+    cfg = _config(stream_max_retries=1)
+
+    def invoke(_candidate):
+        raise _Transient("upstream 500")
+
+    with pytest.raises(_Transient) as raised:
+        nodes_module._invoke_llm_with_retries(
+            invoke, cfg, cast(BaseChatModel, object()), [], None
+        )
+
+    assert nodes_module.fallback_gap_for_error(raised.value, cfg) == "no_fallbacks"
+    # The same error that never went through the controller claims nothing.
+    assert nodes_module.fallback_gap_for_error(_Transient("upstream 500"), cfg) is None

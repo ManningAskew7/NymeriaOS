@@ -234,7 +234,7 @@ def test_resolve_providers_degrades_to_empty_on_fault() -> None:
 
 
 class _FallbackApi:
-    def __init__(self, chain: str) -> None:
+    def __init__(self, chain: str | list[str]) -> None:
         self._chain = chain
 
     async def get_settings(self, user_id: str | None = None) -> dict[str, Any]:
@@ -255,6 +255,19 @@ def test_resolve_fallback_models_lists_the_configured_chain_in_order() -> None:
         "chain position 3",
     ]
     assert not any(o["current"] for o in options)
+
+
+def test_resolve_fallback_models_reads_the_list_the_settings_api_returns() -> None:
+    # GET /settings (and both command clients) return the chain as a list;
+    # each entry is one option, provider-qualified ids intact.
+    options = run(
+        resolve_fallback_models(
+            _executor(_FallbackApi(["openai:gpt-5.5", "anthropic:claude-haiku-4-5"]))
+        )
+    )
+
+    assert [o["id"] for o in options] == ["openai:gpt-5.5", "anthropic:claude-haiku-4-5"]
+    assert run(resolve_fallback_models(_executor(_FallbackApi([])))) == []
 
 
 def test_resolve_fallback_models_empty_chain_yields_no_options() -> None:

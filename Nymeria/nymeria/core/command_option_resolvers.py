@@ -228,8 +228,12 @@ async def resolve_fallback_models(
     except Exception:  # noqa: BLE001 - option sets degrade, never block.
         logger.debug("options: settings read failed", exc_info=True)
         return []
-    raw = str(settings.get("llm_fallback_models", "") or "")
-    models = [entry.strip() for entry in raw.split(",") if entry.strip()]
+    # The settings read returns the chain as a LIST (`ServerSettingsResponse`);
+    # str() of it used to offer ids like "['model-a'". One parser for the
+    # /fallback family: the handlers read the chain the same way.
+    from .command_executor_llm import LLMCommandsMixin
+
+    models = LLMCommandsMixin._fallback_chain(settings)
     return [
         form_option(model, meta=f"chain position {index}")
         for index, model in enumerate(models, start=1)
