@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import cast
 
+import httpx
 import pytest
 
 from nymeria.config import model_capabilities as capabilities
@@ -721,6 +722,7 @@ def test_refresh_anthropic_models_accepts_max_output_tokens_alias(monkeypatch):
 def _clear_probe_cache(monkeypatch) -> None:
     monkeypatch.setattr(capabilities, "_probe_cache", {})
     monkeypatch.setattr(capabilities, "_probe_cache_ts", {})
+    monkeypatch.setattr(capabilities, "_probe_transient_streak", {})
 
 
 def _fake_probe_post(monkeypatch, status_code, payload, calls=None):
@@ -941,6 +943,390 @@ def test_probe_positive_cache_survives_the_negative_ttl(monkeypatch):
     now[0] += capabilities._PROBE_TTL_SECONDS
     assert capabilities.probe_max_output_tokens("m", base_url="http://p", api_key="k") == 64000
     assert len(calls) == 2  # positive TTL expired: re-probed
+
+
+# -- Transient probe failures retry soon; definitive negatives do not --------
+#
+# Measured 2026-12-08 (local slim): a scheduled TODO started a turn 9 s before
+# the native CLIProxy was listening, the probe failed to connect, and that
+# failure was cached for the full 15-minute negative TTL. Every resolution in
+# the window (52 across three turns) fell to langchain-anthropic's 4096 while
+# the proxy sat ready. "The endpoint could not answer" is not "the endpoint
+# does not speak this dialect", and only the second deserves the long TTL.
+
+_CEILING_REJECTION = (
+    400,
+    {
+        "error": {
+            "message": (
+                "max_tokens: 99999999 > 128000, which is the maximum "
+                "allowed number of output tokens for m"
+            )
+        }
+    },
+)
+
+
+class _ProbeResponse:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+def _resolve_probe_outcome(outcome):
+    """An outcome is an exception instance (raised, as httpx does for a refused
+    connection or a timeout) or a ``(status_code, payload)`` pair."""
+    if isinstance(outcome, Exception):
+        raise outcome
+    return _ProbeResponse(*outcome)
+
+
+def _scripted_probe_post(monkeypatch, outcomes):
+    """Answer successive probe requests from ``outcomes``, repeating the last.
+
+    Returns the list of request bodies sent, so a test counts REQUESTS, not
+    results.
+    """
+
+    calls: list = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        outcome = outcomes[min(len(calls), len(outcomes) - 1)]
+        calls.append(json)
+        return _resolve_probe_outcome(outcome)
+
+    monkeypatch.setattr(capabilities.httpx, "post", fake_post)
+    return calls
+
+
+def _probe_clock(monkeypatch):
+    now = [1_000_000.0]
+    monkeypatch.setattr(capabilities.time, "time", lambda: now[0])
+    return now
+
+
+def _probe_m():
+    return capabilities.probe_max_output_tokens("m", base_url="http://p", api_key="k")
+
+
+def test_probe_retries_soon_after_a_refused_connection(monkeypatch):
+    """The boot race: the endpoint is not up yet, then it is.
+
+    The ceiling must arrive on the first resolution after the short retry
+    window, not 15 minutes later, and must then be held like any other.
+    """
+    _clear_probe_cache(monkeypatch)
+    calls = _scripted_probe_post(
+        monkeypatch, [httpx.ConnectError("connection refused"), _CEILING_REJECTION]
+    )
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None
+    assert len(calls) == 1
+
+    now[0] += 29
+    assert _probe_m() is None
+    assert len(calls) == 1  # inside the retry window: no second request
+
+    now[0] += 2
+    assert _probe_m() == 128000
+    assert len(calls) == 2
+
+    now[0] += capabilities._PROBE_FAILURE_TTL_SECONDS + 1
+    assert _probe_m() == 128000
+    assert len(calls) == 2  # a real ceiling outlives every failure TTL
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        httpx.ConnectError("connection refused"),
+        httpx.ReadTimeout("timed out"),
+        (503, {"error": {"message": "auth_unavailable: no auth available"}}),
+        (500, {"error": {"message": "upstream exploded"}}),
+        (429, {"error": {"message": "rate limited"}}),
+        (408, {"error": {"message": "request timeout"}}),
+    ],
+    ids=["connect-refused", "timeout", "503", "500", "429", "408"],
+)
+def test_probe_treats_an_endpoint_that_could_not_answer_as_transient(
+    monkeypatch, outcome
+):
+    _clear_probe_cache(monkeypatch)
+    calls = _scripted_probe_post(monkeypatch, [outcome, _CEILING_REJECTION])
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None
+    now[0] += 29
+    assert _probe_m() is None
+    assert len(calls) == 1  # the failure IS cached: no probe per resolution
+    now[0] += 2
+    assert _probe_m() == 128000
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        (200, {"content": [{"type": "text", "text": "hi"}]}),
+        (401, {"error": {"message": "invalid api key"}}),
+        (400, {"error": {"message": "some reworded validation error"}}),
+        (400, ["not", "a", "mapping"]),
+        (501, {"error": {"message": "not implemented"}}),
+        httpx.UnsupportedProtocol("no scheme"),
+        RuntimeError("not a transport failure"),
+    ],
+    ids=[
+        "accepted",
+        "auth",
+        "reworded",
+        "unreadable",
+        "501",
+        "bad-scheme",
+        "non-transport-error",
+    ],
+)
+def test_probe_still_asks_a_blind_endpoint_once_per_long_ttl(monkeypatch, outcome):
+    """The endpoint answered and the answer was not the rejection (or the
+    request can never be sent): asking again in 30 s learns nothing, so the
+    short retry must not apply."""
+    _clear_probe_cache(monkeypatch)
+    calls = _scripted_probe_post(monkeypatch, [outcome])
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None
+    now[0] += capabilities._PROBE_FAILURE_TTL_SECONDS - 1
+    assert _probe_m() is None
+    assert len(calls) == 1
+
+    now[0] += 2
+    assert _probe_m() is None
+    assert len(calls) == 2
+
+
+def test_probe_backs_off_while_the_endpoint_stays_down(monkeypatch):
+    """Consecutive transient failures double the wait, capped at the long TTL.
+
+    The backoff is the point: the warm path runs this probe before each LLM
+    call, so an endpoint that hangs until the timeout must not be asked every
+    30 s for the whole outage. After the ramp it settles at one probe per
+    15-minute negative TTL, the rate the single TTL always allowed.
+    """
+    _clear_probe_cache(monkeypatch)
+    calls = _scripted_probe_post(monkeypatch, [httpx.ConnectError("refused")])
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None
+    waits = []
+    for _ in range(8):
+        sent = len(calls)
+        start = now[0]
+        # Step in 10 s ticks until the probe goes out again.
+        while len(calls) == sent:
+            now[0] += 10
+            assert _probe_m() is None
+            assert now[0] - start <= capabilities._PROBE_FAILURE_TTL_SECONDS + 10
+        waits.append(now[0] - start)
+
+    assert waits[0] == 40  # first tick past the 30 s window
+    assert waits[:5] == sorted(waits[:5]) and waits[4] > 4 * waits[0]
+    # Converged on the long TTL.
+    assert waits[-1] == waits[-2] == capabilities._PROBE_FAILURE_TTL_SECONDS + 10
+
+
+def test_probe_backoff_resets_once_the_endpoint_answers(monkeypatch):
+    """A success (or a definitive negative) ends the outage: the next
+    transient failure starts again from the short window."""
+    _clear_probe_cache(monkeypatch)
+    refused = httpx.ConnectError("refused")
+    calls = _scripted_probe_post(
+        monkeypatch,
+        [refused, refused, refused, _CEILING_REJECTION, refused, _CEILING_REJECTION],
+    )
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None  # failure 1: retry in 30 s
+    now[0] += 31
+    assert _probe_m() is None  # failure 2: retry in 60 s
+    now[0] += 61
+    assert _probe_m() is None  # failure 3: retry in 120 s
+    now[0] += 121
+    assert _probe_m() == 128000
+    assert len(calls) == 4
+
+    # The ceiling expires a day later and the endpoint is down again (the
+    # known ceiling keeps being served; the retry schedule is what is pinned).
+    now[0] += capabilities._PROBE_TTL_SECONDS + 1
+    assert _probe_m() == 128000
+    assert len(calls) == 5
+    now[0] += 29
+    assert _probe_m() == 128000
+    assert len(calls) == 5
+    now[0] += 31  # a fresh outage waits 30 s, not the old 240 s
+    assert _probe_m() == 128000
+    assert len(calls) == 6
+
+
+def _overlapping_probe_post(monkeypatch, now, outer, inner):
+    """Make a second probe for the same key run while the first is on the wire.
+
+    Two turns warming at boot both miss the cache and both send the request.
+    The first request, before it resolves to ``outer``, triggers a nested probe
+    that resolves to ``inner`` and reaches the cache first. Every request takes
+    a second of the fake clock, so the nested write lands strictly after the
+    outer probe started (the realistic case, not just an equal timestamp).
+    """
+
+    calls: list = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append(json)
+        position = len(calls)
+        now[0] += 1
+        if position == 1:
+            _probe_m()
+            now[0] += 1
+            return _resolve_probe_outcome(outer)
+        if position == 2:
+            return _resolve_probe_outcome(inner)
+        return _resolve_probe_outcome(_CEILING_REJECTION)
+
+    monkeypatch.setattr(capabilities.httpx, "post", fake_post)
+    return calls
+
+
+def test_two_probes_seeing_one_outage_count_it_once(monkeypatch):
+    """Otherwise two turns at boot would double the wait before the retry."""
+    _clear_probe_cache(monkeypatch)
+    refused = httpx.ConnectError("refused")
+    now = _probe_clock(monkeypatch)
+    calls = _overlapping_probe_post(monkeypatch, now, outer=refused, inner=refused)
+
+    assert _probe_m() is None
+    assert len(calls) == 2
+
+    now[0] += 31
+    assert _probe_m() == 128000  # still the 30 s window, not 60 s
+    assert len(calls) == 3
+
+
+def test_a_failed_probe_never_overwrites_a_ceiling_learned_meanwhile(monkeypatch):
+    _clear_probe_cache(monkeypatch)
+    now = _probe_clock(monkeypatch)
+    calls = _overlapping_probe_post(
+        monkeypatch, now, outer=httpx.ReadTimeout("timed out"), inner=_CEILING_REJECTION
+    )
+
+    assert _probe_m() == 128000  # the slower, failed probe reports the winner
+    now[0] += capabilities._PROBE_FAILURE_TTL_SECONDS + 1
+    assert _probe_m() == 128000
+    assert len(calls) == 2  # held as a real ceiling, not as a failure
+
+
+def test_a_transient_probe_does_not_displace_a_verdict_learned_meanwhile(monkeypatch):
+    """The other probe got a real (negative) answer: this one learned nothing,
+    so the verdict's 15-minute window stands and no 30 s retry is scheduled."""
+    _clear_probe_cache(monkeypatch)
+    now = _probe_clock(monkeypatch)
+    calls = _overlapping_probe_post(
+        monkeypatch,
+        now,
+        outer=httpx.ConnectError("refused"),
+        inner=(200, {"content": []}),
+    )
+
+    assert _probe_m() is None
+    now[0] += 60
+    assert _probe_m() is None
+    assert len(calls) == 2
+
+
+def test_a_definitive_answer_ends_the_transient_streak(monkeypatch):
+    """After refused, refused, the endpoint ANSWERS without the rejection: that
+    verdict gets the full long TTL, not the streak's backed-off retry."""
+    _clear_probe_cache(monkeypatch)
+    refused = httpx.ConnectError("refused")
+    calls = _scripted_probe_post(
+        monkeypatch, [refused, refused, (200, {"content": []})]
+    )
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None
+    now[0] += 31
+    assert _probe_m() is None
+    now[0] += 61
+    assert _probe_m() is None  # the 200
+    assert len(calls) == 3
+
+    now[0] += capabilities._PROBE_FAILURE_TTL_SECONDS - 1
+    assert _probe_m() is None
+    assert len(calls) == 3
+    now[0] += 2
+    assert _probe_m() is None
+    assert len(calls) == 4
+
+
+def test_a_known_ceiling_survives_a_failed_recheck(monkeypatch):
+    """The daily re-check of a known ceiling hits a blip.
+
+    The ceiling did not stop being true, so it keeps being served (dropping it
+    put the model back on 4096 until the retry), but only until the short
+    retry: it is re-verified in 30 s, not trusted for another day.
+    """
+    _clear_probe_cache(monkeypatch)
+    blip = (503, {"error": {"message": "auth_unavailable: no auth available"}})
+    calls = _scripted_probe_post(
+        monkeypatch, [_CEILING_REJECTION, blip, blip, (200, {"content": []})]
+    )
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() == 128000
+    now[0] += capabilities._PROBE_TTL_SECONDS + 1
+    assert _probe_m() == 128000  # re-check failed: last known ceiling stands
+    assert len(calls) == 2
+
+    now[0] += 29
+    assert _probe_m() == 128000
+    assert len(calls) == 2
+    now[0] += 2
+    assert _probe_m() == 128000  # second blip: still standing, retried again
+    assert len(calls) == 3
+
+    # The endpoint finally answers, and not with the rejection: a real verdict
+    # replaces the kept ceiling.
+    now[0] += 61
+    assert _probe_m() is None
+    assert len(calls) == 4
+
+
+def test_probe_streak_describes_one_outage_not_the_process_lifetime(monkeypatch):
+    """An evening outage, a quiet night, then a restart race in the morning:
+    the morning failure is a NEW outage and retries after the short window,
+    which is the exact case this split exists for."""
+    _clear_probe_cache(monkeypatch)
+    refused = httpx.ConnectError("refused")
+    calls = _scripted_probe_post(
+        monkeypatch, [refused, refused, refused, refused, _CEILING_REJECTION]
+    )
+    now = _probe_clock(monkeypatch)
+
+    assert _probe_m() is None
+    now[0] += 31
+    assert _probe_m() is None
+    now[0] += 61
+    assert _probe_m() is None  # third failure: the next wait is 120 s
+    assert len(calls) == 3
+
+    now[0] += 8 * 60 * 60  # nobody asks overnight
+    assert _probe_m() is None  # the morning race
+    assert len(calls) == 4
+    now[0] += 31
+    assert _probe_m() == 128000  # 30 s later, not 240 s
+    assert len(calls) == 5
 
 
 def test_refresh_anthropic_models_falls_back_when_capabilities_absent(monkeypatch):
@@ -2280,6 +2666,7 @@ class TestProbeNeverBlocksTheEventLoop:
         )
         capabilities._probe_cache.clear()
         capabilities._probe_cache_ts.clear()
+        capabilities._probe_transient_streak.clear()
 
         got = capabilities.probe_max_output_tokens(
             "probe-model", base_url="https://api.anthropic.com", api_key="k"
@@ -2305,6 +2692,7 @@ class TestProbeNeverBlocksTheEventLoop:
         )
         capabilities._probe_cache.clear()
         capabilities._probe_cache_ts.clear()
+        capabilities._probe_transient_streak.clear()
 
         async def _on_the_loop():
             first = capabilities.probe_max_output_tokens(
@@ -2338,6 +2726,7 @@ class TestProbeNeverBlocksTheEventLoop:
         )
         capabilities._probe_cache.clear()
         capabilities._probe_cache_ts.clear()
+        capabilities._probe_transient_streak.clear()
         capabilities.probe_max_output_tokens(
             "probe-model", base_url="https://api.anthropic.com", api_key="k"
         )

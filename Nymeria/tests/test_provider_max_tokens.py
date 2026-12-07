@@ -569,9 +569,11 @@ def probe_spy(monkeypatch):
     monkeypatch.setattr(model_capabilities.httpx, "post", spy)
     model_capabilities._probe_cache.clear()
     model_capabilities._probe_cache_ts.clear()
+    model_capabilities._probe_transient_streak.clear()
     yield spy
     model_capabilities._probe_cache.clear()
     model_capabilities._probe_cache_ts.clear()
+    model_capabilities._probe_transient_streak.clear()
 
 
 @pytest.mark.parametrize(

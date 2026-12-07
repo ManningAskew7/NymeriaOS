@@ -1228,6 +1228,39 @@ _probe_cache_ts: Dict[str, float] = {}
 _PROBE_TTL_SECONDS = 24 * 60 * 60
 _PROBE_FAILURE_TTL_SECONDS = 15 * 60
 
+# A negative result comes in two kinds, and only one earns the long TTL above.
+# DEFINITIVE: the endpoint answered and the answer was not the documented
+# rejection (it accepted the request, or refused it in other words). Asking
+# again soon learns nothing. TRANSIENT: the endpoint could not answer at all
+# (the connection failed or timed out, or it came back 5xx/429/408). That says
+# nothing about the dialect, so it is retried after this short window,
+# doubling per consecutive transient failure and capped at the long TTL.
+#
+# Measured 2026-12-08 (local slim): a scheduled TODO started a turn 9 s before
+# the native CLIProxy was listening. The refused connection was cached for the
+# full 15 minutes, and all 52 resolutions in that window (three turns) fell to
+# langchain-anthropic's 4096 while the proxy sat ready.
+#
+# The backoff is load-bearing, do not replace it with a flat short TTL:
+# ``nodes._warm_max_output_ceiling`` runs the BLOCKING probe before each LLM
+# call, so an endpoint that hangs until the timeout would otherwise delay a
+# turn every 30 s for as long as it stayed down. With doubling, an outage
+# costs about six probes in its first 16 minutes (two before this split) and
+# then settles at one per long TTL, the rate the single TTL always allowed.
+_PROBE_TRANSIENT_RETRY_SECONDS = 30
+# 501 is the one 5xx that IS a verdict (the endpoint does not implement this).
+_PROBE_TRANSIENT_STATUS_CODES = frozenset({408, 429})
+_PROBE_DEFINITIVE_5XX_STATUS_CODES = frozenset({501})
+# Consecutive transient failures per key. Absent means the last result was a
+# ceiling or a definitive negative; every cache write sets or clears it, so it
+# can never describe a stale entry. While it is set, the entry (a None, or the
+# last known ceiling kept through the outage) stands only until the retry.
+_probe_transient_streak: Dict[str, int] = {}
+# A streak describes ONE outage. Failures further apart than this are separate
+# outages, so a process that sat idle after a bad evening does not greet the
+# next morning's restart race with the fully backed-off wait.
+_PROBE_STREAK_MEMORY_SECONDS = 2 * _PROBE_FAILURE_TTL_SECONDS
+
 # Keys with a background warm already running, so N concurrent turns that all
 # miss the cache spawn one thread between them rather than one thread each.
 _probe_inflight: Set[str] = set()
@@ -1251,15 +1284,34 @@ def _probe_cache_key(model_id: str, base_url: str) -> str:
     return f"{base_url.rstrip('/')}|{model_id.strip().lower()}"
 
 
+def _probe_retry_delay(transient_streak: int) -> float:
+    """Wait before re-asking after ``transient_streak`` failures in a row."""
+    # Clamp the exponent: the streak is unbounded across a long outage.
+    doublings = min(max(transient_streak, 1) - 1, 16)
+    return min(
+        _PROBE_FAILURE_TTL_SECONDS,
+        _PROBE_TRANSIENT_RETRY_SECONDS * (2**doublings),
+    )
+
+
 def _probe_cached(key: str) -> tuple[bool, Optional[int]]:
-    """Read the probe cache. Returns (hit, ceiling); a hit can carry None."""
+    """Read the probe cache. Returns (hit, ceiling); a hit can carry None.
+
+    The one place a cache entry's lifetime is decided.
+    """
     now = time.time()
     with _cache_lock:
         if key not in _probe_cache:
             return False, None
         cached = _probe_cache[key]
         age = now - _probe_cache_ts.get(key, 0.0)
-        ttl = _PROBE_TTL_SECONDS if cached is not None else _PROBE_FAILURE_TTL_SECONDS
+        streak = _probe_transient_streak.get(key, 0)
+        if streak > 0:
+            ttl = _probe_retry_delay(streak)
+        elif cached is not None:
+            ttl = _PROBE_TTL_SECONDS
+        else:
+            ttl = _PROBE_FAILURE_TTL_SECONDS
         if age > ttl:
             return False, None
         return True, cached
@@ -1353,22 +1405,26 @@ def _probe_max_output_tokens_blocking(
     per LLM construction. Fails soft on every unexpected shape: only a 4xx
     carrying the documented message is trusted, so a 200, a 5xx, an auth
     failure, or a reworded error all resolve to None rather than to a wrong
-    number.
+    number. How long that None stands depends on whether the endpoint answered
+    at all (see ``_PROBE_TRANSIENT_RETRY_SECONDS``).
     """
     if not model_id or not base_url or not api_key:
         return None
 
-    key = f"{base_url.rstrip('/')}|{model_id.strip().lower()}"
-    now = time.time()
-    with _cache_lock:
-        if key in _probe_cache:
-            cached = _probe_cache[key]
-            age = now - _probe_cache_ts.get(key, 0.0)
-            ttl = _PROBE_TTL_SECONDS if cached is not None else _PROBE_FAILURE_TTL_SECONDS
-            if age <= ttl:
-                return cached
+    key = _probe_cache_key(model_id, base_url)
+    # Read BEFORE the cache: a write by another probe after this read then
+    # always carries a timestamp >= started, which is how a race is spotted
+    # below. (An equal timestamp written before the read would have been a
+    # fresh hit, so a coarse clock cannot fake one.)
+    started = time.time()
+    hit, cached = _probe_cached(key)
+    if hit:
+        return cached
 
     ceiling: Optional[int] = None
+    # Why the endpoint could not answer; empty once it has answered anything.
+    transient = ""
+    response = None
     try:
         response = httpx.post(
             f"{base_url.rstrip('/')}/v1/messages",
@@ -1384,29 +1440,78 @@ def _probe_max_output_tokens_blocking(
             },
             timeout=timeout,
         )
-        # Only a client-side rejection carries the ceiling. Anything else means
-        # the endpoint does not validate this the way we expect.
-        if 400 <= response.status_code < 500:
-            message = ""
-            try:
-                payload = response.json()
-                error = payload.get("error")
-                if isinstance(error, dict):
-                    message = str(error.get("message") or "")
-                elif isinstance(error, str):
-                    message = error
-            except ValueError:
-                message = response.text or ""
-            match = _MAX_TOKENS_CEILING_RE.search(message)
-            if match:
-                parsed = int(match.group(1).replace("_", ""))
-                if parsed > 0:
-                    ceiling = parsed
     except Exception as exc:
+        # Refused, timed out, reset, unresolved: no verdict on the dialect.
+        # Anything else that raises (a malformed URL, an unsupported scheme)
+        # will raise the same way in 30 s, so it stays a definitive negative.
+        if isinstance(exc, httpx.TransportError) and not isinstance(
+            exc, httpx.UnsupportedProtocol
+        ):
+            transient = type(exc).__name__
         logger.debug(f"max_tokens probe failed for {model_id}: {exc}")
 
+    if response is not None:
+        try:
+            status = int(response.status_code)
+            if (
+                status >= 500 and status not in _PROBE_DEFINITIVE_5XX_STATUS_CODES
+            ) or status in _PROBE_TRANSIENT_STATUS_CODES:
+                # The server (or a gateway with no auth loaded, CLIProxy's 503
+                # auth_unavailable) failed or throttled: not a verdict either.
+                transient = f"HTTP {status}"
+            elif 400 <= status < 500:
+                # Only a client-side rejection carries the ceiling. Anything
+                # else means the endpoint does not validate this the way we
+                # expect.
+                message = ""
+                try:
+                    payload = response.json()
+                    error = payload.get("error")
+                    if isinstance(error, dict):
+                        message = str(error.get("message") or "")
+                    elif isinstance(error, str):
+                        message = error
+                except ValueError:
+                    message = response.text or ""
+                match = _MAX_TOKENS_CEILING_RE.search(message)
+                if match:
+                    parsed = int(match.group(1).replace("_", ""))
+                    if parsed > 0:
+                        ceiling = parsed
+        except Exception as exc:
+            # The endpoint answered in a shape nobody expected: definitive.
+            logger.debug(f"max_tokens probe unreadable for {model_id}: {exc}")
+
+    result = ceiling
+    retry_in = 0.0
     with _cache_lock:
-        _probe_cache[key] = ceiling
+        previous = _probe_cache.get(key)
+        previous_ts = _probe_cache_ts.get(key, 0.0)
+        # Another probe for this key finished while this one was on the wire
+        # (two turns warming at once, or a warm racing the background thread).
+        raced = key in _probe_cache and previous_ts >= started
+        if ceiling is None and raced and (previous is not None or transient):
+            # Never overwrite a ceiling a concurrent probe just learned. And a
+            # probe that could not reach the endpoint adds nothing to what the
+            # other one recorded: one outage seen twice is still one failure
+            # (counting both would double the wait before the first retry).
+            return previous
+        if ceiling is None and transient:
+            streak = _probe_transient_streak.get(key, 0)
+            if started - previous_ts > _PROBE_STREAK_MEMORY_SECONDS:
+                streak = 0
+            streak += 1
+            _probe_transient_streak[key] = streak
+            retry_in = _probe_retry_delay(streak)
+            # Keep serving the last known ceiling through the outage (an
+            # entry past its long TTL whose re-check hit a blip): a ceiling
+            # does not stop being true because the endpoint is unreachable,
+            # and dropping it would put the model back on 4096 until the
+            # retry. The streak bounds how long it stands unverified.
+            result = previous
+        else:
+            _probe_transient_streak.pop(key, None)
+        _probe_cache[key] = result
         _probe_cache_ts[key] = time.time()
 
     if ceiling:
@@ -1414,7 +1519,20 @@ def _probe_max_output_tokens_blocking(
             f"[LLM] Probed provider for {model_id} output ceiling: {ceiling} "
             f"(no catalog tier knew this model)"
         )
-    return ceiling
+    elif retry_in:
+        # WARNING, and bounded by the backoff: without a last known ceiling,
+        # every resolution for the model falls back to the client library
+        # default until a retry succeeds.
+        standing = (
+            f"keeping the last known ceiling {result}"
+            if result
+            else "until it succeeds the model's output ceiling is unknown"
+        )
+        logger.warning(
+            f"[LLM] Output-ceiling probe for {model_id} got no answer "
+            f"({transient}); retrying in {int(retry_in)}s, {standing}."
+        )
+    return result
 
 
 def _ensure_cache() -> Dict[str, ModelInfo]:
