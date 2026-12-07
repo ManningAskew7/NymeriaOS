@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from .process_liveness import pid_alive
 from .storage_paths import write_text_atomic
 
 DEFAULT_HEALTH_DIR = "/tmp/nymeria-health"
@@ -106,18 +107,6 @@ def _parse_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _pid_alive(pid: Any) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def check_heartbeat(service: str, *, max_age_seconds: int) -> list[str]:
     """Validate a service heartbeat file."""
     payload, errors = _read_heartbeat(service)
@@ -144,7 +133,7 @@ def check_heartbeat(service: str, *, max_age_seconds: int) -> list[str]:
         if age < -5:
             errors.append(f"{service}: heartbeat timestamp is in the future")
 
-    if not _pid_alive(payload.get("pid")):
+    if not pid_alive(payload.get("pid")):
         errors.append(f"{service}: heartbeat PID is not alive")
 
     return errors

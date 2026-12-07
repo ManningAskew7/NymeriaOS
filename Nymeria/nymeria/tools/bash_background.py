@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..core.completion_delivery import CompletionDelivery
+from ..core.process_liveness import pid_alive
 from ..subprocess_env import scrubbed_subprocess_env
 
 logger = logging.getLogger(__name__)
@@ -136,18 +137,6 @@ def begin_shutdown() -> None:
 
     global _shutting_down
     _shutting_down = True
-
-
-def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
 
 
 def kill_process_group(pid: int) -> bool:

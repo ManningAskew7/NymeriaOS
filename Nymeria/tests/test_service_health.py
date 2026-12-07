@@ -48,6 +48,58 @@ def test_service_heartbeat_rejects_stale_timestamp(tmp_path, monkeypatch) -> Non
     assert any("heartbeat is stale" in error for error in errors)
 
 
+def test_a_heartbeat_from_a_process_that_exited_is_rejected(tmp_path, monkeypatch) -> None:
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("NYMERIA_SERVICE_HEALTH_DIR", str(tmp_path))
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait(timeout=30)
+    path = service_health.heartbeat_path("worker")
+    path.write_text(
+        json.dumps(
+            {
+                "service": "worker",
+                "status": "ok",
+                "pid": child.pid,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    errors = service_health.check_heartbeat("worker", max_age_seconds=30)
+
+    assert errors == ["worker: heartbeat PID is not alive"]
+
+
+def test_the_liveness_probe_never_signals_the_process(monkeypatch) -> None:
+    # On Windows ``os.kill(pid, 0)`` is not a probe: signal 0 is CTRL_C_EVENT,
+    # delivered to everything on the console. The first test in this file
+    # used to end the whole test run that way.
+    import sys
+
+    import pytest
+
+    from nymeria.core.process_liveness import pid_alive
+
+    if sys.platform != "win32":
+        pytest.skip("signal 0 is a harmless probe off Windows, and the one used there")
+
+    def forbidden(*_args):
+        raise AssertionError("os.kill must not be called on Windows")
+
+    monkeypatch.setattr(os, "kill", forbidden)
+
+    assert pid_alive(os.getpid()) is True
+
+
+def test_only_a_positive_integer_names_a_process() -> None:
+    from nymeria.core.process_liveness import pid_alive
+
+    assert [pid_alive(value) for value in (0, -1, None, "123", True)] == [False] * 5
+
+
 class _StubSettings:
     def __init__(self, *, database_backend="sqlite", redis_enabled=False):
         self.database_backend = database_backend
