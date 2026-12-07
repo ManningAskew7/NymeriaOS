@@ -263,6 +263,14 @@ def test_fanout_mirror_events_rejected_before_rendering() -> None:
     }
     decision = decide_autonomous_event(event, active_thread_id="active-thread")
     assert decision.accepted is False
+    # The shape the transports actually deliver: normalized, marker in raw.
+    normalized = normalize_stream_event(event)
+    decision = decide_autonomous_event(normalized, active_thread_id="active-thread")
+    assert decision.accepted is False
+    # Control: the same event without the marker renders.
+    holder = normalize_stream_event({**event, "fanout": False})
+    decision = decide_autonomous_event(holder, active_thread_id="active-thread")
+    assert decision.accepted is True
 
 
 def test_statusbar_set_turn_bar_and_off_sentinel(

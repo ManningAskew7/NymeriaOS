@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,12 +126,7 @@ def decide_autonomous_event(
     # Fanout-mirror events (stream_bridge fanout marker) replay a holder
     # turn under a queuer's task id; the holder's own events already render,
     # so drop the mirror before it doubles/interleaves the transcript.
-    fanout = (
-        event.get("fanout")
-        if isinstance(event, dict)
-        else getattr(event, "fanout", None)
-    )
-    if fanout:
+    if _is_fanout_mirror(event):
         return AutonomousEventDecision(accepted=False)
 
     normalized = normalize_stream_event(event)
@@ -157,6 +152,25 @@ def decide_autonomous_event(
     if event_type == "diagnostic":
         return AutonomousEventDecision(accepted=False)
     return AutonomousEventDecision(accepted=True, event=normalized)
+
+
+def _is_fanout_mirror(event: Any) -> bool:
+    """Whether an autonomous event carries the stream_bridge fanout marker.
+
+    Both transports hand the monitor an already NORMALIZED event (the API
+    client and the in-process client each call ``normalize_stream_event``
+    before yielding), and the typed event classes have no ``fanout`` field:
+    the marker survives only in ``raw``, the preserved wire payload. Reading
+    it as an attribute matched nothing, so every mirrored chunk rendered a
+    second time whenever a queued autonomous prompt was absorbed into a
+    running turn (each streamed chunk printed twice). A plain mapping is
+    still accepted for callers that pass the wire dict itself.
+    """
+
+    if isinstance(event, Mapping):
+        return bool(event.get("fanout"))
+    raw = getattr(event, "raw", None)
+    return isinstance(raw, Mapping) and bool(raw.get("fanout"))
 
 
 def _first_status_line(text: str) -> str:

@@ -322,6 +322,52 @@ def test_api_transport_stream_autonomous_normalizes_sse_events() -> None:
     ]
 
 
+def test_autonomous_monitor_renders_an_absorbed_turn_once_over_the_api_transport() -> None:
+    """A queued autonomous prompt absorbed into a running turn is published
+    twice on the bus: once under the holder's task id, once mirrored under
+    the queuer's with the ``fanout`` marker. The CLI must render the holder's
+    copy only. Driven through the real transport on purpose: it normalizes
+    each wire event before the monitor sees it, and the marker then lives
+    only in ``raw`` (a filter fed raw dicts passed while live output doubled).
+    """
+    from nymeria.triggers.cli.autonomous import AutonomousStreamMonitor
+
+    api = FakeAPIClient(base_url="http://api", api_key="secret")
+    holder = {"thread_id": "thread-a", "task_id": "watchdog-thread-a"}
+    mirror = {"thread_id": "thread-a", "task_id": "todo-1", "fanout": True}
+    api.autonomous_events = [
+        {"type": "task_started", **holder},
+        {"type": "task_started", **mirror},
+        {"type": "response", "content": "The dr", **holder},
+        {"type": "response", "content": "The dr", **mirror},
+        {"type": "response", "content": "ift", **holder},
+        {"type": "response", "content": "ift", **mirror},
+        {"type": "task_completed", "content": "The drift", **mirror},
+        {"type": "task_completed", "content": "The drift", **holder},
+    ]
+    client = APIAgentClient(api, default_user_id="alice")
+    applied: list[Any] = []
+    monitor = AutonomousStreamMonitor(
+        client_getter=lambda: client,
+        user_id_getter=lambda: "alice",
+        thread_id_getter=lambda: "thread-a",
+        client_id="cli-test",
+        apply_event=applied.append,
+        set_notice=lambda *_args: None,
+    )
+
+    run(monitor.consume_once())
+
+    assert [(event.type, event.raw["task_id"]) for event in applied] == [
+        ("task_started", "watchdog-thread-a"),
+        ("response", "watchdog-thread-a"),
+        ("response", "watchdog-thread-a"),
+        ("task_completed", "watchdog-thread-a"),
+    ]
+    streamed = "".join(event.content for event in applied if event.type == "response")
+    assert streamed == "The drift"
+
+
 def test_api_transport_thread_operations_delegate_to_api_client() -> None:
     api = FakeAPIClient(base_url="http://api", api_key="secret")
     client = APIAgentClient(api, default_user_id="alice")
