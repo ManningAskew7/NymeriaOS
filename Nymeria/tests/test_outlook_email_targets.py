@@ -94,6 +94,20 @@ def test_move_requires_a_folder_and_refuses_unknown_names(monkeypatch):
     assert batches == []
 
 
+def test_move_into_a_recoverable_items_folder_is_refused_before_any_request(monkeypatch):
+    # Filing mail into the dumpster hides it from every mail client: the
+    # system folders are readable by name but never a move destination.
+    calls = _fake_graph(monkeypatch, [(True, {"value": []})] * 2)
+    batches = _record_batch(monkeypatch)
+    for folder in ("recoverableitemspurges", "Recoverable Items/Deletions"):
+        out = oe.outlook_move_email.invoke(
+            {"email_id": "m1", "folder": folder, "mailbox": "s@x.com"}, config=_CFG,
+        )
+        assert out.startswith(f"[Error]: '{folder}' is in a system folder (recoverableitems")
+    assert [c["endpoint"] for c in calls] == ["/me/mailFolders"] * 2  # root checks only
+    assert batches == []
+
+
 # ---------------------------------------------------------------------------
 # mark / delete
 # ---------------------------------------------------------------------------

@@ -329,6 +329,8 @@ def outlook_list_folders(
                 (inbox, archive...), a custom folder's display name ("Clients"),
                 a slash path from the root ("Clients/Acme"), or a folder id.
                 Empty (default) lists from the root. An unknown name is refused.
+                A hidden system folder's Graph well-known name works too
+                (recoverableitemsroot, recoverableitemsdeletions, syncissues...).
         depth: How many levels to show (default 2, minimum 1, maximum 4). Level 1
                is the folders directly under the start point.
         account_id: Microsoft account ID (optional; defaults to the thread's bound
@@ -460,7 +462,7 @@ def outlook_manage_folder(
         endpoint = "/me/mailFolders"
         where = "the mailbox root"
         if parent.strip():
-            ok, segment = resolve_folder(user_id, parent, account_id, mailbox=mailbox)
+            ok, segment = resolve_folder(user_id, parent, account_id, mailbox=mailbox, for_write=True)
             if not ok:
                 return f"[Error]: {segment}"
             endpoint = f"/me/mailFolders/{segment}/childFolders"
@@ -482,7 +484,7 @@ def outlook_manage_folder(
             f"[Error]: '{folder.strip()}' is a well-known folder; Outlook does not allow it to be "
             f"{'renamed' if act == 'rename' else 'deleted'}."
         )
-    ok, segment = resolve_folder(user_id, folder, account_id, mailbox=mailbox)
+    ok, segment = resolve_folder(user_id, folder, account_id, mailbox=mailbox, for_write=True)
     if not ok:
         return f"[Error]: {segment}"
     if segment in _WELL_KNOWN_SEGMENTS:
@@ -842,7 +844,7 @@ def _folder_id_for_rule(
     which Graph accepts in a URL but not inside ``messageRuleActions``; one more
     GET turns it into the id. Returns ``(True, (id, display_name))``.
     """
-    ok, segment = resolve_folder(user_id, value, account_id, mailbox=mailbox)
+    ok, segment = resolve_folder(user_id, value, account_id, mailbox=mailbox, for_write=True)
     if not ok:
         return False, segment
     if segment not in _WELL_KNOWN_SEGMENTS:

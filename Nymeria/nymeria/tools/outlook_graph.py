@@ -87,6 +87,37 @@ FOLDER_ALIASES: dict[str, str] = {
     "scheduled": "scheduled",
 }
 
+# Graph well-known names for folders OUTSIDE the visible mail tree: the
+# Recoverable Items dumpster, Outlook's sync folders, the search-folder parent,
+# the root itself, and the online-archive roots. They never appear under
+# msgfolderroot, so a display-name walk cannot find them; after a root miss
+# they are passed through by name and Graph decides access. The tools treat them as READ-ONLY
+# (list, count, sync, browse): moving mail into one hides it from every mail
+# client, and a rule or new folder there is never what an agent means. Keys
+# are compared with spaces, underscores and hyphens removed. Graph documents
+# some of these (recoverableitemsdeletions, syncissues...); the rest come from
+# the EWS enum Graph inherits and work in practice (purges, versions, root).
+SYSTEM_FOLDER_ALIASES: dict[str, str] = {
+    "msgfolderroot": "msgfolderroot",
+    "recoverableitems": "recoverableitemsroot",
+    "recoverableitemsroot": "recoverableitemsroot",
+    "recoverableitemsdeletions": "recoverableitemsdeletions",
+    "recoverableitemspurges": "recoverableitemspurges",
+    "recoverableitemsversions": "recoverableitemsversions",
+    "searchfolders": "searchfolders",
+    "syncissues": "syncissues",
+    "conflicts": "conflicts",
+    "localfailures": "localfailures",
+    "serverfailures": "serverfailures",
+    "archiveroot": "archiveroot",
+    "archivemsgfolderroot": "archivemsgfolderroot",
+    "archivedeleteditems": "archivedeleteditems",
+    "archiverecoverableitemsroot": "archiverecoverableitemsroot",
+    "archiverecoverableitemsdeletions": "archiverecoverableitemsdeletions",
+    "archiverecoverableitemspurges": "archiverecoverableitemspurges",
+    "archiverecoverableitemsversions": "archiverecoverableitemsversions",
+}
+
 # Scopes the newer organisation tools need beyond the mail read/write pair.
 SCOPE_MAILBOX_SETTINGS = "MailboxSettings.ReadWrite"
 SCOPE_SHARED_READ = "Mail.ReadWrite.Shared"
@@ -945,6 +976,11 @@ def _list_child_folders(
     )
 
 
+def _system_folder(name: str) -> Optional[str]:
+    """The Graph well-known name for a system folder spelling, else None."""
+    return SYSTEM_FOLDER_ALIASES.get(re.sub(r"[\s_\-]+", "", name.lower()))
+
+
 def resolve_folder(
     user_id: str,
     folder: str,
@@ -952,14 +988,23 @@ def resolve_folder(
     *,
     mailbox: Optional[str] = None,
     thread_id: Optional[str] = None,
+    for_write: bool = False,
 ) -> tuple[bool, str]:
     """Resolve ``folder`` to a URL segment Graph accepts: well-known name or id.
 
-    Accepts a well-known alias (``inbox``, ``sent``, ``trash``...), a raw Graph
-    folder id, a top-level display name (``Clients``), or a slash path from the
-    root (``Clients/Acme``). Display names match case-insensitively; a name
-    that matches more than one sibling is refused with both ids listed rather
-    than guessed. Returns ``(True, segment)`` or ``(False, error_text)``.
+    Accepts a well-known alias (``inbox``, ``sent``, ``trash``...), a system
+    folder's Graph well-known name (``recoverableitemsdeletions``,
+    ``syncissues``... see :data:`SYSTEM_FOLDER_ALIASES`), a raw Graph folder
+    id, a top-level display name (``Clients``), or a slash path from the root
+    (``Clients/Acme``). Display names match case-insensitively; a name that
+    matches more than one sibling is refused with both ids listed rather than
+    guessed. A system name is tried only after the root listing has no
+    folder by that display name, so a user's own "Conflicts" folder is never
+    shadowed. ``for_write`` marks the folder as a destination or mutation
+    target (move into, create under, rename, delete, rule target): system
+    folders and paths beneath them are refused there BY NAME. A raw folder id
+    is passed through either way and Graph decides, as for every id.
+    Returns ``(True, segment)`` or ``(False, error_text)``.
     """
     raw = (folder or "").strip()
     if not raw:
@@ -973,13 +1018,15 @@ def resolve_folder(
     segments = [s.strip() for s in raw.split("/") if s.strip()]
     if not segments:
         return False, "Folder name is required."
-    # A well-known alias may head a path ("inbox/Clients").
     parent_segment = ""
+    walked: list[str] = []  # segments resolved so far, for the "under X" text
+    # A well-known alias may head a path ("inbox/Clients").
     if segments[0].lower() in FOLDER_ALIASES and len(segments) > 1:
         parent_segment = FOLDER_ALIASES[segments[0].lower()]
+        walked.append(segments[0])
         segments = segments[1:]
 
-    for depth, name in enumerate(segments):
+    for name in segments:
         ok, result = _list_child_folders(
             user_id, parent_segment, account_id, mailbox=mailbox, thread_id=thread_id
         )
@@ -989,11 +1036,32 @@ def resolve_folder(
             f for f in (result.get("value") or [])
             if str(f.get("displayName", "")).strip().lower() == name.lower()
         ]
-        where = "/".join(segments[:depth]) or "the mailbox root"
+        where = "/".join(walked) or "the mailbox root"
         if not matches:
+            # The user's own folder wins over a system name (a custom
+            # "Conflicts" stays theirs); only a miss at the root falls through
+            # to the hidden system folders, which a root listing never shows.
+            system = None if walked else _system_folder(name)
+            if system:
+                if for_write:
+                    return False, (
+                        f"'{raw}' is in a system folder ({system}) outside the mail tree. The "
+                        "Outlook tools only read system folders (list, count, sync); they cannot "
+                        "file mail into one, create, rename or delete folders there, or point a "
+                        "rule at one."
+                    )
+                parent_segment = system
+                walked.append(name)
+                continue
+            system_hint = (
+                " Hidden system folders are reached by their Graph well-known name instead "
+                "(recoverableitemsdeletions, recoverableitemspurges, syncissues...)."
+                if not walked else ""
+            )
             return False, (
                 f"No folder named '{name}' under {where}. Use outlook_list_folders to see the "
-                "tree, or outlook_manage_folder(action=\"create\") to create it."
+                f"tree.{system_hint} To make a new folder, use "
+                "outlook_manage_folder(action=\"create\")."
             )
         if len(matches) > 1:
             listing = "; ".join(f"{m.get('displayName')} (id {m.get('id')})" for m in matches)
@@ -1001,6 +1069,7 @@ def resolve_folder(
                 f"Folder name '{name}' is ambiguous under {where}: {listing}. Pass the folder id."
             )
         parent_segment = str(matches[0]["id"])
+        walked.append(name)
     return True, parent_segment
 
 

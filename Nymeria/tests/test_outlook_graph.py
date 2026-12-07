@@ -421,6 +421,93 @@ def test_resolve_folder_missing_name_points_at_the_folder_tools(monkeypatch):
     assert "outlook_list_folders" in err and "outlook_manage_folder" in err
 
 
+@pytest.mark.parametrize("spelling,expected", [
+    ("recoverableitemsdeletions", "recoverableitemsdeletions"),
+    ("RecoverableItemsPurges", "recoverableitemspurges"),
+    ("recoverable items versions", "recoverableitemsversions"),
+    ("recoverable_items_root", "recoverableitemsroot"),
+    ("Recoverable Items", "recoverableitemsroot"),
+    ("Sync Issues", "syncissues"),
+    ("msgfolderroot", "msgfolderroot"),
+    ("archivemsgfolderroot", "archivemsgfolderroot"),
+])
+def test_resolve_folder_passes_system_well_known_names_to_graph_after_a_root_miss(
+    monkeypatch, spelling, expected
+):
+    # Field report 2026-12-07: recoverableitemsdeletions was looked up as a
+    # display name under msgfolderroot and refused client-side, so Graph never
+    # got to decide. System folders live outside that tree.
+    calls = _fake_graph(monkeypatch, [(True, {"value": [{"id": "IN", "displayName": "Inbox"}]})])
+    assert og.resolve_folder("u1", spelling) == (True, expected)
+    assert [c["endpoint"] for c in calls] == ["/me/mailFolders"]
+
+
+def test_resolve_folder_a_users_own_folder_wins_over_a_system_name(monkeypatch):
+    # A custom top-level "Conflicts" must not be hijacked by Graph's
+    # conflicts folder, for reads or as a move destination.
+    _fake_graph(monkeypatch, [(True, {"value": [{"id": "MINE", "displayName": "Conflicts"}]})] * 2)
+    assert og.resolve_folder("u1", "Conflicts") == (True, "MINE")
+    assert og.resolve_folder("u1", "conflicts", for_write=True) == (True, "MINE")
+    calls = _fake_graph(monkeypatch, [
+        (True, {"value": [{"id": "MINE", "displayName": "Conflicts"}]}),
+        (True, {"value": [{"id": "Y26", "displayName": "2026"}]}),
+    ])
+    assert og.resolve_folder("u1", "Conflicts/2026") == (True, "Y26")
+    assert calls[1]["endpoint"] == "/me/mailFolders/MINE/childFolders"
+
+
+def test_resolve_folder_path_may_start_with_a_system_folder(monkeypatch):
+    calls = _fake_graph(monkeypatch, [
+        (True, {"value": []}),
+        (True, {"value": [{"id": "PURGES", "displayName": "Purges"}]}),
+    ])
+    assert og.resolve_folder("u1", "Recoverable Items/purges", mailbox="s@x.com") == (True, "PURGES")
+    assert [(c["endpoint"], c["mailbox"]) for c in calls] == [
+        ("/me/mailFolders", "s@x.com"),
+        ("/me/mailFolders/recoverableitemsroot/childFolders", "s@x.com"),
+    ]
+
+
+def test_resolve_folder_miss_below_a_prefix_names_the_real_parent(monkeypatch):
+    _fake_graph(monkeypatch, [(True, {"value": []}), (True, {"value": []})])
+    ok, err = og.resolve_folder("u1", "Recoverable Items/Nope")
+    assert not ok and err.startswith("No folder named 'Nope' under Recoverable Items.")
+    _fake_graph(monkeypatch, [(True, {"value": []})])
+    ok, err = og.resolve_folder("u1", "inbox/Nope")
+    assert not ok and err.startswith("No folder named 'Nope' under inbox.")
+
+
+@pytest.mark.parametrize("folder", [
+    "recoverableitemsdeletions", "Recoverable Items", "Recoverable Items/Purges", "syncissues",
+])
+def test_resolve_folder_for_write_refuses_system_folders(monkeypatch, folder):
+    calls = _fake_graph(monkeypatch, [(True, {"value": []})])
+    ok, err = og.resolve_folder("u1", folder, for_write=True)
+    assert not ok
+    assert err.startswith(f"'{folder}' is in a system folder (")
+    assert "only read system folders" in err
+    assert [c["endpoint"] for c in calls] == ["/me/mailFolders"]  # the root check only
+
+
+def test_resolve_folder_for_write_still_resolves_ordinary_folders(monkeypatch):
+    calls = _fake_graph(monkeypatch, [(True, {"value": [{"id": "CLI", "displayName": "Clients"}]})])
+    assert og.resolve_folder("u1", "archive", for_write=True) == (True, "archive")
+    assert og.resolve_folder("u1", "Clients", for_write=True) == (True, "CLI")
+    assert len(calls) == 1
+
+
+def test_resolve_folder_root_miss_names_system_folders_but_a_deeper_miss_does_not(monkeypatch):
+    _fake_graph(monkeypatch, [(True, {"value": []})])
+    ok, err = og.resolve_folder("u1", "recoverableitemsdeletion")  # typo: not a system name
+    assert not ok
+    assert "recoverableitemsdeletions" in err and "well-known name" in err
+    assert "create it" not in err  # creation is the last suggestion, not the answer
+    _fake_graph(monkeypatch, [(True, {"value": [{"id": "CLI", "displayName": "Clients"}]}), (True, {"value": []})])
+    ok, err = og.resolve_folder("u1", "Clients/Nope")
+    assert not ok and err.startswith("No folder named 'Nope' under Clients.")
+    assert "well-known name" not in err
+
+
 def test_resolve_folder_surfaces_graph_errors_and_empty_input(monkeypatch):
     _fake_graph(monkeypatch, [(False, "API Error (401): nope")])
     assert og.resolve_folder("u1", "Clients") == (False, "API Error (401): nope")

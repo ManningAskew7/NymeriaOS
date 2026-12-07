@@ -292,6 +292,42 @@ def test_manage_folder_refuses_well_known_folders_and_bad_input_before_any_reque
     assert calls == []
 
 
+def test_list_folders_under_a_system_folder_asks_graph_by_well_known_name(monkeypatch):
+    _open_gate(monkeypatch)
+    calls = _fake_graph(monkeypatch, _sequence(
+        (True, {"value": [_folder("IN", "Inbox")]}),
+        (True, {"value": [_folder("DEL", "Deletions", 0, 0, 269)]}),
+    ))
+    batches = _record_batch(monkeypatch)
+    out = oo.outlook_list_folders.invoke({"parent": "recoverableitemsroot", "depth": 1}, config=_CFG)
+    assert [c["endpoint"] for c in calls] == [
+        "/me/mailFolders", "/me/mailFolders/recoverableitemsroot/childFolders",
+    ]
+    assert batches == []
+    assert out == (
+        "[Success]: Folder tree under 'recoverableitemsroot' (depth 1):\n"
+        "Deletions (0 unread, 269 total) id=DEL"
+    )
+
+
+def test_system_folders_are_never_a_folder_or_rule_write_target(monkeypatch):
+    _open_gate(monkeypatch)
+    calls = _fake_graph(monkeypatch, lambda call: (True, {"value": [_folder("IN", "Inbox")]}))
+    inv = oo.outlook_manage_folder.invoke
+    for args in (
+        {"action": "create", "name": "X", "parent": "Recoverable Items"},
+        {"action": "rename", "folder": "syncissues", "name": "Y"},
+        {"action": "delete", "folder": "recoverableitemsdeletions"},
+    ):
+        assert "is in a system folder" in inv(args, config=_CFG), args
+    out = oo.outlook_manage_rule.invoke({
+        "action": "create", "name": "X", "actions_json": '{"moveToFolder": "recoverableitemspurges"}',
+    }, config=_CFG)
+    assert out.startswith("[Error]: actions_json field 'moveToFolder': 'recoverableitemspurges' is in a system folder")
+    # Only root lookups ran: nothing was created, renamed, deleted or saved.
+    assert {(c["method"], c["endpoint"]) for c in calls} == {("GET", "/me/mailFolders")}
+
+
 def test_manage_folder_unresolvable_parent_refuses_without_creating(monkeypatch):
     _open_gate(monkeypatch)
     calls = _fake_graph(monkeypatch, _sequence((True, {"value": []})))

@@ -293,6 +293,31 @@ def test_sync_initial_call_bounds_by_since_days_and_returns_a_cursor(monkeypatch
     assert sep == "|" and link == _DELTA and stamp.endswith("Z") and len(stamp) == 20
 
 
+def test_list_and_sync_read_a_shared_mailbox_recoverable_items_folder(monkeypatch):
+    # Field report 2026-12-07: both refused client-side with "No folder named
+    # 'recoverableitemsdeletions' under the mailbox root"; Graph must decide.
+    root = (True, {"value": [{"id": "IN", "displayName": "Inbox"}]})
+    calls = _fake_graph(monkeypatch, [
+        root, (True, {"value": [_msg("d1", "2026-01-01T00:00:00Z")]}),
+        root, (True, {"value": [], "@odata.deltaLink": _DELTA}),
+    ])
+    out = oe.outlook_list_emails.invoke(
+        {"folder": "recoverableitemsdeletions", "mailbox": "sales@x.com"}, config=_CFG,
+    )
+    assert out.startswith("[Success]: Found 1 email(s) in recoverableitemsdeletions")
+    assert calls[1]["endpoint"] == "/me/mailFolders/recoverableitemsdeletions/messages"
+    assert calls[1]["mailbox"] == "sales@x.com"
+    out = oe.outlook_sync_changes.invoke(
+        {"folder": "recoverableitemsdeletions", "mailbox": "sales@x.com", "since_days": 0}, config=_CFG,
+    )
+    assert out.startswith("[Success]:")
+    assert calls[3]["endpoint"] == "/me/mailFolders/recoverableitemsdeletions/messages/delta"
+    assert calls[3]["mailbox"] == "sales@x.com"
+    # Each read checks the root once (a user's own folder would win), then
+    # asks Graph for the system folder by name.
+    assert [c["endpoint"] for c in calls[::2]] == ["/me/mailFolders", "/me/mailFolders"]
+
+
 def test_sync_since_days_zero_has_no_filter(monkeypatch):
     calls = _fake_graph(monkeypatch, [(True, {"value": [], "@odata.deltaLink": _DELTA})])
     out = oe.outlook_sync_changes.invoke({"since_days": 0}, config=_CFG)

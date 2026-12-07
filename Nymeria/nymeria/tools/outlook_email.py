@@ -342,6 +342,10 @@ def outlook_list_emails(
         folder: Mail folder to list from (default "inbox"). A well-known name (inbox,
                 sent, drafts, deleted, junk, archive), a custom folder's display name
                 ("Clients"), a slash path from the root ("Clients/Acme"), or a folder ID.
+                Hidden system folders are read by their Graph well-known name:
+                recoverableitemsdeletions (soft-deleted mail), recoverableitemspurges,
+                recoverableitemsversions, recoverableitemsroot, syncissues, conflicts,
+                searchfolders, msgfolderroot, archivemsgfolderroot. Graph decides access.
         unread_only: If True, only show unread emails
         sender: Only mail from this sender. A full address matches exactly; a partial
                 value ("acme") matches the start of the address or display name.
@@ -1823,7 +1827,9 @@ def outlook_move_email(
         email_id: ID of the email to move
         folder: Destination: a well-known name (inbox, archive, deleted/trash,
                 junk/spam, sent, drafts), a custom folder's display name ("Clients"),
-                a slash path from the root ("Clients/Acme"), or a folder ID.
+                a slash path from the root ("Clients/Acme"), or a folder ID. System
+                folders (recoverableitems*, syncissues...) are refused by name: they
+                are read-only here.
         account_id: Microsoft account ID (optional)
         email_ids: Comma-separated email IDs to move together (overrides email_id)
         conversation_id: Move every message in this conversation instead
@@ -1839,7 +1845,7 @@ def outlook_move_email(
     user_id = get_user_id(config)
     if not folder.strip():
         return "[Error]: folder is required."
-    valid, folder_segment = resolve_folder(user_id, folder, account_id, mailbox=mailbox)
+    valid, folder_segment = resolve_folder(user_id, folder, account_id, mailbox=mailbox, for_write=True)
     if not valid:
         return f"[Error]: {folder_segment}"
 
@@ -2331,7 +2337,8 @@ def outlook_sync_changes(
 
     Args:
         folder: Folder to track (default "inbox"): well-known name, display name,
-                slash path, or folder ID
+                slash path, or folder ID. Hidden system folders work by their Graph
+                well-known name (recoverableitemsdeletions, syncissues...).
         cursor: The WHOLE cursor string returned by the previous call for this
                 folder ("<timestamp>|<delta link>"); omit to start fresh. A bare
                 delta link still works, but without the timestamp new and
