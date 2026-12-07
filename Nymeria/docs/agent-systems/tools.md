@@ -273,6 +273,26 @@ powershell_execute(command: str, working_directory: Optional[str] = None, timeou
 
 ---
 
+### screen_capture
+
+Capture what is on the screen of the machine Nymeria runs on and show it to the model: the whole desktop, one monitor, or one application window. The companion to the shell tools for state that only a GUI shows (a dialog, an installer, what an app is displaying). In-process, read-only, no new dependency.
+
+```python
+screen_capture(window: str = "", monitor: Optional[int] = None, region: Optional[list[int]] = None, list_windows: bool = False)
+```
+
+- **Targets:** no arguments is the primary monitor; `monitor=N` is that monitor (1 is the primary) and `monitor=0` all of them stitched; `window` is `"active"`, part of a program name, part of a title, or a window id as text. Program names are matched before titles. Several matches: the frontmost that is not minimized is captured and the rest are listed by id. `window` with `monitor`, or `list_windows` with any target, is refused.
+- **`region`:** `[x, y, width, height]` in full-resolution pixels of the chosen monitor or window, cropped BEFORE the image is fitted to the model, so small text survives. A box past the edge is trimmed with a note; one wholly outside errors.
+- **`list_windows`:** monitors (size, origin, display scale) and open windows (id, program, size, title), no image.
+- **Result:** the image rides the artifact path (`source="screen_capture"`, saved under `<workspace>/images/screenshots/<user>/`), so the model sees it. It is NOT posted to the chat, unlike `chrome_screenshot`: the text names the saved path and the agent delivers the file with `file_read(path, attach_only=true)` when the user wants it. Every capture carries a `[Frame]` line, the screen-pixel box the image covers; the model usually sees a downscaled copy, so positions are read by proportion against that box. An all-black image adds a `[Blank]` line.
+- **Size:** a lossless PNG at full resolution while it fits the active model's byte cap (the replay path then fits its pixels per model). The replay path DROPS an image over the byte cap rather than fitting it, so past the cap the tool fits the image itself with the helper `file_read` uses and says what the saved file became.
+- **Untrusted text:** window titles are other programs' text (a browser tab's title is whatever the page says), so every title reaches the model inside an `<untrusted_window_titles>` fence and never in the tool's own sentences.
+- **Mechanism (Windows, measured 2026-12-07; `tools/desktop_session.py`):** all coordinates are physical pixels. The screen is captured with Pillow's `ImageGrab`, which is DPI-correct from an unaware process (a hand-rolled PowerShell `CopyFromScreen` sees 1707x1067 on a 2560x1600 panel at 150%). A window is captured with `PrintWindow` + `PW_RENDERFULLCONTENT`, NOT Pillow's `ImageGrab.grab(window=...)`: that one copies the window's device context and returned black for Windows Terminal, Chrome, Electron and Store apps. `PrintWindow` renders occluded and background windows too. It runs in the WINDOW's own DPI context and the result is stretched to the on-screen size: a program that is not scaling-aware otherwise paints its unscaled picture into the corner of a black image. Windows refuses to render protected windows (a credential prompt); a minimized window has no surface and is refused, never restored (the tool does not change the desktop).
+- **Availability:** a catalog tool on every OS, MODERATE (it reads the whole desktop, wider than one browser tab). Whether a desktop exists is checked per call: a container, or a Windows process outside the interactive window station (`WinSta0`: a service or SSH login), returns an error and captures nothing. A fresh profile gets it by default only on Windows in an interactive session (`tools.platform_default_tool_names`); existing profiles are never extended (`/tools enable screen_capture`). The dream agent cannot use it.
+- **Other systems:** macOS and Linux get a full-screen capture through the same Pillow call, best effort and UNVERIFIED (macOS without Screen Recording permission returns wallpaper with no error); `window`, `monitor` and `list_windows` return a not-supported error there. Opt-in on those systems until verified.
+
+---
+
 ### bash_job
 
 Optional catalog companion to `bash_execute(run_in_background=True)` for tending a background job while it runs. Not seeded; bind it per-thread (the background-launch message points the agent at it). Convenience, not a dependency: the agent can always fall back to `kill` and `file_read` on the job's output paths.

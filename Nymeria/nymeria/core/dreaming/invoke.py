@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_DREAM_DISABLED_CORE_TOOLS: tuple[str, ...] = (
     "bash_execute",
     "powershell_execute",
+    "screen_capture",
     "file_read",
     "file_write",
     "file_edit",

@@ -198,6 +198,9 @@ _GENERAL_MODERATE_TOOL_NAMES = frozenset(
         "bash_execute",
         "bash_job",
         "powershell_execute",
+        # Read-only, but what it reads is the user's whole desktop: wider
+        # than chrome_screenshot's one tab, which is rated safe.
+        "screen_capture",
         "file_write",
         "file_edit",
         "harness_report",

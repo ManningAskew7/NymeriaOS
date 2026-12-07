@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1312 tools found.**
+**1313 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -805,7 +805,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `nocodb_list_bases` | `nymeria/tools/data_table_service_integrations.py` | List NocoDB bases, optionally within a workspace. |
 | `nocodb_list_records` | `nymeria/tools/data_table_service_integrations.py` | List NocoDB records from a table. |
 | `nocodb_update_record` | `nymeria/tools/data_table_service_integrations.py` | Update a NocoDB record from a JSON field mapping. |
-| `notify` | `nymeria/tools/notify.py` | Send a notification to the user through their configured channels. |
+| `notify` | `nymeria/tools/notify.py` | Message the user. This is how a thread reaches the user when they are |
 | `notion_append_block_children` | `nymeria/tools/collaboration_data_service_integrations.py` | Append child blocks to a Notion page or block. |
 | `notion_create_page` | `nymeria/tools/collaboration_data_service_integrations.py` | Create a Notion page under a page or data source. |
 | `notion_get_block_children` | `nymeria/tools/collaboration_data_service_integrations.py` | Retrieve child blocks for a Notion page or block. |
@@ -990,6 +990,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `salesmate_list_users` | `nymeria/tools/sales_crm_service_integrations.py` | List active Salesmate users. |
 | `salesmate_search_records` | `nymeria/tools/sales_crm_service_integrations.py` | Search Salesmate records. |
 | `salesmate_update_record` | `nymeria/tools/sales_crm_service_integrations.py` | Update one Salesmate record from a JSON object. |
+| `screen_capture` | `nymeria/tools/screen_capture.py` | Capture what is on this machine's screen right now, and see it. |
 | `search_mcp` | `nymeria/tools/search_mcp.py` | Search public MCP server registries for servers matching a query. |
 | `search_skills` | `nymeria/tools/search_skills.py` | Search for Agent Skills by natural-language query. |
 | `seatable_create_row` | `nymeria/tools/data_table_service_integrations.py` | Create a SeaTable row. |

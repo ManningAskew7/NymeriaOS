@@ -415,6 +415,7 @@ def finalize_captured_image(
     model: str,
     output_name: str = "capture",
     native_context_enabled: bool = True,
+    attach: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Write captured image bytes (a screenshot, a stream frame) and build the return.
 
@@ -426,6 +427,11 @@ def finalize_captured_image(
     so vision-capable models can see it on the next reasoning step. ``summary``
     is the first sentence of the tool text, ending in a period. Raises on write
     failure; callers wrap the call and return an ``[Error]: ...`` string.
+
+    ``attach=False`` leaves the marker out: the model still sees the image and
+    is told the path, but nothing is posted to the chat (``screen_capture``:
+    a picture of the user's desktop goes to a chat platform only when the
+    agent deliberately delivers the file).
 
     Subject to the same per-model image cap as generated images (see
     core/generated_image_context.py): an oversized capture still attaches to
@@ -442,9 +448,10 @@ def finalize_captured_image(
     )
     content = (
         f"{summary} Saved to {path}.\n"
-        f"It is attached for you to view (when the active model supports image input).\n"
-        f"[attach:{path}]"
+        f"It is attached for you to view (when the active model supports image input)."
     )
+    if attach:
+        content += f"\n[attach:{path}]"
     artifact = build_native_image_artifact(
         path,
         mime_type,

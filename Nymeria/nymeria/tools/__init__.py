@@ -47,6 +47,8 @@ from datetime import date, datetime, timezone
 from .bash import bash_execute
 from .bash_job import bash_job, BASH_JOB_TOOLS
 from .powershell import powershell_execute, POWERSHELL_TOOLS
+from .screen_capture import screen_capture, SCREEN_CAPTURE_TOOLS
+from .desktop_session import desktop_unavailable_reason
 from .filesystem import file_list, file_read, file_write
 from .file_edit import file_edit, FILE_EDIT_TOOLS
 from .web import web_search_perplexity, WEB_SEARCH_SERVICE_TOOLS
@@ -1709,9 +1711,10 @@ def fresh_default_thread_tool_names() -> list[str]:
     Core seed plus the keyless web defaults
     (``core/user_profile.DEFAULT_WEB_TOOL_NAMES``, which carries the decision
     rationale; search and fetch stay init-decided families, NOT
-    ``SEED_TOOLS`` members), plus ``powershell_execute`` on Windows (a catalog
-    tool everywhere, so the golden lists stay OS-independent; a default only
-    where PowerShell ships with the OS), order-preserving dedup. This is the
+    ``SEED_TOOLS`` members), plus this machine's platform defaults
+    (``platform_default_tool_names``: catalog tools everywhere, so the golden
+    lists stay OS-independent, and defaults only where they work),
+    order-preserving dedup. This is the
     no-wizard
     fresh-install default, and the wizard's default-checked family steps
     reproduce exactly this outcome when accepted unchanged, so "never ran
@@ -1729,12 +1732,20 @@ def fresh_default_thread_tool_names() -> list[str]:
 
 
 def platform_default_tool_names() -> list[str]:
-    """Catalog tools a fresh profile gets by default on THIS OS only:
-    ``powershell_execute`` on Windows, where PowerShell ships with the OS.
-    The init wizard appends the same names for a profile seeded on this
-    machine, and leaves them out for a Docker container (Linux, whatever the
-    host), see ``setup/tool_seed.default_thread_tools_for_state``."""
-    return [powershell_execute.name] if sys.platform == "win32" else []
+    """Catalog tools a fresh profile gets by default on THIS machine only:
+    ``powershell_execute`` on Windows, where PowerShell ships with the OS,
+    and ``screen_capture`` on Windows when this process sits in an
+    interactive desktop session (so not for a service or SSH login, which
+    has no screen; other systems keep it opt-in until capture is verified
+    there). The init wizard appends the same names for a profile seeded on
+    this machine, and leaves them out for a Docker container (Linux, whatever
+    the host), see ``setup/tool_seed.default_thread_tools_for_state``."""
+    if sys.platform != "win32":
+        return []
+    names = [powershell_execute.name]
+    if desktop_unavailable_reason() is None:
+        names.append(screen_capture.name)
+    return names
 
 
 def resolve_default_tool_names(default_thread_tools) -> list[str]:
@@ -1957,6 +1968,7 @@ __all__ = [
     "REQUEST_CREDENTIAL_TOOLS",
     "RUNTIME_ADMIN_TOOLS",
     "SALES_CRM_SERVICE_TOOLS",
+    "SCREEN_CAPTURE_TOOLS",
     "SEARCH_MCP_TOOLS",
     "SEARCH_SKILLS_TOOLS",
     "SECURITY_LOG_TOOLS",
@@ -2883,6 +2895,7 @@ __all__ = [
     "salesmate_list_users",
     "salesmate_search_records",
     "salesmate_update_record",
+    "screen_capture",
     "search_mcp",
     "search_skills",
     "seatable_create_row",
