@@ -24,6 +24,11 @@ from nymeria.triggers.cli.commands import (
     ListCommandOutputSink,
 )
 from nymeria.triggers.cli.commands import statusbar as statusbar_commands
+from nymeria.triggers.cli.header import (
+    CLIHeaderSnapshot,
+    HeaderHealthSnapshot,
+    HeaderHealthStatus,
+)
 from nymeria.triggers.cli.rendering.rich_repl import RichReplRenderer
 from nymeria.triggers.cli.rendering.status_bar import (
     DEFAULT_SEGMENT_KEYS,
@@ -208,7 +213,8 @@ def test_unknown_layout_key_is_skipped_and_none_restores_default() -> None:
     renderer.set_layout(None)
     assert renderer.layout is None
     text = _render(renderer, connection_label="local agent")
-    assert text.startswith("Nymeria | Ready | local agent")
+    assert text.startswith("Ready | thread thread-1 | local agent | cwd ")
+    assert text.endswith(" | Nymeria")
 
 
 def test_empty_layout_renders_nothing() -> None:
@@ -456,6 +462,35 @@ def test_runtime_startup_load_applies_persisted_layout(
     assert runtime._script_runner is None
 
 
+@pytest.mark.parametrize(
+    ("status", "latency_ms", "expected_start"),
+    [
+        ("error", None, "Ready | api error | thread thread-1 | "),
+        ("disconnected", None, "Ready | disconnected | thread thread-1 | "),
+        ("ok", 249, "Ready | thread thread-1 | api ok 249ms | "),
+    ],
+)
+def test_runtime_bar_ranks_a_broken_connection_right_after_activity(
+    tmp_path: Path,
+    monkeypatch,
+    status: HeaderHealthStatus,
+    latency_ms: int | None,
+    expected_start: str,
+) -> None:
+    """The live bar judges health from the same header snapshot as the
+    label: a broken connection moves up, a healthy one stays after the
+    thread name."""
+
+    runtime = _make_runtime(tmp_path, monkeypatch)
+    runtime.app._header_snapshot = CLIHeaderSnapshot(
+        thread_id="thread-1",
+        user_id="u",
+        health=HeaderHealthSnapshot(status=status, latency_ms=latency_ms),
+    )
+
+    assert runtime.status_text().startswith(expected_start)
+
+
 def test_a_saved_layout_naming_the_retired_fast_segment_still_loads(tmp_path: Path) -> None:
     """B20: the FAST segment went with the fast tier. A layout saved before
     that keeps loading: the stale ref is dropped, the rest survives."""
@@ -487,19 +522,74 @@ def test_runtime_script_layout_creates_and_stops_runner(
 
 
 def test_default_segment_keys_are_the_documented_builtins() -> None:
-    # /statusbar's validation and help text both key off this tuple.
+    # /statusbar's validation and help text both key off this tuple, and its
+    # order is the default bar's priority order (the cli-customization kit
+    # and the cli_statusbar_set description list it).
     assert DEFAULT_SEGMENT_KEYS == (
-        "brand",
         "activity",
         "notice",
-        "connection",
+        "context_percent",
+        "queued",
+        "thread",
         "model",
         "reasoning",
-        "thread",
-        "context",
+        "context_window",
+        "context_tokens",
         "tps",
-        "queued",
+        "connection",
+        "context_bar",
         "cwd",
+        "brand",
+    )
+
+
+def test_statusbar_show_lists_the_groups_and_the_priority_rule() -> None:
+    from nymeria.triggers.cli.statusbar_config import format_statusbar_show
+
+    shown = format_statusbar_show(StatusBarLayout())
+
+    assert (
+        "Groups (expand in place): context = context_percent context_window "
+        "context_tokens context_bar"
+    ) in shown
+    assert "drops whole segments from the right first" in shown
+
+
+def test_a_layout_saved_with_the_old_context_key_shows_every_context_figure(
+    tmp_path: Path,
+) -> None:
+    """``context`` was one segment before the split. A layout saved with it
+    keeps loading, and the key now expands in place to the four context
+    segments, in its own position in the user's order."""
+    from dataclasses import replace
+
+    config_path = tmp_path / "cli.json"
+    config_path.write_text(
+        json.dumps({"status_bar": {"top": ["model", "context", "thread"]}}),
+        encoding="utf-8",
+    )
+    layout = load_statusbar_layout(config_path)
+    assert layout.top == ("model", "context", "thread")
+
+    renderer = StatusBarRenderer()
+    renderer.set_layout(layout.top)
+    state = replace(
+        create_initial_state(thread_id="thread-1", now=0.0),
+        context_stats={
+            "total_tokens": 181_234,
+            "context_limit": 1_000_000,
+            "compact_trigger_tokens": 400_000,
+        },
+    )
+    text = renderer.render_text(
+        state,
+        capabilities=FakeTerminalCapabilities(width=160),
+        context=StatusBarContext(model="claude-test", thread_label="Main"),
+        now=0.0,
+    )
+    assert text == (
+        "claude-test | 45% to compact | 18% of 1.0M | ctx 181.2k/400.0k | "
+        "[█████░░░░░] | thread Main"
     )
 
 

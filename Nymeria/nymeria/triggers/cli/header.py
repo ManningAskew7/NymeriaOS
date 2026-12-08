@@ -442,6 +442,21 @@ def concise_connection_label(snapshot: CLIHeaderSnapshot | None, client: Any = N
     return label
 
 
+def connection_is_unhealthy(
+    snapshot: CLIHeaderSnapshot | None, client: Any = None
+) -> bool:
+    """Whether ``concise_connection_label`` reports a broken connection.
+
+    Judged from the same source as the label (the snapshot's health when
+    there is one), so a bar that ranks the label up for this always shows
+    ``api error`` or ``disconnected``, never a healthy reading.
+    """
+
+    if snapshot is not None:
+        return snapshot.health.status in ("error", "disconnected")
+    return client is not None and is_disconnected_client(client)
+
+
 async def _optional_client_call(
     client: Any,
     method_name: str,

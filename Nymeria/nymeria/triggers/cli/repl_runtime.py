@@ -53,6 +53,7 @@ from .rendering.slash_panel import (
 from .rendering.status_bar import (
     DEFAULT_SEGMENT_KEYS,
     EXTRA_SEGMENT_KEYS,
+    SEGMENT_GROUPS,
     StatusBarContext,
     StatusBarRenderer,
     StatusNotice,
@@ -759,6 +760,7 @@ class _RichReplRuntime:
             notice=self._status_notice,
             busy=self._busy,
             compact_settings=self.app._compact_settings(),
+            connection_unhealthy=self.app._status_connection_unhealthy(),
         )
 
     def prompt_kwargs(self) -> dict[str, Any]:
@@ -1455,8 +1457,12 @@ class _RichReplRuntime:
             # None = default turn line; [] = hidden; list = pinned refs.
             "turn": list(layout.turn) if layout.turn is not None else None,
             "turn_default_segments": list(DEFAULT_TURN_SEGMENTS),
+            # Listed in priority order: a narrow terminal drops from the end.
             "builtin_segments": list(DEFAULT_SEGMENT_KEYS),
             "extra_segments": list(EXTRA_SEGMENT_KEYS),
+            "segment_groups": {
+                key: list(members) for key, members in SEGMENT_GROUPS.items()
+            },
         }
 
     # -- require_approval holds (backlog #77) --------------------------------

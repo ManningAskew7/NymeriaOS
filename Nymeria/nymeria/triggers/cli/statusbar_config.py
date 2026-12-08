@@ -16,10 +16,18 @@ Layout model: three bars, each an ordered list of segment refs.
   (``DEFAULT_TURN_SEGMENTS``); an explicit list pins; explicit empty hides
   the line (``/statusbar set turn off``).
 
+A bar's order is its priority order: leftmost is most important, and a
+terminal too narrow for the whole bar drops segments from the right, whole;
+only a notice (cut to the room left) and a first segment wider than the
+terminal are cut (``status_bar._fit_status_segment_records``).
+
 Segment ref grammar:
 
-- a built-in segment key from the renderer registry (``model``, ``context``,
-  ``tps``, ...);
+- a built-in segment key from the renderer registry (``model``,
+  ``context_percent``, ``tps``, ...);
+- a group key (``status_bar.SEGMENT_GROUPS``): ``context`` expands in place
+  to every context figure, so a layout saved before the context segment was
+  split keeps showing all of it;
 - ``text:<literal>``: a static text segment;
 - ``script:<command>``: a script-driven segment following the Claude Code
   statusline contract (JSON snapshot on stdin, first stdout line becomes the
@@ -41,6 +49,7 @@ from .rendering.status_bar import (
     DEFAULT_SEGMENT_KEYS,
     EXTRA_SEGMENT_KEYS,
     SCRIPT_REF_PREFIX,
+    SEGMENT_GROUPS,
     TEXT_REF_PREFIX,
 )
 from .theme import cli_theme_config_path
@@ -278,6 +287,9 @@ def format_statusbar_show(layout: StatusBarLayout) -> str:
         turn_label = " ".join(layout.turn)
     else:
         turn_label = "(hidden)"
+    groups = "; ".join(
+        f"{key} = {' '.join(members)}" for key, members in SEGMENT_GROUPS.items()
+    )
     return "\n".join(
         [
             "Status Bars",
@@ -285,8 +297,11 @@ def format_statusbar_show(layout: StatusBarLayout) -> str:
             f"  under  {under_label}",
             f"  turn   {turn_label}  (end-of-turn summary line)",
             "",
+            "Order is priority: leftmost matters most, and a narrow terminal",
+            "drops whole segments from the right first.",
             f"Built-in segments: {', '.join(DEFAULT_SEGMENT_KEYS)}",
             f"Extra segments (explicit layouts only): {', '.join(EXTRA_SEGMENT_KEYS)}",
+            f"Groups (expand in place): {groups}",
             "Custom refs: text:<literal>, script:<command> (statusline contract:",
             "JSON snapshot on stdin, first stdout line shown)",
             "Hide the under or turn bar: /statusbar set <under|turn> off; "

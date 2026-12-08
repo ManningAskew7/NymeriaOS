@@ -106,6 +106,15 @@ def test_statusbar_get_acks_current_layout(tmp_path: Path, monkeypatch) -> None:
     assert result["data"]["top"] is None  # default order
     assert result["data"]["under_prompt"] == []
     assert "tps" in result["data"]["builtin_segments"]
+    # The agent learns what a group key expands to from this field.
+    assert result["data"]["segment_groups"] == {
+        "context": [
+            "context_percent",
+            "context_window",
+            "context_tokens",
+            "context_bar",
+        ]
+    }
 
 
 def test_statusbar_set_applies_persists_and_acks(

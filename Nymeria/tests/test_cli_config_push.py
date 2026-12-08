@@ -451,6 +451,22 @@ def test_tool_segment_and_off_constants_match_the_cli_side() -> None:
     assert set(tool_mod._OFF_REFS) == set(statusbar_config._OFF_REFS)
 
 
+def test_every_segment_key_is_named_in_the_set_tool_description() -> None:
+    """The description is all an agent reads: a key added to both registries
+    (so the drift gate above passes) must also be named there."""
+    import re
+
+    from nymeria.triggers.cli.rendering.status_bar import ALL_SEGMENT_KEYS
+
+    description = cli_statusbar_set.description
+    missing = [
+        key
+        for key in ALL_SEGMENT_KEYS
+        if not re.search(rf"(?<![\w]){re.escape(key)}(?![\w])", description)
+    ]
+    assert not missing, f"keys missing from cli_statusbar_set's description: {missing}"
+
+
 def test_set_rejects_off_sentinel_for_the_top_bar() -> None:
     async def run() -> str:
         return await cli_statusbar_set.ainvoke(

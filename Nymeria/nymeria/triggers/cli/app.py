@@ -37,7 +37,12 @@ from .repl_runtime import (
     _disconnected_notice_text,
     _repl_prompt_style,
 )
-from .header import CLIHeaderSnapshot, build_header_snapshot, concise_connection_label
+from .header import (
+    CLIHeaderSnapshot,
+    build_header_snapshot,
+    concise_connection_label,
+    connection_is_unhealthy,
+)
 from .rendering import form_panel
 from .rendering.welcome import render_welcome
 from .rendering.plain import PlainRenderer, strip_ansi
@@ -703,6 +708,9 @@ class CLIApp:
 
     def _status_connection_label(self) -> str:
         return concise_connection_label(self._header_snapshot, self._client)
+
+    def _status_connection_unhealthy(self) -> bool:
+        return connection_is_unhealthy(self._header_snapshot, self._client)
 
     def _render_current_header(self, capabilities: TerminalCapabilities | None = None) -> None:
         selected_capabilities = capabilities or self._active_capabilities

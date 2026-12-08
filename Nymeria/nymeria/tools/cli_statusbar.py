@@ -38,15 +38,19 @@ _TIMEOUT_SECONDS = 10
 
 # Kept in sync with the CLI's built-in segment registry
 # (triggers/cli/rendering/status_bar.py DEFAULT_SEGMENT_KEYS /
-# EXTRA_SEGMENT_KEYS); the CLI re-validates on apply, so drift degrades to
-# a clear ack error, not a crash.
+# EXTRA_SEGMENT_KEYS / GROUP_SEGMENT_KEYS, order included); the CLI
+# re-validates on apply, so drift degrades to a clear ack error, not a crash.
+# The default top bar's order, which is also its priority order.
 _BUILTIN_SEGMENTS = (
-    "brand", "activity", "notice", "connection", "model",
-    "reasoning", "thread", "context", "tps", "queued", "cwd",
+    "activity", "notice", "context_percent", "queued", "thread", "model",
+    "reasoning", "context_window", "context_tokens", "tps", "connection",
+    "context_bar", "cwd", "brand",
 )
 # Valid refs everywhere, excluded from the default top-bar order.
 _EXTRA_SEGMENTS = ("turn_time", "cost")
-_ALL_SEGMENTS = _BUILTIN_SEGMENTS + _EXTRA_SEGMENTS
+# Group refs: each expands in place to its member segments.
+_GROUP_SEGMENTS = ("context",)
+_ALL_SEGMENTS = _BUILTIN_SEGMENTS + _EXTRA_SEGMENTS + _GROUP_SEGMENTS
 
 # A single one of these as the whole segments list pins the bar empty
 # (hides it), mirroring the CLI's is_off_ref_list sentinel.
@@ -122,7 +126,13 @@ async def cli_statusbar_get(
     refs; empty means the under-prompt bar is hidden), and "turn" (the
     end-of-turn summary line printed into the transcript: null = default
     segments, empty list = hidden, list = pinned refs), plus the available
-    built-in and extra segment keys.
+    built-in segment keys (in default priority order), extra keys, and
+    group keys with their members. A bar's order is its priority order:
+    a terminal too narrow for the whole bar drops whole segments from the
+    right, so the last-listed go first. A notice is cut rather than
+    dropped, and a first segment wider than the whole terminal is cut to
+    the width. In the default bar a broken connection moves up to right
+    after activity.
 
     Requires a connected Nymeria CLI session; errors out after a short
     timeout when none is connected.
@@ -142,12 +152,37 @@ async def cli_statusbar_set(
     the composer, hidden by default), or "turn" (the end-of-turn summary
     line printed into the transcript after each turn, default
     "turn_time tps").
-    segments: ordered segment refs. Each ref is a built-in segment key
-    (brand, activity, notice, connection, model, reasoning, thread,
-    context, tps, queued, cwd, plus turn_time and cost, which render only
-    in explicit layouts) or "text:<literal>" for a static label. An EMPTY
-    list resets the bar to its default (top: built-in order, under: hidden,
-    turn: default segments). A single "off" hides the bar instead.
+    segments: ordered segment refs, most important first. The order is the
+    priority order: when the terminal is too narrow for the whole bar, whole
+    segments drop from the right (the last-listed first). Two exceptions:
+    a notice is never dropped, it is cut with "..." to the room left (at
+    least 20 cells, dropping the segments just before it, never the first,
+    if needed; only 3 cells or fewer beside the first segment leave no room
+    for it); and a first segment wider than the whole terminal is cut to
+    the width (ending in "..." from 4 cells up, cut bare at 1 to 3 cells).
+    The thread title (30 cells), model
+    (40), notice (60) and cwd path (30, keeping its end) are shortened with
+    "..." beforehand. Each ref is one of:
+    - a built-in segment key. The default top bar uses these, in this
+      priority order: activity (Ready or the working state), notice
+      (transient errors and warnings), context_percent (the context figure
+      to watch: "23% to compact", or the window share when compaction
+      cannot come first), queued (messages waiting to send), thread, model,
+      reasoning (thinking effort), context_window (share of the model's
+      context window, "5% of 1.0M"), context_tokens ("ctx 45.2k/200.0k"),
+      tps (last turn's tokens per second), connection (API health and
+      latency: "api ok 249ms", "local", "api error", "disconnected"),
+      context_bar (the fill graphic), cwd, brand. While the connection is
+      broken (api error, disconnected) the default bar moves connection up
+      to right after activity; a pinned layout keeps it where it is listed,
+      so keep connection early in a pinned bar.
+    - turn_time or cost, which render only in explicit layouts.
+    - "context", a group that expands in place to context_percent,
+      context_window, context_tokens, context_bar.
+    - "text:<literal>" for a static label.
+    An EMPTY list resets the bar to its default (top: built-in order,
+    under: hidden, turn: default segments). A single "off" hides the bar
+    instead.
 
     "script:<command>" segments (commands executed periodically on the
     user's machine) can NOT be pushed from here: they are user-installed

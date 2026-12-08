@@ -12,7 +12,7 @@ from typing import Any, Literal
 from rich.cells import cell_len
 
 from ..state import CLIUIState, select_context_usage
-from .markdown import coerce_width, truncate_cell_width
+from .markdown import ELLIPSIS, coerce_width, truncate_cell_width
 from .indicator import (
     ActivityIndicator,
     PHASE_LABELS,
@@ -30,6 +30,20 @@ STATUS_SEPARATOR = " | "
 # layout module can import them without a circular dependency).
 TEXT_REF_PREFIX = "text:"
 SCRIPT_REF_PREFIX = "script:"
+
+# Width caps, in terminal cells, for the free-text built-in segments. Each is
+# elided INSIDE the segment before fitting, so one long value (a thread title,
+# an error) cannot push every segment after it off the bar. The thread and cwd
+# caps bound the value after the "thread " / "cwd " label; the cwd keeps the
+# END of the path, the others their start. The cli-customization kit lists
+# these numbers.
+THREAD_TITLE_MAX_CELLS = 30
+MODEL_MAX_CELLS = 40
+NOTICE_MAX_CELLS = 60
+CWD_PATH_MAX_CELLS = 30
+# A notice never vanishes: cut to the room left, it keeps at least this many
+# cells (see StatusSegment.min_cells).
+NOTICE_MIN_CELLS = 20
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -56,17 +70,28 @@ class StatusBarContext:
     notice: StatusNotice | None = None
     busy: bool = False
     compact_settings: Any | None = None
+    # The connection label reports a broken connection (disconnected, api
+    # error): the default bar then moves it right after the activity.
+    connection_unhealthy: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StatusSegment:
-    """One logical status bar segment before fitting to terminal width."""
+    """One logical status bar segment before fitting to terminal width.
+
+    A segment has no priority of its own: its place in the bar is its
+    priority (leftmost is most important), and fitting keeps or drops it
+    whole (see ``_fit_status_segment_records``).
+
+    ``min_cells`` marks a segment that must not vanish (the notice): when it
+    does not fit whole it is cut with an ellipsis to the room left, and the
+    segments before it, never the first, are dropped until at least
+    ``min_cells`` cells are free for it.
+    """
 
     text: str
     style_class: str = "status"
-    priority: int = 1
-    min_width: int = 4
-    removable: bool = True
+    min_cells: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -99,6 +124,11 @@ class StatusBarRenderer:
     (``DEFAULT_SEGMENT_KEYS``). Later phases plug into the same registry:
     layout config reorders or removes by key, and script or agent-pushed
     segments register alongside the built-ins via ``register_segment``.
+
+    Order is priority, for the default registry order and a configured
+    layout alike: the leftmost segment is the most important, and a terminal
+    too narrow for the whole bar drops segments from the right, one at a
+    time, so the least important go first.
     """
 
     def __init__(
@@ -137,8 +167,10 @@ class StatusBarRenderer:
         """Pin the bar to an explicit ordered ref list (None = default).
 
         Refs follow the statusbar_config grammar: a registered segment key,
+        a group key (``SEGMENT_GROUPS``, expanded in place to its members),
         ``text:<literal>``, or ``script:<command>``. Unknown keys and script
-        refs without a source resolve to nothing at render time.
+        refs without a source resolve to nothing at render time. The list's
+        order is its priority order, exactly as for the default bar.
         """
 
         self._layout = tuple(refs) if refs is not None else None
@@ -199,9 +231,10 @@ class StatusBarRenderer:
     ) -> StatusBarRender:
         """Render a fitted status bar for the current state.
 
-        ``separator`` must be cell-width-identical to ``STATUS_SEPARATOR``
-        (the fitter's width math assumes 3 cells per joint); the turn-summary
-        line passes its quieter middle-dot variant.
+        ``separator`` joins the surviving segments, in the plain text and the
+        styled fragments alike, and its cell width is what the fitter
+        reserves per joint; the turn-summary line passes its quieter
+        middle-dot variant.
         """
 
         selected_context = context or StatusBarContext()
@@ -223,7 +256,9 @@ class StatusBarRenderer:
             text=separator.join(fitted),
             width=render_width,
             segments=tuple(fitted),
-            fragments=tuple(_status_fragments(fitted_segments, capabilities)),
+            fragments=tuple(
+                _status_fragments(fitted_segments, capabilities, separator)
+            ),
         )
 
     def render_text(
@@ -276,12 +311,20 @@ class StatusBarRenderer:
     ) -> list[StatusSegment]:
         segments: list[StatusSegment] = []
         if self._layout is None:
-            for provider in self._segment_providers.values():
+            for key in self._default_keys(context):
+                provider = self._segment_providers[key]
                 segment = provider(self, state, capabilities, context, now)
                 if segment is not None:
                     segments.append(segment)
             return segments
-        for ref in self._layout:
+        shown_keys: set[str] = set()
+        for ref in self._expand_layout_refs(self._layout):
+            if ref in self._segment_providers or ref in self._extra_providers:
+                # A key named twice (directly and through a group) shows once,
+                # at its first, highest-priority place.
+                if ref in shown_keys:
+                    continue
+                shown_keys.add(ref)
             segment = self._segment_for_ref(
                 ref,
                 state,
@@ -293,6 +336,36 @@ class StatusBarRenderer:
                 segments.append(segment)
         return segments
 
+    def _default_keys(self, context: StatusBarContext) -> list[str]:
+        """The default bar's order for this frame.
+
+        The registry order, except that a broken connection (disconnected,
+        api error) ranks right after the activity: once the disconnect notice
+        expires it is the only lasting sign, while a healthy latency reading
+        is decoration. A pinned layout keeps ``connection`` where it is.
+        """
+
+        keys = list(self._segment_providers)
+        if context.connection_unhealthy and "connection" in keys and "activity" in keys:
+            keys.remove("connection")
+            keys.insert(keys.index("activity") + 1, "connection")
+        return keys
+
+    def _expand_layout_refs(self, refs: tuple[str, ...]) -> list[str]:
+        """Replace each group key with its member keys, in place.
+
+        A segment registered under a group's name shadows the group.
+        """
+
+        expanded: list[str] = []
+        for ref in refs:
+            members = SEGMENT_GROUPS.get(ref)
+            if members is None or ref in self._segment_providers:
+                expanded.append(ref)
+            else:
+                expanded.extend(members)
+        return expanded
+
     def _segment_for_ref(
         self,
         ref: str,
@@ -303,10 +376,11 @@ class StatusBarRenderer:
         now: float,
     ) -> StatusSegment | None:
         if ref.startswith(TEXT_REF_PREFIX):
-            literal = ref[len(TEXT_REF_PREFIX):].strip()
+            # One row: an agent-pushed label's newlines and tabs collapse.
+            literal = normalize_detail(ref[len(TEXT_REF_PREFIX):])
             if not literal:
                 return None
-            return StatusSegment(text=literal, priority=2, min_width=1)
+            return StatusSegment(text=literal)
         if ref.startswith(SCRIPT_REF_PREFIX):
             command = ref[len(SCRIPT_REF_PREFIX):].strip()
             if not command or self._script_source is None:
@@ -317,7 +391,7 @@ class StatusBarRenderer:
                 return None
             if not text:
                 return None
-            return StatusSegment(text=text, priority=2, min_width=1)
+            return StatusSegment(text=text)
         provider = self._segment_providers.get(ref) or self._extra_providers.get(ref)
         if provider is None:
             return None
@@ -345,7 +419,10 @@ class StatusBarRenderer:
         return " ".join(part for part in (frame, label, duration, detail) if part)
 
 
-# ----- built-in segment providers (render order = registration order) ----- #
+# ----- built-in segment providers ----------------------------------------- #
+#
+# Registration order below is the default bar's left-to-right order, which is
+# also its priority order (see _DEFAULT_SEGMENT_PROVIDERS).
 
 
 def _brand_provider(
@@ -355,13 +432,7 @@ def _brand_provider(
     context: StatusBarContext,
     now: float,
 ) -> StatusSegment | None:
-    return StatusSegment(
-        text="Nymeria",
-        style_class="status.accent",
-        priority=0,
-        min_width=3,
-        removable=False,
-    )
+    return StatusSegment(text="Nymeria", style_class="status.accent")
 
 
 def _activity_provider(
@@ -379,9 +450,6 @@ def _activity_provider(
             busy=context.busy,
         ),
         style_class="status.activity",
-        priority=0,
-        min_width=8,
-        removable=False,
     )
 
 
@@ -401,16 +469,14 @@ def _notice_provider(
     if not notice:
         return None
     return StatusSegment(
-        text=notice,
+        text=truncate_cell_width(notice, NOTICE_MAX_CELLS),
+        min_cells=NOTICE_MIN_CELLS,
         style_class=_notice_style_class(
             context.notice,
             state,
             now=now,
             default_ttl_seconds=renderer.default_notice_ttl_seconds,
         ),
-        priority=0,
-        min_width=8,
-        removable=False,
     )
 
 
@@ -423,7 +489,7 @@ def _connection_provider(
 ) -> StatusSegment | None:
     if not context.connection_label:
         return None
-    return StatusSegment(text=context.connection_label, priority=1)
+    return StatusSegment(text=context.connection_label)
 
 
 def _model_provider(
@@ -439,7 +505,7 @@ def _model_provider(
     model = "" if context.disconnected else (state.active_model or context.model)
     if not model:
         return None
-    return StatusSegment(text=str(model), priority=2, min_width=8)
+    return StatusSegment(text=truncate_cell_width(str(model), MODEL_MAX_CELLS))
 
 
 def _reasoning_provider(
@@ -451,12 +517,7 @@ def _reasoning_provider(
 ) -> StatusSegment | None:
     if not context.reasoning_label:
         return None
-    return StatusSegment(
-        text=context.reasoning_label,
-        style_class="status.accent",
-        priority=1,
-        min_width=6,
-    )
+    return StatusSegment(text=context.reasoning_label, style_class="status.accent")
 
 
 def _thread_provider(
@@ -470,33 +531,63 @@ def _thread_provider(
     if not thread:
         return None
     return StatusSegment(
-        text=f"thread {thread}",
-        priority=0,
-        min_width=10,
-        removable=False,
+        text=f"thread {truncate_cell_width(thread, THREAD_TITLE_MAX_CELLS)}"
     )
 
 
-def _context_usage_provider(
+def _context_piece_segment(
+    state: CLIUIState,
+    context: StatusBarContext,
+    piece: Literal["percent", "window", "tokens", "bar"],
+) -> StatusSegment | None:
+    usage = context_usage_segments(state, compact_settings=context.compact_settings)
+    text = getattr(usage, piece)
+    if not text:
+        return None
+    return StatusSegment(
+        text=text,
+        style_class=_context_style_class(usage.window_percent),
+    )
+
+
+def _context_percent_provider(
     renderer: StatusBarRenderer,
     state: CLIUIState,
     capabilities: Any,
     context: StatusBarContext,
     now: float,
 ) -> StatusSegment | None:
-    context_usage = context_usage_label(
-        state, compact_settings=context.compact_settings,
-    )
-    if not context_usage:
-        return None
-    ctx_usage = select_context_usage(state)
-    ctx_pct = ctx_usage.get("percent_used")
-    return StatusSegment(
-        text=context_usage,
-        style_class=_context_style_class(ctx_pct),
-        priority=1,
-        min_width=6,
-    )
+    return _context_piece_segment(state, context, "percent")
+
+
+def _context_window_provider(
+    renderer: StatusBarRenderer,
+    state: CLIUIState,
+    capabilities: Any,
+    context: StatusBarContext,
+    now: float,
+) -> StatusSegment | None:
+    return _context_piece_segment(state, context, "window")
+
+
+def _context_tokens_provider(
+    renderer: StatusBarRenderer,
+    state: CLIUIState,
+    capabilities: Any,
+    context: StatusBarContext,
+    now: float,
+) -> StatusSegment | None:
+    return _context_piece_segment(state, context, "tokens")
+
+
+def _context_bar_provider(
+    renderer: StatusBarRenderer,
+    state: CLIUIState,
+    capabilities: Any,
+    context: StatusBarContext,
+    now: float,
+) -> StatusSegment | None:
+    return _context_piece_segment(state, context, "bar")
 
 
 def _tokens_per_second_provider(
@@ -517,11 +608,7 @@ def _tokens_per_second_provider(
     if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate <= 0:
         return None
     label = f"{rate:.0f}" if rate >= 10 else f"{rate:.1f}"
-    return StatusSegment(
-        text=f"{label} tok/s",
-        priority=2,
-        min_width=7,
-    )
+    return StatusSegment(text=f"{label} tok/s")
 
 
 def _queued_provider(
@@ -533,11 +620,7 @@ def _queued_provider(
 ) -> StatusSegment | None:
     if context.queued_count <= 0:
         return None
-    return StatusSegment(
-        text=f"queued {context.queued_count}",
-        priority=1,
-        min_width=8,
-    )
+    return StatusSegment(text=f"queued {context.queued_count}")
 
 
 def _cwd_provider(
@@ -547,10 +630,10 @@ def _cwd_provider(
     context: StatusBarContext,
     now: float,
 ) -> StatusSegment | None:
-    cwd = cwd_label(context.cwd)
+    cwd = cwd_label(context.cwd, max_path_cells=CWD_PATH_MAX_CELLS)
     if not cwd:
         return None
-    return StatusSegment(text=cwd, priority=3, min_width=8)
+    return StatusSegment(text=cwd)
 
 
 def _turn_time_provider(
@@ -574,7 +657,7 @@ def _turn_time_provider(
         text = f"stopped after {text}"
     elif state.last_turn_outcome == "error":
         text = f"failed after {text}"
-    return StatusSegment(text=text, priority=1, min_width=5)
+    return StatusSegment(text=text)
 
 
 def _cost_provider(
@@ -598,21 +681,32 @@ def _cost_provider(
             text = "<$0.0001"
     else:
         text = f"${cost:.2f}"
-    return StatusSegment(text=text, priority=2, min_width=5)
+    return StatusSegment(text=text)
 
 
+# The default bar, most important first: a narrow terminal drops from the
+# bottom of this list up. Turn state leads, then notices (an error the user
+# cannot see is worse than a missing percentage; a notice is also never
+# dropped, only cut, see StatusSegment.min_cells), then the context figure
+# the user watches (how close compaction is); identity (thread, model,
+# effort) and the secondary context figures follow; decoration (latency, the
+# bar graphic, cwd, the brand) goes first. A broken connection moves up to
+# right after the activity (StatusBarRenderer._default_keys).
 _DEFAULT_SEGMENT_PROVIDERS: dict[str, SegmentProvider] = {
-    "brand": _brand_provider,
     "activity": _activity_provider,
     "notice": _notice_provider,
-    "connection": _connection_provider,
+    "context_percent": _context_percent_provider,
+    "queued": _queued_provider,
+    "thread": _thread_provider,
     "model": _model_provider,
     "reasoning": _reasoning_provider,
-    "thread": _thread_provider,
-    "context": _context_usage_provider,
+    "context_window": _context_window_provider,
+    "context_tokens": _context_tokens_provider,
     "tps": _tokens_per_second_provider,
-    "queued": _queued_provider,
+    "connection": _connection_provider,
+    "context_bar": _context_bar_provider,
     "cwd": _cwd_provider,
+    "brand": _brand_provider,
 }
 
 # Built-in segments that are valid layout refs everywhere but deliberately
@@ -623,9 +717,20 @@ _EXTRA_SEGMENT_PROVIDERS: dict[str, SegmentProvider] = {
     "cost": _cost_provider,
 }
 
+# Group keys: a layout ref naming one expands, in place, to its members in
+# this order. ``context`` was one all-or-nothing segment before it was split,
+# so a layout saved with it still shows every context figure, now as
+# separate segments that a narrow terminal drops one at a time.
+SEGMENT_GROUPS: dict[str, tuple[str, ...]] = {
+    "context": ("context_percent", "context_window", "context_tokens", "context_bar"),
+}
+
 DEFAULT_SEGMENT_KEYS: tuple[str, ...] = tuple(_DEFAULT_SEGMENT_PROVIDERS)
 EXTRA_SEGMENT_KEYS: tuple[str, ...] = tuple(_EXTRA_SEGMENT_PROVIDERS)
-ALL_SEGMENT_KEYS: tuple[str, ...] = DEFAULT_SEGMENT_KEYS + EXTRA_SEGMENT_KEYS
+GROUP_SEGMENT_KEYS: tuple[str, ...] = tuple(SEGMENT_GROUPS)
+ALL_SEGMENT_KEYS: tuple[str, ...] = (
+    DEFAULT_SEGMENT_KEYS + EXTRA_SEGMENT_KEYS + GROUP_SEGMENT_KEYS
+)
 
 
 def select_status_notice(
@@ -771,28 +876,46 @@ def _ctx_bar(
     return "█" * filled + "░" * (width - filled)
 
 
-def context_usage_label(
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContextUsageSegments:
+    """The context-window figures, one string per status-bar segment.
+
+    An empty string means that segment has nothing to show. ``window_percent``
+    (share of the model's window in use) picks the warning colour for every
+    piece: reaching the compaction trigger is routine, filling the window is
+    the risk.
+    """
+
+    percent: str = ""
+    window: str = ""
+    tokens: str = ""
+    bar: str = ""
+    window_percent: float | None = None
+
+
+def context_usage_segments(
     state: CLIUIState,
     *,
     compact_settings: Any | None = None,
-) -> str:
-    """Return compact context usage with graphical bar when stats are available.
+) -> ContextUsageSegments:
+    """Split the context usage into the separate status-bar figures.
 
-    Two different fractions matter and both are shown when they differ. With
-    an auto-compact trigger below the model's window, the bar, its right-hand
-    cap and the first percentage all measure the way to COMPACTION (a full
-    bar means it is about to fire), and a second percentage, labelled with
-    the window's size, gives the share of the MODEL'S window in use. Without
-    such a trigger the window is the only limit: one bar, one percentage.
-    The window share comes last so a narrow terminal truncates it first.
+    ``percent`` is the figure the user watches. With an auto-compact trigger
+    below the model's window it is the way to COMPACTION ("45% to compact"),
+    ``window`` then gives the share of the MODEL'S window ("18% of 1.0M"),
+    and ``tokens`` and ``bar`` both measure up to the trigger (a full bar
+    means compaction is about to fire). Without such a trigger the window is
+    the only limit: ``percent`` is the window share and ``window`` stays
+    empty rather than repeat it.
     """
 
     usage = select_context_usage(state)
     percent = usage.get("percent_used")
     used = _first_number(usage, "used_tokens", "total_tokens", "input_tokens")
     limit = _first_number(usage, "max_tokens", "context_limit", "context_window", "limit")
+    has_percent = isinstance(percent, (int, float)) and not isinstance(percent, bool)
 
-    if used is not None and limit and isinstance(percent, (int, float)):
+    if used is not None and limit and has_percent:
         # Prefer the backend-resolved trigger (honors per-thread threshold
         # overrides; null means auto-compact is off). The local settings
         # derivation remains the fallback for payloads without the key.
@@ -807,26 +930,34 @@ def context_usage_label(
             )
         else:
             trigger = compact_trigger_display_tokens(compact_settings, limit)
-        bar = _ctx_bar(percent, compact_threshold=_trigger_fraction(trigger, limit))
-        cap = _bar_cap_label(limit, trigger)
-        head = f"ctx {_fmt_tokens(used)}/{cap} [{bar}]"
-        if trigger is not None and _trigger_fraction(trigger, limit) is not None:
+        fraction = _trigger_fraction(trigger, limit)
+        window = f"{percent:.0f}% of {_fmt_tokens(limit)}"
+        tokens = f"ctx {_fmt_tokens(used)}/{_bar_cap_label(limit, trigger)}"
+        bar = f"[{_ctx_bar(percent, compact_threshold=fraction)}]"
+        if trigger is not None and fraction is not None:
             to_compact = min(100.0, max(0.0, used / trigger * 100))
-            return (
-                f"{head} {to_compact:.0f}% to compact, "
-                f"{percent:.0f}% of {_fmt_tokens(limit)}"
+            return ContextUsageSegments(
+                percent=f"{to_compact:.0f}% to compact",
+                window=window,
+                tokens=tokens,
+                bar=bar,
+                window_percent=float(percent),
             )
-        return f"{head} {percent:.0f}%"
+        return ContextUsageSegments(
+            percent=window, tokens=tokens, bar=bar, window_percent=float(percent)
+        )
 
-    if isinstance(percent, (int, float)):
+    if has_percent:
         bar = _ctx_bar(
             percent, compact_threshold=_percentage_mode_fraction(compact_settings)
         )
-        return f"ctx [{bar}] {percent:.0f}%"
+        return ContextUsageSegments(
+            percent=f"ctx {percent:.0f}%", bar=f"[{bar}]", window_percent=float(percent)
+        )
 
     if used is not None:
-        return f"ctx {_fmt_tokens(used)}"
-    return ""
+        return ContextUsageSegments(tokens=f"ctx {_fmt_tokens(used)}")
+    return ContextUsageSegments()
 
 
 def _bar_cap_label(limit: float, trigger: int | None) -> str:
@@ -837,8 +968,16 @@ def _bar_cap_label(limit: float, trigger: int | None) -> str:
     return _fmt_tokens(limit)
 
 
-def cwd_label(cwd: str | Path | None = None) -> str:
-    """Return a compact current-working-directory segment."""
+def cwd_label(
+    cwd: str | Path | None = None,
+    *,
+    max_path_cells: int | None = None,
+) -> str:
+    """Return a compact current-working-directory segment.
+
+    With ``max_path_cells`` a longer path keeps its END, the part that names
+    where you are, behind an ellipsis.
+    """
 
     raw = str(cwd if cwd is not None else Path.cwd())
     if not raw:
@@ -850,7 +989,33 @@ def cwd_label(cwd: str | Path | None = None) -> str:
         display = "~"
     elif raw.startswith(f"{home}{os.sep}"):
         display = f"~{os.sep}{raw[len(home) + 1 :]}"
+    if max_path_cells is not None:
+        display = _elide_path_start(display, max_path_cells)
     return f"cwd {display}"
+
+
+def _elide_path_start(path: str, max_cells: int) -> str:
+    """Keep the longest tail of ``path`` that fits ``max_cells`` with an ellipsis.
+
+    The tail starts at a path separator when one falls inside it, so the
+    leftmost directory shown is whole.
+    """
+
+    if cell_len(path) <= max_cells:
+        return path
+    budget = max_cells - len(ELLIPSIS)
+    if budget <= 0:
+        return truncate_cell_width(path, max_cells)
+    tail = ""
+    at_separator = ""
+    for index in range(len(path) - 1, -1, -1):
+        candidate = path[index:]
+        if cell_len(candidate) > budget:
+            break
+        tail = candidate
+        if candidate[0] in ("/", "\\"):
+            at_separator = candidate
+    return f"{ELLIPSIS}{at_separator or tail}"
 
 
 def format_duration(seconds: float) -> str:
@@ -872,7 +1037,7 @@ def fit_status_segments(
     segments: list[StatusSegment] | tuple[StatusSegment, ...],
     width: int,
 ) -> list[str]:
-    """Drop low-priority segments, then truncate survivors to fit one line."""
+    """Texts of the leading segments that fit on one line (see the records twin)."""
 
     return [
         segment.text
@@ -886,66 +1051,87 @@ def _fit_status_segment_records(
     *,
     separator: str = STATUS_SEPARATOR,
 ) -> list[StatusSegment]:
-    """Drop low-priority segment records, then truncate survivors to fit one line.
+    """Keep the longest run of leading segments that fits on one line.
 
-    ``separator`` only affects the collapsed last-resort record (everything
-    joined and truncated into one segment); the width math assumes the
-    3-cell ``STATUS_SEPARATOR`` regardless, which every caller's separator
-    matches.
+    ``segments`` arrive in priority order, most important first, so a width
+    too narrow for all of them drops the least important, one at a time from
+    the right. A segment is shown whole or not at all and a dropped segment
+    takes its separator with it. One that does not fit ends the bar there
+    even when a shorter one after it would fit: a less important segment
+    never shows in place of a more important one. (Free-text segments are
+    already capped by their providers.)
+
+    Two exceptions:
+
+    - A segment that must not vanish (``min_cells`` set: the notice) is cut
+      with an ellipsis to the room left instead of dropped, after dropping
+      the segments before it, never the first, until it has at least
+      ``min_cells`` cells. Nothing follows it then. The limit: with less
+      than ``len(ELLIPSIS) + 1`` cells left beside the first segment it is
+      not shown.
+    - The bar is never blank: when the FIRST segment alone is wider than
+      the line it is cut to the width, ending in an ellipsis from 4 cells
+      up and cut bare below that; a double-width first character that
+      cannot fit a one-cell line shows as the ellipsis's first dot.
     """
 
     render_width = coerce_width(width)
-    active = [segment for segment in segments if normalize_detail(segment.text)]
-    if not active:
+    joint = _cell_width(separator)
+    shown = [segment for segment in segments if normalize_detail(segment.text)]
+    if not shown:
         return []
-
-    while _joined_length(active) > render_width:
-        removable_indexes = [
-            index for index, segment in enumerate(active) if segment.removable
-        ]
-        if not removable_indexes:
+    fitted: list[StatusSegment] = []
+    used = 0
+    for segment in shown:
+        cost = _cell_width(segment.text) + (joint if fitted else 0)
+        if used + cost > render_width:
             break
-        remove_index = max(
-            removable_indexes,
-            key=lambda index: (
-                active[index].priority,
-                _cell_width(active[index].text),
-            ),
-        )
-        active.pop(remove_index)
+        fitted.append(segment)
+        used += cost
+    if not fitted:
+        return [_cut_first_segment(shown[0], render_width)]
+    keeper = next(
+        (segment for segment in shown[len(fitted):] if segment.min_cells is not None),
+        None,
+    )
+    if keeper is None:
+        return fitted
+    return _fit_with_keeper(fitted, keeper, render_width, joint)
 
-    while _joined_length(active) > render_width:
-        shrinkable_indexes = [
-            index
-            for index, segment in enumerate(active)
-            if _cell_width(segment.text) > max(1, segment.min_width)
-        ]
-        if not shrinkable_indexes:
-            break
-        shrink_index = max(
-            shrinkable_indexes,
-            key=lambda index: _cell_width(active[index].text) - active[index].min_width,
-        )
-        overflow = _joined_length(active) - render_width
-        segment = active[shrink_index]
-        target_width = max(segment.min_width, _cell_width(segment.text) - overflow)
-        active[shrink_index] = replace(
-            segment,
-            text=truncate_cell_width(segment.text, target_width),
-        )
 
-    text = separator.join(segment.text for segment in active)
-    if _cell_width(text) <= render_width:
-        return active
-    return [
-        StatusSegment(
-            text=truncate_cell_width(text, render_width),
-            style_class="status",
-            priority=0,
-            min_width=1,
-            removable=False,
-        )
-    ]
+def _fit_with_keeper(
+    fitted: list[StatusSegment],
+    keeper: StatusSegment,
+    width: int,
+    joint: int,
+) -> list[StatusSegment]:
+    """Append a must-not-vanish segment, cut to the room left (see the caller)."""
+
+    def room(run: list[StatusSegment]) -> int:
+        used = sum(_cell_width(segment.text) for segment in run)
+        return width - used - joint * len(run)
+
+    wanted = min(_cell_width(keeper.text), keeper.min_cells or 0)
+    run = list(fitted)
+    while len(run) > 1 and room(run) < wanted:
+        run.pop()
+    space = room(run)
+    if space <= len(ELLIPSIS):
+        return fitted
+    return run + [replace(keeper, text=truncate_cell_width(keeper.text, space))]
+
+
+def _cut_first_segment(segment: StatusSegment, width: int) -> StatusSegment:
+    """The first segment cut to a line it does not fit (never blank)."""
+
+    # Rich pads a double-width character that does not fit the last cell
+    # with a space; drop that padding.
+    text = truncate_cell_width(segment.text, width).rstrip()
+    if not text:
+        # A double-width first character cannot be drawn in a one-cell line:
+        # show the start of the ellipsis instead.
+        text = ELLIPSIS[:width]
+    return replace(segment, text=text)
 
 
 # ----- turn-summary line (rendered into the transcript at turn end) ------- #
@@ -975,9 +1161,9 @@ def render_turn_summary_text(
 
     Reuses the status-bar segment registry and width fitting; the renderer's
     layout holds the turn bar's refs. The join separator differs from the
-    live bars (middle dot, quieter) but is cell-width-identical to
-    ``STATUS_SEPARATOR``, so the fitted segments still fit. Returns "" when
-    no segment produced text, in which case nothing should be printed.
+    live bars (middle dot, quieter); the fitter reserves its own width per
+    joint, so the line still fits. Returns "" when no segment produced
+    text, in which case nothing should be printed.
     """
     glyph = TURN_SUMMARY_GLYPH_ASCII if ascii_only else TURN_SUMMARY_GLYPH
     separator = (
@@ -1074,11 +1260,12 @@ def _notice_style_class(
 def _status_fragments(
     segments: list[StatusSegment] | tuple[StatusSegment, ...],
     capabilities: Any,
+    separator: str = STATUS_SEPARATOR,
 ) -> list[tuple[str, str]]:
     fragments: list[tuple[str, str]] = []
     for index, segment in enumerate(segments):
         if index:
-            fragments.append(("class:status.separator", STATUS_SEPARATOR))
+            fragments.append(("class:status.separator", separator))
         fragments.extend(_segment_fragments(segment, capabilities))
     return fragments or [("class:status", "")]
 
@@ -1109,14 +1296,6 @@ def _activity_fragments(text: str, capabilities: Any) -> list[tuple[str, str]]:
     return [("class:status.accent", text)]
 
 
-def _joined_length(segments: list[StatusSegment]) -> int:
-    if not segments:
-        return 0
-    return sum(_cell_width(segment.text) for segment in segments) + (
-        _cell_width(STATUS_SEPARATOR) * (len(segments) - 1)
-    )
-
-
 def _cell_width(text: str) -> int:
     try:
         return cell_len(str(text or ""))
@@ -1136,14 +1315,21 @@ def _first_number(payload: dict[str, Any], *keys: str) -> float | None:
 
 __all__ = [
     "ALL_SEGMENT_KEYS",
+    "CWD_PATH_MAX_CELLS",
+    "ContextUsageSegments",
     "DEFAULT_NOTICE_TTL_SECONDS",
     "DEFAULT_SEGMENT_KEYS",
     "EXTRA_SEGMENT_KEYS",
+    "GROUP_SEGMENT_KEYS",
+    "MODEL_MAX_CELLS",
+    "NOTICE_MAX_CELLS",
     "NoticeLevel",
     "SCRIPT_REF_PREFIX",
+    "SEGMENT_GROUPS",
     "STATUS_SEPARATOR",
     "ScriptSource",
     "TEXT_REF_PREFIX",
+    "THREAD_TITLE_MAX_CELLS",
     "TURN_SUMMARY_GLYPH",
     "TURN_SUMMARY_GLYPH_ASCII",
     "StatusBarContext",
@@ -1151,7 +1337,7 @@ __all__ = [
     "StatusBarRenderer",
     "StatusNotice",
     "StatusSegment",
-    "context_usage_label",
+    "context_usage_segments",
     "cwd_label",
     "fit_status_segments",
     "format_duration",
