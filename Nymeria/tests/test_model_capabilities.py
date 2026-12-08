@@ -2020,6 +2020,62 @@ def test_anthropic_generation_at_least(model_id, minimum, expected):
     assert capabilities.anthropic_generation_at_least(model_id, minimum) is expected
 
 
+@pytest.mark.parametrize(
+    "model_id, expected",
+    [
+        # The list in Anthropic's thinking guide, "Progress updates between
+        # tool calls".
+        ("claude-fable-5", True),
+        ("claude-fable-5-1", True),
+        ("claude-fable-5-2", True),
+        ("claude-mythos-5-1", True),
+        ("claude-mythos-5-2", True),
+        ("claude-opus-5-5", True),
+        ("claude-sonnet-5-5", True),
+        # Thinking models that are NOT on that list.
+        ("claude-mythos-5", False),
+        ("claude-mythos-preview", False),
+        ("claude-opus-5", False),
+        ("claude-sonnet-5", False),
+        ("claude-haiku-5-5", False),
+        ("claude-opus-4-8", False),
+        # The id shapes that reach the predicate raw.
+        ("anthropic/claude-fable-5.2", True),
+        ("us.anthropic.claude-opus-5-5-v1:0", True),
+        ("claude-sonnet-5-5-20261001", True),
+        ("claude-fable-5-20260901", True),
+        # A snapshot date is not a minor version: this is plain Opus 5.
+        ("claude-opus-5-20260901", False),
+        ("claude-mythos-5-20260901", False),
+        # The next bump in a listed family lands on the newer behavior.
+        ("claude-sonnet-6", True),
+        ("claude-mythos-6", True),
+        # Legacy version-first ids put the snapshot date straight after the
+        # family. It is not a generation number (the first is the Bedrock
+        # provider's default model).
+        ("anthropic.claude-3-5-sonnet-20241022-v2:0", False),
+        ("claude-3-7-sonnet-20250219", False),
+        ("claude-3-opus-20240229", False),
+        ("claude-4-opus-20250514", False),
+        ("claude-sonnet-4-20250514", False),
+        # Trailing decoration reaches the predicate raw.
+        ("claude-opus-5-5(xhigh)", True),
+        ("anthropic/claude-sonnet-5.5:beta", True),
+        ("claude-fable-5-2[1m]", True),
+        ("claude-opus-5-5@20261001", True),
+        ("global.anthropic.claude-sonnet-5-5-20261001-v1:0", True),
+        ("claude-opus-4-8(xhigh)", False),
+        # No ``claude-`` prefix on some catalogs.
+        ("fable-5-2", True),
+        ("gpt-5.5", False),
+        ("gemini-3-pro", False),
+        ("", False),
+    ],
+)
+def test_anthropic_writes_progress_updates(model_id, expected):
+    assert capabilities.anthropic_writes_progress_updates(model_id) is expected
+
+
 def test_family_rule_abstains_on_gateway_and_legacy_ids():
     # The rule models what ANTHROPIC serves. A gateway prefix means some other
     # operator chose the window, and an audit of the bundled catalog's 242

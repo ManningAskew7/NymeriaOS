@@ -274,6 +274,72 @@ def build_new_core_tools_section(names: List[str]) -> str:
     return "\n".join(lines)
 
 
+INTERIM_NOTES_HEADING = "## Notes Between Tool Calls"
+
+
+def thread_model_writes_progress_updates(host: PromptHost, tc: Any) -> bool:
+    """Whether the model this thread RUNS ON converts a long note written
+    between tool calls into a summarized thinking block.
+
+    The model is the one a live fallback hold names, else the configured one
+    (thread override, else the global default). The hold has to count: it
+    outlives the turn that started it (two hours by default, or until the
+    user reverts it), and the graph is rebuilt when it starts and when it
+    ends, so reading only the configured model would tell a held-on GPT
+    thread "on this model" for the whole hold and leave a thread held on
+    Claude uncapped. A swap inside one turn, before any rebuild, still runs
+    on the prompt compiled for the model it left: one harmless extra line.
+    """
+    from ..config.model_capabilities import anthropic_writes_progress_updates
+    from .agent_llm_config import configured_provider_model, live_active_fallback
+
+    held = live_active_fallback(tc) if tc is not None else None
+    if held is not None:
+        return anthropic_writes_progress_updates(str(held.model or ""))
+    _provider, model = configured_provider_model(
+        getattr(tc, "llm_config", None) if tc is not None else None,
+        getattr(host, "settings", None),
+    )
+    return anthropic_writes_progress_updates(model)
+
+
+def build_interim_notes_section(applies: bool) -> str:
+    """The system-prompt section capping a between-tool-calls note at two
+    sentences, for the models that need it and nobody else.
+
+    On those models (``anthropic_writes_progress_updates``) a note longer than
+    a sentence or two, written after a tool result, is returned as a thinking
+    block holding a summary, which the desktop and the CLI show collapsed
+    like reasoning and the chat apps drop. Measured on claude-sonnet-5-5:
+    notes of one or two sentences stayed plain text 18 of 18 times, longer
+    ones became thinking blocks 6 of 6 (``shipped/10``, harness report 19).
+    Other providers deliver text before a tool call at any length, so the cap
+    would only handicap them: the section is empty there.
+
+    It also says where long content goes instead. Text ahead of ANY tool call
+    is "between tool calls", including a wrap-up written just before a last
+    memory write or follow-up TODO, so without that sentence the cap would
+    push a long answer into the one place that loses it.
+    """
+    if not applies:
+        return ""
+    return "\n".join([
+        "",
+        "---",
+        "",
+        INTERIM_NOTES_HEADING,
+        "",
+        "Keep a note you write for the user between tool calls to two sentences",
+        "at most. On this model a longer one is not delivered as written: the",
+        "user gets only a brief summary of it, shown as collapsed reasoning or",
+        "not at all. Anything longer that they need to read, such as a draft or",
+        "a result, belongs in your final response, which has no such limit:",
+        "write it after your last tool call, and make wrap-up calls (saving a",
+        "memory, scheduling a follow-up) before it.",
+        "",
+    ])
+
+
 def get_memory_hash(
     host: PromptHost, user_id: str, thread_id: str = ""
 ) -> str:
@@ -363,7 +429,12 @@ def get_memory_hash(
 
     skills_str = host._skills_fingerprint(user_id, thread_id)
 
-    return f"{hash(memory_str + personality_str + todo_str + tool_prefs_str + thread_config_str + skills_str + role_str)}"
+    # The interim-notes section follows the thread's CONFIGURED model, which
+    # for a thread without its own override is the global default: a global
+    # model switch changes the prompt without touching anything hashed above.
+    interim_notes_str = f"|pn:{thread_model_writes_progress_updates(host, tc)}"
+
+    return f"{hash(memory_str + personality_str + todo_str + tool_prefs_str + thread_config_str + skills_str + role_str + interim_notes_str)}"
 
 
 def build_full_system_prompt(
@@ -411,7 +482,21 @@ def build_full_system_prompt(
     new_tools_section = build_new_core_tools_section(
         new_core_tools_for_thread(host, user_id, tc)
     )
-    prompt = base + profile_section + todos_section + new_tools_section
+    # Straight after the base, beside the communication guidance it refines
+    # and ahead of the profile, TODO and thread sections, whose content is
+    # data. A custom system prompt gets it too (the model behaves the same
+    # whatever the base says); a focused callable prompt returned above does
+    # not.
+    interim_notes_section = build_interim_notes_section(
+        thread_model_writes_progress_updates(host, tc)
+    )
+    prompt = (
+        base
+        + interim_notes_section
+        + profile_section
+        + todos_section
+        + new_tools_section
+    )
 
     # Inject per-thread instructions (appended last)
     if tc and tc.instructions:

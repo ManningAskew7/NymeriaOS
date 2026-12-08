@@ -15,6 +15,7 @@ from typing import Any, Optional
 import pytest
 
 from nymeria.core.agent_prompt import (
+    INTERIM_NOTES_HEADING,
     PromptHost,
     build_active_todos_section,
     build_full_system_prompt,
@@ -368,3 +369,208 @@ def test_a_broken_status_read_fails_the_build_instead_of_hiding_the_hint(monkeyp
         build_full_system_prompt(host, "u1", "t1")
     with pytest.raises(AttributeError, match="went away"):
         get_memory_hash(host, "u1", "t1")
+
+
+# The two-sentence cap on notes between tool calls reaches only the models
+# that turn a longer note into a summarized thinking block (harness report 19)
+
+
+def _model_host(*, global_model: str, thread_config: Any = None, **kwargs: Any) -> Any:
+    host = _PromptHost(thread_config=thread_config, **kwargs)
+    host.settings = SimpleNamespace(
+        data_dir=None, llm_provider="anthropic", llm_model=global_model
+    )
+    return host
+
+
+def _thread_on(model: Optional[str], **overrides: Any) -> Any:
+    from nymeria.core.thread_config import ThreadLLMConfig
+
+    return _real_thread_config(llm_config=ThreadLLMConfig(model=model), **overrides)
+
+
+def test_a_model_that_summarizes_long_notes_is_told_to_keep_them_to_two_sentences():
+    host: PromptHost = _model_host(
+        global_model="gpt-5.5",
+        thread_config=_thread_on("claude-fable-5-2"),
+        base_system_prompt="SOUL-BASE",
+    )
+
+    prompt = build_full_system_prompt(host, "u1", "t1")
+
+    assert prompt.startswith("SOUL-BASE")
+    section = prompt.split(INTERIM_NOTES_HEADING, 1)[1]
+    flat = " ".join(section.split())
+    assert "two sentences" in flat
+    # The cap is on notes between tool calls only, and the model is told
+    # where long content goes instead: the answer, after the last tool call.
+    assert "final response, which has no such limit" in flat
+    assert "after your last tool call" in flat
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gpt-5.5", "gemini-3-pro", "grok-4.1", "claude-opus-4-8", "claude-haiku-5-5"],
+)
+def test_other_models_keep_an_uncapped_prompt(model):
+    # Their text before a tool call arrives at any length, so the cap would
+    # only handicap them: the prompt is byte-for-byte the base.
+    host: PromptHost = _model_host(
+        global_model=model,
+        thread_config=_real_thread_config(),
+        base_system_prompt="SOUL-BASE",
+    )
+
+    assert build_full_system_prompt(host, "u1", "t1") == "SOUL-BASE"
+    assert build_full_system_prompt(host, "u1", "") == "SOUL-BASE"
+
+
+def test_a_thread_without_its_own_model_follows_the_global_default():
+    inheriting: PromptHost = _model_host(
+        global_model="claude-sonnet-5-5", thread_config=_real_thread_config()
+    )
+    blank_override: PromptHost = _model_host(
+        global_model="claude-sonnet-5-5", thread_config=_thread_on("")
+    )
+    no_thread: PromptHost = _model_host(global_model="claude-sonnet-5-5")
+
+    assert INTERIM_NOTES_HEADING in build_full_system_prompt(inheriting, "u1", "t1")
+    assert INTERIM_NOTES_HEADING in build_full_system_prompt(blank_override, "u1", "t1")
+    assert INTERIM_NOTES_HEADING in build_full_system_prompt(no_thread, "u1", "")
+
+
+def test_the_threads_own_model_decides_over_the_global_default():
+    capped_global: PromptHost = _model_host(
+        global_model="claude-fable-5-2", thread_config=_thread_on("gpt-5.5")
+    )
+
+    assert INTERIM_NOTES_HEADING not in build_full_system_prompt(
+        capped_global, "u1", "t1"
+    )
+
+
+def test_a_custom_system_prompt_still_gets_the_cap_and_thread_instructions_come_last():
+    host: PromptHost = _model_host(
+        global_model="claude-opus-5-5",
+        thread_config=_real_thread_config(
+            system_prompt="CUSTOM-BASE", instructions="Be terse."
+        ),
+    )
+
+    prompt = build_full_system_prompt(host, "u1", "t1")
+
+    assert prompt.startswith("CUSTOM-BASE")
+    assert "SOUL" not in prompt
+    assert prompt.index(INTERIM_NOTES_HEADING) < prompt.index(
+        "## Thread-Specific Instructions"
+    )
+
+
+def test_a_focused_callable_prompt_is_left_exactly_as_written():
+    host: PromptHost = _model_host(
+        global_model="claude-fable-5-2",
+        thread_config=_real_thread_config(callable=True, system_prompt="FOCUSED"),
+    )
+
+    assert build_full_system_prompt(host, "u1", "t1") == "FOCUSED"
+
+
+def test_switching_the_global_model_rebuilds_a_cached_prompt():
+    # The graph cache serves the compiled prompt until this hash moves, and a
+    # thread with no override has nothing else in the hash that a global
+    # model switch touches.
+    thread = _real_thread_config()
+    before = get_memory_hash(
+        _model_host(global_model="gpt-5.5", thread_config=thread), "u1", "t1"
+    )
+    after = get_memory_hash(
+        _model_host(global_model="claude-fable-5-2", thread_config=thread), "u1", "t1"
+    )
+    same_behavior = get_memory_hash(
+        _model_host(global_model="gemini-3-pro", thread_config=thread), "u1", "t1"
+    )
+
+    assert before != after
+    # Only the answer to "does the cap apply" is hashed, not the model name.
+    assert before == same_behavior
+
+
+def test_the_cap_sits_with_the_base_guidance_ahead_of_the_profile_and_todos():
+    host: PromptHost = _model_host(
+        global_model="claude-fable-5-2",
+        profile=_profile(memories=[("city", "Sydney")]),
+        thread_config=_real_thread_config(inject_profile_in_prompt=True),
+    )
+
+    prompt = build_full_system_prompt(host, "u1", "t1")
+
+    assert prompt.index(INTERIM_NOTES_HEADING) < prompt.index("## User Profile")
+
+
+def _held_on(model: str, *, configured: str, expired: bool = False) -> Any:
+    """A thread configured for one model and held on another by a fallback."""
+    from datetime import timedelta
+
+    from nymeria.core.thread_config import ActiveLLMFallback
+    from nymeria.core.time_utils import utc_now
+
+    hold = ActiveLLMFallback(
+        provider="openai",
+        model=model,
+        source_provider="anthropic",
+        source_model=configured,
+        expires_at=utc_now() + timedelta(hours=-1 if expired else 1),
+    )
+    return _thread_on(configured, active_llm_fallback=hold)
+
+
+def test_a_thread_held_on_another_provider_drops_the_cap_for_the_hold():
+    # A hold lasts across turns and the graph is rebuilt when it starts, so
+    # the prompt must describe the model actually answering.
+    host: PromptHost = _model_host(
+        global_model="claude-fable-5-2",
+        thread_config=_held_on("gpt-5.5", configured="claude-sonnet-5-5"),
+        base_system_prompt="SOUL-BASE",
+    )
+
+    assert build_full_system_prompt(host, "u1", "t1") == "SOUL-BASE"
+
+
+def test_a_thread_held_on_a_summarizing_model_gains_the_cap():
+    host: PromptHost = _model_host(
+        global_model="gpt-5.5",
+        thread_config=_held_on("claude-sonnet-5-5", configured="gpt-5.5"),
+    )
+
+    assert INTERIM_NOTES_HEADING in build_full_system_prompt(host, "u1", "t1")
+
+
+def test_an_expired_hold_no_longer_decides():
+    # Eviction is lazy: an expired record can still sit on the config.
+    host: PromptHost = _model_host(
+        global_model="gpt-5.5",
+        thread_config=_held_on(
+            "gpt-5.5", configured="claude-sonnet-5-5", expired=True
+        ),
+    )
+
+    assert INTERIM_NOTES_HEADING in build_full_system_prompt(host, "u1", "t1")
+
+
+def test_a_hold_starting_or_ending_changes_the_graph_cache_hash():
+    configured = "claude-sonnet-5-5"
+    plain = get_memory_hash(
+        _model_host(global_model="gpt-5.5", thread_config=_thread_on(configured)),
+        "u1",
+        "t1",
+    )
+    held = get_memory_hash(
+        _model_host(
+            global_model="gpt-5.5",
+            thread_config=_held_on("gpt-5.5", configured=configured),
+        ),
+        "u1",
+        "t1",
+    )
+
+    assert plain != held

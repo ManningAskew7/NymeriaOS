@@ -615,6 +615,55 @@ def anthropic_thinking_always_on(model_text: str) -> bool:
     return anthropic_generation_at_least(model_text, ANTHROPIC_THINKING_ALWAYS_ON_MIN_VERSION)
 
 
+# First version, per family, that writes "progress updates": a note the model
+# writes for the user between tool calls can come back as its own signed
+# ``thinking`` block carrying a server-written summary instead of as text
+# (Anthropic's thinking guide, "Progress updates between tool calls": Fable 5 to
+# 5.2, Mythos 5.1 and 5.2, Opus 5.5, Sonnet 5.5). Per family because the
+# families did not gain it at one ordinal (Mythos 5 and the Mythos preview
+# predate it), and Haiku is absent on purpose: Haiku 5.5 is not on the list.
+# Ordinal within a family so the next bump lands here without an edit. The
+# costs of a wrong guess are uneven: a model wrongly included has its notes
+# capped at two sentences and may be sent a ``display`` value it rejects with a
+# 400; one wrongly excluded only keeps today's behavior.
+_ANTHROPIC_PROGRESS_UPDATES_MIN_VERSION = {
+    "fable": (5, 0),
+    "mythos": (5, 1),
+    "opus": (5, 5),
+    "sonnet": (5, 5),
+}
+
+# Same bounded-minor shape as ``_ANTHROPIC_MODEL_VERSION_RE`` (a snapshot date
+# must never parse as the minor), widened to the fable and mythos families,
+# which that pattern does not read. The MAJOR is bounded the same way, and has
+# to be: a legacy version-first id puts the snapshot date straight after the
+# family (``claude-3-5-sonnet-20241022``, Bedrock's default model), and an
+# unbounded major read that date as generation 20241022. No ``claude-`` anchor,
+# so a bare ``fable-5-2`` still reads.
+_ANTHROPIC_FAMILY_VERSION_RE = re.compile(
+    r"(fable|mythos|opus|sonnet|haiku)-(\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?"
+)
+
+
+def anthropic_writes_progress_updates(model_text: str) -> bool:
+    """True when a Claude model can return a between-tool-calls note as a
+    summarized ``thinking`` block (see the table above).
+
+    A fact about the MODEL, whatever route serves it: the conversion happens
+    at Anthropic, so a gateway or a cloud platform fronting the same model
+    shows it too. Whether a route can ask for those notes separately
+    (``thinking.display: "updates"``) is a narrower question the provider
+    factory answers.
+    """
+    match = _ANTHROPIC_FAMILY_VERSION_RE.search((model_text or "").lower())
+    if not match:
+        return False
+    minimum = _ANTHROPIC_PROGRESS_UPDATES_MIN_VERSION.get(match.group(1))
+    if minimum is None:
+        return False
+    return (int(match.group(2)), int(match.group(3) or 0)) >= minimum
+
+
 def _anthropic_reasoning_efforts(model_text: str) -> tuple:
     """Effort ladder for Claude models (direct Anthropic API shapes).
 
