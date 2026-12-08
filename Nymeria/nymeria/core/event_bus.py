@@ -356,6 +356,10 @@ AGENT_STREAM_AUTONOMOUS_EVENT_TYPES = frozenset({
     "workspace_artifact",
     "compacting",
     "compacted",
+    # Context-window occupancy after each model call. An autonomous turn's
+    # ``done`` never reaches the bus, so without this a watcher's context
+    # bar stays where the last interactive turn left it.
+    "context_usage",
     "context_attached",
     "iteration_limit",
     # A /resume of a graceful iteration-cap halt started re-driving the

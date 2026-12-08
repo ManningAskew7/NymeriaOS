@@ -409,7 +409,7 @@ def test_context_usage_label_caps_bar_at_compact_trigger_by_mode() -> None:
     )
     tokens_label = context_usage_label(state, compact_settings=tokens_settings)
     assert tokens_label.startswith("ctx 100/500 [")
-    assert tokens_label.endswith("] 10%")
+    assert tokens_label.endswith("] 20% to compact, 10% of 1.0k")
 
     oversized_settings = SimpleNamespace(
         compact_threshold_mode="tokens",
@@ -793,3 +793,74 @@ def test_fitter_collapse_uses_the_callers_separator() -> None:
     assert len(fitted) == 1
     assert " | " not in fitted[0].text
     assert " · " in fitted[0].text
+
+
+def _state_with_context(**context_stats: object):
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    return reduce_stream_event(
+        state, {"type": "done", "context_stats": context_stats}, now=1.1
+    )
+
+
+def test_context_label_names_both_percentages_when_compaction_comes_first() -> None:
+    """Used over the compaction point and used over the model's window are
+    different numbers. One bare percentage next to a bar scaled to the other
+    read as a contradiction (181k/400k, a bar near half, "18%")."""
+
+    state = _state_with_context(
+        total_tokens=181_234, context_limit=1_000_000, compact_trigger_tokens=400_000
+    )
+
+    assert context_usage_label(state) == (
+        "ctx 181.2k/400.0k [█████░░░░░] 45% to compact, 18% of 1.0M"
+    )
+
+
+@pytest.mark.parametrize("trigger", [None, 1_000_000, 2_000_000])
+def test_context_label_shows_one_percentage_when_the_window_is_the_limit(
+    trigger: int | None,
+) -> None:
+    """Compaction off, or a trigger at or past the window: the window is all
+    there is to fill, so there is one number and it needs no label."""
+
+    state = _state_with_context(
+        total_tokens=181_234, context_limit=1_000_000, compact_trigger_tokens=trigger
+    )
+
+    assert context_usage_label(state) == "ctx 181.2k/1.0M [██░░░░░░░░] 18%"
+
+
+def test_context_label_stops_at_the_compaction_point() -> None:
+    """A turn can run past the trigger before the next tool boundary."""
+
+    state = _state_with_context(
+        total_tokens=450_000, context_limit=1_000_000, compact_trigger_tokens=400_000
+    )
+
+    assert context_usage_label(state) == (
+        "ctx 450.0k/400.0k [██████████] 100% to compact, 45% of 1.0M"
+    )
+
+
+def test_context_label_follows_a_live_usage_update() -> None:
+    state = _state_with_context(
+        total_tokens=100_000, context_limit=1_000_000, compact_trigger_tokens=400_000
+    )
+    state = start_turn(state, "next", now=2.0)
+
+    state = reduce_stream_event(
+        state,
+        {
+            "type": "context_usage",
+            "total_tokens": 300_000,
+            "context_limit": 1_000_000,
+            "usage_percentage": 30.0,
+            "compact_trigger_tokens": 400_000,
+        },
+        now=3.0,
+    )
+
+    assert context_usage_label(state) == (
+        "ctx 300.0k/400.0k [████████░░] 75% to compact, 30% of 1.0M"
+    )

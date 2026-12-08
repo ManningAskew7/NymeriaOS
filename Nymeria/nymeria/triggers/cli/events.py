@@ -10,6 +10,7 @@ from typing import Any, Literal, TypeAlias
 
 KnownEventType: TypeAlias = Literal[
     "llm_call_started",
+    "context_usage",
     "thinking",
     "tool_call_delta",
     "tool_call",
@@ -371,6 +372,34 @@ class ErrorEvent(CLIStreamEvent):
     details: dict[str, Any] = field(default_factory=dict)
 
 
+# The occupancy figures a ``context_usage`` event carries: a subset of the
+# ``done`` event's ``context_stats`` keys, with the same meaning.
+CONTEXT_USAGE_KEYS = (
+    "total_tokens",
+    "context_limit",
+    "usage_percentage",
+    "compact_trigger_tokens",
+    "context_management",
+    "model",
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContextUsageEvent(CLIStreamEvent):
+    """How full the context window is after the model call that just ended.
+
+    Sent once per model call, so the context figures follow a long turn
+    instead of jumping when it ends. ``usage`` holds whichever of
+    ``CONTEXT_USAGE_KEYS`` the event carried, null values included (a null
+    compaction trigger says auto-compaction is off). ``dispatched_to`` is set
+    when the turn runs on another thread: the figures are that thread's.
+    """
+
+    type: Literal["context_usage"] = "context_usage"
+    usage: dict[str, Any] = field(default_factory=dict)
+    dispatched_to: dict[str, Any] = field(default_factory=dict)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DoneEvent(CLIStreamEvent):
     type: Literal["done"] = "done"
@@ -593,6 +622,7 @@ class DiagnosticEvent(CLIStreamEvent):
 NormalizedEvent: TypeAlias = (
     CLIStreamEvent
     | LLMCallStartedEvent
+    | ContextUsageEvent
     | ThinkingEvent
     | ToolCallDeltaEvent
     | ToolCallEvent
@@ -659,6 +689,21 @@ def normalize_stream_event(
             thread_id=thread_id,
             reasoning=_bool(_first(payload, "reasoning", default=False)),
             model=_text(_first(payload, "model"), default=""),
+            raw=raw,
+        )
+
+    if event_type == "context_usage":
+        return ContextUsageEvent(
+            thread_id=thread_id,
+            usage={
+                key: copy.deepcopy(payload[key])
+                for key in CONTEXT_USAGE_KEYS
+                if key in payload
+            },
+            dispatched_to=_as_dict(
+                _first(payload, "dispatched_to", "dispatchedTo"),
+                default={},
+            ),
             raw=raw,
         )
 
@@ -1248,6 +1293,8 @@ __all__ = [
     "NormalizedEvent",
     "NormalizedEventType",
     "LLMCallStartedEvent",
+    "ContextUsageEvent",
+    "CONTEXT_USAGE_KEYS",
     "ThinkingEvent",
     "ToolCallDeltaEvent",
     "ToolCallEvent",

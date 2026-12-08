@@ -494,10 +494,11 @@ def _system_lines(
             )
         return records
 
-    if message.kind == "queued_input":
+    if message.kind in ("queued_input", "turn_stopped"):
         # Something a running turn absorbed at a tool boundary (a background
-        # job finishing, a thread reply): one marker line in the turn, not a
-        # separate "System" block that would read as a turn boundary.
+        # job finishing, a thread reply), or where a stopped turn ended: one
+        # marker line in the turn, not a separate "System" block that would
+        # read as a turn boundary.
         marker = "-" if options.ascii_only else options.tool_row_options.icon
         return [
             TranscriptLine(

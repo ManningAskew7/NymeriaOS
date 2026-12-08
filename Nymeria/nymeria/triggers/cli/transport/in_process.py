@@ -275,9 +275,27 @@ class InProcessAgentClient:
         thread_id: str,
         user_id: str | None = None,
     ) -> Mapping[str, Any]:
-        """Abort local generation once per active stop request."""
+        """Abort local generation once per active stop request.
 
+        Mirrors the REST stop route: only a thread whose turn holds its lock
+        is aborted (an abort flag left on an idle thread would stand until
+        its next turn and drop every completion delivered meanwhile), and a
+        running ``/code`` job, which holds no lock, is cancelled either way.
+        """
+
+        from nymeria.core.claude_code_delivery import cancel_active_job
         from nymeria.core.pending_prompt_queue import restored_prompts_payload
+
+        thread_locks = getattr(self.agent, "_thread_locks", None)
+        code_job = cancel_active_job(thread_id)
+        if thread_locks is not None and not thread_locks.get_lock_info(thread_id):
+            return {
+                "ok": True,
+                "thread_id": thread_id,
+                "user_id": user_id,
+                "status": "stopping" if code_job is not None else "idle",
+                "restored_prompts": [],
+            }
 
         with self._stop_lock:
             if thread_id in self._stopping_threads:

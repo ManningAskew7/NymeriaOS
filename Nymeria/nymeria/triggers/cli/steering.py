@@ -49,6 +49,9 @@ RESTORED_CODE = "restored"
 # The error a stopped turn's own stream reports before its plain ``done``
 # (core/agent_streaming.drive).
 CANCELLED = "cancelled"
+# What a queued message's stream ends with once a client has withdrawn it
+# (core/pending_prompt_queue.InMemoryPendingPromptQueue.withdraw).
+WITHDRAWN_CODE = "withdrawn"
 
 _TURN_END = object()
 
@@ -89,6 +92,10 @@ class SteeredPrompt:
     # It took the thread after that stop. A stop for its turn is out, and its
     # stream has not shown yet whether anything of it ran.
     halting: bool = False
+    # A recall's withdrawal for it is out: the recall reports where it went.
+    recalling: bool = False
+    # Its own stream said a withdrawal took it out of the backend's queue.
+    withdrawn: bool = False
     # Set when it took the thread instead of being absorbed.
     turn_events: asyncio.Queue[Any] | None = None
 
@@ -128,6 +135,14 @@ class SteeringQueue:
         # not their streams (the "N returned" count is the response's).
         self._stop_in_flight = False
         self._stopped_unreported: list[SteeredPrompt] = []
+        # The user asked for everything still waiting back (``recall``).
+        # Nothing more is sent until that is settled: a message sent now
+        # would queue behind the ones being taken out. While it is out,
+        # every message on its way to the composer (the recall's own, and
+        # any a turn ending or a stream reports meanwhile) collects here, so
+        # they all land together in the order they were queued.
+        self._recalling = False
+        self._recall_returned: list[SteeredPrompt] = []
         # Prompt ids whose fate reached this terminal ahead of, or apart
         # from, the message they belong to: text a stop or a hand-back
         # already put in the composer, and prompts a rendered turn showed
@@ -158,8 +173,10 @@ class SteeringQueue:
     def send(self, client: Any, message: str, *, thread_id: str, user_id: str) -> bool:
         """Hand ``message`` to the backend; False when it cannot go this way."""
 
-        stream = getattr(client, "stream_queued_prompt", None)
-        if self._paused or self._closed or not callable(stream):
+        stream: Callable[..., AsyncIterator[Any]] | None = getattr(
+            client, "stream_queued_prompt", None
+        )
+        if self._paused or self._closed or stream is None:
             return False
         prompt = SteeredPrompt(
             message=message, client=client, thread_id=thread_id, user_id=user_id
@@ -311,6 +328,76 @@ class SteeringQueue:
             texts.append(str(restored.get("text") or ""))
         return texts
 
+    async def recall(self) -> tuple[list[str], int]:
+        """Take every message still waiting back out of the backend's queue.
+
+        The user asked for what is queued back in the composer. Returns the
+        texts to put there, oldest first, and how many messages could not be
+        asked about (the request failed, so they stay queued and listed).
+
+        The backend withdraws atomically against absorption, so each message
+        either comes back unread or a turn already has it. One a turn has
+        stays with that turn, as does one that became a turn of its own. A
+        message whose receipt is still on the wire is waited for: it has no
+        id to withdraw until then.
+
+        Nothing happens while this terminal's stop is out (its response
+        returns the whole queue) or while an earlier recall is.
+        """
+
+        if self._recalling or self._stop_in_flight or self._closed:
+            return [], 0
+        self._recalling = True
+        self._recall_returned = []
+        queued = list(self._pending)
+        unreachable = 0
+        try:
+            for prompt in queued:
+                while not prompt.answered:
+                    await self._next_change()
+                if not self._still_queued(prompt):
+                    continue
+                prompt.recalling = True
+                try:
+                    withdrawn: bool | None = (
+                        await prompt.client.withdraw_queued_prompt(
+                            prompt.thread_id, prompt.prompt_id, prompt.user_id
+                        )
+                    )
+                except Exception:  # noqa: BLE001 - no answer: it may still be queued.
+                    logger.debug("Could not withdraw a queued message", exc_info=True)
+                    withdrawn = None
+                finally:
+                    prompt.recalling = False
+                if prompt.handed_back or prompt.absorbed:
+                    continue  # a stop or a turn settled it while the request was out
+                if withdrawn or prompt.withdrawn:
+                    self._mark_handed_back(prompt)
+                    self._recall_returned.append(prompt)
+                elif withdrawn is None:
+                    unreachable += 1
+                elif not prompt.observer_lost:
+                    # A turn or a stop took it; its own stream says which.
+                    # (With that stream lost, ``next_turn`` settles it.)
+                    prompt.left_queue = True
+        finally:
+            self._recalling = False
+            returned, self._recall_returned = self._recall_returned, []
+            self._on_change()
+        order = {id(prompt): index for index, prompt in enumerate(queued)}
+        returned.sort(key=lambda prompt: order.get(id(prompt), len(order)))
+        return [prompt.message for prompt in returned], unreachable
+
+    def _still_queued(self, prompt: SteeredPrompt) -> bool:
+        """Whether the backend may still hold ``prompt`` unread in its queue."""
+
+        return bool(
+            prompt in self._pending
+            and prompt.prompt_id
+            and prompt.turn_events is None
+            and not (prompt.absorbed or prompt.left_queue or prompt.handed_back)
+        )
+
     async def aclose(self) -> None:
         """Stop watching. The backend keeps what it queued; only the view ends."""
 
@@ -418,6 +505,11 @@ class SteeringQueue:
     def _failed(self, prompt: SteeredPrompt, event: ErrorEvent) -> None:
         if prompt.handed_back or prompt.absorbed:
             return
+        if event.code == WITHDRAWN_CODE and prompt.recalling:
+            # The recall whose request is out reports it, in order with the
+            # rest, whether or not that request's own answer gets through.
+            prompt.withdrawn = True
+            return
         if (
             event.code == QUEUE_OBSERVER_LOST
             and prompt.prompt_id
@@ -479,6 +571,10 @@ class SteeringQueue:
         # it withdrew both end up here, in either order.
         if not prompt.handed_back:
             self._mark_handed_back(prompt)
+            if self._recalling:
+                # The recall in flight returns it with the rest, in order.
+                self._recall_returned.append(prompt)
+                return
             self._restore_texts([prompt.message])
         # Not "Queued message ...": the runtime treats that prefix as its
         # count notice and clears it when the queue empties.

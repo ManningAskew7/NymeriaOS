@@ -1314,11 +1314,7 @@ class CLIApp:
         """
 
         chain = runtime.current_turn_task
-        stop = runtime._stop_task
-        if (chain is not None and not chain.done()) or (
-            # The stop is about to hand the queue back to the composer.
-            stop is not None and not stop.done()
-        ):
+        if (chain is not None and not chain.done()) or _returning_queue(runtime):
             return
         submission = runtime.next_queued_submission()
         if submission is not None:
@@ -1341,12 +1337,12 @@ class CLIApp:
                     attachments=current.attachments,
                     runtime=runtime,
                 )
-                stop_task = runtime._stop_task
-                if stop_task is not None and not stop_task.done():
+                if _returning_queue(runtime):
                     # A stop is in flight (backlog #16): the halted turn may
                     # end before the stop RPC resolves, and popping the queue
                     # here would auto-send an entry the stop is about to hand
                     # back to the composer. Leave the deque for the drain.
+                    # The same holds while a recall is taking the queue back.
                     break
                 current = runtime.next_queued_submission()
         finally:
@@ -1808,3 +1804,16 @@ class CLIApp:
 
         # escape: the copy can carry a file path, and a `[` in it is markup.
         self.state.console.print(f"[yellow]{escape(message)}[/yellow]")
+
+
+def _returning_queue(runtime: Any) -> bool:
+    """Whether a stop or a recall is about to hand the local queue back.
+
+    Until it has, nothing may send what waits there.
+    """
+
+    for name in ("_stop_task", "_recall_task"):
+        task = getattr(runtime, name, None)
+        if task is not None and not task.done():
+            return True
+    return False

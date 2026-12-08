@@ -1682,6 +1682,11 @@ class NymeriaAgent:
         from .agent_context_stats import get_context_stats as _get_context_stats
         return _get_context_stats(self, thread_id)
 
+    def _live_context_usage(self, thread_id: str, context_tokens: int) -> Dict[str, Any]:
+        """Occupancy as of one mid-turn model call (the ``context_usage`` event)."""
+        from .agent_context_stats import live_context_usage
+        return live_context_usage(self, thread_id, context_tokens)
+
     def _record_turn_usage(
         self,
         thread_id: str,
@@ -3769,6 +3774,9 @@ class NymeriaAgent:
                 stream_logger=logger,
                 llm_config=self._get_llm_config_for_thread(thread_id),
                 tool_timeout=getattr(self.settings, "tool_timeout", None),
+                context_usage_for=lambda tokens: self._live_context_usage(
+                    thread_id, tokens
+                ),
             )
 
             try:

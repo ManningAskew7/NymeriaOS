@@ -871,3 +871,54 @@ def test_withdrawing_a_queued_prompt_takes_it_out_of_the_agents_queue() -> None:
     assert left_for_a_turn == []
     # Whoever waits on the prompt is told, as over the REST route.
     assert prompt.error_code == "withdrawn"
+
+
+class FakeThreadLocks:
+    def __init__(self, held: set[str]) -> None:
+        self.held = held
+
+    def get_lock_info(self, thread_id: str) -> dict[str, Any] | None:
+        return {"holder": "chat"} if thread_id in self.held else None
+
+
+def test_a_stop_with_nothing_running_leaves_no_abort_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An abort raised on an idle thread would stand until its next turn."""
+    from nymeria.core import claude_code_delivery
+
+    monkeypatch.setattr(claude_code_delivery, "cancel_active_job", lambda _thread: None)
+    agent = FakeAgent()
+    agent._thread_locks = FakeThreadLocks({"busy-thread"})
+    client = InProcessAgentClient(agent)
+
+    idle = run(client.stop("idle-thread", user_id="alice"))
+    busy = run(client.stop("busy-thread", user_id="alice"))
+
+    assert idle["status"] == "idle"
+    assert idle["restored_prompts"] == []
+    assert busy["status"] == "stopping"
+    assert agent.abort_calls == ["busy-thread"]
+
+
+def test_a_stop_cancels_a_code_job_that_holds_no_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nymeria.core import claude_code_delivery
+
+    cancelled: list[str] = []
+
+    def cancel(thread_id: str) -> object:
+        cancelled.append(thread_id)
+        return object()
+
+    monkeypatch.setattr(claude_code_delivery, "cancel_active_job", cancel)
+    agent = FakeAgent()
+    agent._thread_locks = FakeThreadLocks(set())
+    client = InProcessAgentClient(agent)
+
+    result = run(client.stop("thread-a", user_id="alice"))
+
+    assert cancelled == ["thread-a"]
+    assert result["status"] == "stopping"
+    assert agent.abort_calls == []

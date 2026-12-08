@@ -39,6 +39,7 @@ SystemMessageKind: TypeAlias = Literal[
     "dispatch_notice",
     "iteration_limit",
     "turn_rewound",
+    "turn_stopped",
     "error",
     "tool_reload",
     "autonomous",

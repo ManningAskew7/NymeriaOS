@@ -307,22 +307,7 @@ def get_context_stats(host: ContextStatsHost, thread_id: str) -> Dict[str, Any]:
             )
 
     context_used = usage.context_tokens  # Last call's prompt_tokens = actual window usage
-
-    # Resolved auto-compact trigger (per-thread threshold overrides included)
-    # so clients can render "until compact" markers without re-deriving
-    # threshold semantics; None when auto-compaction is not active.
-    compact_trigger = None
-    if model_limit and host.settings.context_management == "auto_compact":
-        mode, pct, tokens = host._compaction._resolve_threshold_config(thread_id)
-        compact_trigger = host._compact_trigger_tokens(
-            model_limit,
-            pct,
-            mode=mode,
-            tokens=tokens,
-            output_reserve=compaction_output_reserve(
-                effective_model, getattr(llm_config, "max_tokens", None)
-            ),
-        )
+    compact_trigger = _resolved_compact_trigger(host, thread_id, llm_config, model_limit)
 
     return {
         "thread_id": thread_id,
@@ -346,7 +331,7 @@ def get_context_stats(host: ContextStatsHost, thread_id: str) -> Dict[str, Any]:
         ),
         "cumulative_tokens": usage.total_tokens,
         "context_limit": model_limit,
-        "usage_percentage": round(context_used / model_limit * 100, 1) if model_limit else 0,
+        "usage_percentage": _usage_percentage(context_used, model_limit),
         "compaction_count": usage.compaction_count,
         "compact_trigger_tokens": compact_trigger,
         "last_compaction": usage.last_compaction_at.isoformat() if usage.last_compaction_at else None,
@@ -354,4 +339,61 @@ def get_context_stats(host: ContextStatsHost, thread_id: str) -> Dict[str, Any]:
         "cost_usd_last": usage.last_cost_usd,
         "cost_usd_cumulative": round(usage.total_cost_usd, 6),
         "cost_unavailable": usage.cost_unavailable,
+    }
+
+
+def _usage_percentage(context_used: int, model_limit: int) -> float:
+    """Share of the model's context window in use, 0 when the window is unknown."""
+    return round(context_used / model_limit * 100, 1) if model_limit else 0
+
+
+def _resolved_compact_trigger(
+    host: ContextStatsHost, thread_id: str, llm_config: Any, model_limit: int
+) -> Optional[int]:
+    """The thread's auto-compact trigger in tokens; None when it is not active.
+
+    Resolved here (per-thread threshold overrides and the output reserve
+    included) so clients can render "until compact" markers without
+    re-deriving threshold semantics.
+    """
+    if not model_limit or host.settings.context_management != "auto_compact":
+        return None
+    mode, pct, tokens = host._compaction._resolve_threshold_config(thread_id)
+    return host._compact_trigger_tokens(
+        model_limit,
+        pct,
+        mode=mode,
+        tokens=tokens,
+        output_reserve=compaction_output_reserve(
+            llm_config.model, getattr(llm_config, "max_tokens", None)
+        ),
+    )
+
+
+def live_context_usage(
+    host: ContextStatsHost, thread_id: str, context_tokens: int
+) -> Dict[str, Any]:
+    """Context-window occupancy as of one model call, for a mid-turn update.
+
+    ``context_tokens`` is that call's provider-reported prompt size, the same
+    quantity ``record_turn_usage`` stores as occupancy when the turn ends.
+    The keys are a subset of ``get_context_stats`` with the same meaning, so
+    a client folds this into the stats it already holds and the figure does
+    not move when the end-of-turn stats replace it.
+
+    Display only. The tracker is neither read (mid-turn it still holds the
+    previous turn) nor written: compaction decides from its own readings, and
+    nothing here may change what it sees.
+    """
+    llm_config = host._get_llm_config_for_thread(thread_id)
+    model_limit = get_context_limit(llm_config.model)
+    return {
+        "total_tokens": context_tokens,
+        "context_limit": model_limit,
+        "usage_percentage": _usage_percentage(context_tokens, model_limit),
+        "compact_trigger_tokens": _resolved_compact_trigger(
+            host, thread_id, llm_config, model_limit
+        ),
+        "context_management": host.settings.context_management,
+        "model": llm_config.model,
     }

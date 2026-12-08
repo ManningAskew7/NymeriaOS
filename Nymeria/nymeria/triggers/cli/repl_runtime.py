@@ -102,6 +102,15 @@ def _turn_rewound_prompt(event: Any) -> str:
 
 
 _RICH_REPL_COMPOSER_MAX_HEIGHT = 6
+# How long the Escape KEY waits for a second key to make a chord (Escape
+# then Enter, Ctrl-X then Ctrl-E) before a bare-Escape binding fires: stop
+# the turn, cancel a form. prompt_toolkit's default is a full second, on top
+# of the half second its input layer already holds a lone ESC byte to rule
+# out an escape sequence. That first wait is left alone on purpose: the
+# terminal answers cursor-position requests with ESC sequences during every
+# turn, and a shorter wait would let one split by a slow link read as
+# Escape and stop the turn.
+_KEY_CHORD_TIMEOUT_SECONDS = 0.5
 # Cadence of the in-transcript elapsed timer on live (running) tool rows.
 _TOOL_ROW_TICK_SECONDS = 1.0
 # How often the Rich REPL re-probes a saved-but-unreachable backend so it can
@@ -173,6 +182,9 @@ class _RichReplRuntime:
         # In-flight stop request (backlog #11): repeat Ctrl-C presses while a
         # stop is pending must not schedule duplicate backend stop calls.
         self._stop_task: asyncio.Task[None] | None = None
+        # In-flight recall of the queue (Down in the composer): a repeat
+        # press while one is out must not start a second.
+        self._recall_task: asyncio.Task[None] | None = None
         self._slash_panel_filter_text = ""
         self._slash_panel_match_count = 0
         self._slash_panel_selected_index = 0
@@ -246,6 +258,9 @@ class _RichReplRuntime:
         - it carries attachments (the backend queue holds text only)
         - it leads with ``@``, which the backend may dispatch to ANOTHER thread
         - the client has no backend queue, or a stop is winding the turn down
+        - the queue is being taken back to the composer (``_recall_queued``):
+          what waits locally is part of that, and what is typed meanwhile
+          goes on once it is done
         """
 
         if self._pending_submissions:
@@ -256,6 +271,7 @@ class _RichReplRuntime:
         message = str(getattr(submission, "message", "") or "")
         if (
             not self._busy
+            or _pending(self._recall_task)
             or self.steering.unanswered
             or getattr(submission, "attachments", None)
             or message.lstrip().startswith("@")
@@ -303,20 +319,44 @@ class _RichReplRuntime:
         return submission
 
     def drain_pending_submissions(self) -> list[str]:
-        """Pop every queued submission and return its message text (FIFO).
+        """Pop every queued submission and return its text as typed (FIFO).
 
-        The stop path (backlog #16) hands queued messages back to the user
-        instead of letting the halted turn's submission chain auto-send
-        them when it drains the queue.
+        The stop path (backlog #16) and the recall key hand queued messages
+        back to the user instead of letting the turn's submission chain
+        auto-send them when it drains the queue. The typed text is what
+        goes back, not the parsed message: parsing strips ``@file`` tokens
+        into attachments, and a message returned without them would be
+        resent without its files.
         """
-        drained = [
-            str(getattr(submission, "message", "") or "")
-            for submission in self._pending_submissions
-        ]
+        drained = [_typed_text(submission) for submission in self._pending_submissions]
         self._pending_submissions.clear()
         self.clear_queued_notice_if_idle()
         self.invalidate()
         return drained
+
+    def take_pending_submissions(self, submissions: list[Any]) -> list[str]:
+        """Take these submissions out of the local queue; their typed texts."""
+
+        taken = [
+            submission
+            for submission in submissions
+            if any(submission is queued for queued in self._pending_submissions)
+        ]
+        self._pending_submissions = deque(
+            queued
+            for queued in self._pending_submissions
+            if not any(queued is submission for submission in taken)
+        )
+        self.clear_queued_notice_if_idle()
+        self.invalidate()
+        return [_typed_text(submission) for submission in taken]
+
+    def clear_status_notice(self, message: str) -> None:
+        """Drop the status notice if it still reads ``message``."""
+
+        if self._status_notice is not None and self._status_notice.message == message:
+            self._status_notice = None
+            self.invalidate()
 
     def restore_texts_to_composer(self, texts: list[str]) -> int:
         """Append restored prompt texts to the composer, `---` separated.
@@ -1742,6 +1782,7 @@ class _RichReplPromptToolkitShell:
             on_submit=self._handle_submission,
             on_error=self._handle_composer_error,
             on_stop=self._request_stop,
+            on_recall=self._request_recall,
             is_busy=lambda: self.runtime.busy,
             queued_count=lambda: self.runtime.queued_count,
             slash_panel_is_active=self.runtime.slash_panel_selectable,
@@ -1916,6 +1957,8 @@ class _RichReplPromptToolkitShell:
             before_render=_before_render,
             after_render=_after_render,
         )
+        # A bare Escape answers after the chord wait (see the constant).
+        app.timeoutlen = _KEY_CHORD_TIMEOUT_SECONDS
         self.composer_controller = controller
         self.application = app
         self.runtime.bind_application(app, controller)
@@ -1994,6 +2037,14 @@ class _RichReplPromptToolkitShell:
     async def _handle_submission_async(self, submission: Any) -> None:
         message = str(getattr(submission, "message", "") or "").strip()
         if not message:
+            return
+        if message.split(None, 1)[0].lower() == "/stop":
+            # The stop Ctrl-C and Escape request. Forwarded to the backend
+            # as a command it would stop the turn behind this terminal's
+            # back: what waits here would be sent the moment the turn ended.
+            # Trailing words never block a stop (the backend command takes
+            # none either).
+            self._request_stop()
             return
         if message.startswith("/"):
             if _is_chat_stream_command(self.cli_app.registry, message):
@@ -2083,7 +2134,7 @@ class _RichReplPromptToolkitShell:
                 for prompt in (result.get("restored_prompts") or [])
                 if isinstance(prompt, dict)
             ]
-            if isinstance(result, dict)
+            if isinstance(result, Mapping)
             else []
         )
         controller = self.runtime.composer_controller
@@ -2093,15 +2144,116 @@ class _RichReplPromptToolkitShell:
             # the texts to; otherwise leave them queued rather than lose them.
             restored.extend(self.runtime.drain_pending_submissions())
         count = self.runtime.restore_texts_to_composer(restored)
+        # Terminal copy: never leave the in-progress "Stopping..." as the
+        # resting state of the status bar.
+        level = "info"
+        if not isinstance(result, Mapping):
+            outcome = "Could not reach the backend to stop the turn"
+            level = "warning"
+        elif result.get("status") == "idle":
+            outcome = "Nothing is running on this thread"
+        else:
+            outcome = "Stop requested"
         if count:
             plural = "s" if count != 1 else ""
             self.runtime.set_status_notice(
-                f"Stop requested; {count} queued message{plural} returned to the composer."
+                f"{outcome}; {count} queued message{plural} returned to the composer.",
+                level=level,
             )
         else:
-            # Terminal copy: never leave the in-progress "Stopping..." as the
-            # resting state of the status bar.
-            self.runtime.set_status_notice("Stop requested.")
+            self.runtime.set_status_notice(f"{outcome}.", level=level)
+
+    def _request_recall(self) -> bool:
+        """Down in the composer: take everything queued back (see input.py)."""
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        recall_task = self.runtime._recall_task
+        if recall_task is not None and not recall_task.done():
+            return True
+        self.runtime._recall_task = loop.create_task(
+            self._recall_queued(),
+            name="NymeriaCLIRichRecallQueued",
+        )
+        return True
+
+    async def _recall_queued(self) -> None:
+        """Return every message still waiting to the composer, oldest first.
+
+        Messages already handed to the backend are older than the ones that
+        wait here, so they come first, and taking them back needs a round
+        trip (longer when one has no receipt yet). The local ones stay
+        queued, and listed, until that is done: the submission chain holds
+        off while this task is pending, so the turn ending meanwhile cannot
+        send them. A message submitted after the key press is not part of
+        the recall and goes on once it has settled.
+        """
+
+        runtime = self.runtime
+        controller = runtime.composer_controller
+        if getattr(getattr(controller, "text_area", None), "buffer", None) is None:
+            return  # nowhere to put the texts: leave them queued
+        if _pending(runtime._stop_task):
+            return  # the stop is already handing the whole queue back
+        waiting_here = list(runtime._pending_submissions)
+        runtime.set_status_notice("Taking queued messages back...")
+        steered, unreachable = await runtime.steering.recall()
+        # A stop that began meanwhile returns the local queue itself, after
+        # what the backend held.
+        local = (
+            []
+            if _pending(runtime._stop_task)
+            else runtime.take_pending_submissions(waiting_here)
+        )
+        count = runtime.restore_texts_to_composer([*steered, *local])
+        plural = "s" if count != 1 else ""
+        if unreachable:
+            kept = "it is" if unreachable == 1 else "they are"
+            subject = (
+                "a queued message"
+                if unreachable == 1
+                else f"{unreachable} queued messages"
+            )
+            returned = (
+                f"{count} queued message{plural} returned to the composer. "
+                if count
+                else ""
+            )
+            runtime.set_status_notice(
+                f"{returned}Could not reach the backend to take {subject} back; "
+                f"{kept} still queued.",
+                level="warning",
+            )
+        elif count:
+            runtime.set_status_notice(
+                f"{count} queued message{plural} returned to the composer."
+            )
+        elif runtime.queued_count:
+            runtime.set_status_notice(
+                "The running turn has already taken what was queued."
+            )
+        else:
+            runtime.clear_status_notice("Taking queued messages back...")
+        # Whatever was submitted during the recall: send it on, or start it
+        # if the turn ended while the chain was holding off.
+        runtime._recall_task = None
+        runtime._on_steering_change()
+        if not runtime.busy:
+            self.cli_app._send_what_waited_locally(self.renderer, runtime=runtime)
+
+
+def _pending(task: asyncio.Task[Any] | None) -> bool:
+    return task is not None and not task.done()
+
+
+def _typed_text(submission: Any) -> str:
+    """A queued submission's text as the user typed it, ``@file`` tokens included."""
+
+    return str(getattr(submission, "raw_text", "") or "").strip() or str(
+        getattr(submission, "message", "") or ""
+    )
 
 
 def _repl_prompt_style(

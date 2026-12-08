@@ -776,7 +776,16 @@ def context_usage_label(
     *,
     compact_settings: Any | None = None,
 ) -> str:
-    """Return compact context usage with graphical bar when stats are available."""
+    """Return compact context usage with graphical bar when stats are available.
+
+    Two different fractions matter and both are shown when they differ. With
+    an auto-compact trigger below the model's window, the bar, its right-hand
+    cap and the first percentage all measure the way to COMPACTION (a full
+    bar means it is about to fire), and a second percentage, labelled with
+    the window's size, gives the share of the MODEL'S window in use. Without
+    such a trigger the window is the only limit: one bar, one percentage.
+    The window share comes last so a narrow terminal truncates it first.
+    """
 
     usage = select_context_usage(state)
     percent = usage.get("percent_used")
@@ -800,7 +809,14 @@ def context_usage_label(
             trigger = compact_trigger_display_tokens(compact_settings, limit)
         bar = _ctx_bar(percent, compact_threshold=_trigger_fraction(trigger, limit))
         cap = _bar_cap_label(limit, trigger)
-        return f"ctx {_fmt_tokens(used)}/{cap} [{bar}] {percent:.0f}%"
+        head = f"ctx {_fmt_tokens(used)}/{cap} [{bar}]"
+        if trigger is not None and _trigger_fraction(trigger, limit) is not None:
+            to_compact = min(100.0, max(0.0, used / trigger * 100))
+            return (
+                f"{head} {to_compact:.0f}% to compact, "
+                f"{percent:.0f}% of {_fmt_tokens(limit)}"
+            )
+        return f"{head} {percent:.0f}%"
 
     if isinstance(percent, (int, float)):
         bar = _ctx_bar(

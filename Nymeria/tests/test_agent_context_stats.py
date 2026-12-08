@@ -839,3 +839,92 @@ def test_get_context_stats_runs_against_typed_host(monkeypatch: pytest.MonkeyPat
     assert stats["model"] == "gpt-4o"
     assert stats["total_tokens"] == 2_500
     assert stats["usage_percentage"] == 2.5
+
+
+# ----- live_context_usage (mid-turn, one model call) --------------------------
+
+
+def test_live_usage_describes_one_call_in_the_end_of_turn_keys(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import nymeria.core.agent_context_stats as acs
+
+    monkeypatch.setattr(acs, "get_context_limit", lambda _model: 1_000_000)
+    agent = _fake_agent(model="model-a", threshold_config=("tokens", 0.8, 400_000))
+
+    assert acs.live_context_usage(cast(Any, agent), "t1", 181_234) == {
+        "total_tokens": 181_234,
+        "context_limit": 1_000_000,
+        "usage_percentage": 18.1,
+        "compact_trigger_tokens": 400_000,
+        "context_management": "auto_compact",
+        "model": "model-a",
+    }
+
+
+@pytest.mark.parametrize(
+    ("context_management", "threshold_config", "output_reserve"),
+    [
+        ("auto_compact", ("tokens", 0.8, 95_000), 16_000),
+        ("auto_compact", ("percentage", 0.5, 0), None),
+        ("none", ("tokens", 0.8, 200_000), None),
+    ],
+)
+def test_live_usage_agrees_with_the_end_of_turn_stats(
+    monkeypatch: pytest.MonkeyPatch,
+    context_management: str,
+    threshold_config: tuple[str, float, int],
+    output_reserve: int | None,
+):
+    """The bar must not jump when ``done`` replaces the last live figure."""
+    import nymeria.core.agent_context_stats as acs
+
+    monkeypatch.setattr(acs, "get_context_limit", lambda _model: 100_000)
+    agent = _fake_agent(
+        usage=_fake_usage(last_input=42_000),
+        context_management=context_management,
+        threshold_config=threshold_config,
+        output_reserve=output_reserve,
+    )
+
+    live = acs.live_context_usage(cast(Any, agent), "t1", 42_000)
+    final = get_context_stats(cast(Any, agent), "t1")
+
+    assert live == {key: final[key] for key in live}
+    assert (live["compact_trigger_tokens"] is None) is (context_management == "none")
+
+
+def test_live_usage_with_an_unknown_window_claims_no_percentage(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import nymeria.core.agent_context_stats as acs
+
+    monkeypatch.setattr(acs, "get_context_limit", lambda _model: 0)
+    agent = _fake_agent()
+
+    live = acs.live_context_usage(cast(Any, agent), "t1", 5_000)
+
+    assert (live["total_tokens"], live["context_limit"]) == (5_000, 0)
+    assert live["usage_percentage"] == 0
+    assert live["compact_trigger_tokens"] is None
+
+
+def test_live_usage_reads_nothing_from_the_tracker_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Mid-turn the tracker still holds the previous turn: it is not consulted,
+    and what compaction decides from is left exactly as it was."""
+    import nymeria.core.agent_context_stats as acs
+
+    monkeypatch.setattr(acs, "get_context_limit", lambda _model: 100_000)
+    agent = _fake_agent()
+
+    def _untouchable(*_args, **_kwargs):
+        raise AssertionError("the tracker must not be touched mid-turn")
+
+    agent._token_tracker = SimpleNamespace(
+        get_usage=_untouchable, record_turn=_untouchable, seed_rehydrated=_untouchable
+    )
+    agent._rehydrate_token_usage = _untouchable
+
+    assert acs.live_context_usage(cast(Any, agent), "t1", 30_000)["total_tokens"] == 30_000

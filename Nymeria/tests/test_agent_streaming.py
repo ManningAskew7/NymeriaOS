@@ -1244,3 +1244,135 @@ def test_llm_call_started_prefers_live_instance_model_name():
     assert chunks == [
         {"type": "llm_call_started", "model": "primary-live", "reasoning": False}
     ]
+
+
+# --------------------------------------------------------------------------
+# Live context usage: one ``context_usage`` event per model call
+# --------------------------------------------------------------------------
+
+
+def _model_end(input_tokens, *, node="agent", content="", run_id="model-1"):
+    usage = (
+        {
+            "input_tokens": input_tokens,
+            "output_tokens": 7,
+            "total_tokens": input_tokens + 7,
+        }
+        if input_tokens
+        else None
+    )
+    return {
+        "event": "on_chat_model_end",
+        "run_id": run_id,
+        "metadata": {"langgraph_node": node},
+        "data": {"output": AIMessage(content=content, usage_metadata=usage)},
+    }
+
+
+def _stream_with_usage_lookup(events, lookup):
+    processor = GraphStreamProcessor(
+        thread_id="thread-a",
+        config={"configurable": {"thread_id": "thread-a"}},
+        abort_event=threading.Event(),
+        is_self_invoke=False,
+        response_parts=[],
+        clean_tool_result=lambda result: result,
+        tool_result_extra_events=lambda *args: [],
+        llm_config=LLMConfig(provider="custom", model="primary"),
+        context_usage_for=lookup,
+    )
+
+    async def collect():
+        return [
+            chunk
+            async for chunk in processor.drive(
+                _FakeGraph(events), {"messages": ["input"]}
+            )
+        ]
+
+    return asyncio.run(collect())
+
+
+def _usage_lookup(tokens):
+    return {"total_tokens": tokens, "context_limit": 1000}
+
+
+def test_each_model_call_reports_the_context_it_was_sent():
+    """A long turn makes many model calls; clients follow the window live."""
+    chunks = _stream_with_usage_lookup(
+        [
+            {"event": "on_chat_model_start", "run_id": "model-1"},
+            _model_end(100),
+            {"event": "on_chat_model_start", "run_id": "model-2"},
+            _model_end(250, run_id="model-2"),
+        ],
+        _usage_lookup,
+    )
+
+    assert [c for c in chunks if c["type"] == "context_usage"] == [
+        {"type": "context_usage", "total_tokens": 100, "context_limit": 1000},
+        {"type": "context_usage", "total_tokens": 250, "context_limit": 1000},
+    ]
+    # Each follows the call it measures.
+    assert [c["type"] for c in chunks] == [
+        "llm_call_started",
+        "context_usage",
+        "llm_call_started",
+        "context_usage",
+    ]
+
+
+def test_a_model_call_that_reported_no_usage_says_nothing_about_the_context():
+    chunks = _stream_with_usage_lookup([_model_end(0, content="hi")], _usage_lookup)
+
+    assert [c["type"] for c in chunks] == ["response"]
+
+
+def test_a_model_call_made_inside_a_tool_is_not_the_threads_context():
+    """Its prompt is the tool's own, not this thread's window."""
+    chunks = _stream_with_usage_lookup([_model_end(9000, node="tools")], _usage_lookup)
+
+    assert [c for c in chunks if c["type"] == "context_usage"] == []
+
+
+def test_a_usage_lookup_that_fails_never_breaks_the_reply():
+    def broken(_tokens):
+        raise RuntimeError("no config for this thread")
+
+    chunks = _stream_with_usage_lookup([_model_end(100, content="hi")], broken)
+
+    assert chunks == [{"type": "response", "content": "hi"}]
+
+
+def test_context_usage_is_mirrored_to_autonomous_watchers():
+    """Autonomous turns reach the CLI and bots over the event bus only."""
+    from nymeria.core.event_bus import agent_stream_chunk_to_autonomous_event_data
+
+    chunk = {"type": "context_usage", "total_tokens": 100, "context_limit": 1000}
+
+    assert agent_stream_chunk_to_autonomous_event_data(chunk) == (
+        "context_usage",
+        {"total_tokens": 100, "context_limit": 1000},
+    )
+
+
+def test_a_call_whose_text_streamed_still_reports_its_context():
+    """Streamed text takes the early return in the model-end handler."""
+    chunks = _stream_with_usage_lookup(
+        [
+            {"event": "on_chat_model_start", "run_id": "model-1"},
+            {
+                "event": "on_chat_model_stream",
+                "run_id": "model-1",
+                "data": {"chunk": SimpleNamespace(content="Hello", tool_call_chunks=[])},
+            },
+            _model_end(100, content="Hello"),
+        ],
+        _usage_lookup,
+    )
+
+    assert [c["type"] for c in chunks] == [
+        "llm_call_started",
+        "response",
+        "context_usage",
+    ]

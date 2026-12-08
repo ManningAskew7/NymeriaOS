@@ -264,6 +264,7 @@ class ComposerController:
         on_submit: SubmitHandler | None = None,
         on_error: ErrorHandler | None = None,
         on_stop: StopHandler | None = None,
+        on_recall: StopHandler | None = None,
         is_busy: StateGetter | None = None,
         queued_count: CountGetter | None = None,
         slash_panel_is_active: StateGetter | None = None,
@@ -290,6 +291,7 @@ class ComposerController:
         self.on_submit = on_submit
         self.on_error = on_error
         self.on_stop = on_stop
+        self.on_recall = on_recall
         self.is_busy = is_busy or (lambda: False)
         self.queued_count = queued_count or (lambda: 0)
         self.slash_panel_is_active = slash_panel_is_active or (lambda: False)
@@ -449,6 +451,55 @@ class ComposerController:
             return self.on_stop() is not False
         buffer.reset()
         return True
+
+    def escape_stop_enabled(self) -> bool:
+        """Whether a bare Escape stops the running turn, as Ctrl-C does.
+
+        Only while a turn runs and nothing else has a use for the key: an
+        open form cancels on it, and with the slash panel or a completion
+        menu up it reads as "dismiss this", not "stop the turn".
+        """
+
+        if self.on_stop is None or not self.is_busy():
+            return False
+        if self.form_active() or self._drafting_slash_command():
+            return False
+        return self.text_area.buffer.complete_state is None
+
+    def _drafting_slash_command(self) -> bool:
+        """The slash panel is up: a match is selectable, or the draft is a command.
+
+        ``slash_panel_is_active`` is true only while a command matches; the
+        panel also shows for a draft that matches none.
+        """
+
+        return self.slash_panel_is_active() or self.text_area.buffer.text.startswith("/")
+
+    def recall_enabled(self) -> bool:
+        """Whether Down takes the queued messages back to the composer.
+
+        Only when Down has no other job: something is queued, no form, slash
+        panel or completion menu is using the key, the caret is on the
+        draft's last line (above it, Down moves the caret), and the buffer
+        is on its newest history entry (mid-history, Down walks forward).
+        """
+
+        if self.on_recall is None or self.queued_count() <= 0:
+            return False
+        if self.form_active() or self._drafting_slash_command():
+            return False
+        buffer = self.text_area.buffer
+        if buffer.complete_state is not None:
+            return False
+        document = buffer.document
+        if document.cursor_position_row < document.line_count - 1:
+            return False
+        return _on_newest_history_entry(buffer)
+
+    def recall_queued(self) -> bool:
+        if not self.recall_enabled() or self.on_recall is None:
+            return False
+        return self.on_recall() is not False
 
     def open_external_editor(self, buffer: "Buffer") -> None:
         buffer.open_in_editor(validate_and_handle=False)
@@ -659,6 +710,16 @@ class ComposerController:
         def _form_caret_down(event):
             event.current_buffer.cursor_down(count=event.arg)
 
+        # With messages queued behind the running turn, Down hands them all
+        # back to the composer. See recall_enabled for when the key is free.
+        @bindings.add(
+            "down",
+            eager=True,
+            filter=Condition(self.recall_enabled),
+        )
+        def _recall_queued(event):
+            self.recall_queued()
+
         @bindings.add(
             "left",
             eager=True,
@@ -714,7 +775,22 @@ class ComposerController:
             filter=Condition(self.form_cancel_enabled),
         )
         def _form_cancel_escape(event):
-            self.cancel_form()
+            if _is_lone_escape(event):
+                self.cancel_form()
+
+        # A bare Escape stops the running turn. Non-eager for the same reason
+        # as the form cancel above, and so Alt+Enter (Escape, Enter) still
+        # inserts its newline; the price is the terminal's escape timeout
+        # before it fires (see the shell's key timeouts). Ctrl-C is the
+        # immediate alternative.
+        @bindings.add(
+            "escape",
+            eager=False,
+            filter=Condition(self.escape_stop_enabled),
+        )
+        def _stop_on_escape(event):
+            if _is_lone_escape(event) and self.on_stop is not None:
+                self.on_stop()
 
         @bindings.add(
             "c-g",
@@ -777,6 +853,7 @@ def create_rich_repl_composer(
     on_submit: SubmitHandler | None = None,
     on_error: ErrorHandler | None = None,
     on_stop: StopHandler | None = None,
+    on_recall: StopHandler | None = None,
     is_busy: StateGetter | None = None,
     queued_count: CountGetter | None = None,
     slash_panel_is_active: StateGetter | None = None,
@@ -803,6 +880,7 @@ def create_rich_repl_composer(
         on_submit=on_submit,
         on_error=on_error,
         on_stop=on_stop,
+        on_recall=on_recall,
         is_busy=is_busy,
         queued_count=queued_count,
         slash_panel_is_active=slash_panel_is_active,
@@ -838,6 +916,38 @@ def get_prompt(
     return HTML(
         f"<style fg='{color}' bg=''><b>›</b></style> "
     )
+
+
+def _is_lone_escape(event: Any) -> bool:
+    """Whether a bare-Escape binding fired for Escape pressed on its own.
+
+    When a key sequence matches no binding, prompt_toolkit runs the handler
+    of its longest bound prefix. Alt+key reaches it as Escape then the key,
+    so for every Alt chord nobody binds (Alt+Down, Alt+x, ...) that prefix is
+    Escape, and a bare-Escape binding would act on a key the user never
+    pressed alone. In that fallback the rest of the sequence is still in the
+    processor's buffer; for a lone Escape it is not.
+    """
+
+    processor = getattr(event, "key_processor", None)
+    pending = getattr(processor, "key_buffer", None)
+    sequence = getattr(event, "key_sequence", None)
+    if pending is None or sequence is None:
+        return True
+    return len(pending) <= len(sequence)
+
+
+def _on_newest_history_entry(buffer: "Buffer") -> bool:
+    """Whether ``buffer`` shows its newest line, not an older history entry.
+
+    prompt_toolkit keeps the lines being browsed in ``_working_lines`` with
+    the draft last, and exposes no public count of them.
+    """
+
+    lines = getattr(buffer, "_working_lines", None)
+    if lines is None:
+        return True
+    return buffer.working_index >= len(lines) - 1
 
 
 def sanitize_composer_text(text: str) -> str:

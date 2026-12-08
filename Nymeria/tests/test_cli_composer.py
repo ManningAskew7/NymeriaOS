@@ -1312,3 +1312,309 @@ def test_a_known_secret_root_is_recognised_without_the_servers_catalog() -> None
 
     assert registry.may_carry_secret(f"/auth set K7Q2 {_TYPED_SECRET}") is True
     assert registry.may_carry_secret("/tools list core") is False
+
+
+# --------------------------------------------------------------------------
+# Down takes queued messages back; Escape stops the running turn
+# --------------------------------------------------------------------------
+
+
+def _winning_handler(controller: ComposerController, key: object) -> str | None:
+    """The handler prompt_toolkit would run for ``key`` (last live match)."""
+
+    from prompt_toolkit.key_binding import merge_key_bindings
+    from prompt_toolkit.key_binding.defaults import load_key_bindings
+
+    merged = merge_key_bindings([load_key_bindings(), controller.key_bindings])
+    keys = key if isinstance(key, tuple) else (key,)
+    live = [b for b in merged.get_bindings_for_keys(keys) if b.filter()]
+    return live[-1].handler.__name__ if live else None
+
+
+def test_down_takes_queued_messages_back_only_when_it_has_no_other_job() -> None:
+    from prompt_toolkit.keys import Keys
+
+    recalls: list[bool] = []
+    state = {"queued": 1, "form": False, "slash": False}
+    controller = ComposerController(
+        on_recall=lambda: recalls.append(True),
+        queued_count=lambda: state["queued"],
+        form_is_active=lambda: state["form"],
+        form_has_navigable_list=lambda: state["form"],
+        on_form_move=lambda _delta: None,
+        slash_panel_is_active=lambda: state["slash"],
+        on_slash_panel_move=lambda _delta: None,
+    )
+    buffer = controller.text_area.buffer
+
+    assert _winning_handler(controller, Keys.Down) == "_recall_queued"
+    handlers = {b.handler.__name__: b.handler for b in controller.key_bindings.bindings}
+    handlers["_recall_queued"](SimpleNamespace(current_buffer=buffer, arg=1))
+    assert recalls == [True]
+
+    # Nothing queued: Down is the editor's (history, caret) again.
+    state["queued"] = 0
+    assert _winning_handler(controller, Keys.Down) is None
+    state["queued"] = 1
+
+    # A multi-line draft: Down moves the caret until it is on the last line.
+    buffer.text = "line one\nline two"
+    buffer.cursor_position = 3
+    assert _winning_handler(controller, Keys.Down) is None
+    buffer.cursor_position = len(buffer.text)
+    assert _winning_handler(controller, Keys.Down) == "_recall_queued"
+
+    # The slash panel and an open form keep the key.
+    state["slash"] = True
+    assert _winning_handler(controller, Keys.Down) == "_slash_panel_down"
+    state["slash"] = False
+    state["form"] = True
+    assert _winning_handler(controller, Keys.Down) == "_form_down"
+
+
+def test_down_walks_history_forward_before_it_takes_queued_messages_back(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> None:
+        controller = ComposerController(
+            history_path=tmp_path / "history",
+            on_recall=lambda: None,
+            queued_count=lambda: 1,
+        )
+        buffer = controller.text_area.buffer
+        buffer.text = "an earlier prompt"
+        buffer.append_to_history()
+        buffer.reset()
+        buffer.load_history_if_not_yet_loaded()
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+            if len(buffer._working_lines) > 1:
+                break
+
+        buffer.history_backward()
+        assert buffer.text == "an earlier prompt"
+        # Mid-history, Down has somewhere to go: back to the newest entry.
+        assert controller.recall_enabled() is False
+
+        buffer.history_forward()
+        assert buffer.text == ""
+        assert controller.recall_enabled() is True
+
+    run(exercise())
+
+
+def test_escape_stops_a_running_turn_only_when_nothing_else_wants_the_key() -> None:
+    from prompt_toolkit.keys import Keys
+
+    stops: list[bool] = []
+    cancels: list[bool] = []
+    state = {"busy": True, "form": False, "slash": False}
+    controller = ComposerController(
+        on_stop=lambda: stops.append(True),
+        is_busy=lambda: state["busy"],
+        form_is_active=lambda: state["form"],
+        on_form_cancel=lambda: cancels.append(True),
+        slash_panel_is_active=lambda: state["slash"],
+        on_slash_panel_move=lambda _delta: None,
+    )
+    buffer = controller.text_area.buffer
+    buffer.text = "draft while busy"
+    bindings = {b.handler.__name__: b for b in controller.key_bindings.bindings}
+
+    assert _winning_handler(controller, Keys.Escape) == "_stop_on_escape"
+    bindings["_stop_on_escape"].handler(SimpleNamespace(current_buffer=buffer))
+    assert stops == [True]
+    assert buffer.text == "draft while busy"
+
+    # Not eager: Alt+Enter arrives as Escape then Enter and must still match.
+    assert bindings["_stop_on_escape"].eager() is False
+    assert (
+        _winning_handler(controller, (Keys.Escape, Keys.Enter))
+        == "_modified_enter_newline"
+    )
+
+    # Idle: nothing to stop.
+    state["busy"] = False
+    assert _winning_handler(controller, Keys.Escape) is None
+    state["busy"] = True
+
+    # The slash panel is open: Escape is not a stop there.
+    state["slash"] = True
+    assert _winning_handler(controller, Keys.Escape) is None
+    state["slash"] = False
+
+    # A form owns Escape while it is open, busy or not.
+    state["form"] = True
+    assert _winning_handler(controller, Keys.Escape) == "_form_cancel_escape"
+    bindings["_form_cancel_escape"].handler(SimpleNamespace(current_buffer=buffer))
+    assert cancels == [True]
+    assert stops == [True]
+
+
+def _open_completion_menu(controller: ComposerController) -> None:
+    from prompt_toolkit.buffer import CompletionState
+    from prompt_toolkit.completion import Completion
+
+    buffer = controller.text_area.buffer
+    buffer.complete_state = CompletionState(
+        original_document=buffer.document, completions=[Completion("notes.txt")]
+    )
+
+
+def test_a_completion_menu_or_a_command_draft_keeps_down_and_escape() -> None:
+    """Both keys already mean something there: move in the menu, dismiss it."""
+    from prompt_toolkit.keys import Keys
+
+    controller = ComposerController(
+        on_stop=lambda: None,
+        on_recall=lambda: None,
+        is_busy=lambda: True,
+        queued_count=lambda: 2,
+        # No command matches the draft: the panel shows, nothing is selectable.
+        slash_panel_is_active=lambda: False,
+    )
+    buffer = controller.text_area.buffer
+
+    buffer.text = "see @no"
+    buffer.cursor_position = len(buffer.text)
+    assert _winning_handler(controller, Keys.Down) == "_recall_queued"
+    assert _winning_handler(controller, Keys.Escape) == "_stop_on_escape"
+    _open_completion_menu(controller)
+    assert _winning_handler(controller, Keys.Down) != "_recall_queued"
+    assert _winning_handler(controller, Keys.Escape) is None
+    buffer.complete_state = None
+
+    buffer.text = "/nosuchcommand"
+    buffer.cursor_position = len(buffer.text)
+    assert _winning_handler(controller, Keys.Down) is None
+    assert _winning_handler(controller, Keys.Escape) is None
+
+    # A slash later in the draft is ordinary text.
+    buffer.text = "compare a/b"
+    buffer.cursor_position = len(buffer.text)
+    assert _winning_handler(controller, Keys.Down) == "_recall_queued"
+    assert _winning_handler(controller, Keys.Escape) == "_stop_on_escape"
+
+
+def _press(controller: ComposerController, *keys: object) -> None:
+    """Run ``keys`` through a real prompt_toolkit key processor.
+
+    Whether a bare-Escape binding fires for Escape alone or as the fallback
+    for an unbound Alt chord is decided inside the processor, so only the
+    real one can tell the two apart. The escape timeout is shortened so the
+    lone key flushes at once.
+    """
+    from prompt_toolkit.application import Application
+    from prompt_toolkit.application.current import set_app
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.key_binding.key_processor import KeyPress
+    from prompt_toolkit.layout import Layout
+    from prompt_toolkit.output import DummyOutput
+
+    async def exercise() -> None:
+        with create_pipe_input() as pipe:
+            app = Application(
+                layout=Layout(controller.text_area),
+                key_bindings=controller.key_bindings,
+                input=pipe,
+                output=DummyOutput(),
+            )
+            app.timeoutlen = 0.01
+            with set_app(app):
+                app.key_processor.feed_multiple(
+                    [KeyPress(key, "") for key in keys]  # type: ignore[arg-type]
+                )
+                app.key_processor.process_keys()
+                await asyncio.sleep(0.15)
+
+    run(exercise())
+
+
+def test_escape_pressed_alone_stops_the_turn_and_an_alt_chord_does_not() -> None:
+    """Alt+key reaches the terminal as Escape then the key. A chord nobody
+    binds falls back to the bare-Escape binding, which must not take it for
+    the user pressing Escape."""
+    from prompt_toolkit.keys import Keys
+
+    stops: list[bool] = []
+    recalls: list[bool] = []
+    controller = ComposerController(
+        on_stop=lambda: stops.append(True),
+        on_recall=lambda: recalls.append(True),
+        is_busy=lambda: True,
+        queued_count=lambda: 2,
+    )
+
+    _press(controller, Keys.Escape, Keys.Left)  # Alt+Left: bound nowhere
+    _press(controller, Keys.Escape, Keys.F5)
+    assert stops == []
+
+    _press(controller, Keys.Escape, Keys.ControlM)  # Alt+Enter
+    assert stops == []
+    assert controller.text_area.buffer.text == "\n"
+
+    _press(controller, Keys.Escape)
+    assert stops == [True]
+    assert recalls == []
+
+
+def test_an_alt_chord_does_not_cancel_an_open_form() -> None:
+    from prompt_toolkit.keys import Keys
+
+    cancels: list[bool] = []
+    controller = ComposerController(
+        form_is_active=lambda: True,
+        on_form_cancel=lambda: cancels.append(True),
+    )
+
+    _press(controller, Keys.Escape, Keys.F5)
+    assert cancels == []
+
+    _press(controller, Keys.Escape)
+    assert cancels == [True]
+
+
+def test_down_and_escape_are_wired_into_the_built_repl(tmp_path: Path) -> None:
+    """The keys reach the shell through the application it builds: Down
+    returns a waiting message, and a lone Escape is answered within a second
+    (the terminal's escape timeout plus the chord timeout)."""
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.application.current import set_app
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.key_binding.key_processor import KeyPress
+    from prompt_toolkit.keys import Keys
+    from prompt_toolkit.output import DummyOutput
+
+    capabilities = FakeTerminalCapabilities(width=100)
+    cli_app = CLIApp(None, thread_id="thread-1")
+    renderer = RichReplRenderer(capabilities=capabilities, width=100)
+    runtime = _RichReplRuntime(app=cli_app, renderer=renderer, capabilities=capabilities)
+    shell = _RichReplPromptToolkitShell(
+        cli_app=cli_app,
+        runtime=runtime,
+        renderer=renderer,
+        capabilities=capabilities,
+        history_path=tmp_path / "cli_history",
+    )
+
+    async def exercise() -> float:
+        with create_pipe_input() as pipe, create_app_session(
+            input=pipe, output=DummyOutput()
+        ):
+            app = shell.build_application()
+            runtime.queue_submission(
+                SimpleNamespace(message="later", raw_text="later", attachments=())
+            )
+            with set_app(app):
+                app.key_processor.feed(KeyPress(Keys.Down, ""))
+                app.key_processor.process_keys()
+                await asyncio.sleep(0.05)
+            return app.ttimeoutlen + (app.timeoutlen or 0.0)
+
+    escape_wait = run(exercise())
+
+    assert shell.composer_controller is not None
+    assert shell.composer_controller.text_area.buffer.text == "later"
+    assert runtime.queued_count == 0
+    assert shell.composer_controller.on_stop == shell._request_stop
+    assert escape_wait <= 1.0

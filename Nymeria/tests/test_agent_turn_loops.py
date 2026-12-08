@@ -1767,3 +1767,76 @@ def test_a_safety_halt_is_not_reported_as_a_stranded_turn(path, caplog):
     finally:
         reset_pending_queue_for_tests()
     assert "never saw" not in caplog.text
+
+
+def test_astream_reports_context_usage_as_each_model_call_ends(monkeypatch):
+    """The turn's stream carries the thread's own occupancy figures mid-turn.
+
+    Pins the wiring from ``astream`` through the stream processor to the
+    stats module: the figure is the call's reported prompt size, measured
+    against THIS thread's model window.
+    """
+    from nymeria.vendor.react_agent.config import LLMConfig
+
+    thread_id = "live-usage"
+    agent = _stream_agent(thread_id)
+    agent._get_llm_config_for_thread = lambda thread_id: LLMConfig(
+        provider="custom", model="model-a"
+    )
+    monkeypatch.setattr(
+        "nymeria.core.agent_context_stats.get_context_limit",
+        lambda model: {"model-a": 1_000}[model],
+    )
+
+    def model_end(input_tokens: int) -> dict[str, Any]:
+        return {
+            "event": "on_chat_model_end",
+            "metadata": {"langgraph_node": "agent"},
+            "data": {
+                "output": AIMessage(
+                    content="",
+                    usage_metadata={
+                        "input_tokens": input_tokens,
+                        "output_tokens": 3,
+                        "total_tokens": input_tokens + 3,
+                    },
+                )
+            },
+        }
+
+    async def events():
+        yield model_end(250)
+        yield model_end(400)
+
+    agent._get_async_graph_for_user = lambda *args, **kwargs: _FakeAsyncGraph(events)
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+
+        async def collect():
+            chunks = [
+                chunk
+                async for chunk in agent.astream(
+                    "hello", thread_id=thread_id, user_id="user-a", _is_self_invoke=True
+                )
+            ]
+            from nymeria.core.embedding_jobs import wait_for_pending_embedding_jobs
+
+            await wait_for_pending_embedding_jobs()
+            return chunks
+
+        chunks = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert [chunk for chunk in chunks if chunk["type"] == "context_usage"] == [
+        {
+            "type": "context_usage",
+            "total_tokens": tokens,
+            "context_limit": 1_000,
+            "usage_percentage": percent,
+            "compact_trigger_tokens": None,
+            "context_management": "none",
+            "model": "model-a",
+        }
+        for tokens, percent in ((250, 25.0), (400, 40.0))
+    ]

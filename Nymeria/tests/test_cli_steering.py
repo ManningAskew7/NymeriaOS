@@ -1882,10 +1882,16 @@ def test_a_late_turn_that_ran_before_the_stop_reached_it_is_shown(
     rig = run(exercise())
 
     assert len(rig.client.stop_requests) == 2
-    (echo_role, echo), (reply_role, reply) = rig.transcript()[-2:]
+    shown = [entry for entry in rig.transcript() if entry[0] != "system"]
+    (echo_role, echo), (reply_role, reply) = shown[-2:]
     assert (echo_role, echo) == ("user", "second")
     assert reply_role == "assistant"
-    assert reply.startswith("Ran anyway. ")
+    assert reply == "Ran anyway. "
+    # The first turn was stopped; so was this one if the stop caught it
+    # mid-answer. Each says so once, where it ended.
+    stops = [entry for entry in rig.transcript() if entry == ("system", "Stopped.")]
+    assert len(stops) == (2 if ending is STOPPED else 1)
+    assert (rig.transcript()[-1] == ("system", "Stopped.")) is (ending is STOPPED)
     assert rig.buffer.text == ""
     assert rig.runtime.busy is False
 
@@ -2423,3 +2429,687 @@ def test_leaving_the_repl_stops_watching_queued_messages(tmp_path: Path) -> None
     client = run(exercise())
 
     assert client.observer("second").closed is True
+
+
+# --------------------------------------------------------------------------
+# Taking queued messages back (Down in the composer)
+# --------------------------------------------------------------------------
+
+
+async def queue_behind_a_turn(
+    rig: Rig, client: SteeringClient, *, still_queued: bool = True
+) -> asyncio.Task[bool]:
+    """``first`` runs; ``second`` is queued in the backend as ``p1``."""
+
+    task = await rig.start_turn("first")
+    await rig.submit("second")
+    client.observer("second").push(*receipt("p1"))
+    await settle()
+    if still_queued:
+        client.backend_queue = {"p1"}
+    return task
+
+
+def test_recall_returns_backend_and_local_messages_oldest_first(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        # A leading @ may address another thread, so it waits locally.
+        await rig.submit("@notes third")
+        assert client.steered == ["second"]
+        assert rig.runtime.queued_count == 2
+
+        await rig.shell._recall_queued()
+
+        assert [prompt_id for _thread, prompt_id in client.withdrawals] == ["p1"]
+        assert rig.buffer.text == "second\n---\n@notes third"
+        assert rig.runtime.queued_count == 0
+        assert rig.panel() == ""
+        assert rig.notice() == "2 queued messages returned to the composer."
+
+        # The backend then closes the withdrawn message's own stream.
+        client.observer("second").finish(WITHDRAWN, DONE)
+        client.turn("first").finish(response("Done."), DONE)
+        await task
+        return rig
+
+    rig = run(exercise())
+
+    # Neither ran as a turn, and neither came back a second time.
+    assert rig.sent() == ["first"]
+    assert rig.buffer.text == "second\n---\n@notes third"
+    assert ("user", "second") not in rig.transcript()
+
+
+def test_recall_leaves_a_message_the_turn_already_took(tmp_path: Path) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client, still_queued=False)
+
+        await rig.shell._recall_queued()
+
+        assert rig.buffer.text == ""
+        assert rig.runtime.queued_count == 1
+        assert "already" in rig.notice()
+
+        batch = injected(("p1", "second"))
+        client.turn("first").finish(batch, response("Got it."), DONE)
+        client.observer("second").finish(batch, {"type": "prompt_absorbed"}, DONE)
+        await task
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == ""
+    assert ("user", "second") in rig.transcript()
+    assert rig.runtime.queued_count == 0
+
+
+def test_recall_appends_after_a_draft_already_in_the_composer(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await queue_behind_a_turn(rig, client)
+        rig.buffer.text = "half-typed"
+
+        await rig.shell._recall_queued()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "half-typed\n---\nsecond"
+    assert rig.notice() == "1 queued message returned to the composer."
+
+
+def test_recall_keeps_a_message_queued_when_the_backend_cannot_be_asked(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await queue_behind_a_turn(rig, client)
+        client.backend_unreachable = True
+
+        await rig.shell._recall_queued()
+        return rig
+
+    rig = run(exercise())
+
+    # Not proven out of the queue: it may still run, so it is not handed back
+    # to be sent a second time.
+    assert rig.buffer.text == ""
+    assert rig.runtime.queued_count == 1
+    assert "queued 1: second" in rig.panel()
+    assert "still queued" in rig.notice()
+
+
+def test_a_second_recall_while_one_is_out_asks_the_backend_once(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await queue_behind_a_turn(rig, client)
+        client.hold_withdraw = asyncio.Event()
+
+        assert rig.shell._request_recall() is True
+        await settle()
+        assert rig.shell._request_recall() is True
+        await settle()
+        assert len(client.withdrawals) == 1
+        assert rig.buffer.text == ""
+
+        client.hold_withdraw.set()
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "second"
+    assert rig.runtime.queued_count == 0
+
+
+@pytest.mark.parametrize("request_answered", [True, False])
+def test_recall_returns_a_message_once_when_its_stream_reports_first(
+    tmp_path: Path, request_answered: bool
+) -> None:
+    """The withdrawal's answer and the message's stream race on two connections."""
+
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await queue_behind_a_turn(rig, client)
+        client.hold_withdraw = asyncio.Event()
+        client.backend_unreachable = not request_answered
+
+        rig.shell._request_recall()
+        await settle()
+        client.observer("second").finish(WITHDRAWN, DONE)
+        await settle()
+        client.hold_withdraw.set()
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "second"
+    assert rig.runtime.queued_count == 0
+    assert rig.notice() == "1 queued message returned to the composer."
+
+
+def test_recall_waits_for_the_receipt_of_a_message_just_sent(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await rig.start_turn("first")
+        await rig.submit("second")
+        client.backend_queue = {"p1"}
+
+        rig.shell._request_recall()
+        await settle()
+        # No id to withdraw yet: the backend has not answered the request.
+        assert client.withdrawals == []
+
+        client.observer("second").push(*receipt("p1"))
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert [prompt_id for _thread, prompt_id in rig.client.withdrawals] == ["p1"]
+    assert rig.buffer.text == "second"
+
+
+def test_a_message_typed_during_a_recall_is_sent_after_it(tmp_path: Path) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await queue_behind_a_turn(rig, client)
+        client.hold_withdraw = asyncio.Event()
+
+        rig.shell._request_recall()
+        await settle()
+        await rig.submit("third")
+        # Held back: a message sent now could be queued behind the one the
+        # recall is still taking out.
+        assert client.steered == ["second"]
+
+        client.hold_withdraw.set()
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "second"
+    assert rig.client.steered == ["second", "third"]
+    assert "queued 1: third" in rig.panel()
+
+
+def test_recall_does_nothing_while_a_stop_is_returning_the_queue(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        client.restored_prompts = [{"prompt_id": "p1", "text": "second"}]
+        client.hold_stop = asyncio.Event()
+
+        rig.shell._request_stop()
+        await settle()
+        rig.shell._request_recall()
+        await settle()
+        assert client.withdrawals == []
+        # The key is ignored outright: the stop's own notice stands.
+        assert rig.notice() == "Stopping..."
+
+        client.hold_stop.set()
+        client.observer("second").finish(RESTORED, DONE)
+        client.turn("first").finish(*STOPPED)
+        await task
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "second"
+    assert rig.client.withdrawals == []
+
+
+@pytest.mark.parametrize("way_back", ["recall", "stop"])
+def test_a_locally_queued_message_comes_back_as_it_was_typed(
+    tmp_path: Path, way_back: str
+) -> None:
+    """The parsed message has lost its ``@file`` tokens; the typed text has not."""
+
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        rig.runtime.queue_submission(
+            ComposerSubmission(
+                message="look at this",
+                attachments=({"filename": "notes.txt"},),
+                raw_text="look at this @notes.txt",
+            )
+        )
+        if way_back == "recall":
+            await rig.shell._recall_queued()
+        else:
+            await rig.shell._stop_current_turn()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "look at this @notes.txt"
+    assert rig.runtime.queued_count == 0
+
+
+# --------------------------------------------------------------------------
+# Typing /stop
+# --------------------------------------------------------------------------
+
+
+def test_typing_stop_takes_the_same_path_as_the_stop_key(tmp_path: Path) -> None:
+    """``/stop`` used to go to the backend as a command, past this terminal.
+
+    The stop still happened, but nothing here knew: what waited locally was
+    sent as soon as the stopped turn ended, and the reply printed the stop a
+    further time.
+    """
+
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        await rig.submit("@notes third")
+        client.restored_prompts = [{"prompt_id": "p1", "text": "second"}]
+
+        await rig.shell._handle_submission_async(ComposerSubmission("/stop"))
+        await settle()
+
+        assert len(client.stop_requests) == 1
+        assert rig.notice() == (
+            "Stop requested; 2 queued messages returned to the composer."
+        )
+
+        client.observer("second").finish(RESTORED, DONE)
+        client.turn("first").finish(*STOPPED)
+        await task
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    # Only the first turn ever ran: no command request, no queued message.
+    assert rig.sent() == ["first"]
+    assert rig.buffer.text == "second\n---\n@notes third"
+    stops = [
+        message.content
+        for message in rig.shell.renderer.state.messages
+        if getattr(message, "kind", "") == "turn_stopped"
+    ]
+    assert stops == ["Stopped."]
+
+
+class IdleStopClient(FakeAgentClient):
+    async def stop(self, thread_id: str, user_id: str | None = None) -> dict[str, Any]:
+        result = await super().stop(thread_id, user_id)
+        return {**result, "status": "idle", "restored_prompts": []}
+
+
+class UnreachableStopClient(FakeAgentClient):
+    async def stop(self, thread_id: str, user_id: str | None = None) -> dict[str, Any]:
+        await super().stop(thread_id, user_id)
+        raise ConnectionError("backend unreachable")
+
+
+@pytest.mark.parametrize(
+    ("client_type", "typed", "expected"),
+    [
+        (FakeAgentClient, "/stop", "Stop requested."),
+        # Trailing words never block a stop.
+        (FakeAgentClient, "/STOP right now", "Stop requested."),
+        (IdleStopClient, "/stop", "Nothing is running on this thread."),
+        (
+            UnreachableStopClient,
+            "/stop",
+            "Could not reach the backend to stop the turn.",
+        ),
+    ],
+)
+def test_a_stop_reports_what_the_backend_made_of_it(
+    tmp_path: Path, client_type: type[FakeAgentClient], typed: str, expected: str
+) -> None:
+    async def exercise() -> Rig:
+        rig = Rig(client_type(), tmp_path)
+        await rig.shell._handle_submission_async(ComposerSubmission(typed))
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert len(rig.client.stop_requests) == 1
+    assert rig.notice() == expected
+    assert rig.sent() == []
+
+
+# --------------------------------------------------------------------------
+# A recall racing everything else that returns or sends a message
+# --------------------------------------------------------------------------
+
+
+class GatedWithdrawClient(SteeringClient):
+    """The backend decides each withdrawal the moment it arrives (atomic, in
+    send order); each answer then travels back on its own connection and is
+    released by the test, in any order. The withdrawn message's own stream is
+    told at decision time, as the real queue does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gates: list[asyncio.Event] = []
+        self.stream_of: dict[str, str] = {}
+        self.notify_streams = True
+
+    async def withdraw_queued_prompt(
+        self, thread_id: str, prompt_id: str, user_id: str | None = None
+    ) -> bool:
+        self.withdrawals.append((thread_id, prompt_id))
+        decided = prompt_id in self.backend_queue
+        self.backend_queue.discard(prompt_id)
+        if decided and self.notify_streams and prompt_id in self.stream_of:
+            self.observer(self.stream_of[prompt_id]).finish(WITHDRAWN, DONE)
+        gate = asyncio.Event()
+        self.gates.append(gate)
+        await gate.wait()
+        return decided
+
+
+def test_messages_returned_during_a_recall_keep_their_queue_order(
+    tmp_path: Path,
+) -> None:
+    """The turn ends while a recall's request is out and takes the rest back."""
+
+    async def exercise() -> tuple[Rig, list[Any]]:
+        client = GatedWithdrawClient()
+        rig = Rig(client, tmp_path)
+        task = await rig.start_turn("first")
+        await rig.submit("second")
+        client.observer("second").push(*receipt("p1"))
+        await settle()
+        await rig.submit("third")
+        await settle()
+        client.observer("third").push(*receipt("p2"))
+        await settle()
+        assert client.steered == ["second", "third"]
+        client.backend_queue = {"p1", "p2"}
+        client.stream_of = {"p1": "second", "p2": "third"}
+
+        # Down: the recall's withdrawal of p1 reaches the backend first (True),
+        # its answer is slow.
+        rig.shell._request_recall()
+        await settle()
+        assert [p for _t, p in client.withdrawals] == ["p1"]
+
+        # The turn ends (stopped elsewhere, say) while that answer is out:
+        # next_turn takes back what it finds stranded, p1 then p2.
+        client.turn("first").finish(
+            response("Partial."),
+            {"type": "error", "code": "provider_error", "content": "Upstream failed."},
+            DONE,
+        )
+        await settle()
+        assert [p for _t, p in client.withdrawals] == ["p1", "p1"]
+        client.gates[1].set()  # take_back's p1: False (the recall had it)
+        await settle()
+        assert [p for _t, p in client.withdrawals] == ["p1", "p1", "p2"]
+        client.gates[2].set()  # take_back's p2: True
+        await settle()
+        client.gates[0].set()  # the recall's own answer for p1 finally lands
+        await settle()
+        await task
+        return rig, client.withdrawals
+
+    rig, _withdrawals = run(exercise())
+
+    # Each message came back once, the older one first.
+    assert rig.buffer.text == "second\n---\nthird"
+
+
+class LateDecisionClient(SteeringClient):
+    """Each withdrawal reaches the backend only when the test releases it, so
+    a later request can be decided first."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gates: list[asyncio.Event] = []
+        self.stream_of: dict[str, str] = {}
+
+    async def withdraw_queued_prompt(
+        self, thread_id: str, prompt_id: str, user_id: str | None = None
+    ) -> bool:
+        self.withdrawals.append((thread_id, prompt_id))
+        gate = asyncio.Event()
+        self.gates.append(gate)
+        await gate.wait()
+        decided = prompt_id in self.backend_queue
+        self.backend_queue.discard(prompt_id)
+        if decided and prompt_id in self.stream_of:
+            self.observer(self.stream_of[prompt_id]).finish(WITHDRAWN, DONE)
+            await settle()  # the stream's event lands before this answer
+        return decided
+
+
+def test_take_back_winning_during_a_recall_returns_the_message_once(
+    tmp_path: Path,
+) -> None:
+    """The turn ends mid-recall and its own take-back gets the message first."""
+
+    async def exercise() -> Rig:
+        client = LateDecisionClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        client.stream_of = {"p1": "second"}
+
+        rig.shell._request_recall()  # recall's withdraw(p1): not decided yet
+        await settle()
+        client.turn("first").finish(
+            {"type": "error", "code": "provider_error", "content": "Upstream failed."},
+            DONE,
+        )
+        await settle()  # next_turn -> take_back's withdraw(p1)
+        assert [p for _t, p in client.withdrawals] == ["p1", "p1"]
+        client.gates[1].set()  # take_back's request decided first: True
+        await settle()
+        client.gates[0].set()  # then the recall's: False
+        await settle()
+        await task
+        return rig
+
+    rig = run(exercise())
+    assert rig.buffer.text == "second"
+
+
+def test_a_turn_ending_mid_recall_does_not_send_what_was_taken_back(
+    tmp_path: Path,
+) -> None:
+    """What waits locally is part of the recall from the key press on."""
+
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        await rig.submit("@notes third")  # waits locally
+        client.hold_withdraw = asyncio.Event()
+
+        rig.shell._request_recall()  # withdraw(p1) out
+        await settle()
+        # The turn absorbs p1 and ends while the recall's request is out.
+        batch = {
+            "type": "prompt_injected",
+            "batch_id": "b",
+            "count": 1,
+            "prompt_ids": ["p1"],
+            "sources": ["user"],
+            "prompts": [{"prompt_id": "p1", "source": "user", "text": "second"}],
+        }
+        client.turn("first").finish(batch, response("Got it."), DONE)
+        client.observer("second").finish(batch, DONE)
+        await settle()
+        client.backend_queue = set()
+        client.hold_withdraw.set()
+        await settle()
+        client.turn("@notes third").finish(response("ran"), DONE)
+        await settle()
+        await task
+        return rig
+
+    rig = run(exercise())
+    assert rig.sent() == ["first"]
+    assert rig.buffer.text == "@notes third"
+
+
+def test_local_messages_stay_listed_while_a_recall_waits_for_a_receipt(
+    tmp_path: Path,
+) -> None:
+    """A message just sent has no id to withdraw yet, and its receipt can take
+    until the turn's closing phase is over. What waits locally must not
+    disappear for that long: neither listed nor in the composer."""
+
+    async def exercise() -> tuple[Rig, dict[str, Any]]:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await rig.start_turn("first")
+        await rig.submit("second")  # sent; its receipt has not arrived
+        await rig.submit("third")  # waits locally behind the unanswered one
+        assert client.steered == ["second"]
+        assert rig.runtime.queued_count == 2
+        before = rig.panel()
+
+        rig.shell._request_recall()
+        await settle()
+        during = {
+            "panel": rig.panel(),
+            "buffer": rig.buffer.text,
+            "queued": rig.runtime.queued_count,
+            "notice": rig.notice(),
+            "before_panel": before,
+        }
+        return rig, during
+
+    _rig, during = run(exercise())
+
+    assert "third" in during["panel"]
+    assert during["queued"] == 2
+    assert during["notice"] == "Taking queued messages back..."
+    assert during["buffer"] == ""
+
+
+def test_a_stop_during_a_recall_returns_the_queue_in_order(tmp_path: Path) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        await rig.submit("@notes third")  # waits locally
+        client.hold_withdraw = asyncio.Event()
+        client.hold_stop = asyncio.Event()
+        client.restored_prompts = [{"prompt_id": "p1", "text": "second"}]
+
+        rig.shell._request_recall()  # Down
+        await settle()
+        rig.shell._request_stop()  # then Escape
+        await settle()
+        # The stop reached the backend first and took p1; its stream says so.
+        client.backend_queue = set()
+        client.observer("second").finish(RESTORED, DONE)
+        await settle()
+        client.hold_withdraw.set()  # the recall's answer: not queued any more
+        await settle()
+        client.hold_stop.set()
+        await settle()
+        client.turn("first").finish(
+            {"type": "error", "code": "cancelled", "content": "x"}, DONE
+        )
+        await task
+        await settle()
+        return rig
+
+    rig = run(exercise())
+    assert rig.buffer.text == "second\n---\n@notes third"
+
+
+def test_a_recall_held_for_a_receipt_returns_everything_once_it_arrives(
+    tmp_path: Path,
+) -> None:
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        await rig.start_turn("first")
+        await rig.submit("second")
+        await rig.submit("third")
+        client.backend_queue = {"p1"}
+
+        rig.shell._request_recall()
+        await settle()
+        client.observer("second").push(*receipt("p1"))
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == "second\n---\nthird"
+    assert rig.runtime.queued_count == 0
+    assert rig.client.steered == ["second"]
+    assert rig.notice() == "2 queued messages returned to the composer."
+
+
+def test_a_message_typed_during_a_recall_runs_if_the_turn_ended_meanwhile(
+    tmp_path: Path,
+) -> None:
+    """The chain holds off while a recall is out, and here it ends first:
+    the turn absorbs the queued message and finishes with the recall's request
+    still unanswered. The recall then has to start what was typed meanwhile."""
+
+    async def exercise() -> Rig:
+        client = SteeringClient()
+        rig = Rig(client, tmp_path)
+        task = await queue_behind_a_turn(rig, client)
+        client.hold_withdraw = asyncio.Event()
+
+        rig.shell._request_recall()
+        await settle()
+        await rig.submit("third")
+        batch = {
+            "type": "prompt_injected",
+            "batch_id": "b",
+            "count": 1,
+            "prompt_ids": ["p1"],
+            "sources": ["user"],
+            "prompts": [{"prompt_id": "p1", "source": "user", "text": "second"}],
+        }
+        client.turn("first").finish(batch, response("Got it."), DONE)
+        client.observer("second").finish(batch, DONE)
+        await settle()
+        await asyncio.wait_for(task, timeout=2)
+        # The turn and its chain are over and nothing has sent "third".
+        assert rig.sent() == ["first"]
+
+        client.backend_queue = set()
+        client.hold_withdraw.set()
+        await settle()
+        client.turn("third").finish(response("Third done."), DONE)
+        await settle()
+        return rig
+
+    rig = run(exercise())
+
+    assert rig.buffer.text == ""
+    assert rig.sent() == ["first", "third"]
+    assert rig.transcript()[-1] == ("assistant", "Third done.")

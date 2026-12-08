@@ -835,6 +835,23 @@ def test_turn_timing_survives_cancelled_error_and_closes_on_done() -> None:
     assert state.last_turn_outcome == "cancelled"
 
 
+def test_the_done_after_a_stop_closes_the_turn_as_stopped() -> None:
+    """The backend's ``done`` after a stop carries no status of its own."""
+    state = create_initial_state(thread_id="t", now=0.0)
+    state = start_turn(state, "hello", now=5.0)
+    state = reduce_stream_event(
+        state,
+        {"type": "error", "content": "Operation was cancelled.", "code": "cancelled"},
+        now=6.0,
+    )
+    state = reduce_stream_event(state, {"type": "done"}, now=13.0)
+
+    assert state.turn_status == "complete"
+    assert state.last_turn_duration_seconds == 8.0
+    assert state.last_turn_outcome == "cancelled"
+    assert state.errors == ()
+
+
 def test_turn_timing_closes_on_terminal_stream_error() -> None:
     state = create_initial_state(thread_id="t", now=0.0)
     state = start_turn(state, "hello", now=1.0)
@@ -909,3 +926,118 @@ def test_autonomous_task_turn_timing() -> None:
     assert state.turn_started_at is None
     assert state.last_turn_duration_seconds == 30.0
     assert state.last_turn_outcome == "complete"
+
+
+# --------------------------------------------------------------------------
+# Live context usage (the context_usage event, once per model call)
+# --------------------------------------------------------------------------
+
+
+def _usage_event(total: int, **extra: object) -> dict[str, object]:
+    return {
+        "type": "context_usage",
+        "total_tokens": total,
+        "context_limit": 1_000,
+        "usage_percentage": total / 10,
+        "compact_trigger_tokens": 500,
+        "context_management": "auto_compact",
+        "model": "model-a",
+        **extra,
+    }
+
+
+def test_context_usage_moves_the_context_figures_mid_turn() -> None:
+    state = create_initial_state(thread_id="t", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+
+    state = reduce_stream_event(state, _usage_event(100), now=2.0)
+    assert state.turn_status != "complete"
+    assert state.context_stats["total_tokens"] == 100
+    assert state.context_stats["compact_trigger_tokens"] == 500
+
+    state = reduce_stream_event(state, _usage_event(250), now=3.0)
+    assert state.context_stats["total_tokens"] == 250
+    assert state.context_stats["context_limit"] == 1_000
+    # A status figure: it adds nothing to the transcript.
+    assert state.diagnostics == ()
+    assert [message.role for message in state.messages] == ["user", "assistant"]
+
+
+def test_context_usage_keeps_what_only_the_end_of_turn_stats_know() -> None:
+    state = create_initial_state(thread_id="t", now=0.0)
+    state = start_turn(state, "first", now=1.0)
+    state = reduce_stream_event(
+        state,
+        {
+            "type": "done",
+            "model": "model-a",
+            "context_stats": {
+                "total_tokens": 50,
+                "context_limit": 1_000,
+                "input_tokens": 120,
+                "output_tokens": 40,
+                "turn_recorded": True,
+                "compaction_count": 2,
+                "tokens_per_second": 31.5,
+            },
+        },
+        now=2.0,
+    )
+    assert state.session_usage.total_input == 120
+
+    state = start_turn(state, "second", now=3.0)
+    state = reduce_stream_event(state, _usage_event(300), now=4.0)
+    state = reduce_stream_event(state, _usage_event(400), now=5.0)
+
+    assert state.context_stats["total_tokens"] == 400
+    assert state.context_stats["compaction_count"] == 2
+    assert state.context_stats["tokens_per_second"] == 31.5
+    # Occupancy updates are not turns: the session totals have not moved.
+    assert state.session_usage.total_input == 120
+    assert state.session_usage.turn_count == 1
+
+    state = reduce_stream_event(
+        state,
+        {
+            "type": "done",
+            "model": "model-a",
+            "context_stats": {
+                "total_tokens": 400,
+                "context_limit": 1_000,
+                "input_tokens": 700,
+                "output_tokens": 60,
+                "turn_recorded": True,
+            },
+        },
+        now=6.0,
+    )
+    assert state.session_usage.total_input == 820
+    assert state.session_usage.total_output == 100
+    assert state.session_usage.turn_count == 2
+
+
+def test_context_usage_from_a_turn_on_another_thread_is_ignored() -> None:
+    """A dispatched turn (``/quick``, a thread mention) fills ITS thread."""
+    state = create_initial_state(thread_id="t", now=0.0)
+    state = start_turn(state, "@other do it", now=1.0)
+    state = reduce_stream_event(state, _usage_event(100), now=2.0)
+
+    state = reduce_stream_event(
+        state,
+        _usage_event(900, dispatched_to={"thread_id": "other"}),
+        now=3.0,
+    )
+
+    assert state.context_stats["total_tokens"] == 100
+
+
+def test_context_usage_without_a_token_count_changes_nothing() -> None:
+    state = create_initial_state(thread_id="t", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(state, _usage_event(100), now=2.0)
+
+    for bad in (None, "many", -5, True):
+        state = reduce_stream_event(state, _usage_event(100) | {"total_tokens": bad})
+        assert state.context_stats["total_tokens"] == 100
+    state = reduce_stream_event(state, {"type": "context_usage", "context_limit": 9})
+    assert state.context_stats["context_limit"] == 1_000

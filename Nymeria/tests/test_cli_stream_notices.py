@@ -180,7 +180,7 @@ def test_a_replay_shows_an_error_where_it_happened_and_no_diagnostics():
     renderer.render_events(
         [
             {"type": "response", "content": "Partial answer."},
-            {"type": "error", "code": "cancelled", "content": "Operation was cancelled."},
+            {"type": "error", "code": "provider_error", "content": "Upstream failed."},
             {"type": "brand_new_event"},
             {"type": "done", "tool_call_count": 0},
         ],
@@ -199,11 +199,88 @@ def test_a_replay_shows_an_error_where_it_happened_and_no_diagnostics():
     replay.render_state()
     replayed = replay_output.stdout_text + replay_output.stderr_text
 
-    assert replayed.count("Operation was cancelled.") == 1
+    assert replayed.count("Upstream failed.") == 1
     assert (
         replayed.index("first question")
-        < replayed.index("Operation was cancelled.")
+        < replayed.index("Upstream failed.")
         < replayed.index("second question")
         < replayed.index("Latest answer.")
     )
     assert "Diagnostic:" not in replayed
+
+
+STOPPED_TURN = [
+    {"type": "response", "content": "Partial answer."},
+    {"type": "tool_call", "id": "t1", "name": "bash_execute", "args": {}},
+    {"type": "error", "code": "cancelled", "content": "Operation was cancelled."},
+    {"type": "done", "tool_call_count": 1},
+]
+
+
+def test_a_stopped_turn_says_so_once_and_is_not_an_error():
+    """A stop is the user's own request.
+
+    It used to print the backend's "Operation was cancelled." three ways at
+    once: inside the reply under a rule, again as an ``Error:`` line, and as
+    the status bar's error notice.
+    """
+
+    output = CapturedRenderOutput()
+    renderer = _rich_renderer(output)
+    renderer.start_turn("first question", thread_id="thread-1", now=0.0)
+    renderer.render_events(STOPPED_TURN, now=1.0)
+    live = output.stdout_text + output.stderr_text
+
+    assert live.count("Stopped.") == 1
+    assert "Operation was cancelled" not in live
+    assert "Error" not in live
+    assert output.stderr_text == ""
+    # One marker line under the reply, not a headed "System" block.
+    assert "System" not in live
+    (marker_line,) = [line for line in live.splitlines() if "Stopped." in line]
+    assert marker_line.split()[1:] == ["Stopped."]
+    assert live.index("Partial answer.") < live.index("cancelled") < live.index("Stopped.")
+    # Nothing for the status bar to show as a failure either.
+    assert renderer.state.errors == ()
+    assert renderer.state.last_turn_outcome == "cancelled"
+
+    replay_output = CapturedRenderOutput()
+    replay = _rich_renderer(replay_output)
+    replay.reset_state(renderer.state)
+    replay.render_state()
+    replayed = replay_output.stdout_text + replay_output.stderr_text
+
+    assert replayed.count("Stopped.") == 1
+    assert "Operation was cancelled" not in replayed
+    assert "Error" not in replayed
+    assert "System" not in replayed
+
+
+def test_a_turn_stopped_before_it_said_anything_still_shows_the_stop():
+    output = CapturedRenderOutput()
+    renderer = _rich_renderer(output)
+    renderer.start_turn("first question", thread_id="thread-1", now=0.0)
+    renderer.render_events(STOPPED_TURN[2:], now=1.0)
+    live = output.stdout_text + output.stderr_text
+
+    assert live.count("Stopped.") == 1
+    assert "Error" not in live
+
+
+def test_a_failed_turn_still_reports_its_error():
+    output = CapturedRenderOutput()
+    renderer = _rich_renderer(output)
+    renderer.start_turn("first question", thread_id="thread-1", now=0.0)
+    renderer.render_events(
+        [
+            {"type": "response", "content": "Partial answer."},
+            {"type": "error", "code": "provider_error", "content": "Upstream failed."},
+            {"type": "done", "tool_call_count": 0},
+        ],
+        now=1.0,
+    )
+
+    assert "Error: Upstream failed." in output.stderr_text
+    assert "Stopped." not in output.stdout_text + output.stderr_text
+    assert [error.code for error in renderer.state.errors] == ["provider_error"]
+    assert renderer.state.last_turn_outcome == "error"

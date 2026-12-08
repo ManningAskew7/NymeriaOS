@@ -39,6 +39,7 @@ from .agent_text_extract import (
 )
 from .mcp_tool_names import parse_mcp_tool_name
 from .pending_prompt_queue import PendingPrompt
+from .token_usage import extract_from_message
 
 
 logger = logging.getLogger(__name__)
@@ -186,6 +187,7 @@ class GraphStreamProcessor:
         stream_logger: Optional[logging.Logger] = None,
         llm_config: Any = None,
         tool_timeout: Optional[int] = None,
+        context_usage_for: Optional[Callable[[int], Optional[dict[str, Any]]]] = None,
     ) -> None:
         self.thread_id = thread_id
         self.config = config
@@ -200,6 +202,10 @@ class GraphStreamProcessor:
         # clients can render elapsed/max. A call whose tool declares its own
         # wait or kill budget is shown that instead (call_display_timeout).
         self.tool_timeout = tool_timeout
+        # Prompt-token count of one model call -> the thread's occupancy
+        # figures for it (the ``context_usage`` event's payload). None: the
+        # caller wants no such events.
+        self.context_usage_for = context_usage_for
 
         self._reset_graph_state()
 
@@ -726,10 +732,12 @@ class GraphStreamProcessor:
         if clean_text:
             events.append(self._response_event(clean_text))
 
-        if self._streamed_text_in_current_llm_call:
-            return events
-
         output = event.get("data", {}).get("output")
+        usage_event = self._context_usage_event(event, output)
+
+        if self._streamed_text_in_current_llm_call:
+            return events + usage_event
+
         if output and hasattr(output, "content") and output.content:
             self._model_end_fallback_count += 1
             self._log_stream_diagnostic(
@@ -743,7 +751,44 @@ class GraphStreamProcessor:
             )
             events.extend(self._fallback_content_events(output.content))
 
-        return events
+        return events + usage_event
+
+    def _context_usage_event(
+        self, event: dict[str, Any], output: Any
+    ) -> list[dict[str, Any]]:
+        """Status signal for clients: how full the context window is now.
+
+        A turn can run many model calls, each sent a larger prompt than the
+        last, and until this event the window's occupancy only reached
+        clients with ``done``. The figure is the prompt size the provider
+        reported for the call that just ended, the same reading the
+        sub-turn compaction check takes at the next tool boundary.
+
+        Only the agent node's calls count: a model a tool calls on its own
+        behalf was sent that tool's prompt, not this thread's context.
+        Display only, so nothing here may fail the stream.
+        """
+        if self.context_usage_for is None or output is None:
+            return []
+        metadata = event.get("metadata")
+        node = metadata.get("langgraph_node") if isinstance(metadata, dict) else None
+        if node not in (None, "agent"):
+            return []
+        try:
+            context_tokens, _output_tokens = extract_from_message(output)
+            if context_tokens <= 0:
+                return []
+            payload = self.context_usage_for(context_tokens)
+        except Exception:  # noqa: BLE001 - a status event must never break a turn.
+            self.logger.debug(
+                "[ASTREAM] Thread %s: context usage unavailable",
+                self.thread_id,
+                exc_info=True,
+            )
+            return []
+        if not payload:
+            return []
+        return [{**payload, "type": "context_usage"}]
 
     def _fallback_content_events(self, content: Any) -> Iterable[dict[str, Any]]:
         if isinstance(content, str) and content.strip():

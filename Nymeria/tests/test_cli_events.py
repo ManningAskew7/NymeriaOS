@@ -686,3 +686,51 @@ def test_fallback_hold_reclaimed_normalizes_api_and_local_shapes() -> None:
     )
     assert local == expected
     assert camel == expected
+
+
+def test_context_usage_is_a_known_event_carrying_the_occupancy_figures() -> None:
+    from nymeria.triggers.cli.events import ContextUsageEvent
+
+    event = normalize_stream_event(
+        {
+            "type": "context_usage",
+            "thread_id": "thread-a",
+            "total_tokens": 181_234,
+            "context_limit": 1_000_000,
+            "usage_percentage": 18.1,
+            "compact_trigger_tokens": None,
+            "context_management": "none",
+            "model": "model-a",
+            "seq": 41,
+        }
+    )
+
+    assert isinstance(event, ContextUsageEvent)
+    assert event.thread_id == "thread-a"
+    # The trigger's explicit null (auto-compaction off) must survive: an
+    # absent key means "unknown", which the status bar fills from settings.
+    assert event.usage == {
+        "total_tokens": 181_234,
+        "context_limit": 1_000_000,
+        "usage_percentage": 18.1,
+        "compact_trigger_tokens": None,
+        "context_management": "none",
+        "model": "model-a",
+    }
+    assert event.dispatched_to == {}
+
+
+def test_context_usage_from_a_dispatched_turn_says_where_it_ran() -> None:
+    from nymeria.triggers.cli.events import ContextUsageEvent
+
+    event = normalize_stream_event(
+        {
+            "type": "context_usage",
+            "thread_id": "thread-a",
+            "total_tokens": 5,
+            "dispatched_to": {"thread_id": "thread-b"},
+        }
+    )
+
+    assert isinstance(event, ContextUsageEvent)
+    assert event.dispatched_to == {"thread_id": "thread-b"}

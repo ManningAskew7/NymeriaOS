@@ -13,6 +13,7 @@ from ..events import (
     CompactingEvent,
     CompactedEvent,
     ContextAttachedEvent,
+    ContextUsageEvent,
     DiagnosticEvent,
     FallbackHoldReclaimedEvent,
     ProviderFallbackEvent,
@@ -197,6 +198,8 @@ def reduce_stream_event(
         return _reduce_queued(state, normalized, timestamp)
     if isinstance(normalized, LLMCallStartedEvent):
         return _reduce_llm_call_started(state, normalized, timestamp)
+    if isinstance(normalized, ContextUsageEvent):
+        return _reduce_context_usage(state, normalized, timestamp)
     if isinstance(normalized, ThinkingEvent):
         return _reduce_thinking(state, normalized, timestamp)
     if isinstance(normalized, ToolCallDeltaEvent):
@@ -327,6 +330,33 @@ def _reduce_queued(
             held_seconds=event.held_seconds,
             updated_at=timestamp,
         ),
+        updated_at=timestamp,
+    )
+
+
+def _reduce_context_usage(
+    state: CLIUIState,
+    event: ContextUsageEvent,
+    timestamp: float,
+) -> CLIUIState:
+    """A model call ended: the context figures follow it, mid-turn.
+
+    Folded INTO ``context_stats``, never replacing it: the event carries
+    occupancy only, and what the end-of-turn stats alone know (the turn's
+    token consumption, rate, cost, compaction count) stays until the next
+    ``done`` replaces the whole dict. Session totals are accumulated there,
+    from that ``done``, so nothing here can count a turn twice.
+
+    A turn dispatched to another thread reports that thread's window.
+    """
+    if event.dispatched_to:
+        return state
+    used = event.usage.get("total_tokens")
+    if isinstance(used, bool) or not isinstance(used, (int, float)) or used < 0:
+        return state
+    return replace(
+        state,
+        context_stats={**state.context_stats, **copy.deepcopy(event.usage)},
         updated_at=timestamp,
     )
 
@@ -946,40 +976,59 @@ def _reduce_error(
     timestamp: float,
 ) -> CLIUIState:
     state = _ensure_streaming_assistant(state, timestamp, phase="processing")
+    if event.code == "cancelled":
+        return _reduce_turn_stopped(state, timestamp)
     notice = ErrorNotice(
         content=event.content,
         code=event.code,
         details=copy.deepcopy(event.details),
         timestamp=timestamp,
     )
-    if event.code == "cancelled":
-        state = _update_running_tools(state, "cancelled", timestamp)
-        turn_status = "cancelling"
-        message_status: MessageStatus = "complete"
-    else:
-        turn_status = "error"
-        message_status = "error"
-
     content = event.content or "Unknown error"
-    # A cancelled-code error is not terminal (the done event that follows the
-    # stop closes the turn and its timing); a real stream error may be the
-    # last event the stream ever yields, so timing closes here.
-    timing = (
-        {}
-        if event.code == "cancelled"
-        else _turn_timing_updates(state, timestamp, "error")
-    )
+    # A real stream error may be the last event the stream ever yields, so
+    # timing closes here.
     state = _update_last_assistant(
         state,
-        lambda message: _with_error_response(message, content, timestamp, message_status),
+        lambda message: _with_error_response(message, content, timestamp, "error"),
         timestamp,
-        turn_status=turn_status,
+        turn_status="error",
         errors=state.errors + (notice,),
         is_queued=False,
         queue=None,
-        **timing,
+        **_turn_timing_updates(state, timestamp, "error"),
     )
     return state
+
+
+def _reduce_turn_stopped(state: CLIUIState, timestamp: float) -> CLIUIState:
+    """A stop reached the turn: mark where it ended.
+
+    The backend reports it as an error with code ``cancelled``, but a stop is
+    the user's own request, not a failure. It is therefore kept out of
+    ``state.errors`` (which the renderers print as ``Error: ...`` and the
+    status bar shows as a failed turn) and out of the reply text; one marker
+    in the transcript says the turn was stopped, live and on replay.
+
+    Not terminal: the ``done`` that follows closes the turn and its timing
+    (``_reduce_done`` reads the ``cancelling`` status left here).
+    """
+
+    state = _update_running_tools(state, "cancelled", timestamp)
+    state = _update_last_assistant(
+        state,
+        lambda message: replace(message, status="complete"),
+        timestamp,
+        turn_status="cancelling",
+        is_queued=False,
+        queue=None,
+    )
+    marker = SystemMessage(
+        id=_new_id("system"),
+        kind="turn_stopped",
+        content="Stopped.",
+        timestamp=timestamp,
+    )
+    return replace(state, messages=state.messages + (marker,), updated_at=timestamp)
 
 
 def _turn_timing_updates(
@@ -1047,7 +1096,10 @@ def _reduce_done(
         )
     )
 
-    outcome = "cancelled" if event.status == "cancelled" else turn_status
+    # The backend's ``done`` after a stop carries no status of its own: the
+    # ``cancelling`` state its cancelled error left is what marks the stop.
+    stopped = event.status == "cancelled" or state.turn_status == "cancelling"
+    outcome = "cancelled" if stopped else turn_status
     state = _update_last_assistant(
         state,
         lambda message: _finalize_assistant(message, message_status),
