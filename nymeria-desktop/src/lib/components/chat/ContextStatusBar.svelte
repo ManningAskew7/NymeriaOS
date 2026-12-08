@@ -1,6 +1,6 @@
 <script lang="ts">
   import { chatStore } from '$lib/stores/chat.svelte';
-  import { Icon } from '$lib/components/common';
+  import { describeContextUsage, type ContextUsageLevel } from '$lib/utils/contextUsage';
 
   const COLLAPSE_KEY = 'nymeria_context_bar_collapsed';
 
@@ -20,33 +20,47 @@
     }
   }
 
-  function formatTokenCount(tokens: number): string {
-    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-    if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
-    return `${tokens}`;
-  }
-
-  function getUsageColor(percentage: number): string {
-    if (percentage >= 80) return 'var(--error)';
-    if (percentage >= 50) return 'var(--warning)';
-    return 'var(--success)';
-  }
+  // Colour basis is the WINDOW share (the real overflow risk). Progress toward
+  // the compaction trigger is routine, so its bar fill stays on the accent
+  // and never turns warning or error just because compaction is near.
+  const LEVEL_COLOR: Record<ContextUsageLevel, string> = {
+    ok: 'var(--success)',
+    warning: 'var(--warning)',
+    error: 'var(--error)',
+  };
 
   // $derived so the template stays clean (Svelte 5 forbids root-level {@const}).
   // hasStats falls true the moment chatStore.contextStats arrives with a
-  // non-zero token count — that's the trigger for chevron fade-in + bar
-  // uncollapse on a fresh chat's first message.
+  // non-zero token count (the first live `context_usage` of a fresh chat's
+  // first turn, or its `done`): the trigger for chevron fade-in + bar
+  // uncollapse.
   const stats = $derived(chatStore.contextStats);
   const hasStats = $derived(!!(stats && stats.totalTokens > 0));
-  const usageColor = $derived(hasStats ? getUsageColor(stats!.usagePercentage) : 'transparent');
+  const view = $derived(hasStats && stats ? describeContextUsage(stats) : null);
+  const windowColor = $derived(view ? LEVEL_COLOR[view.level] : 'transparent');
+  const barColor = $derived(view?.barBasis === 'compaction' ? 'var(--accent-primary)' : windowColor);
 </script>
+
+{#snippet progressBar(percent: number, label: string)}
+  <div
+    class="progress-bar"
+    role="progressbar"
+    aria-label={label}
+    aria-valuemin={0}
+    aria-valuemax={100}
+    aria-valuenow={Math.round(percent)}
+  >
+    <div class="progress-fill" style:width="{percent}%" style:background={barColor}></div>
+  </div>
+{/snippet}
 
 <!-- ContextStatusBar is ALWAYS rendered so the input section's height stays
      identical on a brand-new chat as on one with stats — no layout shift
      when the first message lands. Before any stats arrive (`hasStats`
      false) the bar carries the .no-stats class which forces its collapsed
      visual state AND hides the chevron via CSS (opacity 0). When the first
-     `done` SSE event populates contextStats, .no-stats falls off → chevron
+     live `context_usage` (or `done`) SSE event populates contextStats,
+     .no-stats falls off → chevron
      fades in AND the bar uncollapses → .bar-content + ::before slide up
      from behind the prompt window via the existing local-collapse rules. -->
 <div
@@ -73,26 +87,34 @@
        unit when the bar collapses, so both vanish "behind the prompt
        window" together. -->
   <div class="bar-content">
-    {#if hasStats && stats}
+    {#if view && stats}
       <div class="details">
         {#if chatStore.activeModel}
           <span class="model-name">{chatStore.activeModel}</span>
           <span class="separator">|</span>
         {/if}
 
-        <span class="token-count">{formatTokenCount(stats.totalTokens)} tokens</span>
-        <span class="separator">|</span>
+        <span class="token-count" data-tooltip={view.tokensTooltip}>{view.tokensText}</span>
 
-        <span class="usage" style:color={usageColor}>
-          {stats.usagePercentage}%
-        </span>
-        <div class="progress-bar">
-          <div
-            class="progress-fill"
-            style:width="{Math.min(stats.usagePercentage, 100)}%"
-            style:background={usageColor}
-          ></div>
-        </div>
+        <!-- With a compaction trigger: "45% to compaction [bar] | 18% of 1M",
+             the bar and its figure measuring progress to the trigger, the
+             window share separate and secondary. Without one: the window
+             share and its bar, as before. Each figure names its basis. -->
+        {#if view.compaction && view.window}
+          <span class="separator">|</span>
+          <span class="usage" data-tooltip={view.compaction.tooltip}>{view.compaction.text}</span>
+          {@render progressBar(view.barPercent, view.barLabel)}
+          <span class="separator">|</span>
+          <span class="usage usage-secondary" style:color={windowColor} data-tooltip={view.window.tooltip}>
+            {view.window.text}
+          </span>
+        {:else if view.window}
+          <span class="separator">|</span>
+          <span class="usage" style:color={windowColor} data-tooltip={view.window.tooltip}>
+            {view.window.text}
+          </span>
+          {@render progressBar(view.barPercent, view.barLabel)}
+        {/if}
 
         {#if stats.compactionCount > 0}
           <span class="separator">|</span>
@@ -218,10 +240,26 @@
     display: flex;
     align-items: center;
     gap: var(--spacing-xs);
+    /* Shrinkable inside .bar-content so a narrow panel squeezes the model
+       name (which ellipsizes) instead of pushing the figures out of the
+       clipped 20px row. */
+    min-width: 0;
+    white-space: nowrap;
     /* 1px down + 3px left optical nudge for the whole text row. Composes
        with the per-element translateY(1px) below, so individual elements
        end up shifted by (-3px, 2px) total. */
     transform: translate(-3px, 1px);
+  }
+
+  /* Only the model name gives way when space runs out; every figure keeps
+     its full text. */
+  .details > * {
+    flex-shrink: 0;
+  }
+
+  .details > .model-name {
+    flex-shrink: 1;
+    min-width: 0;
   }
 
   /* Optical centering — every meaningful element (text + progress bar) sits
@@ -247,11 +285,18 @@
     transform: translateY(1px);
   }
 
+  /* The figure the progress bar draws: medium weight. */
   .usage {
     font-family: var(--font-mono);
     font-size: var(--font-size-3xs);
     font-weight: 500;
     transform: translateY(1px);
+  }
+
+  /* The window share beside a compaction figure: same colour coding, but
+     regular weight so the bar's own figure leads. */
+  .usage-secondary {
+    font-weight: 400;
   }
 
   .progress-bar {

@@ -213,6 +213,67 @@ it.each([
 });
 
 
+describe('context usage on the stream and the REST endpoint', () => {
+  const statsWire = {
+    thread_id: 'thread', model: 'claude-opus-5-5', total_tokens: 181_234, input_tokens: 9_000,
+    output_tokens: 1_200, context_limit: 1_000_000, usage_percentage: 18.1, compact_trigger_tokens: 400_000,
+    compaction_count: 2, last_compaction: null, context_management: 'auto_compact'
+  };
+  const wire = (events: object[]) => events.map(e => `data: ${JSON.stringify(e)}\n\n`).join('');
+
+  async function streamed(events: object[]) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(wire(events))));
+    const out: import('$lib/types').SSEEvent[] = [];
+    for await (const event of new ChatApi().chatStream('hello', 'thread')) out.push(event);
+    return out;
+  }
+
+  it('maps each live context_usage event mid-turn, in order, before done', async () => {
+    const events = await streamed([
+      { type: 'context_usage', thread_id: 'thread', seq: 3, model: 'claude-opus-5-5', total_tokens: 120_000,
+        context_limit: 1_000_000, usage_percentage: 12, compact_trigger_tokens: 400_000, context_management: 'auto_compact' },
+      { type: 'tool_call', id: 'tc', name: 'lookup', args: {}, thread_id: 'thread' },
+      { type: 'context_usage', thread_id: 'thread', seq: 7, model: 'claude-opus-5-5', total_tokens: 181_234,
+        context_limit: 1_000_000, usage_percentage: 18.1, compact_trigger_tokens: null, context_management: 'auto_compact' },
+      { type: 'done', thread_id: 'thread' }
+    ]);
+    expect(events.map(e => e.type)).toEqual(['context_usage', 'tool_call', 'context_usage', 'done']);
+    expect(events[0]).toMatchObject({ threadId: 'thread', data: {
+      threadId: 'thread', model: 'claude-opus-5-5', totalTokens: 120_000, contextLimit: 1_000_000,
+      usagePercentage: 12, compactTriggerTokens: 400_000, contextManagement: 'auto_compact'
+    } });
+    expect(events[2].data).toMatchObject({ totalTokens: 181_234, compactTriggerTokens: null });
+    expect((events[2].data as { dispatchedTo?: unknown }).dispatchedTo).toBeUndefined();
+  });
+
+  it("keeps a dispatched turn's context_usage marked as dispatched", async () => {
+    const [event] = await streamed([{
+      type: 'context_usage', thread_id: 'thread', total_tokens: 5_000, context_limit: 200_000,
+      usage_percentage: 2.5, compact_trigger_tokens: 160_000, context_management: 'auto_compact',
+      dispatched_to: { thread_id: 'target', title: 'Target', original_thread_id: 'thread' }
+    }]);
+    expect(event.type).toBe('context_usage');
+    expect(event.data).toMatchObject({ totalTokens: 5_000, dispatchedTo: { threadId: 'target', title: 'Target' } });
+  });
+
+  it('carries the compaction trigger through the done event stats', async () => {
+    const events = await streamed([{ type: 'done', thread_id: 'thread', model: 'claude-opus-5-5', context_stats: statsWire }]);
+    expect((events[0].data as { contextStats?: unknown }).contextStats).toMatchObject({
+      totalTokens: 181_234, contextLimit: 1_000_000, compactTriggerTokens: 400_000, compactionCount: 2
+    });
+    const off = await streamed([{ type: 'done', thread_id: 'thread', context_stats: { ...statsWire, compact_trigger_tokens: null } }]);
+    expect((off[0].data as { contextStats?: { compactTriggerTokens: unknown } }).contextStats?.compactTriggerTokens).toBeNull();
+  });
+
+  it('carries the compaction trigger through GET /threads/{id}/context', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...statsWire, processing: true }))));
+    expect(await new ThreadsApi().getThreadContextStats('thread')).toMatchObject({
+      threadId: 'thread', totalTokens: 181_234, compactTriggerTokens: 400_000, compactionCount: 2, processing: true
+    });
+  });
+});
+
+
 it('preserves a received replay error when the transport subsequently fails', async () => {
   async function* replay(): AsyncGenerator<import('$lib/types').SSEEvent> {
     yield { type: 'error', data: { code: 'provider_error', message: 'Provider rejected request' }, timestamp: new Date() };

@@ -106,6 +106,10 @@ EXACT_MATCH: set[str] = {
     "lib/stores/workflows.svelte.ts",
     "lib/utils/commandSearch.ts",
     "lib/utils/commandSearch.test.ts",
+    # The context bar's wire mapping, live-usage merge, and its two labelled
+    # percentages (window share vs progress to compaction).
+    "lib/utils/contextUsage.ts",
+    "lib/utils/contextUsage.test.ts",
     "lib/utils/fallbackHold.ts",
     "lib/utils/fallbackHold.test.ts",
     "lib/utils/fileProcessing.ts",

@@ -545,6 +545,13 @@ function createAutonomousStore() {
       case 'response':
         break;
 
+      // Live context occupancy (one per model call). A status signal, not
+      // turn output: it must not late-bind a task (so it stays out of
+      // TURN_OUTPUT_EVENT_TYPES), and the on-screen bar is fed from the
+      // turn-buffer attach stream, never from the bus.
+      case 'context_usage':
+        break;
+
       case 'tool_result':
         // Dashboard side effects keyed off the tool name (rendering is the
         // attach path's job).

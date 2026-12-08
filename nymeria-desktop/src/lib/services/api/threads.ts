@@ -10,6 +10,7 @@ import type {
 } from '$lib/types';
 import { configStore } from '$lib/stores/config.svelte';
 import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
+import { contextStatsFromWire } from '$lib/utils/contextUsage';
 import { ChatApi } from './chat';
 
 export class ThreadsApi extends ChatApi {
@@ -371,19 +372,8 @@ export class ThreadsApi extends ChatApi {
       if (!response.ok) return null;
 
       const data = await response.json();
-      return {
-        threadId: data.thread_id as string,
-        model: data.model as string,
-        totalTokens: data.total_tokens as number,
-        inputTokens: data.input_tokens as number,
-        outputTokens: data.output_tokens as number,
-        contextLimit: data.context_limit as number,
-        usagePercentage: data.usage_percentage as number,
-        compactionCount: data.compaction_count as number,
-        lastCompaction: data.last_compaction as string | null,
-        contextManagement: data.context_management as string,
-        processing: data.processing as boolean | undefined,
-      };
+      if (!data || typeof data !== 'object') return null;
+      return contextStatsFromWire(data as Record<string, unknown>);
     } catch {
       return null;
     }

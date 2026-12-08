@@ -861,6 +861,18 @@
         break;
       }
 
+      case 'context_usage': {
+        // Live occupancy, once per model call: the context bar moves during
+        // the turn instead of only at `done`. The store ignores a dispatched
+        // turn's usage (it belongs to the target thread), exactly as `done`
+        // skips its stats; the model follows only when the usage applied.
+        const usage = event.data as import('$lib/types').ContextUsageEvent['data'];
+        if (chatStore.applyContextUsage(usage) && usage.model) {
+          chatStore.setActiveModel(usage.model);
+        }
+        break;
+      }
+
       case 'done': {
         const doneData = event.data as {
           threadId: string;

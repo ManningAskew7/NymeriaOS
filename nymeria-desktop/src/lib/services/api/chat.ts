@@ -8,6 +8,7 @@ import type {
   QueuedBatch,
   SSEEventType
 } from '$lib/types';
+import { contextStatsFromWire, contextUsageFromWire } from '$lib/utils/contextUsage';
 import { CredentialsApi } from './credentials';
 
 // Module-level abort controller for current stream
@@ -736,22 +737,22 @@ export class ChatApi extends CredentialsApi {
             threadId
           };
 
+        case 'context_usage':
+          // Live occupancy, once per model call inside a turn (same keys as
+          // the done event's context_stats). Carries dispatchedTo so the
+          // handler can skip a dispatched turn's usage, as `done` does.
+          return {
+            type: 'context_usage',
+            data: { ...contextUsageFromWire(data), dispatchedTo },
+            timestamp: new Date(),
+            threadId
+          };
+
         case 'done': {
-          // Map snake_case context_stats to camelCase ContextStats
-          const rawStats = data.context_stats as Record<string, unknown> | undefined;
-          const contextStats = rawStats ? {
-            threadId: rawStats.thread_id as string,
-            model: (rawStats.model as string) || '',
-            totalTokens: rawStats.total_tokens as number,
-            inputTokens: rawStats.input_tokens as number,
-            outputTokens: rawStats.output_tokens as number,
-            contextLimit: rawStats.context_limit as number,
-            usagePercentage: rawStats.usage_percentage as number,
-            compactionCount: rawStats.compaction_count as number,
-            lastCompaction: rawStats.last_compaction as string | null,
-            contextManagement: rawStats.context_management as string,
-            processing: rawStats.processing as boolean | undefined,
-          } : undefined;
+          const rawStats = data.context_stats;
+          const contextStats = rawStats && typeof rawStats === 'object'
+            ? contextStatsFromWire(rawStats as Record<string, unknown>)
+            : undefined;
           return {
             type: 'done',
             data: {

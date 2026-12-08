@@ -41,6 +41,7 @@
     SSEEvent,
     FileAttachment,
     ContextStats,
+    ContextUsageEvent,
     ThreadConfig,
     ThreadStatus,
     AttachmentValidationResult,
@@ -1012,6 +1013,18 @@
           ? `${data.message}\n(code: ${data.code})`
           : data.message;
         chatStore.setLastMessageError(message);
+        break;
+      }
+
+      case 'context_usage': {
+        // Live occupancy, once per model call: the context bar moves during
+        // the turn instead of only at `done`. The store ignores a dispatched
+        // turn's usage (it belongs to the target thread), exactly as `done`
+        // skips its stats; the model follows only when the usage applied.
+        const data = event.data as ContextUsageEvent['data'];
+        if (chatStore.applyContextUsage(data) && data.model) {
+          chatStore.setActiveModel(data.model);
+        }
         break;
       }
 

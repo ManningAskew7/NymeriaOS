@@ -1,5 +1,6 @@
-import type { Message, MessageStep, ToolCall, ToolCallStatus, CommandResultLevel, FileAttachment, ContextStats, ToolReloadInfo, TurnPausedInfo, FallbackPromptInfo, WorkspaceArtifact, DispatchInfo, PendingPrompt, PendingPromptStatus, QueuedBatch, StopThreadResult, ThreadTurnStatus, ViewerAttachRequest } from '$lib/types';
+import type { Message, MessageStep, ToolCall, ToolCallStatus, CommandResultLevel, FileAttachment, ContextStats, ContextUsageUpdate, ToolReloadInfo, TurnPausedInfo, FallbackPromptInfo, WorkspaceArtifact, DispatchInfo, PendingPrompt, PendingPromptStatus, QueuedBatch, StopThreadResult, ThreadTurnStatus, ViewerAttachRequest } from '$lib/types';
 import { abortCurrentStream, api } from '$lib/services/api.svelte';
+import { mergeContextUsage } from '$lib/utils/contextUsage';
 import { generateId } from '$lib/utils/ids';
 
 function mergeArtifacts(
@@ -1578,6 +1579,19 @@ export function createChatStore() {
     // Context stats methods
     setContextStats(stats: ContextStats | null) {
       contextStats = stats;
+    },
+
+    /**
+     * Apply a live `context_usage` update (one per model call mid-turn):
+     * occupancy moves now, the per-turn fields wait for the turn's `done`.
+     * A dispatched turn's usage belongs to the dispatch target, so it is
+     * ignored here exactly as the `done` handler skips its stats. Returns
+     * whether the update was applied.
+     */
+    applyContextUsage(update: ContextUsageUpdate & { dispatchedTo?: DispatchInfo }): boolean {
+      if (update.dispatchedTo) return false;
+      contextStats = mergeContextUsage(contextStats, update);
+      return true;
     },
 
     setActiveModel(model: string | null) {

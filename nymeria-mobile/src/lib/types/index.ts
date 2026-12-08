@@ -766,7 +766,8 @@ export type SSEEventType =
   | 'tool_reload'
   | 'turn_started'
   | 'turn_attach'
-  | 'turn_replay_gap';
+  | 'turn_replay_gap'
+  | 'context_usage';
 
 export interface QueuedInput {
   messageId?: string;
@@ -888,9 +889,12 @@ export interface ContextStats {
   outputTokens: number;
   contextLimit: number;
   usagePercentage: number;
+  /** Resolved auto-compaction threshold in tokens; null when auto-compaction is off. */
+  compactTriggerTokens: number | null;
   compactionCount: number;
   lastCompaction: string | null;
   contextManagement: string;
+  processing?: boolean;
 }
 
 export interface DoneEvent {
@@ -903,6 +907,27 @@ export interface DoneEvent {
     title_source?: string;
     dispatchedTo?: DispatchInfo;
   };
+}
+
+/**
+ * The occupancy fields of a live `context_usage` stream event, emitted once
+ * per model call inside a turn (same meaning as the `ContextStats` fields of
+ * the same name). Merged into the chat store by `mergeContextUsage`.
+ */
+export interface ContextUsageUpdate {
+  threadId: string;
+  model: string;
+  totalTokens: number;
+  contextLimit: number;
+  usagePercentage: number;
+  compactTriggerTokens: number | null;
+  contextManagement: string;
+}
+
+/** A dispatched turn's events carry `dispatchedTo`: they must not move the originating thread's bar. */
+export interface ContextUsageEvent {
+  type: 'context_usage';
+  data: ContextUsageUpdate & { dispatchedTo?: DispatchInfo };
 }
 
 // Theme type

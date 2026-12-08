@@ -1001,3 +1001,77 @@ describe('chatStore: command levels + structured turn errors (backlog #135 + #98
     expect(tail.status).toBe('streaming');
   });
 });
+
+// Live context usage (one `context_usage` per model call mid-turn) moves the
+// context bar without waiting for the turn's `done`.
+describe('chatStore — live context usage', () => {
+  let store: ReturnType<typeof createChatStore>;
+  const usage = {
+    threadId: 'thread-1',
+    model: 'claude-opus-5-5',
+    totalTokens: 181_234,
+    contextLimit: 1_000_000,
+    usagePercentage: 18.1,
+    compactTriggerTokens: 400_000,
+    contextManagement: 'auto_compact',
+  };
+
+  beforeEach(() => {
+    store = createChatStore();
+  });
+
+  it('moves occupancy and keeps the compaction count and per-turn tokens from the last done', () => {
+    store.setContextStats({
+      threadId: 'thread-1',
+      model: 'claude-opus-5-5',
+      totalTokens: 120_000,
+      inputTokens: 9_000,
+      outputTokens: 1_200,
+      contextLimit: 1_000_000,
+      usagePercentage: 12,
+      compactTriggerTokens: 400_000,
+      compactionCount: 2,
+      lastCompaction: '2026-12-01T10:00:00',
+      contextManagement: 'auto_compact',
+    });
+
+    expect(store.applyContextUsage(usage)).toBe(true);
+
+    expect(store.contextStats).toMatchObject({
+      totalTokens: 181_234,
+      usagePercentage: 18.1,
+      compactTriggerTokens: 400_000,
+      compactionCount: 2,
+      inputTokens: 9_000,
+      outputTokens: 1_200,
+      lastCompaction: '2026-12-01T10:00:00',
+    });
+  });
+
+  it('creates stats mid-first-turn when the store has none, so the bar can appear', () => {
+    expect(store.contextStats).toBeNull();
+
+    store.applyContextUsage(usage);
+
+    expect(store.contextStats).toMatchObject({
+      threadId: 'thread-1',
+      totalTokens: 181_234,
+      contextLimit: 1_000_000,
+      compactTriggerTokens: 400_000,
+      compactionCount: 0,
+      lastCompaction: null,
+    });
+  });
+
+  it("ignores a dispatched turn's usage, which belongs to the target thread", () => {
+    store.setContextStats(null);
+
+    const applied = store.applyContextUsage({
+      ...usage,
+      dispatchedTo: { threadId: 'target', title: 'Target' },
+    });
+
+    expect(applied).toBe(false);
+    expect(store.contextStats).toBeNull();
+  });
+});
