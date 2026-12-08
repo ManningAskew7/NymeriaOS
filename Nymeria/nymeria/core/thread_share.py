@@ -52,6 +52,7 @@ LLM_CONFIG_FIELDS = {
     "max_tokens",
     "extended_thinking",
     "reasoning_effort",
+    "thinking_display",
     "use_model_defaults",
     "provider_route",
     "openai_api_mode",

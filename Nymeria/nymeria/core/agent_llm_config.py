@@ -158,6 +158,76 @@ def live_active_fallback(tc: Any) -> ActiveLLMFallback | None:
     return active
 
 
+THINKING_DISPLAY_UNSUPPORTED_EVENT = "thinking_display_unsupported"
+
+# (thread id, model) pairs already told that "updates" does not apply. In
+# memory on purpose: the notice is a courtesy, so once per process per thread
+# and model is enough, and persisting it would mean a thread-config write
+# (and a graph rebuild) at the start of a turn.
+_THINKING_DISPLAY_NOTICED: set[tuple[str, str]] = set()
+
+
+def thinking_display_unsupported_message(model: str) -> str:
+    """The one sentence every surface shows when "updates" cannot apply."""
+    name = str(model or "").strip() or "this model"
+    return (
+        f"Updates are not supported for {name}, "
+        "continuing in summarized reasoning mode."
+    )
+
+
+def thinking_display_unsupported_notice(
+    host: LLMConfigHost, thread_id: str
+) -> dict[str, Any] | None:
+    """A turn-start notice when this thread asks for "updates" and will not
+    get it, or None.
+
+    Only where something is being withheld: a model that writes progress
+    updates (``anthropic_writes_progress_updates``), reached over a route
+    that cannot serve the mode, so its long notes stay folded into reasoning.
+    A thread on another provider, or on an older Claude, that merely inherits
+    a global "updates" loses nothing (its text before a tool call arrives as
+    written), so it stays silent; ``/think display`` still answers for any
+    model when asked. Once per thread and model.
+    """
+    tc_obj = host.thread_config_manager.get_config(thread_id) if thread_id else None
+    wanted = _resolve_thread_llm_override(
+        getattr(getattr(tc_obj, "llm_config", None), "thinking_display", None),
+        getattr(host.settings, "llm_thinking_display", None),
+    )
+    if str(wanted or "").strip().lower() != "updates":
+        return None
+    from ..vendor.react_agent.providers import resolve_thinking_display
+
+    # Only a thread that asks for "updates" gets this far, and for it route
+    # and model are what decide, so the full config is resolved (once more
+    # per interactive turn on such a thread, served or not: a served thread
+    # is never remembered, since its model can change). Through the agent's
+    # facade when there is one (the test seam), else the resolver itself.
+    resolver = getattr(host, "_get_llm_config_for_thread", None)
+    config = (
+        resolver(thread_id)
+        if callable(resolver)
+        else get_llm_config_for_thread(host, thread_id)
+    )
+    if resolve_thinking_display(config) == "updates":
+        return None
+    model = str(config.model or "")
+    from ..config.model_capabilities import anthropic_writes_progress_updates
+
+    if not anthropic_writes_progress_updates(model):
+        return None
+    key = (thread_id, model)
+    if key in _THINKING_DISPLAY_NOTICED:
+        return None
+    _THINKING_DISPLAY_NOTICED.add(key)
+    return {
+        "type": THINKING_DISPLAY_UNSUPPORTED_EVENT,
+        "model": model,
+        "content": thinking_display_unsupported_message(model),
+    }
+
+
 # Dedup set for the one-shot clamp warning. Keyed on (provider, model,
 # requested effort) so a saved over-ask logs once, not once per chat turn.
 # Mirrors the _DOWNGRADED_ROUTE_WARNED pattern in config/llm_providers.py.
@@ -943,6 +1013,9 @@ def get_llm_config_for_thread(
         reasoning_effort,
         provider_route,
     )
+    thinking_display = resolve(
+        "thinking_display", getattr(host.settings, "llm_thinking_display", None)
+    )
     use_model_defaults = resolve("use_model_defaults", host.settings.llm_use_model_defaults)
     context_length_override = _positive_int(
         resolve("context_length", getattr(host.settings, "llm_context_length", None))
@@ -1370,6 +1443,7 @@ def get_llm_config_for_thread(
         presence_penalty=presence_penalty,
         reasoning_effort=reasoning_effort,
         extended_thinking=extended_thinking,
+        thinking_display=thinking_display,
         # Stable cache-routing key so stateless full-history replay can hit
         # upstream prefix caches (see the LLMConfig field comment). Synthetic
         # thread ids (todo-<id>, trigger threads) are stable per logical

@@ -202,6 +202,9 @@ export class ApiBase {
     return {
       type,
       content: step.content as string | undefined,
+      // A thinking step the backend marked as a progress update; reasoning
+      // steps carry no flag (kept absent, the shape the live stream builds).
+      ...(type === 'thinking' && step.update === true ? { update: true } : {}),
       providerStatus: (step.providerStatus as MessageStep['providerStatus'])
         ?? (step.provider_status as MessageStep['providerStatus']),
       provider: step.provider as string | undefined,

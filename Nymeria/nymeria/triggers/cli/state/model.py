@@ -78,6 +78,10 @@ class ResponseStep:
     content: str = ""
     started_at: float = 0.0
     updated_at: float = 0.0
+    # A progress update rather than the model's own words: the API's summary
+    # of a note the model wrote between tool calls. Its content opens with
+    # the label that says so, and ordinary response text never merges into it.
+    update: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

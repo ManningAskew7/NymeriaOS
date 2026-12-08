@@ -17,6 +17,8 @@ class ThreadLLMConfigRequest(BaseModel):
     extended_thinking: bool | None = None
     # "off", "low", "medium", "high", "xhigh", "max"; "" = inherit global.
     reasoning_effort: str | None = None
+    # "summarized" or "updates"; "" = inherit global.
+    thinking_display: str | None = None
     use_model_defaults: bool | None = None
     provider_route: Literal["native", "openai_compat", "anthropic_messages"] | None = None
     openai_api_mode: Literal["chat_completions", "responses"] | None = None
@@ -45,6 +47,19 @@ class ThreadLLMConfigRequest(BaseModel):
             raise ValueError(
                 "reasoning_effort must be one of: off, low, medium, high, "
                 "xhigh, max (or '' to inherit the global setting)"
+            )
+        return normalized
+
+    @field_validator("thinking_display")
+    @classmethod
+    def _validate_thinking_display(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return value
+        normalized = value.strip().lower()
+        if normalized not in {"summarized", "updates"}:
+            raise ValueError(
+                "thinking_display must be one of: summarized, updates "
+                "(or '' to inherit the global setting)"
             )
         return normalized
 

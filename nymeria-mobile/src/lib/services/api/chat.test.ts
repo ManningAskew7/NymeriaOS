@@ -115,6 +115,14 @@ describe('queue stream promotion', () => {
 vi.mock('$lib/stores/threadConfig.svelte', () => ({ threadConfigStore: { getConfig: () => null } }));
 import { ThreadsApi } from './threads';
 import { adoptCurrentStream, abortCurrentStream, hasActiveStreamForThread } from './chat';
+import { isThinkingUpdate } from '$lib/utils/reasoningEffort';
+import { createChatStore } from '$lib/stores/chat.svelte';
+// Lets the history test load the real ApiBase (base.ts imports the errors
+// store, whose import chain pulls in every app store).
+vi.mock('$lib/stores/errors.svelte', () => ({ errorsStore: { push: vi.fn() } }));
+// The chat store reaches the api singleton only to stop a turn; mocked so the
+// whole api module chain is not pulled in.
+vi.mock('$lib/services/api.svelte', () => ({ abortCurrentStream: vi.fn(), api: {} }));
 
 it.each([
   [200, { withdrawn: true }, true],
@@ -283,4 +291,115 @@ it('preserves a received replay error when the transport subsequently fails', as
   const outcome = await consumeTurnReplay(replay(), event => rendered.push(event.data), () => {}, () => true);
   expect(outcome).toBe('failed');
   expect(rendered).toEqual([{ code: 'provider_error', message: 'Provider rejected request' }]);
+});
+
+
+describe('thinking display: progress updates and the unsupported notice', () => {
+  const wire = (events: object[]) => events.map(e => `data: ${JSON.stringify(e)}\n\n`).join('');
+
+  async function streamed(events: object[]) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(wire(events))));
+    const out: import('$lib/types').SSEEvent[] = [];
+    for await (const event of new ChatApi().chatStream('hello', 'thread')) out.push(event);
+    return out;
+  }
+
+  it('keeps the update flag on a marked thinking delta and adds none to reasoning', async () => {
+    const [update, reasoning] = await streamed([
+      { type: 'thinking', content: 'Found the ticket; ', update: true, thread_id: 'thread' },
+      { type: 'thinking', content: 'weighing the options', thread_id: 'thread' }
+    ]);
+    expect(update).toMatchObject({ type: 'thinking', data: { message: 'Found the ticket; ', update: true } });
+    expect(reasoning.type).toBe('thinking');
+    expect(reasoning.data).toEqual({ message: 'weighing the options' });
+  });
+
+  it('maps thinking_display_unsupported to a notice event carrying the server copy', async () => {
+    const content = 'Updates are not supported for claude-opus-4-8, continuing in summarized reasoning mode.';
+    const events = await streamed([
+      { type: 'thinking_display_unsupported', model: 'claude-opus-4-8', content, thread_id: 'thread' },
+      { type: 'done', thread_id: 'thread' }
+    ]);
+    expect(events.map(e => e.type)).toEqual(['thinking_display_unsupported', 'done']);
+    expect(events[0]).toMatchObject({ threadId: 'thread', data: { model: 'claude-opus-4-8', content } });
+  });
+
+  it('a history reload yields the steps the chat store built live, even from one burst', async () => {
+    const live = await streamed([
+      { type: 'thinking', content: 'Plan the search.' },
+      { type: 'thinking', content: 'Checking ', update: true },
+      { type: 'thinking', content: 'the ticket.', update: true },
+      { type: 'response', content: 'Owner ' },
+      { type: 'response', content: 'found.' },
+      { type: 'thinking', content: 'Opening it.', update: true },
+      { type: 'tool_call', id: 'tc-1', name: 'lookup', args: {} },
+      { type: 'response', content: 'Starting the ' },
+      { type: 'response', content: 'lookup.' },
+      { type: 'thinking', content: 'Ticket in hand.', update: true }
+    ]);
+
+    // Through the chat store, as the chat view feeds it, so its throttle is
+    // part of the comparison. A replayed turn (a reconnect, or opening a
+    // thread mid-turn) arrives in bursts: the throttle's clock is frozen, so
+    // each burst lands inside one window.
+    let liveSteps: import('$lib/types').MessageStep[] = [];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      vi.advanceTimersByTime(1_000);
+      const store = createChatStore();
+      store.addAssistantMessage();
+      // The chat view's dispatch for these events (MainPanel, ChatPanel).
+      for (const event of live) {
+        const data = event.data as {
+          message?: string; update?: boolean; content?: string;
+          id?: string; name?: string; arguments?: Record<string, unknown>;
+        };
+        if (event.type === 'thinking') store.addThinkingStep(data.message ?? '', data.update === true);
+        else if (event.type === 'response') store.addResponseStep(data.content ?? '');
+        else if (event.type === 'tool_call') {
+          store.addToolCallStep(data.id ?? '', data.name ?? '', data.arguments ?? {});
+          vi.advanceTimersByTime(1_000); // the tool runs; the next burst opens a fresh window
+        }
+      }
+      vi.advanceTimersByTime(100); // nothing closes the last burst: the window's timer must show it
+      liveSteps = store.messages[store.messages.length - 1].steps ?? [];
+    } finally {
+      vi.useRealTimers();
+    }
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ messages: [
+      { role: 'assistant', content: 'Owner found.Starting the lookup.', steps: [
+        { type: 'thinking', content: 'Plan the search.' },
+        { type: 'thinking', content: 'Checking the ticket.', update: true },
+        { type: 'response', content: 'Owner found.' },
+        { type: 'thinking', content: 'Opening it.', update: true },
+        { type: 'tool_call', id: 'tc-1', name: 'lookup', arguments: {} },
+        { type: 'response', content: 'Starting the lookup.' },
+        { type: 'thinking', content: 'Ticket in hand.', update: true }
+      ] }
+    ] }))));
+    // This file's credentials mock cuts the class chain above ApiBase, where
+    // the history step normalizer lives: graft the real one back on.
+    const { ApiBase } = await import('./base');
+    const threads = Object.assign(new ThreadsApi(), {
+      normalizeMessageStep: (ApiBase.prototype as unknown as { normalizeMessageStep: unknown }).normalizeMessageStep
+    });
+    const saved = (await threads.getThreadHistory('thread')).messages[0].steps ?? [];
+
+    const shape = (steps: import('$lib/types').MessageStep[]) =>
+      steps.map(step => [step.type, isThinkingUpdate(step), step.type === 'tool_call' ? step.id : step.content]);
+    expect(shape(liveSteps)).toEqual(shape(saved));
+    expect(shape(saved)).toEqual([
+      ['thinking', false, 'Plan the search.'],
+      ['thinking', true, 'Checking the ticket.'],
+      ['response', false, 'Owner found.'],
+      ['thinking', true, 'Opening it.'],
+      ['tool_call', false, 'tc-1'],
+      ['response', false, 'Starting the lookup.'],
+      ['thinking', true, 'Ticket in hand.']
+    ]);
+    // A reasoning step carries no flag at all, from history or from the stream.
+    expect('update' in saved[0]).toBe(false);
+    expect('update' in liveSteps[0]).toBe(false);
+  });
 });

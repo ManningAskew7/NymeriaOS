@@ -29,11 +29,42 @@ def select_last_assistant_message(state: CLIUIState) -> AssistantMessage | None:
 
 
 def select_response_content(message: AssistantMessage) -> str:
-    """Concatenate response steps for history/search-friendly content."""
+    """Concatenate the reply's response steps: history/search-friendly content.
+
+    The model's own words only. A progress update is response-styled on
+    screen but is the API's summary of a note, so it is not part of the reply
+    (the history endpoint's ``content`` leaves it out too): see
+    :func:`select_display_content` for what a live renderer streams.
+    """
 
     return "".join(
-        step.content for step in message.steps if isinstance(step, ResponseStep)
+        step.content
+        for step in message.steps
+        if isinstance(step, ResponseStep) and not step.update
     )
+
+
+def select_display_content(message: AssistantMessage) -> str:
+    """Everything a live renderer streams as text, in order: the reply's
+    response steps and the progress updates between them.
+
+    A progress update is its own paragraph, so a blank line separates it from
+    a text step directly before or after it (a tool row or a reasoning block
+    in between already breaks the flow). The result only ever grows at its
+    end as steps arrive, which is what lets a renderer stream the difference.
+    """
+
+    parts: list[str] = []
+    previous: ResponseStep | None = None
+    for step in message.steps:
+        if not isinstance(step, ResponseStep):
+            previous = None
+            continue
+        if previous is not None and (previous.update or step.update):
+            parts.append("\n\n")
+        parts.append(step.content)
+        previous = step
+    return "".join(parts)
 
 
 def select_intermediate_content(message: AssistantMessage) -> str:
@@ -153,6 +184,7 @@ __all__ = [
     "QUIET_TYPING_TO_FINALIZING_SECONDS",
     "select_activity_phase",
     "select_context_usage",
+    "select_display_content",
     "select_intermediate_content",
     "select_last_assistant_message",
     "select_response_content",

@@ -16,6 +16,8 @@ ProviderTier = Literal["native", "gateway", "unverified"]
 # Mirrors nymeria.config.settings.ReasoningEffort (re-declared so schemas stay
 # import-light). "off" explicitly disables thinking; None = unset/inherit.
 ReasoningEffortName = Literal["off", "low", "medium", "high", "xhigh", "max"]
+# Mirrors nymeria.config.settings.ThinkingDisplay, for the same reason.
+ThinkingDisplayName = Literal["summarized", "updates"]
 
 
 class LLMProviderSpecResponse(BaseModel):
@@ -173,6 +175,7 @@ class ServerSettingsResponse(BaseModel):
     llm_presence_penalty: Optional[float] = None
     llm_reasoning_effort: Optional[str] = None
     llm_extended_thinking: bool = False
+    llm_thinking_display: str = "summarized"
     dynamic_tool_binding: bool = True
     sequential_tool_execution: bool = False
     hooks_enabled: bool = True
@@ -348,6 +351,7 @@ class ServerSettingsUpdate(BaseModel):
     llm_presence_penalty: Optional[float] = None
     llm_reasoning_effort: Optional[ReasoningEffortName] = None
     llm_extended_thinking: Optional[bool] = None
+    llm_thinking_display: Optional[ThinkingDisplayName] = None
     dynamic_tool_binding: Optional[bool] = None
     sequential_tool_execution: Optional[bool] = None
     hooks_enabled: Optional[bool] = None
@@ -961,7 +965,7 @@ class ServerSettingsUpdate(BaseModel):
     stt_api_key: Optional[str] = None
     voice_default_thread_id: Optional[str] = None
 
-    @field_validator("llm_reasoning_effort", mode="before")
+    @field_validator("llm_reasoning_effort", "llm_thinking_display", mode="before")
     @classmethod
     def _normalize_reasoning_effort(cls, value):
         """Treat empty/blank strings as None (unset) and normalize case."""

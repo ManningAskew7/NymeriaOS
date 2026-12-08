@@ -251,6 +251,7 @@ These settings give power users fine-grained control over LLM behavior. All are 
 | `LLM_FREQUENCY_PENALTY` | (provider default) | -2.0 - 2.0 | Reduce repetition of token sequences |
 | `LLM_PRESENCE_PENALTY` | (provider default) | -2.0 - 2.0 | Encourage new topics |
 | `LLM_REASONING_EFFORT` | (none) | off/low/medium/high/xhigh/max | Reasoning effort for compatible models. `off` explicitly disables thinking; unset inherits provider behavior. Levels a model does not support are adjusted onto its supported range before the request is sent (over-asks drop to the model's ceiling; an unsupported `off` rises to its lowest level); invalid values fail settings validation |
+| `LLM_THINKING_DISPLAY` | `summarized` | summarized/updates | What supported Claude models return for thinking. `summarized` shows reasoning (a long note the model writes between tool calls is folded into it); `updates` hides reasoning and shows those notes, marked as summaries. Served only on Fable 5+, Mythos 5.1+, Opus/Sonnet 5.5+ through Anthropic's API or CLIProxy; everywhere else the request goes out as `summarized`. Per-thread override and `/think display`: `agent-systems/reasoning-streaming.md` |
 | `LLM_EXTENDED_THINKING` | `false` | true/false | Enable extended thinking/reasoning for compatible models. Command shortcut on every surface: `/think on\|off\|low\|medium\|high\|xhigh\|max [global\|thread]` (aliases `/reasoning`, `/thinking`) sets both fields in one command, thread-scoped when a thread is active. |
 | `LLM_USE_MODEL_DEFAULTS` | `false` | true/false | Use model-specific defaults for temperature, top_p, and frequency penalty instead of global values. When enabled, these params are not sent to the API  -  the provider applies the model's own optimal defaults. |
 | `LLM_BASE_URL` | (provider default) | URL | Override API endpoint for native Anthropic or OpenAI-compatible providers. For `anthropic` CLIProxy, use the root URL with no `/v1` suffix because `ChatAnthropic` appends `/v1/messages`; for OpenAI-compatible endpoints, use the provider's documented base URL, usually ending in `/v1`. Leave unset to use the registry default or a credential-vault base URL. |
@@ -1998,6 +1999,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 # LLM_FREQUENCY_PENALTY=0.0
 # LLM_PRESENCE_PENALTY=0.0
 # LLM_REASONING_EFFORT=medium  # off|low|medium|high|xhigh|max (clamped per model)
+# LLM_THINKING_DISPLAY=summarized  # summarized|updates (updates: supported Claude models only)
 # LLM_USE_MODEL_DEFAULTS=false # Let provider use model-specific optimal defaults
 # MEMORY_CHAR_LIMIT=8000       # Global/default persisted memory character budget
 # MEMORY_MAX_ENTRIES=100       # Max global key-value memories per user

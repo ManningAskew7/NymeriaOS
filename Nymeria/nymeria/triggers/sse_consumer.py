@@ -741,6 +741,16 @@ class SSEEventHandler(Protocol):
 # Dispatcher
 # ---------------------------------------------------------------------------
 
+# Prefix a chat app shows ahead of a progress update (``update_notes``, shared
+# with the terminal client): the text that follows is the API's summary of
+# what the model wrote, not the model's wording, and the label says so.
+from .update_notes import UPDATE_NOTE_LABEL  # noqa: E402
+# Per-handler flag: a note is in progress, so its next delta gets no label.
+UPDATE_NOTE_OPEN_ATTR = "_progress_update_note_open"
+# Per-handler: the kind of text last delivered this turn ("update" or
+# "response"), so a note and the model's own words never share a paragraph.
+UPDATE_NOTE_LAST_TEXT_ATTR = "_progress_update_last_text"
+
 
 async def dispatch_event(
     event: Dict[str, Any],
@@ -753,6 +763,42 @@ async def dispatch_event(
     thread it through a sequence of events.
     """
     etype = event.get("type", "")
+
+    # A progress update: a note the model wrote for the user between tool
+    # calls, which the API returns as a thinking block holding a summary
+    # (``thinking.display: "updates"``). Reasoning is dropped on these
+    # surfaces; this is not reasoning, so it is delivered as text, labelled
+    # as the summary it is. The label goes out once per note: a note streams
+    # as several deltas, and anything else arriving ends it. A note is always
+    # its own paragraph: a blank line parts it from text delivered before it
+    # and from the model's own words after it, even with a tool call between
+    # (a bot that hides tool calls keeps all of it in one message, and the
+    # reply would otherwise read as part of the labelled summary).
+    is_update = etype == "thinking" and bool(event.get("update"))
+    note_open = bool(getattr(handler, UPDATE_NOTE_OPEN_ATTR, False))
+    last_text = getattr(handler, UPDATE_NOTE_LAST_TEXT_ATTR, None)
+    if etype in ("turn_started", "done"):
+        # A handler that outlives a turn starts the next one clean.
+        setattr(handler, UPDATE_NOTE_LAST_TEXT_ATTR, None)
+        last_text = None
+    if is_update:
+        content = event.get("content", "")
+        if content:
+            if not note_open:
+                setattr(handler, UPDATE_NOTE_OPEN_ATTR, True)
+                content = ("\n\n" if last_text else "") + UPDATE_NOTE_LABEL + content
+            setattr(handler, UPDATE_NOTE_LAST_TEXT_ATTR, "update")
+            await handler.on_response_chunk(content)
+        return tool_call_count
+    if note_open:
+        setattr(handler, UPDATE_NOTE_OPEN_ATTR, False)
+    if etype == "response" and event.get("content"):
+        if last_text == "update":
+            # Joined to the reply's first chunk, never sent alone: a bot
+            # that has already flushed the note (at a tool call) would try
+            # to post a whitespace-only message.
+            event = {**event, "content": "\n\n" + event["content"]}
+        setattr(handler, UPDATE_NOTE_LAST_TEXT_ATTR, "response")
 
     if etype == "thinking" or etype == "tool_call_delta":
         await handler.on_thinking()
@@ -841,6 +887,18 @@ async def dispatch_event(
             result = callback(event)
             if inspect.isawaitable(result):
                 await result
+
+    elif etype == "thinking_display_unsupported":
+        # The thread asks for thinking display "updates" and this model or
+        # route cannot serve it. The backend says so once per thread and
+        # model, on whichever surface runs the turn, so a chat app has to
+        # show it or the user never learns why the notes stay folded away.
+        # The reply's opening paragraph, not a message of its own: a final
+        # flush here would end the first message early and take Telegram's
+        # Stop button with it.
+        notice = str(event.get("content") or "").strip()
+        if notice:
+            await handler.on_response_chunk(notice + "\n\n")
 
     elif etype == "provider_fallback":
         # An applied model swap (any consent mode). Bots with inline buttons

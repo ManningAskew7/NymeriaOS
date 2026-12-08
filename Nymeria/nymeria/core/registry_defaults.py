@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .command_executor_llm import THINK_VALUES
+from .command_executor_llm import THINK_DISPLAY_CHOICES, THINK_VALUES
 from .command_params import CommandParam
 
 if TYPE_CHECKING:
@@ -726,6 +726,51 @@ def register_default_commands(service: "CommandService") -> None:
                 "mode",
                 choices=THINK_VALUES,
                 description="Thinking state or reasoning effort level",
+            ),
+            CommandParam(
+                "scope",
+                kind="scope",
+                description="Write the global default or this thread's override",
+            ),
+        ),
+    )
+    service.register(
+        "think display",
+        description=(
+            "Show or change how Claude's thinking is shown: summarized"
+            " reasoning, or the notes it writes between tool calls"
+        ),
+        category="LLM",
+        # Not discord-surfaced, on purpose: Discord cannot offer `/think` and
+        # `/think display` together (a root with a child becomes a group and
+        # loses its own action), and `/think high` must stay reachable there.
+        # Discovery only: typed on any chat app, the command still runs.
+        surfaces=(
+            "desktop",
+            "mobile",
+            "cli",
+            "telegram",
+            "slack",
+            "whatsapp",
+            "teams",
+            "api",
+            "agent",
+        ),
+        mutates_state=True,
+        danger_level="normal",
+        examples=(
+            "/think display updates",
+            "/think display summarized global",
+            "/think display inherit",
+        ),
+        params=(
+            CommandParam(
+                "mode",
+                choices=THINK_DISPLAY_CHOICES,
+                description=(
+                    "summarized (reasoning visible), updates (notes visible), or"
+                    " inherit (this thread follows the global default again)"
+                ),
             ),
             CommandParam(
                 "scope",

@@ -380,6 +380,7 @@ class GraphStreamProcessor:
         self._emitted_tool_call_delta = False
         self._streamed_text_in_current_llm_call = False
         self._streamed_reasoning_in_current_llm_call = False
+        self._thinking_is_update_in_current_llm_call = False
         self._inline_text_stripper = InlineThinkingTextStripper()
         self._model_call_count = 0
         self._model_stream_event_count = 0
@@ -433,6 +434,7 @@ class GraphStreamProcessor:
         self._current_model_started_at = time.monotonic()
         self._streamed_text_in_current_llm_call = False
         self._streamed_reasoning_in_current_llm_call = False
+        self._thinking_is_update_in_current_llm_call = False
         self._emitted_tool_call_delta = False
         self._reasoning_deduper.reset()
         self._inline_text_stripper.reset()
@@ -604,6 +606,17 @@ class GraphStreamProcessor:
         if not chunk:
             return []
 
+        # The provider stamps the opening chunk of a call requested under
+        # ``thinking.display: "updates"`` (providers._stamp_thinking_display).
+        # In that mode a thinking block that carries text is a note the model
+        # wrote for the user, not reasoning (reasoning blocks arrive empty), so
+        # this call's thinking events are marked for the clients. Per call,
+        # never per turn: a fallback can move the next call to another model.
+        if (getattr(chunk, "response_metadata", None) or {}).get(
+            "thinking_display"
+        ) == "updates":
+            self._thinking_is_update_in_current_llm_call = True
+
         events: list[dict[str, Any]] = []
         tool_call_chunks = getattr(chunk, "tool_call_chunks", None)
         content = getattr(chunk, "content", None)
@@ -672,7 +685,10 @@ class GraphStreamProcessor:
             if text:
                 self._inline_text_stripper.reset()
                 self._streamed_reasoning_in_current_llm_call = True
-                return [{"type": "thinking", "content": text}]
+                thinking_event: dict[str, Any] = {"type": "thinking", "content": text}
+                if self._thinking_is_update_in_current_llm_call:
+                    thinking_event["update"] = True
+                return [thinking_event]
         elif block_type == "reasoning":
             reasoning_texts = extract_reasoning_text_from_block(block)
             if reasoning_texts:

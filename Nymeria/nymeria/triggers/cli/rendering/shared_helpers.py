@@ -8,7 +8,7 @@ the others. Dependency-light: only the CLI state model.
 
 from __future__ import annotations
 
-from ..state import AssistantMessage, CLIUIState, select_response_content
+from ..state import AssistantMessage, CLIUIState, select_display_content
 
 
 def _dispatch_reference_text(message: AssistantMessage) -> str:
@@ -26,7 +26,7 @@ def _dispatch_reference_text(message: AssistantMessage) -> str:
 
 def _assistant_response_lengths(state: CLIUIState) -> dict[str, int]:
     return {
-        message.id: len(select_response_content(message))
+        message.id: len(select_display_content(message))
         for message in state.messages
         if isinstance(message, AssistantMessage)
     }

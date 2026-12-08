@@ -110,6 +110,17 @@ def resolve_max_output_tokens(*args: Any, **kwargs: Any) -> Any:
 
     return _resolve_max_output_tokens(*args, **kwargs)
 
+def _supports_thinking_updates(
+    provider: Any, model_id: Any, base_url: Any = None
+) -> bool:
+    """Whether a listed model can serve the "updates" thinking display on its
+    provider's own route. Settings pages hide the control when it cannot; the
+    thread overview answers the same question for a thread's actual route."""
+    from ...vendor.react_agent.providers import thinking_display_updates_supported
+
+    return thinking_display_updates_supported(provider, model_id, base_url)
+
+
 _CLEARABLE_NULL_SETTINGS = {
     "llm_context_length",
     "llm_ollama_num_ctx",
@@ -234,6 +245,7 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "llm_presence_penalty",
         "llm_reasoning_effort",
         "llm_extended_thinking",
+        "llm_thinking_display",
         "dynamic_tool_binding",
         "sequential_tool_execution",
         "hooks_enabled",
@@ -476,6 +488,7 @@ def serialize_server_settings(settings: Any) -> ServerSettingsResponse:
         llm_presence_penalty=settings.llm_presence_penalty,
         llm_reasoning_effort=settings.llm_reasoning_effort,
         llm_extended_thinking=settings.llm_extended_thinking,
+        llm_thinking_display=settings.llm_thinking_display,
         dynamic_tool_binding=settings.dynamic_tool_binding,
         sequential_tool_execution=settings.sequential_tool_execution,
         hooks_enabled=settings.hooks_enabled,
@@ -690,6 +703,7 @@ _LLM_FIELDS = frozenset(
         "llm_presence_penalty",
         "llm_reasoning_effort",
         "llm_extended_thinking",
+        "llm_thinking_display",
         "dynamic_tool_binding",
         "llm_use_model_defaults",
         "llm_base_url",
@@ -1740,6 +1754,9 @@ async def _available_models(
     # before provider defaults are applied. Drives the anthropic cloak header
     # below, matching the provider-test path.
     had_custom_base = bool(effective_base_url)
+    # Before the provider default is filled in below: None means "the
+    # provider's own API", which is what the support check wants to see.
+    thinking_route_base_url = effective_base_url
 
     if effective_provider == "anthropic":
         if use_stored_credentials:
@@ -1896,6 +1913,11 @@ async def _available_models(
                 ),
                 "max_reasoning_effort": max_reasoning_effort(
                     effective_provider, model_id
+                ),
+                # For the route this listing was fetched from: the same
+                # provider behind an unmeasured gateway cannot serve it.
+                "supports_thinking_updates": _supports_thinking_updates(
+                    effective_provider, model_id, thinking_route_base_url
                 ),
             })
         return result

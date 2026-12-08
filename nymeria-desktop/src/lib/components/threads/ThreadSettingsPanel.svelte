@@ -24,7 +24,12 @@
   import { detectThreadPlatform, isNativeDisplayPlatform } from '$lib/utils/platform';
   import { isTopOverlay, pushOverlay, removeOverlay } from '$lib/utils/overlayStack';
   import { llmRouteConfigFrom, llmRouteFieldsFrom, type ThreadLlmRouteFields } from '$lib/utils/threadLlmSeed';
-  import { threadReasoningPayload } from '$lib/utils/reasoningEffort';
+  import {
+    threadReasoningPayload,
+    threadThinkingDisplayChoice,
+    threadThinkingDisplayPayload,
+    type ThinkingDisplayMode,
+  } from '$lib/utils/reasoningEffort';
   import BehaviorConfigTab from './BehaviorConfigTab.svelte';
   import ModelConfigTab from './ModelConfigTab.svelte';
   import ToolsConfigTab from './ToolsConfigTab.svelte';
@@ -274,6 +279,10 @@
     return threadConfig?.llmConfig?.reasoning_effort ?? '';
   }
 
+  function getInitialLlmThinkingDisplay(): ThinkingDisplayMode | '' {
+    return threadThinkingDisplayChoice(threadConfig?.llmConfig?.thinking_display);
+  }
+
   function getInitialLlmUseModelDefaults(): 'default' | 'true' | 'false' {
     return threadConfig?.llmConfig?.use_model_defaults != null
       ? String(threadConfig.llmConfig.use_model_defaults) as 'true' | 'false'
@@ -333,6 +342,7 @@
   let llmOllamaNumCtx = $state<string>(getInitialLlmOllamaNumCtx());
   let llmExtendedThinking = $state<'default' | 'true' | 'false'>(getInitialLlmExtendedThinking());
   let llmReasoningEffort = $state(getInitialLlmReasoningEffort());
+  let llmThinkingDisplay = $state<ThinkingDisplayMode | ''>(getInitialLlmThinkingDisplay());
   let llmUseModelDefaults = $state<'default' | 'true' | 'false'>(getInitialLlmUseModelDefaults());
   let llmProviderRoute = $state<'default' | ProviderRoute>(initialLlmRoute().llmProviderRoute);
   let llmOpenAiApiMode = $state<'default' | 'chat_completions' | 'responses'>(initialLlmRoute().llmOpenAiApiMode);
@@ -511,7 +521,7 @@
     Boolean(
       threadDisplayProvider || llmModel || llmBaseUrl || llmApiKey ||
       llmProviderRoute !== 'default' || llmOpenAiApiMode !== 'default' ||
-      llmExtendedThinking !== 'default' || llmReasoningEffort ||
+      llmExtendedThinking !== 'default' || llmReasoningEffort || llmThinkingDisplay ||
       llmContextLength || llmOllamaNumCtx
     )
   );
@@ -708,6 +718,7 @@
     if (llmOllamaNumCtx !== origOllamaNumCtx) return true;
     if (llmExtendedThinking !== origExtThinking) return true;
     if (llmReasoningEffort !== origReasoning) return true;
+    if (llmThinkingDisplay !== getInitialLlmThinkingDisplay()) return true;
     if (llmUseModelDefaults !== origUseModelDefaults) return true;
     if (llmProviderRoute !== origProviderRoute) return true;
     if (llmOpenAiApiMode !== origOpenAiApiMode) return true;
@@ -835,7 +846,7 @@
       // LLM config
       const hasLlm = threadDisplayProvider || llmModel || llmTemperature || llmMaxTokens ||
         llmContextLength || llmOllamaNumCtx ||
-        llmExtendedThinking !== 'default' || llmReasoningEffort ||
+        llmExtendedThinking !== 'default' || llmReasoningEffort || llmThinkingDisplay ||
         llmUseModelDefaults !== 'default' || llmProviderRoute !== 'default' ||
         llmOpenAiApiMode !== 'default' || llmBaseUrl || llmApiKey ||
         compactThresholdMode !== 'default' || compactThresholdPct || compactThresholdTokens ||
@@ -869,6 +880,7 @@
         llm.context_length = llmContextLength ? parseInt(llmContextLength, 10) : null;
         llm.ollama_num_ctx = llmOllamaNumCtx ? parseInt(llmOllamaNumCtx, 10) : null;
         Object.assign(llm, threadReasoningPayload(llmExtendedThinking, llmReasoningEffort));
+        llm.thinking_display = threadThinkingDisplayPayload(llmThinkingDisplay);
         if (llmUseModelDefaults !== 'default') {
           llm.use_model_defaults = llmUseModelDefaults === 'true';
         } else {
@@ -1071,6 +1083,7 @@
     llmOllamaNumCtx = '';
     llmExtendedThinking = 'default';
     llmReasoningEffort = '';
+    llmThinkingDisplay = '';
     llmUseModelDefaults = 'default';
     llmProviderRoute = 'default';
     llmOpenAiApiMode = 'default';
@@ -1294,6 +1307,7 @@
                 bind:llmOllamaNumCtx
                 bind:llmExtendedThinking
                 bind:llmReasoningEffort
+                bind:llmThinkingDisplay
                 bind:llmUseModelDefaults
                 bind:llmProviderRoute
                 bind:llmOpenAiApiMode

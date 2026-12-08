@@ -1228,7 +1228,7 @@ Optional query: `include_hidden_anchors=true` (default false) emits an invisible
 
 User entries carry `message_id`, the underlying LangGraph message id, which is the exact-targeting handle for the rewind endpoint's `to_message_id` (the entry `id` is a synthetic per-render counter and is not stable across fetches).
 
-Assistant `steps` are optional. They appear when a turn has reasoning/thinking, tool calls, or interleaved response chunks. Anthropic typed thinking blocks, OpenAI-compatible `reasoning_content` metadata, and OpenAI Responses `reasoning` summary blocks are returned as `{"type": "thinking"}` steps so desktop and mobile can re-render the same thinking dropdown after history sync. Visible assistant commentary before a tool call is not thinking; it is stored and served as a `{"type": "response"}` step before the `tool_call` step.
+Assistant `steps` are optional. They appear when a turn has reasoning/thinking, tool calls, or interleaved response chunks. Anthropic typed thinking blocks, OpenAI-compatible `reasoning_content` metadata, and OpenAI Responses `reasoning` summary blocks are returned as `{"type": "thinking"}` steps so desktop and mobile can re-render the same thinking dropdown after history sync. Visible assistant commentary before a tool call is not thinking; it is stored and served as a `{"type": "response"}` step before the `tool_call` step. A thinking step with `"update": true` is a progress update (the API's summary of a note written between tool calls, from a message produced in thinking display mode `updates`): render it as text marked as a summary; the key is absent on reasoning steps.
 
 The final assistant message carries `"processing": true` when the thread is mid-turn (has an active agent lock) and the latest checkpoint message is assistant/tool output, i.e. that displayed turn is the one currently being generated. Clients use this to keep rendering the in-flight turn as a single streaming bubble when a thread is opened mid-stream, instead of finishing it and starting a new one. The flag is omitted when a new turn has only queued its (filtered) wake-up input, so the displayed tail is a prior completed reply and must not be reused.
 
@@ -1679,7 +1679,7 @@ Returns the callable thread tools actually available from that caller thread aft
 |------|-------------|--------|
 | `llm_call_started` | Status-only: an LLM call was just dispatched to the provider (fires per call, including post-tool sub-turn calls), before any token arrives. Lets activity indicators label the pre-first-token wait honestly. | `model` (active candidate, fallback-swap-aware), `reasoning` (whether the call's first output will be thinking tokens) |
 | `context_usage` | Status-only: how full the context window is after the model call that just ended (fires per call, so a long tool-using turn reports it many times). Lets a context bar follow the turn instead of jumping at `done`. Not sent for a call that reported no usage. Mirrored to `/autonomous/stream` | `total_tokens` (that call's prompt size: the window's occupancy), `context_limit` (the model's window), `usage_percentage` (of the window), `compact_trigger_tokens` (the resolved auto-compact threshold; `null` when auto-compaction is off), `context_management`, `model`. Same keys and meaning as `context_stats`; a client folds them into the stats it holds, and the turn's `done` carries the same occupancy |
-| `thinking` | Agent reasoning / extended-thinking text | `content` |
+| `thinking` | Agent reasoning / extended-thinking text. With `update: true` it is a progress update instead: the API's summary of a note the model wrote for the user between tool calls (thinking display mode `updates`); show it as text marked as a summary, not as reasoning | `content`, optional `update` |
 | `tool_call_delta` | Status-only hint that the model is streaming tool-call argument chunks before the tool starts | none |
 | `tool_call` | Tool being invoked | `name`, `args`, `started_at` (server ISO-8601 UTC), `timeout_seconds` (the budget for THIS call; render elapsed/max: a tool that declares its inline wait (`wait_for_reply`, a callable or template thread with `wait_seconds`, `spawn_thread` with `prompt`) reports that clamped wait, the longest the call blocks; any other call reports the seconds before the backend terminates it, which a tool may derive above the default for a multi-query search or multi-URL fetch; a call dispatched by name through `tool_invoke` never reports more than the dispatching call); on a managed MCP tool also `tool_type` (`mcp_server`), `server_id`, `server_name` (origin server for a provenance badge; the `name` stays the clean `mcp__server__tool`) |
 | `tool_result` | Tool execution result | `name`, `result`, `started_at`, `duration_ms` (server-measured execution time); on a managed MCP tool also `tool_type`/`server_id`/`server_name` as on `tool_call` |
@@ -1688,6 +1688,7 @@ Returns the callable thread tools actually available from that caller thread aft
 | `tool_reload` | Tool registry was reloaded mid-turn; resume metadata for next iteration | `tools`, `ttl`, `ttl_seconds`, `source`, `skill_name`, `reason` |
 | `provider_retry` | Retryable provider/model failure; backend is sleeping before retry. If the provider failed after partial stream output, the backend rewound to the latest stable checkpoint first. | `provider`, `model`, `attempt`, `max_retries`, `delay_seconds`, `reason`, optional `http_status`, optional `rewound`, optional `stream_chunks` |
 | `provider_fallback` | The backend switched to a configured fallback provider/model: primary retries were exhausted (may follow a post-stream rewind), or an empty provider refusal was swapped-and-re-run (`reason: refusal`, no retry loop). A consented switch may carry the user-chosen hold (`permanent: true` for an until-reverted hold). | `from_provider`, `from_model`, `to_provider`, `to_model`, `hold_seconds`, `expires_at`, optional `permanent`, `reason`, optional `http_status`, optional `rewound`, optional `stream_chunks` |
+| `thinking_display_unsupported` | The thread asks for thinking display `updates` and its model writes progress updates, but the route cannot serve the mode, so the turn runs in `summarized` and long notes stay folded into reasoning. Interactive turns only, once per thread and model per process; chat apps show it as the reply's opening paragraph | `model`, `content` (the sentence to show) |
 | `image_input_unsupported` | The model rejected image/PDF input (it cannot see attachments); the backend stripped the attachment (leaving a placeholder note in-context) and retried the turn once. The model is also recorded as image/file-incapable so later turns strip proactively. | `reason`, `model` |
 | `output_truncated` | The turn hit its output-token cap. `produced_output` distinguishes the two shapes: `true` means the answer was cut off mid-generation, `false` means the cap was exhausted before any text or tool call was emitted (reasoning consumed the whole budget), in which case the backend attaches a visible note to the otherwise empty message so the turn cannot deliver silence. | `reason`, `produced_output`, `output_tokens`, `model` |
 | `empty_turn_retry` | A normal stop came back with no text and no tool call (Gemini's reasoning-only stop is the archetype); the agent node re-invokes in place. One per attempt | `retry`, `limit`, `model` |
@@ -2269,7 +2270,7 @@ this.
 | Event | Description | Fields |
 |-------|-------------|--------|
 | `task_started` | Autonomous execution begins | `thread_id`, `task_id`, `prompt`, optional `todo_id`, `trigger_id`, `trigger_name`, `callable_name`, `source`, `handoff_id`, `caller_thread_id`, `caller_thread_name` |
-| `thinking` | Agent reasoning | `content` |
+| `thinking` | Agent reasoning, or a progress update when `update` is true (see the chat stream table) | `content`, optional `update` |
 | `tool_call_delta` | Status-only hint that the model is streaming tool-call argument chunks before the tool starts | none |
 | `tool_call` | Tool invocation | `id`, `name`, `args`, `started_at` (server ISO-8601 UTC), `timeout_seconds`; on a managed MCP tool also `tool_type` (`mcp_server`), `server_id`, `server_name` |
 | `tool_result` | Tool execution result | `id`, `name`, `result`, `started_at`, `duration_ms` (server-measured execution time); on a managed MCP tool also `tool_type`/`server_id`/`server_name` |
@@ -2568,7 +2569,10 @@ listing models against an unsaved *authenticated* endpoint belongs on POST.
 Returned model objects
 include `id`, `name`, `owned_by`, `created`, and any normalized metadata the
 provider exposes, such as `context_length`, `max_completion_tokens`,
-`supported_parameters`, and `input_modalities`.
+`supported_parameters`, and `input_modalities`. Each also carries
+`supports_thinking_updates` (bool): whether thinking display `updates` can be
+served for that model on the route the listing was fetched from; settings
+pages hide the "Thinking display" control when it is false.
 
 Chat Completions responses standardize usage token fields, but model context
 window is not standardized. When `/models/available` sees context metadata,
@@ -2625,6 +2629,7 @@ Authorization: Bearer <admin-token>
   "llm_frequency_penalty": 0.5,
   "llm_presence_penalty": 0.3,
   "llm_reasoning_effort": "medium",
+  "llm_thinking_display": "summarized",
   "llm_use_model_defaults": false,
   "llm_context_length": 128000,
   "llm_ollama_num_ctx": 32768,
@@ -2660,6 +2665,7 @@ Authorization: Bearer <admin-token>
 | `llm_frequency_penalty` | float | -2.0-2.0 | Reduce repetition |
 | `llm_presence_penalty` | float | -2.0-2.0 | Encourage new topics |
 | `llm_reasoning_effort` | string | off/low/medium/high/xhigh/max | Reasoning effort for compatible models. `off` explicitly disables thinking; unsupported levels are adjusted onto the model's supported range at request time (over-asks drop to its ceiling) |
+| `llm_thinking_display` | string | summarized/updates | What supported Claude models return for thinking: `summarized` shows reasoning; `updates` hides it and shows the notes the model writes between tool calls, marked as summaries. Sent as `summarized` wherever `updates` cannot be served (`reasoning-streaming.md`, "Thinking display") |
 | `llm_use_model_defaults` | bool | true/false | Use model-specific defaults for temperature/top_p/frequency_penalty |
 | `llm_context_length` | int | 1000-2000000 | Manual context-window override for local endpoints or proxies that do not report context metadata |
 | `llm_ollama_num_ctx` | int | 1000-2000000 | Ollama runtime context override sent as `extra_body.options.num_ctx` on Chat Completions requests |

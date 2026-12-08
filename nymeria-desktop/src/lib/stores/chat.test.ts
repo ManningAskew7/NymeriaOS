@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 // The chat store touches the api singleton (only in stopGenerating).
 // Mock it so the heavy api/index.ts module chain isn't pulled in.
@@ -170,6 +170,192 @@ describe('chatStore — streaming positive controls', () => {
     const last = store.messages[store.messages.length - 1];
     const thinkingSteps = last.steps?.filter((s) => s.type === 'thinking') || [];
     expect(thinkingSteps.map((s) => s.content).join('')).toBe('think more');
+  });
+});
+
+describe('chatStore: progress updates (thinking display "updates")', () => {
+  let store: ReturnType<typeof createChatStore>;
+
+  beforeEach(() => {
+    store = createChatStore();
+    store.addAssistantMessage();
+  });
+
+  const tail = () => store.messages[store.messages.length - 1];
+
+  it('builds one visible update step from its deltas, outside the collapsed reasoning', () => {
+    // All four deltas land inside one throttle window, so the buffer has to
+    // split them by kind rather than merge them into one step.
+    store.addThinkingStep('Plan the search.', false);
+    store.addThinkingStep('Checking ', true);
+    store.addThinkingStep('the ticket.', true);
+    store.addThinkingStep('Owner matches.', false);
+    store.flushStreamingBuffers();
+
+    expect(tail().steps).toEqual([
+      { type: 'thinking', content: 'Plan the search.' },
+      { type: 'thinking', content: 'Checking the ticket.', update: true },
+      { type: 'thinking', content: 'Owner matches.' },
+    ]);
+    // The legacy reasoning text (what a collapsed block would show) leaves
+    // the update out.
+    expect(tail().intermediateContent).toBe('Plan the search.Owner matches.');
+  });
+
+  it('ends an update at a tool call, so the next note is a second update', () => {
+    store.addThinkingStep('Looking it up.', true);
+    store.addToolCallStep('tc-1', 'lookup', {});
+    store.addThinkingStep('Found ', true);
+    store.addThinkingStep('it.', true);
+    store.flushStreamingBuffers();
+
+    expect(tail().steps?.map((s) => [s.type, s.content, s.update === true])).toEqual([
+      ['thinking', 'Looking it up.', true],
+      ['tool_call', undefined, false],
+      ['thinking', 'Found it.', true],
+    ]);
+  });
+
+  it('shows no "Thinking" activity line while an update streams, as for reply text', () => {
+    store.addThinkingStep('Checking the ticket.', true);
+    expect(tail().activityPhase).toBe('typing');
+    store.addThinkingStep('reasoning', false);
+    expect(tail().activityPhase).toBe('thinking');
+  });
+
+  it('leaves unmarked thinking exactly as before', () => {
+    store.addThinkingStep('think ');
+    store.addThinkingStep('more');
+    store.flushStreamingBuffers();
+    expect(tail().steps).toEqual([{ type: 'thinking', content: 'think more' }]);
+    expect(tail().intermediateContent).toBe('think more');
+  });
+});
+
+describe('chatStore: one-line notices in the reply (thinking_display_unsupported)', () => {
+  let store: ReturnType<typeof createChatStore>;
+  const NOTICE = 'Updates are not supported for claude-opus-4-8, continuing in summarized reasoning mode.';
+
+  beforeEach(() => {
+    store = createChatStore();
+  });
+
+  it('adds exactly one notice step to the streaming reply, not an error', () => {
+    store.addAssistantMessage();
+    store.addNoticeStep(NOTICE);
+    store.addResponseStep('Answer.');
+    store.flushStreamingBuffers();
+
+    const tail = store.messages[store.messages.length - 1];
+    expect(tail.steps?.filter((s) => s.type === 'notice')).toEqual([{ type: 'notice', content: NOTICE }]);
+    expect(tail.steps?.map((s) => s.type)).toEqual(['notice', 'response']);
+    expect(tail.status).toBe('streaming');
+    expect(tail.errorText).toBeUndefined();
+    expect(store.messages).toHaveLength(1);
+  });
+
+  it('refuses to touch a completed reply', () => {
+    store.setMessages([makeCompletedAssistant('Previous turn reply.')]);
+    const snapshot = structuredClone(store.messages);
+    store.addNoticeStep(NOTICE);
+    expect(store.messages).toEqual(snapshot);
+  });
+});
+
+describe('chatStore: streamed text keeps arrival order inside one throttle window', () => {
+  // A replayed turn (a reconnect, or opening a thread mid-turn) arrives in one
+  // burst. The throttle's clock is frozen here, so after the first flush every
+  // delta lands inside one window, as it does then. Each expected list is the
+  // shape a history reload gives for the same turn.
+  let store: ReturnType<typeof createChatStore>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    vi.advanceTimersByTime(1_000); // past the first window: the first delta shows at once
+    store = createChatStore();
+    store.addAssistantMessage();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const steps = () =>
+    (store.messages[store.messages.length - 1].steps ?? []).map((s) => [s.type, s.content, s.update === true]);
+
+  it('a delta after a quiet spell shows at once, before any timer fires', () => {
+    store.addResponseStep('Starting.');
+    expect(steps()).toEqual([['response', 'Starting.', false]]);
+    vi.advanceTimersByTime(1_000);
+    store.addThinkingStep('Ticket in hand.', true);
+    expect(steps()).toEqual([
+      ['response', 'Starting.', false],
+      ['thinking', 'Ticket in hand.', true],
+    ]);
+  });
+
+  it('reply text, then an update, then a tool call: the reply text stays one step ahead', () => {
+    store.addResponseStep('Starting the '); // shown at once
+    store.addResponseStep('lookup.'); // buffered, arms the window's timer
+    store.addThinkingStep('Ticket in hand.', true); // arrives while that timer is pending
+    store.addToolCallStep('tc-1', 'lookup', {});
+
+    expect(steps()).toEqual([
+      ['response', 'Starting the lookup.', false],
+      ['thinking', 'Ticket in hand.', true],
+      ['tool_call', undefined, false],
+    ]);
+  });
+
+  it('the same burst with nothing after it: the timer shows the update too, not only the reply text', () => {
+    store.addResponseStep('Starting the ');
+    store.addResponseStep('lookup.');
+    store.addThinkingStep('Ticket in hand.', true);
+    vi.advanceTimersByTime(100);
+
+    expect(steps()).toEqual([
+      ['response', 'Starting the lookup.', false],
+      ['thinking', 'Ticket in hand.', true],
+    ]);
+  });
+
+  it('update, reply text, update: three steps, the updates never merge across the reply text', () => {
+    store.addThinkingStep('Checking the ticket.', true);
+    store.addResponseStep('The owner is Dana.');
+    store.addThinkingStep('Confirming the date.', true);
+    store.addToolCallStep('tc-1', 'calendar', {});
+
+    expect(steps()).toEqual([
+      ['thinking', 'Checking the ticket.', true],
+      ['response', 'The owner is Dana.', false],
+      ['thinking', 'Confirming the date.', true],
+      ['tool_call', undefined, false],
+    ]);
+  });
+
+  it('reasoning, reply text, reasoning: the same order, and the timer shows all three', () => {
+    store.addThinkingStep('Plan the search.');
+    store.addResponseStep('Looking now.');
+    store.addThinkingStep('Owner matches.');
+    vi.advanceTimersByTime(100);
+
+    expect(steps()).toEqual([
+      ['thinking', 'Plan the search.', false],
+      ['response', 'Looking now.', false],
+      ['thinking', 'Owner matches.', false],
+    ]);
+  });
+
+  it('reasoning, then reply text in the same window: the timer shows the reply text too', () => {
+    store.addThinkingStep('Plan '); // shown at once
+    store.addThinkingStep('the search.'); // buffered, arms the window's timer
+    store.addResponseStep('Looking now.');
+    vi.advanceTimersByTime(100);
+
+    expect(steps()).toEqual([
+      ['thinking', 'Plan the search.', false],
+      ['response', 'Looking now.', false],
+    ]);
   });
 });
 

@@ -24,8 +24,10 @@ OutputFormat = Literal["plain", "json"]
 class OneshotRenderer:
     """Minimal renderer that writes response content to stdout.
 
-    In plain mode, only assistant response text goes to stdout; tool calls,
-    thinking, and diagnostics go to stderr when verbose is set.
+    In plain mode, only assistant response text goes to stdout (a progress
+    update counts: it is a note for the user, printed as a labelled
+    paragraph); tool calls, thinking, and diagnostics go to stderr when
+    verbose is set.
 
     In JSON mode, newline-delimited JSON objects go to stdout for every
     significant event type.
@@ -45,6 +47,8 @@ class OneshotRenderer:
         self.stderr = stderr or sys.stderr
         self._had_error = False
         self._stdout_needs_newline = False
+        # A progress update is streaming: its next delta gets no label.
+        self._update_note_open = False
 
     async def consume(self, events: AsyncIterable[NormalizedEvent]) -> bool:
         """Consume the full event stream, returning True on success."""
@@ -61,7 +65,19 @@ class OneshotRenderer:
             self._handle_plain(event)
 
     def _handle_plain(self, event: NormalizedEvent) -> None:
+        if isinstance(event, ThinkingEvent) and event.update:
+            # Not reasoning: a note the model wrote for the user between tool
+            # calls (thinking display "updates"). It goes to stdout like the
+            # short notes that arrive as plain response text, as its own
+            # paragraph, labelled as the summary it is.
+            if event.content:
+                self._write_update_delta(event.content)
+            return
+        note_was_open = self._update_note_open
+        self._update_note_open = False
         if isinstance(event, ResponseEvent) and event.content:
+            if note_was_open:
+                self.stdout.write("\n\n")
             self.stdout.write(event.content)
             self.stdout.flush()
             self._stdout_needs_newline = not event.content.endswith("\n")
@@ -86,6 +102,17 @@ class OneshotRenderer:
                 self.stderr.write(f"< {event.name}{status} {preview}\n")
                 self.stderr.flush()
 
+    def _write_update_delta(self, content: str) -> None:
+        from ...update_notes import UPDATE_NOTE_LABEL
+
+        if not self._update_note_open:
+            self._update_note_open = True
+            lead = "\n\n" if self._stdout_needs_newline else ""
+            content = lead + UPDATE_NOTE_LABEL + content
+        self.stdout.write(content)
+        self.stdout.flush()
+        self._stdout_needs_newline = not content.endswith("\n")
+
     def _handle_json(self, event: NormalizedEvent) -> None:
         obj = self._event_to_json(event)
         if obj is None:
@@ -104,7 +131,11 @@ class OneshotRenderer:
         if isinstance(event, ThinkingEvent):
             if not event.content:
                 return None
-            return {"type": "thinking", "content": event.content}
+            obj: dict[str, Any] = {"type": "thinking", "content": event.content}
+            if event.update:
+                # A progress update, not reasoning (the wire's own flag).
+                obj["update"] = True
+            return obj
         if isinstance(event, ToolCallEvent):
             return {
                 "type": "tool_call",

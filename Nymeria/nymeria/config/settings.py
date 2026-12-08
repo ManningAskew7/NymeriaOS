@@ -151,6 +151,7 @@ _WEB_SEARCH_BACKEND_SETTINGS: Mapping[str, str] = {
 }
 WEB_SEARCH_BACKEND_ENV_VARS: Tuple[str, ...] = tuple(_WEB_SEARCH_BACKEND_SETTINGS)
 ReasoningEffort = Literal["off", "low", "medium", "high", "xhigh", "max"]
+ThinkingDisplay = Literal["summarized", "updates"]
 
 
 SETTINGS_FILE_ENV = "NYMERIA_SETTINGS_FILE"
@@ -1907,6 +1908,17 @@ class Settings(BaseSettings):
     )
     llm_extended_thinking: bool = Field(
         default=False, description="Enable extended thinking/reasoning for compatible models"
+    )
+    llm_thinking_display: ThinkingDisplay = Field(
+        default="summarized",
+        description=(
+            "How Claude's thinking is requested and shown: 'summarized' "
+            "(reasoning visible; a status note written between tool calls can "
+            "be folded into it) or 'updates' (reasoning hidden; those notes "
+            "shown as text, marked as summaries). 'updates' applies only to "
+            "Claude models that write such notes, on the Anthropic API or "
+            "CLIProxy; every other model and route stays on 'summarized'."
+        ),
     )
     dynamic_tool_binding: bool = Field(
         default=True,

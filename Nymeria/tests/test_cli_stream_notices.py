@@ -84,6 +84,16 @@ def test_a_notice_event_is_never_an_unknown_event_diagnostic(event_type):
             "m1 cannot read images or PDFs: the attachment was dropped and the turn retried without it.",
         ),
         (
+            # The backend words this one; the same sentence /think display shows.
+            {"type": "thinking_display_unsupported", "model": "m1", "content": "The backend's own sentence about m1."},
+            "The backend's own sentence about m1.",
+        ),
+        (
+            # An older payload without the sentence still names the model.
+            {"type": "thinking_display_unsupported", "model": "m2"},
+            "Updates are not supported for m2, continuing in summarized reasoning mode.",
+        ),
+        (
             {"type": "hook_activity", "name": "guard", "tool_name": "bash_execute", "status": "ok", "detail": "denied rm"},
             "Hook guard (bash_execute): denied rm",
         ),

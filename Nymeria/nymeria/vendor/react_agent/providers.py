@@ -3432,6 +3432,78 @@ def _apply_thinking_binding_override(payload: dict, *, direct: bool) -> None:
         payload["betas"] = betas
 
 
+# Beta that makes ``thinking.display: "updates"`` a valid value. Without it
+# the API answers 400, the same as for an unknown ``display`` value.
+THINKING_DISPLAY_UPDATES_BETA = "thinking-display-updates-2026-08-18"
+THINKING_DISPLAY_VALUES: tuple[str, ...] = ("summarized", "updates")
+
+
+def thinking_display_updates_supported(
+    provider: Any, model: Any, base_url: Any = None
+) -> bool:
+    """Whether ``thinking.display: "updates"`` can be requested for this route.
+
+    Two conditions, both required. The MODEL must be one that writes progress
+    updates (``anthropic_writes_progress_updates``): on any other model the
+    value changes nothing a user could see, and an older one may reject it.
+    The ROUTE must be one the beta is known to cross: Anthropic's own API, or
+    CLIProxy (v8.0.29 forwarded it, measured 2026-12-08: HTTP 200, reasoning
+    blocks empty). Every other gateway that speaks the Messages format counts
+    as unsupported until measured, because an unrecognised beta or ``display``
+    value fails the whole request rather than degrading.
+    """
+    from nymeria.config.model_capabilities import anthropic_writes_progress_updates
+
+    if not anthropic_writes_progress_updates(str(model or "")):
+        return False
+    # The Anthropic factory is the only one that sends the value, so the
+    # provider is checked first: a Claude model reached through CLIProxy's
+    # OpenAI-compatible endpoint (provider "openai" or "custom" on the proxy
+    # URL) never gets it, and saying "supported" there would report a mode
+    # that is not in force.
+    try:
+        is_anthropic = normalize_llm_provider(str(provider or "")) == "anthropic"
+    except Exception:  # noqa: BLE001 - an unknown provider is simply unsupported
+        return False
+    if not is_anthropic:
+        return False
+    url = str(base_url or "").strip()
+    if url and looks_like_cliproxy_url(url):
+        return True
+    return _is_bare_anthropic_api_base(url or None)
+
+
+def resolve_thinking_display(config: "LLMConfig") -> str:
+    """The ``thinking.display`` value to send for ``config``: "updates" only
+    when it was asked for AND the route supports it, else "summarized"."""
+    wanted = str(getattr(config, "thinking_display", None) or "").strip().lower()
+    if wanted == "updates" and thinking_display_updates_supported(
+        config.provider, config.model, config.base_url
+    ):
+        return "updates"
+    return "summarized"
+
+
+def _stamp_thinking_display(model: Any, message: Any) -> None:
+    """Record on a response that it was requested under ``display: "updates"``.
+
+    Under that mode a thinking block with text is a note for the user and one
+    without is reasoning, but nothing in the block says which mode produced
+    it. The stream and the history projection read this stamp instead, per
+    message, so a turn that swaps models mid-way or a thread that changes mode
+    later still renders each message the way it was produced. Nothing is
+    stamped for "summarized": those responses stay exactly as they were.
+    The content blocks are never touched: they go back to the API unchanged.
+    """
+    thinking = getattr(model, "thinking", None)
+    if (
+        message is not None
+        and isinstance(thinking, dict)
+        and thinking.get("display") == "updates"
+    ):
+        message.response_metadata["thinking_display"] = "updates"
+
+
 def _stop_details_of(source: Any) -> Optional[dict[str, Any]]:
     """Read ``stop_details`` (refusal category and explanation) off an SDK
     message or message-delta object; None when absent or empty.
@@ -3495,6 +3567,9 @@ def _anthropic_chat_model_class_for_config(
                 # growth baseline, distinct from no report (thinking_binding).
                 if entries is not None and chunk is not None:
                     chunk.response_metadata["input_transformations"] = entries
+                # On the opening chunk, so the stream knows the mode before
+                # the first thinking delta of this call arrives.
+                _stamp_thinking_display(self, chunk)
             elif getattr(event, "type", None) == "message_delta":
                 # A refusal's category and explanation ride the closing delta;
                 # langchain-anthropic keeps only stop_reason.
@@ -3516,6 +3591,8 @@ def _anthropic_chat_model_class_for_config(
             details = _stop_details_of(data)
             if details is not None and result.generations:
                 result.generations[0].message.response_metadata["stop_details"] = details
+            if result.generations:
+                _stamp_thinking_display(self, result.generations[0].message)
             return result
 
         # No empty-assistant padding here, unlike the OpenAI funnel: a quiet
@@ -3768,9 +3845,29 @@ def _create_anthropic_llm(config: LLMConfig) -> BaseChatModel:
         if uses_adaptive:
             # Adaptive: Claude decides when/how much to think
             thinking_config = {"type": "adaptive"}
-            # 4.7+ omits thinking content by default — opt in for streaming
+            # 4.7+ omits thinking content by default: opt in for streaming.
+            # "updates" swaps visible reasoning for the notes the model writes
+            # between tool calls, and needs its beta: as a payload beta on
+            # Anthropic's own API, and appended to the Anthropic-Beta header
+            # on CLIProxy, which is the path measured through v8.0.29 (it
+            # forwards caller betas outside its managed set).
             if is_47_plus:
-                thinking_config["display"] = "summarized"
+                display = resolve_thinking_display(config)
+                thinking_config["display"] = display
+                if display == "updates":
+                    if is_cliproxy_base_url:
+                        headers = dict(kwargs.get("default_headers") or {})
+                        headers["Anthropic-Beta"] = ",".join(
+                            [
+                                headers.get(
+                                    "Anthropic-Beta", CLIPROXY_ANTHROPIC_BETA_HEADER
+                                ),
+                                THINKING_DISPLAY_UPDATES_BETA,
+                            ]
+                        )
+                        kwargs["default_headers"] = headers
+                    else:
+                        kwargs["betas"] = [THINKING_DISPLAY_UPDATES_BETA]
             kwargs["thinking"] = thinking_config
             effort_value = effort_text or None
             if effort_value == "off":

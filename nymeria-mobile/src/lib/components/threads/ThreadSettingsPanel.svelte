@@ -18,10 +18,17 @@
   import { keepAvailableModelsLoaded } from '$lib/stores/availableModels.svelte';
   import {
     REASONING_EFFORT_LEVELS,
+    THINKING_DISPLAY_HELP,
+    THINKING_DISPLAY_INHERIT,
+    THINKING_DISPLAY_OPTIONS,
     effortExceedsModelMax,
     effortOptionDisabled,
+    modelSupportsThinkingUpdates,
     reasoningEffortLabel,
     supportedEffortSet,
+    threadThinkingDisplayChoice,
+    threadThinkingDisplayPayload,
+    type ThinkingDisplayMode,
   } from '$lib/utils/reasoningEffort';
   import { buildMobileProviderGroups } from '$lib/utils/providerGroups';
   import { skillsStore } from '$lib/stores/skills.svelte';
@@ -117,6 +124,8 @@
   let llmOllamaNumCtx = $state('');
   let llmExtendedThinking = $state<'default' | 'true' | 'false'>('default');
   let llmReasoningEffort = $state('');
+  // '' inherits the global thinking display.
+  let llmThinkingDisplay = $state<ThinkingDisplayMode | ''>('');
   let llmUseModelDefaults = $state<'default' | 'true' | 'false'>('default');
   let llmOpenAiApiMode = $state<'default' | 'chat_completions' | 'responses'>('default');
   let compactThresholdMode = $state<'default' | 'percentage' | 'tokens'>('default');
@@ -255,6 +264,17 @@
     const provider = getEffectiveProvider();
     return { provider, baseUrl: supportsApiMode(provider) ? llmBaseUrl : '' };
   });
+
+  // Thinking display: offered only where the model this thread will run (the
+  // override, else the inherited global model) supports "updates", per the
+  // effective provider's model listing. Hidden, not disabled, elsewhere; a
+  // hidden override is still saved back unchanged.
+  const showThinkingDisplay = $derived(
+    modelSupportsThinkingUpdates(
+      availableModelsState.models,
+      llmModel || serverSettingsStore.model || ''
+    )
+  );
 
   $effect(() => {
     if (open) {
@@ -608,6 +628,7 @@
       ? (String(cfg.llmConfig.extended_thinking) as 'true' | 'false')
       : 'default';
     llmReasoningEffort = cfg?.llmConfig?.reasoning_effort ?? '';
+    llmThinkingDisplay = threadThinkingDisplayChoice(cfg?.llmConfig?.thinking_display);
     llmUseModelDefaults = cfg?.llmConfig?.use_model_defaults != null
       ? (String(cfg.llmConfig.use_model_defaults) as 'true' | 'false')
       : 'default';
@@ -733,6 +754,7 @@
     if (llmOllamaNumCtx !== origOllamaNumCtx) return true;
     if (llmExtendedThinking !== origExtThinking) return true;
     if (llmReasoningEffort !== origReasoning) return true;
+    if (llmThinkingDisplay !== threadThinkingDisplayChoice(orig?.llmConfig?.thinking_display)) return true;
     if (llmUseModelDefaults !== origUseDefaults) return true;
     if (llmProviderRoute !== origProviderRoute) return true;
     if (llmOpenAiApiMode !== origOpenAiApiMode) return true;
@@ -817,7 +839,7 @@
       const hasLlm = llmProvider || llmModel || llmTemperature || llmMaxTokens ||
         llmContextLength || llmOllamaNumCtx ||
         llmBaseUrl || llmApiKey ||
-        llmExtendedThinking !== 'default' || llmReasoningEffort ||
+        llmExtendedThinking !== 'default' || llmReasoningEffort || llmThinkingDisplay ||
         llmUseModelDefaults !== 'default' || llmProviderRoute !== 'default' ||
         llmOpenAiApiMode !== 'default' ||
         compactThresholdMode !== 'default' || compactThresholdPct || compactThresholdTokens ||
@@ -856,6 +878,8 @@
           llm.extended_thinking = llmExtendedThinking === 'true';
         }
         llm.reasoning_effort = llmReasoningEffort || null;
+        // Inherit is an explicit null: the backend keeps keys a request omits.
+        llm.thinking_display = threadThinkingDisplayPayload(llmThinkingDisplay);
         if (llmUseModelDefaults !== 'default') {
           llm.use_model_defaults = llmUseModelDefaults === 'true';
         } else {
@@ -1602,6 +1626,19 @@
             </div>
           {/if}
         </div>
+
+        {#if showThinkingDisplay}
+          <div class="setting-group">
+            <label class="setting-label" for="thread-thinking-display">Thinking display</label>
+            <select id="thread-thinking-display" class="setting-input" bind:value={llmThinkingDisplay}>
+              <option value={THINKING_DISPLAY_INHERIT}>Default (inherit global)</option>
+              {#each THINKING_DISPLAY_OPTIONS as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </select>
+            <p class="hint">{THINKING_DISPLAY_HELP}</p>
+          </div>
+        {/if}
 
         <div class="setting-group">
           <label class="setting-label" for="thread-compact-mode">Auto-Compact Trigger</label>

@@ -118,6 +118,11 @@ _THINK_LEVELS = ("low", "medium", "high", "xhigh", "max")
 # choices, so the dispatcher rejects exactly what the handler cannot act on
 # and the picker's option list cannot drift from the accepted set.
 THINK_VALUES = ("off", "on", *_THINK_LEVELS)
+THINK_DISPLAY_VALUES = ("summarized", "updates")
+# What `/think display` accepts: the two modes, plus `inherit` to drop a
+# thread's override so it follows the global default again.
+THINK_DISPLAY_INHERIT = "inherit"
+THINK_DISPLAY_CHOICES = (*THINK_DISPLAY_VALUES, THINK_DISPLAY_INHERIT)
 
 
 def custom_model_tab(placeholder: str, submit_command: str) -> dict[str, Any]:
@@ -1098,6 +1103,168 @@ class LLMCommandsMixin:
             provider=provider,
             model=model,
         )
+
+    # ── Think display (summarized or updates) ─────────────────────────────
+
+    async def _cmd_think_display(self, bound: BoundArgs) -> str | CommandOutput:
+        """Show or change how Claude's thinking is requested and shown.
+
+        ``summarized`` keeps reasoning visible; ``updates`` hides it and shows
+        the notes the model writes between tool calls instead. Scoped like
+        /think: the active thread by default, ``global`` for the default.
+        """
+        value = str(bound.get("mode") or "").lower()
+        scope = str(bound.get("scope") or "")
+        if not value:
+            if scope:
+                return self._usage_error(
+                    "think display", hint="Name a mode to write that scope."
+                )
+            return await self._think_display_show()
+        if not scope:
+            scope = "thread" if self.thread_id else "global"
+        if value == THINK_DISPLAY_INHERIT:
+            if scope != "thread":
+                return self._usage_error(
+                    "think display",
+                    hint="inherit clears a thread's override; the global default is summarized or updates.",
+                )
+            thread_error = self._require_thread()
+            if thread_error:
+                return thread_error
+            # An explicit null: the thread config keeps every key a write omits.
+            await self.api.update_thread_config(
+                self.thread_id,
+                user_id=self.user_id,
+                llm_config={"thinking_display": None},
+            )
+            settings = await self.api.get_settings()
+            global_mode = str(settings.get("llm_thinking_display") or "summarized")
+            return command_success(
+                f"Thinking display: this thread follows the global default ({global_mode})."
+            )
+
+        settings = await self.api.get_settings()
+        if scope == "thread":
+            thread_error = self._require_thread()
+            if thread_error:
+                return thread_error
+            await self.api.update_thread_config(
+                self.thread_id,
+                user_id=self.user_id,
+                llm_config={"thinking_display": value},
+            )
+            _mode, supported, model = await self._think_display_state(settings)
+            where = "this thread"
+        else:
+            await self.api.update_settings(
+                user_id=self.user_id, llm_thinking_display=value
+            )
+            provider, model = self._resolve_provider_model(settings, {})
+            supported = self._think_display_supported(
+                provider, model, settings.get("llm_base_url")
+            )
+            where = "global"
+
+        message = f"Thinking display: {value} ({where})."
+        if value == "updates":
+            if supported:
+                message += (
+                    " Reasoning is hidden; notes the model writes between tool"
+                    " calls are shown, marked as summaries."
+                )
+            else:
+                from .agent_llm_config import thinking_display_unsupported_message
+
+                message += " " + thinking_display_unsupported_message(model)
+        return command_success(
+            message,
+            data=command_data(
+                state={
+                    "thinking_display": {
+                        "mode": value,
+                        "effective": value if supported else "summarized",
+                        "supported": supported,
+                    }
+                }
+            ),
+        )
+
+    async def _think_display_show(self) -> str | CommandOutput:
+        settings = await self.api.get_settings()
+        global_mode = str(settings.get("llm_thinking_display") or "summarized")
+        mode, supported, model = await self._think_display_state(settings)
+        lines = [f"Thinking display: {mode if supported else 'summarized'}"]
+        if self.thread_id:
+            tc = await self.api.get_thread_config(self.thread_id)
+            raw_llm = (tc or {}).get("llm_config") or {}
+            thread_mode = (
+                str(raw_llm.get("thinking_display") or "")
+                if isinstance(raw_llm, Mapping)
+                else ""
+            )
+            lines.append(f"This thread: {thread_mode or 'inherits global'}")
+        lines.append(f"Global: {global_mode}")
+        if mode == "updates" and not supported:
+            from .agent_llm_config import thinking_display_unsupported_message
+
+            lines.append(thinking_display_unsupported_message(model))
+        lines.append(
+            "summarized shows reasoning; updates hides it and shows the notes"
+            " the model writes between tool calls (supported Claude models"
+            " only). Change with /think display <summarized|updates>"
+            " [thread|global]; /think display inherit drops this thread's"
+            " override."
+        )
+        return command_success("\n".join(lines))
+
+    async def _think_display_state(
+        self, settings: Mapping[str, Any]
+    ) -> tuple[str, bool, str]:
+        """(mode asked for, whether "updates" can be served, model) for the
+        active thread, else for the global default. The thread answer comes
+        from the server's resolved route (overview), which knows a base URL
+        the settings payload does not show."""
+        if self.thread_id and hasattr(self.api, "get_thread_overview"):
+            try:
+                overview = await self.api.get_thread_overview(
+                    self.thread_id, user_id=self.user_id
+                )
+            except Exception:  # noqa: BLE001 - fall back to the settings read
+                overview = None
+            llm = (overview or {}).get("llm") if isinstance(overview, Mapping) else None
+            if isinstance(llm, Mapping) and "thinking_display_supported" in llm:
+                return (
+                    str(llm.get("thinking_display") or "summarized"),
+                    bool(llm.get("thinking_display_supported")),
+                    str(llm.get("model") or ""),
+                )
+        thread_llm: Mapping[str, Any] = {}
+        if self.thread_id:
+            tc = await self.api.get_thread_config(self.thread_id)
+            raw_llm = (tc or {}).get("llm_config") or {}
+            thread_llm = raw_llm if isinstance(raw_llm, Mapping) else {}
+        provider, model = self._resolve_provider_model(settings, thread_llm)
+        base_url = thread_llm.get("base_url")
+        if base_url is None:
+            base_url = settings.get("llm_base_url")
+        mode = str(
+            thread_llm.get("thinking_display")
+            or settings.get("llm_thinking_display")
+            or "summarized"
+        )
+        return mode, self._think_display_supported(provider, model, base_url), model
+
+    @staticmethod
+    def _think_display_supported(provider: str, model: str, base_url: Any) -> bool:
+        try:
+            from ..vendor.react_agent.providers import (
+                thinking_display_updates_supported,
+            )
+
+            return thinking_display_updates_supported(provider, model, base_url)
+        except Exception:  # noqa: BLE001
+            return False
 
     def _think_output(
         self,

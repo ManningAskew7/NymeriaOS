@@ -426,6 +426,24 @@ def _effective_reasoning_effort(provider: str, model: str, effort: Any) -> Any:
         return effort
 
 
+def _thinking_display_fields(
+    requested: Any, provider: str, model: str, base_url: Any
+) -> dict[str, Any]:
+    """What a client needs to offer the thinking display mode honestly: the
+    mode asked for, whether "updates" can be served on this route and model
+    (clients hide the control when it cannot), and the mode actually sent."""
+    from ..vendor.react_agent.providers import thinking_display_updates_supported
+
+    wanted = str(requested or "").strip().lower()
+    wanted = wanted if wanted in ("summarized", "updates") else "summarized"
+    supported = thinking_display_updates_supported(provider, model, base_url)
+    return {
+        "thinking_display": wanted,
+        "thinking_display_supported": supported,
+        "thinking_display_effective": wanted if supported else "summarized",
+    }
+
+
 def _llm_defaults(settings: Any, context: dict[str, Any]) -> dict[str, Any]:
     provider = str(getattr(settings, "llm_provider", "") or "")
     model = str(context.get("model") or getattr(settings, "llm_model", "") or "")
@@ -449,6 +467,12 @@ def _llm_defaults(settings: Any, context: dict[str, Any]) -> dict[str, Any]:
         "extended_thinking": extended,
         "reasoning_effort": effort,
         "reasoning_effort_effective": effort_effective,
+        **_thinking_display_fields(
+            getattr(settings, "llm_thinking_display", None),
+            provider,
+            model,
+            getattr(settings, "llm_base_url", None),
+        ),
         "temperature": getattr(settings, "llm_temperature", None),
         "max_tokens": getattr(settings, "llm_max_tokens", None),
         "use_model_defaults": getattr(settings, "llm_use_model_defaults", None),
@@ -493,6 +517,12 @@ def _llm_section(
             "extended_thinking": extended,
             "reasoning_effort": effort,
             "reasoning_effort_effective": effort_effective,
+            **_thinking_display_fields(
+                getattr(effective, "thinking_display", None),
+                provider,
+                model,
+                base_url,
+            ),
             "temperature": getattr(effective, "temperature", None),
             "max_tokens": getattr(effective, "max_tokens", None),
             "use_model_defaults": getattr(effective, "temperature", None) is None,

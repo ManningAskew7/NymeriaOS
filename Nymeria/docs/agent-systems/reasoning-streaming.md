@@ -66,6 +66,70 @@ effective `thinking: <effort>`, and the `nymeria init` model-tuning step
 shows the configured model's supported ladder and annotates clamped levels
 with their effective target.
 
+## Thinking display: summarized reasoning or progress updates
+
+Recent Claude models (Fable 5 and up, Mythos 5.1 and up, Opus and Sonnet 5.5
+and up) return a note the model writes for the user between tool calls as a
+`thinking` block holding a server-written summary whenever the note is 200
+bytes or longer. In the default display mode that block cannot be told from
+reasoning, so it is collapsed with it (and dropped on chat apps). Two things
+address it:
+
+- A system-prompt section, added only for those models, tells the model to
+  keep such notes under 200 characters so they arrive as ordinary text
+  (`core/agent_prompt.py::build_interim_notes_section`).
+- The thinking display mode, a global setting with a per-thread override:
+
+| Mode | Reasoning | A long note between tool calls |
+| --- | --- | --- |
+| `summarized` (default) | Shown, summarized | Folded into the reasoning, indistinguishable from it |
+| `updates` | Hidden (the blocks arrive empty) | Shown as text, marked as a summary |
+
+```
+/think display                    # show the mode (thread, global, effective)
+/think display updates            # this thread (global when no thread is active)
+/think display summarized global  # the default for every thread
+```
+
+The setting is `LLM_THINKING_DISPLAY` (`llm_thinking_display` on
+`PATCH /settings`), the thread override is `llm_config.thinking_display`
+(`null` inherits). The desktop and mobile settings pages show a "Thinking
+display" select next to reasoning effort.
+
+`updates` exists only where it can be served: one of the models above AND a
+route the beta is known to cross, which is Anthropic's own API or CLIProxy
+(`providers.thinking_display_updates_supported`). Anywhere else the request
+goes out as `summarized` and nothing breaks: the clients hide the select, the
+thread overview reports `thinking_display_supported: false` and
+`thinking_display_effective: "summarized"`, `/think display` says so for any
+model, and the per-provider model listing (`GET /models/available`) carries
+`supports_thinking_updates` for the route it was fetched from. A turn emits
+one `thinking_display_unsupported` notice per thread and model ("Updates are
+not supported for X, continuing in summarized reasoning mode.") only where
+something is being withheld: a model that writes progress updates, reached
+over a route that cannot serve the mode (a gateway, OpenRouter, Bedrock).
+Other providers and older Claude models deliver text before a tool call at
+any length, so there is nothing to switch on and no notice.
+`/think display inherit` drops a thread's override.
+
+Known limits. The mark trusts the request: a response is treated as
+"updates" because that is what was asked for, so a proxy that accepted the
+value but ignored it would have its reasoning shown as updates (the two
+measured routes honour it). Two notes inside ONE model response stream as
+one update and reload as two. Telegram voice replies read the label and the
+notes aloud with the reply.
+
+On the wire an update is still a `thinking` event, with `"update": true`
+(history steps carry the same flag). The text is the API's summary of the
+note, never the model's wording, and every client labels it: the desktop and
+mobile apps as "Update (summary)", the terminal client and the chat apps as
+text opening with "Update (summary):". The stored message is not altered:
+the blocks go back to the API as they came, which is what lets the model see
+the full note it wrote. The mode is recorded per message
+(`response_metadata["thinking_display"]`), so a thread that changes mode, or
+a turn that falls back to another model, still renders each message the way
+it was produced.
+
 ## Wire formats by provider
 
 ### Anthropic (`/v1/messages`)

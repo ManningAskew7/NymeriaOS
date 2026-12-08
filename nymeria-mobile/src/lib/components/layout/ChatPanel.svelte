@@ -721,8 +721,17 @@
     if (threadsStore.currentThreadId !== threadId) return;
 
     switch (event.type) {
-      case 'thinking':
-        chatStore.addThinkingStep((event.data as { message: string }).message);
+      case 'thinking': {
+        // `update` marks a progress update: shown inline, marked as a summary.
+        const data = event.data as { message: string; update?: boolean };
+        chatStore.addThinkingStep(data.message, data.update === true);
+        break;
+      }
+
+      case 'thinking_display_unsupported':
+        // One line in the reply, as a provider status line is: the turn goes
+        // on in summarized mode, so this is a notice, never an error.
+        chatStore.addNoticeStep((event.data as { content: string }).content);
         break;
 
       case 'response':

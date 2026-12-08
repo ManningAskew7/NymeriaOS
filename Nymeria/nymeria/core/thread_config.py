@@ -45,6 +45,8 @@ class ThreadLLMConfig(BaseModel):
     extended_thinking: Optional[bool] = None
     # "off", "low", "medium", "high", "xhigh", "max"; "" = inherit global.
     reasoning_effort: Optional[str] = None
+    # "summarized" or "updates"; None or "" = inherit the global setting.
+    thinking_display: Optional[str] = None
     use_model_defaults: Optional[bool] = None
     provider_route: Optional[Literal["native", "openai_compat", "anthropic_messages"]] = None
     openai_api_mode: Optional[Literal["chat_completions", "responses"]] = None
@@ -89,6 +91,24 @@ class ThreadLLMConfig(BaseModel):
         logger.warning(
             "Ignoring invalid persisted reasoning_effort %r "
             "(expected off, low, medium, high, xhigh, or max)",
+            value,
+        )
+        return None
+
+    @field_validator("thinking_display", mode="before")
+    @classmethod
+    def _coerce_thinking_display(cls, value):
+        """Same tolerance as the effort above: an unrecognized persisted value
+        reads as inherit instead of failing the whole config load (the file is
+        reachable by ``file_write``)."""
+        if value is None or value == "":
+            return value
+        text = str(value).strip().lower()
+        if text in {"summarized", "updates"}:
+            return text
+        logger.warning(
+            "Ignoring invalid persisted thinking_display %r "
+            "(expected summarized or updates)",
             value,
         )
         return None

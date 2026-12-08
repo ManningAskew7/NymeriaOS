@@ -326,7 +326,10 @@ def _assistant_lines(
             block_kind = "tool"
             step_records = _tool_lines(step, width, options)
         elif isinstance(step, ResponseStep):
-            block_kind = "preamble" if index < last_tool_index else "final"
+            # A progress update is a note along the way, never the answer.
+            block_kind = (
+                "preamble" if index < last_tool_index or step.update else "final"
+            )
             step_records = _response_lines(
                 step,
                 width,

@@ -46,12 +46,17 @@
     REASONING_FLAG_OFF,
     REASONING_INHERIT,
     REASONING_ON,
+    THINKING_DISPLAY_HELP,
+    THINKING_DISPLAY_INHERIT,
+    THINKING_DISPLAY_OPTIONS,
     effortExceedsModelMax,
     effortOptionDisabled,
+    modelSupportsThinkingUpdates,
     reasoningEffortLabel,
     supportedEffortSet,
     threadReasoningChoice,
     threadReasoningFields,
+    type ThinkingDisplayMode,
   } from '$lib/utils/reasoningEffort';
 
   interface Props {
@@ -68,6 +73,8 @@
     llmOllamaNumCtx: string;
     llmExtendedThinking: 'default' | 'true' | 'false';
     llmReasoningEffort: string;
+    /** '' inherits the global thinking display. */
+    llmThinkingDisplay: ThinkingDisplayMode | '';
     llmUseModelDefaults: 'default' | 'true' | 'false';
     llmProviderRoute: 'default' | ProviderRoute;
     llmOpenAiApiMode: 'default' | 'chat_completions' | 'responses';
@@ -107,6 +114,7 @@
     llmOllamaNumCtx = $bindable(),
     llmExtendedThinking = $bindable(),
     llmReasoningEffort = $bindable(),
+    llmThinkingDisplay = $bindable(),
     llmUseModelDefaults = $bindable(),
     llmProviderRoute = $bindable(),
     llmOpenAiApiMode = $bindable(),
@@ -306,6 +314,14 @@
     return { provider, baseUrl: supportsApiMode(provider) ? llmBaseUrl : '' };
   });
 
+  // Thinking display: offered only where the model this thread will run (the
+  // override, else the inherited global model) supports "updates", per the
+  // effective provider's model listing. Hidden, not disabled, elsewhere; a
+  // hidden override is still saved back unchanged.
+  const showThinkingDisplay = $derived(
+    modelSupportsThinkingUpdates(availableModelsState.models, llmModel || globalModel)
+  );
+
   $effect(() => {
     void api.getLLMProviderCatalog().then((catalog) => {
       providerCatalog = catalog;
@@ -495,6 +511,17 @@
           </div>
         {/if}
       </SettingsField>
+
+      {#if showThinkingDisplay}
+        <SettingsField label="Thinking display" for="llm-thinking-display" hint={THINKING_DISPLAY_HELP}>
+          <select id="llm-thinking-display" bind:value={llmThinkingDisplay}>
+            <option value={THINKING_DISPLAY_INHERIT}>Default (inherit global)</option>
+            {#each THINKING_DISPLAY_OPTIONS as option (option.value)}
+              <option value={option.value}>{option.label}</option>
+            {/each}
+          </select>
+        </SettingsField>
+      {/if}
     </SettingsSection>
 
     <SettingsSection

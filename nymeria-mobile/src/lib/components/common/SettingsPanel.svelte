@@ -13,10 +13,16 @@
   import { formatNumberField } from '$lib/utils/numberField';
   import {
     REASONING_EFFORT_LEVELS,
+    THINKING_DISPLAY_HELP,
+    THINKING_DISPLAY_OPTIONS,
     effortExceedsModelMax,
     effortOptionDisabled,
+    globalThinkingDisplayChoice,
+    globalThinkingDisplayPayload,
+    modelSupportsThinkingUpdates,
     reasoningEffortLabel,
     supportedEffortSet,
+    type ThinkingDisplayMode,
   } from '$lib/utils/reasoningEffort';
   import { buildMobileProviderGroups } from '$lib/utils/providerGroups';
   import { keepAvailableModelsLoaded, refreshAvailableModels } from '$lib/stores/availableModels.svelte';
@@ -155,6 +161,7 @@
   let llmPresencePenalty = $state<number | null>(null);
   let llmReasoningEffort = $state<string | null>(null);
   let llmExtendedThinking = $state(false);
+  let llmThinkingDisplay = $state<ThinkingDisplayMode>('summarized');
   let llmUseModelDefaults = $state(false);
   let llmBaseUrl = $state('');
   let llmContextLength = $state<number | null | undefined>(null);
@@ -231,6 +238,14 @@
     open && serverSettings ? { provider: llmProvider, baseUrl: llmBaseUrl } : null
   );
 
+  // Thinking display: offered only where the selected model can serve
+  // "updates" on this provider's route, per the provider's own model
+  // listing. Hidden, not disabled, elsewhere; a hidden value is still saved
+  // back unchanged.
+  const showThinkingDisplay = $derived(
+    modelSupportsThinkingUpdates(availableModelsState.models, llmModel)
+  );
+
   $effect(() => {
     if (hasRouteChoice(llmProvider, providerCatalog)) {
       llmProviderRoute = coerceProviderRoute(llmProvider, providerCatalog, llmProviderRoute);
@@ -269,6 +284,7 @@
     llmPresencePenalty = settings.llm_presence_penalty;
     llmReasoningEffort = settings.llm_reasoning_effort;
     llmExtendedThinking = settings.llm_extended_thinking;
+    llmThinkingDisplay = globalThinkingDisplayChoice(settings.llm_thinking_display);
     llmUseModelDefaults = settings.llm_use_model_defaults;
     llmBaseUrl = settings.llm_base_url || '';
     llmContextLength = settings.llm_context_length;
@@ -441,6 +457,8 @@
         llm_presence_penalty: llmPresencePenalty,
         llm_reasoning_effort: llmReasoningEffort,
         llm_extended_thinking: llmExtendedThinking,
+        // Only to a backend that reports the setting (the helper says why).
+        llm_thinking_display: globalThinkingDisplayPayload(serverSettings, llmThinkingDisplay),
         llm_use_model_defaults: llmUseModelDefaults,
         llm_base_url: llmBaseUrl || null,
         llm_context_length: optionalNumberUpdate(llmContextLength, serverSettings?.llm_context_length),
@@ -934,6 +952,18 @@
                   {/if}
                   <p class="hint">For reasoning models (o1, Claude with thinking). Off disables thinking where the model allows it.</p>
                 </div>
+
+                {#if showThinkingDisplay}
+                  <div class="setting-group">
+                    <label class="setting-label" for="llm-thinking-display">Thinking display</label>
+                    <select id="llm-thinking-display" class="setting-input" bind:value={llmThinkingDisplay}>
+                      {#each THINKING_DISPLAY_OPTIONS as option (option.value)}
+                        <option value={option.value}>{option.label}</option>
+                      {/each}
+                    </select>
+                    <p class="hint">{THINKING_DISPLAY_HELP}</p>
+                  </div>
+                {/if}
 
                 <div class="setting-group">
                   <label class="setting-label">API Base URL</label>

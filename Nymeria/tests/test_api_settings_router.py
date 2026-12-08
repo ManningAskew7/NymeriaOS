@@ -52,6 +52,7 @@ class FakeSettings:
     llm_presence_penalty: float | None = None
     llm_reasoning_effort: str | None = None
     llm_extended_thinking: bool = False
+    llm_thinking_display: str = "summarized"
     dynamic_tool_binding: bool = False
     sequential_tool_execution: bool = False
     hooks_enabled: bool = True
@@ -763,6 +764,8 @@ def test_available_models_uses_provider_endpoint_and_caches_metadata(
         "off", "low", "medium", "high",
     ]
     assert body[0]["max_reasoning_effort"] == "high"
+    # The flag the settings pages read to offer "Thinking display" at all.
+    assert body[0]["supports_thinking_updates"] is False
     assert get_context_limit("provider/test-context-model") == 64000
     assert get_model_defaults("provider/test-context-model") == {
         "temperature": 0.7,

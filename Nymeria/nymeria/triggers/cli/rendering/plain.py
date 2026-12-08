@@ -18,7 +18,7 @@ from ..state import (
     create_initial_state,
     reduce_stream_event,
     select_last_assistant_message,
-    select_response_content,
+    select_display_content,
     start_turn,
 )
 from .indicator import activity_state_from_ui_state
@@ -158,7 +158,7 @@ class PlainRenderer:
         if message is None:
             return
 
-        content = select_response_content(message)
+        content = select_display_content(message)
         previous_length = self._response_lengths.get(message.id, 0)
         if len(content) > previous_length:
             self.stdout.write(content[previous_length:])
@@ -220,7 +220,7 @@ class PlainRenderer:
         for step in message.steps:
             if isinstance(step, ToolCallStep):
                 self._write_stderr(tool_result_summary(step, width=self.width))
-        content = select_response_content(message)
+        content = select_display_content(message)
         if content:
             self.stdout.write(content)
             self._stdout_line_open = not content.endswith("\n")

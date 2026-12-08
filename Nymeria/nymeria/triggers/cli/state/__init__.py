@@ -44,6 +44,7 @@ from .reducer import (
 from .selectors import (
     select_activity_phase,
     select_context_usage,
+    select_display_content,
     select_intermediate_content,
     select_last_assistant_message,
     select_response_content,
@@ -175,6 +176,7 @@ __all__ = [
     "select_context_usage",
     "select_intermediate_content",
     "select_last_assistant_message",
+    "select_display_content",
     "select_response_content",
     "select_running_tool_calls",
     "select_tool_calls",

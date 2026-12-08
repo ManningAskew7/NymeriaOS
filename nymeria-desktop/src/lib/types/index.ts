@@ -64,9 +64,14 @@ export interface ToolApprovalRequest {
 // Step in a message - either thinking content or a tool call
 // Steps are ordered by arrival time to preserve interleaving
 export interface MessageStep {
-  type: 'thinking' | 'tool_call' | 'response' | 'provider_status' | 'hook_activity';
-  // For thinking:
+  type: 'thinking' | 'tool_call' | 'response' | 'provider_status' | 'hook_activity' | 'notice';
+  // For thinking, response and notice:
   content?: string;
+  // For thinking: a progress update (a note the model wrote for the user,
+  // summarized by the API) rather than reasoning. Rendered inline as visible
+  // text marked as a summary, never inside the collapsed thinking block.
+  // Absent on reasoning. Utils: utils/reasoningEffort.ts (thinking display).
+  update?: boolean;
   // For hook_activity (ephemeral lifecycle-hook line, Claude Code style):
   hookName?: string;
   hookEvent?: string;       // prompt_submit | pre_tool_use | post_tool_use | done
@@ -350,6 +355,9 @@ export interface ThreadLLMConfig {
   max_tokens?: number | null;
   extended_thinking?: boolean | null;
   reasoning_effort?: string | null;
+  // How Claude thinking is requested and shown; null or '' inherits the
+  // global llm_thinking_display.
+  thinking_display?: 'summarized' | 'updates' | '' | null;
   use_model_defaults?: boolean | null;
   provider_route?: ProviderRoute | null;
   openai_api_mode?: 'chat_completions' | 'responses' | null;
@@ -1019,7 +1027,8 @@ export type SSEEventType =
   | 'turn_started'
   | 'turn_attach'
   | 'turn_replay_gap'
-  | 'context_usage';
+  | 'context_usage'
+  | 'thinking_display_unsupported';
 
 export interface QueuedInput {
   messageId?: string;
@@ -1078,7 +1087,19 @@ export interface SSEEvent {
 
 export interface ThinkingEvent {
   type: 'thinking';
-  data: { message: string };
+  // `update`: the delta belongs to a progress update, not reasoning (the
+  // wire's `"update": true`); absent on reasoning.
+  data: { message: string; update?: boolean };
+}
+
+/**
+ * "updates" was asked for but this model or route cannot serve it; the turn
+ * continues in summarized mode. Interactive turns only, at most once per
+ * thread and model. Rendered as a one-line notice, never as an error.
+ */
+export interface ThinkingDisplayUnsupportedEvent {
+  type: 'thinking_display_unsupported';
+  data: { model: string; content: string };
 }
 
 export interface ToolCallEvent {
@@ -1362,6 +1383,10 @@ export interface AvailableModel {
   pricing_completion?: number | null;
   supported_reasoning_efforts?: string[];
   max_reasoning_effort?: string;
+  // Whether the "updates" thinking display can be served for this model on
+  // the listed provider's own route. Read per listing (utils/reasoningEffort.ts),
+  // not merged into the models store; older backends omit it (hidden).
+  supports_thinking_updates?: boolean;
 }
 
 // OpenRouter model metadata (from GET /models)
@@ -1428,6 +1453,8 @@ export interface ServerSettings {
   llm_presence_penalty: number | null;
   llm_reasoning_effort: string | null;
   llm_extended_thinking: boolean;
+  // Older backends omit it (reads as "summarized").
+  llm_thinking_display?: 'summarized' | 'updates';
   dynamic_tool_binding: boolean;
   sequential_tool_execution: boolean;
   llm_use_model_defaults: boolean;
@@ -1628,6 +1655,7 @@ export interface ServerSettingsUpdate {
   llm_presence_penalty?: number | null;
   llm_reasoning_effort?: string | null;
   llm_extended_thinking?: boolean;
+  llm_thinking_display?: 'summarized' | 'updates';
   dynamic_tool_binding?: boolean;
   sequential_tool_execution?: boolean;
   llm_use_model_defaults?: boolean;

@@ -174,6 +174,17 @@ def _step_from_history(
     index: int,
 ) -> Any | None:
     step_type = str(step.get("type") or "").casefold()
+    if step_type == "thinking" and step.get("update") is True:
+        content = str(step.get("content") or "")
+        if not content:
+            return None
+        from .state.reducer import progress_update_step
+
+        return progress_update_step(
+            content,
+            started_at=_timestamp(step.get("started_at"), default=timestamp),
+            updated_at=_timestamp(step.get("updated_at"), default=timestamp),
+        )
     if step_type == "thinking":
         return ThinkingStep(
             content=str(step.get("content") or ""),

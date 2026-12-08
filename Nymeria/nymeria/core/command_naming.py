@@ -110,6 +110,10 @@ SANCTIONED_LEAF_TOKENS: dict[str, str] = {
     "session": "usage view name",
     "cliproxy": "provider sub-family: CLIProxy OAuth chain",
     "reasoning_passback": "provider setting name (renders reasoning-passback)",
+    "display": (
+        "think setting name: how Claude's thinking is requested and shown "
+        "(summarized or updates), beside the bare /think effort levels"
+    ),
     "config": "thread config view (distinct from thread show)",
 }
 

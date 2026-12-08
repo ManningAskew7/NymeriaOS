@@ -2,6 +2,7 @@ import type { Message, MessageStep, ToolCall, ToolCallStatus, CommandResultLevel
 import { abortCurrentStream, api } from '$lib/services/api.svelte';
 import { mergeContextUsage } from '$lib/utils/contextUsage';
 import { generateId } from '$lib/utils/ids';
+import { appendThinkingDelta } from '$lib/utils/reasoningEffort';
 
 function mergeArtifacts(
   existing: WorkspaceArtifact[] | undefined,
@@ -94,6 +95,9 @@ export function createChatStore() {
   // Throttle state for streaming buffers
   let _responseBuffer = '';
   let _thinkingBuffer = '';
+  // What the thinking buffer holds: progress-update text or reasoning. One
+  // kind at a time; a delta of the other kind flushes it first.
+  let _thinkingBufferIsUpdate = false;
   let _lastFlushTime = 0;
   let _flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -532,21 +536,22 @@ export function createChatStore() {
      * Thinking steps preserve order with tool calls for proper interleaving.
      * Uses leading-edge throttle: first chunk flushes immediately, subsequent
      * chunks buffer for FLUSH_INTERVAL ms to reduce array reconstructions.
+     *
+     * `update` marks a progress update (the stream's `update: true`): its
+     * deltas build their own visible step, never the collapsed reasoning
+     * block (utils/reasoningEffort.ts).
      */
-    addThinkingStep(content: string) {
+    addThinkingStep(content: string, update = false) {
       if (!isLastAssistantStreaming()) return;
 
-      _thinkingBuffer += content;
-
-      const now = performance.now();
-      if (now - _lastFlushTime >= FLUSH_INTERVAL) {
-        this._flushThinking();
-      } else if (!_flushTimer) {
-        _flushTimer = setTimeout(() => {
-          _flushTimer = null;
-          this._flushThinking();
-        }, FLUSH_INTERVAL - (now - _lastFlushTime));
+      // One kind is buffered at a time (see _throttleFlush): pending reply
+      // text, or thinking of the other kind, goes in first.
+      if (_responseBuffer || (_thinkingBuffer && _thinkingBufferIsUpdate !== update)) {
+        this._forceFlush();
       }
+      _thinkingBufferIsUpdate = update;
+      _thinkingBuffer += content;
+      this._throttleFlush();
     },
 
     /** Flush buffered thinking content into the message steps. */
@@ -565,33 +570,35 @@ export function createChatStore() {
       const lastMessage = messages[lastIndex];
 
       if (lastMessage.role === 'assistant') {
-        const steps = lastMessage.steps || [];
-        const lastStep = steps[steps.length - 1];
-
-        if (lastStep && lastStep.type === 'thinking') {
-          const updatedSteps = [
-            ...steps.slice(0, -1),
-            { ...lastStep, content: (lastStep.content || '') + buffered }
-          ];
-          messages = [
-            ...messages.slice(0, lastIndex),
-            {
-              ...lastMessage,
-              steps: updatedSteps
-            }
-          ];
-        } else {
-          const newStep: MessageStep = { type: 'thinking', content: buffered };
-          const updatedSteps = [...steps, newStep];
-          messages = [
-            ...messages.slice(0, lastIndex),
-            {
-              ...lastMessage,
-              steps: updatedSteps
-            }
-          ];
-        }
+        messages = [
+          ...messages.slice(0, lastIndex),
+          {
+            ...lastMessage,
+            steps: appendThinkingDelta(lastMessage.steps || [], buffered, _thinkingBufferIsUpdate)
+          }
+        ];
       }
+    },
+
+    /**
+     * Append a one-line notice to the streaming reply: the
+     * `thinking_display_unsupported` event ("updates" asked for, the model
+     * cannot serve it). Drawn like a provider status line, never as an
+     * error, and not persisted: a reload shows the reply without it, as it
+     * does for provider status lines.
+     */
+    addNoticeStep(content: string) {
+      if (!content) return;
+      this._forceFlush();
+      if (!isLastAssistantStreaming()) return;
+
+      const lastIndex = messages.length - 1;
+      const lastMessage = messages[lastIndex];
+      const newStep: MessageStep = { type: 'notice', content };
+      messages = [
+        ...messages.slice(0, lastIndex),
+        { ...lastMessage, steps: [...(lastMessage.steps || []), newStep] }
+      ];
     },
 
     /**
@@ -807,15 +814,32 @@ export function createChatStore() {
     addResponseStep(content: string) {
       if (!isLastAssistantStreaming()) return;
 
-      _responseBuffer += content;
+      // One kind is buffered at a time (see _throttleFlush).
+      if (_thinkingBuffer) {
+        this._forceFlush();
+      }
 
+      _responseBuffer += content;
+      this._throttleFlush();
+    },
+
+    /**
+     * The leading-edge throttle shared by streamed reply text and thinking:
+     * flush at once when the last flush is older than FLUSH_INTERVAL, else
+     * arm the one timer, which flushes whatever is pending when it fires.
+     * Callers flush a pending delta of another kind before buffering theirs,
+     * so at most one kind waits at a time and steps land in arrival order
+     * however a burst (a replayed turn) falls into windows, and the timer
+     * never leaves text of a kind other than the one that armed it unshown.
+     */
+    _throttleFlush() {
       const now = performance.now();
       if (now - _lastFlushTime >= FLUSH_INTERVAL) {
-        this._flushResponse();
+        this._forceFlush();
       } else if (!_flushTimer) {
         _flushTimer = setTimeout(() => {
           _flushTimer = null;
-          this._flushResponse();
+          this._forceFlush();
         }, FLUSH_INTERVAL - (now - _lastFlushTime));
       }
     },

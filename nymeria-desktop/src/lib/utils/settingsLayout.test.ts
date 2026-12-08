@@ -69,6 +69,12 @@ describe('global field ownership', () => {
     expect(modelPage).toContain('llmBaseUrl');
   });
 
+  it('keeps the thinking display beside reasoning, saved to its own settings key', () => {
+    const modelPage = GLOBAL_MODEL_FIELDS.provider as readonly string[];
+    expect(modelPage.indexOf('llmThinkingDisplay')).toBe(modelPage.indexOf('llmReasoningEffort') + 1);
+    expect(GLOBAL_SETTINGS_WIRE_KEYS.llmThinkingDisplay).toBe('llm_thinking_display');
+  });
+
   it('keeps the output limit with the other token budgets on Context', () => {
     expect(GLOBAL_MODEL_FIELDS.context).toContain('llmMaxTokens');
     expect(GLOBAL_MODEL_FIELDS.generation).toEqual([

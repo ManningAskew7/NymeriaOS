@@ -401,6 +401,17 @@ def _reduce_thinking(
     event: ThinkingEvent,
     timestamp: float,
 ) -> CLIUIState:
+    if event.update:
+        if not event.content:
+            return state
+        # Not reasoning: a note for the user, so it is shown as text.
+        state = _ensure_streaming_assistant(state, timestamp, phase="typing")
+        return _update_last_assistant(
+            state,
+            lambda message: _with_appended_update(message, event.content, timestamp),
+            timestamp,
+            turn_status="streaming",
+        )
     state = _ensure_streaming_assistant(state, timestamp, phase="thinking")
     return _update_last_assistant(
         state,
@@ -1290,7 +1301,9 @@ def _with_appended_response(
     timestamp: float,
 ) -> AssistantMessage:
     steps = list(message.steps)
-    if steps and isinstance(steps[-1], ResponseStep):
+    # Never into a progress update: that step is the API's summary, and the
+    # model's own words after it are a separate block.
+    if steps and isinstance(steps[-1], ResponseStep) and not steps[-1].update:
         last = steps[-1]
         steps[-1] = replace(
             last,
@@ -1304,6 +1317,47 @@ def _with_appended_response(
                 started_at=timestamp,
                 updated_at=timestamp,
             )
+        )
+    next_message = replace(
+        message,
+        steps=tuple(steps),
+        activity_phase="typing",
+        activity_updated_at=timestamp,
+    )
+    return _with_derived_fields(next_message)
+
+
+def progress_update_step(content: str, *, started_at: float, updated_at: float) -> ResponseStep:
+    """The step a progress update is shown as: response-styled text that
+    opens with the label saying it is a summary (the same label the chat
+    apps show). One constructor for the live stream and the history reload,
+    so a reloaded thread reads exactly as it streamed."""
+    from ...update_notes import UPDATE_NOTE_LABEL
+
+    return ResponseStep(
+        content=UPDATE_NOTE_LABEL + content,
+        started_at=started_at,
+        updated_at=updated_at,
+        update=True,
+    )
+
+
+def _with_appended_update(
+    message: AssistantMessage,
+    content: str,
+    timestamp: float,
+) -> AssistantMessage:
+    steps = list(message.steps)
+    if steps and isinstance(steps[-1], ResponseStep) and steps[-1].update:
+        last = steps[-1]
+        steps[-1] = replace(
+            last,
+            content=last.content + content,
+            updated_at=timestamp,
+        )
+    else:
+        steps.append(
+            progress_update_step(content, started_at=timestamp, updated_at=timestamp)
         )
     next_message = replace(
         message,
@@ -1396,6 +1450,8 @@ def _with_completion_content(
     content: str,
     timestamp: float,
 ) -> AssistantMessage:
+    # The reply only: a progress update shown earlier is not part of the
+    # answer this event completes.
     existing = select_response_content(message)
     if not existing:
         return _with_appended_response(message, content, timestamp)

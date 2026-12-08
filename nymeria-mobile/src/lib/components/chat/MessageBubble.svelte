@@ -5,6 +5,7 @@
   import { formatFileSize, getFileExtension } from '$lib/utils/fileProcessing';
   import { formatMessageTime } from '$lib/utils/time';
   import { renderMarkdown, renderMarkdownStreaming } from '$lib/utils/markdown';
+  import { THINKING_UPDATE_LABEL, reasoningText, transcriptStepView } from '$lib/utils/reasoningEffort';
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import { errorsStore } from '$lib/stores/errors.svelte';
@@ -62,11 +63,9 @@
     return { hidden: false };
   }
 
+  // Reasoning only: a progress update is not the model's thinking.
   function thinkingContentFromSteps(steps: MessageStep[] | undefined): string {
-    return (steps || [])
-      .filter((step) => step.type === 'thinking')
-      .map((step) => step.content || '')
-      .join('');
+    return reasoningText(steps || []);
   }
 
   function toolCallsFromSteps(steps: MessageStep[] | undefined): ToolCall[] {
@@ -511,12 +510,25 @@
       {#if hasSteps}
         <!-- New: Render steps in order (thinking and tool_calls interleaved) -->
         {#each message.steps || [] as step, i (i)}
-          {#if step.type === 'thinking' && step.content}
+          <!-- Which branch a step takes is decided (and tested) in
+               utils/reasoningEffort.ts. -->
+          {@const view = transcriptStepView(step)}
+          {#if view === 'update'}
+            <!-- Progress update: a note the model wrote for the user, as the
+                 API summarized it. Visible where it occurred, labelled as a
+                 summary and set apart from the reply's own words. -->
+            <div class="update-step" role="note">
+              <span class="update-label">{THINKING_UPDATE_LABEL}</span>
+              <div class="markdown-content">
+                {@html i === streamingLastStepIndex ? renderMarkdownStreaming(step.content ?? '') : renderMarkdown(step.content ?? '')}
+              </div>
+            </div>
+          {:else if view === 'reasoning'}
             <ThinkingBlock
-              content={step.content}
+              content={step.content ?? ''}
               isActivelyStreaming={i === streamingLastStepIndex}
             />
-          {:else if step.type === 'tool_call'}
+          {:else if view === 'tool_call'}
             <div class="tool-calls">
               <ToolCallCard toolCall={{
                 id: step.id || '',
@@ -532,15 +544,20 @@
                 pendingApproval: step.pendingApproval
               }} />
             </div>
-          {:else if step.type === 'provider_status'}
+          {:else if view === 'provider_status'}
             <div class="provider-status-step">
               <Icon name={step.providerStatus === 'fallback' ? 'tool' : 'refresh'} size={14} />
               <span>{providerStatusText(step)}</span>
             </div>
-          {:else if step.type === 'response' && step.content}
+          {:else if view === 'notice'}
+            <div class="provider-status-step">
+              <Icon name="info" size={14} />
+              <span>{step.content}</span>
+            </div>
+          {:else if view === 'response'}
             <div class="message-content">
               <div class="markdown-content">
-                {@html i === streamingLastStepIndex ? renderMarkdownStreaming(step.content) : renderMarkdown(step.content)}
+                {@html i === streamingLastStepIndex ? renderMarkdownStreaming(step.content ?? '') : renderMarkdown(step.content ?? '')}
               </div>
             </div>
           {/if}
@@ -877,6 +894,31 @@
   .provider-status-step :global(.icon) {
     color: var(--accent-primary);
     flex-shrink: 0;
+  }
+
+  /* Progress update: visible like the reply, but set apart as the API's
+     summary of a note, not the model's own words. Neutral rule (the accent
+     stays on status lines), secondary text, a quiet label above. Upright,
+     unlike the italic reasoning inside a thinking block. */
+  .update-step {
+    margin: var(--spacing-xs) 0 var(--spacing-sm);
+    padding-left: var(--spacing-sm);
+    border-left: 2px solid var(--border-default);
+    color: var(--text-secondary);
+  }
+
+  .update-label {
+    display: block;
+    margin-bottom: 2px;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    line-height: 1.4;
+  }
+
+  .update-step .markdown-content {
+    font-size: var(--font-size-sm);
   }
 
   .assistant .bubble-content {

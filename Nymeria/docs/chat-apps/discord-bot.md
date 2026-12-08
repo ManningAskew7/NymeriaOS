@@ -287,6 +287,8 @@ During streamed replies, Discord now surfaces compaction events instead of hidin
 | `/doctor auth` | Diagnose account and token problems. |
 | `/doctor model` | Diagnose model and provider resolution. |
 
+Reasoning is not shown in chat. A progress update is: when a thread runs in thinking display mode `updates` (set it from the desktop app, the CLI or the thread's model settings: `/think display` is not on Discord's slash menu), the notes the model writes between tool calls arrive in the reply as text opening with _Update (summary):_, because that text is the API's summary rather than the model's wording. In the default mode a short note arrives as ordinary text.
+
 ### TODOs (`/todos`)
 
 | Command | Description |

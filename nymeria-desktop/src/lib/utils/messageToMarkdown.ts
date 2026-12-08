@@ -1,8 +1,10 @@
 import type { Message } from '$lib/types';
+import { THINKING_UPDATE_LABEL, isThinkingUpdate } from './reasoningEffort';
 
 /**
  * Serialize an assistant Message to markdown, including thinking blocks,
- * tool calls (with arguments and results), and response text.
+ * progress updates (labelled as summaries, as on screen), tool calls (with
+ * arguments and results), and response text.
  */
 export function messageToMarkdown(message: Message): string {
   const sections: string[] = [];
@@ -10,7 +12,9 @@ export function messageToMarkdown(message: Message): string {
   if (message.steps && message.steps.length > 0) {
     // Modern path: ordered steps
     for (const step of message.steps) {
-      if (step.type === 'thinking' && step.content) {
+      if (isThinkingUpdate(step) && step.content) {
+        sections.push(`*${THINKING_UPDATE_LABEL}:*\n${step.content}`);
+      } else if (step.type === 'thinking' && step.content) {
         const quoted = step.content
           .split('\n')
           .map((line) => `> ${line}`)

@@ -8,7 +8,8 @@ import subprocess
 from ....subprocess_env import scrubbed_subprocess_env
 
 from . import Command, CommandContext, CommandMessage, CommandRegistry, CommandResult
-from ..state.model import AssistantMessage, CLIUIState, ResponseStep
+from ..state.model import AssistantMessage, CLIUIState
+from ..state.selectors import select_response_content
 
 
 def _get_ui_state(context: CommandContext) -> CLIUIState | None:
@@ -24,8 +25,9 @@ def _assistant_messages(ui_state: CLIUIState) -> list[AssistantMessage]:
 
 
 def _response_text(message: AssistantMessage) -> str:
-    parts = [step.content for step in message.steps if isinstance(step, ResponseStep)]
-    return "".join(parts)
+    # The reply only: a progress update is the API's summary of a note the
+    # model wrote along the way, not part of what the user asked to copy.
+    return select_response_content(message)
 
 
 _FENCED_CODE_RE = re.compile(

@@ -215,6 +215,8 @@ During streamed replies, Telegram surfaces compaction events instead of hiding t
 | `/think [mode]` | Set thinking mode: off, on, low, medium, high. Admin only on Telegram |
 | `/status` | System dashboard: model, context, tools, tasks, and the backend's running code and uptime |
 
+Reasoning is not shown in chat. A progress update is: when a thread runs in thinking display mode `updates` (`/think display updates`, typed as a message), the notes the model writes between tool calls arrive in the reply as text opening with _Update (summary):_, because that text is the API's summary rather than the model's wording. In the default mode a short note arrives as ordinary text.
+
 ### TODOs
 
 | Command | Description |

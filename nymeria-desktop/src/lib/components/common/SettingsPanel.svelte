@@ -17,7 +17,12 @@
     type GlobalModelWireKey,
     type ModelPageId,
   } from '$lib/utils/settingsLayout';
-  import { globalReasoningChoice } from '$lib/utils/reasoningEffort';
+  import {
+    globalReasoningChoice,
+    globalThinkingDisplayChoice,
+    globalThinkingDisplayPayload,
+    type ThinkingDisplayMode,
+  } from '$lib/utils/reasoningEffort';
   import { applyChatBubblePreference, readChatBubblePreference } from '$lib/utils/chatBubbles';
   import { configStore } from '$lib/stores/config.svelte';
   import { defaultToolsStore } from '$lib/stores/defaultTools.svelte';
@@ -135,6 +140,7 @@
   let llmPresencePenalty = $state<number | null>(null);
   let llmReasoningEffort = $state<string | null>(null);
   let llmExtendedThinking = $state(false);
+  let llmThinkingDisplay = $state<ThinkingDisplayMode>('summarized');
   let dynamicToolBinding = $state(false);
   let sequentialToolExecution = $state(false);
   let llmUseModelDefaults = $state(false);
@@ -690,6 +696,7 @@
       llmModel,
       // One select drives both the effort and the thinking flag.
       llmReasoningEffort: globalReasoningChoice(llmExtendedThinking, llmReasoningEffort),
+      llmThinkingDisplay,
       llmContextLength,
       llmOllamaNumCtx,
       llmBaseUrl,
@@ -959,6 +966,7 @@
     llmPresencePenalty = settings.llm_presence_penalty;
     llmReasoningEffort = settings.llm_reasoning_effort;
     llmExtendedThinking = settings.llm_extended_thinking;
+    llmThinkingDisplay = globalThinkingDisplayChoice(settings.llm_thinking_display);
     dynamicToolBinding = settings.dynamic_tool_binding;
     sequentialToolExecution = settings.sequential_tool_execution;
     llmUseModelDefaults = settings.llm_use_model_defaults;
@@ -1226,6 +1234,8 @@
           llm_presence_penalty: llmPresencePenalty,
           llm_reasoning_effort: llmReasoningEffort,
           llm_extended_thinking: llmExtendedThinking,
+          // Only to a backend that reports the setting (the helper says why).
+          llm_thinking_display: globalThinkingDisplayPayload(serverSettings, llmThinkingDisplay),
           llm_use_model_defaults: llmUseModelDefaults,
           llm_base_url: effectiveBaseUrl,
           llm_context_length: optionalNumberUpdate(llmContextLength, serverSettings?.llm_context_length),
@@ -1869,6 +1879,7 @@
           bind:llmModel
           bind:llmExtendedThinking
           bind:llmReasoningEffort
+          bind:llmThinkingDisplay
           bind:llmContextLength
           bind:llmOllamaNumCtx
           bind:llmBaseUrl

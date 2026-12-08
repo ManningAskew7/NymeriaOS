@@ -808,8 +808,17 @@
       case 'thinking': {
         // Add thinking as a step (preserves order with tool calls)
         // Backend sends 'content', but we support 'message' for backwards compatibility
-        const data = event.data as { content?: string; message?: string };
-        chatStore.addThinkingStep(data.content || data.message || '');
+        // `update` marks a progress update: shown inline, marked as a summary.
+        const data = event.data as { content?: string; message?: string; update?: boolean };
+        chatStore.addThinkingStep(data.content || data.message || '', data.update === true);
+        break;
+      }
+
+      case 'thinking_display_unsupported': {
+        // One line in the reply, as a provider status line is: the turn goes
+        // on in summarized mode, so this is a notice, never an error.
+        const data = event.data as { content: string };
+        chatStore.addNoticeStep(data.content);
         break;
       }
 

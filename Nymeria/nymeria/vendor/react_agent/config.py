@@ -45,6 +45,12 @@ class LLMConfig:
     presence_penalty: Optional[float] = None  # Encourage new topics (-2.0 to 2.0)
     reasoning_effort: Optional[str] = None  # "off", "low", "medium", "high", "xhigh", "max" (None = unset/inherit; "off" wins over extended_thinking)
     extended_thinking: bool = False  # Enable extended thinking/reasoning tokens
+    # How Claude's thinking is REQUESTED: "summarized" (reasoning visible,
+    # a note between tool calls indistinguishable from it) or "updates"
+    # (reasoning empty, the notes returned as text). None = summarized.
+    # Honoured only where providers.resolve_thinking_display says the route
+    # and model support it; everywhere else it is inert.
+    thinking_display: Optional[str] = None
     # Stable per-conversation cache-routing key (OpenAI `prompt_cache_key`).
     # The host sets it from the thread id; without it, stateless full-history
     # replay (store=False, no previous_response_id) never hits the upstream

@@ -17,12 +17,16 @@
     REASONING_DEFAULT,
     REASONING_EFFORT_LEVELS,
     REASONING_ON,
+    THINKING_DISPLAY_HELP,
+    THINKING_DISPLAY_OPTIONS,
     effortExceedsModelMax,
     effortOptionDisabled,
     globalReasoningChoice,
     globalReasoningFields,
+    modelSupportsThinkingUpdates,
     reasoningEffortLabel,
     supportedEffortSet,
+    type ThinkingDisplayMode,
   } from '$lib/utils/reasoningEffort';
   import { showsOllamaNumCtx, type ModelSection } from '$lib/utils/settingsLayout';
   import Icon from './Icon.svelte';
@@ -50,6 +54,7 @@
     llmModel: string;
     llmExtendedThinking: boolean;
     llmReasoningEffort: string | null;
+    llmThinkingDisplay: ThinkingDisplayMode;
     llmContextLength: number | null | undefined;
     llmOllamaNumCtx: number | null | undefined;
     llmBaseUrl: string;
@@ -95,6 +100,7 @@
     llmModel = $bindable(),
     llmExtendedThinking = $bindable(),
     llmReasoningEffort = $bindable(),
+    llmThinkingDisplay = $bindable(),
     llmContextLength = $bindable(),
     llmOllamaNumCtx = $bindable(),
     llmBaseUrl = $bindable(),
@@ -141,6 +147,13 @@
     llmExtendedThinking = fields.thinking;
     llmReasoningEffort = fields.effort;
   }
+
+  // Offered only where the selected model can serve "updates" on this
+  // provider's route, per the provider's own model listing. Hidden, not
+  // disabled, elsewhere; a hidden value is still saved back unchanged.
+  const showThinkingDisplay = $derived(
+    modelSupportsThinkingUpdates(availableModels.models, llmModel)
+  );
   const staticModelOptions = $derived(modelOptions[llmProvider] ?? []);
 
   const showProviderRoute = $derived(hasRouteChoice(llmProvider, providerCatalog));
@@ -303,6 +316,16 @@
         </div>
       {/if}
     </SettingsField>
+
+    {#if showThinkingDisplay}
+      <SettingsField label="Thinking display" for="llm-thinking-display" hint={THINKING_DISPLAY_HELP}>
+        <select id="llm-thinking-display" bind:value={llmThinkingDisplay}>
+          {#each THINKING_DISPLAY_OPTIONS as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+      </SettingsField>
+    {/if}
   </SettingsSection>
 
   <SettingsSection

@@ -8,8 +8,9 @@
 // Change the page list or a field's page HERE, never in one menu alone.
 //
 // Page contents, top to bottom:
-//   Model        : Model (provider, route, model), Reasoning, Context window,
-//                  Connection
+//   Model        : Model (provider, route, model), Reasoning (effort, then
+//                  Thinking display where the model supports it), Context
+//                  window, Connection
 //   Context      : Output limit, Compaction, Proactive compaction,
 //                  Images (thread only)
 //   Other models : Fallback chain (global only), Model-switch consent,
@@ -72,6 +73,7 @@ export const GLOBAL_MODEL_FIELDS = {
     'llmProviderRoute',
     'llmModel',
     'llmReasoningEffort',
+    'llmThinkingDisplay',
     'llmContextLength',
     'llmOllamaNumCtx',
     'llmBaseUrl',
@@ -135,6 +137,7 @@ export const GLOBAL_SETTINGS_WIRE_KEYS = {
   llmProviderRoute: 'llm_provider_route',
   llmModel: 'llm_model',
   llmReasoningEffort: 'llm_reasoning_effort',
+  llmThinkingDisplay: 'llm_thinking_display',
   llmContextLength: 'llm_context_length',
   llmOllamaNumCtx: 'llm_ollama_num_ctx',
   llmBaseUrl: 'llm_base_url',

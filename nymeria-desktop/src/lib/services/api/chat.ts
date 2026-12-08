@@ -591,12 +591,34 @@ export class ChatApi extends CredentialsApi {
     if (eventType) {
       switch (eventType) {
         case 'thinking':
+          // `update: true` marks a progress update (a note the model wrote
+          // for the user, summarized by the API) under the "updates"
+          // thinking display; reasoning carries no flag and parses as before.
           return {
             type: 'thinking',
-            data: { message: (data.content as string) || '' },
+            data: {
+              message: (data.content as string) || '',
+              ...(data.update === true ? { update: true } : {})
+            },
             timestamp: new Date(),
             threadId
           };
+
+        case 'thinking_display_unsupported': {
+          // "updates" asked for, this model or route cannot serve it: a
+          // one-line notice, never an error (the turn goes on summarized).
+          const model = (data.model as string) || '';
+          return {
+            type: 'thinking_display_unsupported',
+            data: {
+              model,
+              content: (data.content as string)
+                || `Updates are not supported for ${model || 'this model'}, continuing in summarized reasoning mode.`
+            },
+            timestamp: new Date(),
+            threadId
+          };
+        }
 
         case 'response':
           return {

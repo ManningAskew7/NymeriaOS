@@ -314,13 +314,45 @@ def classify_autonomous_source(text: str) -> str:
     return "trigger"
 
 
-def thinking_steps(thinking_blocks: List[str]) -> List[Dict[str, str]]:
-    """Format thinking strings as frontend MessageStep entries."""
-    return [
-        {"type": "thinking", "content": thinking_text}
-        for thinking_text in thinking_blocks
-        if thinking_text
-    ]
+def message_thinking_is_update(message: Any) -> bool:
+    """True when a stored model message was requested under
+    ``thinking.display: "updates"``: its thinking blocks that carry text are
+    notes the model wrote for the user, not reasoning. Reads the stamp the
+    provider left on the message (``providers._stamp_thinking_display``), the
+    same one the live stream reads, so a reload shows what the stream showed.
+    """
+    metadata = getattr(message, "response_metadata", None)
+    return isinstance(metadata, dict) and metadata.get("thinking_display") == "updates"
+
+
+def _reasoning_text(steps: List[Dict[str, Any]]) -> Optional[str]:
+    """The legacy ``intermediate_content`` field: a turn's REASONING, joined.
+    A progress update is a note for the user, shown as text, so it stays out
+    (the clients leave it out of their reasoning text the same way)."""
+    return "\n".join(
+        s["content"]
+        for s in steps
+        if s["type"] == "thinking" and not s.get("update")
+    ) or None
+
+
+def thinking_steps(
+    thinking_blocks: List[str], *, update: bool = False
+) -> List[Dict[str, Any]]:
+    """Format thinking strings as frontend MessageStep entries.
+
+    ``update`` marks them as progress updates (see
+    :func:`message_thinking_is_update`); unmarked steps are unchanged.
+    """
+    steps: List[Dict[str, Any]] = []
+    for thinking_text in thinking_blocks:
+        if not thinking_text:
+            continue
+        step: Dict[str, Any] = {"type": "thinking", "content": thinking_text}
+        if update:
+            step["update"] = True
+        steps.append(step)
+    return steps
 
 
 def _default_clean_tool_result(value: str) -> str:
@@ -729,7 +761,10 @@ def _handle_ai_history_message(
 
     if ctx.current_turn is not None:
         ctx.current_turn["steps"].extend(
-            thinking_steps(reasoning_blocks + thinking_blocks)
+            thinking_steps(reasoning_blocks)
+            + thinking_steps(
+                thinking_blocks, update=message_thinking_is_update(msg)
+            )
         )
 
         if text_content:
@@ -758,16 +793,16 @@ def _handle_ai_history_message(
         ctx.pending_reload_info = None
     all_thinking_blocks = reasoning_blocks + thinking_blocks
     if all_thinking_blocks:
-        steps = thinking_steps(all_thinking_blocks)
+        steps = thinking_steps(reasoning_blocks) + thinking_steps(
+            thinking_blocks, update=message_thinking_is_update(msg)
+        )
         if text_content:
             steps.append({
                 "type": "response",
                 "content": text_content,
             })
         entry["steps"] = steps
-        entry["intermediate_content"] = "\n".join(
-            s["content"] for s in steps if s["type"] == "thinking"
-        ) or None
+        entry["intermediate_content"] = _reasoning_text(steps)
     standalone_ts = ctx.timestamp_map.get(msg.id) if msg.id else None
     if standalone_ts:
         entry["timestamp"] = standalone_ts
@@ -1060,6 +1095,7 @@ def _append_tool_call_steps(
                     clean_tool_result=clean_tool_result,
                     extract_workspace_artifacts=extract_workspace_artifacts,
                     tool_timings=tool_timings,
+                    thinking_is_update=message_thinking_is_update(msg),
                 )
             )
     else:
@@ -1091,6 +1127,7 @@ def _content_block_to_steps(
     clean_tool_result: ToolResultCleaner,
     extract_workspace_artifacts: WorkspaceArtifactExtractor,
     tool_timings: Optional[Dict[str, Any]] = None,
+    thinking_is_update: bool = False,
 ) -> List[Dict[str, Any]]:
     """Project a single AIMessage content block into history step dicts.
 
@@ -1106,10 +1143,9 @@ def _content_block_to_steps(
 
     block_type = block.get("type")
     if block_type == "thinking":
-        thinking_text = block.get("thinking", "")
-        if thinking_text:
-            return [{"type": "thinking", "content": thinking_text}]
-        return []
+        return thinking_steps(
+            [block.get("thinking", "")], update=thinking_is_update
+        )
     if block_type == "reasoning":
         return thinking_steps(extract_reasoning_text_from_block(block))
     if block_type in ("text", "output_text"):
@@ -1248,9 +1284,7 @@ def _apply_tool_timing_to_step(step: Dict[str, Any], timing: Any) -> None:
 
 def _populate_legacy_turn_fields(turn: Dict[str, Any]) -> None:
     if "steps" in turn and "intermediate_content" not in turn:
-        turn["intermediate_content"] = "\n".join(
-            s["content"] for s in turn["steps"] if s["type"] == "thinking"
-        ) or None
+        turn["intermediate_content"] = _reasoning_text(turn["steps"])
         turn["tool_calls"] = [
             s for s in turn["steps"] if s["type"] == "tool_call"
         ]

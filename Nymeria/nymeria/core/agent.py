@@ -1756,6 +1756,21 @@ class NymeriaAgent:
         from .agent_llm_config import clear_expired_llm_fallback_if_idle
         return clear_expired_llm_fallback_if_idle(self, thread_id)
 
+    def _thinking_display_unsupported_notice(
+        self, thread_id: str
+    ) -> Optional[Dict[str, Any]]:
+        from .agent_llm_config import thinking_display_unsupported_notice
+
+        try:
+            return thinking_display_unsupported_notice(self, thread_id)
+        except Exception:  # noqa: BLE001 - a courtesy notice never fails a turn
+            logger.debug(
+                "[ASTREAM] thinking display notice failed for %s",
+                thread_id,
+                exc_info=True,
+            )
+            return None
+
     def _settle_fallback_hold_at_turn_start(
         self,
         thread_id: str,
@@ -3497,6 +3512,14 @@ class NymeriaAgent:
             )
             if reclaim_event:
                 yield reclaim_event
+
+            # "updates" asked for, model or route cannot serve it: say so
+            # once (interactive turns only; nobody reads an autonomous
+            # turn's notice, and it would use up the once).
+            if not is_autonomous_source:
+                display_notice = self._thinking_display_unsupported_notice(thread_id)
+                if display_notice:
+                    yield display_notice
 
             _stream_start = time.monotonic()
             # Guards the error path against re-recording a turn the success

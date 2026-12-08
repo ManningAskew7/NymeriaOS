@@ -23,7 +23,7 @@ from ..state import (
     create_initial_state,
     reduce_stream_event,
     select_last_assistant_message,
-    select_response_content,
+    select_display_content,
     start_turn,
 )
 from ..theme import CLITheme, DEFAULT_CLI_THEME, DEFAULT_TOOL_ICON, rich_style
@@ -490,7 +490,7 @@ class RichReplRenderer:
         if message is None:
             return
 
-        content = select_response_content(message)
+        content = select_display_content(message)
         previous_length = self._response_lengths.get(message.id, 0)
         if len(content) > previous_length:
             self._ensure_assistant_header(state, message)
@@ -1225,7 +1225,12 @@ class RichReplRenderer:
                     self._stream_response_delta(step.content)
                     self.flush_response()
                 else:
-                    block_kind = "final" if self._turn_seen_tool else "preamble"
+                    # A progress update is a note along the way, never the answer.
+                    block_kind = (
+                        "final"
+                        if self._turn_seen_tool and not step.update
+                        else "preamble"
+                    )
                     self._begin_assistant_block(block_kind)
                     for line in render_markdown_lines(
                         step.content.strip(),

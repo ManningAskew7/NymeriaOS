@@ -4386,9 +4386,10 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
     # 155 after the fast/smart model tiers were retired for the model roles:
     # fast + fast set + smart + smart set, all executable. 161 with the
     # /auth family that answers credential requests: root overview + list +
-    # show + set + test + deny, all executable.)
-    assert len(service._commands) == 161
-    assert sum(cmd.executable for cmd in service._commands.values()) == 152
+    # show + set + test + deny, all executable. 162 with `think display`,
+    # the summarized-or-updates thinking display mode, executable.)
+    assert len(service._commands) == 162
+    assert sum(cmd.executable for cmd in service._commands.values()) == 153
 
     help_cmd = by_name["help"]
     assert help_cmd.category == "General"

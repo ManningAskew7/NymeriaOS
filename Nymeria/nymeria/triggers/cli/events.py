@@ -92,6 +92,10 @@ class LLMCallStartedEvent(CLIStreamEvent):
 class ThinkingEvent(CLIStreamEvent):
     type: Literal["thinking"] = "thinking"
     content: str = ""
+    # A progress update: a note the model wrote for the user between tool
+    # calls, returned by the API as a thinking block holding a summary
+    # (``thinking.display: "updates"``). Shown as text, not as reasoning.
+    update: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -513,6 +517,13 @@ def _stream_notice_text(event_type: str, payload: Mapping[str, Any]) -> str:
             f"{model} cannot read images or PDFs: the attachment was dropped "
             "and the turn retried without it."
         )
+    if event_type == "thinking_display_unsupported":
+        # The backend words this one (the same sentence /think display and
+        # the chat apps show); the fallback covers an older payload.
+        return field_text("content") or (
+            f"Updates are not supported for {model}, "
+            "continuing in summarized reasoning mode."
+        )
     if event_type == "hook_activity":
         name = field_text("name") or "hook"
         tool = field_text("tool_name")
@@ -586,6 +597,7 @@ def _stream_notice_text(event_type: str, payload: Mapping[str, Any]) -> str:
 NOTICE_STREAM_EVENT_TYPES = frozenset({
     "output_truncated",
     "image_input_unsupported",
+    "thinking_display_unsupported",
     "hook_activity",
     "auth_prompt",
     "auth_prompt_resolved",
@@ -711,6 +723,7 @@ def normalize_stream_event(
         return ThinkingEvent(
             thread_id=thread_id,
             content=_text(_first(payload, "content", "message"), default=""),
+            update=_bool(_first(payload, "update")),
             raw=raw,
         )
 

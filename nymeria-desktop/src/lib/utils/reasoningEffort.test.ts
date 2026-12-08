@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import type { AvailableModel, MessageStep } from '$lib/types';
 import {
   REASONING_DEFAULT,
   REASONING_FLAG_OFF,
   REASONING_INHERIT,
   REASONING_ON,
+  appendThinkingDelta,
   globalReasoningChoice,
   globalReasoningFields,
+  globalThinkingDisplayChoice,
+  globalThinkingDisplayPayload,
+  isThinkingUpdate,
+  modelSupportsThinkingUpdates,
+  reasoningText,
   threadReasoningChoice,
   threadReasoningFields,
   threadReasoningPayload,
+  threadThinkingDisplayChoice,
+  threadThinkingDisplayPayload,
+  transcriptStepView,
 } from './reasoningEffort';
 
 // The backend rule both selects encode: "off" wins over the thinking flag, any
@@ -131,5 +141,161 @@ describe('thread reasoning save payload', () => {
       extended_thinking: false,
       reasoning_effort: null,
     });
+  });
+});
+
+function fold(deltas: Array<[string, boolean] | MessageStep>): MessageStep[] {
+  let steps: MessageStep[] = [];
+  for (const delta of deltas) {
+    steps = Array.isArray(delta)
+      ? appendThinkingDelta(steps, delta[0], delta[1])
+      : [...steps, delta];
+  }
+  return steps;
+}
+
+describe('appendThinkingDelta: progress updates beside reasoning', () => {
+  it('accumulates consecutive update deltas into one visible update step', () => {
+    const steps = fold([['Found the ', true], ['ticket; ', true], ['checking its owner.', true]]);
+    expect(steps).toEqual([
+      { type: 'thinking', content: 'Found the ticket; checking its owner.', update: true },
+    ]);
+  });
+
+  it('keeps reasoning and updates in separate steps, in arrival order', () => {
+    const steps = fold([
+      ['Plan the ', false],
+      ['search.', false],
+      ['Searching now.', true],
+      ['Result looks right.', false],
+    ]);
+    expect(steps).toEqual([
+      { type: 'thinking', content: 'Plan the search.' },
+      { type: 'thinking', content: 'Searching now.', update: true },
+      { type: 'thinking', content: 'Result looks right.' },
+    ]);
+    // The collapsed reasoning never carries the update's words.
+    expect(reasoningText(steps)).toBe('Plan the search.Result looks right.');
+  });
+
+  it('ends an update at any other step, so the next note is its own update', () => {
+    const toolCall: MessageStep = { type: 'tool_call', id: 'tc-1', name: 'lookup', arguments: {} };
+    const steps = fold([['Looking it up.', true], toolCall, ['Found it.', true]]);
+    expect(steps.map((step) => [step.type, step.content, isThinkingUpdate(step)])).toEqual([
+      ['thinking', 'Looking it up.', true],
+      ['tool_call', undefined, false],
+      ['thinking', 'Found it.', true],
+    ]);
+  });
+
+  it('leaves unmarked thinking exactly as before: one merged step with no flag', () => {
+    const steps = fold([['think ', false], ['more', false]]);
+    expect(steps).toEqual([{ type: 'thinking', content: 'think more' }]);
+    expect('update' in steps[0]).toBe(false);
+  });
+
+  it('does not touch the steps it was given', () => {
+    const before: MessageStep[] = [{ type: 'thinking', content: 'a' }];
+    const after = appendThinkingDelta(before, 'b', false);
+    expect(before).toEqual([{ type: 'thinking', content: 'a' }]);
+    expect(after).toEqual([{ type: 'thinking', content: 'ab' }]);
+  });
+});
+
+describe('isThinkingUpdate', () => {
+  it('is true only for a thinking step flagged as an update', () => {
+    expect(isThinkingUpdate({ type: 'thinking', content: 'x', update: true })).toBe(true);
+    expect(isThinkingUpdate({ type: 'thinking', content: 'x' })).toBe(false);
+    expect(isThinkingUpdate({ type: 'response', content: 'x', update: true })).toBe(false);
+    expect(isThinkingUpdate(undefined)).toBe(false);
+  });
+});
+
+describe('transcriptStepView: the branch the transcript draws for a step', () => {
+  it.each<[string, string, MessageStep]>([
+    ['an update', 'update', { type: 'thinking', content: 'Checking the ticket.', update: true }],
+    ['reasoning', 'reasoning', { type: 'thinking', content: 'Plan the search.' }],
+    ['a notice', 'notice', { type: 'notice', content: 'Updates are not supported here.' }],
+    ['reply text', 'response', { type: 'response', content: 'Done.' }],
+    ['a tool call', 'tool_call', { type: 'tool_call', id: 'tc-1', name: 'lookup' }],
+    ['a provider status line', 'provider_status', { type: 'provider_status' }],
+  ])('draws %s as %s', (_label, view, step) => {
+    expect(transcriptStepView(step)).toBe(view);
+  });
+
+  it('draws nothing for a text step with no text, an empty update included', () => {
+    const empty: MessageStep[] = [
+      { type: 'thinking', content: '', update: true },
+      { type: 'thinking' },
+      { type: 'notice', content: '' },
+      { type: 'response' },
+    ];
+    expect(empty.map(transcriptStepView)).toEqual(['none', 'none', 'none', 'none']);
+  });
+});
+
+describe('modelSupportsThinkingUpdates: when the Thinking display select is offered', () => {
+  const listing = (rows: Array<Partial<AvailableModel> & { id: string }>): AvailableModel[] =>
+    rows.map((row) => ({ name: row.id, owned_by: '', created: null, ...row }));
+
+  it('follows the listed flag for the selected model', () => {
+    const models = listing([
+      { id: 'claude-fable-5-2', supports_thinking_updates: true },
+      { id: 'claude-haiku-4-5', supports_thinking_updates: false },
+    ]);
+    expect(modelSupportsThinkingUpdates(models, 'claude-fable-5-2')).toBe(true);
+    expect(modelSupportsThinkingUpdates(models, 'Claude-Fable-5-2')).toBe(true);
+    expect(modelSupportsThinkingUpdates(models, 'claude-haiku-4-5')).toBe(false);
+  });
+
+  it('hides it for a model the listing does not carry, an older backend, or no model', () => {
+    const models = listing([
+      { id: 'claude-fable-5-2', supports_thinking_updates: true },
+      { id: 'claude-opus-5-5' },
+    ]);
+    expect(modelSupportsThinkingUpdates(models, 'my-custom-model')).toBe(false);
+    expect(modelSupportsThinkingUpdates(models, 'claude-opus-5-5')).toBe(false);
+    expect(modelSupportsThinkingUpdates(models, '')).toBe(false);
+    expect(modelSupportsThinkingUpdates([], 'claude-fable-5-2')).toBe(false);
+    expect(modelSupportsThinkingUpdates(undefined, 'claude-fable-5-2')).toBe(false);
+  });
+});
+
+describe('Thinking display selects', () => {
+  it('global select reads the saved mode and defaults to summarized', () => {
+    expect(globalThinkingDisplayChoice('updates')).toBe('updates');
+    expect(globalThinkingDisplayChoice('summarized')).toBe('summarized');
+    expect(globalThinkingDisplayChoice(undefined)).toBe('summarized');
+    expect(globalThinkingDisplayChoice('bogus')).toBe('summarized');
+  });
+
+  it.each([
+    [null, '', null],
+    [undefined, '', null],
+    ['', '', null],
+    ['bogus', '', null],
+    ['summarized', 'summarized', 'summarized'],
+    ['updates', 'updates', 'updates'],
+  ])('thread override %s seeds the select as %j and saves back %j', (saved, choice, payload) => {
+    const seeded = threadThinkingDisplayChoice(saved);
+    expect(seeded).toBe(choice);
+    expect(threadThinkingDisplayPayload(seeded)).toBe(payload);
+  });
+
+  it('saves inherit as an explicit null, so a stored mode is cleared', () => {
+    expect(threadThinkingDisplayPayload('')).toBeNull();
+  });
+
+  it('a global save leaves the mode out when the loaded settings never reported it', () => {
+    // An older backend 400s a PATCH key it does not know, failing the save.
+    expect(globalThinkingDisplayPayload({}, 'updates')).toBeUndefined();
+    expect(globalThinkingDisplayPayload(null, 'updates')).toBeUndefined();
+    const body = { llm_model: 'm', llm_thinking_display: globalThinkingDisplayPayload({}, 'updates') };
+    expect(JSON.stringify(body)).toBe('{"llm_model":"m"}');
+  });
+
+  it('a global save sends the chosen mode once the loaded settings report it', () => {
+    expect(globalThinkingDisplayPayload({ llm_thinking_display: 'summarized' }, 'updates')).toBe('updates');
+    expect(globalThinkingDisplayPayload({ llm_thinking_display: 'updates' }, 'summarized')).toBe('summarized');
   });
 });
