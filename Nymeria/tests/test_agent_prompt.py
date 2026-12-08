@@ -371,7 +371,7 @@ def test_a_broken_status_read_fails_the_build_instead_of_hiding_the_hint(monkeyp
         get_memory_hash(host, "u1", "t1")
 
 
-# The two-sentence cap on notes between tool calls reaches only the models
+# The 200-character cap on notes between tool calls reaches only the models
 # that turn a longer note into a summarized thinking block (harness report 19)
 
 
@@ -389,7 +389,7 @@ def _thread_on(model: Optional[str], **overrides: Any) -> Any:
     return _real_thread_config(llm_config=ThreadLLMConfig(model=model), **overrides)
 
 
-def test_a_model_that_summarizes_long_notes_is_told_to_keep_them_to_two_sentences():
+def test_a_model_that_summarizes_long_notes_is_told_the_measured_character_limit():
     host: PromptHost = _model_host(
         global_model="gpt-5.5",
         thread_config=_thread_on("claude-fable-5-2"),
@@ -401,7 +401,13 @@ def test_a_model_that_summarizes_long_notes_is_told_to_keep_them_to_two_sentence
     assert prompt.startswith("SOUL-BASE")
     section = prompt.split(INTERIM_NOTES_HEADING, 1)[1]
     flat = " ".join(section.split())
-    assert "two sentences" in flat
+    # The limit is the cutoff the API applies (200 bytes, measured), stated
+    # as a number the model can aim at plus a word count with headroom, and
+    # with the reason a non-Latin script has to stop sooner.
+    assert "under 200 characters" in flat
+    assert "25 words or fewer" in flat
+    assert "The count is in bytes" in flat
+    assert "a note of 200 or more is not delivered as written" in flat
     # The cap is on notes between tool calls only, and the model is told
     # where long content goes instead: the answer, after the last tool call.
     assert "final response, which has no such limit" in flat

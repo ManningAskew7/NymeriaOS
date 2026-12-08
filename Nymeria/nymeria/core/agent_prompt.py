@@ -304,17 +304,26 @@ def thread_model_writes_progress_updates(host: PromptHost, tc: Any) -> bool:
 
 
 def build_interim_notes_section(applies: bool) -> str:
-    """The system-prompt section capping a between-tool-calls note at two
-    sentences, for the models that need it and nobody else.
+    """The system-prompt section capping a between-tool-calls note at the
+    length the API delivers as written, for the models that need it and
+    nobody else.
 
-    On those models (``anthropic_writes_progress_updates``) a note longer than
-    a sentence or two, written after a tool result, is returned as a thinking
-    block holding a summary, which the desktop and the CLI show collapsed
-    like reasoning and the chat apps drop. Measured on claude-sonnet-5-5:
-    notes of one or two sentences stayed plain text 18 of 18 times, longer
-    ones became thinking blocks 6 of 6 (``shipped/10``, harness report 19).
-    Other providers deliver text before a tool call at any length, so the cap
-    would only handicap them: the section is empty there.
+    On those models (``anthropic_writes_progress_updates``) a note of 200
+    bytes or more, written after a tool result and ahead of the next call, is
+    returned as a thinking block holding a summary, which the desktop and the
+    CLI show collapsed like reasoning and the chat apps drop. The cutoff is
+    exact and it is a byte count, not sentences or tokens (measured through
+    CLIProxy with notes of a fixed length written verbatim, ``shipped/10``):
+    199 characters arrived as text 5 of 5 times and 200 as a thinking block
+    6 of 6, on claude-fable-5-2, claude-sonnet-5-5 and claude-opus-5-5 alike;
+    a 198-character note of ids costing 203 output tokens was delivered while
+    200 characters of plain prose costing 111 was not; Japanese notes were
+    delivered up to 83 characters (189 bytes) and converted at about 100.
+    The prompt gives the limit in characters plus a word count with headroom
+    (25 words landed at 149 to 170 characters, 31 to 33 at 177 to 198),
+    because a model counts neither exactly. Other providers deliver text
+    before a tool call at any length, so the cap would only handicap them:
+    the section is empty there.
 
     It also says where long content goes instead. Text ahead of ANY tool call
     is "between tool calls", including a wrap-up written just before a last
@@ -329,13 +338,15 @@ def build_interim_notes_section(applies: bool) -> str:
         "",
         INTERIM_NOTES_HEADING,
         "",
-        "Keep a note you write for the user between tool calls to two sentences",
-        "at most. On this model a longer one is not delivered as written: the",
-        "user gets only a brief summary of it, shown as collapsed reasoning or",
-        "not at all. Anything longer that they need to read, such as a draft or",
-        "a result, belongs in your final response, which has no such limit:",
-        "write it after your last tool call, and make wrap-up calls (saving a",
-        "memory, scheduling a follow-up) before it.",
+        "Keep a note you write for the user between tool calls under 200",
+        "characters: aim for 25 words or fewer. The count is in bytes, so a",
+        "non-Latin script reaches it sooner (about 65 characters of Chinese or",
+        "Japanese, 100 of Cyrillic). On this model a note of 200 or more is not",
+        "delivered as written: the user gets only a brief summary of it, shown",
+        "as collapsed reasoning or not at all. Anything longer that they need",
+        "to read, such as a draft or a result, belongs in your final response,",
+        "which has no such limit: write it after your last tool call, and make",
+        "wrap-up calls (saving a memory, scheduling a follow-up) before it.",
         "",
     ])
 

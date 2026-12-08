@@ -624,7 +624,7 @@ def anthropic_thinking_always_on(model_text: str) -> bool:
 # predate it), and Haiku is absent on purpose: Haiku 5.5 is not on the list.
 # Ordinal within a family so the next bump lands here without an edit. The
 # costs of a wrong guess are uneven: a model wrongly included has its notes
-# capped at two sentences and may be sent a ``display`` value it rejects with a
+# capped at 200 characters and may be sent a ``display`` value it rejects with a
 # 400; one wrongly excluded only keeps today's behavior.
 _ANTHROPIC_PROGRESS_UPDATES_MIN_VERSION = {
     "fable": (5, 0),
