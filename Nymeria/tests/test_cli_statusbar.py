@@ -31,9 +31,11 @@ from nymeria.triggers.cli.header import (
 )
 from nymeria.triggers.cli.rendering.rich_repl import RichReplRenderer
 from nymeria.triggers.cli.rendering.status_bar import (
+    CWD_PATH_MAX_CELLS,
     DEFAULT_SEGMENT_KEYS,
     StatusBarContext,
     StatusBarRenderer,
+    cwd_label,
 )
 from nymeria.triggers.cli.script_segments import ScriptSegmentRunner
 from nymeria.triggers.cli.state import create_initial_state
@@ -213,8 +215,9 @@ def test_unknown_layout_key_is_skipped_and_none_restores_default() -> None:
     renderer.set_layout(None)
     assert renderer.layout is None
     text = _render(renderer, connection_label="local agent")
-    assert text.startswith("Ready | thread thread-1 | local agent | cwd ")
-    assert text.endswith(" | Nymeria")
+    assert text.startswith("Ready | thread-1 | local agent | ")
+    # The default bar ends at the working directory: no brand.
+    assert text.split(" | ")[-1] == cwd_label(max_path_cells=CWD_PATH_MAX_CELLS)
 
 
 def test_empty_layout_renders_nothing() -> None:
@@ -255,7 +258,13 @@ def test_statusbar_command_show_set_reset(tmp_path: Path, monkeypatch) -> None:
     reset_all = run(registry.dispatch_async(context, "/statusbar reset"))
 
     assert show.ok is True
-    assert "Built-in segments" in sink.messages[0].content
+    assert "Default segments: activity, notice, context_percent" in (
+        sink.messages[0].content
+    )
+    assert (
+        "Extra segments (pinned layouts only): turn_time, cost, context_window, "
+        "context_bar, brand"
+    ) in sink.messages[0].content
     assert all(result.ok for result in (set_under, set_top, reset_under, reset_all))
     assert load_statusbar_layout().is_default
     assert [action["type"] for action in actions] == ["statusbar_updated"] * 4
@@ -465,9 +474,10 @@ def test_runtime_startup_load_applies_persisted_layout(
 @pytest.mark.parametrize(
     ("status", "latency_ms", "expected_start"),
     [
-        ("error", None, "Ready | api error | thread thread-1 | "),
-        ("disconnected", None, "Ready | disconnected | thread thread-1 | "),
-        ("ok", 249, "Ready | thread thread-1 | api ok 249ms | "),
+        ("error", None, "Ready | api error | thread-1 | "),
+        ("disconnected", None, "Ready | disconnected | thread-1 | "),
+        # The bar drops "ok"; the header's Backend row keeps it.
+        ("ok", 249, "Ready | thread-1 | api 249ms | "),
     ],
 )
 def test_runtime_bar_ranks_a_broken_connection_right_after_activity(
@@ -489,6 +499,23 @@ def test_runtime_bar_ranks_a_broken_connection_right_after_activity(
     )
 
     assert runtime.status_text().startswith(expected_start)
+
+
+@pytest.mark.parametrize(("effort", "label"), [("high", "think high"), ("", "think on")])
+def test_runtime_bar_shows_the_reasoning_effort_compactly(
+    tmp_path: Path, monkeypatch, effort: str, label: str
+) -> None:
+    runtime = _make_runtime(tmp_path, monkeypatch)
+
+    run(
+        runtime.app._dispatch_repl_action(
+            {"type": "set_reasoning", "enabled": True, "effort": effort}
+        )
+    )
+
+    shown = runtime.status_text().split(" | ")
+    assert label in shown
+    assert not any(segment.startswith("thinking") for segment in shown)
 
 
 def test_a_saved_layout_naming_the_retired_fast_segment_still_loads(tmp_path: Path) -> None:
@@ -533,13 +560,10 @@ def test_default_segment_keys_are_the_documented_builtins() -> None:
         "thread",
         "model",
         "reasoning",
-        "context_window",
         "context_tokens",
         "tps",
         "connection",
-        "context_bar",
         "cwd",
-        "brand",
     )
 
 
@@ -588,8 +612,7 @@ def test_a_layout_saved_with_the_old_context_key_shows_every_context_figure(
         now=0.0,
     )
     assert text == (
-        "claude-test | 45% to compact | 18% of 1.0M | ctx 181.2k/400.0k | "
-        "[█████░░░░░] | thread Main"
+        "claude-test | ctx 45% | 18% of 1M | 181k/400k | [█████░░░░░] | Main"
     )
 
 
@@ -715,7 +738,7 @@ def test_runtime_wires_turn_summary_into_renderer(
 
     # Default layout: glyph + turn_time + tps.
     line = renderer.turn_summary_source(state)
-    assert line == "❋ 12s · 31 tok/s"
+    assert line == "❋ 12s · 31 t/s"
 
     # Hidden turn bar: no line.
     runtime.apply_statusbar_layout(StatusBarLayout(turn=()))
@@ -723,7 +746,7 @@ def test_runtime_wires_turn_summary_into_renderer(
 
     # Pinned custom refs apply live.
     runtime.apply_statusbar_layout(StatusBarLayout(turn=("tps",)))
-    assert renderer.turn_summary_source(state) == "❋ 31 tok/s"
+    assert renderer.turn_summary_source(state) == "❋ 31 t/s"
 
 
 def test_statusbar_command_rejects_off_for_top_bar(

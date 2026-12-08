@@ -59,9 +59,8 @@ def test_ready_status_bar_includes_operational_context() -> None:
 
     # No compaction trigger: the window share is the context figure to watch.
     assert text == (
-        "Ready | 41% of 1.0k | thread Fixture thread | claude-test-model | "
-        "ctx 410/1.0k | local agent | [████░░░░░░] | cwd /opt/NymeriaOS"
-        " | Nymeria"
+        "Ready | ctx 41% | Fixture thread | claude-test-model | 410/1k | "
+        "local agent | /opt/NymeriaOS"
     )
 
 
@@ -79,13 +78,13 @@ def test_activity_status_uses_desktop_label_duration_and_safe_detail() -> None:
     text = renderer.render_text(
         state,
         capabilities=caps,
-        context=StatusBarContext(connection_label="api ok 24ms"),
+        context=StatusBarContext(connection_label="api 24ms"),
         now=1.6,
     )
 
     assert "Thinking..." in text
     assert "0.6s" in text
-    assert "api ok 24ms" in text
+    assert "api 24ms" in text
     assert "do not show raw thinking" not in text
 
 
@@ -123,7 +122,7 @@ def test_status_bar_shows_connected_backend_model() -> None:
         state,
         capabilities=caps,
         context=StatusBarContext(
-            connection_label="api ok 24ms",
+            connection_label="api 24ms",
             model="gpt-5.5",
             disconnected=False,
         ),
@@ -297,12 +296,12 @@ def test_a_segment_too_wide_for_the_space_left_ends_the_bar_there() -> None:
         now=0.0,
     )
 
-    assert text == "thread Main"
+    assert text == "Main"
 
 
 def test_a_long_thread_title_is_elided_and_leaves_the_bar_behind_it() -> None:
     """The title is cut inside its own segment, so at a normal width the
-    model, effort and context figures after it still show."""
+    model, effort, token count, rate and latency after it still show."""
 
     renderer = StatusBarRenderer()
     long_title = "A very long thread title " + ("x" * 100)
@@ -310,9 +309,9 @@ def test_a_long_thread_title_is_elided_and_leaves_the_bar_behind_it() -> None:
         _after_a_turn(),
         capabilities=FakeTerminalCapabilities(width=120),
         context=StatusBarContext(
-            connection_label="api ok 249ms",
+            connection_label="api 249ms",
             thread_label=long_title,
-            reasoning_label="thinking: high",
+            reasoning_label="think high",
             cwd="/opt/NymeriaOS",
         ),
         width=120,
@@ -321,18 +320,20 @@ def test_a_long_thread_title_is_elided_and_leaves_the_bar_behind_it() -> None:
 
     assert render.segments == (
         "Ready",
-        "23% to compact",
-        "thread A very long thread title xx...",
+        "ctx 23%",
+        "A very long thread title xx...",
         "claude-opus-5-5",
-        "thinking: high",
-        "5% of 1.0M",
+        "think high",
+        "45k/200k",
+        "48 t/s",
+        "api 249ms",
     )
 
 
 @pytest.mark.parametrize(
     ("field", "cap", "wrap"),
     [
-        ("thread_label", 30, lambda value: f"thread {value}"),
+        ("thread_label", 30, lambda value: value),
         ("model", 40, lambda value: value),
         ("notice", 60, lambda value: value),
     ],
@@ -387,17 +388,17 @@ def test_a_long_cwd_keeps_the_end_of_the_path() -> None:
         ).segments
 
     at_cap = "/opt/" + "a" * 25
-    assert shown(at_cap) == (f"cwd {at_cap}",)
+    assert shown(at_cap) == (at_cap,)
     assert shown("/srv/projects/client/nymeria/backend") == (
-        "cwd .../client/nymeria/backend",
+        ".../client/nymeria/backend",
     )
     # The tail starts at a directory boundary even when a few more
     # characters would fit ("lient-work/..." is not shown).
     assert shown("/srv/projects/client-work/nymeria/backend") == (
-        "cwd .../nymeria/backend",
+        ".../nymeria/backend",
     )
     # A last directory longer than the cap keeps as much of its end as fits.
-    assert shown("/srv/" + "d" * 40) == ("cwd ..." + "d" * 27,)
+    assert shown("/srv/" + "d" * 40) == ("..." + "d" * 27,)
 
 
 def test_a_first_segment_wider_than_the_terminal_is_cut_not_dropped() -> None:
@@ -450,7 +451,7 @@ def test_status_bar_fitting_uses_terminal_cell_width_for_unicode() -> None:
         state,
         capabilities=caps,
         context=StatusBarContext(
-            connection_label="api ok 24ms",
+            connection_label="api 24ms",
             thread_label="測試" * 20,
             model="provider/model-with-a-long-name",
             notice=StatusNotice(
@@ -483,7 +484,7 @@ def test_status_bar_fragments_keep_text_fitted_and_semantic_styles() -> None:
         state,
         capabilities=caps,
         context=StatusBarContext(
-            connection_label="api ok 24ms",
+            connection_label="api 24ms",
             thread_label="Fixture thread",
             notice=StatusNotice(
                 message="Queued follow-up",
@@ -518,8 +519,8 @@ def test_context_usage_and_duration_format_helpers() -> None:
     )
 
     assert context_usage_segments(state) == ContextUsageSegments(
-        percent="25% of 100",
-        tokens="ctx 25/100",
+        percent="ctx 25%",
+        tokens="25/100",
         bar="[██░░░░░░░░]",
         window_percent=25.0,
     )
@@ -548,9 +549,9 @@ def test_context_figures_cap_at_compact_trigger_by_mode() -> None:
         compact_threshold=0.8,
     )
     tokens_figures = context_usage_segments(state, compact_settings=tokens_settings)
-    assert tokens_figures.tokens == "ctx 100/500"
-    assert tokens_figures.percent == "20% to compact"
-    assert tokens_figures.window == "10% of 1.0k"
+    assert tokens_figures.tokens == "100/500"
+    assert tokens_figures.percent == "ctx 20%"
+    assert tokens_figures.window == "10% of 1k"
 
     oversized_settings = SimpleNamespace(
         compact_threshold_mode="tokens",
@@ -560,7 +561,7 @@ def test_context_figures_cap_at_compact_trigger_by_mode() -> None:
     # #115: an oversized setting clamps to the usable window (80% without a
     # known output cap), never to the window edge.
     clamped = context_usage_segments(state, compact_settings=oversized_settings)
-    assert clamped.tokens == "ctx 100/800"
+    assert clamped.tokens == "100/800"
 
     capped_settings = SimpleNamespace(
         compact_threshold_mode="tokens",
@@ -569,7 +570,7 @@ def test_context_figures_cap_at_compact_trigger_by_mode() -> None:
         llm_max_tokens=300,
     )
     capped = context_usage_segments(state, compact_settings=capped_settings)
-    assert capped.tokens == "ctx 100/700"
+    assert capped.tokens == "100/700"
 
     percent_settings = SimpleNamespace(
         compact_threshold_mode="percentage",
@@ -577,11 +578,11 @@ def test_context_figures_cap_at_compact_trigger_by_mode() -> None:
         compact_threshold_tokens=200_000,
     )
     by_percentage = context_usage_segments(state, compact_settings=percent_settings)
-    assert by_percentage.tokens == "ctx 100/500"
+    assert by_percentage.tokens == "100/500"
 
     no_settings = context_usage_segments(state)
-    assert no_settings.tokens == "ctx 100/1.0k"
-    assert no_settings.percent == "10% of 1.0k"
+    assert no_settings.tokens == "100/1k"
+    assert no_settings.percent == "ctx 10%"
     assert no_settings.window == ""
 
 
@@ -638,7 +639,7 @@ def test_context_figures_prefer_backend_resolved_trigger() -> None:
         compact_threshold=0.8,
     )
     assert context_usage_segments(state, compact_settings=settings).tokens == (
-        "ctx 100/500"
+        "100/500"
     )
 
 
@@ -668,15 +669,16 @@ def test_context_figures_null_backend_trigger_disables_compact_cap() -> None:
         compact_threshold=0.8,
     )
     figures = context_usage_segments(state, compact_settings=settings)
-    assert figures.tokens == "ctx 100/1.0k"
-    assert figures.percent == "10% of 1.0k"
+    assert figures.tokens == "100/1k"
+    assert figures.percent == "ctx 10%"
 
 
 def test_status_segments_come_from_keyed_registry_in_default_order() -> None:
     renderer = StatusBarRenderer()
-    # Extras (turn_time, cost) live in a separate tier: resolvable by
-    # explicit layout refs, never part of the default registry order. The
-    # registry order is the default bar's priority order.
+    # Extras (turn_time, cost, context_window, context_bar, brand) live in a
+    # separate tier: resolvable by explicit layout refs, never part of the
+    # default registry order. The registry order is the default bar's
+    # priority order.
     assert renderer.segment_keys == (
         "activity",
         "notice",
@@ -685,13 +687,10 @@ def test_status_segments_come_from_keyed_registry_in_default_order() -> None:
         "thread",
         "model",
         "reasoning",
-        "context_window",
         "context_tokens",
         "tps",
         "connection",
-        "context_bar",
         "cwd",
-        "brand",
     )
 
 
@@ -795,7 +794,7 @@ def test_tokens_per_second_segment_shows_after_recorded_turn() -> None:
         now=2.0,
     )
     render = renderer.render(state, capabilities=caps, width=200, now=3.0)
-    assert "42 tok/s" in render.segments
+    assert "42 t/s" in render.segments
 
     # Sub-10 rates keep one decimal.
     state = start_turn(state, "again", now=4.0)
@@ -813,7 +812,7 @@ def test_tokens_per_second_segment_shows_after_recorded_turn() -> None:
         now=5.0,
     )
     render = renderer.render(state, capabilities=caps, width=200, now=6.0)
-    assert "6.4 tok/s" in render.segments
+    assert "6.4 t/s" in render.segments
 
 
 def test_turn_time_segment_formats_duration_and_cancel_variant() -> None:
@@ -854,12 +853,12 @@ def test_render_turn_summary_text_glyph_separator_and_ascii() -> None:
     )
 
     line = render_turn_summary_text(renderer, state, capabilities=caps, width=100)
-    assert line == "❋ 12s · 31 tok/s"
+    assert line == "❋ 12s · 31 t/s"
 
     ascii_line = render_turn_summary_text(
         renderer, state, capabilities=caps, width=100, ascii_only=True
     )
-    assert ascii_line == "* 12s | 31 tok/s"
+    assert ascii_line == "* 12s | 31 t/s"
 
     # No producing segments: no line at all.
     empty = render_turn_summary_text(
@@ -906,7 +905,7 @@ def test_turn_summary_omits_stale_stats_on_errored_turn() -> None:
     # The strip is summary-line-only: the live bars keep the pre-existing
     # sticky semantics (transient staleness, replaced at the next done).
     live = renderer.render(state, capabilities=caps, width=100, now=1.0)
-    assert "30 tok/s" in live.segments
+    assert "30 t/s" in live.segments
 
 
 def test_cost_segment_floors_sub_cent_costs() -> None:
@@ -964,17 +963,18 @@ def _state_with_context(**context_stats: object):
 
 def test_context_figures_name_both_percentages_when_compaction_comes_first() -> None:
     """Used over the compaction point and used over the model's window are
-    different numbers. One bare percentage next to a bar scaled to the other
-    read as a contradiction (181k/400k, a bar near half, "18%")."""
+    different numbers: the watched figure and the token count measure up to
+    the compaction point, and the window share (a pinned-only segment) says
+    which window it is."""
 
     state = _state_with_context(
         total_tokens=181_234, context_limit=1_000_000, compact_trigger_tokens=400_000
     )
 
     assert context_usage_segments(state) == ContextUsageSegments(
-        percent="45% to compact",
-        window="18% of 1.0M",
-        tokens="ctx 181.2k/400.0k",
+        percent="ctx 45%",
+        window="18% of 1M",
+        tokens="181k/400k",
         bar="[█████░░░░░]",
         window_percent=pytest.approx(18.1234),
     )
@@ -993,8 +993,8 @@ def test_context_figures_show_one_percentage_when_the_window_is_the_limit(
     )
 
     assert context_usage_segments(state) == ContextUsageSegments(
-        percent="18% of 1.0M",
-        tokens="ctx 181.2k/1.0M",
+        percent="ctx 18%",
+        tokens="181k/1M",
         bar="[██░░░░░░░░]",
         window_percent=pytest.approx(18.1234),
     )
@@ -1009,9 +1009,9 @@ def test_context_figures_stop_at_the_compaction_point() -> None:
 
     figures = context_usage_segments(state)
     assert (figures.percent, figures.window, figures.tokens, figures.bar) == (
-        "100% to compact",
-        "45% of 1.0M",
-        "ctx 450.0k/400.0k",
+        "ctx 100%",
+        "45% of 1M",
+        "450k/400k",
         "[██████████]",
     )
 
@@ -1036,16 +1036,17 @@ def test_context_figures_follow_a_live_usage_update() -> None:
 
     figures = context_usage_segments(state)
     assert (figures.percent, figures.window, figures.tokens, figures.bar) == (
-        "75% to compact",
-        "30% of 1.0M",
-        "ctx 300.0k/400.0k",
+        "ctx 75%",
+        "30% of 1M",
+        "300k/400k",
         "[████████░░]",
     )
 
 
 def test_context_figures_without_a_known_window() -> None:
     """A backend percentage with no window size: one figure plus the bar; a
-    bare token count alone: just that count."""
+    bare token count alone: just that count, labelled, since no percentage
+    segment sits beside it to say what it counts."""
 
     percent_only = _state_with_context(usage_percentage=37.0)
     assert context_usage_segments(percent_only) == ContextUsageSegments(
@@ -1054,7 +1055,7 @@ def test_context_figures_without_a_known_window() -> None:
 
     tokens_only = _state_with_context(total_tokens=45_200)
     assert context_usage_segments(tokens_only) == ContextUsageSegments(
-        tokens="ctx 45.2k"
+        tokens="ctx 45k"
     )
 
     assert context_usage_segments(_state_with_context()) == ContextUsageSegments()
@@ -1066,17 +1067,14 @@ def test_context_figures_without_a_known_window() -> None:
 # priority order, most important first. (No notice and nothing queued.)
 _FULL_BAR = (
     "Ready",
-    "23% to compact",
-    "thread Main",
+    "ctx 23%",
+    "Main",
     "claude-opus-5-5",
-    "thinking: high",
-    "5% of 1.0M",
-    "ctx 45.2k/200.0k",
-    "48 tok/s",
-    "api ok 249ms",
-    "[██░░░░░░░░]",
-    "cwd /opt/NymeriaOS",
-    "Nymeria",
+    "think high",
+    "45k/200k",
+    "48 t/s",
+    "api 249ms",
+    "/opt/NymeriaOS",
 )
 
 
@@ -1101,9 +1099,9 @@ def _after_a_turn():
 
 
 _BAR_CONTEXT = StatusBarContext(
-    connection_label="api ok 249ms",
+    connection_label="api 249ms",
     thread_label="Main",
-    reasoning_label="thinking: high",
+    reasoning_label="think high",
     cwd="/opt/NymeriaOS",
 )
 
@@ -1124,8 +1122,9 @@ def _bar_at(
 
 
 def test_a_full_width_bar_shows_every_segment_in_priority_order() -> None:
-    """Nothing the bar carried before is lost when there is room for it: the
-    model, every context figure, the rate, latency, cwd and the brand."""
+    """Every default segment shows when there is room: the model, the
+    compaction figure and token count, the rate, latency and cwd. The window
+    share, fill graphic and brand are not default segments any more."""
 
     assert _bar_at(400).segments == _FULL_BAR
     assert _bar_at(400).text == " | ".join(_FULL_BAR)
@@ -1136,18 +1135,19 @@ def test_a_full_width_bar_shows_every_segment_in_priority_order() -> None:
     [
         (
             120,
-            "Ready | 23% to compact | thread Main | claude-opus-5-5 | "
-            "thinking: high | 5% of 1.0M | ctx 45.2k/200.0k | 48 tok/s",
+            "Ready | ctx 23% | Main | claude-opus-5-5 | think high | 45k/200k | "
+            "48 t/s | api 249ms | /opt/NymeriaOS",
         ),
         (
             100,
-            "Ready | 23% to compact | thread Main | claude-opus-5-5 | "
-            "thinking: high | 5% of 1.0M",
+            "Ready | ctx 23% | Main | claude-opus-5-5 | think high | 45k/200k | "
+            "48 t/s | api 249ms",
         ),
-        (80, "Ready | 23% to compact | thread Main | claude-opus-5-5 | thinking: high"),
-        (60, "Ready | 23% to compact | thread Main | claude-opus-5-5"),
-        (40, "Ready | 23% to compact | thread Main"),
-        (21, "Ready"),
+        (80, "Ready | ctx 23% | Main | claude-opus-5-5 | think high | 45k/200k | 48 t/s"),
+        (60, "Ready | ctx 23% | Main | claude-opus-5-5 | think high"),
+        (40, "Ready | ctx 23% | Main | claude-opus-5-5"),
+        (21, "Ready | ctx 23%"),
+        (14, "Ready"),
         (4, "R..."),
     ],
 )
@@ -1192,21 +1192,21 @@ def test_a_configured_bar_drops_from_the_right_of_its_own_order() -> None:
     renderer.set_layout(("model", "context", "text:PROD", "thread"))
     expected = (
         "claude-opus-5-5",
-        "23% to compact",
-        "5% of 1.0M",
-        "ctx 45.2k/200.0k",
+        "ctx 23%",
+        "5% of 1M",
+        "45k/200k",
         "[██░░░░░░░░]",
         "PROD",
-        "thread Main",
+        "Main",
     )
 
-    assert _bar_at(100, renderer).segments == expected
-    assert _bar_at(99, renderer).segments == expected[:6]
-    assert _bar_at(85, renderer).segments == expected[:5]
-    assert _bar_at(78, renderer).segments == expected[:4]
-    assert _bar_at(63, renderer).segments == expected[:3]
-    assert _bar_at(44, renderer).segments == expected[:2]
-    assert _bar_at(31, renderer).segments == expected[:1]
+    assert _bar_at(76, renderer).segments == expected
+    assert _bar_at(75, renderer).segments == expected[:6]
+    assert _bar_at(68, renderer).segments == expected[:5]
+    assert _bar_at(61, renderer).segments == expected[:4]
+    assert _bar_at(46, renderer).segments == expected[:3]
+    assert _bar_at(35, renderer).segments == expected[:2]
+    assert _bar_at(24, renderer).segments == expected[:1]
     # Narrower than the first segment: it is cut, the bar is never blank.
     assert _bar_at(14, renderer).segments == ("claude-opus...",)
 
@@ -1217,9 +1217,9 @@ def test_a_configured_bar_shows_a_segment_once_at_its_first_place() -> None:
 
     assert _bar_at(200, renderer).segments == (
         "[██░░░░░░░░]",
-        "23% to compact",
-        "5% of 1.0M",
-        "ctx 45.2k/200.0k",
+        "ctx 23%",
+        "5% of 1M",
+        "45k/200k",
     )
 
 
@@ -1234,8 +1234,8 @@ def test_a_segment_registered_as_context_shadows_the_group() -> None:
 
 
 def test_the_fitter_counts_terminal_cells_not_characters() -> None:
-    """測試測試 is 4 characters but 8 cells: "Ready | thread 測試測試" is 19
-    characters and 23 cells, so it does not fit 20 columns."""
+    """測試測試 is 4 characters but 8 cells: "Ready | 測試測試" is 12
+    characters and 16 cells, so it does not fit 14 columns."""
 
     renderer = StatusBarRenderer()
     renderer.set_layout(("activity", "thread"))
@@ -1249,8 +1249,8 @@ def test_the_fitter_counts_terminal_cells_not_characters() -> None:
             now=0.0,
         )
 
-    assert text_at(20) == "Ready"
-    assert text_at(23) == "Ready | thread 測試測試"
+    assert text_at(14) == "Ready"
+    assert text_at(16) == "Ready | 測試測試"
 
 
 def test_styled_fragments_use_the_separator_the_bar_was_fitted_with() -> None:
@@ -1320,7 +1320,7 @@ def test_a_text_label_with_line_breaks_shows_on_one_line() -> None:
         now=0.0,
     )
 
-    assert text == "a b c d | thread Main"
+    assert text == "a b c d | Main"
 
 
 # ----- alerts outrank the priority rule: notices, a broken connection ----- #
@@ -1341,10 +1341,17 @@ _NOTICE_CONTEXT = replace(
     [
         (
             120,
-            ("Ready", _CAPPED_ERROR, "23% to compact", "thread Main", "claude-opus-5-5"),
+            (
+                "Ready",
+                _CAPPED_ERROR,
+                "ctx 23%",
+                "Main",
+                "claude-opus-5-5",
+                "think high",
+            ),
         ),
-        (100, ("Ready", _CAPPED_ERROR, "23% to compact", "thread Main")),
-        (80, ("Ready", _CAPPED_ERROR)),
+        (100, ("Ready", _CAPPED_ERROR, "ctx 23%", "Main")),
+        (80, ("Ready", _CAPPED_ERROR, "ctx 23%")),
         # Too narrow for the whole notice: cut to the room left, where a
         # whole-or-absent segment would vanish.
         (60, ("Ready", "Error: Stream disconnected: connection reset by p...")),
@@ -1369,14 +1376,20 @@ def test_a_pinned_notice_takes_room_from_the_segments_just_before_it() -> None:
 
     assert _bar_at(200, renderer, context=_NOTICE_CONTEXT).segments == (
         "claude-opus-5-5",
-        "thread Main",
+        "Main",
         _CAPPED_ERROR,
-        "cwd /opt/NymeriaOS",
+        "/opt/NymeriaOS",
     )
-    # Model and thread leave 13 cells, under 20: the thread name gives way.
+    # Model and thread leave exactly 20 cells: both stay.
     assert _bar_at(45, renderer, context=_NOTICE_CONTEXT).segments == (
         "claude-opus-5-5",
-        "Error: Stream disconnect...",
+        "Main",
+        "Error: Stream dis...",
+    )
+    # One column less leaves 19, under 20: the thread name gives way.
+    assert _bar_at(44, renderer, context=_NOTICE_CONTEXT).segments == (
+        "claude-opus-5-5",
+        "Error: Stream disconnec...",
     )
 
 
@@ -1385,8 +1398,8 @@ def test_a_notice_still_shows_after_a_segment_too_wide_to_fit() -> None:
     renderer.set_layout(("thread", "text:" + "x" * 80, "notice"))
 
     assert _bar_at(60, renderer, context=_NOTICE_CONTEXT).segments == (
-        "thread Main",
-        "Error: Stream disconnected: connection rese...",
+        "Main",
+        "Error: Stream disconnected: connection reset by pe...",
     )
 
 
@@ -1399,15 +1412,12 @@ def test_a_notice_still_shows_after_a_segment_too_wide_to_fit() -> None:
             (
                 "Ready",
                 "disconnected",
-                "23% to compact",
-                "thread Main",
-                "thinking: high",
-                "5% of 1.0M",
-                "ctx 45.2k/200.0k",
-                "48 tok/s",
-                "[██░░░░░░░░]",
-                "cwd /opt/NymeriaOS",
-                "Nymeria",
+                "ctx 23%",
+                "Main",
+                "think high",
+                "45k/200k",
+                "48 t/s",
+                "/opt/NymeriaOS",
             ),
         ),
         (
@@ -1416,16 +1426,13 @@ def test_a_notice_still_shows_after_a_segment_too_wide_to_fit() -> None:
             (
                 "Ready",
                 "api error",
-                "23% to compact",
-                "thread Main",
+                "ctx 23%",
+                "Main",
                 "claude-opus-5-5",
-                "thinking: high",
-                "5% of 1.0M",
-                "ctx 45.2k/200.0k",
-                "48 tok/s",
-                "[██░░░░░░░░]",
-                "cwd /opt/NymeriaOS",
-                "Nymeria",
+                "think high",
+                "45k/200k",
+                "48 t/s",
+                "/opt/NymeriaOS",
             ),
         ),
     ],
@@ -1446,7 +1453,8 @@ def test_a_broken_connection_moves_up_behind_activity_in_the_default_bar(
     )
 
     assert _bar_at(400, context=context).segments == full
-    assert _bar_at(60, context=context).segments == full[:4]
+    # A healthy bar this narrow keeps only Ready, ctx 23%, Main and the model.
+    assert _bar_at(40, context=context).segments == full[:4]
 
 
 def test_a_pinned_bar_keeps_connection_where_it_is_listed_even_when_broken() -> None:
@@ -1457,7 +1465,57 @@ def test_a_pinned_bar_keeps_connection_where_it_is_listed_even_when_broken() -> 
     )
 
     assert _bar_at(400, renderer, context=context).segments == (
-        "thread Main",
+        "Main",
         "claude-opus-5-5",
         "api error",
     )
+
+
+# ----- compact labels -------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("used", "shown"),
+    [
+        (999, "999"),
+        (4_500, "4.5k"),
+        (5_000, "5k"),
+        (9_999, "9.9k"),
+        (10_000, "10k"),
+        (381_700, "381k"),
+        (999_999, "999k"),
+        (1_000_000, "1M"),
+        (1_240_000, "1.2M"),
+    ],
+)
+def test_token_counts_use_the_fewest_cells_that_keep_their_size(
+    used: int, shown: str
+) -> None:
+    """Whole thousands from 10k up; one decimal below 10k and for millions,
+    with a ".0" dropped. Digits are cut, never rounded up, so the bar never
+    shows more use than there is: 381 700 is 381k, 9 999 is 9.9k (not 10k),
+    999 999 is 999k (not 1000k or 1M). The 2M cap goes through the same
+    formatter."""
+
+    renderer = StatusBarRenderer()
+    renderer.set_layout(("context_tokens",))
+    state = _state_with_context(
+        total_tokens=used, context_limit=2_000_000, compact_trigger_tokens=None
+    )
+
+    render = renderer.render(
+        state, capabilities=FakeTerminalCapabilities(width=80), width=80, now=2.0
+    )
+
+    assert render.segments == (f"{shown}/2M",)
+
+
+def test_window_share_fill_bar_and_brand_left_the_default_bar_but_can_be_pinned() -> None:
+    default = _bar_at(400).segments
+    for gone in ("5% of 1M", "[██░░░░░░░░]", "Nymeria"):
+        assert gone not in default
+
+    renderer = StatusBarRenderer()
+    renderer.set_layout(("context_window", "context_bar", "brand"))
+
+    assert _bar_at(400, renderer).segments == ("5% of 1M", "[██░░░░░░░░]", "Nymeria")

@@ -47,6 +47,16 @@ class HeaderHealthSnapshot:
             return "disconnected"
         return "api"
 
+    @property
+    def status_bar_label(self) -> str:
+        """``label`` for the live status bar: a healthy reading drops "ok"
+        (a latency is only shown when the API answered). The header's
+        Backend row keeps the fuller ``label``."""
+
+        if self.status == "ok" and self.latency_ms is not None:
+            return f"api {self.latency_ms}ms"
+        return self.label
+
 
 @dataclass(frozen=True, slots=True)
 class CLIHeaderSnapshot:
@@ -426,10 +436,13 @@ def compact_id(value: Any, *, width: int = 8) -> str:
 
 
 def concise_connection_label(snapshot: CLIHeaderSnapshot | None, client: Any = None) -> str:
-    """Return the compact label used by live status bars."""
+    """Return the compact label used by live status bars ("api 249ms").
+
+    Also what ``script:`` segments receive as ``connection.label``.
+    """
 
     if snapshot is not None:
-        return snapshot.connection_label
+        return snapshot.health.status_bar_label
     if client is None:
         return ""
     if is_disconnected_client(client):

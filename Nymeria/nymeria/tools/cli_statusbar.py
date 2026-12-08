@@ -43,11 +43,10 @@ _TIMEOUT_SECONDS = 10
 # The default top bar's order, which is also its priority order.
 _BUILTIN_SEGMENTS = (
     "activity", "notice", "context_percent", "queued", "thread", "model",
-    "reasoning", "context_window", "context_tokens", "tps", "connection",
-    "context_bar", "cwd", "brand",
+    "reasoning", "context_tokens", "tps", "connection", "cwd",
 )
 # Valid refs everywhere, excluded from the default top-bar order.
-_EXTRA_SEGMENTS = ("turn_time", "cost")
+_EXTRA_SEGMENTS = ("turn_time", "cost", "context_window", "context_bar", "brand")
 # Group refs: each expands in place to its member segments.
 _GROUP_SEGMENTS = ("context",)
 _ALL_SEGMENTS = _BUILTIN_SEGMENTS + _EXTRA_SEGMENTS + _GROUP_SEGMENTS
@@ -126,8 +125,10 @@ async def cli_statusbar_get(
     refs; empty means the under-prompt bar is hidden), and "turn" (the
     end-of-turn summary line printed into the transcript: null = default
     segments, empty list = hidden, list = pinned refs), plus the available
-    built-in segment keys (in default priority order), extra keys, and
-    group keys with their members. A bar's order is its priority order:
+    built-in segment keys (the default bar, in priority order), extra keys
+    (valid only in a pinned layout: turn_time, cost, context_window,
+    context_bar, brand), and group keys with their members. A bar's order
+    is its priority order:
     a terminal too narrow for the whole bar drops whole segments from the
     right, so the last-listed go first. A notice is cut rather than
     dropped, and a first segment wider than the whole terminal is cut to
@@ -160,23 +161,27 @@ async def cli_statusbar_set(
     if needed; only 3 cells or fewer beside the first segment leave no room
     for it); and a first segment wider than the whole terminal is cut to
     the width (ending in "..." from 4 cells up, cut bare at 1 to 3 cells).
-    The thread title (30 cells), model
-    (40), notice (60) and cwd path (30, keeping its end) are shortened with
-    "..." beforehand. Each ref is one of:
+    The thread title (30 cells), model (40), notice (60) and cwd (30,
+    keeping the end of the path) are shortened with "..." beforehand. Each
+    ref is one of:
     - a built-in segment key. The default top bar uses these, in this
       priority order: activity (Ready or the working state), notice
-      (transient errors and warnings), context_percent (the context figure
-      to watch: "23% to compact", or the window share when compaction
-      cannot come first), queued (messages waiting to send), thread, model,
-      reasoning (thinking effort), context_window (share of the model's
-      context window, "5% of 1.0M"), context_tokens ("ctx 45.2k/200.0k"),
-      tps (last turn's tokens per second), connection (API health and
-      latency: "api ok 249ms", "local", "api error", "disconnected"),
-      context_bar (the fill graphic), cwd, brand. While the connection is
-      broken (api error, disconnected) the default bar moves connection up
-      to right after activity; a pinned layout keeps it where it is listed,
-      so keep connection early in a pinned bar.
-    - turn_time or cost, which render only in explicit layouts.
+      (transient errors and warnings), context_percent ("ctx 23%": how close
+      compaction is, or the window share when compaction cannot come
+      first), queued ("queued 2", messages waiting to send), thread (its
+      title, "Main"), model, reasoning ("think high"), context_tokens
+      (tokens used over the compaction point or the window, "45k/200k"),
+      tps (last turn's tokens per second, "48 t/s"), connection (API health
+      and latency: "api 249ms", "local", "api error", "disconnected"), cwd
+      (the working directory, "~/proj"). While the connection is broken
+      (api error, disconnected) the default bar moves connection up to
+      right after activity; a pinned layout keeps it where it is listed, so
+      keep connection early in a pinned bar.
+    - an extra key, valid only in a pinned layout: turn_time (the last
+      turn's wall time), cost (its price), context_window (share of the
+      model's window, "5% of 1M"), context_bar (the fill graphic), brand
+      (the "Nymeria" label). To bring one back, pin the full default list
+      with it added where it should rank.
     - "context", a group that expands in place to context_percent,
       context_window, context_tokens, context_bar.
     - "text:<literal>" for a static label.

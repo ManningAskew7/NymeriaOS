@@ -39,7 +39,10 @@ Two bars, each an ordered list of segment refs:
 A segment ref is one of:
 
 - a built-in key (listed below in the default bar's priority order)
-- `turn_time` or `cost`: extra keys that render only in a pinned layout
+- an extra key, rendered only in a pinned layout: `turn_time` (the last
+  turn's wall time), `cost` (its price), `context_window` (share of the
+  model's window, "5% of 1M"), `context_bar` (the fill graphic), `brand`
+  (the "Nymeria" label)
 - the group key `context`: expands in place to `context_percent`,
   `context_window`, `context_tokens`, `context_bar`, in that order (layouts
   saved before the context figures were split into separate segments use
@@ -73,31 +76,32 @@ when a shorter segment after it would fit. Two exceptions:
 
 Free-text segments have a fixed maximum width and are shortened with "..."
 inside the segment before any of this, so one long value cannot push the
-rest off the bar: the thread title 30 cells (after "thread "), the model 40,
-a notice 60, and the cwd path 30 (after "cwd "; it keeps the END of the
-path). `text:` labels and `script:` output are not capped: keep them short,
-or put them late in the bar.
+rest off the bar: the thread title 30 cells, the model 40, a notice 60, and
+the cwd 30 (it keeps the END of the path). `text:` labels and `script:`
+output are not capped: keep them short, or put them late in the bar.
 
-The default top bar, most important first:
+The default top bar, most important first (a healthy idle bar reads
+`Ready | ctx 23% | Main | claude-opus-5-5 | think high | 45k/200k | 48 t/s | api 249ms | ~/proj`):
 
 1. `activity`: Ready, or the working state and its timer
 2. `notice`: transient errors and warnings
 3. `context_percent`: the context figure to watch, how close compaction
-   is ("23% to compact"); the window share when compaction cannot come
-   first
-4. `queued`: messages waiting to send
-5. `thread`: the thread's name
+   is ("ctx 23%"); the window share when compaction cannot come first
+4. `queued`: messages waiting to send ("queued 2")
+5. `thread`: the thread's title ("Main")
 6. `model`
-7. `reasoning`: the thinking effort
-8. `context_window`: share of the model's context window ("5% of 1.0M")
-9. `context_tokens`: tokens used over the compaction point, or over the
-   window when compaction cannot come first ("ctx 45.2k/200.0k")
-10. `tps`: the last turn's tokens per second
-11. `connection`: API health and latency ("api ok 249ms", "local", or
+7. `reasoning`: the thinking effort ("think high")
+8. `context_tokens`: tokens used over the compaction point, or over the
+   window when compaction cannot come first ("45k/200k")
+9. `tps`: the last turn's tokens per second ("48 t/s")
+10. `connection`: API health and latency ("api 249ms", "local", or
     "api error" and "disconnected" when broken)
-12. `context_bar`: the fill graphic
-13. `cwd`: the working directory
-14. `brand`: the Nymeria label
+11. `cwd`: the working directory ("~/proj")
+
+`context_window`, `context_bar` and `brand` are not in the default bar (the
+first two repeat what `context_percent` and `context_tokens` say). To show
+one, pin the full default list with it added where it should rank (example
+below).
 
 While the connection is broken the default bar moves `connection` up to
 right after `activity`: once the disconnect notice expires it is the only
@@ -127,7 +131,10 @@ Examples:
   `cli_statusbar_set(bar="top", segments=["activity", "notice", "connection", "context_percent", "model", "tps"])`
 - "my status bar hides the model on my laptop screen": pin the full default
   list with `model` moved forward, nothing removed:
-  `cli_statusbar_set(bar="top", segments=["activity", "notice", "model", "context_percent", "queued", "thread", "reasoning", "context_window", "context_tokens", "tps", "connection", "context_bar", "cwd", "brand"])`
+  `cli_statusbar_set(bar="top", segments=["activity", "notice", "model", "context_percent", "queued", "thread", "reasoning", "context_tokens", "tps", "connection", "cwd"])`
+- "bring back the context bar graphic": pin the full default list with
+  `context_bar` added after the token count:
+  `cli_statusbar_set(bar="top", segments=["activity", "notice", "context_percent", "queued", "thread", "model", "reasoning", "context_tokens", "context_bar", "tps", "connection", "cwd"])`
 - "show a static label under my prompt":
   `cli_statusbar_set(bar="under", segments=["text:PROD", "context"])`
 - "show the git branch under my prompt": script segments are user-installed

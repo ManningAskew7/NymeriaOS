@@ -33,8 +33,7 @@ SCRIPT_REF_PREFIX = "script:"
 
 # Width caps, in terminal cells, for the free-text built-in segments. Each is
 # elided INSIDE the segment before fitting, so one long value (a thread title,
-# an error) cannot push every segment after it off the bar. The thread and cwd
-# caps bound the value after the "thread " / "cwd " label; the cwd keeps the
+# an error) cannot push every segment after it off the bar. The cwd keeps the
 # END of the path, the others their start. The cli-customization kit lists
 # these numbers.
 THREAD_TITLE_MAX_CELLS = 30
@@ -527,12 +526,11 @@ def _thread_provider(
     context: StatusBarContext,
     now: float,
 ) -> StatusSegment | None:
+    # The title alone: its place after the context figures says what it is.
     thread = context.thread_label or state.thread_id or ""
     if not thread:
         return None
-    return StatusSegment(
-        text=f"thread {truncate_cell_width(thread, THREAD_TITLE_MAX_CELLS)}"
-    )
+    return StatusSegment(text=truncate_cell_width(thread, THREAD_TITLE_MAX_CELLS))
 
 
 def _context_piece_segment(
@@ -608,7 +606,7 @@ def _tokens_per_second_provider(
     if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate <= 0:
         return None
     label = f"{rate:.0f}" if rate >= 10 else f"{rate:.1f}"
-    return StatusSegment(text=f"{label} tok/s")
+    return StatusSegment(text=f"{label} t/s")
 
 
 def _queued_provider(
@@ -689,9 +687,9 @@ def _cost_provider(
 # cannot see is worse than a missing percentage; a notice is also never
 # dropped, only cut, see StatusSegment.min_cells), then the context figure
 # the user watches (how close compaction is); identity (thread, model,
-# effort) and the secondary context figures follow; decoration (latency, the
-# bar graphic, cwd, the brand) goes first. A broken connection moves up to
-# right after the activity (StatusBarRenderer._default_keys).
+# effort) and the token count follow; decoration (rate, latency, cwd) goes
+# first. A broken connection moves up to right after the activity
+# (StatusBarRenderer._default_keys).
 _DEFAULT_SEGMENT_PROVIDERS: dict[str, SegmentProvider] = {
     "activity": _activity_provider,
     "notice": _notice_provider,
@@ -700,21 +698,23 @@ _DEFAULT_SEGMENT_PROVIDERS: dict[str, SegmentProvider] = {
     "thread": _thread_provider,
     "model": _model_provider,
     "reasoning": _reasoning_provider,
-    "context_window": _context_window_provider,
     "context_tokens": _context_tokens_provider,
     "tps": _tokens_per_second_provider,
     "connection": _connection_provider,
-    "context_bar": _context_bar_provider,
     "cwd": _cwd_provider,
-    "brand": _brand_provider,
 }
 
 # Built-in segments that are valid layout refs everywhere but deliberately
-# NOT part of the default bar order (layout None): they exist for explicit
-# layouts, primarily the turn-summary line's defaults.
+# NOT part of the default bar order (layout None): the turn-summary line's
+# defaults, and segments a pinned layout can bring back (the window share
+# and fill graphic repeat what context_percent and context_tokens say; the
+# brand says nothing).
 _EXTRA_SEGMENT_PROVIDERS: dict[str, SegmentProvider] = {
     "turn_time": _turn_time_provider,
     "cost": _cost_provider,
+    "context_window": _context_window_provider,
+    "context_bar": _context_bar_provider,
+    "brand": _brand_provider,
 }
 
 # Group keys: a layout ref naming one expands, in place, to its members in
@@ -769,13 +769,27 @@ def select_status_notice(
 
 
 def _fmt_tokens(n: float) -> str:
-    """Format token count compactly: 1.2M, 45.2k, or 800."""
+    """A token count in as few cells as keep its size: 999, 4.5k, 381k, 1.2M.
 
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f}M"
-    if n >= 1_000:
-        return f"{n / 1_000:.1f}k"
-    return f"{n:.0f}"
+    Whole thousands from 10k up; one decimal below 10k and for millions,
+    with a ".0" dropped (5k, 1M). Digits are cut, never rounded up, so the
+    bar never shows more use than there is (381.7k reads 381k, 9 999 reads
+    9.9k). Status-bar only: ``/usage`` keeps its own, finer formatter.
+    """
+
+    count = max(0, int(n))
+    if count >= 1_000_000:
+        return f"{_tenths_label(count // 100_000)}M"
+    if count >= 10_000:
+        return f"{count // 1_000}k"
+    if count >= 1_000:
+        return f"{_tenths_label(count // 100)}k"
+    return str(count)
+
+
+def _tenths_label(tenths: int) -> str:
+    whole, tenth = divmod(tenths, 10)
+    return f"{whole}.{tenth}" if tenth else str(whole)
 
 
 def _setting_value(settings: Any, key: str, default: Any = None) -> Any:
@@ -900,13 +914,13 @@ def context_usage_segments(
 ) -> ContextUsageSegments:
     """Split the context usage into the separate status-bar figures.
 
-    ``percent`` is the figure the user watches. With an auto-compact trigger
-    below the model's window it is the way to COMPACTION ("45% to compact"),
-    ``window`` then gives the share of the MODEL'S window ("18% of 1.0M"),
-    and ``tokens`` and ``bar`` both measure up to the trigger (a full bar
-    means compaction is about to fire). Without such a trigger the window is
-    the only limit: ``percent`` is the window share and ``window`` stays
-    empty rather than repeat it.
+    ``percent`` is the figure the user watches ("ctx 45%"). With an
+    auto-compact trigger below the model's window it is the way to
+    COMPACTION, ``window`` then gives the share of the MODEL'S window ("18%
+    of 1M"), and ``tokens`` ("181k/400k") and ``bar`` both measure up to the
+    trigger (a full bar means compaction is about to fire). Without such a
+    trigger the window is the only limit: ``percent`` is the window share
+    and ``window`` stays empty rather than repeat it.
     """
 
     usage = select_context_usage(state)
@@ -932,19 +946,22 @@ def context_usage_segments(
             trigger = compact_trigger_display_tokens(compact_settings, limit)
         fraction = _trigger_fraction(trigger, limit)
         window = f"{percent:.0f}% of {_fmt_tokens(limit)}"
-        tokens = f"ctx {_fmt_tokens(used)}/{_bar_cap_label(limit, trigger)}"
+        tokens = f"{_fmt_tokens(used)}/{_bar_cap_label(limit, trigger)}"
         bar = f"[{_ctx_bar(percent, compact_threshold=fraction)}]"
         if trigger is not None and fraction is not None:
             to_compact = min(100.0, max(0.0, used / trigger * 100))
             return ContextUsageSegments(
-                percent=f"{to_compact:.0f}% to compact",
+                percent=f"ctx {to_compact:.0f}%",
                 window=window,
                 tokens=tokens,
                 bar=bar,
                 window_percent=float(percent),
             )
         return ContextUsageSegments(
-            percent=window, tokens=tokens, bar=bar, window_percent=float(percent)
+            percent=f"ctx {percent:.0f}%",
+            tokens=tokens,
+            bar=bar,
+            window_percent=float(percent),
         )
 
     if has_percent:
@@ -956,6 +973,7 @@ def context_usage_segments(
         )
 
     if used is not None:
+        # No percentage segment to say what a bare "45k" counts.
         return ContextUsageSegments(tokens=f"ctx {_fmt_tokens(used)}")
     return ContextUsageSegments()
 
@@ -973,10 +991,11 @@ def cwd_label(
     *,
     max_path_cells: int | None = None,
 ) -> str:
-    """Return a compact current-working-directory segment.
+    """Return the current working directory as a status-bar segment.
 
-    With ``max_path_cells`` a longer path keeps its END, the part that names
-    where you are, behind an ellipsis.
+    The path alone, home shortened to ``~``: a path reads as one without a
+    label. With ``max_path_cells`` a longer path keeps its END, the part that
+    names where you are, behind an ellipsis.
     """
 
     raw = str(cwd if cwd is not None else Path.cwd())
@@ -991,7 +1010,7 @@ def cwd_label(
         display = f"~{os.sep}{raw[len(home) + 1 :]}"
     if max_path_cells is not None:
         display = _elide_path_start(display, max_path_cells)
-    return f"cwd {display}"
+    return display
 
 
 def _elide_path_start(path: str, max_cells: int) -> str:

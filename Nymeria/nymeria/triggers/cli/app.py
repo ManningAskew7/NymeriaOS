@@ -1055,7 +1055,7 @@ class CLIApp:
             enabled = bool(action.get("enabled"))
             effort = str(action.get("effort") or "")
             if enabled:
-                self._repl_reasoning_label = f"thinking: {effort}" if effort else "thinking"
+                self._repl_reasoning_label = f"think {effort}" if effort else "think on"
             else:
                 self._repl_reasoning_label = ""
             refresh_header = True
