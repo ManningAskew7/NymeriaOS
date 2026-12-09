@@ -173,11 +173,15 @@ def normalize_thread_id(thread: Mapping[str, Any]) -> str:
     return str(thread.get("thread_id") or thread.get("id") or "")
 
 
+# What a thread with no title of its own is listed as.
+UNTITLED_THREAD_TITLE = "New Chat"
+
+
 def thread_title(thread: Mapping[str, Any]) -> str:
     """Return a readable thread title."""
 
     title = str(thread.get("title") or "").strip()
-    return title or "New Chat"
+    return title or UNTITLED_THREAD_TITLE
 
 
 def compact_id(value: Any, *, width: int = 8) -> str:

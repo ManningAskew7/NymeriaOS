@@ -8,7 +8,7 @@ import logging
 import sys
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, Optional, Protocol, TYPE_CHECKING
@@ -28,8 +28,14 @@ from .commands import (
     CommandMessage,
     CommandRegistry,
 )
+from .commands._shared import UNTITLED_THREAD_TITLE
 from .rendering.command_output import RichConsoleCommandOutputSink
-from .events import PROMPT_QUEUE_PROMOTED, PromptQueueEvent
+from .events import (
+    PROMPT_QUEUE_PROMOTED,
+    DoneEvent,
+    PromptQueueEvent,
+    normalize_stream_event,
+)
 from .follow_footer import _RICH_SCROLL_REGION_MIN_ROWS
 from .repl_runtime import (
     _RichReplPromptToolkitShell,
@@ -49,6 +55,7 @@ from .rendering.plain import PlainRenderer, strip_ansi
 from .rendering.rich_repl import RichReplRenderer
 from .state import CLIState, create_initial_state
 from .statusbar_config import StatusBarLayout
+from .terminal_title import APP_TITLE, TerminalTitle, clean_title, terminal_title_for
 from .theme import CLITheme, DEFAULT_TOOL_ICON, load_cli_theme, load_tool_icon
 from .transport.base import AgentClient, Attachment
 from .transport.disconnected import is_disconnected_client
@@ -158,6 +165,8 @@ class CLIApp:
         self._active_rich_runtime: _RichReplRuntime | None = None
         self._active_capabilities: TerminalCapabilities | None = None
         self._repl_thread_label: str | None = None
+        # Does nothing until the REPL starts on a terminal that has a title.
+        self._terminal_title = TerminalTitle()
         self._repl_model_label: str | None = None
         self._repl_reasoning_label: str = ""
         self._header_snapshot: CLIHeaderSnapshot | None = None
@@ -415,6 +424,8 @@ class CLIApp:
         renderer: _ReplRenderer | None = None
         runtime: _RichReplRuntime | None = None
         try:
+            self._terminal_title = terminal_title_for(capabilities)
+            self._sync_terminal_title()
             with stdout_ctx:
                 renderer = self._create_repl_renderer(capabilities)
                 if isinstance(renderer, RichReplRenderer):
@@ -457,6 +468,8 @@ class CLIApp:
                         runtime=runtime,
                     )
         finally:
+            # First: nothing below may keep the old title from coming back.
+            self._terminal_title.restore()
             if runtime is not None:
                 runtime.uninstall_resize_handler()
                 runtime.stop_autonomous_listener()
@@ -1134,6 +1147,54 @@ class CLIApp:
             return
         if refresh_header:
             self._mark_header_refresh_pending()
+        # Every action that changes which thread is open, or what it is
+        # called, ends here; showing an unchanged title writes nothing.
+        self._sync_terminal_title()
+
+    def _sync_terminal_title(self) -> None:
+        """Name the terminal after the open thread."""
+
+        self._terminal_title.show(self._open_thread_title() or APP_TITLE)
+
+    def _open_thread_title(self) -> str:
+        """The open thread's own title, or nothing when it has none."""
+
+        thread_id = self.state.thread_id
+        # A thread known only by its id is labelled with that id.
+        placeholders = {"", UNTITLED_THREAD_TITLE, thread_id, thread_id[:8]}
+        label = str(self._repl_thread_label or "").strip()
+        if label in placeholders and self.state.agent is not None:
+            # The in-process client: titles live in the local store, which
+            # is where the status bar reads an unlabelled thread's name too.
+            with suppress(Exception):
+                label = self.state.get_thread_title()
+        return "" if label in placeholders else clean_title(label)
+
+    def _thread_retitled(self, title: str) -> None:
+        """The open thread has a new title that no command here gave it."""
+
+        self._repl_thread_label = title
+        self._sync_terminal_title()
+        runtime = self._active_rich_runtime
+        if runtime is not None:
+            runtime.invalidate()
+
+    def _adopt_first_turn_title(self, event: Any, thread_id: str) -> None:
+        """Take the title a thread's first turn gave it.
+
+        The backend names an untitled thread after its first message and says
+        so on that turn's done event. Without this the open thread would keep
+        its placeholder label until the next start.
+        """
+
+        if isinstance(event, Mapping) and event.get("type") == "done":
+            event = normalize_stream_event(event)
+        if not isinstance(event, DoneEvent) or event.dispatched_to:
+            return
+        title = event.title.strip()
+        if not title or thread_id != self.state.thread_id:
+            return
+        self._thread_retitled(title)
 
     def _apply_repl_command_result(
         self,
@@ -1503,6 +1564,7 @@ class CLIApp:
         # Auto-title on first message
         if self._client is self._local_client:
             self._maybe_auto_title(message)
+            self._sync_terminal_title()
 
     async def _send_message_async(
         self,
@@ -1622,6 +1684,7 @@ class CLIApp:
 
         if self._client is self._local_client:
             self._maybe_auto_title(message)
+            self._sync_terminal_title()
         return True
 
     async def _render_message_stream(
@@ -1671,6 +1734,7 @@ class CLIApp:
         queued = mirroring = feed_renders_it = dispatched = False
         try:
             async for event in events:
+                self._adopt_first_turn_title(event, held_thread)
                 if getattr(event, "type", "") == "dispatched":
                     # Ahead of the marker on the wire: the turn that follows
                     # runs on another thread, and holds that one.

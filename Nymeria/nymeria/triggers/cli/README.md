@@ -19,5 +19,6 @@ Interactive terminal CLI for Nymeria.
 - `autonomous.py`  -  autonomous mode support
 - `steering.py`  -  messages sent while a turn runs: handed to the backend so the turn absorbs them at its next tool boundary, tracked until they show in the transcript or return to the composer
 - `theme.py`  -  terminal color theme
+- `terminal_title.py`  -  names the terminal window or tab after the open thread and restores the old title on exit (console API on Windows, xterm title sequences elsewhere); titles are stripped of control characters first
 - `header.py`  -  CLI header display
 - `lifecycle.py`  -  startup/shutdown

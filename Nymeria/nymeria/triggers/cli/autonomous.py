@@ -159,8 +159,29 @@ def decide_autonomous_event(
             )
         return AutonomousEventDecision(accepted=False)
     if event_type == "diagnostic":
+        # The one event without a class of its own that the REPL acts on.
+        if thread_title_update(normalized) is not None:
+            return AutonomousEventDecision(accepted=True, event=normalized)
         return AutonomousEventDecision(accepted=False)
     return AutonomousEventDecision(accepted=True, event=normalized)
+
+
+def thread_title_update(event: Any) -> str | None:
+    """The new title a ``thread_updated`` sync event carries, if it has one.
+
+    The backend publishes one when a thread is retitled anywhere else: the
+    background model's better title a few seconds after a first turn, a
+    rename from another client, an agent tool. Other thread changes (a pin)
+    ride the same event with no title.
+    """
+
+    if getattr(event, "source_type", "") != "thread_updated":
+        return None
+    payload = getattr(event, "payload", None)
+    if not isinstance(payload, Mapping):
+        return None
+    title = str(payload.get("title") or "").strip()
+    return title or None
 
 
 def _is_fanout_mirror(event: Any) -> bool:

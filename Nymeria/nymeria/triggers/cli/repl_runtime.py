@@ -32,7 +32,7 @@ from typing import Any, TYPE_CHECKING
 
 from rich.cells import cell_len
 
-from .autonomous import AutonomousStreamMonitor
+from .autonomous import AutonomousStreamMonitor, thread_title_update
 from .capabilities import TerminalCapabilities
 from .events import PromptQueueEvent, TaskCompletedEvent, TurnRewoundEvent
 from .command_routing import (
@@ -1539,6 +1539,10 @@ class _RichReplRuntime:
             return True
         if event_type == "cli_config":
             await self._on_cli_config_event(normalized)
+            return True
+        title = thread_title_update(normalized)
+        if title is not None:
+            self.app._thread_retitled(title)
             return True
         self._note_background_turn(normalized)
         await self.render_event_above_prompt(normalized)
