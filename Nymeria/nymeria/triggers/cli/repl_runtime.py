@@ -34,7 +34,7 @@ from rich.cells import cell_len
 
 from .autonomous import AutonomousStreamMonitor
 from .capabilities import TerminalCapabilities
-from .events import PromptQueueEvent, TurnRewoundEvent
+from .events import PromptQueueEvent, TaskCompletedEvent, TurnRewoundEvent
 from .command_routing import (
     is_chat_stream_command as _is_chat_stream_command,
     queued_notice as _queued_notice,
@@ -60,7 +60,6 @@ from .rendering.status_bar import (
     render_turn_summary_text,
 )
 from .script_segments import ScriptSegmentRunner
-from .state import select_last_assistant_message
 from .statusbar_config import (
     DEFAULT_TURN_SEGMENTS,
     StatusBarConfigError,
@@ -78,6 +77,46 @@ from .transport.disconnected import DISCONNECTED_MESSAGE, is_disconnected_client
 if TYPE_CHECKING:
     from prompt_toolkit.formatted_text import StyleAndTextTuples
     from .app import CLIApp, _ReplRenderer
+
+
+# What the autonomous feed carries for a turn that is running. Any of them on
+# the active thread means a background turn holds that thread right now, also
+# when its ``task_started`` came before this terminal was listening.
+_BACKGROUND_TURN_EVENT_TYPES = frozenset(
+    {"task_started", "thinking", "response", "tool_call", "tool_call_delta", "tool_result"}
+)
+
+
+# How long a background turn is still followed after a message sent into it
+# took the thread (which proves it over). Its ``task_completed`` trails the
+# lock release by a moment and carries the turn's whole reply: rendered after
+# the next turn has started, that reply would land in the next turn's. Kept
+# near the time a model takes to answer at all: when the belief was wrong
+# (nothing was running), this is how long the message's own turn shows late.
+_BACKGROUND_END_GRACE_SECONDS = 1.0
+
+
+def _steerable(submission: Any) -> bool:
+    """Whether the backend queue can carry ``submission`` into a running turn.
+
+    It holds text only, and a leading ``@`` may address ANOTHER thread.
+    """
+
+    message = str(getattr(submission, "message", "") or "")
+    return not getattr(submission, "attachments", None) and not (
+        message.lstrip().startswith("@")
+    )
+
+
+def _task_id(event: Any) -> str:
+    """The background task an autonomous-feed event belongs to, when it says."""
+
+    task_id = getattr(event, "task_id", "")
+    if not task_id:
+        raw = getattr(event, "raw", None)
+        if isinstance(raw, Mapping):
+            task_id = raw.get("task_id") or raw.get("taskId") or ""
+    return str(task_id or "")
 
 
 def _turn_rewound_prompt(event: Any) -> str:
@@ -177,8 +216,15 @@ class _RichReplRuntime:
             on_change=self._on_steering_change,
         )
         self._turn_thread_id: str | None = None
-        # Streams on screen whose request holds its thread right now.
-        self._holder_streams: set[object] = set()
+        # Streams on screen whose request holds a thread right now, each
+        # with the thread it holds (the user can switch away mid-turn).
+        self._holder_streams: dict[object, str] = {}
+        # The background turn the autonomous feed is rendering, as (thread
+        # id, task id), and what stands in for its stream among the holders
+        # (see ``background_turn_live``).
+        self._background_turn: tuple[str, str] | None = None
+        self._background_stream = object()
+        self._background_end_timer: asyncio.TimerHandle | None = None
         self.current_turn_task: asyncio.Task[bool] | None = None
         # In-flight stop request (backlog #11): repeat Ctrl-C presses while a
         # stop is pending must not schedule duplicate backend stop calls.
@@ -211,6 +257,7 @@ class _RichReplRuntime:
                 level=level,
                 ttl_seconds=ttl_seconds,
             ),
+            on_stream_lost=lambda: self.end_background_turn(lost_sight=True),
         )
         self.apply_statusbar_layout(load_statusbar_layout())
 
@@ -236,13 +283,153 @@ class _RichReplRuntime:
         self._turn_thread_id = self.app.state.thread_id
         self.steering.turn_started()
 
-    def stream_took_thread(self, stream: object) -> None:
-        """A stream on screen said its request took the thread."""
+    def stream_took_thread(
+        self, stream: object, thread_id: str, *, dispatched: bool = False
+    ) -> None:
+        """A stream on screen said its request took the thread it ran on.
 
-        self._holder_streams.add(stream)
+        ``thread_id`` is the thread the request was sent to. ``dispatched``:
+        the backend ran it on ANOTHER one (``/quick``, a thread mention),
+        which this terminal does not follow. Otherwise that thread was free
+        to take, so a background turn still believed live there is over.
+        """
+
+        if dispatched:
+            return
+        self._holder_streams[stream] = thread_id
+        turn = self._background_turn
+        if turn is not None and turn[0] == thread_id:
+            self.end_background_turn()
 
     def stream_ended(self, stream: object) -> None:
-        self._holder_streams.discard(stream)
+        self._holder_streams.pop(stream, None)
+
+    @property
+    def background_turn_live(self) -> bool:
+        """The feed is rendering a background turn on the active thread.
+
+        A turn nobody at this terminal sent (a TODO, a trigger, a credential
+        request completing) holds its thread like any other, and the backend
+        queues a message typed meanwhile behind it. So that message is
+        steered, as it is into a turn sent from here. Sent as a turn of its
+        own it would be echoed before the running turn has read it, and its
+        stream would replay the output the feed already renders.
+
+        This is a belief: the feed's ``task_completed`` is the only word
+        that the turn is over, and it can be missed. Still believed live
+        after the turn ended, a steered message takes the idle thread, which
+        proves the turn over (``_on_steering_change``), as does a stop the
+        backend answers with nothing running or another task's output on
+        the feed. Not yet known to be live, a request sent on the idle path
+        is queued behind it and its mirror is left unrendered
+        (``app._render_message_stream``).
+        """
+
+        turn = self._background_turn
+        return turn is not None and turn[0] == self.app.state.thread_id
+
+    @property
+    def turn_on_screen(self) -> bool:
+        """A turn is rendering that a message typed now queues behind."""
+
+        return self._busy or self.background_turn_live
+
+    def waits_for_background_turn(self, submission: Any) -> bool:
+        """Whether ``submission`` is held for the background turn on screen.
+
+        A plain message is: it is steered into that turn, or waits here for
+        the moment it cannot go (an earlier one is unanswered, a stop or a
+        recall is out). What the backend queue cannot carry is not. No turn
+        sent from here is on screen whose end would send it, and the feed's
+        word that the background turn ended can be missed, so it goes now
+        as a turn of its own (the backend queues or dispatches it). Behind
+        something already waiting here, it waits too.
+        """
+
+        return (
+            bool(self._pending_submissions)
+            or _steerable(submission)
+            or self._winding_down()
+        )
+
+    def holds_local_queue_for_background_turn(self) -> bool:
+        """Whether what waits here stays put while a background turn is live.
+
+        The other side of ``waits_for_background_turn``, asked whenever
+        something else would send the local queue on (a request's stream
+        ending, a recall settling): the oldest waiting message goes now only
+        if it never was waiting for that turn.
+        """
+
+        if not (self.background_turn_live and self._pending_submissions):
+            return False
+        return _steerable(self._pending_submissions[0]) or self._winding_down()
+
+    def _winding_down(self) -> bool:
+        """A stop or a recall is out: nothing new is sent until it settles."""
+
+        return (
+            self.steering.paused
+            or _pending(self._stop_task)
+            or _pending(self._recall_task)
+        )
+
+    def _note_background_turn(self, event: Any) -> None:
+        """The feed delivered ``event`` for the active thread."""
+
+        if getattr(event, "type", "") not in _BACKGROUND_TURN_EVENT_TYPES:
+            return
+        thread_id = self.app.state.thread_id
+        if any(
+            held == thread_id
+            for stream, held in self._holder_streams.items()
+            if stream is not self._background_stream
+        ):
+            # A request sent from here holds this thread, so no background
+            # turn does: this is a straggler of one that already ended.
+            return
+        task_id = _task_id(event)
+        turn = self._background_turn
+        if turn is not None and turn[0] == thread_id:
+            if task_id and task_id != turn[1]:
+                # Another task's output. A thread has one holder, so the
+                # turn tracked until now is over, reported or not.
+                self._background_turn = (thread_id, task_id)
+            return
+        self._background_turn = (thread_id, task_id)
+        self._holder_streams[self._background_stream] = thread_id
+        self.note_turn_started()
+        self.invalidate()
+
+    def _note_background_task_completed(self, event: TaskCompletedEvent) -> None:
+        turn = self._background_turn
+        if turn is None:
+            return
+        task_id = _task_id(event)
+        if task_id and turn[1] and task_id != turn[1]:
+            return  # another task's end: the tracked turn is still running
+        self.end_background_turn()
+
+    def end_background_turn(self, *, lost_sight: bool = False) -> None:
+        """The tracked background turn is over, or can no longer be followed.
+
+        Over: the feed said it completed, a message steered into it took the
+        thread, or a stop found nothing running. ``lost_sight``: it may
+        still be running, but its completion can no longer arrive here (the
+        feed dropped or was replaced, the active thread or user changed).
+        Either way what was steered into it is settled now, the way a turn
+        sent from here settles its own.
+        """
+
+        self._cancel_background_end_timer()
+        if self._background_turn is None:
+            return
+        self._background_turn = None
+        self._holder_streams.pop(self._background_stream, None)
+        if lost_sight:
+            self.steering.lost_sight_of_turn()
+        self.app._settle_after_background_turn(self.renderer, runtime=self)
+        self.invalidate()
 
     def steer_submission(self, submission: Any) -> bool:
         """Send a mid-turn message to the backend so the running turn absorbs it.
@@ -271,11 +458,10 @@ class _RichReplRuntime:
     def _steer(self, submission: Any) -> bool:
         message = str(getattr(submission, "message", "") or "")
         if (
-            not self._busy
+            not self.turn_on_screen
             or _pending(self._recall_task)
             or self.steering.unanswered
-            or getattr(submission, "attachments", None)
-            or message.lstrip().startswith("@")
+            or not _steerable(submission)
             or self.app.state.thread_id != self._turn_thread_id
             or not self._rendered_turn_holds_thread()
         ):
@@ -303,14 +489,14 @@ class _RichReplRuntime:
         command the backend answers without a turn (``/compact``, which
         takes no lock: a message sent now would run beside it). A turn
         dispatched to another thread (``/quick``, a thread mention) holds
-        that thread, not this one. In each case the message waits and runs
-        next.
+        that thread, not this one, and is never among the holders
+        (``stream_took_thread``). In each case the message waits and runs
+        next. A background turn the feed renders is among them
+        (``background_turn_live``). A turn left running on a thread the
+        user has switched away from holds that thread, not the active one.
         """
 
-        if not self._holder_streams:
-            return False
-        assistant = select_last_assistant_message(self.renderer.state)
-        return assistant is None or not assistant.dispatch_info
+        return self.app.state.thread_id in self._holder_streams.values()
 
     def next_queued_submission(self) -> Any | None:
         if not self._pending_submissions:
@@ -396,9 +582,37 @@ class _RichReplRuntime:
             self._status_notice = None
             self.invalidate()
 
+    def _cancel_background_end_timer(self) -> None:
+        timer, self._background_end_timer = self._background_end_timer, None
+        if timer is not None:
+            timer.cancel()
+
     def _on_steering_change(self) -> None:
+        if (
+            self._background_turn is not None
+            and self._background_end_timer is None
+            and self.steering.took_thread(self._background_turn[0])
+        ):
+            # A message sent into the background turn took the thread
+            # instead, so that turn is over. Its end is usually still on its
+            # way down the feed (see the grace constant): wait for it
+            # briefly, then settle without it.
+            self._background_end_timer = asyncio.get_running_loop().call_later(
+                _BACKGROUND_END_GRACE_SECONDS, self.end_background_turn
+            )
         self._steer_what_waited()
         self._sync_queued_notice()
+
+    def steer_what_waited(self) -> None:
+        """Something else was about to send the local queue on, and held.
+
+        What waits here for the background turn may be able to go into it
+        now. Nothing else would try again before that turn ends, and if the
+        belief in it is wrong, a message that takes the thread is what
+        proves it.
+        """
+
+        self._steer_what_waited()
 
     def _steer_what_waited(self) -> None:
         """Send the local queue on, oldest first, once nothing sent is unanswered.
@@ -1187,6 +1401,11 @@ class _RichReplRuntime:
             )
 
     async def stop_autonomous_listener_async(self) -> None:
+        # Stopped on purpose (the REPL is exiting): nothing is settled, now
+        # or by a wait already running or one a message taking the thread
+        # would start (a timer that fires finds no turn to end).
+        self._background_turn = None
+        self._holder_streams.pop(self._background_stream, None)
         task = self._autonomous_task
         self._autonomous_task = None
         if task is None or task.done():
@@ -1202,6 +1421,8 @@ class _RichReplRuntime:
             task.cancel()
 
     def restart_autonomous_listener(self) -> None:
+        # The feed that would have reported the tracked turn's end is gone.
+        self.end_background_turn(lost_sight=True)
         self.stop_autonomous_listener()
         self.start_autonomous_listener()
 
@@ -1319,7 +1540,10 @@ class _RichReplRuntime:
         if event_type == "cli_config":
             await self._on_cli_config_event(normalized)
             return True
+        self._note_background_turn(normalized)
         await self.render_event_above_prompt(normalized)
+        if isinstance(normalized, TaskCompletedEvent):
+            self._note_background_task_completed(normalized)
         return True
 
     # -- cli_config commands (backlog #53 push half) --------------------------
@@ -2150,6 +2374,10 @@ class _RichReplPromptToolkitShell:
             # the texts to; otherwise leave them queued rather than lose them.
             restored.extend(self.runtime.drain_pending_submissions())
         count = self.runtime.restore_texts_to_composer(restored)
+        if isinstance(result, Mapping) and result.get("status") == "idle":
+            # Nothing runs on the thread: a background turn still believed
+            # live there is over (its end never reached the feed).
+            self.runtime.end_background_turn()
         # Terminal copy: never leave the in-progress "Stopping..." as the
         # resting state of the status bar.
         level = "info"

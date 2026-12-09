@@ -38,6 +38,7 @@ class AutonomousStreamMonitor:
         client_id: str,
         apply_event: EventCallback,
         set_notice: NoticeCallback,
+        on_stream_lost: Callable[[], None] | None = None,
     ) -> None:
         self.client_getter = client_getter
         self.user_id_getter = user_id_getter
@@ -45,6 +46,10 @@ class AutonomousStreamMonitor:
         self.client_id = client_id
         self.apply_event = apply_event
         self.set_notice = set_notice
+        # Called when a subscription ends on its own (closed or failed): what
+        # it would have reported next (a background turn finishing) is not
+        # coming.
+        self.on_stream_lost = on_stream_lost
 
     def can_start(self) -> bool:
         """Return whether the selected client exposes API autonomous events."""
@@ -69,6 +74,10 @@ class AutonomousStreamMonitor:
                     "warning",
                     5,
                 )
+            # Not on cancellation: a listener stopped on purpose (the REPL is
+            # exiting) has lost nothing it should act on.
+            if self.on_stream_lost is not None:
+                self.on_stream_lost()
             await asyncio.sleep(reconnect_delay)
             reconnect_delay = min(reconnect_delay * 2, max_delay)
 

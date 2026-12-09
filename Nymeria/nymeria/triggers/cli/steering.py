@@ -57,6 +57,7 @@ _TURN_END = object()
 
 _STOPPED = "the turn was stopped."
 _TURN_ENDED = "the turn ended before it could pick it up."
+_LOST_SIGHT = "this terminal can no longer follow the turn it was queued behind."
 _UNCONFIRMED = (
     "the turn ended without confirming it was delivered. "
     "Check the thread before resending."
@@ -151,6 +152,8 @@ class SteeringQueue:
         self._shown_ids: set[str] = set()
         # The REPL is exiting: nothing more is sent.
         self._closed = False
+        # Why a message the turn never read is coming back (``_take_back``).
+        self._stranded_reason = _TURN_ENDED
 
     @property
     def pending(self) -> tuple[SteeredPrompt, ...]:
@@ -169,6 +172,23 @@ class SteeringQueue:
         """
 
         return any(not prompt.answered for prompt in self._pending)
+
+    @property
+    def paused(self) -> bool:
+        """The running turn is being stopped: nothing more is sent into it."""
+
+        return self._paused
+
+    def took_thread(self, thread_id: str) -> bool:
+        """A message sent into a turn on ``thread_id`` became a turn of its own.
+
+        Not rendered yet: it is still among the pending.
+        """
+
+        return any(
+            prompt.turn_events is not None and prompt.thread_id == thread_id
+            for prompt in self._pending
+        )
 
     def send(self, client: Any, message: str, *, thread_id: str, user_id: str) -> bool:
         """Hand ``message`` to the backend; False when it cannot go this way."""
@@ -193,12 +213,21 @@ class SteeringQueue:
         """A turn starts rendering: what belonged to the previous one is over."""
 
         self._paused = False
+        self._stranded_reason = _TURN_ENDED
         if all(prompt.answered for prompt in self._pending):
             # Every message sent so far knows its id: nothing left to match.
             # ``_restored_ids`` is kept: a late turn's stop can still be out,
             # and its answer is matched against what is already back in the
             # composer (prompt ids are backend uuids, so it never misfires).
             self._shown_ids.clear()
+
+    def lost_sight_of_turn(self) -> None:
+        """The turn on screen may still be running, but can no longer be followed.
+
+        What is taken back out of its queue then says so, not that it ended.
+        """
+
+        self._stranded_reason = _LOST_SIGHT
 
     def note_injected(self, prompt_ids: Iterable[str]) -> None:
         """A rendered turn absorbed these prompts: the transcript shows them."""
@@ -558,7 +587,7 @@ class SteeringQueue:
                 logger.debug("Could not withdraw a queued message", exc_info=True)
                 withdrawn = None
             if withdrawn:
-                self._hand_back(prompt, _TURN_ENDED)
+                self._hand_back(prompt, self._stranded_reason)
             elif prompt.absorbed or prompt not in self._pending:
                 continue  # its own stream settled it while the request was out
             elif withdrawn is None or prompt.observer_lost:

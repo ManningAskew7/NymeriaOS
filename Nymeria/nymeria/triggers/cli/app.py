@@ -1011,6 +1011,7 @@ class CLIApp:
             if action.get("model"):
                 self._repl_model_label = str(action.get("model"))
             self._reset_active_repl_state()
+            self._stop_following_background_turn()
             refresh_header = True
         elif action_type == "switch_user":
             user_id = str(action.get("user_id") or self.state.user_id)
@@ -1025,6 +1026,7 @@ class CLIApp:
                 user_id_explicit=True,
             )
             self._reset_active_repl_state()
+            self._stop_following_background_turn()
             refresh_header = True
         elif action_type == "replace_client":
             await self._replace_repl_client(action)
@@ -1280,7 +1282,17 @@ class CLIApp:
         runtime: _RichReplRuntime,
     ) -> None:
         active_task = runtime.current_turn_task
-        if runtime.busy or (active_task is not None and not active_task.done()):
+        if (
+            runtime.busy
+            or (active_task is not None and not active_task.done())
+            # Or only a background turn is on screen, rendered from the
+            # autonomous feed (see waits_for_background_turn for what does
+            # not wait for one).
+            or (
+                runtime.background_turn_live
+                and runtime.waits_for_background_turn(submission)
+            )
+        ):
             # A turn is running. A plain message goes to the backend now, so
             # the turn absorbs it at its next tool boundary; whatever cannot
             # go that way (see steer_submission) waits in the local queue and
@@ -1307,6 +1319,80 @@ class CLIApp:
             name="NymeriaCLIRichSubmission",
         )
 
+    def _stop_following_background_turn(self) -> None:
+        """The active thread or user changed: the feed stops reporting on it."""
+
+        runtime = self._active_rich_runtime
+        if runtime is not None:
+            runtime.end_background_turn(lost_sight=True)
+
+    def _settle_after_background_turn(
+        self,
+        renderer: _ReplRenderer,
+        *,
+        runtime: _RichReplRuntime,
+    ) -> None:
+        """A background turn the feed rendered is over: settle what it left.
+
+        Messages typed while it ran were steered into it or kept waiting
+        here, as during a turn sent from this terminal, and they are owed the
+        same ending: one that took the thread renders as the next turn, one
+        the turn never read comes back to the composer, and what waited
+        locally is sent. A turn sent from here that is still on screen does
+        all of that itself when it ends (``_send_message_async``).
+        """
+
+        chain = runtime.current_turn_task
+        if (chain is not None and not chain.done()) or runtime.busy:
+            return
+        if not runtime.steering.pending:
+            self._send_what_waited_locally(renderer, runtime=runtime)
+            return
+        # Busy from here, not from the task's first step: a command handled
+        # in between would settle the same messages a second time.
+        runtime.set_busy(True)
+        runtime.current_turn_task = asyncio.create_task(
+            self._settle_steered_messages(renderer, runtime=runtime),
+            name="NymeriaCLIRichBackgroundSettle",
+        )
+
+    async def _settle_steered_messages(
+        self,
+        renderer: _ReplRenderer,
+        *,
+        runtime: _RichReplRuntime,
+    ) -> bool:
+        """What a submission chain does once its turn has ended, with no turn."""
+
+        try:
+            await self._render_steered_turns(renderer, runtime=runtime)
+        finally:
+            runtime.set_busy(False)
+            runtime.current_turn_task = None
+        self._send_what_waited_locally(renderer, runtime=runtime)
+        return True
+
+    async def _render_steered_turns(
+        self,
+        renderer: _ReplRenderer,
+        *,
+        runtime: _RichReplRuntime,
+    ) -> None:
+        """Render each steered message that became a turn of its own, in order.
+
+        ``steering.next_turn`` also settles what the turn before left behind,
+        so this runs after every turn that messages could be steered into.
+        """
+
+        while (steered := await runtime.steering.next_turn()) is not None:
+            await self._render_turn_async(
+                steered.message,
+                renderer,
+                runtime=runtime,
+                events=steered.turn_stream(),
+                thread_id=steered.thread_id,
+            )
+
     def _send_what_waited_locally(
         self,
         renderer: _ReplRenderer,
@@ -1322,7 +1408,13 @@ class CLIApp:
         """
 
         chain = runtime.current_turn_task
-        if (chain is not None and not chain.done()) or _returning_queue(runtime):
+        if (
+            (chain is not None and not chain.done())
+            or _returning_queue(runtime)
+            # What waits here is headed into the background turn on screen,
+            # or goes when that turn ends (_settle_after_background_turn).
+            or runtime.holds_local_queue_for_background_turn()
+        ):
             return
         submission = runtime.next_queued_submission()
         if submission is not None:
@@ -1345,12 +1437,19 @@ class CLIApp:
                     attachments=current.attachments,
                     runtime=runtime,
                 )
+                if runtime.holds_local_queue_for_background_turn():
+                    runtime.steer_what_waited()
+                    break
                 if _returning_queue(runtime):
                     # A stop is in flight (backlog #16): the halted turn may
                     # end before the stop RPC resolves, and popping the queue
                     # here would auto-send an entry the stop is about to hand
                     # back to the composer. Leave the deque for the drain.
                     # The same holds while a recall is taking the queue back.
+                    # (Above: while a background turn runs, because the
+                    # request that just ended was queued behind it or ran
+                    # elsewhere, what waits here goes into that turn or
+                    # when it ends.)
                     break
                 current = runtime.next_queued_submission()
         finally:
@@ -1419,9 +1518,8 @@ class CLIApp:
         a submission chain. A message steered into the turn (sent to the
         backend while it ran) is normally absorbed by it; one that arrived
         too late for that takes the thread and runs as a turn of its own.
-        Each of those renders here, in order, before the prompt goes idle.
-        ``steering.next_turn`` also settles what a turn left behind when it
-        ended, so it runs after every one of them.
+        Each of those renders here, in order, before the prompt goes idle
+        (``_render_steered_turns``).
 
         A request that arrives while one is already on screen (a chat-stream
         command typed mid-turn) only renders. The running turn still owns
@@ -1449,13 +1547,12 @@ class CLIApp:
                 attachments=attachments,
                 runtime=runtime,
             )
-            while (steered := await runtime.steering.next_turn()) is not None:
-                await self._render_turn_async(
-                    steered.message,
-                    renderer,
-                    runtime=runtime,
-                    events=steered.turn_stream(),
-                )
+            if not runtime.background_turn_live:
+                # (Live: this request was queued behind a background turn
+                # and its stream, a mirror the backend closes once its batch
+                # is absorbed, ended first. Messages steered meanwhile are
+                # in that turn's queue, and it settles them when it ends.)
+                await self._render_steered_turns(renderer, runtime=runtime)
         finally:
             runtime.set_busy(False)
         self._send_what_waited_locally(renderer, runtime=runtime)
@@ -1469,12 +1566,14 @@ class CLIApp:
         attachments: Sequence[Attachment] | None = None,
         runtime: _RichReplRuntime,
         events: AsyncIterator[Any] | None = None,
+        thread_id: str | None = None,
         beside_running_turn: bool = False,
     ) -> bool:
         """Render one turn: the echo of ``message``, then its stream.
 
         ``events`` is the stream of a turn that is already running (a steered
-        message that took the thread); without it the message is sent now.
+        message that took the thread, on ``thread_id``); without it the
+        message is sent now, to the active thread.
         ``beside_running_turn`` leaves the turn already on screen as the one
         steering belongs to.
         """
@@ -1499,6 +1598,7 @@ class CLIApp:
                 attachments=attachments,
                 runtime=runtime,
                 events=events,
+                thread_id=thread_id,
             )
         except asyncio.CancelledError:
             raise
@@ -1532,8 +1632,12 @@ class CLIApp:
         attachments: Sequence[Attachment] | None = None,
         runtime: _RichReplRuntime | None = None,
         events: AsyncIterator[Any] | None = None,
+        thread_id: str | None = None,
     ) -> None:
         assert self._client is not None
+        # The thread this request runs on: the user can switch away while
+        # its stream lasts.
+        held_thread = thread_id or self.state.thread_id
         if runtime is None:
             if events is None:
                 events = self._client.stream_chat(
@@ -1557,14 +1661,36 @@ class CLIApp:
         # what lets a message typed now be sent into this turn. It holds only
         # while this stream lasts, and it is not something to render.
         stream = object()
+        # A request the backend queued behind a running turn is answered with
+        # a receipt, and once that turn picks it up its stream MIRRORS the
+        # turn (core/agent.astream fans the holder's events into it). When
+        # the holder is a background turn, the autonomous feed renders the
+        # same events: a second copy would print every chunk twice. The
+        # request was sent as a turn of its own because the terminal had not
+        # seen that background turn yet (``background_turn_live``).
+        queued = mirroring = feed_renders_it = dispatched = False
         try:
             async for event in events:
-                if (
-                    isinstance(event, PromptQueueEvent)
-                    and event.kind == PROMPT_QUEUE_PROMOTED
-                ):
-                    runtime.stream_took_thread(stream)
-                    continue
+                if getattr(event, "type", "") == "dispatched":
+                    # Ahead of the marker on the wire: the turn that follows
+                    # runs on another thread, and holds that one.
+                    dispatched = True
+                if isinstance(event, PromptQueueEvent):
+                    if event.kind == PROMPT_QUEUE_PROMOTED:
+                        runtime.stream_took_thread(
+                            stream, held_thread, dispatched=dispatched
+                        )
+                        continue
+                    if event.kind == "prompt_queued":
+                        queued = True
+                    elif queued and event.kind in _MIRROR_STARTS:
+                        mirroring = True
+                if mirroring:
+                    # Latched: the feed's ``task_completed`` can overtake the
+                    # tail of this mirror, which is still that turn's output.
+                    feed_renders_it = feed_renders_it or runtime.background_turn_live
+                    if feed_renders_it:
+                        continue
                 await runtime.render_event_above_prompt(event)
         finally:
             runtime.stream_ended(stream)
@@ -1812,6 +1938,13 @@ class CLIApp:
 
         # escape: the copy can carry a file path, and a `[` in it is markup.
         self.state.console.print(f"[yellow]{escape(message)}[/yellow]")
+
+
+# What a queued request's stream carries first once a turn has picked it up:
+# the injection, the stand-in the backend sends when it dropped that event,
+# or the notice that its buffer for this request overflowed (which drops the
+# oldest events, the injection first).
+_MIRROR_STARTS = frozenset({"prompt_injected", "prompt_absorbed", "fanout_dropped"})
 
 
 def _returning_queue(runtime: Any) -> bool:
