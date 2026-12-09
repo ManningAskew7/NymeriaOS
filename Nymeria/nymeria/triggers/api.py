@@ -1339,6 +1339,12 @@ def create_api_app(
             service_token=slim_service_token,
         )
         app.mount("/mcp", mcp_app, name="slim-mcp")
+        # A mount answers only below its path ("/mcp/"). The bare "/mcp" is
+        # what the Docker stack serves and what a client config written for
+        # one shape carries to the other, so it must reach the server too
+        # (#660: it fell through to the web UI's GET catch-all and answered
+        # POST with 405).
+        app.add_middleware(_BareMountPathMiddleware, path="/mcp")
         # FastMCP's Streamable HTTP transport requires its session-manager
         # task group to be running. The sub-app declares its own lifespan,
         # but Starlette's Mount does not auto-propagate sub-app lifespans,
@@ -1363,6 +1369,33 @@ def create_api_app(
         _register_frontend_routes(app, _frontend_dir)
 
     return app
+
+
+class _BareMountPathMiddleware:
+    """Serve a mounted sub-app at its bare mount path as well as below it.
+
+    Rewrites a request for exactly ``path`` to ``path + "/"`` before routing,
+    so the mount handles it. A rewrite, not a redirect: MCP clients POST, and
+    not every one re-sends a body (or its Authorization header) across a 307.
+    Pure ASGI, so a streamed response passes through untouched. It sits
+    outside every other middleware and never answers a request itself, so it
+    changes nothing they do. ``path`` is matched below the app's
+    ``root_path``, the way the router matches routes.
+    """
+
+    def __init__(self, app, path: str) -> None:
+        self.app = app
+        self._path = path
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            root = scope.get("root_path") or ""
+            if scope.get("path") in (self._path, root + self._path):
+                slashed = scope["path"] + "/"
+                scope = dict(scope)
+                scope["path"] = slashed
+                scope["raw_path"] = slashed.encode("utf-8")
+        await self.app(scope, receive, send)
 
 
 def _register_slim_mcp_lifecycle(app: FastAPI, fastmcp_app) -> None:

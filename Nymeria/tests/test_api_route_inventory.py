@@ -201,6 +201,7 @@ EXPECTED_ROUTES = [
     ('/skills/{name}', ('DELETE',)),
     ('/skills/{name}', ('GET',)),
     ('/status/turns', ('GET',)),
+    ('/thread-requests', ('GET',)),
     ('/thread-requests', ('POST',)),
     ('/thread-requests/{request_id}/wait', ('POST',)),
     ('/thread-teams', ('GET',)),

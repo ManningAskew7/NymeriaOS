@@ -106,6 +106,110 @@ def test_create_api_app_slim_mounts_mcp_before_frontend(
     assert len(mcp_routes) == 1, "slim mode must mount the MCP ASGI app at /mcp"
 
 
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/", "/mcp?session=1"])
+def test_the_embedded_mcp_server_answers_at_the_bare_path_and_below_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """#660: a client config carries ``/mcp`` from the Docker shape, where it
+    is the endpoint. The REAL web-UI routes stay registered here: their GET
+    catch-all is what answered the bare POST with 405. No redirect either,
+    because a client may not re-send its body or bearer across one."""
+    settings = _slim_settings(tmp_path)
+    monkeypatch.setattr(api_module, "get_settings", lambda: settings)
+    _patch_slim_mcp_lifecycle(monkeypatch)
+    seen: list[dict[str, Any]] = []
+
+    async def _fake_mcp(scope, receive, send):  # noqa: ANN001
+        message = await receive()
+        seen.append(
+            {
+                "method": scope["method"],
+                "query": scope["query_string"],
+                "auth": dict(scope["headers"]).get(b"authorization"),
+                "body": message.get("body"),
+            }
+        )
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"mcp"})
+
+    monkeypatch.setattr(
+        "nymeria.mcp_server.create_mcp_asgi_app", lambda **kwargs: _fake_mcp
+    )
+    app = api_module.create_api_app(
+        _FakeAgent(tmp_path), slim_mode=True, slim_base_url="http://127.0.0.1:8000"
+    )
+
+    from fastapi.testclient import TestClient
+
+    response = TestClient(app, follow_redirects=False).post(
+        path, content=b'{"jsonrpc":"2.0"}', headers={"Authorization": "Bearer nym_t"}
+    )
+
+    assert (response.status_code, response.text) == (200, "mcp")
+    assert seen == [
+        {
+            "method": "POST",
+            "query": b"session=1" if "?" in path else b"",
+            "auth": b"Bearer nym_t",
+            "body": b'{"jsonrpc":"2.0"}',
+        }
+    ]
+
+
+def test_the_bare_mcp_path_is_found_below_a_root_path_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Served under a prefix (``root_path``), the request path carries it."""
+    settings = _slim_settings(tmp_path)
+    monkeypatch.setattr(api_module, "get_settings", lambda: settings)
+    _patch_slim_mcp_lifecycle(monkeypatch)
+
+    async def _fake_mcp(scope, receive, send):  # noqa: ANN001
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"mcp"})
+
+    monkeypatch.setattr(
+        "nymeria.mcp_server.create_mcp_asgi_app", lambda **kwargs: _fake_mcp
+    )
+    app = api_module.create_api_app(
+        _FakeAgent(tmp_path), slim_mode=True, slim_base_url="http://127.0.0.1:8000"
+    )
+
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app, root_path="/nym", follow_redirects=False)
+    response = client.post("/nym/mcp", content=b"{}")
+
+    assert (response.status_code, response.text) == (200, "mcp")
+
+
+def test_a_path_that_only_starts_like_the_mcp_mount_does_not_reach_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _slim_settings(tmp_path)
+    monkeypatch.setattr(api_module, "get_settings", lambda: settings)
+    _patch_slim_mcp_lifecycle(monkeypatch)
+    reached: list[str] = []
+
+    async def _fake_mcp(scope, receive, send):  # noqa: ANN001
+        reached.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"mcp"})
+
+    monkeypatch.setattr(
+        "nymeria.mcp_server.create_mcp_asgi_app", lambda **kwargs: _fake_mcp
+    )
+    app = api_module.create_api_app(
+        _FakeAgent(tmp_path), slim_mode=True, slim_base_url="http://127.0.0.1:8000"
+    )
+
+    from fastapi.testclient import TestClient
+
+    response = TestClient(app, follow_redirects=False).post("/mcpx", content=b"{}")
+
+    assert response.text != "mcp" and reached == []
+
+
 def test_create_api_app_registers_no_watchdog_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

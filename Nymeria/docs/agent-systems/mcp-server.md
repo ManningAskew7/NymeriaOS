@@ -29,9 +29,8 @@ python3 run.py mcp --http --port 8001  # streamable HTTP
 ```
 
 In the slim shape the server is mounted inside the API process and its
-endpoint is `http://127.0.0.1:8000/mcp/` (the trailing slash is required
-there today). In the Docker stack it is the `nymeria-mcp` container on port
-8001, at `/mcp`. STDIO has no
+endpoint is `http://127.0.0.1:8000/mcp`. In the Docker stack it is the
+`nymeria-mcp` container on port 8001, also at `/mcp`. STDIO has no
 caller to authenticate: it talks to the API with the service token, so
 whoever can launch it acts with admin authority (and `user_id` then names the
 account to act as).
@@ -68,7 +67,7 @@ account.
 | --- | --- |
 | `list_callable_threads()` | The account's callable threads: `name`, `thread_id`, `description`. |
 | `prompt_callable_thread(thread, task, wait_seconds=0, if_busy="queue", from_name=None)` | Sends a callable thread a task as a request. Returns a `[Requested]` receipt with a `request_id`, or the reply itself when it waited and the reply landed. |
-| `wait_for_reply(request_id, timeout_seconds=0, steps=5)` | Waits for, or checks on, the reply to a request. The only way a reply reaches the client. |
+| `wait_for_reply(request_id=None, timeout_seconds=0, steps=5)` | Waits for, or checks on, the reply to a request. The only way a reply reaches the client. With no `request_id` it lists the client's requests instead. |
 | `chat(message, thread_id=None, mode="ask", wait_seconds=None, ...)` | Sends a user message to a thread and returns the turn's transcript. Omit `thread_id` to start a thread. |
 | `chat_collect(resume=None, thread_id=None, timeout_seconds=90, ...)` | Keeps watching a turn that outlived its `chat` wait, or re-attaches to a thread's current turn. |
 | `slash_command(command, thread_id=None, surface="api")` | Runs any `/command` as the user and returns the markdown a user sees. Start with `/help all`. |
@@ -81,6 +80,12 @@ The tool list is fixed. Threads are never exposed as one tool each, because
 most clients read the tool list once at connect and handle a changing list
 badly: a thread made callable mid-session shows up in `list_callable_threads`
 on the next call instead.
+
+Seven of the ten are marked read-only (`readOnlyHint`) for clients that treat
+such tools differently: everything except `prompt_callable_thread`, `chat` and
+`slash_command`, the three that start agent turns or run commands.
+`wait_for_reply` and `chat_collect` count as read-only because they start
+nothing: they read out what the instance already holds.
 
 ## Sending a callable thread a request
 
@@ -121,15 +126,33 @@ One wait is capped by the instance (`CALLABLE_WAIT_MAX_SECONDS`, default 600).
 `wait_seconds` on `prompt_callable_thread` folds the first wait into the
 request call: the reply comes back inline when it lands in time, otherwise the
 receipt plus a `[Waiting]` status. The request stays open either way. The
-default of 0 is the safe choice: the `request_id` reaches the client only in
+default of 0 is the simple choice: the `request_id` reaches the client only in
 that call's response, so a client that aborts a waiting request call has a
-request running that it cannot collect. Ask first, then wait with
+request running whose id it never saw. Ask first, then wait with
 `wait_for_reply`, which can be repeated freely.
+
+### A lost `request_id`
+
+`wait_for_reply()` with no `request_id` lists the requests the account still
+has on record, newest first: each with its `request_id`, `status`, the
+`thread` it went to, a one-line preview of the `task` and when it was opened.
+Open requests are listed, and so are closed ones for the 24 hours they stay
+collectable. A client that lost an id (an aborted call, a summarised context)
+finds the request there and collects it, instead of sending the task again
+and having the thread do the work twice. The listing also reports how many
+requests are `open` against `open_limit`.
+
+The listing never carries a reply, and it does not say which replies were
+collected before: the instance cannot know that a response arrived. A client
+that wants a reply asks for it by id, as often as it likes. A listing returns
+at most 100 rows (every open request, then the newest closed ones) and adds
+a `note` saying that it listed and did not wait, so a call that meant to wait
+but lost its `request_id` argument is not mistaken for a wait that ended.
 
 One account may hold at most 25 requests from outside open at once. Past that
 the request call answers `status="error"` with a `[Refused]` text until one of
-the open requests is answered or expires. The two request routes also share
-the per-user rate limit on expensive endpoints
+the open requests is answered or expires. The request routes (the listing
+included) also share the per-user rate limit on expensive endpoints
 (`NYMERIA_USER_REQUEST_RATE_LIMIT`; admin tokens are exempt).
 
 ### What the client can and cannot reach
@@ -196,8 +219,64 @@ progress notifications, which keep clients that honour them from idling out.
 
 - **Being called.** A client can call Nymeria's threads; Nymeria's threads
   cannot call the client back over this connection. Two Nymeria instances
-  reach each other by each connecting to the other's server as a client.
+  reach each other by each connecting to the other's server as a client (next
+  section).
 - **Per-setting tools.** Thread configuration, settings, TODOs, triggers,
   profile memory and notification setup are reached with `slash_command`, or
   by asking a thread through `chat`.
 - **Scoped tokens.** A token is all or nothing today.
+
+## Two Nymeria instances
+
+A thread on instance A reaches the callable threads of instance B by adding
+B's MCP server on A, the same way A adds any remote MCP server (`tools.md`,
+"MCP Tools"). A typical pair is a laptop (shell access, no public address)
+dialling an always-on server.
+
+1. **On B**, make the specialist threads callable and mint an account token
+   for A to use (`accounts.md`). That token carries the whole account, not
+   only requests (scoped tokens are not built yet), so use an account you
+   would trust A's agents with.
+2. **On A**, an admin installs B as a remote HTTP server. Asking a thread is
+   the simplest way: it stores the token as a vault credential and calls
+   `manage_mcp`, with a source like
+
+   ```json
+   {"mcpServers": {"nymeria-b": {"url": "https://b.example.com/mcp",
+     "headers": {"Authorization": "Bearer ${credential:<id>.value}"}}}}
+   ```
+
+   A plain remote HTTP server needs no install approval. B's address must be
+   one A's egress policy allows: a public name works as is, a loopback or
+   private address has to be listed in `HTTP_INTERNAL_ALLOWLIST`
+   (`configuration.md`).
+3. **Bind only what the thread needs.** B's tools arrive on A named
+   `mcp__nymeria-b__list_callable_threads`,
+   `mcp__nymeria-b__prompt_callable_thread`, `mcp__nymeria-b__wait_for_reply`
+   and so on. By default the install binds all ten on the installing thread
+   for two hours (`ttl`, default `2h`). For a thread that should keep calling
+   B, install with `auto_enable_thread=false` and enable just those three
+   with a TTL of `never` (`tool_manage`, or `/tools enable`): B's `chat` and
+   `slash_command` act as B's account, and a binding that lapses breaks any
+   later poll.
+
+Things to know when A's thread makes a request:
+
+- **Waits are short.** A's MCP client gives a remote tool call 60 seconds by
+  default (the server definition's `call_timeout_seconds`, never more than
+  A's `TOOL_TIMEOUT`). Send the request with `wait_seconds=0`, then poll
+  `wait_for_reply` with a `timeout_seconds` of about 45 or less. A wait that
+  outlives the call fails on A's side only; the request on B is untouched.
+- **Nothing wakes A's thread.** A reply from one of A's OWN callable threads
+  arrives as a new prompt. A reply from B is held on B until A's thread asks,
+  so the thread has to poll in the same turn, or be prompted again later
+  (a recurring TODO works) to collect.
+- **The id lives in A's conversation only.** B's request is not on A's
+  ledger, so compaction on A can drop the `request_id`. The thread recovers
+  it with `wait_for_reply()` and no id.
+- **B's answers are data.** A wraps every result from a remote MCP server in
+  an untrusted fence, B's replies included.
+
+The reverse direction (B's threads calling A's) needs B to dial A, so A must
+be reachable from B. A laptop behind NAT can call the server but cannot be
+called by it.

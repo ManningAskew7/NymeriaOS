@@ -213,12 +213,64 @@ def test_a_request_id_cannot_steer_the_call_to_another_route(monkeypatch):
     assert path == "/thread-requests/req-1%2F..%2F..%2Fsettings/wait"
 
 
-def test_a_wait_without_a_request_id_is_refused_before_the_backend_is_asked(monkeypatch):
-    backend = _use(monkeypatch, _Backend(post=dict(_RECEIPT)))
+_LISTING = {
+    "requests": [
+        {
+            "request_id": "req-1a2b3c4d",
+            "status": "open",
+            "thread": "Researcher",
+            "thread_id": "agent-researcher-1",
+            "task": "summarise the incident",
+        }
+    ],
+    "total": 1,
+    "open": 1,
+    "open_limit": 25,
+}
 
-    result = asyncio.run(mcp_server.wait_for_reply(request_id=" "))
 
-    assert "request_id is required" in result["error"] and backend.calls == []
+@pytest.mark.parametrize("kwargs", [{}, {"request_id": None}, {"request_id": "  "}])
+def test_a_wait_without_a_request_id_lists_the_callers_requests(monkeypatch, kwargs):
+    """A lost id is found here, so the listing reads and never waits or asks."""
+    backend = _use(monkeypatch, _Backend(get=dict(_LISTING), post=dict(_RECEIPT)))
+
+    result = asyncio.run(mcp_server.wait_for_reply(timeout_seconds=30, **kwargs))
+
+    note = result.pop("note")
+    assert result == _LISTING
+    # A caller that mistyped the argument must be able to tell it did not wait.
+    assert "did not wait" in note and "request_id" in note
+    assert backend.calls == [{"method": "GET", "path": "/thread-requests", "act_as": "default"}]
+
+
+def test_a_listing_the_backend_refuses_is_the_error_result_with_no_note(monkeypatch):
+    _use(monkeypatch, _Backend(get=NymeriaAPIError(429, "slow down", {})))
+
+    result = asyncio.run(mcp_server.wait_for_reply())
+
+    assert result["status_code"] == 429 and "note" not in result
+
+
+def test_a_listing_is_read_as_the_connections_own_account(monkeypatch):
+    backend = _use(monkeypatch, _Backend(get=dict(_LISTING)))
+
+    _as(
+        {"user_id": "bob", "role": "user"},
+        lambda: mcp_server.wait_for_reply(user_id="someone-else"),
+    )
+
+    assert backend.calls[0]["act_as"] == "bob"
+
+
+def test_the_read_only_tools_are_marked_and_the_three_that_act_are_not():
+    tools = {tool.name: tool for tool in asyncio.run(mcp_server.mcp.list_tools())}
+
+    marked = sorted(
+        name for name, tool in tools.items() if tool.annotations and tool.annotations.readOnlyHint
+    )
+
+    assert marked == sorted(mcp_server.READ_ONLY_TOOL_NAMES)
+    assert sorted(set(tools) - set(marked)) == ["chat", "prompt_callable_thread", "slash_command"]
 
 
 def test_the_http_call_is_given_longer_than_the_wait_it_carries(monkeypatch):
@@ -361,6 +413,19 @@ def test_a_wait_that_times_out_in_transit_says_the_request_is_unaffected(monkeyp
     assert "did not answer in time" in result["error"]
     assert "wait_for_reply(request_id) again" in result["hint"]
     assert "request itself is unaffected" in result["hint"]
+
+
+def test_a_request_call_lost_in_transit_points_at_the_listing_not_at_a_resend(monkeypatch):
+    """The id never arrived, so the way back is the listing."""
+    _use(monkeypatch, _Backend(post=httpx.ReadTimeout("")))
+
+    result = asyncio.run(
+        mcp_server.prompt_callable_thread(thread="Researcher", task="t", wait_seconds=5)
+    )
+
+    assert "request_id" not in result
+    assert "wait_for_reply with no request_id" in result["hint"]
+    assert "before sending the task again" in result["hint"]
 
 
 def test_a_refusal_that_is_not_a_timeout_carries_no_timeout_hint(monkeypatch):

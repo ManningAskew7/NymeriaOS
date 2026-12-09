@@ -92,6 +92,9 @@ EXTERNAL_RETENTION_SECONDS = 24 * 3600
 # turn of the caller's has to run between two of them. A looping client or a
 # leaked token stops here instead of growing the ledger for a day.
 EXTERNAL_OPEN_REQUESTS_MAX = 25
+# Rows one listing of a caller's requests returns. Open requests are capped
+# above; closed ones are held for a day and are not, so the listing is.
+EXTERNAL_LISTING_MAX = 100
 
 # A wait's tool-node kill fires this long after the wait itself gives up.
 WAIT_KILL_MARGIN_SECONDS = 60
@@ -658,6 +661,57 @@ def open_external_request_count(user_id: str) -> int:
             for r in _requests.values()
             if r.external and r.caller_user_id == user_id and r.state == STATE_OPEN
         )
+
+
+def external_request_rows(user_id: str) -> tuple[List[Dict[str, Any]], int, int]:
+    """The requests from outside that ``user_id`` still has on record, as
+    ``(rows, total, open_count)``: the open ones, and the closed ones inside
+    their collection window, newest first.
+
+    This is how a caller that lost a ``request_id`` finds it again (a call its
+    client aborted before the receipt arrived, a context that was compacted).
+    Plain rows, never the live records, and the task as a preview only: the
+    caller wrote it and needs to recognise it, not read it back. Nothing here
+    says whether a reply was already collected, because the ledger cannot
+    know that it ARRIVED; a caller that wants it asks, and asking is
+    repeatable.
+
+    At most ``EXTERNAL_LISTING_MAX`` rows come back while the two counts stay
+    exact. Every open request is always among them (the open cap is below the
+    row cap); the cut falls on the oldest closed ones. Only the field copy
+    holds the ledger lock: the previews are built after it is released."""
+    _ensure_loaded()
+    with _lock:
+        mine = [
+            (r.id, r.state, r.callable_name, r.target_thread_id, r.caller_name,
+             r.task, r.opened_at, r.closed_at)
+            for r in _requests.values()
+            if r.external and r.caller_user_id == user_id
+        ]
+    mine.sort(key=lambda row: row[6], reverse=True)
+    open_count = sum(1 for row in mine if row[1] == STATE_OPEN)
+    room_for_closed = max(0, EXTERNAL_LISTING_MAX - open_count)
+    kept = []
+    for row in mine:
+        if row[1] != STATE_OPEN:
+            if room_for_closed <= 0:
+                continue
+            room_for_closed -= 1
+        kept.append(row)
+    rows = [
+        {
+            "request_id": rid,
+            "status": state,
+            "thread": name,
+            "thread_id": target,
+            "from_name": caller_name,
+            "task": task_preview(task),
+            "opened_at": _iso(opened_at),
+            "closed_at": _iso(closed_at) if closed_at else None,
+        }
+        for rid, state, name, target, caller_name, task, opened_at, closed_at in kept
+    ]
+    return rows, len(mine), open_count
 
 
 def open_requests() -> List[ThreadRequest]:
@@ -1778,6 +1832,7 @@ __all__ = [
     "get_external_request",
     "unknown_external_request_text",
     "external_outcome",
+    "external_request_rows",
     "external_result",
     "open_external_request_count",
     "EXTERNAL_OPEN_REQUESTS_MAX",

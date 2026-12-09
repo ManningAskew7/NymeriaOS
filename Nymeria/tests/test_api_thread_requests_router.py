@@ -381,6 +381,72 @@ def test_another_user_and_an_unknown_id_get_the_same_not_found(api, monkeypatch)
     assert tr.get_request(request_id).delivered_via is None  # not consumed by the stranger
 
 
+# --- 25 to 28, 33: listing the caller's own requests ---------------------------------------
+
+
+def _list(api, *, user: str = "owner"):
+    return api.client.get("/thread-requests", headers=api.auth(user))
+
+
+def test_a_caller_that_lost_its_request_id_finds_it_in_the_listing_and_collects(api, monkeypatch):
+    _fake_callee(monkeypatch, reply_with="3 failures in test_cli.py")
+    _post(api, {"target": "Helper", "task": "count the failures", "from_name": "laptop"})
+    _wait_until(lambda: all(r.state == tr.STATE_REPLIED for r in tr._requests.values()))
+
+    listing = _list(api)
+
+    assert listing.status_code == 200
+    body = listing.json()
+    [row] = body["requests"]
+    assert (row["thread"], row["thread_id"], row["task"]) == ("Helper", HELPER, "count the failures")
+    assert (row["status"], row["from_name"]) == ("replied", "laptop")
+    assert "3 failures" not in listing.text
+    collected = _wait(api, row["request_id"])
+    assert collected.json()["text"].endswith("3 failures in test_cli.py")
+    assert _list(api).json() == body  # collecting changes nothing the listing says
+
+
+def test_a_listing_counts_the_open_requests_against_the_limit(api, monkeypatch):
+    _fake_callee(monkeypatch)
+    _post(api, {"target": "Helper", "task": "first"})
+    done = _post(api, {"target": "Helper", "task": "second"}).json()["request_id"]
+    tr.reply(request_id=done, content="ok", final=True, replier_thread_id=HELPER, agent=api.agent)
+
+    body = _list(api).json()
+
+    assert (body["total"], body["open"]) == (2, 1)
+    assert body["open_limit"] == tr.EXTERNAL_OPEN_REQUESTS_MAX
+
+
+def test_a_capped_listing_still_reports_every_request_in_its_counts(api, monkeypatch):
+    monkeypatch.setattr(tr, "EXTERNAL_LISTING_MAX", 1)
+    _fake_callee(monkeypatch)
+    for task in ("first", "second"):
+        done = _post(api, {"target": "Helper", "task": task}).json()["request_id"]
+        tr.reply(request_id=done, content="ok", final=True, replier_thread_id=HELPER, agent=api.agent)
+
+    body = _list(api).json()
+
+    assert len(body["requests"]) == 1 and (body["total"], body["open"]) == (2, 0)
+
+
+def test_a_listing_is_the_callers_own_and_needs_a_token(api, monkeypatch):
+    _fake_callee(monkeypatch)
+    _post(api, {"target": "Helper", "task": "owner's task"})
+
+    stranger = _list(api, user="other")
+    anonymous = api.client.get("/thread-requests")
+
+    assert stranger.status_code == 200
+    assert stranger.json() == {
+        "requests": [],
+        "total": 0,
+        "open": 0,
+        "open_limit": tr.EXTERNAL_OPEN_REQUESTS_MAX,
+    }
+    assert anonymous.status_code == 401 and "owner's task" not in anonymous.text
+
+
 def test_a_thread_to_thread_request_cannot_be_collected_over_the_api(api):
     internal = tr.open_request(
         caller_thread_id="owner-plain",

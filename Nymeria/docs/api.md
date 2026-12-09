@@ -4219,7 +4219,7 @@ Creates a callable thread directly from the API.
 ### Thread Requests (callable threads from outside)
 
 Threads inside one instance ask each other for work through the callable
-thread tools (`tools.md`, "Callable Thread Tools"). These two routes give the
+thread tools (`tools.md`, "Callable Thread Tools"). These routes give the
 same request/reply contract to a caller that is NOT a thread here: another
 Nymeria instance, or any agent harness. The MCP server's
 `prompt_callable_thread` and `wait_for_reply` tools are thin fronts over them.
@@ -4264,7 +4264,7 @@ collect it; another user's id, an unknown id and a thread-to-thread request
 are the same 404. A collect is repeatable: the closed text is returned on
 every call until the record is dropped 24 hours after it closed.
 
-**Response** (both routes):
+**Response** (both POST routes):
 ```json
 {
   "status": "replied",
@@ -4282,7 +4282,47 @@ route only, `busy` / `error` with a null `request_id` when nothing was
 recorded. `status` always describes the `text` beside it: a reply that lands
 just after a status was read is returned by the next call.
 
-**Limits.** Both routes count against the per-user cap on expensive endpoints
+```http
+GET /thread-requests
+Authorization: Bearer <token>
+```
+
+Lists the caller's own requests from outside that are still on record, newest
+first: the open ones, and the closed ones inside their 24-hour collection
+window. A `request_id` reaches a caller only in the response that opened the
+request, so this is how a caller whose client dropped that response (or whose
+context lost the id) finds it again instead of sending the task twice. Over
+MCP it is `wait_for_reply` called with no `request_id`.
+
+```json
+{
+  "requests": [
+    {
+      "request_id": "req-1a2b3c4d",
+      "status": "replied",
+      "thread": "Researcher",
+      "thread_id": "agent-researcher-9f8e7d6c",
+      "from_name": "Claude Code on laptop",
+      "task": "Summarise the Q3 incident log",
+      "opened_at": "2026-12-09T03:12:44+00:00",
+      "closed_at": "2026-12-09T03:13:26+00:00"
+    }
+  ],
+  "total": 1,
+  "open": 0,
+  "open_limit": 25
+}
+```
+
+`task` is a one-line preview of what the caller sent; the reply is never in
+the listing (collect it with the wait route). The listing does not say
+whether a reply was collected before: the instance cannot know that a
+response arrived, and collecting is repeatable. `requests` holds at most 100
+rows (every open request, then the newest closed ones), while `total` and
+`open` count them all. Another user's requests and thread-to-thread requests
+are never listed.
+
+**Limits.** All three routes count against the per-user cap on expensive endpoints
 (`NYMERIA_USER_REQUEST_RATE_LIMIT`, `429` with `Retry-After`; admin tokens are
 exempt, as on `/chat`). Independently, one account may hold at most 25
 requests from outside OPEN at a time, whatever its role: past that the first

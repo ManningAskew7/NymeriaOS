@@ -423,6 +423,126 @@ def test_a_closed_request_stays_collectable_for_a_day_then_is_evicted():
     assert tr.get_request(req.id) is None
 
 
+# --- 25 to 28: a caller that lost a request id finds it in a listing ---------------------
+
+
+def test_a_callers_requests_are_listed_newest_first_with_what_identifies_them():
+    agent = _Agent()
+    older = _open(task="count the failures")
+    newer = _open(task="summarise the incident", callable_name="Researcher")
+    older.opened_at, newer.opened_at = 1_000.0, 2_000.0
+    _reply(older, agent, "3 failures")
+
+    rows, total, open_count = tr.external_request_rows(OWNER)
+
+    assert [row["request_id"] for row in rows] == [newer.id, older.id]
+    assert rows[0] == {
+        "request_id": newer.id,
+        "status": "open",
+        "thread": "Researcher",
+        "thread_id": CALLEE,
+        "from_name": "Claude Code on laptop",
+        "task": "summarise the incident",
+        "opened_at": "1970-01-01T00:33:20+00:00",
+        "closed_at": None,
+    }
+    assert rows[1]["status"] == "replied" and rows[1]["closed_at"]
+    assert (total, open_count) == (2, 1)
+
+
+def test_collecting_a_reply_leaves_no_mark_in_the_listing():
+    """The ledger cannot know a reply ARRIVED (a response can be lost in
+    transit), so the listing never claims one was collected."""
+    agent = _Agent()
+    req = _open()
+    _reply(req, agent)
+    before, _, _ = tr.external_request_rows(OWNER)
+
+    tr.external_outcome(req)
+
+    after, _, _ = tr.external_request_rows(OWNER)
+    assert after == before and "collected" not in after[0]
+
+
+def test_a_listing_shows_only_that_accounts_requests_from_outside():
+    mine = _open()
+    _open(caller_user_id="someone-else")
+    tr.open_request(
+        caller_thread_id="owner-main",
+        caller_user_id=OWNER,
+        caller_name="Main",
+        target_thread_id=CALLEE,
+        callable_name="Helper",
+        task="a thread's own request",
+    )
+
+    rows, total, open_count = tr.external_request_rows(OWNER)
+    assert [row["request_id"] for row in rows] == [mine.id]
+    assert (total, open_count) == (1, 1)
+    assert tr.external_request_rows("nobody") == ([], 0, 0)
+
+
+def test_a_listing_previews_the_task_and_never_carries_the_reply():
+    agent = _Agent()
+    req = _open(task="line one\nline two " + "x" * 600)
+    _reply(req, agent, "the secret answer")
+
+    [row] = tr.external_request_rows(OWNER)[0]
+
+    assert "\n" not in row["task"] and row["task"].startswith("line one line two xxx")
+    assert len(row["task"]) < 300
+    assert "the secret answer" not in str(row)
+
+
+def test_a_request_leaves_the_listing_when_its_record_is_evicted():
+    agent = _Agent()
+    req = _open()
+    _reply(req, agent)
+    assert tr.external_request_rows(OWNER)[1] == 1
+
+    tr.sweep_stale_requests(agent, now=float(req.closed_at) + tr.EXTERNAL_RETENTION_SECONDS + 1)
+
+    assert tr.external_request_rows(OWNER) == ([], 0, 0)
+
+
+def test_a_long_listing_is_cut_at_the_oldest_closed_requests_and_still_counts_them_all(
+    monkeypatch,
+):
+    """Closed requests are held for a day with no cap of their own, so the
+    listing has one. An open request is what a caller can still act on: it is
+    never the one cut, however old."""
+    monkeypatch.setattr(tr, "EXTERNAL_LISTING_MAX", 3)
+    agent = _Agent()
+    oldest_open = _open(task="still running")
+    oldest_open.opened_at = 100.0
+    closed = []
+    for n in range(4):
+        req = _open(task=f"closed {n}")
+        req.opened_at = 200.0 + n
+        _reply(req, agent)
+        closed.append(req)
+
+    rows, total, open_count = tr.external_request_rows(OWNER)
+
+    assert (total, open_count) == (5, 1)
+    assert [row["request_id"] for row in rows] == [closed[3].id, closed[2].id, oldest_open.id]
+
+
+def test_the_listing_reads_the_ledger_from_disk_after_a_restart(tmp_path, monkeypatch):
+    """The listing may be the first thing to touch the ledger after a boot
+    (the sweep starts two minutes in), so it must load it itself."""
+    _durable(tmp_path, monkeypatch)
+    agent = _Agent()
+    held = _open(task="asked before the restart")
+    _reply(held, agent, "held across it")
+
+    _restart()
+    rows, total, open_count = tr.external_request_rows(OWNER)
+
+    assert [(row["request_id"], row["status"]) for row in rows] == [(held.id, "replied")]
+    assert (total, open_count) == (1, 0)
+
+
 # --- 10: durability ---------------------------------------------------------------------
 
 

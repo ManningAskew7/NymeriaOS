@@ -40,6 +40,7 @@ from urllib.parse import quote
 import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 
 from .mcp_auth import MCPAuthMiddleware, effective_act_as
 from .mcp_backend_client import (
@@ -65,7 +66,8 @@ mcp = FastMCP(
         "Nymeria personal AI assistant. To delegate work to one of its "
         "specialised threads: list_callable_threads, then "
         "prompt_callable_thread, then wait_for_reply (replies are held for "
-        "you and must be collected; nothing is pushed). To use it as a user "
+        "you and must be collected; nothing is pushed; wait_for_reply with no "
+        "request_id lists your requests). To use it as a user "
         "would: chat (and chat_collect for long turns) talks to a thread, "
         "slash_command runs any /command (start with '/help all'), and "
         "list_threads, thread_history, turn_status and health read state."
@@ -223,6 +225,23 @@ TOOL_NAMES = (
     "health",
 )
 
+# The tools that start nothing and change no state a user works with, marked
+# for clients that treat read-only tools differently (auto-approval, parallel
+# calls). The other three start agent turns or run commands and keep the
+# protocol's cautious defaults. ``wait_for_reply`` and ``chat_collect`` belong
+# here: they only read out what the instance already holds, and a reply or a
+# finished turn reads the same on every call.
+READ_ONLY_TOOL_NAMES = (
+    "list_callable_threads",
+    "wait_for_reply",
+    "chat_collect",
+    "list_threads",
+    "thread_history",
+    "turn_status",
+    "health",
+)
+_READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True)
+
 
 # =============================================================================
 # Agent to agent: requests to callable threads
@@ -273,13 +292,14 @@ async def _thread_request_call(
             "The request itself is unaffected by this timeout. If you have "
             "its request_id, call wait_for_reply(request_id) again. If this "
             "was prompt_callable_thread and no request_id came back, the "
-            "request may or may not have been made: ask the thread through "
-            "chat before sending the task again."
+            "request may or may not have been made: call wait_for_reply with "
+            "no request_id to list your requests before sending the task "
+            "again."
         )
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def list_callable_threads(user_id: str = "default") -> Dict[str, Any]:
     """
     List the callable threads you can send requests to.
@@ -348,11 +368,12 @@ async def prompt_callable_thread(
             once; then poll with ``wait_for_reply``. N > 0 also waits up to N
             seconds and returns the reply inline if it lands in time, else the
             receipt plus a ``[Waiting]`` status; the request stays open either
-            way. The instance caps a single wait (default 600 s). N MUST stay
+            way. The instance caps a single wait (default 600 s). Keep N
             under your MCP client's own tool timeout: if the client aborts
             this call first, the request still runs but its ``request_id``
-            never reached you, so the reply cannot be collected and sending
-            the task again would make the thread do the work twice.
+            never reached you. Do not send the task again (the thread would
+            do the work twice); call ``wait_for_reply`` with no
+            ``request_id`` to find the id and collect the reply.
         if_busy: "queue" (default) queues the task behind the thread's current
             turn; "error" returns ``status="busy"`` and records nothing.
         from_name: How you want to be named to the thread, for example
@@ -362,7 +383,8 @@ async def prompt_callable_thread(
             ``wait_for_reply`` calls for this request.
 
     ``status="error"`` with a ``[Refused]`` text means the account already
-    has too many open requests; collect or wait out the open ones first.
+    has too many open requests; ``wait_for_reply`` with no ``request_id``
+    lists them, and a slot frees when one is answered or expires.
     """
     if not thread or not thread.strip():
         return {"error": "thread is required: a name or thread_id from list_callable_threads"}
@@ -392,9 +414,9 @@ async def prompt_callable_thread(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def wait_for_reply(
-    request_id: str,
+    request_id: Optional[str] = None,
     timeout_seconds: int = 0,
     steps: int = 5,
     user_id: str = "default",
@@ -402,8 +424,17 @@ async def wait_for_reply(
     """
     Wait for, or check on, the reply to a request you made with ``prompt_callable_thread``.
 
-    This is the ONLY way a reply reaches you: the instance holds it until you
-    ask. Returns ``status`` and ``text``:
+    WITHOUT ``request_id`` it lists the requests you still have on record
+    instead (``requests``, newest first: each with its ``request_id``,
+    ``status``, the ``thread`` it went to, a one-line ``task`` preview and
+    when it was opened), plus how many are ``open`` against ``open_limit``.
+    That is how you find an id you no longer have: a call your client
+    aborted before the receipt arrived, or a context that was summarised.
+    The listing never carries a reply and does not know which replies you
+    have already read: call again with the ``request_id`` to get one.
+
+    With ``request_id``: this is the ONLY way a reply reaches you, because
+    the instance holds it until you ask. Returns ``status`` and ``text``:
 
     - ``replied``: ``text`` is the reply. Asking again returns it again (for
       24 hours after it was sent), so a call your client aborted loses nothing.
@@ -422,17 +453,27 @@ async def wait_for_reply(
     asking for a status update.
 
     Args:
-        request_id: The id from the ``[Requested]`` receipt (starts with "req-").
+        request_id: The id from the ``[Requested]`` receipt (starts with
+            "req-"). Omit it to list your requests instead.
         timeout_seconds: Seconds to wait for the final reply; 0 (default)
             checks without waiting. The instance caps a single wait (default
-            600 s); call again to keep waiting.
+            600 s); call again to keep waiting. Ignored when listing.
         steps: How many of the thread's most recent steps a status shows
             (1 to 20, default 5).
         user_id: Leave unset, unless the request was made with one: then
             pass the same value, or the request reads as unknown.
     """
     if not request_id or not request_id.strip():
-        return {"error": "request_id is required (it starts with 'req-')"}
+        listing = await _json_call("GET", "/thread-requests", user_id=user_id)
+        if isinstance(listing, dict) and "requests" in listing:
+            # A mistyped argument name lands here too (unknown arguments are
+            # dropped before the tool runs), and a caller polling in a loop
+            # must not mistake an instant listing for a wait that ended.
+            listing["note"] = (
+                "No request_id was given, so this lists your requests and did "
+                "not wait. To wait for a reply, pass request_id."
+            )
+        return listing
     try:
         wait = int(timeout_seconds or 0)
         shown = max(1, min(20, int(steps)))
@@ -453,7 +494,7 @@ async def wait_for_reply(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def health(user_id: str = "default") -> Dict[str, Any]:
     """
     Check that the backend is up, and report who this connection acts as.
@@ -477,7 +518,7 @@ async def health(user_id: str = "default") -> Dict[str, Any]:
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def turn_status(
     thread_id: Optional[str] = None,
     user_id: str = "default",
@@ -1167,7 +1208,7 @@ def _start_background_chat(
     return ctx
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def chat_collect(
     resume: Optional[str] = None,
     thread_id: Optional[str] = None,
@@ -1502,7 +1543,7 @@ async def slash_command(
 # =============================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def list_threads(
     owned_only: bool = False,
     user_id: str = "default",
@@ -1528,7 +1569,7 @@ async def list_threads(
     return await _json_call("GET", "/threads", user_id=user_id, params=params or None)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 async def thread_history(
     thread_id: str,
     limit: Optional[int] = None,

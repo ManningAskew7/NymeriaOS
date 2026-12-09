@@ -54,3 +54,31 @@ class ThreadRequestResponse(BaseModel):
     request_id: Optional[str] = None
     target_thread_id: Optional[str] = None
     callable_name: Optional[str] = None
+
+
+class ThreadRequestSummary(BaseModel):
+    """One row of the caller's own requests: enough to recognise a request
+    and collect it, never the reply itself (that is the wait route's job)."""
+
+    request_id: str
+    status: Literal["open", "replied", "failed", "expired"]
+    # The callable name the request was sent to, and that thread's id.
+    thread: str
+    thread_id: str
+    from_name: Optional[str] = None
+    # A one-line preview of the task the caller sent.
+    task: str
+    opened_at: str
+    closed_at: Optional[str] = None
+
+
+class ThreadRequestList(BaseModel):
+    """The caller's requests from outside that are still on record, newest
+    first. ``total`` and ``open`` count every one of them; ``requests`` is
+    capped (all the open ones, then the newest closed ones), so ``total``
+    can exceed its length. ``open`` counts against ``open_limit``."""
+
+    requests: list[ThreadRequestSummary]
+    total: int
+    open: int
+    open_limit: int

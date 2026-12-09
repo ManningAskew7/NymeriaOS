@@ -1,21 +1,22 @@
 """Thread Requests routes: callable threads for callers OUTSIDE this instance.
 
 Thread-to-thread requests are made in process by the callable-thread tools
-(``agents/tool_factory.py``). These two routes are the same contract for a
+(``agents/tool_factory.py``). These routes are the same contract for a
 caller that is not a thread here: another Nymeria instance or any agent
 harness, usually through the MCP server's ``prompt_callable_thread`` and
 ``wait_for_reply`` tools. The ledger and every text live in
 ``core/thread_requests.py`` (the ``CALLER_EXTERNAL`` kind); this module only
 authenticates, resolves the target among the caller's own callable threads,
-and waits.
+waits, and lists the caller's own requests.
 
 The wait is an async poll of the ledger record, not a registered waiter: a
 waiter parks an executor thread for the whole wait (up to the 600 s cap), and
 a handful of polling clients would exhaust the pool that agent turns share.
 
-Both routes take the rate-limited auth dependency the other turn-starting
+Every route takes the rate-limited auth dependency the other turn-starting
 routes use (``triggers/api.py``): a request starts an agent turn, and a wait
-that finds the request still open reads the target's checkpoint. The ledger's
+that finds the request still open reads the target's checkpoint (the listing
+is cheap and simply shares the router's one dependency). The ledger's
 own cap on open requests per account (``EXTERNAL_OPEN_REQUESTS_MAX``) is the
 bound that also holds for an admin token, which the rate limit exempts.
 """
@@ -32,8 +33,10 @@ from ...core.accounts import AuthenticatedUser
 from ...core.thread_agent_executor import ERROR_MARKER_PREFIX, request_external
 from ..schemas.thread_requests import (
     ThreadRequestCreate,
+    ThreadRequestList,
     ThreadRequestResponse,
     ThreadRequestStatus,
+    ThreadRequestSummary,
     ThreadRequestWait,
 )
 
@@ -167,6 +170,27 @@ def create_thread_requests_router(
         # Closed: only the outcome (the receipt would invite a redundant wait).
         text = outcome if state != tr.STATE_OPEN else f"{receipt}\n\n{outcome}"
         return _response(req, state, text)
+
+    @router.get("/thread-requests", response_model=ThreadRequestList)
+    async def list_thread_requests(
+        user: AuthenticatedUser = Depends(verify_api_key),
+    ) -> ThreadRequestList:
+        """The caller's own requests from outside that are still on record.
+
+        A ``request_id`` reaches a caller only in the response that opened
+        the request, so a caller whose client dropped that response (or whose
+        context lost the id) recovers it here instead of sending the task a
+        second time."""
+        # The first read after a restart loads the ledger from disk.
+        rows, total, open_count = await run_in_threadpool(
+            tr.external_request_rows, user.id
+        )
+        return ThreadRequestList(
+            requests=[ThreadRequestSummary(**row) for row in rows],
+            total=total,
+            open=open_count,
+            open_limit=tr.EXTERNAL_OPEN_REQUESTS_MAX,
+        )
 
     @router.post(
         "/thread-requests/{request_id}/wait", response_model=ThreadRequestResponse
