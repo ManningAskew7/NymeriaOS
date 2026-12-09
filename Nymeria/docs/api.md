@@ -4216,6 +4216,81 @@ Creates a callable thread directly from the API.
 
 ---
 
+### Thread Requests (callable threads from outside)
+
+Threads inside one instance ask each other for work through the callable
+thread tools (`tools.md`, "Callable Thread Tools"). These two routes give the
+same request/reply contract to a caller that is NOT a thread here: another
+Nymeria instance, or any agent harness. The MCP server's
+`prompt_callable_thread` and `wait_for_reply` tools are thin fronts over them.
+
+The target's side is unchanged: it receives the task under a
+`[Request Metadata]` block and answers only with its `reply_to_thread` tool.
+The caller's side differs in one way: there is no thread to wake, so the reply
+is HELD on the request and the caller collects it by polling. Nothing is ever
+pushed, nudged or delivered to a thread for these requests.
+
+```http
+POST /thread-requests
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"target": "Researcher", "task": "Summarise the Q3 incident log", "wait_seconds": 0, "if_busy": "queue", "from_name": "Claude Code on laptop"}
+```
+
+`target` is a thread id or a callable name, resolved among the authenticated
+user's OWN callable threads only (team bubbles do not apply to an outside
+caller); anything else is one 404. `wait_seconds` (default 0) also waits that
+long for the reply, clamped to `CALLABLE_WAIT_MAX_SECONDS`. `if_busy` is
+`queue` (default) or `error`. `from_name` is how the caller is named to the
+target: display only, folded to one line, double quotes and square brackets
+removed, cut to 60 characters. A blank `task` or an unknown `if_busy` is a
+`422`.
+
+```http
+POST /thread-requests/{request_id}/wait
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"timeout_seconds": 60, "steps": 5}
+```
+
+Waits up to `timeout_seconds` (0 checks without waiting; clamped to
+`CALLABLE_WAIT_MAX_SECONDS` like the first route's wait) and returns the
+reply if it has landed, else a `[Waiting]` status: the target's state, any
+progress replies, and its last `steps` steps as tool names plus its own text
+(never tool arguments or results). Only the user who made the request can
+collect it; another user's id, an unknown id and a thread-to-thread request
+are the same 404. A collect is repeatable: the closed text is returned on
+every call until the record is dropped 24 hours after it closed.
+
+**Response** (both routes):
+```json
+{
+  "status": "replied",
+  "text": "[Reply from Researcher] (request_id=req-1a2b3c4d, after 42s, 6 tool call(s))\nThree incidents, all storage...",
+  "request_id": "req-1a2b3c4d",
+  "target_thread_id": "agent-researcher-9f8e7d6c",
+  "callable_name": "Researcher"
+}
+```
+
+`text` is the model-facing block and the primary payload. `status` is `open`
+(receipt or `[Waiting]` status), `replied`, `failed` (the target's turn died
+before replying), `expired` (no reply within 24 hours), or, from the first
+route only, `busy` / `error` with a null `request_id` when nothing was
+recorded. `status` always describes the `text` beside it: a reply that lands
+just after a status was read is returned by the next call.
+
+**Limits.** Both routes count against the per-user cap on expensive endpoints
+(`NYMERIA_USER_REQUEST_RATE_LIMIT`, `429` with `Retry-After`; admin tokens are
+exempt, as on `/chat`). Independently, one account may hold at most 25
+requests from outside OPEN at a time, whatever its role: past that the first
+route answers `status: "error"` with a `[Refused]` text and records nothing.
+A request stops counting when its thread replies or it expires.
+
+---
+
 ### Callable Teams
 
 Teams are entities in a per-user store (`data/teams/<user>.json`, managed by

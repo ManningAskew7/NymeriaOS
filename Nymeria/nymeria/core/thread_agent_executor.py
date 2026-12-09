@@ -438,7 +438,6 @@ def request(
     from .thread_requests import (
         begin_wait,
         clamp_wait,
-        discard_request,
         finish_wait,
         open_request,
         request_receipt,
@@ -508,43 +507,18 @@ def request(
     seconds = clamp_wait(wait_seconds, waiter_thread_id=caller_thread_id)
     waiter = begin_wait(req, caller_thread_id, agent) if seconds > 0 else None
 
-    # Context copy: the hook engine's re-entrance depth is a ContextVar and a
-    # bare thread reads it back as zero (``core/hooks/dispatch.py``). The copy
-    # also carries the caller's LangChain run context; the callee's turn
-    # crosses stream_bridge.iter_agent_astream, which detaches it so the
-    # callee stream never reports into the caller's.
-    worker = threading.Thread(
-        target=contextvars.copy_context().run,
-        args=(_run_request_worker,),
-        name=f"NymeriaRequest-{callable_name}-{req.id[-8:]}",
-        daemon=True,
-        kwargs={
-            "req": req,
-            "agent": agent,
-            "thread_id": thread_id,
-            "task": prompt,
-            "caller_user_id": caller_user_id,
-            "callable_name": callable_name,
-            "task_id": req.task_id,
-            "trigger_override": trigger_override,
-            "is_self_invoke": True,
-            "event_metadata": {
-                "source": "request",
-                "request_id": req.id,
-                "caller_thread_id": caller_thread_id,
-                "caller_thread_name": caller_name,
-            },
-            "log_label": "REQUEST",
-            "progress_sink": req.progress.observe,
+    _start_request_worker(
+        req=req,
+        agent=agent,
+        prompt=prompt,
+        trigger_override=trigger_override,
+        event_metadata={
+            "source": "request",
+            "request_id": req.id,
+            "caller_thread_id": caller_thread_id,
+            "caller_thread_name": caller_name,
         },
     )
-    try:
-        worker.start()
-    except Exception:
-        # The call never happened: the caller's own tool result reports it,
-        # so nothing is owed, waited on, nudged, or expired.
-        discard_request(req)
-        raise
     receipt = request_receipt(req, queued=busy)
     if waiter is None:
         return receipt, req
@@ -570,6 +544,139 @@ def request(
             except Exception:  # noqa: BLE001
                 logger.debug("request wait: invocation unregistration failed", exc_info=True)
     return waited_result(req, receipt, outcome), req
+
+
+def _start_request_worker(
+    *,
+    req,
+    agent,
+    prompt: str,
+    trigger_override: Optional[str],
+    event_metadata: Dict[str, Any],
+) -> None:
+    """Run the callee's turn for ``req`` on a worker thread.
+
+    Context copy: the hook engine's re-entrance depth is a ContextVar and a
+    bare thread reads it back as zero (``core/hooks/dispatch.py``). The copy
+    also carries the caller's LangChain run context; the callee's turn
+    crosses stream_bridge.iter_agent_astream, which detaches it so the
+    callee stream never reports into the caller's.
+
+    A worker that cannot start means the call never happened: the request is
+    discarded (nothing is owed, waited on, nudged, or expired) and the error
+    is the caller's own to report."""
+    from .thread_requests import discard_request
+
+    worker = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(_run_request_worker,),
+        name=f"NymeriaRequest-{req.callable_name}-{req.id[-8:]}",
+        daemon=True,
+        kwargs={
+            "req": req,
+            "agent": agent,
+            "thread_id": req.target_thread_id,
+            "task": prompt,
+            "caller_user_id": req.caller_user_id,
+            "callable_name": req.callable_name,
+            "task_id": req.task_id,
+            "trigger_override": trigger_override,
+            "is_self_invoke": True,
+            "event_metadata": event_metadata,
+            "log_label": "REQUEST",
+            "progress_sink": req.progress.observe,
+        },
+    )
+    try:
+        worker.start()
+    except Exception:
+        discard_request(req)
+        raise
+
+
+def request_external(
+    thread_id: str,
+    task: str,
+    caller_user_id: str,
+    callable_name: str,
+    *,
+    caller_name: Optional[str] = None,
+    if_busy: str = "queue",
+    agent: Any = None,
+) -> Tuple[str, Optional[Any]]:
+    """Send ``task`` to a callable thread as a request from OUTSIDE this
+    instance (``POST /thread-requests``, fronted by the MCP server). Returns
+    ``(receipt, request)``; ``request`` is None when nothing was dispatched.
+    ``agent`` defaults to the process's current agent.
+
+    The callee's side is the same as :func:`request`. The caller's is not:
+    there is no thread to wake or to wait on, so the reply is held on the
+    ledger for the caller to collect (``thread_requests.external_outcome``)
+    and this function never waits. The CALLER of this function owns the
+    authorisation: it must have established that ``caller_user_id`` owns
+    ``thread_id`` (the endpoint resolves the target from that user's own
+    callable threads)."""
+    from .agent import get_current_agent
+    from .thread_requests import (
+        CALLER_EXTERNAL,
+        EXTERNAL_OPEN_REQUESTS_MAX,
+        open_external_request_count,
+        open_request,
+        request_receipt,
+    )
+
+    if agent is None:
+        agent = get_current_agent()
+    target_error = _verify_callable_target(agent, thread_id, callable_name)
+    if target_error:
+        return target_error, None
+    if agent is None:
+        return "[Error]: NymeriaAgent not initialized.", None
+    if if_busy not in ("queue", "error"):
+        return "[Error]: if_busy must be 'queue' or 'error'.", None
+
+    busy = agent._thread_locks.is_thread_busy(thread_id)
+    if if_busy == "error" and busy:
+        return (
+            f"[Busy]: {callable_name} is busy on thread '{thread_id}'. "
+            "Ask again later or retry with if_busy='queue'.",
+            None,
+        )
+    open_now = open_external_request_count(caller_user_id)
+    if open_now >= EXTERNAL_OPEN_REQUESTS_MAX:
+        return (
+            f"[Refused]: this account already has {open_now} open requests from "
+            f"outside the instance (the limit is {EXTERNAL_OPEN_REQUESTS_MAX}). "
+            "Nothing was sent. Collect the replies to the ones already open "
+            "(a request closes when its thread replies, or expires 24h after it "
+            "was made) before sending more.",
+            None,
+        )
+
+    req = open_request(
+        caller_thread_id="",
+        caller_user_id=caller_user_id,
+        caller_name=caller_name,
+        target_thread_id=thread_id,
+        callable_name=callable_name,
+        task=task,
+        target_can_reply=target_can_reply(agent, thread_id, fallback_user_id=caller_user_id),
+        caller_kind=CALLER_EXTERNAL,
+    )
+    req.task_id = f"{req.id}-{callable_name}"
+    _start_request_worker(
+        req=req,
+        agent=agent,
+        prompt=_format_request_task(task=task, req=req),
+        trigger_override=f'ExternalAgent("{req.caller_display}")',
+        event_metadata={
+            "source": "request",
+            "request_id": req.id,
+            "caller_kind": CALLER_EXTERNAL,
+            "caller_thread_name": req.caller_display,
+        },
+    )
+    return request_receipt(req, queued=busy), req
 
 
 def _run_request_worker(*, req, agent, **stream_kwargs) -> None:

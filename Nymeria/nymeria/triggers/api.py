@@ -59,6 +59,7 @@ from ..api.routers.skills import create_skills_router
 from ..api.routers.system import create_system_router
 from ..api.routers.thread_config import create_thread_config_router
 from ..api.routers.thread_operations import create_thread_operations_router
+from ..api.routers.thread_requests import create_thread_requests_router
 from ..api.routers.threads import create_threads_router
 from ..api.routers.todos import create_todos_router
 from ..api.routers.tools import create_tools_router
@@ -1228,6 +1229,10 @@ def create_api_app(
             _require_thread_access,
             publish_sync_event,
         )
+    )
+    # Rate-limited like chat: a request from outside starts an agent turn.
+    app.include_router(
+        create_thread_requests_router(_make_rate_limited_auth("thread_requests"), get_agent)
     )
     app.include_router(
         create_threads_router(

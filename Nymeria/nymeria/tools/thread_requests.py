@@ -33,11 +33,13 @@ def reply_to_thread(
     """Send your reply to a request another thread made to you.
 
     A message that arrived under a [Request Metadata] block is a request from
-    another thread; its request_id is in that block. That thread receives ONLY
+    another thread (or, when the block says so, from an agent outside this
+    instance); its request_id is in that block. The asker receives ONLY
     what you send through this tool: your ordinary final message is not
     delivered to it. Call this once with the complete answer (final=true, the
     default): the request closes and the answer reaches the asker exactly once,
-    inline if it is waiting or as a new prompt on its thread otherwise. Do not
+    inline if it is waiting or as a new prompt on its thread otherwise (an
+    asker outside this instance collects it when it next checks). Do not
     also call the asker back with the same content.
 
     If you are not done yet and are waiting on something that will wake this

@@ -32,6 +32,15 @@ per open request) so a reply still routes after an API restart and a callee
 turn that died with the process still produces a nudge. Replied and expired
 records leave the store at once and linger in memory briefly so a late
 ``reply_to_thread`` gets a precise answer.
+
+External callers (``CALLER_EXTERNAL``): a request may also come from OUTSIDE
+this instance (another Nymeria, or any agent harness) through
+``POST /thread-requests``, which the MCP server fronts. The callee side is
+identical (same block shape, same ``reply_to_thread``, same turn-end
+reminder). The caller side inverts: there is no thread to wake, so a closed
+record is HELD until the caller collects it (``external_outcome``, repeatable,
+``EXTERNAL_RETENTION_SECONDS``), nothing is ever delivered or nudged, and the
+caller is authorised by its user id alone (``get_external_request``).
 """
 
 from __future__ import annotations
@@ -64,6 +73,25 @@ REQUEST_NUDGE_SECONDS = 30 * 60
 REQUEST_EXPIRY_SECONDS = 24 * 3600
 REQUEST_SWEEP_INTERVAL_SECONDS = 300
 CLOSED_RETENTION_SECONDS = 3600
+
+# Who asked. A THREAD caller is woken with the reply (inline to its waiter,
+# else a wake-up prompt). An EXTERNAL caller (another instance or harness, in
+# through ``POST /thread-requests``, which the MCP server fronts) has no
+# thread here to wake: its reply is HELD on the record until it collects it,
+# and no delivery path may ever run for it. The kind is the discriminator,
+# never a synthetic thread id, which could collide with a real thread's id.
+CALLER_THREAD = "thread"
+CALLER_EXTERNAL = "external"
+EXTERNAL_CALLER_DEFAULT_NAME = "an external agent"
+# A closed external record stays this long (disk and memory) so the caller
+# can collect, and re-collect after a dropped connection, whenever it polls.
+EXTERNAL_RETENTION_SECONDS = 24 * 3600
+# Open requests from outside one account may hold at once. Each one is a
+# record, a queued prompt and (while its target is busy) a parked worker
+# thread, and unlike a thread caller's requests nothing else paces them: no
+# turn of the caller's has to run between two of them. A looping client or a
+# leaked token stops here instead of growing the ledger for a day.
+EXTERNAL_OPEN_REQUESTS_MAX = 25
 
 # A wait's tool-node kill fires this long after the wait itself gives up.
 WAIT_KILL_MARGIN_SECONDS = 60
@@ -267,7 +295,10 @@ _CLOSED_STATES = (STATE_REPLIED, STATE_EXPIRED, STATE_FAILED)
 
 @dataclass
 class ThreadRequest:
-    """One request from ``caller_thread_id`` to ``target_thread_id``."""
+    """One request from ``caller_thread_id`` to ``target_thread_id``.
+
+    An external request (``caller_kind == CALLER_EXTERNAL``) has an empty
+    ``caller_thread_id``: it is owned by ``caller_user_id`` alone."""
 
     id: str
     caller_thread_id: str
@@ -277,6 +308,7 @@ class ThreadRequest:
     callable_name: str
     task: str
     task_id: str
+    caller_kind: str = CALLER_THREAD
     opened_at: float = field(default_factory=time.time)
     state: str = STATE_OPEN
     target_can_reply: bool = True
@@ -291,7 +323,8 @@ class ThreadRequest:
     reminded_at: Optional[float] = None
     nudged_at: Optional[float] = None
     closed_at: Optional[float] = None
-    delivered_via: Optional[str] = None  # "inline" | "wake_up" | "dropped"
+    # "inline" | "wake_up" | "dropped"; an external request: "collected".
+    delivered_via: Optional[str] = None
     waiter: Optional[_Waiter] = field(default=None, repr=False)
     delivering: bool = field(default=False, repr=False)  # a delivery worker is running
 
@@ -301,7 +334,13 @@ class ThreadRequest:
         return max(0.0, end - self.opened_at)
 
     @property
+    def external(self) -> bool:
+        return self.caller_kind == CALLER_EXTERNAL
+
+    @property
     def caller_display(self) -> str:
+        if self.external:
+            return self.caller_name or EXTERNAL_CALLER_DEFAULT_NAME
         return self.caller_name or self.caller_thread_id
 
     def is_due(self, now: Optional[float] = None) -> bool:
@@ -324,9 +363,15 @@ class ThreadRequest:
         return self.progress.work_seen or self.progress.queued_behind_holder
 
     def to_record(self) -> Dict[str, Any]:
+        # When the record stops being useful: an open request at its expiry,
+        # a held (closed, external) one at the end of its collection window.
+        record_expiry = self.opened_at + REQUEST_EXPIRY_SECONDS
+        if self.external and self.closed_at:
+            record_expiry = self.closed_at + EXTERNAL_RETENTION_SECONDS
         return {
             "record_id": self.id,
             "user_id": self.caller_user_id,
+            "caller_kind": self.caller_kind,
             "caller_thread_id": self.caller_thread_id,
             "caller_name": self.caller_name,
             "target_thread_id": self.target_thread_id,
@@ -345,7 +390,7 @@ class ThreadRequest:
             "delivered_via": self.delivered_via,
             "reminded_at": self.reminded_at,
             "nudged_at": self.nudged_at,
-            "expires_at": _iso(self.opened_at + REQUEST_EXPIRY_SECONDS),
+            "expires_at": _iso(record_expiry),
         }
 
     @classmethod
@@ -364,6 +409,13 @@ class ThreadRequest:
             )
         except (KeyError, TypeError, ValueError):
             return None
+        # A record written before the kind existed is a thread request. An
+        # unreadable kind must not become one: that would route a held reply
+        # to whatever thread id the record names.
+        kind = record.get("caller_kind", CALLER_THREAD)
+        if kind not in (CALLER_THREAD, CALLER_EXTERNAL):
+            return None
+        req.caller_kind = kind
         state = str(record.get("state") or STATE_OPEN)
         req.state = state if state in (STATE_OPEN, *_CLOSED_STATES) else STATE_OPEN
         req.scheduled = bool(record.get("scheduled", False))
@@ -459,13 +511,18 @@ def open_request(
     request_id: Optional[str] = None,
     target_can_reply: bool = True,
     scheduled_for: Optional[float] = None,
+    caller_kind: str = CALLER_THREAD,
 ) -> ThreadRequest:
     """Record a request. ``scheduled_for`` (epoch) marks a TODO-backed request
-    whose clock starts, and which becomes owed, only at that time."""
+    whose clock starts, and which becomes owed, only at that time. An
+    external request (``caller_kind``) never carries a caller thread id,
+    whatever was passed."""
     _ensure_loaded()
+    if caller_kind not in (CALLER_THREAD, CALLER_EXTERNAL):
+        raise ValueError(f"unknown caller_kind {caller_kind!r}")
     req = ThreadRequest(
         id=request_id or new_request_id(),
-        caller_thread_id=caller_thread_id,
+        caller_thread_id="" if caller_kind == CALLER_EXTERNAL else caller_thread_id,
         caller_user_id=caller_user_id,
         caller_name=caller_name,
         target_thread_id=target_thread_id,
@@ -473,6 +530,7 @@ def open_request(
         task=task,
         task_id=task_id or "",
         target_can_reply=target_can_reply,
+        caller_kind=caller_kind,
     )
     if scheduled_for is not None:
         req.scheduled = True
@@ -522,8 +580,84 @@ def requests_awaited_by(thread_id: str) -> List[ThreadRequest]:
         return [
             r
             for r in _requests.values()
-            if r.caller_thread_id == thread_id and r.state == STATE_OPEN
+            if not r.external and r.caller_thread_id == thread_id and r.state == STATE_OPEN
         ]
+
+
+_EXTERNAL_NAME_CHARS = 60
+
+
+def clean_external_caller_name(name: Optional[str]) -> Optional[str]:
+    """A caller-supplied display name made safe to show the callee: one line,
+    no quotes or brackets (it is rendered inside the ``[Request Metadata]``
+    block and a quoted trigger label), bounded. None when nothing is left."""
+    compact = " ".join(str(name or "").split())
+    compact = "".join(ch for ch in compact if ch.isprintable() and ch not in '"[]')
+    compact = compact.strip()[:_EXTERNAL_NAME_CHARS].strip()
+    return compact or None
+
+
+def get_external_request(request_id: str, user_id: str) -> Optional[ThreadRequest]:
+    """The external request ``user_id`` made, else None.
+
+    Unknown id, another user's request and a thread-to-thread request all
+    read as None, so the one answer a caller gets cannot be used to probe
+    which ids exist."""
+    req = get_request(request_id)
+    if req is None or not req.external or req.caller_user_id != user_id:
+        return None
+    return req
+
+
+def unknown_external_request_text(request_id: str) -> str:
+    return (
+        f"[Error]: Unknown request_id {request_id!r}. It is not a request this "
+        "account made from outside (ids start with 'req-'), or it was closed "
+        f"more than {format_elapsed(EXTERNAL_RETENTION_SECONDS)} ago and its "
+        "record is gone."
+    )
+
+
+def external_result(req: ThreadRequest) -> tuple[str, Optional[str]]:
+    """What an external caller collects, as ONE snapshot: the request's state
+    and, once it has closed, its text (the reply, the failure, or the expiry).
+
+    Taken under the ledger lock because the closers set the state and the
+    text it describes together under that lock: read apart, a collect could
+    answer "replied" with no reply in it. Callers report THIS state, never a
+    second read of ``req.state``.
+
+    Repeatable by design: a caller whose connection dropped mid-collect asks
+    again and gets the same text until the record's retention lapses. The
+    first collect writes the record (blocking I/O), so an event-loop caller
+    runs this off the loop."""
+    with _lock:
+        state = req.state
+        if state == STATE_OPEN:
+            return state, None
+        text = _closed_text(req)
+        first = req.delivered_via is None
+        if first:
+            req.delivered_via = "collected"
+    if first:
+        _persist(req)
+    return state, text
+
+
+def external_outcome(req: ThreadRequest) -> Optional[str]:
+    """The text half of :func:`external_result`: None while open."""
+    return external_result(req)[1]
+
+
+def open_external_request_count(user_id: str) -> int:
+    """How many requests from outside ``user_id`` has open right now."""
+    _ensure_loaded()
+    with _lock:
+        return sum(
+            1
+            for r in _requests.values()
+            if r.external and r.caller_user_id == user_id and r.state == STATE_OPEN
+        )
 
 
 def open_requests() -> List[ThreadRequest]:
@@ -647,7 +781,42 @@ def _shorten_name(name: str, over: int) -> tuple[str, int]:
     return name[: len(name) - cut - 3].rstrip() + "...", over - cut
 
 
+def _external_request_block(req: ThreadRequest, source_name: str, target_name: str) -> str:
+    """The block for a request from outside this instance. There is no source
+    thread to name or call back, and the reply is collected, not pushed."""
+    cannot_reply = (
+        ""
+        if req.target_can_reply
+        else (
+            f"Note: {REPLY_TOOL_NAME} is NOT enabled on this thread, so you cannot "
+            "reply until it is; tell your user (or use the notify tool) that it "
+            "needs enabling, and do the task as best you can meanwhile.\n"
+        )
+    )
+    return (
+        "[Request Metadata]\n"
+        f"request_id: {req.id}\n"
+        f"source: {source_name} (an agent outside this Nymeria instance, "
+        "connected over its API with this account's authority)\n"
+        f"target_callable_name: {target_name}\n"
+        "The source has asked you for this and is waiting for a REPLY. Answer "
+        f'it by calling {REPLY_TOOL_NAME}(request_id="{req.id}", '
+        "content=<your answer>) when you have it: that call is the only thing "
+        "the source receives; your ordinary final message is not. It cannot see "
+        "this thread and you cannot call it back, so put everything it needs in "
+        "the reply. If you cannot answer yet because you are waiting on "
+        "something that will wake this thread later (a delegated thread, a "
+        f"background job, a scheduled check), send {REPLY_TOOL_NAME}(..., "
+        "final=false) with a short status and end your turn; the request stays "
+        "open and you will be reminded.\n"
+        f"{cannot_reply}"
+        "[/Request Metadata]"
+    )
+
+
 def _request_block(req: ThreadRequest, source_name: str, target_name: str) -> str:
+    if req.external:
+        return _external_request_block(req, source_name, target_name)
     cannot_reply = (
         ""
         if req.target_can_reply
@@ -685,15 +854,27 @@ def request_receipt(req: ThreadRequest, *, queued: bool = False) -> str:
         if queued
         else "working on it"
     )
-    lines = [
-        f"[Requested]: request_id={req.id} target={name} "
-        f"target_thread_id={req.target_thread_id}. {name} is {how}. Its reply "
-        f"arrives as a new prompt on this thread when it calls {REPLY_TOOL_NAME} "
-        "(you may end your turn; no polling needed). To wait inline: "
-        f'{WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N). To check '
-        f'progress without waiting: {WAIT_TOOL_NAME}(request_id="{req.id}", '
-        "timeout_seconds=0)."
-    ]
+    if req.external:
+        lines = [
+            f"[Requested]: request_id={req.id} target={name} "
+            f"target_thread_id={req.target_thread_id}. {name} is {how}. Its "
+            "reply is HELD for you, not pushed: nothing arrives on its own, so "
+            f'collect it with {WAIT_TOOL_NAME}(request_id="{req.id}", '
+            "timeout_seconds=N), which waits up to N seconds and returns the "
+            "reply or a [Waiting] status (timeout_seconds=0 checks without "
+            "waiting). The reply stays collectable for "
+            f"{format_elapsed(EXTERNAL_RETENTION_SECONDS)} after it is sent."
+        ]
+    else:
+        lines = [
+            f"[Requested]: request_id={req.id} target={name} "
+            f"target_thread_id={req.target_thread_id}. {name} is {how}. Its reply "
+            f"arrives as a new prompt on this thread when it calls {REPLY_TOOL_NAME} "
+            "(you may end your turn; no polling needed). To wait inline: "
+            f'{WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N). To check '
+            f'progress without waiting: {WAIT_TOOL_NAME}(request_id="{req.id}", '
+            "timeout_seconds=0)."
+        ]
     if not req.target_can_reply:
         lines.append(
             f"[Warning]: {name} does not have {REPLY_TOOL_NAME} enabled, so it "
@@ -757,6 +938,18 @@ def _progress_lines(req: ThreadRequest) -> List[str]:
 
 
 def _closed_text(req: ThreadRequest) -> str:
+    if req.external:
+        # The collect IS the delivery, and it is repeatable: no "it was
+        # delivered to you" and no "you were notified", neither of which is
+        # true of a caller nothing here can reach.
+        if req.state == STATE_REPLIED:
+            return format_reply_inline(req)
+        if req.state == STATE_EXPIRED:
+            return (
+                f"[NoReply]: request {req.id} to {req.callable_name} expired "
+                f"without a final reply after {format_elapsed(REQUEST_EXPIRY_SECONDS)}. "
+                "Treat the task as not done."
+            )
     if req.state == STATE_REPLIED:
         if req.delivered_via == "inline":
             via = "it was returned to you inline by the call that waited for it"
@@ -815,6 +1008,8 @@ def reply(
     text = (content or "").strip()
     if not text:
         return "[Error]: content is empty; send the reply text."
+    if req.state != STATE_OPEN and req.external:
+        return _closed_external_reply_error(req)
     if req.state == STATE_EXPIRED:
         return (
             f"[Error]: Request {req.id} expired after "
@@ -865,6 +1060,15 @@ def reply(
             f"[Replied]: request {req.id} answered; {req.caller_display} was "
             "waiting for it and received it inline. Do not re-send it."
         )
+    if req.external:
+        # Held, never delivered: the record stays on disk so the reply
+        # survives a restart until the caller collects it.
+        _persist(req)
+        return (
+            f"[Replied]: request {req.id} answered; the reply is held for "
+            f"{req.caller_display}, which is outside this instance and collects "
+            "it when it next checks. Do not re-send it."
+        )
     # The closed record stays on disk until the wake-up prompt is delivered:
     # a must-deliver submit can sit behind a busy caller for a long time, and
     # a restart in that window would otherwise lose the reply. The sweep
@@ -875,6 +1079,32 @@ def reply(
         f"[Replied]: request {req.id} answered; being delivered to "
         f"{req.caller_display} as a new prompt on its thread "
         f"({req.caller_thread_id}). Do not re-send it."
+    )
+
+
+def _closed_external_reply_error(req: ThreadRequest) -> str:
+    """A late ``reply_to_thread`` on a closed EXTERNAL request. Its source
+    learns a closure when it next checks and can never be called back, so the
+    thread wording ("was told", "call the source back") would be false."""
+    unreachable = (
+        f"{req.caller_display} is outside this instance and cannot be called "
+        "back; if this still matters, tell your user (the notify tool)."
+    )
+    if req.state == STATE_EXPIRED:
+        return (
+            f"[Error]: Request {req.id} expired without a reply after "
+            f"{format_elapsed(REQUEST_EXPIRY_SECONDS)}. {unreachable}"
+        )
+    if req.state == STATE_FAILED:
+        return (
+            f"[Error]: Request {req.id} was closed as failed "
+            f"({req.failure or 'the turn that carried it did not complete'}). "
+            f"{unreachable}"
+        )
+    return (
+        f"[Error]: Request {req.id} is closed: you sent its final reply "
+        f"{format_elapsed(time.time() - float(req.replied_at or time.time()))} ago. "
+        f"{unreachable}"
     )
 
 
@@ -899,6 +1129,8 @@ def fail_request(req: ThreadRequest, reason: str, agent: Any) -> None:
         _unpersist(req)
         return
     _persist(req)
+    if req.external:
+        return  # held for the caller's next check; nothing to wake
     _start_delivery(agent, req, kind="failed")
 
 
@@ -932,7 +1164,10 @@ def wait_for_reply(
             f"[Error]: Unknown request_id {request_id!r}. It may have expired "
             "(you were notified) or never existed; check the [Requested] receipt."
         )
-    if req.caller_thread_id != waiter_thread_id:
+    # The kind, not the (empty) caller thread id, keeps a thread's wait off a
+    # request from outside: a waiter there would take the reply inline and
+    # leave nothing for the real caller to collect.
+    if req.external or req.caller_thread_id != waiter_thread_id:
         return f"[Error]: Request {req.id} was not made by this thread."
     if req.state != STATE_OPEN:
         return _closed_text(req)
@@ -953,7 +1188,7 @@ def begin_wait(
     a reply landing in the gap is handed inline rather than as a wake-up prompt
     the caller would then meet twice. Returns the waiter, or the text the wait
     must return instead (closed, already waited on, or a mutual wait)."""
-    if req.caller_thread_id != waiter_thread_id:
+    if req.external or req.caller_thread_id != waiter_thread_id:
         return f"[Error]: Request {req.id} was not made by this thread."
     waiter = _Waiter(thread_id=waiter_thread_id)
     deadlock = False
@@ -1077,10 +1312,17 @@ def status_text(
             lines.extend(f"{index}. {step}" for index, step in enumerate(rendered, 1))
         else:
             lines.append("Recent steps: none recorded yet.")
-    lines.append(
-        f'Call {WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N) again to '
-        "keep waiting, or end your turn: the reply arrives as a prompt when it is sent."
-    )
+    if req.external:
+        lines.append(
+            f'Call {WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N) again '
+            "to keep waiting. Nothing is pushed to you: the reply is held until "
+            "you collect it with that call."
+        )
+    else:
+        lines.append(
+            f'Call {WAIT_TOOL_NAME}(request_id="{req.id}", timeout_seconds=N) again to '
+            "keep waiting, or end your turn: the reply arrives as a prompt when it is sent."
+        )
     ceiling = _live_ceiling_for(req.caller_thread_id)
     if waited and ceiling is not None and ceiling.cut_to is not None:
         # The caller asked for longer and got less: say why, or it reads as
@@ -1262,6 +1504,11 @@ def _start_delivery(agent: Any, req: ThreadRequest, *, kind: str) -> None:
     must carry over). An idle caller's wake-up turn then runs on this worker,
     and it is ``stream_bridge.iter_agent_astream`` that detaches LangChain's
     run context so that turn never reports into the callee's stream."""
+    if req.external:
+        # Backstop for the invariant every caller already honours: an
+        # external request names no thread, so there is nothing to deliver to.
+        logger.error("[REQUEST] %s: refused a %s delivery for an external request", req.id, kind)
+        return
 
     def _run() -> None:
         try:
@@ -1382,7 +1629,9 @@ def sweep_stale_requests(agent: Any, *, now: Optional[float] = None) -> int:
     Nudges the caller once per request past the nudge window when the callee is
     idle; expires requests past the hard limit with a ``[NoReply]`` notice;
     evicts closed records from memory after ``CLOSED_RETENTION_SECONDS``.
-    Returns the number of nudges plus expiries delivered.
+    A request from outside is only expired and, ``EXTERNAL_RETENTION_SECONDS``
+    after it closed, evicted: it has no caller thread to nudge or notify.
+    Returns the number of nudges plus expiries acted on.
     """
     _ensure_loaded()
     current = time.time() if now is None else now
@@ -1391,6 +1640,24 @@ def sweep_stale_requests(agent: Any, *, now: Optional[float] = None) -> int:
         snapshot = list(_requests.values())
     stale_wait_after = wait_cap() + WAIT_KILL_MARGIN_SECONDS + REQUEST_SWEEP_INTERVAL_SECONDS
     for req in snapshot:
+        if req.external:
+            # Nobody to nudge and nothing to deliver: an external caller
+            # reads the state when it polls. The sweep only expires an open
+            # request and drops a closed one past its collection window.
+            if req.state != STATE_OPEN:
+                if req.closed_at and current - req.closed_at > EXTERNAL_RETENTION_SECONDS:
+                    with _lock:
+                        _requests.pop(req.id, None)
+                    _unpersist(req)
+            elif current - req.opened_at >= REQUEST_EXPIRY_SECONDS:
+                with _lock:
+                    if req.state != STATE_OPEN:
+                        continue
+                    req.state = STATE_EXPIRED
+                    req.closed_at = current
+                _persist(req)
+                acted += 1
+            continue
         if req.state != STATE_OPEN:
             if req.delivered_via is None and not req.delivering and req.waiter is None:
                 # Closed but its notice never went out (a restart mid-delivery,
@@ -1490,6 +1757,9 @@ __all__ = [
     "REQUEST_NUDGE_SECONDS",
     "REQUEST_EXPIRY_SECONDS",
     "REQUEST_SWEEP_INTERVAL_SECONDS",
+    "EXTERNAL_RETENTION_SECONDS",
+    "CALLER_THREAD",
+    "CALLER_EXTERNAL",
     "WAIT_KILL_MARGIN_SECONDS",
     "RequestProgress",
     "ThreadRequest",
@@ -1505,6 +1775,12 @@ __all__ = [
     "format_request_block",
     "format_failure_prompt",
     "get_request",
+    "get_external_request",
+    "unknown_external_request_text",
+    "external_outcome",
+    "external_result",
+    "open_external_request_count",
+    "EXTERNAL_OPEN_REQUESTS_MAX",
     "requests_owed_by",
     "requests_awaited_by",
     "open_requests",
