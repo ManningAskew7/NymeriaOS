@@ -457,8 +457,9 @@ def test_prompt_is_framed_with_the_originating_thread(tmp_path, monkeypatch):
     sent = captured["prompt"]
     assert sent.startswith(bridge.BRIDGE_CONTEXT_OPEN)
     assert "Nymeria thread thread-A" in sent
-    assert 'nymeria_chat` with thread_id="thread-A"' in sent
-    assert "POST /threads/thread-A/chat" in sent
+    assert 'MCP tool `chat` with thread_id="thread-A"' in sent
+    assert 'POST /chat on the Nymeria API' in sent
+    assert '"thread_id": "thread-A"}' in sent
     job_id = out.split("job ")[1].split(" ")[0]
     assert f"bridge job {job_id}" in sent and f'"[Claude Code job {job_id}]"' in sent
     assert sent.endswith(f"{bridge.BRIDGE_CONTEXT_CLOSE}\n\nfix the bug")

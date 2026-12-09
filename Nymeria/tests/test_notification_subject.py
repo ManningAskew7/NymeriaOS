@@ -394,12 +394,35 @@ def test_logged_hint_names_no_nonexistent_command_or_tool(env) -> None:
 
     assert result.startswith("[Logged]")
     assert "/notifications settings" not in result
-    # The only tool it may name is the MCP one, which exists.
-    from nymeria import mcp_server
+    # No command, agent tool or MCP tool adds a destination (the MCP
+    # notification tools were removed in the 2026-12 rebuild), so the hint
+    # names none: only the desktop settings tab and the REST routes.
+    assert "nymeria_notification" not in result
+    assert "MCP" not in result
+    assert "Settings, Notifications tab" in result
 
-    assert "nymeria_notification_destination_add" in result
-    assert hasattr(mcp_server, "nymeria_notification_destination_add")
-    assert "POST /notifications/destinations" in result
+    # Every REST route the hint names is one the notifications router serves.
+    from nymeria.api.routers.notifications_config import (
+        create_notifications_config_router,
+    )
+
+    router = create_notifications_config_router(
+        lambda: None, lambda: None, lambda: None, lambda: None
+    )
+    served = {
+        (method, route.path)
+        for route in router.routes
+        for method in getattr(route, "methods", ())
+    }
+    named = [
+        ("POST", "/notifications/destinations"),
+        ("POST", "/notifications/profiles"),
+        ("PATCH", "/notifications/profiles/{id}"),
+    ]
+    for method, path in named:
+        assert f"{method} {path}" in result
+        served_path = path.replace("{id}", "{profile_id}")
+        assert (method, served_path) in served, (method, path)
 
 
 # ── Review round: edge cases of the subject line ───────────────────────────

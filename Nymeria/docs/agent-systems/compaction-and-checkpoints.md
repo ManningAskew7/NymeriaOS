@@ -99,7 +99,7 @@ A manual `/compact` may carry an optional free-text focus instruction, for examp
 
 The framing is deliberately "prioritize, not filter": the agent still produces every required section and still persists all durable facts to memory, the focus only changes emphasis and ordering, and the addendum explicitly lets the under-1500-word target yield rather than displace other content. So a focus never narrows the summary to just that focus.
 
-It is wired only on the manual (async) path. `api/routers/chat.py` parses the trailing text from the raw (case-preserved) message and threads it through `agent.compact_now(..., priority=...)` to the single `_summary_input` chokepoint in `core/agent_compaction.py` (`_build_compact_prompt`). Auto-compaction and overflow recovery pass no priority, so the base `COMPACT_PROMPT` is byte-identical on those paths. The same `priority` is also accepted as a query param on `POST /threads/{id}/compact`, by the `nymeria_compact_thread` MCP tool, and by the Telegram/Discord `/compact` commands.
+It is wired only on the manual (async) path. `api/routers/chat.py` parses the trailing text from the raw (case-preserved) message and threads it through `agent.compact_now(..., priority=...)` to the single `_summary_input` chokepoint in `core/agent_compaction.py` (`_build_compact_prompt`). Auto-compaction and overflow recovery pass no priority, so the base `COMPACT_PROMPT` is byte-identical on those paths. The same `priority` is also accepted as a query param on `POST /threads/{id}/compact` and by the Telegram/Discord `/compact` commands; an MCP client sends the `/compact <focus>` line as a message through the `chat` tool (it is a chat-pipeline command, so `slash_command` answers with a hint to do exactly that).
 
 ### Sub-turn trigger
 
@@ -426,7 +426,7 @@ On failure (state read or write error): `{"success": false, "reason": "..."}`.
 
 - Slash command from any frontend: `/prune` (registered with `execution_kind="command"`)
 - REST: `POST /threads/{id}/prune`
-- MCP: `nymeria_prune_thread(thread_id, user_id)`
+- MCP: `slash_command(command="/prune", thread_id=...)` (the `/prune` slash command, run with the connected user's authority)
 - Triggers HTTP client (bots): `api_client.prune(thread_id, user_id)`
 - Python: `agent.prune_now(thread_id, user_id)` → `PruneManager.prune_now`
 

@@ -22,15 +22,26 @@ You are NOT a user. You don't have conversations with Nymeria for fun. Every mes
 
 | Tool | What it does |
 |------|-------------|
-| `nymeria_chat` | Send a message, get a response. Params: `message`, `user_id`, `thread_id` |
-| `nymeria_profile_save` | Persist a key-value memory. Params: `key`, `value`, `user_id` |
-| `nymeria_profile_list` | List all saved memories. Params: `user_id` |
-| `nymeria_profile_forget` | Delete a memory by key. Params: `key`, `user_id` |
-| `nymeria_todo_add` | Create a TODO item. Params: `task`, `scheduled_for`, `user_id` |
-| `nymeria_todo_list` | List TODO items. Params: `user_id`, `status` |
-| `nymeria_todo_complete` | Mark a TODO done. Params: `todo_id`, `user_id` |
-| `nymeria_rag_search` | Semantic search over past conversations and memories. Params: `query`, `max_results`, `user_id` |
-| `nymeria_thread_history` | Retrieve message history for a thread. Params: `thread_id`, `limit` |
+| `chat` | Send a message to a thread as its user and get the turn's transcript. Params: `message`, `thread_id` (omit to start a new thread), `user_id`. A turn that outlives the wait returns a `resume` token |
+| `chat_collect` | Keep waiting on a turn that outlived `chat`'s wait. Params: `resume` (the token) or `thread_id`, `user_id` |
+| `slash_command` | Run any slash command as the user, get the markdown a user sees. Params: `command`, `user_id`, `thread_id`. Memories and TODOs are managed here (commands below); `/help all` lists everything else |
+| `thread_history` | Retrieve message history for a thread. Params: `thread_id`, `limit`, `user_id` |
+| `list_threads` | List the user's threads. Params: `user_id`, `owned_only` |
+| `turn_status` | Ask whether a thread's turn is still running, without waiting on it. Params: `thread_id`, `user_id` |
+
+Commands you send through `slash_command` (quote values that contain spaces):
+
+| Action | Command |
+|--------|---------|
+| Save a memory | `/memory save <key> <value...>` |
+| List memories | `/memory list` |
+| Forget a memory | `/memory delete <key>` |
+| Add a TODO | `/todos add <task...> --schedule 2h` (options `--schedule`, `--notes`, `--repeat`; with no `--schedule` it defaults to `1d`, and `--schedule none` makes it unscheduled) |
+| List TODOs | `/todos list [filter]` (filter: `active`, `pending`, `in_progress`, `done`, `all`) |
+| Complete a TODO | `/todos complete <todo_id>` |
+| Delete a TODO | `/todos delete <todo_id>` |
+
+No command or MCP tool searches the RAG index directly. To probe semantic search, ask a thread through `chat` to search its past conversations and memories (threads carry the `rag_search` tool by default). `/memory search <query>` is different: a plain substring match over saved memories.
 
 ## What You Know About Nymeria's Internals
 

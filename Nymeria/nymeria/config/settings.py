@@ -3175,7 +3175,7 @@ class Settings(BaseSettings):
         default=None,
         ge=1,
         le=3600,
-        description="Default seconds nymeria_chat waits on mode='ask' before returning a partial transcript plus a resume token. None = derive from tool_timeout, the bound an in-process tool call has. The MCP client's transport timeout must exceed whatever is in play.",
+        description="Default seconds the MCP chat tool waits on mode='ask' before returning a partial transcript plus a resume token. None = derive from tool_timeout, the bound an in-process tool call has. The MCP client's transport timeout must exceed whatever is in play.",
     )
     nymeria_claude_code_max_concurrency: int = Field(
         default=2,

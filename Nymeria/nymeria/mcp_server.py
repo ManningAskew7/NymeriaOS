@@ -1,6 +1,23 @@
 """
 Nymeria MCP Server - thin client over the Nymeria REST/SSE API.
 
+The surface is small and user-shaped on purpose (rebuilt 2026-12; the earlier
+one mirrored the REST API knob for knob). Two groups:
+
+- Agent to agent: ``list_callable_threads``, ``prompt_callable_thread`` and
+  ``wait_for_reply`` give any MCP client the request/reply contract Nymeria's
+  own threads use with each other (``core/thread_requests.py``; the backend
+  door is ``POST /thread-requests``). MCP cannot push to a client, so a reply
+  is HELD by the instance and the client collects it by polling.
+- User-shaped: ``chat`` / ``chat_collect`` drive a thread the way a chat app
+  does, ``slash_command`` runs any ``/command`` with user authority, and
+  ``list_threads``, ``thread_history``, ``turn_status`` and ``health`` read
+  state. There is deliberately no tool per setting: a setting is a slash
+  command, and anything a command cannot do is done by asking a thread.
+
+The tool NAMES are stable and listed in ``TOOL_NAMES``; clients read the list
+once at connect, so nothing here is generated per thread.
+
 The MCP process intentionally owns no agent, checkpointer, TODO manager, or
 profile state. Over HTTP each backend call carries the inbound caller's own
 bearer (``mcp_auth``, #427); STDIO and the unauthenticated override, which
@@ -20,6 +37,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
+import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -44,9 +62,13 @@ logger = logging.getLogger(__name__)
 mcp = FastMCP(
     "nymeria",
     instructions=(
-        "Nymeria Personal AI Assistant thin client. Tools call the Nymeria "
-        "backend API for chat, slash commands, thread management, "
-        "configuration, TODOs, triggers, memories, and RAG search."
+        "Nymeria personal AI assistant. To delegate work to one of its "
+        "specialised threads: list_callable_threads, then "
+        "prompt_callable_thread, then wait_for_reply (replies are held for "
+        "you and must be collected; nothing is pushed). To use it as a user "
+        "would: chat (and chat_collect for long turns) talks to a thread, "
+        "slash_command runs any /command (start with '/help all'), and "
+        "list_threads, thread_history, turn_status and health read state."
     ),
     stateless_http=True,
     # The SDK's DNS-rebinding guard is off here and replaced by
@@ -147,16 +169,13 @@ def _error_result(exc: Exception) -> Dict[str, Any]:
     if isinstance(exc, NymeriaAPIError):
         return exc.as_dict()
     logger.error("Nymeria MCP tool error: %s", exc, exc_info=True)
-    return {"error": str(exc), "type": type(exc).__name__}
-
-
-def _collection_result(key: str, result: Any, **metadata: Any) -> Dict[str, Any]:
-    """Wrap backend list responses in a stable MCP-friendly object shape."""
-    if isinstance(result, dict):
-        return result
-    if isinstance(result, list):
-        return _clean({key: result, "total": len(result), **metadata})
-    return _clean({key: result, **metadata})
+    # httpx timeouts stringify to "", and an empty error reads as success to
+    # every caller that tests the field for truth.
+    if isinstance(exc, httpx.TimeoutException):
+        message = f"the Nymeria backend did not answer in time ({type(exc).__name__})"
+    else:
+        message = str(exc) or type(exc).__name__
+    return {"error": message, "type": type(exc).__name__}
 
 
 async def _call(awaitable) -> Any:
@@ -175,37 +194,291 @@ async def _json_call(method: str, path: str, *, user_id: Optional[str] = None, b
         return await _call(client.get(path, params=params, act_as=act_as))
     if method == "POST":
         return await _call(client.post(path, json_body=body, params=params, act_as=act_as))
-    if method == "PATCH":
-        return await _call(client.patch(path, json_body=body, params=params, act_as=act_as))
-    if method == "PUT":
-        return await _call(client.put(path, json_body=body, params=params, act_as=act_as))
-    if method == "DELETE":
-        return await _call(client.delete(path, params=params, act_as=act_as))
+    # The surface reads and posts only; a write verb here would be a new kind
+    # of tool, added on purpose.
     return {"error": f"Unsupported method: {method}"}
 
 
-# =============================================================================
-# System / Auth
-# =============================================================================
+# The whole surface, in the order a client meets it. Pinned by
+# tests/test_mcp_callable_requests.py against what the server registers: a
+# tool added or renamed without updating this fails there. The docs that list
+# the tools (docs/agent-systems/mcp-server.md, the operator packages'
+# curated lists) are NOT pinned; update them in the same change.
+#
+# Every tool ends with an optional ``user_id``. It is the admin "act as"
+# (mcp_auth.effective_act_as): ignored for a non-admin connection, which is
+# always pinned to its own account. Each docstring says to leave it unset,
+# because a model that guesses a value gets a 404 on an admin connection, and
+# one that sets it on a request but not on the wait cannot collect the reply.
+TOOL_NAMES = (
+    "list_callable_threads",
+    "prompt_callable_thread",
+    "wait_for_reply",
+    "chat",
+    "chat_collect",
+    "slash_command",
+    "list_threads",
+    "thread_history",
+    "turn_status",
+    "health",
+)
 
 
-@mcp.tool()
-async def nymeria_health() -> Dict[str, Any]:
-    """Check backend health and report the MCP thin-client target URL."""
-    result = await _json_call("GET", "/health")
-    if isinstance(result, dict):
-        result.setdefault("api_url", _resolve_api_url())
+# =============================================================================
+# Agent to agent: requests to callable threads
+# =============================================================================
+
+# A wait on a request is an HTTP call that the backend holds open for the
+# whole wait, so the client-side read timeout must outlast it. The margin
+# covers the status read the backend does after its own deadline.
+_REQUEST_WAIT_MARGIN_SECONDS = 30.0
+_REQUEST_WAIT_MAX_SECONDS = 3600
+
+
+async def _thread_request_call(
+    path: str, body: Dict[str, Any], *, user_id: str, wait_seconds: int
+) -> Any:
+    """POST to a thread-request route that may hold the call open for
+    ``wait_seconds``, proving liveness to the MCP client meanwhile (#199).
+
+    Identity is pinned here, synchronously, while the request context var is
+    still set: the call itself runs on a task."""
+    client = _get_client()
+    act_as = effective_act_as(user_id)
+    hold = float(max(0, wait_seconds)) + _REQUEST_WAIT_MARGIN_SECONDS
+    call = asyncio.create_task(
+        _call(
+            client.post(
+                path,
+                json_body=body,
+                act_as=act_as,
+                timeout=httpx.Timeout(hold, connect=10.0),
+            )
+        )
+    )
+    try:
+        if wait_seconds > 0:
+            # Progress only; the call is bounded by its own read timeout and
+            # _call turns that (or any refusal) into an error result.
+            await _wait_with_progress(call, hold)
+        result = await call
+    finally:
+        # A cancelled tool call (STDIO clients send one) must not leave the
+        # backend request held open for the rest of the wait.
+        if not call.done():
+            call.cancel()
+    if isinstance(result, dict) and str(result.get("type", "")).endswith("Timeout"):
+        # The wait was lost, not the request: say where it stands.
+        result["hint"] = (
+            "The request itself is unaffected by this timeout. If you have "
+            "its request_id, call wait_for_reply(request_id) again. If this "
+            "was prompt_callable_thread and no request_id came back, the "
+            "request may or may not have been made: ask the thread through "
+            "chat before sending the task again."
+        )
     return result
 
 
 @mcp.tool()
-async def nymeria_get_me(user_id: str = "default") -> Dict[str, Any]:
-    """Return the backend identity MCP resolves to for a user via Act-As."""
-    return await _json_call("GET", "/me", user_id=user_id)
+async def list_callable_threads(user_id: str = "default") -> Dict[str, Any]:
+    """
+    List the callable threads you can send requests to.
+
+    A callable thread is a persistent specialist agent on this Nymeria
+    instance: it has its own model, tools, instructions and memory, and it
+    keeps its conversation between requests. Use this to find one, then send
+    it work with ``prompt_callable_thread``.
+
+    Returns ``threads``: one entry per callable thread the connected account
+    owns, each with ``name`` (what to pass as ``thread``), ``thread_id`` (also
+    accepted as ``thread``) and ``description`` (what the thread is for,
+    written by whoever set it up). An empty list means the account has no
+    callable threads yet; one is made by marking a thread callable in its
+    settings, or by asking a thread to do it through ``chat``.
+
+    Args:
+        user_id: Leave unset. Only an admin connection uses it, to act as
+            another account.
+    """
+    result = await _json_call("GET", "/agents/threads", user_id=user_id)
+    if not isinstance(result, dict) or not isinstance(result.get("threads"), list):
+        return result
+    threads = [
+        {
+            "name": tc.get("callable_name"),
+            "thread_id": tc.get("thread_id"),
+            "description": tc.get("callable_description") or "",
+        }
+        for tc in result["threads"]
+        if isinstance(tc, dict) and tc.get("callable_name")
+    ]
+    return {"threads": threads, "total": len(threads)}
 
 
 @mcp.tool()
-async def nymeria_turn_status(
+async def prompt_callable_thread(
+    thread: str,
+    task: str,
+    wait_seconds: int = 0,
+    if_busy: str = "queue",
+    from_name: Optional[str] = None,
+    user_id: str = "default",
+) -> Dict[str, Any]:
+    """
+    Send a callable thread a task as a REQUEST and, optionally, wait for its reply.
+
+    The thread works on the task with its own tools and context and answers
+    with one deliberate reply. You get ``request_id``, ``status`` and ``text``
+    (a ``[Requested]`` receipt, or the reply itself when you waited and it
+    landed). NOTHING IS PUSHED TO YOU: the reply is held by the instance until
+    you collect it with ``wait_for_reply(request_id)``, and it stays
+    collectable for 24 hours after it is sent. A second call with a new task
+    while one is open is a second, separate request.
+
+    Unlike ``chat``, which drives a thread as its user and returns the whole
+    transcript of the turn, this returns ONLY what the thread chose to send
+    back, however many turns or sub-tasks that took it.
+
+    Args:
+        thread: The callable thread's ``name`` or ``thread_id`` from
+            ``list_callable_threads``.
+        task: What you want done. The thread does not see your conversation:
+            state the goal, the constraints, and what the reply should contain.
+        wait_seconds: 0 (default, and the safe choice) returns the receipt at
+            once; then poll with ``wait_for_reply``. N > 0 also waits up to N
+            seconds and returns the reply inline if it lands in time, else the
+            receipt plus a ``[Waiting]`` status; the request stays open either
+            way. The instance caps a single wait (default 600 s). N MUST stay
+            under your MCP client's own tool timeout: if the client aborts
+            this call first, the request still runs but its ``request_id``
+            never reached you, so the reply cannot be collected and sending
+            the task again would make the thread do the work twice.
+        if_busy: "queue" (default) queues the task behind the thread's current
+            turn; "error" returns ``status="busy"`` and records nothing.
+        from_name: How you want to be named to the thread, for example
+            "Claude Code on the dev laptop". Display only.
+        user_id: Leave unset. Only an admin connection uses it, to act as
+            another account, and then the same value must go on the
+            ``wait_for_reply`` calls for this request.
+
+    ``status="error"`` with a ``[Refused]`` text means the account already
+    has too many open requests; collect or wait out the open ones first.
+    """
+    if not thread or not thread.strip():
+        return {"error": "thread is required: a name or thread_id from list_callable_threads"}
+    if not task or not task.strip():
+        return {"error": "task is required"}
+    if if_busy not in _IF_BUSY_CHOICES:
+        return {"error": f"if_busy must be one of: {', '.join(_IF_BUSY_CHOICES)}"}
+    try:
+        wait = int(wait_seconds or 0)
+    except (TypeError, ValueError):
+        return {"error": "wait_seconds must be a whole number of seconds (0 for no wait)"}
+    if not (0 <= wait <= _REQUEST_WAIT_MAX_SECONDS):
+        return {"error": f"wait_seconds must be between 0 and {_REQUEST_WAIT_MAX_SECONDS}"}
+    return await _thread_request_call(
+        "/thread-requests",
+        _clean(
+            {
+                "target": thread.strip(),
+                "task": task,
+                "wait_seconds": wait,
+                "if_busy": if_busy,
+                "from_name": from_name,
+            }
+        ),
+        user_id=user_id,
+        wait_seconds=wait,
+    )
+
+
+@mcp.tool()
+async def wait_for_reply(
+    request_id: str,
+    timeout_seconds: int = 0,
+    steps: int = 5,
+    user_id: str = "default",
+) -> Dict[str, Any]:
+    """
+    Wait for, or check on, the reply to a request you made with ``prompt_callable_thread``.
+
+    This is the ONLY way a reply reaches you: the instance holds it until you
+    ask. Returns ``status`` and ``text``:
+
+    - ``replied``: ``text`` is the reply. Asking again returns it again (for
+      24 hours after it was sent), so a call your client aborted loses nothing.
+    - ``open``: no final reply yet. ``text`` is a ``[Waiting]`` status: whether
+      the thread is busy or idle, any progress it reported, and its most recent
+      steps as tool names plus its own words (never tool arguments or results).
+    - ``failed`` / ``expired``: the thread's turn died before replying, or 24
+      hours passed with no reply. Treat the task as not done.
+
+    POLLING IS THE EXPECTED SHAPE. Pick a ``timeout_seconds`` comfortably
+    under your MCP client's own tool timeout and, on each ``open`` result,
+    decide whether to call again: the request keeps running between calls. A
+    thread can be idle with its task unfinished (it handed off to another
+    thread, or is waiting on a background job); if it has been idle longer
+    than the task should take, send it a short ``prompt_callable_thread``
+    asking for a status update.
+
+    Args:
+        request_id: The id from the ``[Requested]`` receipt (starts with "req-").
+        timeout_seconds: Seconds to wait for the final reply; 0 (default)
+            checks without waiting. The instance caps a single wait (default
+            600 s); call again to keep waiting.
+        steps: How many of the thread's most recent steps a status shows
+            (1 to 20, default 5).
+        user_id: Leave unset, unless the request was made with one: then
+            pass the same value, or the request reads as unknown.
+    """
+    if not request_id or not request_id.strip():
+        return {"error": "request_id is required (it starts with 'req-')"}
+    try:
+        wait = int(timeout_seconds or 0)
+        shown = max(1, min(20, int(steps)))
+    except (TypeError, ValueError):
+        return {"error": "timeout_seconds and steps must be whole numbers"}
+    if not (0 <= wait <= _REQUEST_WAIT_MAX_SECONDS):
+        return {"error": f"timeout_seconds must be between 0 and {_REQUEST_WAIT_MAX_SECONDS}"}
+    return await _thread_request_call(
+        f"/thread-requests/{_enc(request_id.strip())}/wait",
+        {"timeout_seconds": wait, "steps": shown},
+        user_id=user_id,
+        wait_seconds=wait,
+    )
+
+
+# =============================================================================
+# System
+# =============================================================================
+
+
+@mcp.tool()
+async def health(user_id: str = "default") -> Dict[str, Any]:
+    """
+    Check that the backend is up, and report who this connection acts as.
+
+    Returns the backend's health payload plus ``api_url`` (the backend this
+    server talks to) and ``identity`` (the account the connection resolves to:
+    its id, email, display name and role). A connection problem and an auth
+    problem look different here: an unreachable backend is a top-level
+    ``error``, while a token that does not resolve leaves health intact and
+    puts the error under ``identity``.
+
+    Args:
+        user_id: Leave unset. Only an admin connection uses it, to act as
+            another account.
+    """
+    result = await _json_call("GET", "/health")
+    if isinstance(result, dict):
+        result.setdefault("api_url", _resolve_api_url())
+        if "error" not in result:
+            result["identity"] = await _json_call("GET", "/me", user_id=user_id)
+    return result
+
+
+@mcp.tool()
+async def turn_status(
     thread_id: Optional[str] = None,
     user_id: str = "default",
 ) -> Dict[str, Any]:
@@ -228,6 +501,9 @@ async def nymeria_turn_status(
     metadata, as in Docker) and ``code_fingerprint`` (a digest of the files it
     booted), which answer "did the deployment pick up the commit" before a
     live check; other identities get neither key.
+
+    ``user_id``: leave unset; only an admin connection uses it, to act as
+    another account.
     """
     if thread_id:
         return await _json_call(
@@ -263,7 +539,7 @@ async def nymeria_turn_status(
 # this process cannot read. So the rule lives in the docs instead, and the repo
 # .mcp.json is set above this ceiling. A caller whose transport timeout is
 # lower should pass a smaller wait_seconds; if it aborts anyway, the turn is
-# still recoverable with nymeria_chat_collect against the thread.
+# still recoverable with chat_collect against the thread.
 _CHAT_WAIT_MIN_SECONDS = 1
 _CHAT_WAIT_MAX_SECONDS = 3600
 _CHAT_WAIT_DEFAULT_SECONDS = 300
@@ -325,7 +601,7 @@ def _decode_resume(token: str) -> Dict[str, Any]:
             }
     except Exception:  # noqa: BLE001 - not a packed token, fall through
         pass
-    # Callers (and the regression specs) pass raw dispatch_ids; keep them working.
+    # A caller may pass the raw dispatch_id of a chat result; keep it working.
     return {
         "dispatch_id": candidate,
         "thread_id": None,
@@ -339,7 +615,7 @@ _REPLAY_GAP_ERROR = (
     "[Error]: the buffered record for thread '{thread_id}' has a gap: the turn "
     "produced more events than the buffer holds, so an unknown middle section "
     "is missing. Do not treat what follows as the whole turn; use "
-    "nymeria_get_thread_history for the persisted result."
+    "thread_history for the persisted result."
 )
 
 
@@ -408,7 +684,7 @@ async def _replay_turn_events(
                 f"[Error]: no matching turn to replay for thread '{thread_id}'. "
                 "It never ran, its buffer has expired, or the thread has since "
                 "moved on to a different turn. Read the outcome with "
-                "nymeria_get_thread_history instead."
+                "thread_history instead."
             ), box["state"]
         if exc.status_code == 410:
             return events, _REPLAY_GAP_ERROR.format(thread_id=thread_id), box["state"]
@@ -492,39 +768,46 @@ def _resolve_chat_wait_seconds(requested: Optional[int]) -> int:
             f"wait_seconds must be between {_CHAT_WAIT_MIN_SECONDS} and "
             f"{_CHAT_WAIT_MAX_SECONDS} (got {value}). For work expected to run "
             f"past {_CHAT_WAIT_MAX_SECONDS}s, dispatch with mode='handoff' and "
-            "poll with nymeria_chat_collect instead of waiting."
+            "poll with chat_collect instead of waiting."
         )
     return value
 
 
 @mcp.tool()
-async def nymeria_chat(
+async def chat(
     message: str,
-    user_id: str = "default",
     thread_id: Optional[str] = None,
-    include_events: bool = False,
-    verbosity: str = "verbose",
-    attachments: Optional[List[Dict[str, Any]]] = None,
-    force_unsupported_attachments: bool = False,
     mode: str = "ask",
     wait_seconds: Optional[int] = None,
     if_busy: str = "queue",
+    verbosity: str = "verbose",
+    attachments: Optional[List[Dict[str, Any]]] = None,
+    force_unsupported_attachments: bool = False,
+    include_events: bool = False,
+    user_id: str = "default",
 ) -> Dict[str, Any]:
     """
-    Send a message to Nymeria and return a transcript.
+    Send a message to a Nymeria thread as its user, and return the turn's transcript.
+
+    This drives a thread the way a chat app does: the message is a user
+    message, and you get back everything the turn did (its text, and at higher
+    verbosity its thinking and tool calls). Omit ``thread_id`` to start a new
+    thread; its id comes back in the result. To hand a task to a specialist
+    thread and receive only its deliberate answer, use
+    ``prompt_callable_thread`` instead.
 
     mode:
     - ask (default): wait up to ``wait_seconds`` for the final answer. If the
       turn finishes in budget you get ``status="done"`` and the full
       transcript. If it outlives the budget you get ``status="running"``, a
       PARTIAL transcript of the turn so far, and a ``resume`` token. The turn
-      keeps running; pass the token to ``nymeria_chat_collect`` to continue
+      keeps running; pass the token to ``chat_collect`` to continue
       waiting. Nothing is lost and nothing is cancelled by the budget expiring.
     - handoff: dispatch and return a receipt immediately, without waiting. Use
       it to start long work you will check on later, or to start a second turn
       while a first is still running. Note this is a DEFERRED READ, not a
-      transfer of responsibility: unlike a thread-to-thread request (which the
-      target answers with reply_to_thread), the target is not told to report
+      transfer of responsibility: unlike ``prompt_callable_thread`` (a
+      request the thread must answer), the thread is not told to report
       back, so you remain the one who collects the result.
 
     wait_seconds applies to mode="ask" only (1-3600, default 300, matching the
@@ -534,7 +817,7 @@ async def nymeria_chat(
     first and you get a transport error instead of a partial transcript. The
     wait emits MCP progress notifications (they reach you only if your client
     sent a progressToken); when in doubt, keep wait_seconds under your
-    client's idle ceiling and continue the turn with nymeria_chat_collect,
+    client's idle ceiling and continue the turn with chat_collect,
     whose docstring carries the polling pattern.
 
     if_busy: "queue" (default) lets the prompt join a busy thread's sub-turn
@@ -548,6 +831,16 @@ async def nymeria_chat(
       metadata, and no tool arguments/results/artifacts.
     - chat: smallest conversational result with thread_id, final_response,
       errors, and done.
+
+    attachments: optional files to send with the message, each a dict with
+    ``file_type`` ("image" or "document"), ``data_url`` (a base64 data URL,
+    ``data:<mime>;base64,...``), ``mime_type`` and optionally ``file_name``.
+    A type the thread's model cannot read is refused with an explanation
+    unless ``force_unsupported_attachments`` is true.
+
+    include_events: also return ``events``, the raw SSE list (large; see
+    ``chat_collect``). user_id: leave unset; only an admin connection uses it,
+    to act as another account.
     """
     if not message or not message.strip():
         return {"error": "message is required"}
@@ -561,7 +854,7 @@ async def nymeria_chat(
                 "wait_seconds is only supported when mode='ask'. A handoff "
                 "returns immediately by design; to wait for an answer use "
                 "mode='ask', or dispatch with mode='handoff' and then poll "
-                "nymeria_chat_collect."
+                "chat_collect."
             )
         }
     if mode == "handoff" and not thread_id:
@@ -617,9 +910,9 @@ async def nymeria_chat(
                 f"[HandedOff]: dispatch_id={ctx['dispatch_id']} "
                 f"target_thread_id={thread_id}. The turn runs in the "
                 "background; no final response will be returned here. Collect "
-                "it with nymeria_chat_collect(dispatch_id="
-                f"'{ctx['dispatch_id']}'), or watch the thread with "
-                "nymeria_turn_status."
+                "it with chat_collect(resume=<the resume token in this "
+                f"result>) or chat_collect(thread_id='{thread_id}'), or watch "
+                "the thread with turn_status."
             ),
         }
 
@@ -649,8 +942,8 @@ async def nymeria_chat(
         result["running"] = (
             f"[Running]: this turn outlived the {budget}s wait and is STILL "
             "RUNNING; the transcript above is partial, not final. Continue "
-            "with nymeria_chat_collect(dispatch_id="
-            f"'{ctx['dispatch_id']}'). Nothing was cancelled."
+            "with chat_collect(resume=<the resume token in this result>). "
+            "Nothing was cancelled."
         )
     return result
 
@@ -667,8 +960,8 @@ def _overflow_note(ctx: Dict[str, Any]) -> Optional[str]:
     return (
         "[Truncated]: this turn produced more than this client retains, so the "
         "transcript stops short of the end. The server keeps the full record: "
-        f"read it with nymeria_chat_collect(thread_id='{thread_id}') or "
-        "nymeria_get_thread_history."
+        f"read it with chat_collect(thread_id='{thread_id}') or "
+        "thread_history."
     )
 
 
@@ -737,8 +1030,7 @@ _BACKGROUND_CHATS: Dict[str, Dict[str, Any]] = {}
 _BACKGROUND_CHATS_MAX = 64
 _BACKGROUND_CHATS_TTL_SECONDS = 600
 # Per-dispatch retention, mirroring core/turn_stream_buffer's own caps. Every
-# chat now parks its event list here for the TTL, not just explicit regression
-# dispatches, so an unbounded list would let a handful of long browser drives
+# chat parks its event list here for the TTL, so an unbounded list would let a handful of long browser drives
 # hold a container's worth of memory. On overflow we stop RETAINING (rather
 # than dropping the oldest, which would silently punch a hole in the middle of
 # a cursor's numbering) and say so; the server keeps the authoritative copy.
@@ -778,17 +1070,13 @@ def _start_background_chat(
     user_id: str,
     attachments: Optional[List[Dict[str, Any]]] = None,
     force_unsupported_attachments: bool = False,
-    source: Optional[str] = None,
-    is_self_invoke: bool = False,
 ) -> Dict[str, Any]:
     """Dispatch a chat onto a background task; return its tracking context.
 
     Every MCP chat entry point routes through here, so that waiting is a
     property of the CALLER rather than of the dispatch. A blocking ask is this
-    plus a bounded wait; a handoff is this and nothing else; the regression
-    dispatcher is this plus its capture window. Keeping one dispatch path also
-    keeps one set of stream semantics: before this was shared, the background
-    pair silently lacked attachment support that the blocking tool had.
+    plus a bounded wait; a handoff is this and nothing else. One dispatch path
+    keeps one set of stream semantics for both.
 
     The caller must have resolved ``user_id`` through ``effective_act_as``
     already: identity has to be pinned synchronously, while the request context
@@ -816,8 +1104,6 @@ def _start_background_chat(
     }
     _BACKGROUND_CHATS[dispatch_id] = ctx
 
-    resolved_source = source if source is not None else "mcp"
-
     async def _consume() -> None:
         try:
             client = _get_client()
@@ -827,8 +1113,7 @@ def _start_background_chat(
                 thread_id=thread_id,
                 attachments=attachments,
                 force_unsupported_attachments=force_unsupported_attachments,
-                is_self_invoke=is_self_invoke,
-                source=resolved_source,
+                source="mcp",
             ):
                 if evt.get("type") == "turn_replay_gap":
                     from .core.turn_stream_buffer import TURN_REPLAY_GAP_MESSAGE
@@ -883,110 +1168,28 @@ def _start_background_chat(
 
 
 @mcp.tool()
-async def nymeria_chat_background(
-    message: str,
-    thread_id: str,
-    user_id: str = "default",
-    capture_window_ms: int = 800,
-    source: Optional[str] = None,
-    is_self_invoke: bool = False,
-) -> Dict[str, Any]:
-    """
-    Dispatch a chat in the background; return after capturing early SSE events.
-
-    Returns as soon as EITHER:
-      - ``capture_window_ms`` elapses, OR
-      - the stream surfaces a queue/error/done signal
-        (``prompt_queued`` / ``error`` / ``done``).
-
-    THIS IS A REGRESSION-TEST INSTRUMENT, not the general way to start work
-    you will not wait for. It exists so a sub-turn-queue spec can start a slow
-    holder, return the instant the lock is taken, and then dispatch a queuer
-    that observes the busy state. The capture window is the whole point, and
-    it is the only tool that offers one.
-
-    For ordinary use, prefer ``nymeria_chat``: ``mode="handoff"`` to dispatch
-    without waiting, or ``mode="ask"`` with ``wait_seconds`` to wait for a
-    bounded time and get a resume token if the turn outlives it. Those accept
-    attachments and return a rendered transcript; this does not.
-
-    The stream keeps running server-side. Pass the returned ``dispatch_id``
-    to ``nymeria_chat_collect`` to wait for completion and fetch the full
-    event list.
-
-    Parameters mirror ``nymeria_chat`` plus:
-    - ``capture_window_ms``: how long to wait for early events before
-      returning (50–10000ms; defaults to 800).
-    - ``source`` / ``is_self_invoke``: pass through to ChatRequest (use to
-      exercise source-spoof handling at chat.py:_agent_prompt_source).
-    """
-    if not message or not message.strip():
-        return {"error": "message is required"}
-    if not thread_id:
-        return {
-            "error": "thread_id is required (background dispatch needs an existing thread)"
-        }
-    # Pin identity now (synchronously, while the request context var is set) so
-    # the background task captures the resolved user, not a caller-spoofed one.
-    user_id = effective_act_as(user_id) or user_id
-
-    window_ms = max(50, min(10_000, int(capture_window_ms)))
-    ctx = _start_background_chat(
-        message=message,
-        thread_id=thread_id,
-        user_id=user_id,
-        source=source,
-        is_self_invoke=is_self_invoke,
-    )
-    dispatch_id = ctx["dispatch_id"]
-
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + window_ms / 1000.0
-    while True:
-        if ctx["done_event"].is_set():
-            break
-        if loop.time() >= deadline:
-            break
-        types_seen = {e.get("type") for e in ctx["events"]}
-        if "prompt_queued" in types_seen or "error" in types_seen:
-            break
-        await asyncio.sleep(0.05)
-
-    return {
-        "dispatch_id": dispatch_id,
-        "thread_id": thread_id,
-        "status": "done" if ctx["done_event"].is_set() else "running",
-        "early_events": list(ctx["events"]),
-        "error": ctx.get("error"),
-    }
-
-
-@mcp.tool()
-async def nymeria_chat_collect(
-    dispatch_id: Optional[str] = None,
-    timeout_seconds: int = 90,
-    verbosity: str = "verbose",
-    include_events: bool = True,
+async def chat_collect(
     resume: Optional[str] = None,
     thread_id: Optional[str] = None,
+    timeout_seconds: int = 90,
+    verbosity: str = "verbose",
+    include_events: bool = False,
     user_id: str = "default",
 ) -> Dict[str, Any]:
     """
-    Continue watching a turn: wait for more of it, and return what has arrived.
+    Continue watching a turn started with ``chat``: wait for more of it, and return what has arrived.
 
-    Three ways to say which turn, in order of preference:
-    - ``resume``: the token returned by ``nymeria_chat`` when a turn outlived
-      its wait, or by a previous collect. Continues from where that call
-      stopped, so each collect returns only what is NEW.
-    - ``dispatch_id``: a raw id from ``nymeria_chat_background``. Returns the
-      turn from the beginning.
+    Two ways to say which turn, in order of preference:
+    - ``resume``: the token returned by ``chat`` when a turn outlived its wait
+      or was handed off, or by a previous collect. Continues from where that
+      call stopped, so each collect returns only what is NEW.
     - ``thread_id`` alone: attaches to that thread's current or most recent
       turn. This is the recovery path when a token was lost or a call was
       killed in transit; nothing is lost, because the server keeps its own
       copy of the turn.
 
     Returns the rendered transcript FLAT (``final_response``, ``steps``,
-    ``full_markdown``, ``context_stats``, ...) exactly as ``nymeria_chat``
+    ``full_markdown``, ``context_stats``, ...) exactly as ``chat``
     does, plus ``status`` ("done" or "timeout"), ``thread_id`` and a fresh
     ``resume`` token when the turn is still running. On timeout the transcript
     is a PARTIAL and the turn keeps running: nothing is cancelled by giving up
@@ -1006,13 +1209,15 @@ async def nymeria_chat_collect(
     "concise" (thinking and tool names/status, no payloads), or "chat" (final
     response only).
 
-    ``events`` is the RAW SSE list and stays on by default. It is not
+    ``include_events=True`` adds ``events``, the RAW SSE list. It is not
     redundant with the transcript: queue and lifecycle events
     (``prompt_queued``, ``turn_halted``, ``prompt_injected``,
-    ``prompt_absorbed``) have no transcript representation, and the
-    sub-turn-queue regression specs assert on them. Pass
-    ``include_events=False`` when you only want something readable and would
-    rather not spend the context.
+    ``prompt_absorbed``) have no transcript representation, so a caller
+    testing queue behaviour needs them. It is off by default because it
+    repeats the whole turn in a second, larger form.
+
+    ``timeout_seconds`` is 1 to 3600. ``user_id``: leave unset (a resume
+    token already carries the identity the turn was started with).
     """
     try:
         normalize_transcript_verbosity(verbosity)
@@ -1022,20 +1227,28 @@ async def nymeria_chat_collect(
         # Same bounds as an ask's wait: collect is the tool you reach for when
         # the turn is long, so it is the likelier place to outlive the client.
         budget = _resolve_chat_wait_seconds(int(timeout_seconds))
-    except ValueError as exc:
-        return {"error": str(exc)}
+    except (TypeError, ValueError):
+        return {
+            "error": (
+                f"timeout_seconds must be a whole number between "
+                f"{_CHAT_WAIT_MIN_SECONDS} and {_CHAT_WAIT_MAX_SECONDS} "
+                f"(got {timeout_seconds!r}). To check a turn without waiting, "
+                "use turn_status; to keep waiting past the limit, collect "
+                "again with the fresh resume token."
+            )
+        }
 
-    # Either parameter may carry either spelling. A packed token handed to
-    # dispatch_id is the mistake a caller makes once and cannot diagnose (the
-    # id simply "is not found"), and _decode_resume already treats an
-    # unrecognised string as a bare id, so accepting both costs nothing.
+    # ``resume`` is normally the packed token, but a bare dispatch id (the
+    # ``dispatch_id`` field of a chat result) is accepted too: _decode_resume
+    # treats an unrecognised string as one, so the mistake a caller makes
+    # once resolves instead of reading as "not found".
     cursor = 0
     fallback_thread = thread_id
     replay_user = user_id
     replay_turn: Optional[str] = None
-    token = resume or dispatch_id
-    if token:
-        decoded = _decode_resume(token)
+    dispatch_id: Optional[str] = None
+    if resume:
+        decoded = _decode_resume(resume)
         dispatch_id = decoded["dispatch_id"]
         cursor = decoded["cursor"]
         fallback_thread = decoded["thread_id"] or thread_id
@@ -1044,8 +1257,7 @@ async def nymeria_chat_collect(
 
     ctx = _BACKGROUND_CHATS.get(dispatch_id) if dispatch_id else None
     # A dispatch id alone must not read another identity's turn out of this
-    # process's memory. Every chat now creates a dispatch, so the exposed set
-    # is no longer just explicit regression runs. A mismatch falls through to
+    # process's memory (every chat creates a dispatch). A mismatch falls through to
     # the server path, which the backend gates on thread access.
     if ctx is not None:
         caller = effective_act_as(replay_user) or replay_user
@@ -1054,11 +1266,19 @@ async def nymeria_chat_collect(
             ctx = None
     if ctx is None:
         if not fallback_thread:
+            if not resume:
+                return {
+                    "error": (
+                        "Say which turn: pass resume= (the token from chat or "
+                        "a previous chat_collect) or thread_id= (attaches to "
+                        "that thread's current or most recent turn)."
+                    )
+                }
             return {
                 "error": (
-                    f"dispatch_id {dispatch_id!r} not found (already evicted, "
-                    "expired, or never created), and no thread_id was given to "
-                    "recover from. Pass thread_id= to attach to that thread's "
+                    f"The turn named by resume={resume!r} was not found (already "
+                    "evicted, expired, or never created), and it names no thread "
+                    "to recover from. Pass thread_id= to attach to that thread's "
                     "most recent turn instead."
                 )
             }
@@ -1205,14 +1425,21 @@ async def _render_dispatch_transcript(
 
 
 @mcp.tool()
-async def nymeria_command(
+async def slash_command(
     command: str,
-    user_id: str = "default",
     thread_id: Optional[str] = None,
     surface: str = "api",
+    user_id: str = "default",
 ) -> Dict[str, Any]:
     """
     Run a slash command as a user would, returning the markdown a user sees.
+
+    This is how settings and management are reached: models and providers,
+    tools and skills, TODOs, triggers, memory, thread configuration and more
+    are all slash commands, and there is deliberately no separate tool per
+    setting. Run ``/help all`` first to see what exists and ``/help <command>``
+    for one command's arguments. Something no command covers is done by asking
+    a thread through ``chat``.
 
     Forwards the raw command line (leading slash optional) to the backend
     command dispatcher as a formless USER-actor caller: a missing required
@@ -1224,7 +1451,7 @@ async def nymeria_command(
 
     Commands that execute through the chat pipeline (/skill, /kit,
     /orchestrate, /compact, and others) are not run here: with a thread_id
-    the result carries a hint to send the same line via nymeria_chat, and
+    the result carries a hint to send the same line via chat, and
     without one the thread-required error comes back first, as on any
     frontend.
 
@@ -1235,6 +1462,9 @@ async def nymeria_command(
     callers are formless (only the Rich CLI renders forms today; the
     dispatcher inlines the active picker's option rows for everyone else).
     Unknown values return the backend's validation error.
+
+    user_id: leave unset; only an admin connection uses it, to act as another
+    account.
     """
     if not command or not command.strip():
         return {"error": "command is required"}
@@ -1261,64 +1491,36 @@ async def nymeria_command(
     ):
         result["hint"] = (
             "This command runs through the chat pipeline, not the command "
-            "dispatcher. Send the same line as a nymeria_chat message to "
-            "execute it."
+            "dispatcher. To execute it, send the same line as the message of "
+            "the chat tool, with the same thread_id."
         )
     return result
 
 
-@mcp.tool()
-async def nymeria_fire_trigger(
-    trigger_id: str,
-    payload: Optional[Dict[str, Any]] = None,
-    secret: Optional[str] = None,
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """
-    Fire a webhook trigger via ``POST /triggers/fire/{trigger_id}``.
-
-    The MCP authenticates as the service token and acts-as ``user_id``,
-    so ``secret`` is optional for in-cluster regression use. External
-    callers still need the per-trigger shared secret.
-
-    Returns ``{status, trigger_id, trigger_name, action_type}`` on success
-    (``status`` is ``"fired"``). A delivery that does not match the trigger's
-    conditions returns ``{status: "filtered", trigger_id, trigger_name,
-    detail}`` and fires nothing. Otherwise the backend's error body for HTTP 429 cooldown / 404 not-found /
-    403 invalid-secret.
-    """
-    if not trigger_id:
-        return {"error": "trigger_id is required"}
-    params: Dict[str, Any] = {"user_id": user_id}
-    if secret:
-        params["secret"] = secret
-    return await _json_call(
-        "POST",
-        f"/triggers/fire/{_enc(trigger_id)}",
-        user_id=user_id,
-        body=payload if payload is not None else {},
-        params=params,
-    )
-
-
 # =============================================================================
-# Thread Management
+# Threads (read)
 # =============================================================================
 
 
 @mcp.tool()
-async def nymeria_list_threads(
-    user_id: str = "default",
+async def list_threads(
     owned_only: bool = False,
+    user_id: str = "default",
 ) -> Dict[str, Any]:
     """
-    List threads visible to a user, including metadata.
+    List the account's threads with their metadata (id, title, platform, activity).
+
+    Every thread is listed, callable or not; ``list_callable_threads`` is the
+    narrower list of threads that accept requests.
 
     Set ``owned_only=True`` to skip the checkpoint/metadata/resource recovery
     enrichment and return only threads recorded as owned by ``user_id``.
     Recommended for cleanup workflows and automated tests: without it, admin
     users see every orphan checkpoint thread in the database (intended for
     operator inspection, but easy to mistake for user-owned threads).
+
+    ``user_id``: leave unset; only an admin connection uses it, to act as
+    another account.
     """
     params: Dict[str, Any] = {}
     if owned_only:
@@ -1327,42 +1529,34 @@ async def nymeria_list_threads(
 
 
 @mcp.tool()
-async def nymeria_claim_thread(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Claim ownership of a locally-created thread id for a user."""
-    return await _json_call("POST", f"/threads/{_enc(thread_id)}/claim", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_update_thread_metadata(
+async def thread_history(
     thread_id: str,
-    user_id: str = "default",
-    title: Optional[str] = None,
-    pinned: Optional[bool] = None,
-) -> Dict[str, Any]:
-    """Update a thread title and/or pinned state."""
-    body = _clean({"title": title, "pinned": pinned})
-    if not body:
-        return {"error": "Provide title and/or pinned"}
-    return await _json_call("PATCH", f"/threads/{_enc(thread_id)}/metadata", user_id=user_id, body=body)
-
-
-@mcp.tool()
-async def nymeria_get_thread_history(
-    thread_id: str,
-    user_id: str = "default",
-    include_internal: bool = False,
     limit: Optional[int] = None,
-    include_markdown: bool = True,
     verbosity: str = "verbose",
+    include_internal: bool = False,
+    include_markdown: bool = True,
+    user_id: str = "default",
 ) -> Dict[str, Any]:
     """
-    Get thread history, optionally adding assistant markdown/final text.
+    Read a thread's persisted conversation, newest messages last.
+
+    This is the durable record: use it for a finished turn's outcome, and
+    whenever ``chat_collect`` reports that a turn's live buffer has expired or
+    has a gap. ``limit`` keeps only the most recent N messages (1 to 200).
+    ``include_internal`` adds harness-injected messages (memory seeds, system
+    notices) that a user does not normally see.
 
     verbosity:
     - verbose: current full history with tool args/results/artifacts.
     - concise: redacted assistant steps with thinking/response text and tool
       names/status only.
     - chat: smallest conversational history with message text only.
+
+    ``include_markdown`` (default true) adds ``full_markdown``, each
+    assistant message's steps rendered as one markdown text, beside the
+    structured steps; pass false for a smaller payload.
+    ``user_id``: leave unset; only an admin connection uses it, to act as
+    another account.
     """
     try:
         mode = normalize_transcript_verbosity(verbosity)
@@ -1395,591 +1589,6 @@ async def nymeria_get_thread_history(
     ]
     result["verbosity"] = mode
     return result
-
-
-@mcp.tool()
-async def nymeria_thread_history(
-    thread_id: str,
-    user_id: str = "default",
-    limit: int = 20,
-    include_internal: bool = False,
-    verbosity: str = "verbose",
-) -> Dict[str, Any]:
-    """Backward-compatible alias for nymeria_get_thread_history."""
-    return await nymeria_get_thread_history(
-        thread_id=thread_id,
-        user_id=user_id,
-        include_internal=include_internal,
-        limit=limit,
-        include_markdown=True,
-        verbosity=verbosity,
-    )
-
-
-@mcp.tool()
-async def nymeria_get_thread_context(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Get context-window statistics for a thread."""
-    return await _json_call("GET", f"/threads/{_enc(thread_id)}/context", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_clear_thread(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Clear conversation history while preserving thread config and notepad."""
-    return await _json_call("POST", f"/threads/{_enc(thread_id)}/clear", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_delete_thread(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Fully delete a thread and its associated resources."""
-    return await _json_call("DELETE", f"/threads/{_enc(thread_id)}", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_stop_thread(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Request cancellation for the currently-running operation on a thread."""
-    return await _json_call("POST", f"/threads/{_enc(thread_id)}/stop", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_compact_thread(
-    thread_id: str, user_id: str = "default", priority: Optional[str] = None
-) -> Dict[str, Any]:
-    """Manually compact a thread's conversation context.
-
-    Optional ``priority`` is a free-text focus instruction that steers what the
-    summary emphasizes (it never drops other required content).
-    """
-    params = {"priority": priority} if priority else None
-    return await _json_call(
-        "POST", f"/threads/{_enc(thread_id)}/compact", user_id=user_id, params=params
-    )
-
-
-@mcp.tool()
-async def nymeria_prune_thread(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Deterministically compress tool returns in a thread (no LLM).
-
-    Rewrites each ToolMessage in the thread's active state to a short
-    placeholder marker, leaving the agent's reasoning trail intact. Re-invoking
-    a tool fetches the real result. Idempotent.
-    """
-    return await _json_call("POST", f"/threads/{_enc(thread_id)}/prune", user_id=user_id)
-
-
-# =============================================================================
-# Thread Configuration
-# =============================================================================
-
-
-@mcp.tool()
-async def nymeria_get_thread_config(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Get per-thread config: instructions, tools, skills, LLM overrides, and delivery settings."""
-    return await _json_call("GET", f"/threads/{_enc(thread_id)}/config", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_update_thread_config(
-    thread_id: str,
-    updates: Dict[str, Any],
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """
-    Patch per-thread config.
-
-    Pass backend-shaped fields such as instructions, enabled_tools,
-    disabled_tools, llm_config, system_prompt, callable, enabled_skills,
-    inject_todos_in_prompt, and clear_* flags.
-    """
-    if not updates:
-        return {"error": "updates is required"}
-    return await _json_call("PATCH", f"/threads/{_enc(thread_id)}/config", user_id=user_id, body=updates)
-
-
-@mcp.tool()
-async def nymeria_reset_thread_config(thread_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Delete per-thread config and return the thread to global defaults."""
-    return await _json_call("DELETE", f"/threads/{_enc(thread_id)}/config", user_id=user_id)
-
-
-# =============================================================================
-# Global Settings
-# =============================================================================
-
-
-@mcp.tool()
-async def nymeria_get_settings() -> Dict[str, Any]:
-    """Get global backend settings."""
-    return await _json_call("GET", "/settings")
-
-
-@mcp.tool()
-async def nymeria_update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Patch global backend settings.
-
-    This is admin/global scope and uses the MCP service token directly.
-    """
-    if not updates:
-        return {"error": "updates is required"}
-    return await _json_call("PATCH", "/settings", body=updates)
-
-
-@mcp.tool()
-async def nymeria_get_llm_runtime() -> Dict[str, Any]:
-    """Get runtime LLM diagnostics for the effective global model/provider."""
-    return await _json_call("GET", "/settings/llm/runtime")
-
-
-# =============================================================================
-# TODOs
-# =============================================================================
-
-
-@mcp.tool()
-async def nymeria_todo_list(
-    user_id: str = "default",
-    status: Optional[str] = None,
-    thread_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """List TODOs for a user, optionally filtered by status and thread."""
-    return await _json_call(
-        "GET",
-        "/todos",
-        user_id=user_id,
-        params={"filter_status": status, "thread_id": thread_id},
-    )
-
-
-@mcp.tool()
-async def nymeria_todo_add(
-    task: str,
-    user_id: str = "default",
-    notes: Optional[str] = None,
-    scheduled_for: Optional[str] = None,
-    recurrence: Optional[str] = None,
-    thread_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Create a TODO, optionally scheduled/recurring and bound to a thread."""
-    if not task:
-        return {"error": "task is required"}
-    body = _clean(
-        {
-            "task": task,
-            "notes": notes,
-            "scheduled_for": scheduled_for,
-            "recurrence": recurrence,
-            "thread_id": thread_id,
-        }
-    )
-    return await _json_call("POST", "/todos", user_id=user_id, body=body)
-
-
-@mcp.tool()
-async def nymeria_todo_update(
-    todo_id: str,
-    user_id: str = "default",
-    task: Optional[str] = None,
-    status: Optional[str] = None,
-    notes: Optional[str] = None,
-    scheduled_for: Optional[str] = None,
-    recurrence: Optional[str] = None,
-    thread_id: Optional[str] = None,
-    clear_schedule: bool = False,
-    clear_recurrence: bool = False,
-) -> Dict[str, Any]:
-    """Patch TODO fields.
-
-    On a recurring TODO, ``scheduled_for`` alone moves only the next wake (a
-    snooze); ``scheduled_for`` with ``recurrence`` moves the series' set time
-    (``recurrence_anchor`` in the response). A ``status`` of ``done`` re-arms
-    the series on its set time and ignores a ``scheduled_for`` sent with it.
-    """
-    body = _clean(
-        {
-            "task": task,
-            "status": status,
-            "notes": notes,
-            "scheduled_for": scheduled_for,
-            "recurrence": recurrence,
-            "thread_id": thread_id,
-            "clear_schedule": clear_schedule,
-            "clear_recurrence": clear_recurrence,
-        }
-    )
-    return await _json_call("PATCH", f"/todos/{_enc(todo_id)}", user_id=user_id, body=body)
-
-
-@mcp.tool()
-async def nymeria_todo_complete(todo_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Mark a TODO complete."""
-    return await _json_call("POST", f"/todos/{_enc(todo_id)}/complete", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_todo_delete(todo_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Delete a TODO permanently."""
-    return await _json_call("DELETE", f"/todos/{_enc(todo_id)}", user_id=user_id)
-
-
-# =============================================================================
-# Triggers
-# =============================================================================
-
-
-@mcp.tool()
-async def nymeria_list_trigger_sources(user_id: str = "default") -> Dict[str, Any]:
-    """List available trigger source plugins and their schemas."""
-    return await _json_call("GET", "/triggers/sources/list", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_list_triggers(
-    user_id: str = "default",
-    enabled_only: bool = False,
-    thread_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """List triggers for a user."""
-    result = await _json_call(
-        "GET",
-        "/triggers",
-        user_id=user_id,
-        params={"enabled_only": str(enabled_only).lower(), "thread_id": thread_id},
-    )
-    return _collection_result(
-        "triggers",
-        result,
-        enabled_only=enabled_only,
-        thread_id=thread_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_create_trigger(
-    name: str,
-    source_type: str,
-    action_type: str,
-    user_id: str = "default",
-    source_config: Optional[Dict[str, Any]] = None,
-    action_config: Optional[Dict[str, Any]] = None,
-    conditions: Optional[List[Dict[str, Any]]] = None,
-    cooldown_seconds: int = 0,
-    enabled: bool = True,
-    thread_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Create a trigger."""
-    body = {
-        "name": name,
-        "source_type": source_type,
-        "source_config": source_config or {},
-        "action_type": action_type,
-        "action_config": action_config or {},
-        "conditions": conditions or [],
-        "cooldown_seconds": cooldown_seconds,
-        "enabled": enabled,
-        "thread_id": thread_id,
-    }
-    return await _json_call("POST", "/triggers", user_id=user_id, body=_clean(body))
-
-
-@mcp.tool()
-async def nymeria_update_trigger(
-    trigger_id: str,
-    updates: Dict[str, Any],
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Patch a trigger. Pass backend-shaped trigger fields in updates."""
-    if not updates:
-        return {"error": "updates is required"}
-    return await _json_call("PATCH", f"/triggers/{_enc(trigger_id)}", user_id=user_id, body=updates)
-
-
-@mcp.tool()
-async def nymeria_delete_trigger(trigger_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Delete a trigger."""
-    return await _json_call("DELETE", f"/triggers/{_enc(trigger_id)}", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_test_trigger(trigger_id: str, user_id: str = "default") -> Dict[str, Any]:
-    """Dry-run a trigger against sample source data without firing it."""
-    return await _json_call("POST", f"/triggers/{_enc(trigger_id)}/test", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_get_trigger_executions(
-    trigger_id: str,
-    user_id: str = "default",
-    limit: int = 50,
-) -> Dict[str, Any]:
-    """Get execution history for a trigger."""
-    result = await _json_call(
-        "GET",
-        f"/triggers/{_enc(trigger_id)}/executions",
-        user_id=user_id,
-        params={"limit": max(1, min(200, int(limit)))},
-    )
-    return _collection_result("executions", result, trigger_id=trigger_id)
-
-
-@mcp.tool()
-async def nymeria_get_recent_trigger_executions(user_id: str = "default", limit: int = 50) -> Dict[str, Any]:
-    """Get recent trigger executions across all triggers."""
-    result = await _json_call(
-        "GET",
-        "/triggers/executions/recent",
-        user_id=user_id,
-        params={"limit": max(1, min(200, int(limit)))},
-    )
-    return _collection_result("executions", result)
-
-
-# =============================================================================
-# Profile / Memory / RAG
-# =============================================================================
-
-
-@mcp.tool()
-async def nymeria_profile_list(user_id: str = "default") -> Dict[str, Any]:
-    """List memories stored for a user."""
-    user_id = effective_act_as(user_id) or user_id
-    return await _json_call("GET", f"/users/{_enc(user_id)}/memories", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_profile_save(key: str, value: str, user_id: str = "default") -> Dict[str, Any]:
-    """Save or update a memory for a user."""
-    if not key or not value:
-        return {"error": "key and value are required"}
-    user_id = effective_act_as(user_id) or user_id
-    return await _json_call(
-        "POST",
-        f"/users/{_enc(user_id)}/memories",
-        user_id=user_id,
-        body={"key": key, "value": value},
-    )
-
-
-@mcp.tool()
-async def nymeria_profile_forget(key: str, user_id: str = "default") -> Dict[str, Any]:
-    """Remove a memory from a user profile."""
-    if not key:
-        return {"error": "key is required"}
-    user_id = effective_act_as(user_id) or user_id
-    return await _json_call("DELETE", f"/users/{_enc(user_id)}/memories/{_enc(key)}", user_id=user_id)
-
-
-@mcp.tool()
-async def nymeria_rag_search(query: str, max_results: int = 5, user_id: str = "default") -> Dict[str, Any]:
-    """Search the user's RAG index through the backend API."""
-    if not query:
-        return {"error": "query is required"}
-    user_id = effective_act_as(user_id) or user_id
-    return await _json_call(
-        "GET",
-        f"/users/{_enc(user_id)}/rag/search",
-        user_id=user_id,
-        params={"q": query, "max_results": max(1, min(10, int(max_results)))},
-    )
-
-
-# =============================================================================
-# Notifications (destinations, profiles, preferences)
-# =============================================================================
-
-
-@mcp.tool()
-async def nymeria_notification_channel_types(user_id: str = "default") -> Dict[str, Any]:
-    """List the channel TYPES available for new notification destinations.
-
-    Use this when guiding the user through setup so you know which keys each
-    type expects (e.g. webhook needs ``url``; telegram needs ``chat_id``).
-    """
-    return await _json_call(
-        "GET", "/notifications/channel-types", user_id=user_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_destination_list(user_id: str = "default") -> Dict[str, Any]:
-    """List the user's notification destinations (telegram chat, email, webhook, push, etc.)."""
-    return await _json_call(
-        "GET", "/notifications/destinations", user_id=user_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_destination_add(
-    name: str,
-    type: str,
-    config: Optional[Dict[str, Any]] = None,
-    secret_fields: Optional[Dict[str, str]] = None,
-    enabled: bool = True,
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Create a notification destination.
-
-    ``config`` carries non-secret keys (chat_id, webhook URL, email
-    recipient). ``secret_fields`` carries secrets (bearer tokens, etc.).
-    Call ``nymeria_notification_channel_types`` first to see which keys the
-    chosen ``type`` expects.
-    """
-    if not name or not type:
-        return {"error": "name and type are required"}
-    body: Dict[str, Any] = {
-        "name": name,
-        "type": type,
-        "config": config or {},
-        "secret_fields": secret_fields or {},
-        "enabled": bool(enabled),
-    }
-    return await _json_call(
-        "POST", "/notifications/destinations", user_id=user_id, body=body,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_destination_update(
-    dest_id: str,
-    name: Optional[str] = None,
-    config: Optional[Dict[str, Any]] = None,
-    secret_fields: Optional[Dict[str, Optional[str]]] = None,
-    enabled: Optional[bool] = None,
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Patch a notification destination. ``secret_fields`` values of null
-    delete the field; strings replace it. Omit keys to leave them unchanged.
-    """
-    if not dest_id:
-        return {"error": "dest_id is required"}
-    body: Dict[str, Any] = {}
-    if name is not None:
-        body["name"] = name
-    if config is not None:
-        body["config"] = config
-    if secret_fields is not None:
-        body["secret_fields"] = secret_fields
-    if enabled is not None:
-        body["enabled"] = bool(enabled)
-    return await _json_call(
-        "PATCH",
-        f"/notifications/destinations/{_enc(dest_id)}",
-        user_id=user_id,
-        body=body,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_destination_delete(
-    dest_id: str, user_id: str = "default",
-) -> Dict[str, Any]:
-    """Delete a notification destination. Also removes it from every profile."""
-    if not dest_id:
-        return {"error": "dest_id is required"}
-    return await _json_call(
-        "DELETE", f"/notifications/destinations/{_enc(dest_id)}", user_id=user_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_destination_test(
-    dest_id: str,
-    message: str = "Test notification from Nymeria",
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Send a test message to a single destination. Does NOT write to the
-    in-app feed -- the result is returned in the response."""
-    if not dest_id:
-        return {"error": "dest_id is required"}
-    return await _json_call(
-        "POST",
-        f"/notifications/destinations/{_enc(dest_id)}/test",
-        user_id=user_id,
-        body={"message": message},
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_profile_list(user_id: str = "default") -> Dict[str, Any]:
-    """List the user's notification profiles (bundles of destinations)."""
-    return await _json_call(
-        "GET", "/notifications/profiles", user_id=user_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_profile_add(
-    name: str,
-    destination_names: Optional[List[str]] = None,
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Create a notification profile referencing zero or more destinations
-    by their user-facing names."""
-    if not name:
-        return {"error": "name is required"}
-    return await _json_call(
-        "POST",
-        "/notifications/profiles",
-        user_id=user_id,
-        body={"name": name, "destination_names": list(destination_names or [])},
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_profile_update(
-    profile_id: str,
-    name: Optional[str] = None,
-    destination_names: Optional[List[str]] = None,
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Patch a notification profile (rename it, or replace its destination list)."""
-    if not profile_id:
-        return {"error": "profile_id is required"}
-    body: Dict[str, Any] = {}
-    if name is not None:
-        body["name"] = name
-    if destination_names is not None:
-        body["destination_names"] = list(destination_names)
-    return await _json_call(
-        "PATCH",
-        f"/notifications/profiles/{_enc(profile_id)}",
-        user_id=user_id,
-        body=body,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_profile_delete(
-    profile_id: str, user_id: str = "default",
-) -> Dict[str, Any]:
-    """Delete a notification profile."""
-    if not profile_id:
-        return {"error": "profile_id is required"}
-    return await _json_call(
-        "DELETE", f"/notifications/profiles/{_enc(profile_id)}", user_id=user_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_preferences_get(user_id: str = "default") -> Dict[str, Any]:
-    """Get the user-level notification preferences (default profile name, etc.)."""
-    return await _json_call(
-        "GET", "/notifications/preferences", user_id=user_id,
-    )
-
-
-@mcp.tool()
-async def nymeria_notification_preferences_set(
-    default_profile: Optional[str] = None,
-    user_id: str = "default",
-) -> Dict[str, Any]:
-    """Update user-level notification preferences. Omit a field to leave it
-    unchanged."""
-    body: Dict[str, Any] = {}
-    if default_profile is not None:
-        body["default_profile"] = default_profile
-    return await _json_call(
-        "PATCH", "/notifications/preferences", user_id=user_id, body=body,
-    )
 
 
 # =============================================================================

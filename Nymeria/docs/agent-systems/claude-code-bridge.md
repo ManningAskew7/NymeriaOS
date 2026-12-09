@@ -231,9 +231,9 @@ Every prompt the bridge sends (tool and `/code` alike) is prefixed with a
 id, the bridge job id and, when resuming, the session id. It tells Claude
 Code that its end-turn messages reach that thread automatically (tagged, so
 it need not repeat them) and how to message the thread itself mid-task:
-the Nymeria MCP tool `nymeria_chat` with that `thread_id` when the MCP
-server is available to it, else `POST /threads/{id}/chat` on the API with a
-bearer token, opening the message with `[Claude Code job <id>]` so the thread
+the Nymeria MCP tool `chat` with that `thread_id` when the MCP server is
+available to it, else `POST /chat` on the API with a bearer token and the
+thread id in the JSON body, opening the message with `[Claude Code job <id>]` so the thread
 knows who is talking. The user's raw prompt follows the block unchanged; a
 run with no thread context (direct CLI, tests) goes out bare.
 
@@ -408,7 +408,7 @@ an admin-only slash command that dispatches the prompt to the same host runner
 (or local `claude -p`) with NO model in the loop. It exists for repair: when the
 Nymeria agent itself is broken (every turn errors, the provider is down, a
 self-modification went wrong), the owner can still message Claude Code from
-Telegram, the desktop, the CLI, or the MCP `nymeria_command` surface and have it
+Telegram, the desktop, the CLI, or the MCP `slash_command` tool and have it
 fix Nymeria on the host.
 
 ```text

@@ -13,7 +13,6 @@ from nymeria.mcp_backend_client import (
     transcript_from_events,
     project_history_message_for_verbosity,
 )
-from nymeria.mcp_server import _collection_result
 
 
 def test_chat_transcript_preserves_thinking_preamble_tool_result_and_final_response():
@@ -307,18 +306,6 @@ def test_backend_client_headers_include_service_token_and_act_as():
     assert headers["X-Nymeria-Client-Id"] == "nymeria-mcp"
 
 
-def test_collection_result_wraps_empty_and_non_empty_lists():
-    assert _collection_result("triggers", [], thread_id="thread-1") == {
-        "triggers": [],
-        "total": 0,
-        "thread_id": "thread-1",
-    }
-
-    result = _collection_result("executions", [{"id": "exec-1"}])
-
-    assert result == {"executions": [{"id": "exec-1"}], "total": 1}
-
-
 def test_get_client_falls_back_to_minted_token_file(tmp_path, monkeypatch):
     """In the full Docker stack the mcp container shares ``nymeria_data`` with
     the api and starts after it is healthy, so ``_get_client`` resolves the
@@ -344,7 +331,7 @@ def test_get_client_falls_back_to_minted_token_file(tmp_path, monkeypatch):
     assert client.service_token == "nym_minted"
 
 
-# -- nymeria_command --------------------------------------------------------
+# -- slash_command --------------------------------------------------------
 
 
 class _RecordingBackend:
@@ -371,7 +358,7 @@ def _run_command_tool(monkeypatch, response, **kwargs):
 
     backend = _RecordingBackend(response)
     monkeypatch.setattr(mcp_server, "_get_client", lambda: backend)
-    result = asyncio.run(mcp_server.nymeria_command(**kwargs))
+    result = asyncio.run(mcp_server.slash_command(**kwargs))
     return backend, result
 
 
@@ -436,7 +423,7 @@ def test_nymeria_command_surface_and_act_as_reach_the_wire(monkeypatch):
 
 def test_nymeria_command_chat_stream_result_gains_chat_hint(monkeypatch):
     """chat_stream commands are detected structurally (data.execution_kind),
-    and the hint routes the caller to nymeria_chat."""
+    and the hint routes the caller to chat."""
     backend, result = _run_command_tool(
         monkeypatch,
         {
@@ -454,7 +441,8 @@ def test_nymeria_command_chat_stream_result_gains_chat_hint(monkeypatch):
     # The backend only emits execution_kind data past the requires-thread
     # gate, so the emulated request must carry the thread.
     assert backend.calls[0]["json_body"]["thread_id"] == "thread-7"
-    assert "nymeria_chat" in result["hint"]
+    # Names the tool to use (the words "chat pipeline" alone would not).
+    assert "the message of the chat tool, with the same thread_id" in result["hint"]
     # The backend's own markdown stays intact alongside the hint.
     assert result["markdown"] == "`/orchestrate` is handled outside the command service."
 
@@ -513,15 +501,15 @@ def test_nymeria_command_docstring_lists_every_command_surface():
     from typing import get_args
 
     from nymeria.api.schemas.commands import CommandSurface
-    from nymeria.mcp_server import nymeria_command
+    from nymeria.mcp_server import slash_command
 
-    doc = nymeria_command.__doc__ or ""
+    doc = slash_command.__doc__ or ""
     missing = [s for s in get_args(CommandSurface) if s not in doc]
     assert missing == []
 
 
 def _projected(transcript, mode):
-    """Mirror the shipped nymeria_chat path: as_dict(verbose) then the
+    """Mirror the shipped chat path: as_dict(verbose) then the
     per-mode projection (the renderer's tail). Testing as_dict
     alone previously passed while the shipped path recomputed the fields."""
     from nymeria.mcp_backend_client import project_chat_payload_for_verbosity
@@ -760,7 +748,7 @@ def _chat(monkeypatch, client, **kwargs):
 
     monkeypatch.setattr(mcp_server, "_get_client", lambda: client)
     monkeypatch.setattr(mcp_server, "effective_act_as", lambda uid: uid)
-    return asyncio.run(mcp_server.nymeria_chat(**kwargs))
+    return asyncio.run(mcp_server.chat(**kwargs))
 
 
 def test_ask_that_outlives_its_budget_returns_a_partial_and_a_resume_token(monkeypatch):
@@ -772,7 +760,7 @@ def test_ask_that_outlives_its_budget_returns_a_partial_and_a_resume_token(monke
     async def _run():
         monkeypatch.setattr(mcp_server, "_get_client", lambda: client)
         monkeypatch.setattr(mcp_server, "effective_act_as", lambda uid: uid)
-        running = await mcp_server.nymeria_chat(
+        running = await mcp_server.chat(
             message="drive the browser",
             thread_id="thread-slow",
             wait_seconds=1,
@@ -780,8 +768,8 @@ def test_ask_that_outlives_its_budget_returns_a_partial_and_a_resume_token(monke
         # The turn is still live: releasing it must still complete normally,
         # and the resume token must reach the same turn rather than a new one.
         client.release.set()
-        finished = await mcp_server.nymeria_chat_collect(
-            dispatch_id=running["resume"], timeout_seconds=5
+        finished = await mcp_server.chat_collect(
+            resume=running["resume"], timeout_seconds=5
         )
         return running, finished
 
@@ -812,6 +800,26 @@ def test_ask_within_budget_returns_done_with_the_flat_transcript(monkeypatch):
     assert result["thread_id"] == "thread-9"
     assert "resume" not in result
     assert "running" not in result
+
+
+def test_the_raw_event_list_is_returned_only_when_asked_for(monkeypatch):
+    """It repeats the whole turn in a second, larger form, so a caller opts in."""
+    default = _chat(
+        monkeypatch, _CountingHistoryClient(), message="m", thread_id="thread-9", wait_seconds=5
+    )
+    asked = _chat(
+        monkeypatch,
+        _CountingHistoryClient(),
+        message="m",
+        thread_id="thread-9",
+        wait_seconds=5,
+        include_events=True,
+    )
+
+    assert "events" not in default and default["final_response"] == "Shot taken."
+    kinds = [event["type"] for event in asked["events"]]
+    assert kinds[:2] == ["thinking", "tool_call"] and kinds[-1] == "done"
+    assert asked["final_response"] == default["final_response"]
 
 
 def test_handoff_returns_a_receipt_without_waiting(monkeypatch):
@@ -934,7 +942,7 @@ def _collect(monkeypatch, client, **kwargs):
 
     monkeypatch.setattr(mcp_server, "_get_client", lambda: client)
     monkeypatch.setattr(mcp_server, "effective_act_as", lambda uid: uid)
-    return asyncio.run(mcp_server.nymeria_chat_collect(**kwargs))
+    return asyncio.run(mcp_server.chat_collect(**kwargs))
 
 
 def test_resume_token_round_trips_thread_and_cursor():
@@ -995,7 +1003,7 @@ def test_expired_buffer_says_so_and_points_at_history(monkeypatch):
     client = _ReplayClient(raises=NymeriaAPIError(404, "turn_not_found"))
     result = _collect(monkeypatch, client, thread_id="thread-r", timeout_seconds=5)
 
-    assert "nymeria_get_thread_history" in result["error"]
+    assert "thread_history" in result["error"]
     assert "expired" in result["error"]
 
 
@@ -1013,11 +1021,18 @@ def test_replay_gap_is_reported_rather_than_passed_off_as_complete(monkeypatch):
 
 def test_no_dispatch_and_no_thread_explains_how_to_recover(monkeypatch):
     result = _collect(
-        monkeypatch, _ReplayClient(), dispatch_id="nope", timeout_seconds=5
+        monkeypatch, _ReplayClient(), resume="nope", timeout_seconds=5
     )
 
     assert "not found" in result["error"]
     assert "thread_id=" in result["error"]
+
+
+def test_a_collect_that_names_no_turn_says_what_to_pass(monkeypatch):
+    result = _collect(monkeypatch, _ReplayClient(), timeout_seconds=5)
+
+    assert "resume=" in result["error"] and "thread_id=" in result["error"]
+    assert "not found" not in result["error"]  # nothing was looked up
 
 
 def test_resuming_returns_only_new_work_but_the_whole_answer(monkeypatch):
@@ -1029,11 +1044,11 @@ def test_resuming_returns_only_new_work_but_the_whole_answer(monkeypatch):
     async def _run():
         monkeypatch.setattr(mcp_server, "_get_client", lambda: client)
         monkeypatch.setattr(mcp_server, "effective_act_as", lambda uid: uid)
-        first = await mcp_server.nymeria_chat(
+        first = await mcp_server.chat(
             message="drive", thread_id="thread-slow", wait_seconds=1
         )
         client.release.set()
-        second = await mcp_server.nymeria_chat_collect(
+        second = await mcp_server.chat_collect(
             resume=first["resume"], timeout_seconds=5
         )
         return first, second
@@ -1332,7 +1347,7 @@ def test_a_sliced_collect_does_not_get_the_whole_turn_via_the_overlay(monkeypatc
         token = mcp_server._encode_resume(
             ctx["dispatch_id"], "thread-9", 1, "default"
         )
-        return await mcp_server.nymeria_chat_collect(resume=token, timeout_seconds=5)
+        return await mcp_server.chat_collect(resume=token, timeout_seconds=5)
 
     result = asyncio.run(_run())
 
@@ -1387,8 +1402,8 @@ def test_a_dispatch_is_not_readable_by_another_identity(monkeypatch):
             message="alice's prompt", thread_id="alice-thread", user_id="alice"
         )
         await mcp_server._await_dispatch(ctx, 5)
-        return await mcp_server.nymeria_chat_collect(
-            dispatch_id=ctx["dispatch_id"], user_id="bob", timeout_seconds=1
+        return await mcp_server.chat_collect(
+            resume=ctx["dispatch_id"], user_id="bob", timeout_seconds=1
         )
 
     result = asyncio.run(_run())
@@ -1434,7 +1449,7 @@ def test_an_over_long_turn_stops_retaining_and_says_so(monkeypatch):
 
     assert len(result["events"]) <= 3
     assert "[Truncated]" in result["truncated"]
-    assert "nymeria_get_thread_history" in result["truncated"]
+    assert "thread_history" in result["truncated"]
 
 
 # ---------------------------------------------------------------------------
@@ -1454,7 +1469,7 @@ def test_the_handoff_receipt_names_the_thread_and_how_to_collect(monkeypatch):
     )
 
     assert "thread-slow" in result["handoff"]
-    assert "nymeria_chat_collect" in result["handoff"]
+    assert "chat_collect" in result["handoff"]
     assert result["thread_id"] == "thread-slow"
 
 
@@ -1490,8 +1505,8 @@ def test_turn_status_asks_per_thread_when_given_one(monkeypatch):
         return {"processing": True, "turn": {"state": "live"}}
 
     monkeypatch.setattr(mcp_server, "_json_call", _fake)
-    scoped = asyncio.run(mcp_server.nymeria_turn_status(thread_id="thread-q"))
-    asyncio.run(mcp_server.nymeria_turn_status())
+    scoped = asyncio.run(mcp_server.turn_status(thread_id="thread-q"))
+    asyncio.run(mcp_server.turn_status())
 
     assert scoped["turn"]["state"] == "live"
     assert seen == ["/threads/thread-q/status", "/status/turns"]
@@ -1529,21 +1544,23 @@ def test_every_chat_tool_description_names_its_situation_and_the_alternative():
     one did not describe itself. Keep each description self-locating."""
     import nymeria.mcp_server as mcp_server
 
-    chat = mcp_server.nymeria_chat.__doc__ or ""
+    chat = mcp_server.chat.__doc__ or ""
     assert 'mode="ask"' in chat or "ask (default)" in chat
     assert "handoff" in chat
     assert "wait_seconds" in chat
     assert "transport timeout" in chat
+    # The other way to reach a thread, and when it is the better one.
+    assert "prompt_callable_thread" in chat
 
-    background = mcp_server.nymeria_chat_background.__doc__ or ""
-    assert "REGRESSION-TEST INSTRUMENT" in background
-    assert "nymeria_chat" in background
-
-    collect = mcp_server.nymeria_chat_collect.__doc__ or ""
-    for handle in ("resume", "dispatch_id", "thread_id"):
+    collect = mcp_server.chat_collect.__doc__ or ""
+    for handle in ("resume", "thread_id"):
         assert handle in collect
 
-    status = mcp_server.nymeria_turn_status.__doc__ or ""
+    request = mcp_server.prompt_callable_thread.__doc__ or ""
+    assert "wait_for_reply" in request and "NOTHING IS PUSHED" in request
+    assert "chat" in request  # names the alternative back
+
+    status = mcp_server.turn_status.__doc__ or ""
     assert "thread_id" in status and "admin" in status
 
 
@@ -1643,7 +1660,7 @@ def test_a_running_turns_token_carries_the_turn_id_off_the_wire(monkeypatch):
     async def _run():
         monkeypatch.setattr(mcp_server, "_get_client", lambda: client)
         monkeypatch.setattr(mcp_server, "effective_act_as", lambda uid: uid)
-        running = await mcp_server.nymeria_chat(
+        running = await mcp_server.chat(
             message="go", thread_id="thread-t", wait_seconds=1
         )
         client.release.set()
@@ -1775,13 +1792,13 @@ def test_collect_docstring_teaches_the_polling_shape():
     the ones progress notifications never reach."""
     import nymeria.mcp_server as mcp_server
 
-    collect = " ".join((mcp_server.nymeria_chat_collect.__doc__ or "").split())
+    collect = " ".join((mcp_server.chat_collect.__doc__ or "").split())
     assert "POLLING IS THE EXPECTED SHAPE" in collect
     assert "resume" in collect
     assert "idle ceiling" in collect or "idle timeout" in collect
-    chat = " ".join((mcp_server.nymeria_chat.__doc__ or "").split())
+    chat = " ".join((mcp_server.chat.__doc__ or "").split())
     assert "progressToken" in chat
-    assert "nymeria_chat_collect" in chat
+    assert "chat_collect" in chat
 
 
 def test_tool_step_status_reflects_an_error_result_rather_than_always_success():

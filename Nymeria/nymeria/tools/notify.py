@@ -115,17 +115,17 @@ def _format_result(result, profile_name: str) -> str:
     if result.errors:
         err = "; ".join(f"{k}: {v}" for k, v in result.errors.items())
         return f"[Error]: profile '{profile_name}' delivered nothing - {err}"
-    # There is no slash command or agent tool that adds a destination: the
-    # user does it in the desktop app (Settings, Notifications tab), over
-    # REST (POST /notifications/destinations, then a profile listing it), or
-    # from an MCP client (nymeria_notification_destination_add).
+    # There is no slash command, agent tool or MCP tool that adds a
+    # destination: the user does it in the desktop app (Settings,
+    # Notifications tab) or over REST (api/routers/notifications_config.py:
+    # POST /notifications/destinations, then a profile listing it).
     return (
         f"[Logged]: notification recorded in the in-app feed only; profile "
         f"'{profile_name}' has no destinations configured, so nothing left "
         "the app. The user can add one in the desktop app (Settings, "
-        "Notifications tab), over REST (POST /notifications/destinations, "
-        "then add it to a profile), or from an MCP client "
-        "(nymeria_notification_destination_add)."
+        "Notifications tab) or over REST (POST /notifications/destinations, "
+        "then list it in a profile: POST /notifications/profiles, or PATCH "
+        "/notifications/profiles/{id})."
     )
 
 

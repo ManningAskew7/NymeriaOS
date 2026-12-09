@@ -214,13 +214,14 @@ def signed_endpoint_url(
     configuration is safe by fiat": it is that here the provenance is free, so
     the control can apply exactly where the risk is. ``S3_ENDPOINT_URL=
     http://minio:9000`` is an ordinary compose deployment, and refusing it would
-    cost real capability for very little. The qualifier matters: no native tool
+    cost real capability for very little. The qualifier matters: only an admin
     writes settings, but ``s3_endpoint_url`` IS in the ``PATCH /settings`` schema
-    and ``nymeria_update_settings`` exposes that route over MCP, so on a
-    deployment where an ADMIN's thread mounts Nymeria's own MCP server the value
-    is reachable. That is the same line the workflow gate draws (an admin's own
-    agent is not the threat the gate is for), and it is recorded in SECURITY.md
-    rather than papered over. The 264 ``base_url()`` sites have no such choice
+    and the admin-only ``/settings set`` command writes it with the acting
+    user's authority, so the value is reachable from an admin's own thread (its
+    ``slash_command`` tool) and from an MCP client holding an admin's token (the
+    MCP server's ``slash_command`` tool). That is the same line the workflow
+    gate draws (an admin's own agent is not the threat the gate is for), and it
+    is recorded in SECURITY.md rather than papered over. The 264 ``base_url()`` sites have no such choice
     either way: they cannot tell which leg produced the address, so they screen
     the concrete target unconditionally.
     """

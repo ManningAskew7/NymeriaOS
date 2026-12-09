@@ -963,7 +963,7 @@ def frame_prompt(
     Tells Claude Code which Nymeria thread dispatched it, how its end-turn
     messages get back there (automatically, tagged with the job id and its
     session id), and how to message that thread itself mid-task (the Nymeria
-    MCP ``nymeria_chat`` tool, or the REST chat route), tagged so the thread
+    MCP ``chat`` tool, or the REST ``POST /chat`` route), tagged so the thread
     knows who is talking. Bracketed the way the completion prompts frame
     Claude Code's own output, and closed with a marker so the task text is
     unambiguous. No thread (direct CLI / tests): the prompt goes out bare.
@@ -979,10 +979,11 @@ def frame_prompt(
         f"automatically, tagged with job {job_id} and your session id, so you "
         "need not repeat it yourself.",
         "To message the thread mid-task (progress, a question, an early "
-        "result), send it a prompt: the Nymeria MCP tool `nymeria_chat` with "
+        "result), send it a prompt: the Nymeria MCP tool `chat` with "
         f'thread_id="{thread_id}" when that MCP server is available to you, '
-        f"else POST /threads/{thread_id}/chat on the Nymeria API with a bearer "
-        f'token. Start such a message with "[Claude Code job {job_id}]" so the '
+        "else POST /chat on the Nymeria API with a bearer token and the JSON "
+        f'body {{"message": "...", "thread_id": "{thread_id}"}}. '
+        f'Start such a message with "[Claude Code job {job_id}]" so the '
         "thread knows who is talking; it may reply by resuming your session.",
         BRIDGE_CONTEXT_CLOSE,
         "",

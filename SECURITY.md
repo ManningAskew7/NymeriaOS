@@ -614,13 +614,15 @@ mechanism for exactly this.
 
 An endpoint override the operator configured in settings rather than the vault
 is left alone, because `S3_ENDPOINT_URL=http://minio:9000` is an ordinary
-deployment and settings are a much narrower surface than the vault: no native
-tool writes them. Narrower is not sealed. `s3_endpoint_url` is in the
-`PATCH /settings` schema and `nymeria_update_settings` exposes that route over
-MCP, so on a deployment where an ADMIN's thread mounts Nymeria's own MCP server
-the value is reachable from a turn. That is the same line drawn everywhere else
-in this document: an admin's own agent holds what the admin holds, and a control
-that tried to stop it would be pretending otherwise. The exemption is also only
+deployment and settings are a much narrower surface than the vault: only an
+admin can write them. Narrower is not sealed. `s3_endpoint_url` is in the
+`PATCH /settings` schema, and the admin-only `/settings set` command writes the
+same keys with the acting user's authority, so the value is reachable from a
+turn wherever an admin's authority runs a command: an admin's own thread through
+its `slash_command` tool, or an MCP client connected with an admin's token
+through the Nymeria MCP server's `slash_command` tool. That is the same line
+drawn everywhere else in this document: an admin's own agent holds what the
+admin holds, and a control that tried to stop it would be pretending otherwise. The exemption is also only
 available at the two sites where the provenance of the value is known for free;
 the shared HTTP path cannot tell which leg produced an address and screens it
 either way.

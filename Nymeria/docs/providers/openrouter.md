@@ -434,13 +434,18 @@ different replay semantics between turns, and make debugging history impossible.
 
 ### 1. Confirm Thread Config
 
-Use MCP:
+Read the full config over REST (`GET /threads/{id}/config`), or from MCP
+run a slash command that shows the fields this checklist needs:
 
 ```json
-nymeria_get_thread_config({
+slash_command({
+  "command": "/provider reasoning-passback",
   "thread_id": "<thread-id>"
 })
 ```
+
+It prints the thread's effective provider, model, API mode, and whether
+reasoning is on; `/think` (same call) shows the thinking mode or effort.
 
 Check:
 
@@ -454,7 +459,7 @@ Check:
 Use MCP:
 
 ```json
-nymeria_get_thread_history({
+thread_history({
   "thread_id": "<thread-id>",
   "include_internal": false,
   "include_markdown": false,
@@ -588,13 +593,13 @@ When thinking does not stream, distinguish these cases:
 For Nymeria-level testing, prefer MCP:
 
 ```json
-nymeria_chat({
+chat({
   "thread_id": "<disposable-thread-id>",
   "message": "Compute 17 * 23. Think carefully internally, then answer with only the final number."
 })
 ```
 
-Then call `/history` through MCP and confirm a `thinking` step exists.
+Then call `thread_history` through MCP and confirm a `thinking` step exists.
 
 ### 6. Useful Log Signals
 
@@ -645,14 +650,17 @@ docker exec nymeria-api python -m pytest -q \
 
 Run a live MCP smoke if `OPENROUTER_API_KEY` is configured:
 
-1. Create or choose a disposable thread.
+1. Create or choose a disposable thread (`chat` without a `thread_id` starts one).
 2. Set per-thread config to OpenRouter, `openai_api_mode: "responses"`,
-   `extended_thinking: true`, and a reasoning model.
+   `extended_thinking: true`, and a reasoning model. No slash command sets a
+   thread's `openai_api_mode`, so do this over REST
+   (`PATCH /threads/{id}/config`).
 3. Send one turn that should produce thinking.
-4. Confirm `nymeria_chat` returns a `thinking` step.
-5. Confirm `nymeria_get_thread_history` rehydrates the same thinking step.
+4. Confirm `chat` returns a `thinking` step.
+5. Confirm `thread_history` rehydrates the same thinking step.
 6. Send a second turn to confirm full-history replay still works.
-7. Delete the disposable thread.
+7. Delete the disposable thread (`slash_command` with `/thread delete <id>`,
+   sent without a `thread_id`: the command refuses to delete the active thread).
 
 For Chat Completions compatibility, repeat with
 `openai_api_mode: "chat_completions"` and confirm `thinking` still streams for a

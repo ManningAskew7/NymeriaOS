@@ -62,10 +62,11 @@ class TriggerUpdateRequest(BaseModel):
     # extra="forbid" so a key this schema does not know fails loudly (#266).
     # Pydantic's extra="ignore" default dropped unknown keys at the parse, so
     # a PATCH naming one answered 200 with a full echo and changed nothing.
-    # The caller that actually hit this is the agent: nymeria_update_trigger
-    # forwards an LLM-authored dict verbatim, and a trigger listing
-    # round-tripped into an update body carries exactly the keys this schema
-    # used to lack.
+    # The caller that actually hit this was an agent: the MCP server's
+    # update-trigger tool (removed in the 2026-12 MCP rebuild) forwarded an
+    # LLM-authored dict verbatim, and a trigger listing round-tripped into an
+    # update body carries exactly the keys this schema used to lack. Any
+    # client that builds a body from a listing can still make that mistake.
     model_config = ConfigDict(extra="forbid")
 
     name: Optional[str] = None

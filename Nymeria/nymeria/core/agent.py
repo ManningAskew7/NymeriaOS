@@ -2148,8 +2148,9 @@ class NymeriaAgent:
     ) -> bool:
         """Sync sibling of :meth:`_seed_memory_init_if_empty` (chat() path).
 
-        Covers MCP ``nymeria_chat``, native bots, triggers, and CLI first turns,
-        which all run through the synchronous ``chat()`` entry point.
+        Covers native bots, triggers, and CLI first turns, which all run
+        through the synchronous ``chat()`` entry point. (The MCP ``chat`` tool
+        is not one of them: it streams through ``POST /chat``, the async path.)
         """
         if thread_id in self._memory_seeded_threads:
             return False
@@ -2692,7 +2693,7 @@ class NymeriaAgent:
                 messages = result.get("messages", [])
 
                 # Mirror astream()'s in-turn tool-reload loop for sync callers
-                # (MCP `nymeria_chat`, CLI). If tool_manage(action="enable")
+                # (`/chat/sync`, CLI). If tool_manage(action="enable")
                 # flagged a new tool, rebuild a fresh graph with it bound and
                 # continue via an internal resume message. See
                 # MAX_TOOL_RELOADS_PER_TURN and docs/tools.md.

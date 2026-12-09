@@ -327,22 +327,22 @@ DELETE /notifications                               clear all
 }
 ```
 
-## MCP tools (agent-driven setup)
+## Where setup happens
 
-The agent can guide the user through notification setup conversationally
-via these MCP tools (exposed on `nymeria-mcp`):
+Destinations, profiles and preferences are set up in two places only: the
+desktop app (Settings, Notifications tab) and the REST routes above. No
+slash command, agent tool or MCP tool manages them (the MCP server's
+notification tools were removed when it was rebuilt to a small user-shaped
+surface in 2026-12). When `notify` finds a profile with no destinations it
+returns `[Logged]` with a hint naming those two places, so the agent can
+tell the user where to go.
 
-- `nymeria_notification_channel_types`
-- `nymeria_notification_destination_{list, add, update, delete, test}`
-- `nymeria_notification_profile_{list, add, update, delete}`
-- `nymeria_notification_preferences_{get, set}`
-
-Typical flow: "Set up email notifications for me" ->
-agent calls `_channel_types` to see what's available ->
-`_destination_add(type="email_outlook", ...)` ->
-`_destination_test(...)` to confirm ->
-`_profile_add(name="urgent", destination_names=[...])` ->
-`_preferences_set(default_profile="urgent")`.
+Typical REST flow for "send my alerts to email":
+`GET /notifications/channel-types` to see what's available ->
+`POST /notifications/destinations` (`type="email_outlook"`, ...) ->
+`POST /notifications/destinations/{id}/test` to confirm ->
+`POST /notifications/profiles` (`name="urgent"`, `destination_names=[...]`) ->
+`PATCH /notifications/preferences` (`default_profile="urgent"`).
 
 ## Implementation files
 
@@ -357,7 +357,6 @@ agent calls `_channel_types` to see what's available ->
 | Thread labels, @ resolution | `nymeria/core/mention.py` |
 | REST routes (destinations/profiles/prefs) | `nymeria/api/routers/notifications_config.py` |
 | REST routes (in-app feed) | `nymeria/api/routers/activity.py` |
-| MCP setup tools | `nymeria/mcp_server.py` |
 | Trigger "notify" action | `nymeria/core/trigger_manager.py::_fire_notify` |
 | Desktop sidebar panel | `nymeria-desktop/src/lib/components/notifications/NotificationCenter.svelte` |
 | Desktop settings panel | `nymeria-desktop/src/lib/components/notifications/NotificationsPanel.svelte` |

@@ -238,9 +238,19 @@ use the trigger system: `POST /triggers/fire/{trigger_id}`. See `docs/triggers.m
 
 Nymeria can expose an MCP server for other AI agents to use her capabilities.
 The MCP process is a thin client: it talks to the running REST/SSE API with
-`NYMERIA_SERVICE_TOKEN` and uses `X-Nymeria-Act-As` for user-scoped tools.
-`python3 run.py mcp` exits during startup if that token is missing, matching the
-worker, bot, and foreground service launch checks.
+the caller's own bearer token over HTTP (`NYMERIA_SERVICE_TOKEN` over STDIO)
+and uses `X-Nymeria-Act-As` to name the user. `python3 run.py mcp` exits during
+startup if `NYMERIA_SERVICE_TOKEN` is missing, matching the worker, bot, and
+foreground service launch checks.
+
+The server offers ten tools. `list_callable_threads`, `prompt_callable_thread`
+and `wait_for_reply` hand a task to one of the account's callable threads as a
+request; the thread's reply is held by the instance (MCP cannot push) and the
+client collects it by polling `wait_for_reply`. `chat` and `chat_collect`
+drive a thread the way a chat app does, `slash_command` runs any `/command`
+with the connected account's authority (settings, TODOs, triggers, memory and
+thread configuration are all slash commands; there is no tool per setting),
+and `list_threads`, `thread_history`, `turn_status` and `health` read state.
 
 ### Local MCP
 

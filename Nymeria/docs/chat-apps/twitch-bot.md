@@ -101,8 +101,8 @@ authoritative. Its one thread-config READ is the boot check of the
   it, edit its prompt and tools, and pin or title it there; a turn typed as
   the owner account on that thread has no vault record there and gets the
   refusal, never a post under the moderator account. To make it SPEAK from
-  a typed prompt, act as its account (MCP `nymeria_chat` with its
-  `user_id`); a non-admin desktop login cannot see `twitch_*` threads at
+  a typed prompt, act as its account (MCP `chat` with its `user_id`, from
+  an admin connection); a non-admin desktop login cannot see `twitch_*` threads at
   all (shared-channel ids are admin or act-as only).
 
 ## Roles: moderator and chatter

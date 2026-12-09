@@ -159,7 +159,7 @@ NymeriaOS adapts its capabilities at runtime without code changes. The agent dis
 
 ### Context Management
 - **Auto-compaction** (default)  -  Automatic summarization at a configurable model-window threshold (default 80%)
-- **Manual compaction with optional steering**  -  `/compact` on demand; an optional focus instruction (`/compact keep the auth decisions and failing test names`) biases what the summary emphasizes without dropping any required section or memory write. Also exposed on the compact REST endpoint, the MCP tool, and the Telegram/Discord bots
+- **Manual compaction with optional steering**  -  `/compact` on demand; an optional focus instruction (`/compact keep the auth decisions and failing test names`) biases what the summary emphasizes without dropping any required section or memory write. Also exposed on the compact REST endpoint, the MCP `chat` tool (send the `/compact` line as a message), and the Telegram/Discord bots
 - **In-context summarization**  -  Agent generates its own summary, no separate LLM call
 - **Pre-compaction RAG flush**  -  All messages indexed before trimming (nothing lost)
 - **Checkpoint pruning**  -  Old checkpoint rows cleaned up after compaction
@@ -275,10 +275,10 @@ land; read `SEED_TOOLS` and regenerate `tools-index.md` for the live totals).
 ### NymeriaOS as MCP Server
 - **Dual transport**: STDIO and HTTP (port 8001)
 - **Thin-client architecture**  -  MCP calls the NymeriaOS REST/SSE API with the MCP caller's own token over HTTP (`NYMERIA_SERVICE_TOKEN` in STDIO mode); it does not create a second in-process agent
-- **52 API-backed MCP tools** covering health/auth, chat, background chat, triggers, threads, thread config, global settings, TODOs, profile/memory/RAG, and notification routing
-- **Configurable transcript verbosity**  -  `nymeria_chat`, `nymeria_get_thread_history`, and `nymeria_thread_history` accept `verbosity`: `verbose` preserves full-fidelity thinking, preamble text, raw SSE events when requested, persisted tool calls/args/results, workspace artifacts, final response, context stats, model metadata, and copy-ready markdown; `concise` keeps thinking/response text plus tool names/status without tool payloads; `chat` returns the smallest conversational text shape
-- **Core management tools**  -  threads, per-thread config, global settings, TODOs, triggers, memories, RAG search, and history
-- **MCP-friendly collection responses**  -  trigger lists and execution histories are wrapped as JSON objects with `total` counts so empty collections stay valid tool results
+- **Ten user-shaped tools**  -  `chat` and `chat_collect` drive a thread the way a chat app does (a turn that outlives the wait returns a partial transcript and a `resume` token; `mode="handoff"` dispatches without waiting), `slash_command` runs any `/command` with the connected user's authority, `list_threads`, `thread_history`, `turn_status` and `health` (backend liveness plus the connection's identity) read state, and three callable-thread tools hand work to specialist threads
+- **Callable-thread requests**  -  `list_callable_threads` lists the account's callable threads (name, thread id, description); `prompt_callable_thread` sends one a task as a request and returns a `[Requested]` receipt with a `request_id` (or, with `wait_seconds`, the reply itself if it lands in time); `wait_for_reply` collects the reply. MCP cannot push, so the instance holds each reply for 24 hours and the client polls for it. The thread answers with one deliberate reply, not the transcript of its work
+- **No tool per setting**  -  models, tools, skills, TODOs, triggers, memory and thread configuration are slash commands (`/help all` lists them); anything no command covers is done by asking a thread through `chat`
+- **Configurable transcript verbosity**  -  `chat`, `chat_collect`, and `thread_history` accept `verbosity`: `verbose` preserves full-fidelity thinking, preamble text, raw SSE events when requested, persisted tool calls/args/results, workspace artifacts, final response, context stats, model metadata, and copy-ready markdown; `concise` keeps thinking/response text plus tool names/status without tool payloads; `chat` returns the smallest conversational text shape
 - **Per-user isolation** via `X-Nymeria-Act-As`
 
 ### NymeriaOS as MCP Client

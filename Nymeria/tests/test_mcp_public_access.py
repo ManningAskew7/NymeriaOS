@@ -340,7 +340,7 @@ def test_a_non_admin_tool_call_carries_the_callers_own_token(monkeypatch):
     app, path = _embedded_app()
     _call_tool(
         app, path, "nymeria.example.com", USER_TOKEN,
-        "nymeria_turn_status", {"thread_id": "discord_1_2", "user_id": "manning"},
+        "turn_status", {"thread_id": "discord_1_2", "user_id": "manning"},
     )
     assert [r.url.path for r in seen] == ["/threads/discord_1_2/status"]
     authorization, act_as = _auth(seen[0])
@@ -356,7 +356,7 @@ def test_an_admin_keeps_act_as_on_its_own_token(monkeypatch):
     app, path = _standalone_app(monkeypatch)
     _call_tool(
         app, path, "localhost:8001", ADMIN_TOKEN,
-        "nymeria_turn_status", {"thread_id": "t1", "user_id": "claude-test"},
+        "turn_status", {"thread_id": "t1", "user_id": "claude-test"},
     )
     assert _auth(seen[0]) == (f"Bearer {ADMIN_TOKEN}", "claude-test")
 
@@ -364,7 +364,7 @@ def test_an_admin_keeps_act_as_on_its_own_token(monkeypatch):
 def test_an_admin_without_user_id_acts_as_itself_on_its_own_token(monkeypatch):
     seen = _record_backend(monkeypatch)
     app, path = _embedded_app()
-    _call_tool(app, path, "nymeria.example.com", ADMIN_TOKEN, "nymeria_turn_status", {"thread_id": "t1"})
+    _call_tool(app, path, "nymeria.example.com", ADMIN_TOKEN, "turn_status", {"thread_id": "t1"})
     assert _auth(seen[0]) == (f"Bearer {ADMIN_TOKEN}", "manning")
 
 
@@ -375,7 +375,7 @@ def test_without_an_inbound_caller_the_service_token_is_used(monkeypatch):
     app, path = _embedded_app()
     _call_tool(
         app, path, "127.0.0.1:8001", None,
-        "nymeria_turn_status", {"thread_id": "t1", "user_id": "alice"},
+        "turn_status", {"thread_id": "t1", "user_id": "alice"},
     )
     assert _auth(seen[0]) == (f"Bearer {SERVICE}", "alice")
 
@@ -395,7 +395,7 @@ def test_concurrent_callers_each_forward_their_own_token(monkeypatch):
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "nymeria_turn_status", "arguments": {"thread_id": thread_id}},
+            "params": {"name": "turn_status", "arguments": {"thread_id": thread_id}},
         }
 
     async def run() -> None:
@@ -458,11 +458,38 @@ def test_a_chat_turn_streams_with_the_callers_own_token(monkeypatch):
     app, path = _embedded_app()
     response = _call_tool(
         app, path, "nymeria.example.com", USER_TOKEN,
-        "nymeria_chat", {"message": "hi", "thread_id": "discord_1_2", "wait_seconds": 5},
+        "chat", {"message": "hi", "thread_id": "discord_1_2", "wait_seconds": 5},
     )
     chats = [r for r in seen if r.url.path == "/chat"]
     assert len(chats) == 1, response.text
     assert _auth(chats[0]) == (f"Bearer {USER_TOKEN}", "bob")
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "route"),
+    [
+        (
+            "prompt_callable_thread",
+            {"thread": "Helper", "task": "t", "wait_seconds": 5, "user_id": "manning"},
+            "/thread-requests",
+        ),
+        (
+            "wait_for_reply",
+            {"request_id": "req-1", "timeout_seconds": 5, "user_id": "manning"},
+            "/thread-requests/req-1/wait",
+        ),
+    ],
+)
+def test_a_request_tool_carries_the_callers_own_token(monkeypatch, tool, arguments, route):
+    """The request tools post from a task while the tool reports progress:
+    that task must still carry the caller's token, and a non-admin's
+    `user_id` argument must not move the request to another account."""
+    seen = _record_backend(monkeypatch)
+    app, path = _embedded_app()
+    _call_tool(app, path, "nymeria.example.com", USER_TOKEN, tool, arguments)
+    assert [r.url.path for r in seen] == [route]
+    assert _auth(seen[0]) == (f"Bearer {USER_TOKEN}", "bob")
+    assert SERVICE not in json.dumps(dict(seen[0].headers))
 
 
 def test_a_refused_forwarded_token_is_forgotten(monkeypatch):
@@ -491,7 +518,7 @@ def test_a_refused_forwarded_token_is_forgotten(monkeypatch):
         mcp_server.mcp._session_manager = None  # one run per manager
         app, path = _embedded_app()
         _call_tool(app, path, "nymeria.example.com", USER_TOKEN,
-                   "nymeria_turn_status", {"thread_id": "t1"})
+                   "turn_status", {"thread_id": "t1"})
     assert len(seen) == 2
     assert resolutions == [USER_TOKEN, USER_TOKEN]  # not served from the cache
     assert mcp_auth._cache_get(mcp_auth._token_hash(ADMIN_TOKEN)) == (True, IDENTITIES[ADMIN_TOKEN])

@@ -532,8 +532,9 @@ Compaction UX is shared across both apps: `/history` maps `kind: "compaction_not
 
 TODO dashboard invalidation is also shared: live chat handlers and
 `stores/autonomous.svelte.ts` use `utils/todoTools.ts` to recognize TODO tool
-names (`nym_todo`, `nym_todo_delete`, legacy `todo_*`, and Nymeria MCP TODO
-names) and call `todosStore.onTodoToolCompleted()`. Keep that helper and the
+names (`nym_todo`, `nym_todo_delete`, legacy `todo_*`, and the `nymeria_todo_*`
+names of the Nymeria MCP server's TODO tools, which its 2026-12 rebuild
+removed, so that match is now dead) and call `todosStore.onTodoToolCompleted()`. Keep that helper and the
 TODO store's current-filter-preserving refresh behavior aligned across desktop
 and mobile.
 
