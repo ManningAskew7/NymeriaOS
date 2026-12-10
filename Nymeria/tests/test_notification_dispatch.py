@@ -388,6 +388,115 @@ def test_notify_tool_routes_through_dispatch():
     assert tool_mod.get_in_app_notification_level is dispatch_mod.get_in_app_notification_level
 
 
+# ── #522: harness alerts go to the profile the user chose as their default ──
+
+
+class _RecordingChannel(_BaseChannel):
+    name = "faketest"
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    def send(self, message, destination, ctx, repo):
+        self.sent.append((destination.name, message))
+        return SendResult.success("ok")
+
+
+def _two_profiles(tmp_path, monkeypatch) -> _RecordingChannel:
+    """User u1 has a built-in ``default`` profile and their own ``work`` one."""
+    repo = _tmp_repo(tmp_path, monkeypatch)
+    channel = _RecordingChannel()
+    monkeypatch.setitem(nc._REGISTRY, "faketest", channel)
+    repo.create_destination(user_id="u1", name="old-dest", type="faketest")
+    repo.create_destination(user_id="u1", name="work-dest", type="faketest")
+    repo.create_profile(user_id="u1", name="default", destination_names=["old-dest"])
+    repo.create_profile(user_id="u1", name="work", destination_names=["work-dest"])
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.create_in_app_notification",
+        lambda *a, **kw: None,
+    )
+    return channel
+
+
+def _choose_default_profile(tmp_path, name: str) -> None:
+    from nymeria.core.user_profile import UserProfileManager
+
+    with UserProfileManager(tmp_path).atomic_update("u1") as profile:
+        profile.set_notification_preference("default_profile", name)
+
+
+def test_an_owner_alert_goes_to_the_users_chosen_default_profile(tmp_path, monkeypatch):
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    channel = _two_profiles(tmp_path, monkeypatch)
+    _choose_default_profile(tmp_path, "work")
+
+    send_owner_alert(
+        "[TAG] verdict.", _settings(data_dir=tmp_path), user_id="u1", thread_id="t1"
+    )
+
+    assert channel.sent == [("work-dest", "[TAG] verdict.")]
+
+
+def test_an_owner_alert_uses_the_built_in_default_without_a_choice(tmp_path, monkeypatch):
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    channel = _two_profiles(tmp_path, monkeypatch)
+
+    send_owner_alert(
+        "[TAG] verdict.", _settings(data_dir=tmp_path), user_id="u1", thread_id="t1"
+    )
+
+    assert channel.sent == [("old-dest", "[TAG] verdict.")]
+
+
+def test_a_deleted_chosen_profile_does_not_swallow_the_alert(tmp_path, monkeypatch):
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    channel = _two_profiles(tmp_path, monkeypatch)
+    _choose_default_profile(tmp_path, "gone")
+
+    send_owner_alert(
+        "[TAG] verdict.", _settings(data_dir=tmp_path), user_id="u1", thread_id="t1"
+    )
+
+    assert channel.sent == [("old-dest", "[TAG] verdict.")]
+
+
+def test_an_unreadable_profile_store_still_delivers_the_alert(tmp_path, monkeypatch):
+    from nymeria.core import user_profile
+    from nymeria.core.notification_dispatch import send_owner_alert
+
+    channel = _two_profiles(tmp_path, monkeypatch)
+    _choose_default_profile(tmp_path, "work")
+
+    def boom(self, user_id="default"):
+        raise OSError("profile store unreadable")
+
+    monkeypatch.setattr(user_profile.UserProfileManager, "get_profile", boom)
+
+    send_owner_alert(
+        "[TAG] verdict.", _settings(data_dir=tmp_path), user_id="u1", thread_id="t1"
+    )
+
+    assert channel.sent == [("old-dest", "[TAG] verdict.")]
+
+
+def test_external_notifications_follow_the_users_chosen_default_profile(
+    tmp_path, monkeypatch
+):
+    # The watchdog sweep's external delivery had the same gap.
+    channel = _two_profiles(tmp_path, monkeypatch)
+    _choose_default_profile(tmp_path, "work")
+
+    delivered = send_external_notifications(
+        "stale todo", _settings(data_dir=tmp_path), user_id="u1"
+    )
+
+    assert delivered == ["work-dest"]
+    assert channel.sent == [("work-dest", "stale todo")]
+
+
 # ── #406: one summary cap, and the owner alert's in-app row ─────────────────
 
 

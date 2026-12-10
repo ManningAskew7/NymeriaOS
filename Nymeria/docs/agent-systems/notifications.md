@@ -205,13 +205,23 @@ A user with no external destinations therefore still reads what happened
 and what to type, such as `/triggers resume <id>`; the full text reaches
 every external destination unchanged.
 
+Owner alerts, and the stale-TODO watchdog's external delivery, go to the
+profile the user chose as their default (`default_profile` in their
+notification preferences), else the built-in `default` (#522; before
+2026-12-10 they always used the built-in one, so a user whose destinations
+lived in their own default profile got escalations in app only). They read
+the preference from the profile store on disk, because the Docker worker
+that raises most of them has no in-process agent. A chosen profile that no
+longer exists falls back to the built-in `default` with a logged warning: a
+deleted profile must not swallow an escalation. A THREAD's profile is never
+used for these: it may point at a customer-facing channel.
+
 The admin watches (the CLIProxy login watch in `cliproxy/login_health.py`
 and the service-token expiry sweep in `core/service_bootstrap.py`) send
 owner alerts too, one per enabled human admin, through
-`send_owner_alert_with_push`: the in-app row, that admin's `default`
-profile (so an email destination there hears about a lapsed login, #514;
-like every owner alert it does not follow a user-chosen default profile,
-#522), and the device push those watches always sent when `FCM_ENABLED` is
+`send_owner_alert_with_push`: the in-app row, that admin's default
+profile (so an email destination there hears about a lapsed login, #514),
+and the device push those watches always sent when `FCM_ENABLED` is
 on. That push is kept because `fcm` never auto-seeds a destination. It is
 skipped only when the profile already pushed to ALL the admin's devices; a
 profile push pinned to one device leaves the others unreached, so the

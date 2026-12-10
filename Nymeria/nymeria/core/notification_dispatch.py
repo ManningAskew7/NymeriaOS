@@ -561,6 +561,51 @@ def with_instance_label(message: str, settings) -> str:
     return f"{message} Instance: {label}."
 
 
+def user_default_profile(user_id: str, settings) -> Optional[str]:
+    """The notification profile ``user_id`` chose as their default, or None.
+
+    For the harness's own sends (owner alerts, the watchdog's external
+    delivery). The ``notify`` tool reads the same preference through the
+    in-process agent; these callers have none (the Docker worker raises the
+    #154 alerts), so it is read from the profile store on disk. Without it
+    they fell straight to the built-in ``default`` profile, and a user whose
+    destinations live in a differently named default profile got every
+    escalation in app only (#522).
+
+    None means "use the built-in default", and is the answer whenever the
+    choice cannot be honoured: no preference, an unreadable profile store, or
+    a chosen profile that no longer exists (a deleted profile must not
+    swallow an escalation). Never raises.
+
+    A THREAD's profile is deliberately not consulted by these callers: it may
+    point at a customer-facing channel, and an operator escalation does not
+    belong there.
+    """
+    data_dir = getattr(settings, "data_dir", None)
+    if not user_id or data_dir is None:
+        return None
+    try:
+        from .notification_destinations import get_destinations_repo
+        from .user_profile import UserProfileManager
+
+        prefs = UserProfileManager(data_dir).get_profile(user_id).get_notification_preferences()
+        chosen = str(prefs.get("default_profile") or "").strip()
+        if not chosen or chosen == "default":
+            return None
+        if get_destinations_repo().get_profile_by_name(user_id=user_id, name=chosen) is None:
+            logger.warning(
+                "User %s's default notification profile %r does not exist; "
+                "using the built-in default profile",
+                user_id,
+                chosen,
+            )
+            return None
+        return chosen
+    except Exception as e:
+        logger.warning("Default notification profile lookup failed for %s: %s", user_id, e)
+        return None
+
+
 def _dispatch_owner_alert(
     message: str,
     settings,
@@ -584,6 +629,7 @@ def _dispatch_owner_alert(
             user_id=user_id,
             thread_id=thread_id,
             task_id=task_id,
+            user_default_profile=user_default_profile(user_id, settings),
             settings=settings,
         )
     except Exception as e:
@@ -649,9 +695,9 @@ def send_external_notifications(
     user_id: str = "default",
     thread_id: str = "",
 ) -> List[str]:
-    """Deliver to the external destinations in the user's ``default``
-    notification profile (the same channel-registry path the ``notify`` tool
-    uses).
+    """Deliver to the external destinations of the user's default
+    notification profile: the one they chose, else the built-in ``default``
+    (the same channel-registry path the ``notify`` tool uses).
 
     Unlike :func:`send_via_profile`, this does NOT write an in-app notification
     row: the callers (the watchdog sweep, ``POST /notifications/external``)
@@ -670,7 +716,11 @@ def send_external_notifications(
     try:
         repo = get_destinations_repo()
         ensure_seeded_destinations(user_id=user_id, settings=settings, repo=repo)
-        profile_name = resolve_profile_name(user_id=user_id, repo=repo)
+        profile_name = resolve_profile_name(
+            user_id=user_id,
+            repo=repo,
+            user_default=user_default_profile(user_id, settings),
+        )
         ctx = SendContext(
             user_id=user_id, thread_id=thread_id or "", settings=settings,
         )
