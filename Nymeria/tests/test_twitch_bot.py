@@ -630,7 +630,37 @@ async def test_a_stream_that_drops_after_the_prompt_was_queued_is_not_sent_again
 
     assert posts == ["3 new messages, now 09:05:11 UTC"]
     assert bot.api.sync_chats == []
-    assert error is None and handler is not None
+    # No handler: the running turn answers on its own stream, so what chat
+    # heard is unknown here (the sync path's contract).
+    assert error is None and handler is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drops", [True, False], ids=["stream-dropped", "clean-queue-wait"])
+async def test_an_ask_queued_behind_a_running_turn_gets_no_outcome_notice(drops):
+    """The running turn takes the queued question and replies from its own
+    stream. This stream saw no send, and the bot used to read that as the
+    agent choosing silence: "question acknowledged, the bot chose not to
+    reply", posted publicly just before the reply."""
+    bot = make_bot()
+
+    async def chat_stream(message, thread_id, user_id, **kwargs):
+        yield {"type": "queued", "content": "Waiting for current turn to halt..."}
+        yield {"type": "prompt_queued", "prompt_id": "p1", "position": 1}
+        if drops:
+            raise ConnectionError("stream dropped while waiting behind the running turn")
+        yield {"type": "prompt_absorbed", "thread_id": thread_id}
+
+    bot.api.chat_stream = chat_stream
+    for i in range(12):
+        bot._buffer.append(_msg(f"m{i}"))
+    ctx = _Ctx("!ask ping?", _Chatter(name="viewer_kay", moderator=True))
+
+    await bot._handle_ask(ctx)
+    await _drain(bot)
+
+    assert ctx.sent == []
+    assert bot.api.sync_chats == []
 
 
 @pytest.mark.asyncio

@@ -1570,8 +1570,8 @@ def _invoke_spawned(
                 # The child's turn died before it could reply: tell the parent
                 # now (inline to its wait, else a [NoReply] wake-up).
                 try:
-                    # fail_request keeps 400 characters on one line: the hint
-                    # leads so the cut lands on the provider quote.
+                    # fail_request keeps 400 characters on one line: the
+                    # provider quote gives way so the hint survives the cut.
                     reason = summarize_failure(e, total_chars=370, joiner=" ")
                     tr.fail_request(req, f"initial message failed: {reason}", agent)
                 except Exception:  # noqa: BLE001

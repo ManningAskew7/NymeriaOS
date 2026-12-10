@@ -235,6 +235,44 @@ def test_the_admins_are_read_from_the_accounts_store_with_no_agent_running(
     assert health._admin_ids() == ["owner"]
 
 
+def test_with_no_accounts_store_nobody_is_found_and_none_is_created(tmp_path, monkeypatch):
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: SimpleNamespace(data_dir=tmp_path))
+
+    assert health._admin_ids() == []
+    assert not (tmp_path / "accounts.db").exists()
+
+
+@pytest.mark.parametrize("fails_again", [False, True], ids=["recovered", "recovered-then-failed-again"])
+def test_a_recovery_while_the_alert_is_being_sent_does_not_mute_the_next_outage(
+    world, monkeypatch, fails_again
+):
+    # Sending to every admin takes seconds. A success in that window used to
+    # find no record to clear, and the record written afterwards outlived
+    # the outage: the next one read as "announced" and stayed silent for a
+    # week, backdated to the first.
+    def recover_mid_send(message: str, *, user_id: str, **kwargs) -> None:
+        world.alerts.append((user_id, message))
+        if len(world.alerts) == 1:
+            health.note_success()
+            if fails_again:
+                health.note_failure("openai", "text-embedding-3-small", QUOTA_ERROR)
+
+    monkeypatch.setattr(
+        "nymeria.core.notification_dispatch.send_owner_alert_with_push", recover_mid_send
+    )
+
+    _outage(world)
+    assert len(world.alerts) == 1
+    assert not world.state_path.exists()
+
+    world.advance(3600)
+    health.note_success()
+    _outage(world)
+
+    assert len(world.alerts) == 2
+    assert "is down (15 minutes)" in world.alerts[1][1]
+
+
 # -- The record on disk ------------------------------------------------------
 
 

@@ -462,10 +462,11 @@ def test_a_failed_run_announces_the_errors_hint_not_just_the_provider_quote(
         assert "q" * 400 not in data["content"]
     assert notifications
     for note in notifications:
-        # The row is shorter than most hints, so the hint leads and the
-        # provider quote takes what is left.
+        # The row is shorter than most hints: the quote keeps what the
+        # hint leaves (minus the classifier's lead-in) and the hint is whole.
         assert len(note["summary"]) <= 200
-        assert note["summary"].startswith(f"Task failed: {hint} An error occurred")
+        assert note["summary"].startswith("Task failed: Error code: 500 - qqq")
+        assert note["summary"].endswith(f"... {hint}")
 
 
 def test_non_recurring_failure_keeps_todays_behavior(
@@ -1722,7 +1723,8 @@ def test_escalation_alerts_and_the_stored_failure_keep_the_errors_hint(
     """#643: the alert and pause escalations go to the user's external
     destinations, where the re-login hint matters most; a flat 200-character
     cut of the error dropped it. The stored last failure (300 characters,
-    shown on the TODO) leads with it."""
+    shown on the TODO) keeps it whole behind a shortened quote, and with no
+    hint keeps all 300 characters of the error."""
     alerts = quiet_ticker_module
     ticker, agent = _make_ticker(tmp_path, alert_after=2, pause_after=3)
     todo = _add_recurring_todo(agent)
@@ -1739,5 +1741,11 @@ def test_escalation_alerts_and_the_stored_failure_keep_the_errors_hint(
     for message in (alert, paused):
         assert message.endswith(f"... {hint}")
         assert "q" * 400 not in message
-    assert stored is not None and len(stored) <= 300
-    assert stored.startswith(f"{hint} An error occurred: Error code: 500")
+    assert stored is not None and len(stored) == 300
+    assert stored.startswith("Error code: 500 - qqq")
+    assert stored.endswith(f"... {hint}")
+
+    plain = _add_recurring_todo(agent)
+    agent.astream = _failing_astream("p" * 400)  # type: ignore[attr-defined]
+    _run_one_occurrence(ticker, _entry_for(agent, plain))
+    assert _get_todo(agent, plain.id).last_failure == "p" * 297 + "..."

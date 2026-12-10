@@ -109,58 +109,95 @@ class _Status401(RuntimeError):
     status_code = 401
 
 
-@pytest.mark.parametrize(
-    ("error", "command"),
-    [
-        (_Status401("Error code: 401 - Invalid API key " + "x" * 300), "/provider cliproxy <target>"),
-        (RuntimeError(_LAPSED_503), "/provider cliproxy claude"),
-    ],
-    ids=["rejected-login", "lapsed-refresh-token"],
-)
-def test_a_row_keeps_the_command_from_a_real_classifier_hint(error, command):
-    # Real hints run 250 to 400 characters, longer than the row: a row that
-    # opened with the provider quote cut the hint before its command.
+def _classified(error: Exception) -> str:
     chunk = classify_stream_exception(error, base_url=_PROXY)
     assert chunk["code"] == "cliproxy_model_error"
-    assert len(chunk["content"].partition("\n\n")[2]) > ROW
+    return chunk["content"]
 
-    row = summarize_failure(chunk["content"], total_chars=ROW, joiner=" ")
+
+def _with_fallback_hint(gap: str) -> str:
+    from nymeria.core.agent_results import _FALLBACK_HINTS
+
+    return f"An error occurred: {RAW}\n\n{_FALLBACK_HINTS[gap]}"
+
+
+@pytest.mark.parametrize(
+    ("content", "what_failed", "command"),
+    [
+        (
+            lambda: _classified(_Status401("Error code: 401 - Invalid API key " + "x" * 300)),
+            "Error code: 401",
+            "/provider cliproxy <target>",
+        ),
+        (
+            lambda: _classified(RuntimeError(_LAPSED_503)),
+            "Error code: 503",
+            "/provider cliproxy claude",
+        ),
+        (
+            lambda: _with_fallback_hint("no_fallbacks"),
+            "Error code: 500",
+            "/fallback add <provider:model>",
+        ),
+        (
+            lambda: _with_fallback_hint("same_route"),
+            "Error code: 500",
+            "/fallback add <provider:model>",
+        ),
+    ],
+    ids=["rejected-login", "lapsed-refresh-token", "no-fallback", "same-route-fallback"],
+)
+def test_a_row_says_what_failed_and_keeps_the_command_of_every_real_hint(
+    content, what_failed, command
+):
+    # Real hints run 250 to 400 characters, longer than the row. A row that
+    # gave the quote a third of itself cut the hint before its command; a
+    # row that led with the hint dropped what had failed. It has to hold
+    # both, for every hint the classifier can append.
+    text = content()
+    assert len(text.partition("\n\n")[2]) > ROW
+
+    row = summarize_failure(text, total_chars=ROW, joiner=" ")
 
     assert len(row) <= ROW
     assert "\n" not in row
+    assert row.startswith(what_failed)
     assert command in row
 
 
 @pytest.mark.parametrize("total", [187, 120])
-def test_within_a_row_limit_a_short_hint_leads_and_the_quote_follows(total):
+def test_within_a_row_limit_a_short_hint_leaves_the_quote_the_room(total):
     row = summarize_failure(
         f"An error occurred: {RAW}\n\n{HINT}", total_chars=total, joiner=" "
     )
 
-    assert len(row) <= total
+    assert len(row) == total
     assert "\n" not in row
-    assert row.startswith(f"{HINT} An error occurred: Error code: 500")
-    assert row.endswith("...")
+    assert row.startswith("Error code: 500 - {'error': {'message': 'auth_unavailable")
+    assert row.endswith(f"... {HINT}")
 
 
-def test_within_a_row_limit_a_hint_that_fills_the_row_stands_alone():
+def test_within_a_row_limit_a_long_hint_leaves_the_quote_a_short_head():
+    from nymeria.core.failure_text import ROW_QUOTE_CHARS
+
     long_hint = "Do this. " * 60
     row = summarize_failure(
         f"An error occurred: {RAW}\n\n{long_hint}", total_chars=180, joiner=" "
     )
 
     assert len(row) == 180
-    assert row.startswith("Do this. Do this.")
-    assert row.endswith("...")
-    assert "An error occurred" not in row
+    quote, _, hint = row.partition("... ")
+    assert len(quote) + 3 == ROW_QUOTE_CHARS
+    assert quote.startswith("Error code: 500 - ")
+    assert hint.startswith("Do this. Do this.") and hint.endswith("...")
 
 
-def test_within_a_row_limit_a_sliver_of_quote_is_left_out():
-    # 30 characters of provider text say nothing; the hint goes alone.
-    hint = "h" * 150
-    row = summarize_failure(f"{RAW}\n\n{hint}", total_chars=181, joiner=" ")
-
-    assert row == hint
+def test_a_stored_failure_with_no_hint_keeps_the_whole_field():
+    # The ticker's 300-character last_failure: the 200-character quote cut
+    # is for a line that also carries hints, not for this field.
+    assert summarize_failure("e" * 500, body_chars=300, total_chars=300, joiner=" ") == (
+        "e" * 297 + "..."
+    )
 
 
 def test_within_a_row_limit_a_hintless_failure_uses_the_whole_row():

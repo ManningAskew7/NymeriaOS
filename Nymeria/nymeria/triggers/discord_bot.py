@@ -1206,12 +1206,14 @@ class NymeriaDiscordBot(_BotBase):
             await self._bot._send_fallback_swap_notice(
                 self._channel, self._thread_id, event
             )
+            typing_cleared_by_message(self)
 
         async def on_fallback_hold_reclaimed(self, event: Dict[str, Any]) -> None:
             # Primary reclaim (#439): an offer carries Revert, an end does not.
             await self._bot._send_fallback_reclaim_notice(
                 self._channel, self._thread_id, event
             )
+            typing_cleared_by_message(self)
 
         async def on_done(self, tool_call_count: int) -> None:
             if self._reply_suppressed:
@@ -1292,10 +1294,12 @@ class NymeriaDiscordBot(_BotBase):
             # Dropped-turn recovery (#88): a mid-turn connection drop
             # re-attaches and delivers the tail instead of raising into the
             # sync fallback below, which would re-POST the prompt and run
-            # the turn a SECOND time. Pre-turn failures (the prompt never
-            # became a held turn) still raise into that fallback; so do
-            # self-invoke turns (no wire turn identity), which the except
-            # below therefore guards against re-posting.
+            # the turn a SECOND time. A request the server never answered
+            # (no stream event) still raises into that fallback; so does a
+            # self-invoke turn that fails mid-turn (no wire turn identity),
+            # which the except below therefore guards against re-posting.
+            # A drop after the prompt was queued behind a running turn, or
+            # after the turn's terminal event, ends in the consumer (#663).
             await consume_chat_stream_with_recovery(
                 self.api,
                 handler,
@@ -2126,6 +2130,7 @@ class NymeriaDiscordBot(_BotBase):
             await self._bot._send_fallback_swap_notice(
                 self._channel, thread_id, event
             )
+            typing_cleared_by_message(self)
 
         async def on_fallback_hold_reclaimed(self, event: Dict[str, Any]) -> None:
             # Primary reclaim on an autonomous/attached turn (#439).
@@ -2133,6 +2138,7 @@ class NymeriaDiscordBot(_BotBase):
             await self._bot._send_fallback_reclaim_notice(
                 self._channel, thread_id, event
             )
+            typing_cleared_by_message(self)
 
         async def on_done(self, tool_call_count: int) -> None:
             pass  # autonomous uses task_completed, not done

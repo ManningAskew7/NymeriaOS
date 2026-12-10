@@ -4,9 +4,11 @@
 transport's re-attach loop: a connection drop after ``turn_started`` resumes
 the turn from the last seen ``seq`` instead of raising into the bots' legacy
 sync fallback (which re-POSTs the prompt and runs the turn a second time).
-Failures BEFORE the turn's identity re-raise so that fallback, and its
-platform branches (429 shed), keep working for the only case where a re-POST
-is not a duplicate.
+A failure before ANY event re-raises so that fallback, and its platform
+branches (429 shed), keep working for the one case where a re-POST is not a
+duplicate. Once an event has arrived the server holds the prompt (#663), and
+only two identity-less shapes still re-raise mid-turn for their callers to
+guard: self-invoke turns and the in-process adapters.
 """
 
 from __future__ import annotations
@@ -338,6 +340,96 @@ def test_over_http_a_drop_mid_turn_without_identity_reports_loss_and_never_rejoi
     assert handler.chunks == []
     assert api.reattach_calls == [] and api.status_calls == 0
     assert handler.stream_ends == [0]
+
+
+def test_a_raising_stream_end_after_a_dropped_queue_wait_is_contained():
+    # Telegram flushes buffered text in on_stream_end; a raise from there
+    # must not turn a queued prompt into a re-POST.
+    api = _RecoveryAPI([*_QUEUED, {"_raise": httpx.ReadError("dropped")}])
+
+    assert _run(api, _StreamEndRaises()) == "queued"
+
+
+def test_a_raising_stream_end_after_an_in_process_turn_finished_is_contained():
+    # Teams/WhatsApp: the turn ran to its terminal event and the final
+    # flush failed. Handing that to the fallback re-ran the whole turn.
+    api = _InProcessAPI([{"type": "response", "content": "answer"}, {"type": "done"}])
+
+    assert _run(api, _StreamEndRaises()) == "completed"
+
+
+def test_over_http_a_raising_stream_end_never_reaches_the_resend():
+    # Events arrived, so the server has the prompt, whatever shape the
+    # stream ended in.
+    api = _RecoveryAPI([{"type": "queued", "content": "Waiting for current turn to finish..."}])
+
+    assert _run(api, _StreamEndRaises()) == "completed"
+
+
+class _FirstChunkRaises(_Handler):
+    async def on_response_chunk(self, content: str) -> None:
+        raise RuntimeError("render exploded on the first event")
+
+
+def test_over_http_a_render_failure_on_the_very_first_event_is_not_a_resend():
+    # The first event is already the server's receipt, even when rendering
+    # it is what failed.
+    api = _RecoveryAPI([{"type": "response", "content": "first"}, {"type": "done"}])
+    handler = _FirstChunkRaises()
+
+    assert _run(api, handler) == "lost"
+    assert handler.errors == [TURN_LOST_MESSAGE]
+
+
+def test_a_self_invoke_turn_that_fails_mid_turn_still_raises_for_its_callers_guard():
+    """Reaction turns carry no wire turn_started. Discord and Telegram guard
+    the re-send themselves and stay silent; a turn-lost notice for a turn
+    nobody asked for would be noise in the chat."""
+    api = _RecoveryAPI(
+        [{"type": "response", "content": "partial"}, {"_raise": httpx.ReadError("dropped")}]
+    )
+    handler = _Handler()
+
+    with pytest.raises(httpx.ReadError):
+        asyncio.run(
+            consume_chat_stream_with_recovery(
+                api, handler, message="hi", thread_id="th", user_id="u1",
+                chat_kwargs={"is_self_invoke": True},
+            )
+        )
+    assert handler.errors == [] and handler.stream_ends == []
+
+
+@pytest.mark.parametrize(
+    ("events", "outcome"),
+    [
+        ([*_QUEUED, {"type": "response", "content": "POISON"}, {"type": "done"}], "queued"),
+        ([{"type": "queued"}, {"type": "response", "content": "POISON"}, {"type": "done"}], "lost"),
+    ],
+    ids=["queued", "lost"],
+)
+def test_a_stream_abandoned_mid_way_is_closed(events, outcome):
+    # The handler raised with the response still open: leaving it would hold
+    # the HTTP connection (and the server's observer slot) until GC.
+    closed: List[bool] = []
+
+    class _API(_RecoveryAPI):
+        async def chat_stream(self, message, thread_id, user_id, **kwargs):
+            try:
+                for item in events:
+                    yield item
+            finally:
+                closed.append(True)
+
+    async def go() -> tuple[str, List[bool]]:
+        result = await consume_chat_stream_with_recovery(
+            _API([]), _PoisonHandler(), message="hi", thread_id="th", user_id="u1",
+        )
+        # Read BEFORE the loop shuts down: asyncio closes stray generators
+        # itself at that point, which would hide a missing close.
+        return result, list(closed)
+
+    assert asyncio.run(go()) == (outcome, [True])
 
 
 def test_dispatched_stream_finalizes_locally_without_recovery():

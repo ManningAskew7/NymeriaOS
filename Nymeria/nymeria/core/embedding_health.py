@@ -147,6 +147,17 @@ def note_success() -> None:
         logger.debug("embedding health: success note failed", exc_info=True)
 
 
+def _is_same_streak(snapshot: _Streak) -> bool:
+    """Whether the live streak is the one ``snapshot`` was taken from. Call
+    with ``_lock`` held. A streak's start time is its identity: a success
+    ends it, and the next failure opens another with a new start."""
+    return (
+        _streak is not None
+        and _streak.started_mono == snapshot.started_mono
+        and (_streak.provider, _streak.model) == (snapshot.provider, snapshot.model)
+    )
+
+
 def _state_path() -> Path:
     from ..config import get_settings
 
@@ -206,8 +217,12 @@ def _admin_ids() -> list[str]:
     from .service_bootstrap import active_human_admin_ids
 
     settings = get_settings()
-    repo = AccountsRepo.from_settings(settings, Path(settings.data_dir) / "accounts.db")
-    return active_human_admin_ids(repo)
+    db_path = Path(settings.data_dir) / "accounts.db"
+    if not db_path.exists():
+        # Opening the repo would create an empty store in a data dir that
+        # has none.
+        return []
+    return active_human_admin_ids(AccountsRepo.from_settings(settings, db_path))
 
 
 def _clear_outage_record() -> None:
@@ -215,7 +230,7 @@ def _clear_outage_record() -> None:
     if not path.exists():
         return
     try:
-        path.unlink()
+        path.unlink(missing_ok=True)
         logger.info("Embedding provider is answering again; outage record cleared")
     except OSError as exc:
         logger.warning("Could not clear the embedding outage record: %s", exc)
@@ -311,10 +326,22 @@ def _alert_if_due(streak: _Streak) -> None:
             return
         for admin_id in admin_ids:
             send_owner_alert_with_push(message, user_id=admin_id)
+        # The sends can take seconds, and the provider may have answered
+        # meanwhile. A record written for an outage that is already over
+        # would outlive it and mute the next one for a week, so the outage
+        # is marked announced only while it is still the SAME streak (a new
+        # one that began during the send is a different outage).
         with _lock:
-            live = _streak
-            if live is not None and (live.provider, live.model) == (streak.provider, streak.model):
+            still_down = _is_same_streak(streak)
+            if still_down:
                 _announced_at = now
+        if not still_down:
+            logger.info(
+                "Embedding provider %s answered while its outage alert was "
+                "being sent; no outage record kept",
+                streak.provider,
+            )
+            return
         try:
             write_text_atomic(
                 path,
@@ -334,5 +361,10 @@ def _alert_if_due(streak: _Streak) -> None:
                 "during this outage will alert again",
                 exc,
             )
+        # A success that landed during the write found no file to clear.
+        with _lock:
+            ended_meanwhile = not _is_same_streak(streak)
+        if ended_meanwhile:
+            _clear_outage_record()
     except Exception:  # noqa: BLE001 - an alert fault must stay an alert fault
         logger.warning("Embedding outage alert failed", exc_info=True)

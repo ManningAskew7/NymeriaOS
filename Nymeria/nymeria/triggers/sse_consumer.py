@@ -1156,11 +1156,13 @@ async def consume_chat_stream_with_recovery(
 
     Contract with the caller:
 
-    - An exception raised BEFORE ANY EVENT arrived is re-raised: the POST
-      itself failed (refused, shed with a 429, a 5xx), nothing is held or
-      queued, and the caller's legacy sync-``chat`` fallback and its
-      platform branches keep working. That is the only case where a
-      re-POST is not a duplicate.
+    - An exception raised BEFORE ANY EVENT arrived is re-raised: the
+      request was refused, shed with a 429 or answered with a 5xx, and the
+      caller's legacy sync-``chat`` fallback and its platform branches keep
+      working. That is the one case where a re-POST is not a duplicate.
+      (A narrow window remains: the route starts the turn just before it
+      answers, so a body that breaks between the headers and the first
+      event re-POSTs a prompt the server holds.)
     - After ``turn_started``, this function owns the outcome and never
       raises (besides ``CancelledError``): it recovers, finishes, or
       renders the honest turn-lost error through ``handler.on_error``,
@@ -1172,16 +1174,21 @@ async def consume_chat_stream_with_recovery(
       to re-attach by (a recovery poll would match ANY live turn on the
       thread and replay someone else's), so the stream ends where it
       stands and nothing is raised: ``"queued"`` after ``prompt_queued``
-      (the prompt sits in the server's queue whatever happens to this
-      transport, and the running turn absorbs it; re-POSTing it ran it
-      twice, #663), ``"completed"`` after a terminal event. Otherwise it
-      is a turn running with its identity withheld (``is_self_invoke``,
-      or a bare ``queued`` lock wait): over HTTP the server finishes it
-      without this client, so the honest turn-lost notice is rendered.
-    - ONE duplicating shape is still the caller's to guard: the in-process
-      adapters (Teams/WhatsApp), where the stream IS the turn and never
-      carries ``turn_started``. A mid-turn failure there re-raises as
-      before (#536 owns giving that adapter an identity).
+      (the server's queue keeps the prompt when its transport goes, and
+      the running turn absorbs it; re-POSTing it ran it twice, #663),
+      ``"completed"`` after a terminal event. Otherwise, over HTTP, it is
+      a prompt waiting on the thread lock (a bare ``queued``): the server
+      normally still runs it, so the turn-lost notice is rendered.
+      The cost of not re-sending: the queue is in memory, so if the API
+      process itself dies during a queue wait the prompt is gone and this
+      still answers ``"queued"``.
+    - TWO duplicating shapes are still the caller's to guard, and re-raise
+      on a mid-turn failure as before: ``is_self_invoke`` turns (the chat
+      route withholds their wire ``turn_started``; the Discord and
+      Telegram callers log and stop, since a notice for a reaction turn
+      nobody asked for would be noise), and the in-process adapters
+      (Teams/WhatsApp), where the stream IS the turn and never carries
+      ``turn_started`` (#536 owns giving that adapter an identity).
     - The ``consume_sse_stream`` contract is preserved: every renderable
       event goes through :func:`dispatch_event` exactly once and
       ``on_stream_end`` fires exactly once at the true end.
@@ -1205,8 +1212,8 @@ async def consume_chat_stream_with_recovery(
 
     Returns one of ``"completed"`` (terminal event on the primary stream),
     ``"queued"``, ``"dispatched"``, ``"recovered"`` (finished via
-    re-attach), or ``"lost"``. No production caller branches on it today;
-    it exists for tests and observability.
+    re-attach), or ``"lost"``. The security bot and the Twitch bot branch
+    on it (neither counts ``"queued"`` as an answered turn).
     """
     kwargs = dict(chat_kwargs or {})
     tool_call_count = 0
@@ -1278,9 +1285,10 @@ async def consume_chat_stream_with_recovery(
                 await _close_stream(stream)
                 await _safe_stream_end(handler, tool_call_count)
                 return "queued"
-            if not _can_reattach(api):
-                # The in-process adapter: the stream is the turn itself.
-                # Status quo, the caller's fallback (#536).
+            if not _can_reattach(api) or kwargs.get("is_self_invoke"):
+                # The in-process adapter (the stream is the turn itself,
+                # #536) or a self-invoke turn: status quo, the caller's own
+                # guard decides.
                 raise
             logger.warning(
                 "Chat stream for thread %s failed mid-turn with no turn "
@@ -1304,14 +1312,18 @@ async def consume_chat_stream_with_recovery(
             # Ended properly, was a queued/ack shape that never held a turn,
             # or was dispatched to another thread (whose buffer this stream
             # cannot poll; the CLI finalizes locally for the same reason).
-            if turn_id is None and not (terminal_seen or prompt_queued_seen):
+            if (
+                turn_id is None
+                and not (terminal_seen or prompt_queued_seen)
+                and (not events_seen or not _can_reattach(api))
+            ):
                 # An empty stream, or an in-process turn that ended with no
                 # terminal event: a raise here still goes to the caller's
                 # legacy fallback, the pre-#88 status quo.
                 await handler.on_stream_end(tool_call_count)
             else:
-                # Finished, or queued on the server: a raise would re-POST
-                # a prompt the server already has.
+                # Finished, queued on the server, or accepted over HTTP: a
+                # raise would re-POST a prompt the server already has.
                 await _safe_stream_end(handler, tool_call_count)
             if prompt_queued_seen:
                 return "queued"

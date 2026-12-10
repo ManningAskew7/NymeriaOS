@@ -1799,6 +1799,8 @@ class NymeriaTwitchBot(_BotBase):
         that path, so the send outcome is unknown). ``kind`` (ask, pulse,
         reaction, wake) feeds the post-turn bookkeeping: a turn that posted
         to chat schedules a reaction check, chain-capped for reaction turns.
+        The handler is None when the send outcome is unknown: the sync
+        fallback, and a prompt queued behind a running turn.
 
         Post-``turn_started`` drops re-attach inside the consumer and never
         re-POST (#88), and a drop after the prompt was queued behind a busy
@@ -1836,7 +1838,7 @@ class NymeriaTwitchBot(_BotBase):
             logger.info("[%s] dropped: bot is stopped", label)
             return None, None
         try:
-            await consume_chat_stream_with_recovery(
+            outcome = await consume_chat_stream_with_recovery(
                 self.api,
                 handler,
                 message=prompt,
@@ -1868,6 +1870,13 @@ class NymeriaTwitchBot(_BotBase):
                 return str(sync_error), None
             return None, None
         self._after_turn(kind, handler)
+        if outcome == "queued":
+            # The thread was busy and the running turn takes this prompt: its
+            # reply goes out on that turn's stream, not this one, so what
+            # chat heard is unknown here. Same contract as the sync path (no
+            # handler), or !ask would announce "chose not to reply" for a
+            # question that is about to be answered.
+            return None, None
         if handler.saw_error:
             return handler.error_text or "The agent turn errored.", handler
         return None, handler

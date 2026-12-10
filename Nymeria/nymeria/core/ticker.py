@@ -2677,8 +2677,8 @@ class Ticker:
                 thread_id=thread_id,
                 task_id=todo.id,
                 # The row keeps NOTIFICATION_SUMMARY_MAX_CHARS, less than
-                # a real hint alone: the hint leads and the provider quote
-                # follows only when room is left (the event above and the
+                # a real hint alone: the provider quote is cut to a short
+                # head and the hint gets the rest (the event above and the
                 # thread carry both in full).
                 summary="Task failed: "
                 + summarize_failure(
@@ -2809,10 +2809,11 @@ class Ticker:
                 if item:
                     count = item.consecutive_failures + 1
                     item.consecutive_failures = count
-                    # A 300-character field (an older build rejects more):
-                    # the hint leads, as in the notification row (#643).
+                    # A 300-character field (an older build rejects more).
+                    # With a hint the quote gives way, as in the
+                    # notification row (#643); without one it keeps all 300.
                     item.last_failure = summarize_failure(
-                        error, total_chars=300, joiner=" "
+                        error, body_chars=300, total_chars=300, joiner=" "
                     )
                     item.last_failure_at = datetime.now(timezone.utc)
         except Exception:

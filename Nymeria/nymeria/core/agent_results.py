@@ -87,11 +87,13 @@ _NO_FALLBACK_HINT = (
     " Settings > Model > Other models > Fallback chain, or with"
     " LLM_FALLBACK_MODELS."
 )
+# The command leads: a store that keeps only the first part of a hint (a
+# notification row) must still carry it (#643).
 _SAME_ROUTE_FALLBACK_HINT = (
-    "Every configured fallback model uses the same provider and route as the"
-    " model that failed, and switching models there cannot fix a login, key,"
-    " or request-format failure. Add a fallback on a different provider with"
-    " /fallback add <provider:model>."
+    "Add a fallback on a different provider with /fallback add"
+    " <provider:model>: every configured fallback model uses the same"
+    " provider and route as the model that failed, and switching models"
+    " there cannot fix a login, key, or request-format failure."
 )
 _FALLBACK_HINTS = {
     "no_fallbacks": _NO_FALLBACK_HINT,

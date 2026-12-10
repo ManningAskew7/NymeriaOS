@@ -26,9 +26,13 @@ FAILURE_BODY_MAX_CHARS = 200
 FAILURE_HINTS_MAX_CHARS = 1000
 
 _CUT = "..."
-# A provider quote shorter than this says nothing; a hard-limited row then
-# carries the hint alone.
-_MIN_QUOTE_CHARS = 40
+# In a hard-limited row the quote keeps only this much: enough to say WHAT
+# failed (the status code and the start of the provider's message), so the
+# hint gets the rest. Sized so each real hint's command still fits a
+# 200-character notification row (the furthest sits 144 characters in).
+ROW_QUOTE_CHARS = 36
+# The classifier's own lead-in, dropped where every character counts.
+_ERROR_LEAD_IN = "An error occurred: "
 
 
 def _cut(text: str, limit: int) -> str:
@@ -56,11 +60,11 @@ def summarize_failure(
 
     ``total_chars`` is for a store with a hard limit (a notification row, a
     stored last-failure field). Real hints run 250 to 400 characters, longer
-    than such a row, so there the hint LEADS and the provider quote follows
-    only when at least ``_MIN_QUOTE_CHARS`` are left for it: what to do
-    outranks what the provider said, the same order owner alerts use (#406).
-    ``joiner`` replaces the blank line between the two parts (a one-line
-    store wants a space).
+    than such a row, so there the quote gives way: it loses the classifier's
+    lead-in and keeps ``ROW_QUOTE_CHARS`` (what failed), more only when the
+    hint leaves room, and the hint (what to do) gets the rest. ``joiner``
+    replaces the blank line between the two parts (a one-line store wants a
+    space).
     """
     text = str(error).strip()
     body, _, hints = text.partition("\n\n")
@@ -73,10 +77,11 @@ def summarize_failure(
         body = _cut(body, body_chars)
         return f"{body}{joiner}{hints}" if hints else body
 
+    if body.startswith(_ERROR_LEAD_IN):
+        body = body[len(_ERROR_LEAD_IN) :]
     if not hints:
         return _cut(body, min(body_chars, total_chars))
-    hints = _cut(hints, total_chars)
-    room_for_body = total_chars - len(hints) - len(joiner)
-    if room_for_body < _MIN_QUOTE_CHARS:
-        return hints
-    return f"{hints}{joiner}{_cut(body, min(body_chars, room_for_body))}"
+    room_for_body = total_chars - len(joiner) - len(hints)
+    body = _cut(body, min(body_chars, max(room_for_body, ROW_QUOTE_CHARS)))
+    hints = _cut(hints, max(total_chars - len(joiner) - len(body), 0))
+    return f"{body}{joiner}{hints}".strip()
