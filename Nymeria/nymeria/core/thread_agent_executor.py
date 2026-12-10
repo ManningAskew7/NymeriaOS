@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from uuid import uuid4
 
 from .event_bus import publish_agent_stream_chunk, publish_autonomous_event
+from .failure_text import summarize_failure
 from .stream_bridge import stream_and_collect
 
 logger = logging.getLogger(__name__)
@@ -304,8 +305,8 @@ def _run_callable_stream(
             task_id=task_id,
             data={
                 "error": True,
-                "error_message": str(e)[:200],
-                "content": f"Task failed: {str(e)[:200]}",
+                "error_message": summarize_failure(e),
+                "content": f"Task failed: {summarize_failure(e)}",
                 "callable_name": callable_name,
                 **event_metadata,
                 # A fanned-in holder error is still a mirror; the latch

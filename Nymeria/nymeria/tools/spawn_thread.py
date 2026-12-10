@@ -37,6 +37,7 @@ from typing import Annotated, Any, Dict, List, Optional, Set, Tuple
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
+from ..core.failure_text import summarize_failure
 from .utils import get_thread_id_or_none, get_user_id
 
 logger = logging.getLogger(__name__)
@@ -1569,15 +1570,17 @@ def _invoke_spawned(
                 # The child's turn died before it could reply: tell the parent
                 # now (inline to its wait, else a [NoReply] wake-up).
                 try:
-                    tr.fail_request(req, f"initial message failed: {str(e)[:200]}", agent)
+                    tr.fail_request(
+                        req, f"initial message failed: {summarize_failure(e)}", agent
+                    )
                 except Exception:  # noqa: BLE001
                     logger.warning("spawn request failure notice failed", exc_info=True)
             try:
                 emitter.publish_completed(
                     {
                         "error": True,
-                        "error_message": str(e)[:200],
-                        "content": f"Task failed: {str(e)[:200]}",
+                        "error_message": summarize_failure(e),
+                        "content": f"Task failed: {summarize_failure(e)}",
                         "callable_name": title,
                     }
                 )

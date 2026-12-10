@@ -422,6 +422,51 @@ def test_pause_and_resume_keep_notes_at_the_cap_byte_for_byte(
     assert _get_todo(agent, todo.id).notes == notes
 
 
+def test_a_failed_run_announces_the_errors_hint_not_just_the_provider_quote(
+    tmp_path, quiet_ticker_module, monkeypatch
+):
+    """#643: the failure text was cut at 200 chars, which a provider's own
+    words usually pass, so the classifier's hint after the blank line (the
+    actionable part) never reached the "Task failed" line or the
+    notification."""
+    provider_quote = "An error occurred: Error code: 500 - " + "q" * 400
+    hint = "Re-login with /provider cliproxy claude, then retry."
+    events: list[dict] = []
+    notifications: list[dict] = []
+    monkeypatch.setattr(
+        ticker_module,
+        "publish_autonomous_event",
+        lambda event_type, **kw: events.append({"event_type": event_type, **kw}),
+    )
+    monkeypatch.setattr(
+        ticker_module,
+        "create_autonomous_notification",
+        lambda **kw: notifications.append(kw),
+    )
+    ticker, agent = _make_ticker(tmp_path)
+    todo = _add_recurring_todo(agent)
+    agent.astream = _failing_astream(f"{provider_quote}\n\n{hint}")
+
+    _run_one_occurrence(ticker, _entry_for(agent, todo))
+
+    failed = [
+        e["data"]
+        for e in events
+        if e["event_type"] == "task_completed" and e["data"].get("error")
+    ]
+    assert failed, "the failed run publishes an error task_completed"
+    for data in failed:
+        assert data["content"].startswith("Task failed: An error occurred: Error code: 500")
+        assert data["content"].endswith(hint)
+        assert data["error_message"].endswith(hint)
+        assert "q" * 400 not in data["content"]
+    assert notifications
+    for note in notifications:
+        assert len(note["summary"]) <= 200
+        assert note["summary"].startswith("Task failed: An error occurred")
+        assert note["summary"].endswith(hint)
+
+
 def test_non_recurring_failure_keeps_todays_behavior(
     tmp_path, quiet_ticker_module
 ):

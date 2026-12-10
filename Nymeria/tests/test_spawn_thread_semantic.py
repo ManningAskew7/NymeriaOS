@@ -977,6 +977,34 @@ class TestInvokeSpawnedInternals:
         assert registered == [] and unregistered == []
         assert tr.open_requests() == []
 
+    def test_a_long_provider_error_keeps_its_hint_in_the_failure_line(self, monkeypatch):
+        # #643: the line was cut at 200 chars, dropping the classifier's hint
+        # that follows the provider's own (usually longer) words.
+        events: list[tuple] = []
+        chunks: list[dict] = []
+        self._patch_publishers(monkeypatch, events, chunks)
+        hint = "Re-login with /provider cliproxy claude, then retry."
+
+        def boom(agent_arg, *, astream_kwargs, on_chunk, error_message_factory):
+            raise RuntimeError("An error occurred: " + "q" * 400 + "\n\n" + hint)
+
+        monkeypatch.setattr("nymeria.core.stream_bridge.stream_and_collect", boom)
+
+        _invoke_spawned(
+            self._spawn_agent(register=lambda p, c: None, unregister=lambda p, c: None),
+            child_thread_id="child-1",
+            parent_thread_id=None,
+            title="Bot",
+            task="t",
+            user_id="u1",
+        )
+
+        err = events[0][4]
+        assert err["content"].startswith("Task failed: An error occurred: qqq")
+        assert err["content"].endswith(hint)
+        assert err["error_message"].endswith(hint)
+        assert len(err["content"]) < 300
+
     def test_iteration_limit_appends_note_to_response_and_completed(self, monkeypatch):
         events: list[tuple] = []
         chunks: list[dict] = []

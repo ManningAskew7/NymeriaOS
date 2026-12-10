@@ -35,6 +35,7 @@ import threading
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
+from ..failure_text import summarize_failure
 from ..time_utils import utc_now
 
 logger = logging.getLogger(__name__)
@@ -640,8 +641,8 @@ def _run_dream_cycle(
                 task_id=task_id,
                 data={
                     "error": True,
-                    "error_message": str(e)[:200],
-                    "content": f"Dream failed: {str(e)[:200]}",
+                    "error_message": summarize_failure(e),
+                    "content": f"Dream failed: {summarize_failure(e)}",
                     "callable_name": title,
                     "parent_thread_id": parent_thread_id,
                     # A fanned-in holder error is still a mirror; the

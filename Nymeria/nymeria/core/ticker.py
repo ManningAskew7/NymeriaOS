@@ -21,6 +21,7 @@ from rich.panel import Panel
 
 from .activity_log import ActivityType, log_activity
 from .event_bus import publish_agent_stream_chunk, publish_autonomous_event
+from .failure_text import summarize_failure
 from .memory_index import MemoryIndex
 from .notification_dispatch import (
     create_autonomous_notification,
@@ -2641,6 +2642,9 @@ class Ticker:
         # stamp so consumers drop this bookend instead of delivering a
         # second error line.
         error_fanout = bool(getattr(error, "fanout_observed", False))
+        # The provider's quoted text is cut; the hints the error classifier
+        # appended after it (re-login, backoff, add-a-fallback) are kept (#643).
+        failure = summarize_failure(error)
         publish_autonomous_event(
             event_type="task_completed",
             thread_id=thread_id,
@@ -2648,8 +2652,8 @@ class Ticker:
             task_id=todo.id,
             data={
                 "error": True,
-                "error_message": str(error)[:200],
-                "content": f"Task failed: {str(error)[:200]}",
+                "error_message": failure,
+                "content": f"Task failed: {failure}",
                 "todo_id": todo.id,
                 **({"fanout": True} if error_fanout else {}),
             },
@@ -2660,7 +2664,14 @@ class Ticker:
                 user_id=entry.user_id,
                 thread_id=thread_id,
                 task_id=todo.id,
-                summary=f"Task failed: {str(error)[:180]}",
+                # The row keeps NOTIFICATION_SUMMARY_MAX_CHARS, so the
+                # hint gets the room and the provider quote gives way.
+                summary="Task failed: "
+                + summarize_failure(
+                    error,
+                    total_chars=NOTIFICATION_SUMMARY_MAX_CHARS - len("Task failed: "),
+                    joiner=" ",
+                ),
                 settings=self.settings,
                 thread_config_manager=self.thread_config_manager,
             )
