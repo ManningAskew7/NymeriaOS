@@ -45,13 +45,20 @@ logger = logging.getLogger(__name__)
 # that render text nobody can shorten (trigger and hook create_todo, a
 # callable request's TODO) cut it WITH a marker via ``fit_todo_text``. The
 # clamps in ``add_item``/``update_item`` below are only the last-resort net.
-# The silent cuts left are the harness banners prepended to existing notes
-# (``prepend_note_banner`` and the two pause notes in ``ticker.py`` and
-# ``delivery_accounting.py``, backlog #524). A silent write-time cut lost the
-# tails of an agent's notes, which it then read back as a display truncation
-# (harness report 2026-11-06).
+# A silent write-time cut lost the tails of an agent's notes, which it then
+# read back as a display truncation (harness report 2026-11-06).
+#
+# The notes cap is on the CALLER'S text. The harness prepends its own banners
+# to stored notes (a pause reason, a backoff or give-up note; see the banner
+# contracts below), and those ride in an allowance on top of the cap, never
+# inside it: until 2026-12-10 the banner plus notes was sliced back to the
+# cap, so a banner cut the tail off notes near the cap, and the later strip
+# of the banner could not bring that tail back (#524). The allowance fits a
+# pause banner in front of a transient one (about 150 chars each).
 TODO_TASK_MAX_CHARS = 500
 TODO_NOTES_MAX_CHARS = 1000
+TODO_NOTES_BANNER_ALLOWANCE = 400
+TODO_NOTES_STORED_MAX_CHARS = TODO_NOTES_MAX_CHARS + TODO_NOTES_BANNER_ALLOWANCE
 
 
 def todo_text_error(
@@ -61,17 +68,34 @@ def todo_text_error(
 
     The reason names the field, its length and the cap, and says nothing was
     saved, so the caller can shorten and retry instead of guessing.
+
+    Notes are measured WITHOUT the harness banners in front of them: a caller
+    that reads a paused TODO's notes and writes them back is held to the cap
+    on its own text, not charged for the banner the harness added.
     """
-    for field, value, cap in (
-        ("task", task, TODO_TASK_MAX_CHARS),
-        ("notes", notes, TODO_NOTES_MAX_CHARS),
+    own_notes = None if notes is None else strip_leading_note_banners(notes)
+    for field, value, cap, counted in (
+        ("task", task, TODO_TASK_MAX_CHARS, ""),
+        (
+            "notes",
+            own_notes,
+            TODO_NOTES_MAX_CHARS,
+            " (not counting the harness banner in front)" if own_notes != notes else "",
+        ),
     ):
         if value is not None and len(value) > cap:
             return (
-                f"{field} is {len(value)} chars; the limit is {cap}. Nothing "
-                f"was saved: shorten the {field} and retry (longer working "
-                f"detail belongs in the thread notepad)."
+                f"{field} is {len(value)} chars{counted}; the limit is {cap}. "
+                f"Nothing was saved: shorten the {field} and retry (longer "
+                f"working detail belongs in the thread notepad)."
             )
+    if notes is not None and len(notes) > TODO_NOTES_STORED_MAX_CHARS:
+        # Only reachable with banner-shaped text of the caller's own making.
+        return (
+            f"notes is {len(notes)} chars with its leading banners; the limit "
+            f"is {TODO_NOTES_STORED_MAX_CHARS}. Nothing was saved: shorten the "
+            f"notes and retry."
+        )
     return None
 
 
@@ -120,6 +144,8 @@ PAUSE_NOTE_PREFIX = "[auto-paused after"
 BACKOFF_NOTE_PREFIX = "[iteration-limit backoff:"
 GIVEUP_NOTE_PREFIX = "[run failed after"
 TRANSIENT_NOTE_PREFIXES: tuple = (BACKOFF_NOTE_PREFIX, GIVEUP_NOTE_PREFIX)
+# Every banner the harness prepends to notes.
+HARNESS_NOTE_PREFIXES: tuple = (PAUSE_NOTE_PREFIX, *TRANSIENT_NOTE_PREFIXES)
 
 
 def format_note_banner(prefix: str, body: str) -> str:
@@ -144,6 +170,46 @@ def strip_leading_note_banner(text: str, prefixes) -> str:
     return text
 
 
+def strip_leading_note_banners(text: str, prefixes=HARNESS_NOTE_PREFIXES) -> str:
+    """Remove EVERY consecutive leading banner matching ``prefixes``."""
+    while True:
+        stripped = strip_leading_note_banner(text, prefixes)
+        if stripped == text:
+            return text
+        text = stripped
+
+
+def notes_with_banner(existing: Optional[str], banner: str) -> str:
+    """``banner`` in front of ``existing``, never cutting ``existing``.
+
+    The one writer for every harness banner (#524). Stored notes have room
+    for banners on top of the caller's cap (``TODO_NOTES_BANNER_ALLOWANCE``),
+    so in practice nothing is cut at all. If the result would still pass the
+    stored maximum (notes that already carry more banner text than the
+    allowance foresaw), the BANNER gives way, never the notes: its body is
+    shortened with its closing ``]`` kept, so the strips still find its end,
+    and with no room for even a stub it is left out.
+    """
+    text = (existing or "").strip()
+    if not text:
+        return banner[:TODO_NOTES_STORED_MAX_CHARS]
+    room = TODO_NOTES_STORED_MAX_CHARS - len(text) - 1
+    if len(banner) > room:
+        if room < _MIN_BANNER_CHARS:
+            logger.warning(
+                "No room for a notes banner in front of %d chars of notes; "
+                "leaving the notes as they are",
+                len(text),
+            )
+            return text
+        banner = banner[: room - 4].rstrip() + "...]"
+    return f"{banner} {text}"
+
+
+# Shortest banner worth storing: any prefix, a few words of body, the "...]".
+_MIN_BANNER_CHARS = 48
+
+
 def prepend_note_banner(existing: Optional[str], banner: str) -> str:
     """Prepend a TRANSIENT banner, replacing any leading transient banners.
 
@@ -153,13 +219,10 @@ def prepend_note_banner(existing: Optional[str], banner: str) -> str:
     versa), so repeated automation events never stack banners in front of
     the user's notes.
     """
-    text = (existing or "").strip()
-    while True:
-        stripped = strip_leading_note_banner(text, TRANSIENT_NOTE_PREFIXES)
-        if stripped == text:
-            break
-        text = stripped
-    return f"{banner} {text}".strip()[:TODO_NOTES_MAX_CHARS]
+    text = strip_leading_note_banners(
+        (existing or "").strip(), TRANSIENT_NOTE_PREFIXES
+    )
+    return notes_with_banner(text, banner)
 
 
 class TodoStatus(str, Enum):
@@ -178,7 +241,7 @@ class TodoItem(BaseModel):
     status: TodoStatus = Field(default=TodoStatus.PENDING)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
-    notes: Optional[str] = Field(default=None, max_length=TODO_NOTES_MAX_CHARS)
+    notes: Optional[str] = Field(default=None, max_length=TODO_NOTES_STORED_MAX_CHARS)
 
     # Scheduling fields - when set, Nymeria wakes up to work on this TODO
     scheduled_for: Optional[datetime] = Field(default=None, description="When to wake up and work on this TODO")
@@ -407,7 +470,7 @@ class TodoList(BaseModel):
             recurrence_anchor=(
                 scheduled_for if (scheduled_for is not None and recurrence) else None
             ),
-            notes=notes[:TODO_NOTES_MAX_CHARS] if notes else None,
+            notes=notes[:TODO_NOTES_STORED_MAX_CHARS] if notes else None,
             workflow_id=workflow_id,
             workflow_params=workflow_params,
         )
@@ -467,7 +530,7 @@ class TodoList(BaseModel):
             item.status = status
 
         if notes is not None:
-            item.notes = notes[:TODO_NOTES_MAX_CHARS] if notes else None
+            item.notes = notes[:TODO_NOTES_STORED_MAX_CHARS] if notes else None
 
         if task is not None:
             item.task = task[:TODO_TASK_MAX_CHARS]

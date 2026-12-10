@@ -46,6 +46,7 @@ from .todo_manager import (
     TodoManager,
     TodoStatus,
     format_note_banner,
+    notes_with_banner,
     prepend_note_banner,
 )
 from .trigger_manager import TriggerManager
@@ -2868,7 +2869,7 @@ class Ticker:
                 todo_list.update_item(
                     todo.id,
                     status=TodoStatus.PENDING,
-                    notes=f"{pause_note} {existing}".strip()[:1000],
+                    notes=notes_with_banner(existing, pause_note),
                     clear_schedule=True,
                 )
                 item = todo_list.get_item(todo.id)

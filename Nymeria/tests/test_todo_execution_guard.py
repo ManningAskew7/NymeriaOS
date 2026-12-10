@@ -1774,6 +1774,42 @@ def test_retry_giveup_prepends_failure_note(tmp_path: Path, api_client_builder):
     assert "user instructions here" in (refreshed.notes or "")
 
 
+def test_backoff_and_giveup_banners_keep_notes_at_the_cap_whole(
+    tmp_path: Path, api_client_builder
+):
+    """#524: both transient banners ride on top of the notes cap, so notes
+    exactly at the cap keep their tail through a backoff and a give-up."""
+    from nymeria.core.todo_manager import TODO_NOTES_MAX_CHARS
+
+    notes = "n" * (TODO_NOTES_MAX_CHARS - 9) + " THE-TAIL"
+    agent = _agent(tmp_path, api_client_builder)
+    ticker = _make_ticker(agent)
+    fire_time = datetime.now(timezone.utc) - timedelta(seconds=1)
+    todo = _add_scheduled_todo(agent, task="One-shot", scheduled_for=fire_time)
+    agent.todo_manager.sync_schedule_to_db("owner", todo.id, agent._schedule_db)
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        assert todo_list.update_item(todo.id, notes=notes)
+    entry = _entry_for(todo, fire_time)
+
+    ticker._backoff_after_double_limit(entry, todo, "thread-1")
+
+    backed_off = agent.todo_manager.get_todo_by_id("owner", todo.id)
+    assert backed_off is not None
+    assert (backed_off.notes or "").startswith(ticker_module.BACKOFF_NOTE_PREFIX)
+    assert (backed_off.notes or "").endswith(notes)
+
+    for _ in range(Ticker.MAX_RETRIES):
+        ticker._handle_execution_failure(
+            entry, backed_off, backed_off.thread_id, RuntimeError("boom")
+        )
+
+    gave_up = agent.todo_manager.get_todo_by_id("owner", todo.id)
+    assert gave_up is not None
+    assert (gave_up.notes or "").startswith("[run failed after 3 retries")
+    assert (gave_up.notes or "").count(ticker_module.BACKOFF_NOTE_PREFIX) == 0
+    assert (gave_up.notes or "").endswith(notes)
+
+
 def test_mid_run_delivery_pause_survives_success_finalize(
     tmp_path: Path, api_client_builder
 ):

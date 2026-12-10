@@ -3,9 +3,28 @@
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from ...core.todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS
+from ...core.todo_manager import (
+    TODO_NOTES_STORED_MAX_CHARS,
+    TODO_TASK_MAX_CHARS,
+    todo_text_error,
+)
+
+
+def _notes_within_the_callers_cap(value: Optional[str]) -> Optional[str]:
+    """Hold REST to the notes cap the agent tools hold, banner-aware.
+
+    A plain ``max_length`` would count a harness banner (a pause reason, a
+    backoff note) against the caller: a client that edits a paused TODO sends
+    the stored notes back, banner included, and would be refused for text the
+    harness wrote (#524). ``todo_text_error`` measures the caller's own text.
+    """
+    if value is not None:
+        problem = todo_text_error(notes=value)
+        if problem:
+            raise ValueError(problem)
+    return value
 
 
 class TodoItemResponse(BaseModel):
@@ -50,8 +69,11 @@ class TodoCreateRequest(BaseModel):
         ..., min_length=1, max_length=TODO_TASK_MAX_CHARS, description="Task description"
     )
     notes: Optional[str] = Field(
-        default=None, max_length=TODO_NOTES_MAX_CHARS, description="Additional notes"
+        default=None,
+        max_length=TODO_NOTES_STORED_MAX_CHARS,
+        description="Additional notes (1000 chars of your own text)",
     )
+    _notes_cap = field_validator("notes")(_notes_within_the_callers_cap)
     scheduled_for: Optional[str] = Field(
         default=None,
         description="When to execute: relative ('45s', '17m', '2h', '1w') or absolute/ISO datetime",
@@ -92,8 +114,11 @@ class TodoUpdateRequest(BaseModel):
         default=None, description="Status: pending, in_progress, done"
     )
     notes: Optional[str] = Field(
-        default=None, max_length=TODO_NOTES_MAX_CHARS, description="Additional notes"
+        default=None,
+        max_length=TODO_NOTES_STORED_MAX_CHARS,
+        description="Additional notes (1000 chars of your own text)",
     )
+    _notes_cap = field_validator("notes")(_notes_within_the_callers_cap)
     scheduled_for: Optional[str] = Field(
         default=None,
         description="When to execute: relative ('45s', '17m', '2h', '1w') or absolute/ISO datetime",

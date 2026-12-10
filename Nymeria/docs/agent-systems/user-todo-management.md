@@ -373,6 +373,15 @@ is a banner PREPENDED to the TODO's existing notes (notes are prompt input
 and may carry the user's instructions), replacing a previous banner of the
 same kind rather than stacking.
 
+A banner never costs the notes anything. The 1000-character notes limit is on
+the caller's own text; banners (these two and the auto-pause reason below)
+are stored in an allowance on top of it, so notes exactly at the limit keep
+their tail through a banner and get it back byte for byte when the banner is
+stripped. For the same reason a writer that sends a TODO's stored notes back
+with the banner still in front (a client editing a paused TODO) is measured
+without the banner. Until 2026-12-10 banner plus notes was cut back to 1000
+characters and the cut tail was lost for good.
+
 Recurring failures also feed an escalation policy so a permanently broken
 schedule cannot loop silently forever. Each exhausted occurrence increments
 `consecutive_failures` on the TODO (with `last_failure`/`last_failure_at`);

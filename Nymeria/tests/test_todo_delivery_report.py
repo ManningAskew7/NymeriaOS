@@ -159,6 +159,48 @@ def test_owner_alert_fires_at_threshold_only(
     assert len(alerts) == 1
 
 
+def test_delivery_pause_and_resume_keep_notes_at_the_cap_byte_for_byte(
+    tmp_path: Path, api_client_builder, alerts
+):
+    """#524: the delivery-pause banner rides on top of the notes cap, and the
+    resume strip hands the notes back whole."""
+    from nymeria.core.todo_manager import TODO_NOTES_MAX_CHARS
+
+    notes = "n" * (TODO_NOTES_MAX_CHARS - 9) + " THE-TAIL"
+    client, _agent, headers = _admin_client(tmp_path, api_client_builder)
+    todo_id = _make_todo(tmp_path)
+    tm = TodoManager(tmp_path)
+    with tm.atomic_update("owner") as todo_list:
+        assert todo_list.update_item(todo_id, notes=notes)
+    tm.sync_schedule_to_db("owner", todo_id, TodoScheduleDB(tmp_path / "todo_schedule.db"))
+
+    for _ in range(5):
+        _report(client, headers, todo_id, "failed")
+
+    paused = tm.get_todo_by_id("owner", todo_id)
+    assert paused.schedule_paused_at is not None
+    assert paused.notes.startswith("[auto-paused after 5 consecutive undelivered runs")
+    assert paused.notes.endswith(notes)
+
+    # A client that edits the paused TODO sends the stored notes back, banner
+    # included: the cap is on the caller's own text, so this is accepted.
+    echoed = client.patch(
+        f"/todos/{todo_id}",
+        json={"notes": paused.notes},
+        headers={**headers, "X-Nymeria-Act-As": "owner"},
+    )
+    assert echoed.status_code == 200
+    assert tm.get_todo_by_id("owner", todo_id).notes == paused.notes
+
+    resumed = client.patch(
+        f"/todos/{todo_id}",
+        json={"scheduled_for": "2h"},
+        headers={**headers, "X-Nymeria-Act-As": "owner"},
+    )
+    assert resumed.status_code == 200
+    assert tm.get_todo_by_id("owner", todo_id).notes == notes
+
+
 def test_pause_at_threshold_clears_schedule_keeps_recurrence(
     tmp_path: Path, api_client_builder, alerts
 ):

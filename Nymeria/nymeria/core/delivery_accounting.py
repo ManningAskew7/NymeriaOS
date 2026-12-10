@@ -47,6 +47,7 @@ from .todo_manager import (
     TodoManager,
     TodoStatus,
     format_note_banner,
+    notes_with_banner,
 )
 
 logger = logging.getLogger(__name__)
@@ -262,11 +263,10 @@ def _pause_undelivered_schedule(
                 # note prefix (resume strips only one) and fire a second
                 # alert. Idempotent no-op instead.
                 return False
-            existing = (item.notes or "").strip()
             todo_list.update_item(
                 todo_id,
                 status=TodoStatus.PENDING,
-                notes=f"{pause_note} {existing}".strip()[:1000],
+                notes=notes_with_banner(item.notes, pause_note),
                 clear_schedule=True,
             )
             item = todo_list.get_item(todo_id)

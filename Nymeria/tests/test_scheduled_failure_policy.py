@@ -394,6 +394,34 @@ def test_zero_thresholds_disable_alert_and_pause(
 # ------------------------------------------------------------------
 
 
+def test_pause_and_resume_keep_notes_at_the_cap_byte_for_byte(
+    tmp_path, quiet_ticker_module
+):
+    """#524: the pause banner rides on top of the notes cap. It used to be
+    sliced back to it, cutting the tail off notes near the cap for good."""
+    from nymeria.core.todo_manager import TODO_NOTES_MAX_CHARS
+
+    notes = "n" * (TODO_NOTES_MAX_CHARS - 9) + " THE-TAIL"
+    ticker, agent = _make_ticker(tmp_path, alert_after=0, pause_after=1)
+    todo = _add_recurring_todo(agent)
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        todo_list.update_item(todo.id, notes=notes)
+    agent.astream = _failing_astream()
+
+    _run_one_occurrence(ticker, _entry_for(agent, todo))
+
+    paused = _get_todo(agent, todo.id).notes or ""
+    assert paused.startswith("[auto-paused after 1 consecutive")
+    assert paused.endswith(notes)
+
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        todo_list.update_item(
+            todo.id,
+            scheduled_for=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    assert _get_todo(agent, todo.id).notes == notes
+
+
 def test_non_recurring_failure_keeps_todays_behavior(
     tmp_path, quiet_ticker_module
 ):
