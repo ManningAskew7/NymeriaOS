@@ -1801,8 +1801,11 @@ class NymeriaTwitchBot(_BotBase):
         to chat schedules a reaction check, chain-capped for reaction turns.
 
         Post-``turn_started`` drops re-attach inside the consumer and never
-        re-POST (#88); a pre-turn failure falls back to exactly one sync
-        ``/chat/sync`` call. The agent's final text is discarded either way:
+        re-POST (#88), and a drop after the prompt was queued behind a busy
+        turn ends there (#663: the server keeps a queued prompt, so sending
+        it again ran the pulse twice). Only a request the server never
+        answered falls back to exactly one sync ``/chat/sync`` call. The
+        agent's final text is discarded either way:
         chat output happens through the twitch_send tool.
 
         ``platform_origin`` stamps the turn-origin registry so platform-aware
@@ -1842,7 +1845,9 @@ class NymeriaTwitchBot(_BotBase):
                 chat_kwargs=dict(platform_origin=platform_origin),
             )
         except Exception as stream_error:
-            # No turn identity was established, so one re-POST cannot duplicate.
+            # The consumer raises only when no stream event arrived: the
+            # server holds neither a turn nor a queued prompt for this
+            # request, so one re-POST cannot duplicate.
             logger.warning(
                 "[%s] SSE relay failed pre-turn (%s); falling back to sync chat",
                 label,

@@ -1256,7 +1256,9 @@ class SecurityLogBot:
                 chat_kwargs=dict(platform_origin=platform_origin),
             )
         except Exception as stream_error:  # noqa: BLE001
-            # No turn identity was established, so one re-POST cannot duplicate.
+            # The consumer raises only when no stream event arrived: the
+            # server holds neither a turn nor a queued batch for this
+            # request, so one re-POST cannot duplicate.
             # The sync route runs the turn to completion; it never queues.
             logger.warning("Security bot: stream relay failed pre-turn (%s); trying sync", stream_error)
             try:

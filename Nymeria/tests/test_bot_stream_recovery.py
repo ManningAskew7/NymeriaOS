@@ -237,6 +237,109 @@ def test_prompt_queued_stream_never_recovers():
     assert handler.stream_ends == [0]
 
 
+# -- #663: the server holds the prompt once an event has arrived -------------
+
+# What a busy thread answers: the legacy notice, then the queue receipt. The
+# stream then stays open, fanning in the running turn, until the prompt is
+# absorbed; a long turn is minutes of exposure to a dropped connection.
+_QUEUED = [
+    {"type": "queued", "content": "Waiting for current turn to halt..."},
+    {"type": "prompt_queued", "prompt_id": "p1", "position": 1},
+]
+
+
+class _InProcessAPI:
+    """The Teams/WhatsApp adapter shape: no re-attach, never a turn_started."""
+
+    def __init__(self, events: List[Any]) -> None:
+        self._events = events
+
+    async def chat_stream(self, message, thread_id, user_id, **kwargs):
+        for item in self._events:
+            if isinstance(item, dict) and "_raise" in item:
+                raise item["_raise"]
+            yield item
+
+
+@pytest.mark.parametrize("make_api", [_RecoveryAPI, _InProcessAPI], ids=["http", "in-process"])
+def test_a_drop_after_the_prompt_was_queued_is_not_handed_back_for_a_resend(make_api):
+    """The 2026-10-07 duplicate pulse: the thread was busy, the prompt was
+    queued, the stream dropped during the wait, and the bot's sync fallback
+    sent the same prompt again. The queue keeps a prompt whatever happens
+    to its transport, so the second copy ran too."""
+    api = make_api([*_QUEUED, {"_raise": httpx.ReadError("dropped")}])
+    handler = _Handler()
+
+    assert _run(api, handler) == "queued"
+
+    assert handler.errors == []  # nothing was lost: the running turn answers
+    assert handler.stream_ends == [0]
+    assert getattr(api, "status_calls", 0) == 0
+    assert getattr(api, "reattach_calls", []) == []
+
+
+def test_a_render_failure_while_queued_is_not_handed_back_either():
+    api = _RecoveryAPI(
+        [*_QUEUED, {"type": "response", "content": "POISON from the running turn"}]
+    )
+    handler = _PoisonHandler()
+
+    assert _run(api, handler) == "queued"
+    assert handler.stream_ends == [0]
+
+
+@pytest.mark.parametrize("make_api", [_RecoveryAPI, _InProcessAPI], ids=["http", "in-process"])
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        {"type": "done"},
+        {"type": "error", "code": "queue_wait_timeout", "content": "Thread is busy."},
+    ],
+    ids=["done", "error"],
+)
+def test_a_drop_after_an_identity_less_turn_ended_does_not_run_it_again(make_api, terminal):
+    # No turn_started ever arrived (queued shape, in-process adapter), the
+    # stream said the turn was over, then the connection broke on close.
+    api = make_api(
+        [{"type": "response", "content": "answer"}, terminal, {"_raise": httpx.ReadError("dropped")}]
+    )
+    handler = _Handler()
+
+    assert _run(api, handler) == "completed"
+
+    assert handler.chunks == ["answer"]
+    assert handler.stream_ends == [0]
+
+
+def test_a_raising_stream_end_after_a_queued_prompt_is_contained():
+    # A raise would send the caller into its fallback, which re-POSTs a
+    # prompt the server already has.
+    assert _run(_RecoveryAPI(list(_QUEUED)), _StreamEndRaises()) == "queued"
+
+
+def test_over_http_a_drop_mid_turn_without_identity_reports_loss_and_never_rejoins():
+    """A lock-wait (bare ``queued``) or a self-invoke turn: the server runs
+    it to the end without this client. There is no id to rejoin by, and a
+    status poll would match whatever turn holds the thread, so nothing is
+    re-attached and nothing is re-sent."""
+    api = _RecoveryAPI(
+        [
+            {"type": "queued", "content": "Waiting for current turn to finish..."},
+            {"_raise": httpx.ReadError("dropped")},
+        ],
+        statuses=[{"processing": True, "turn": {"turn_id": "someone-elses"}}],
+        reattach_queues=[[{"type": "response", "content": "not ours", "seq": 1}]],
+    )
+    handler = _Handler()
+
+    assert _run(api, handler) == "lost"
+
+    assert handler.errors == [TURN_LOST_MESSAGE]
+    assert handler.chunks == []
+    assert api.reattach_calls == [] and api.status_calls == 0
+    assert handler.stream_ends == [0]
+
+
 def test_dispatched_stream_finalizes_locally_without_recovery():
     """#88 behavior 17: a dispatched turn buffers under the TARGET thread;
     polling this thread would end in a spurious turn_lost."""

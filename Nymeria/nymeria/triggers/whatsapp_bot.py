@@ -518,9 +518,13 @@ class NymeriaWhatsAppBot:
         try:
             # Shared chat consumer (#88). NOTE: recovery is inert here
             # today: the in-process adapter never synthesizes turn_started,
-            # so the consumer sees no turn identity and every failure
+            # so the consumer sees no turn identity and a mid-turn failure
             # re-raises into the sync fallback below (429 shed included),
-            # exactly the pre-#88 behavior. The shared call site exists so
+            # the pre-#88 behavior (#536). Two failures do NOT come back
+            # here since #663: one after the prompt was queued behind a
+            # busy turn, and one after the turn's terminal event; re-running
+            # either would repeat work the agent already has or did. The
+            # shared call site exists so
             # a future adapter (or an HTTP-client wiring) gains recovery
             # for free; do not claim honest-turn-lost behavior for this bot
             # until the adapter emits turn identity.

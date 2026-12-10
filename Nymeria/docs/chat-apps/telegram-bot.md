@@ -671,7 +671,10 @@ consumer (`triggers/sse_consumer.py::consume_chat_stream_with_recovery`)
 re-attaches to `GET /threads/{thread_id}/turn/stream` from the last seen
 `seq` and delivers the tail exactly once; if the turn is genuinely gone it
 posts an honest "lost connection" notice instead. The legacy sync fallback
-now runs only when the failure happened before the turn started, and it
+now runs only when the request was never answered (no stream event
+arrived): once one has, the server holds the prompt, as a running turn or
+queued behind a busy one, and a drop never sends it again (a drop during
+the queue wait used to, and the prompt ran twice, #663). The fallback also
 skips self-invoke (reaction) turns entirely: those carry no wire turn
 identity, so re-sending would run the reaction twice; the bot logs and
 stops instead.

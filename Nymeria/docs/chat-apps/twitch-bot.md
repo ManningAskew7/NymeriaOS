@@ -917,8 +917,12 @@ already-seen tail), so the agent never needs to pull it.
 
 - Prompt relay uses the shared SSE consumer with dropped-turn recovery: a
   connection drop after the turn starts re-attaches to the running turn and
-  never re-POSTs (no duplicate turns). Pre-turn failures fall back to one
-  sync request.
+  never re-POSTs (no duplicate turns). Only a request the server never
+  answered (refused, shed, a 5xx: no stream event arrived) falls back to one
+  sync request. Once an event has arrived the server holds the prompt, as a
+  running turn or queued behind a busy one, so a later drop never sends it
+  again: before 2026-12-10 a stream that dropped while the prompt waited in
+  the queue was re-sent, and the pulse ran twice (#663).
 - `twitch_send` checks Helix's `is_sent` flag: a message Twitch silently
   drops (AutoMod, rate limit) reads as a tool failure with the drop reason,
   never as success.

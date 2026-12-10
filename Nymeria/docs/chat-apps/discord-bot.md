@@ -556,9 +556,12 @@ turn a second time): the shared recovery consumer
 to `GET /threads/{thread_id}/turn/stream` from the last seen `seq` and
 delivers the tail exactly once, posting an honest "lost connection" notice
 when the turn is genuinely gone. The sync fallback now runs only when the
-failure happened before the turn started, and it skips self-invoke
-(reaction) turns entirely: those carry no wire turn identity, so
-re-sending would run the reaction twice; the bot logs and stops instead.
+request was never answered (no stream event arrived): once one has, the
+server holds the prompt, as a running turn or queued behind a busy one,
+and a drop never sends it again (a drop during the queue wait used to, and
+the prompt ran twice, #663). It also skips self-invoke (reaction) turns
+entirely: those carry no wire turn identity, so re-sending would run the
+reaction twice; the bot logs and stops instead.
 
 Both interactive and autonomous SSE flows use the shared `SSEEventHandler` protocol from `triggers/sse_consumer.py`, so new SSE event types only need to be added in one place.
 

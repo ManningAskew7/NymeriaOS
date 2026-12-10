@@ -610,6 +610,30 @@ async def test_pre_turn_failure_falls_back_to_sync_exactly_once(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_stream_that_drops_after_the_prompt_was_queued_is_not_sent_again():
+    """#663: the pulse reached the thread twice. The thread was busy, the
+    server queued the prompt, the stream dropped during the wait, and the
+    fallback below re-sent a prompt the server already held. The real
+    consumer runs here, so the bot and the consumer are checked together."""
+    bot = make_bot()
+    posts = []
+
+    async def chat_stream(message, thread_id, user_id, **kwargs):
+        posts.append(message)
+        yield {"type": "queued", "content": "Waiting for current turn to halt..."}
+        yield {"type": "prompt_queued", "prompt_id": "p1", "position": 1}
+        raise ConnectionError("stream dropped while waiting behind the running turn")
+
+    bot.api.chat_stream = chat_stream
+
+    error, handler = await bot._run_agent_turn("3 new messages, now 09:05:11 UTC", label="pulse")
+
+    assert posts == ["3 new messages, now 09:05:11 UTC"]
+    assert bot.api.sync_chats == []
+    assert error is None and handler is not None
+
+
+@pytest.mark.asyncio
 async def test_successful_stream_never_touches_sync_fallback(monkeypatch):
     bot = make_bot()
     _capture_consume(monkeypatch)
