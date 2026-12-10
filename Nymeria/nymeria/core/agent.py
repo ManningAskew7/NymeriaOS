@@ -155,6 +155,22 @@ def _collect_thinking_notice(evt: Any, sink: List[str]) -> None:
             sink.append(notice)
 
 
+
+def _has_document_attachment(attachments: Optional[List[Dict[str, Any]]]) -> bool:
+    """True when any attachment will be sandboxed as a document (not an image)."""
+    if not attachments:
+        return False
+    from ..config.model_capabilities import infer_mime_type, normalize_attachment_file_type
+
+    for att in attachments:
+        mime = infer_mime_type(att.get("mime_type", ""), att.get("file_name", ""))
+        kind = normalize_attachment_file_type(
+            att.get("file_type", ""), mime, att.get("file_name", "")
+        )
+        if kind != "image":
+            return True
+    return False
+
 class NymeriaAgent:
     """
     Nymeria Agent - wraps the vendored LangGraph runtime with additional features.
@@ -3224,17 +3240,30 @@ class NymeriaAgent:
             # ``message`` references the resulting sandbox paths so the agent can
             # ``file_read`` them via existing core tools instead of carrying the
             # bytes through every turn of context.
-            # Off the event loop: this decodes the uploads, writes them, and
-            # extracts text from PDF and Office files, which is seconds of
-            # CPU for a large document. Run inline it stalled every request
-            # on the instance for that long (measured: 32 s for a 6 MB
-            # workbook).
-            message, image_attachments, sandbox_records, attachment_error = (
-                await asyncio.to_thread(
-                    self._sandbox_pending_attachments,
-                    thread_id, user_id, message, attachments, images,
+            # A document upload is sandboxed OFF the event loop: decoding it,
+            # writing it and extracting its text (PDF in process, Office in
+            # a limited child) is seconds of work, and run inline it stalled
+            # every request on the instance for that long (measured: 32 s
+            # for a 6 MB workbook).
+            #
+            # Only then. The await is a suspension point BEFORE the thread
+            # lock is claimed, which a text or image-only prompt must not
+            # get: it would let a later prompt take the lock first, and let
+            # a /stop sent in the gap find no turn to stop. A document
+            # prompt does have that gap while its files are read (#684).
+            if _has_document_attachment(attachments):
+                message, image_attachments, sandbox_records, attachment_error = (
+                    await asyncio.to_thread(
+                        self._sandbox_pending_attachments,
+                        thread_id, user_id, message, attachments, images,
+                    )
                 )
-            )
+            else:
+                message, image_attachments, sandbox_records, attachment_error = (
+                    self._sandbox_pending_attachments(
+                        thread_id, user_id, message, attachments, images
+                    )
+                )
             if attachment_error is not None:
                 yield {"type": "error", "content": attachment_error}
                 return

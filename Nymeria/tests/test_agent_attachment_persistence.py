@@ -188,36 +188,62 @@ def test_unreadable_office_formats_are_refused_with_the_supported_list():
     assert "DOCX, XLSX" in error
 
 
-def test_astream_sandboxes_attachments_off_the_event_loop():
-    """Decoding, writing and extracting an upload is seconds of CPU for a
-    large PDF or workbook. On the loop it stalled every request on the
-    instance (32 s measured for a 6 MB workbook); it must run in a worker
-    thread while the loop keeps serving."""
+def _sandbox_thread_for(attachments):
+    """Drive astream to its sandbox step; return (thread it ran on, loop thread, events)."""
     import asyncio
     import threading
 
     seen = {}
 
-    def fake_sandbox(thread_id, user_id, message, attachments, images):
+    def fake_sandbox(thread_id, user_id, message, atts, images):
         seen["thread"] = threading.current_thread()
-        seen["args"] = (thread_id, user_id, message, attachments, images)
+        seen["args"] = (thread_id, user_id, message, atts, images)
         return message, [], [], "sandbox says no"
 
     receiver = SimpleNamespace(_sandbox_pending_attachments=fake_sandbox)
-    attachment = {"file_type": "document", "file_name": "a.xlsx", "data_url": "data:,"}
 
     async def drive():
         loop_thread = threading.current_thread()
         events = [
             event
             async for event in NymeriaAgent.astream(
-                receiver, "hello", thread_id="thread-x", user_id="alice", attachments=[attachment]
+                receiver, "hello", thread_id="thread-x", user_id="alice", attachments=attachments
             )
         ]
         return loop_thread, events
 
     loop_thread, events = asyncio.run(drive())
+    return seen, loop_thread, events
+
+
+def test_astream_sandboxes_a_document_off_the_event_loop():
+    """Decoding, writing and extracting an upload is seconds of work for a
+    large PDF or workbook. On the loop it stalled every request on the
+    instance (32 s measured for a 6 MB workbook)."""
+    attachment = {"file_type": "", "file_name": "a.xlsx", "mime_type": "", "data_url": "data:,"}
+
+    seen, loop_thread, events = _sandbox_thread_for([attachment])
 
     assert seen["thread"] is not loop_thread
     assert seen["args"] == ("thread-x", "alice", "hello", [attachment], None)
+    assert events == [{"type": "error", "content": "sandbox says no"}]
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        None,
+        [],
+        [{"file_type": "image", "file_name": "shot.png", "mime_type": "image/png", "data_url": "data:,"}],
+        [{"file_type": "", "file_name": "shot.jpg", "mime_type": "", "data_url": "data:,"}],
+    ],
+)
+def test_astream_keeps_text_and_image_prompts_on_the_loop(attachments):
+    """The hop to a thread is a suspension point before the thread lock is
+    claimed. A prompt with nothing to extract must not get one: a later
+    prompt could take the lock first, and a /stop sent in the gap would
+    find no turn to stop."""
+    seen, loop_thread, events = _sandbox_thread_for(attachments)
+
+    assert seen["thread"] is loop_thread
     assert events == [{"type": "error", "content": "sandbox says no"}]

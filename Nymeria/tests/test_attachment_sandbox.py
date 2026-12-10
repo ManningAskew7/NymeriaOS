@@ -394,8 +394,8 @@ def test_format_pdf_pages_replaces_only_the_garbled_page():
 
 
 # ---------------------------------------------------------------------------
-# #674: Office extraction is bounded (a small upload can unpack into a very
-# large parse) and survives the shapes real workbooks have
+# #674: Office extraction runs in a limited child process, and the
+# extractors themselves stay bounded on the shapes real and hostile files have
 # ---------------------------------------------------------------------------
 
 _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -411,6 +411,18 @@ def _workbook_bytes(build) -> bytes:
     build(wb)
     buf = io.BytesIO()
     wb.save(buf)
+    return buf.getvalue()
+
+
+def _document_bytes(build) -> bytes:
+    import io
+
+    from docx import Document
+
+    doc = Document()
+    build(doc)
+    buf = io.BytesIO()
+    doc.save(buf)
     return buf.getvalue()
 
 
@@ -430,11 +442,136 @@ def _rewrite_zip_member(raw: bytes, name: str, rewrite) -> bytes:
     return out.getvalue()
 
 
+def _sheet_xml(raw: bytes) -> bytes:
+    import io
+    import zipfile
+
+    return zipfile.ZipFile(io.BytesIO(raw)).read("xl/worksheets/sheet1.xml")
+
+
 def _extract(tmp_path: Path, name: str, raw: bytes, mime: str) -> str | None:
+    """Through the real door: ``extract_text``, child process included."""
     path = tmp_path / name
     path.write_bytes(raw)
     extracted, _pages = attachment_sandbox.extract_text(path, mime)
     return None if extracted is None else extracted.read_text(encoding="utf-8")
+
+
+def _extract_in_process(tmp_path: Path, name: str, raw: bytes, mime: str) -> str:
+    """The extractor itself, in this process, so a test can shrink its limits."""
+    path = tmp_path / name
+    path.write_bytes(raw)
+    out = tmp_path / (name + ".txt")
+    attachment_sandbox._OFFICE_EXTRACTORS[mime](path, out)
+    return out.read_text(encoding="utf-8")
+
+
+# --- the child process -------------------------------------------------------
+
+
+def test_office_files_are_extracted_through_the_child_process(tmp_path: Path, monkeypatch):
+    pytest.importorskip("openpyxl")
+    pytest.importorskip("docx")
+    # Prove the parse did not happen in THIS process: its extractors are gone.
+    def never(*_args):
+        raise AssertionError("an Office file was parsed inside the server process")
+
+    monkeypatch.setattr(attachment_sandbox, "_extract_xlsx", never)
+    monkeypatch.setattr(attachment_sandbox, "_extract_docx", never)
+    monkeypatch.setattr(
+        attachment_sandbox, "_OFFICE_EXTRACTORS", {_XLSX_MIME: never, _DOCX_MIME: never}
+    )
+
+    sheet = _extract(
+        tmp_path, "b.xlsx", _workbook_bytes(lambda wb: wb.active.append(["rent", 1200])), _XLSX_MIME
+    )
+    letter = _extract(
+        tmp_path,
+        "l.docx",
+        _document_bytes(lambda doc: doc.add_paragraph("Quarterly summary")),
+        _DOCX_MIME,
+    )
+
+    assert sheet is not None and "rent,1200" in sheet
+    assert letter is not None and "Quarterly summary" in letter
+
+
+def test_an_extraction_that_outruns_its_time_leaves_a_note_and_no_partial_text(
+    tmp_path: Path, monkeypatch
+):
+    pytest.importorskip("openpyxl")
+    monkeypatch.setattr(attachment_sandbox, "_EXTRACT_CHILD_WALL_SECONDS", 0.001)
+
+    text = _extract(
+        tmp_path, "slow.xlsx", _workbook_bytes(lambda wb: wb.active.append(["x"])), _XLSX_MIME
+    )
+
+    assert text is not None
+    assert text.startswith("[No text was extracted: reading it needed more time or memory")
+    assert (tmp_path / "slow.xlsx").exists()  # the original stays for the agent
+
+
+def test_the_child_caps_its_own_cpu_memory_and_output(tmp_path: Path):
+    """The limits are what bound a parser on a hostile file; a child that
+    starts without them is the server's memory and a worker thread, gone."""
+    resource = pytest.importorskip("resource")
+    import subprocess
+    import sys
+
+    probe = (
+        "import importlib.util, resource, sys\n"
+        "spec = importlib.util.spec_from_file_location('sandbox_child', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['sandbox_child'] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "module._apply_extraction_child_limits()\n"
+        "print(resource.getrlimit(resource.RLIMIT_CPU)[0],"
+        " resource.getrlimit(resource.RLIMIT_AS)[0],"
+        " resource.getrlimit(resource.RLIMIT_FSIZE)[0])\n"
+    )
+    result = subprocess.run(  # env-gate: full-copy - a test probe of our own module, no secrets in the suite env
+        [sys.executable, "-P", "-c", probe, attachment_sandbox.__file__],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert [int(value) for value in result.stdout.split()] == [
+        attachment_sandbox._EXTRACT_CHILD_CPU_SECONDS,
+        attachment_sandbox._EXTRACT_CHILD_MEMORY_BYTES,
+        attachment_sandbox._EXTRACT_CHILD_OUTPUT_BYTES,
+    ]
+    _ = resource
+
+
+@pytest.mark.parametrize("mime, name", [(_XLSX_MIME, "locked.xlsx"), (_DOCX_MIME, "locked.docx")])
+def test_a_file_that_is_not_a_zip_package_gets_a_note_saying_so(tmp_path: Path, mime, name):
+    """A password-protected workbook is an OLE file, not a zip: common, and
+    it used to end with no text and no reason."""
+    text = _extract(tmp_path, name, b"\xd0\xcf\x11\xe0 encrypted package", mime)
+
+    assert text is not None
+    assert text.startswith("[No text was extracted: it is not a readable")
+    assert "password-protected" in text
+
+
+@pytest.mark.parametrize(
+    "mime, name", [("application/msword", "old.doc"), ("application/vnd.ms-excel", "old.xls")]
+)
+def test_legacy_office_formats_are_never_handed_to_an_extractor(
+    tmp_path: Path, monkeypatch, mime, name
+):
+    started = []
+    monkeypatch.setattr(
+        attachment_sandbox, "_extract_office_isolated", lambda *a: started.append(a) or (None, None)
+    )
+
+    assert _extract(tmp_path, name, b"\xd0\xcf\x11\xe0legacy", mime) is None
+    assert started == []
+
+
+# --- the workbook extractor ---------------------------------------------------
 
 
 def test_xlsx_with_a_chart_sheet_still_extracts_its_worksheets(tmp_path: Path):
@@ -475,15 +612,12 @@ def test_xlsx_declaring_a_huge_range_reads_only_the_cells_it_has(tmp_path: Path,
         "xl/worksheets/sheet1.xml",
         lambda xml: xml.replace(b'<dimension ref="A1:B2"', b'<dimension ref="A1:XFD1048576"'),
     )
-    assert b"XFD1048576" in __import__("zipfile").ZipFile(__import__("io").BytesIO(raw)).read(
-        "xl/worksheets/sheet1.xml"
-    )
+    assert b"XFD1048576" in _sheet_xml(raw)
     # Honouring the claim would read 16,384 cells per row and trip this cap.
     monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_CELLS", 100)
 
-    text = _extract(tmp_path, "claim.xlsx", raw, _XLSX_MIME)
+    text = _extract_in_process(tmp_path, "claim.xlsx", raw, _XLSX_MIME)
 
-    assert text is not None
     assert "a,b" in text and "c,d" in text
     assert "Extraction stopped" not in text
 
@@ -498,44 +632,63 @@ def test_xlsx_extraction_stops_at_the_cell_cap_and_says_so(tmp_path: Path, monke
 
     monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_CELLS", 20)
 
-    text = _extract(tmp_path, "big.xlsx", _workbook_bytes(build), _XLSX_MIME)
+    text = _extract_in_process(tmp_path, "big.xlsx", _workbook_bytes(build), _XLSX_MIME)
 
-    assert text is not None
     assert "row0,0" in text and "row9,9" in text
     assert "row10" not in text and "never reached" not in text
     assert text.splitlines()[-1].startswith("[Extraction stopped after 20 cells")
 
 
-def test_docx_with_more_xml_than_the_limit_is_not_parsed(tmp_path: Path, monkeypatch):
-    """A 95 KB .docx holding 20 MB of XML took 64 s and 390 MB to parse."""
-    docx = pytest.importorskip("docx")
-    import io
-
-    doc = docx.Document()
-    doc.add_paragraph("would be extracted")
-    buf = io.BytesIO()
-    doc.save(buf)
-    opened = []
-    monkeypatch.setattr(docx, "Document", lambda *a, **k: opened.append(a) or doc)
-    monkeypatch.setattr(attachment_sandbox, "_DOCX_MAX_XML_BYTES", 64)
-
-    text = _extract(tmp_path, "bomb.docx", buf.getvalue(), _DOCX_MIME)
-
-    assert opened == []  # refused from the zip directory alone
-    assert text is not None and text.startswith("[No text was extracted: the document holds")
-    assert "would be extracted" not in text
-    assert (tmp_path / "bomb.docx").exists()  # the original stays for the agent
-
-
-def test_office_file_unpacking_past_the_ceiling_is_not_parsed(tmp_path: Path, monkeypatch):
+def test_xlsx_row_numbered_far_down_the_sheet_counts_against_the_cap(
+    tmp_path: Path, monkeypatch
+):
+    """openpyxl yields an EMPTY row for every row number a sheet skips. A
+    single row numbered two billion was twenty minutes of steps holding no
+    cell, none of which the cell cap counted."""
     pytest.importorskip("openpyxl")
-    monkeypatch.setattr(attachment_sandbox, "_OFFICE_MAX_UNCOMPRESSED_BYTES", 1024)
+    raw = _rewrite_zip_member(
+        _workbook_bytes(lambda wb: wb.active.append(["far"])),
+        "xl/worksheets/sheet1.xml",
+        lambda xml: xml.replace(b'<row r="1"', b'<row r="900000"').replace(b'r="A1"', b'r="A900000"'),
+    )
+    assert b'<row r="900000"' in _sheet_xml(raw)
+    monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_CELLS", 1000)
 
-    text = _extract(
-        tmp_path, "wide.xlsx", _workbook_bytes(lambda wb: wb.active.append(["x"])), _XLSX_MIME
+    text = _extract_in_process(tmp_path, "gap.xlsx", raw, _XLSX_MIME)
+
+    assert "far" not in text  # 899,999 skipped rows spent the budget first
+    assert text.splitlines()[-1].startswith("[Extraction stopped after 1,000 cells")
+
+
+def test_office_text_stops_at_its_character_budget(tmp_path: Path, monkeypatch):
+    """One long shared string referenced by thousands of cells turned a 2 KB
+    workbook into 500 MB of text and 1.4 GB of memory."""
+    pytest.importorskip("openpyxl")
+
+    def build(wb):
+        for _ in range(40):
+            wb.active.append(["A" * 100])
+
+    monkeypatch.setattr(attachment_sandbox, "_OFFICE_MAX_TEXT_CHARS", 1000)
+
+    text = _extract_in_process(tmp_path, "fat.xlsx", _workbook_bytes(build), _XLSX_MIME)
+
+    assert len(text) < 1300
+    assert text.splitlines()[-1].startswith("[Extraction stopped after 1,000 characters")
+
+
+def test_xlsx_cell_text_is_clipped_to_excels_own_cell_limit(tmp_path: Path, monkeypatch):
+    pytest.importorskip("openpyxl")
+    monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_CELL_CHARS", 10)
+
+    text = _extract_in_process(
+        tmp_path,
+        "long.xlsx",
+        _workbook_bytes(lambda wb: wb.active.append(["B" * 50, "ok"])),
+        _XLSX_MIME,
     )
 
-    assert text is not None and text.startswith("[No text was extracted: the file unpacks to")
+    assert "B" * 10 + ",ok" in text and "B" * 11 not in text
 
 
 def test_xlsx_extraction_releases_the_workbook_file(tmp_path: Path):
@@ -545,24 +698,166 @@ def test_xlsx_extraction_releases_the_workbook_file(tmp_path: Path):
     import gc
     import os
 
-    raw = _workbook_bytes(lambda wb: wb.active.append(["x"]))
     fd_dir = "/proc/self/fd"
     if not os.path.isdir(fd_dir):
-        pytest.skip("needs /proc to count open descriptors")
+        pytest.skip("needs /proc to see open descriptors")
+    raw = _workbook_bytes(lambda wb: wb.active.append(["x"]))
+
+    def open_workbooks() -> list[str]:
+        targets = []
+        for fd in os.listdir(fd_dir):
+            try:
+                targets.append(os.readlink(os.path.join(fd_dir, fd)))
+            except OSError:
+                continue
+        return [t for t in targets if str(tmp_path) in t and t.endswith(".xlsx")]
+
     gc.collect()
     gc.disable()
     try:
-        before = len(os.listdir(fd_dir))
-        for i in range(5):
-            assert _extract(tmp_path, f"w{i}.xlsx", raw, _XLSX_MIME) is not None
-        after = len(os.listdir(fd_dir))
+        for i in range(3):
+            _extract_in_process(tmp_path, f"w{i}.xlsx", raw, _XLSX_MIME)
+        still_open = open_workbooks()
     finally:
         gc.enable()
-    assert after == before
+    assert still_open == []
 
 
-@pytest.mark.parametrize(
-    "mime, name", [("application/msword", "old.doc"), ("application/vnd.ms-excel", "old.xls")]
-)
-def test_legacy_office_formats_get_no_extraction_attempt(tmp_path: Path, mime, name):
-    assert _extract(tmp_path, name, b"\xd0\xcf\x11\xe0legacy", mime) is None
+def test_workbook_over_the_shared_string_limit_is_not_parsed(tmp_path: Path, monkeypatch):
+    pytest.importorskip("openpyxl")
+    import io
+    import zipfile
+
+    buf = io.BytesIO(_workbook_bytes(lambda wb: wb.active.append(["x"])))
+    with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("xl/sharedStrings.xml", b"<sst>" + b"A" * 200 + b"</sst>")
+    monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_SHARED_STRINGS_BYTES", 16)
+
+    text = _extract_in_process(tmp_path, "strings.xlsx", buf.getvalue(), _XLSX_MIME)
+
+    assert text.startswith("[No text was extracted: the workbook's text table is")
+
+
+def test_office_file_unpacking_past_the_ceiling_is_not_parsed(tmp_path: Path, monkeypatch):
+    pytest.importorskip("openpyxl")
+    monkeypatch.setattr(attachment_sandbox, "_OFFICE_MAX_UNCOMPRESSED_BYTES", 1024)
+
+    text = _extract_in_process(
+        tmp_path, "wide.xlsx", _workbook_bytes(lambda wb: wb.active.append(["x"])), _XLSX_MIME
+    )
+
+    assert text.startswith("[No text was extracted: the file unpacks to")
+
+
+# --- the Word extractor ---------------------------------------------------------
+
+
+def test_docx_with_more_xml_than_the_limit_is_not_parsed(tmp_path: Path, monkeypatch):
+    """A 95 KB .docx holding 20 MB of XML took 64 s and 390 MB to parse."""
+    docx = pytest.importorskip("docx")
+    raw = _document_bytes(lambda doc: doc.add_paragraph("would be extracted"))
+    opened = []
+    monkeypatch.setattr(docx, "Document", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(attachment_sandbox, "_DOCX_MAX_XML_BYTES", 64)
+
+    text = _extract_in_process(tmp_path, "bomb.docx", raw, _DOCX_MIME)
+
+    assert opened == []  # refused from the zip directory alone
+    assert text.startswith("[No text was extracted: the document holds")
+    assert "would be extracted" not in text
+
+
+def test_docx_text_keeps_document_order_and_reads_tables(tmp_path: Path):
+    pytest.importorskip("docx")
+
+    def build(doc):
+        doc.add_paragraph("before the table")
+        table = doc.add_table(rows=2, cols=2)
+        table.rows[0].cells[0].text = "north"
+        table.rows[0].cells[1].text = "42"
+        table.rows[1].cells[0].text = "south"
+        table.rows[1].cells[1].text = "17"
+        doc.add_paragraph("after the table")
+
+    text = _extract_in_process(tmp_path, "t.docx", _document_bytes(build), _DOCX_MIME)
+
+    assert text.splitlines() == ["before the table", "north | 42", "south | 17", "after the table"]
+
+
+def test_docx_cell_spanning_a_million_columns_is_read_once(tmp_path: Path):
+    """python-docx's ``row.cells`` repeats a cell once per column it claims
+    to span: a 34 KB file with gridSpan=1000000 took 69 s."""
+    pytest.importorskip("docx")
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    def build(doc):
+        table = doc.add_table(rows=1, cols=2)
+        table.rows[0].cells[0].text = "wide"
+        table.rows[0].cells[1].text = "narrow"
+        span = OxmlElement("w:gridSpan")
+        span.set(qn("w:val"), "1000000")
+        table.rows[0].cells[0]._tc.get_or_add_tcPr().append(span)
+
+    text = _extract_in_process(tmp_path, "span.docx", _document_bytes(build), _DOCX_MIME)
+
+    assert text.splitlines() == ["wide | narrow"]
+
+
+def test_docx_tall_vertical_merge_keeps_its_text(tmp_path: Path):
+    """Vertical merges were resolved recursively: a merged column 1,200 rows
+    tall, which honest documents have, hit RecursionError and lost every
+    word of the document."""
+    pytest.importorskip("docx")
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    rows = 1300
+
+    def build(doc):
+        table = doc.add_table(rows=rows, cols=2)
+        for index, row in enumerate(table.rows):
+            first, second = row._tr.tc_lst
+            merge = OxmlElement("w:vMerge")
+            if index == 0:
+                merge.set(qn("w:val"), "restart")
+            first.get_or_add_tcPr().append(merge)
+            if index in (0, rows - 1):
+                second.add_p().add_r().add_t(f"label-{index}")
+
+    text = _extract_in_process(tmp_path, "tall.docx", _document_bytes(build), _DOCX_MIME)
+
+    assert "label-0" in text and f"label-{rows - 1}" in text
+
+
+# --- concurrent uploads of one name --------------------------------------------
+
+
+def test_two_uploads_of_one_name_never_share_a_file(_isolated_workspace: Path, monkeypatch):
+    """Both prompts resolved the same free name and the second write replaced
+    the first prompt's bytes under it (the work now runs in worker threads)."""
+    real_resolve = attachment_sandbox._resolve_unique_path
+    raced = []
+
+    def resolve_then_lose_the_race(directory, filename):
+        target = real_resolve(directory, filename)
+        if not raced:
+            raced.append(target)
+            target.write_bytes(b"the other prompt's file")  # it got there first
+        return target
+
+    monkeypatch.setattr(attachment_sandbox, "_resolve_unique_path", resolve_then_lose_the_race)
+
+    record = attachment_sandbox.write_attachment(
+        "t-race",
+        {
+            "file_type": "document",
+            "data_url": _data_url(b"mine", "text/plain"),
+            "mime_type": "text/plain",
+            "file_name": "report.txt",
+        },
+    )
+
+    assert raced[0].read_bytes() == b"the other prompt's file"
+    assert Path(record.sandbox_path) != raced[0]
+    assert Path(record.sandbox_path).read_bytes() == b"mine"

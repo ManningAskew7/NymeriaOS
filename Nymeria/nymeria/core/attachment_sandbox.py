@@ -225,6 +225,28 @@ def _resolve_unique_path(directory: Path, filename: str) -> Path:
     return directory / f"{stem}_{uuid.uuid4().hex[:6]}{suffix}"
 
 
+def _write_unique(directory: Path, filename: str, raw: bytes) -> Path:
+    """Write ``raw`` under a name no other upload holds, and return the path.
+
+    Exclusive create, not check-then-write: two prompts on one thread can
+    sandbox the same file name at the same moment (the work runs in worker
+    threads), and both used to resolve the same free name, the second write
+    replacing the first prompt's bytes under it.
+    """
+    for _attempt in range(8):
+        target = _resolve_unique_path(directory, filename)
+        try:
+            with open(target, "xb") as handle:
+                handle.write(raw)
+            return target
+        except FileExistsError:
+            continue
+    target = directory / f"{Path(filename).stem}_{uuid.uuid4().hex}{Path(filename).suffix}"
+    with open(target, "xb") as handle:
+        handle.write(raw)
+    return target
+
+
 def write_attachment(
     thread_id: str,
     file_data: dict,
@@ -259,8 +281,7 @@ def write_attachment(
     safe_name = _sanitize_filename(original_name)
 
     sandbox_dir = get_thread_attachment_dir(thread_id)
-    target_path = _resolve_unique_path(sandbox_dir, safe_name)
-    target_path.write_bytes(raw)
+    target_path = _write_unique(sandbox_dir, safe_name, raw)
     try:
         target_path.chmod(0o600)
     except (PermissionError, OSError):
@@ -314,10 +335,8 @@ def extract_text(path: Path, mime_type: str) -> tuple[Optional[Path], Optional[i
             return _extract_pdf(path, extracted_path)
         # The modern zip formats only: python-docx and openpyxl cannot read
         # the legacy .doc/.xls, which stay in the sandbox with no text.
-        if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-            return _extract_docx(path, extracted_path)
-        if mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
-            return _extract_xlsx(path, extracted_path)
+        if mime in _OFFICE_EXTRACTORS:
+            return _extract_office_isolated(path, mime, extracted_path)
         if mime.startswith("text/") or mime in {"application/json", "application/xml"}:
             # Copy as a sibling so the agent can `file_read` the .txt path
             # uniformly across formats; the original is still on disk too.
@@ -431,29 +450,82 @@ def _extract_pdf(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:
     return out, len(pages)
 
 
-# Extraction limits for the two Office formats (#674). Both are zip packages
-# of XML, so a small upload can expand into a very large parse: MEASURED on
-# the reference host, python-docx costs about 0.5 to 3 s and 6 to 20 MB of
-# memory per MB of document XML (a 95 KB file holding 20 MB of XML took 64 s
-# and 390 MB), and openpyxl reads about 60,000 cells a second. A file over a
-# limit keeps its place in the sandbox; its text sibling says why there is
-# no (or only partial) text, so the agent can tell the user.
+# Office extraction (#674). Both formats are zip packages of XML handed to a
+# third-party parser (python-docx, openpyxl), and a parser's cost is set by
+# the file, not by its size: MEASURED on the reference host, files between
+# 1 KB and 100 KB cost minutes of CPU (a row numbered two billion, a table
+# cell spanning ten million columns, a mile-high vertical merge) or more
+# than a gigabyte of memory (two million style records, one shared string
+# referenced five thousand times, one row of two million cells). No check
+# of the zip directory can tell those from an honest large workbook, and
+# the parts are found by content type, so a size cap by member name is
+# only a first filter.
+#
+# So the parse runs in a CHILD PROCESS with hard limits (CPU seconds,
+# address space, output size) under a wall-clock timeout, and the in-process
+# budgets below keep an honest file's cost and output reasonable. A file
+# that hits any limit keeps its place in the sandbox; its text sibling says
+# why there is no (or only partial) text, so the agent can tell the user.
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
 _OFFICE_MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
 _DOCX_MAX_XML_BYTES = 10 * 1024 * 1024
 _XLSX_MAX_SHARED_STRINGS_BYTES = 50 * 1024 * 1024
 _XLSX_MAX_CELLS = 500_000
+_XLSX_MAX_CELL_CHARS = 32_767  # Excel's own limit for one cell
+_OFFICE_MAX_TEXT_CHARS = 5_000_000
+
+_EXTRACT_CHILD_WALL_SECONDS = 60
+_EXTRACT_CHILD_CPU_SECONDS = 40
+_EXTRACT_CHILD_MEMORY_BYTES = 1024 * 1024 * 1024
+_EXTRACT_CHILD_OUTPUT_BYTES = 64 * 1024 * 1024
+
+
+class _TextBudget:
+    """Collects extracted lines up to ``_OFFICE_MAX_TEXT_CHARS``."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.chars = 0
+        self.full = False
+
+    def add(self, line: str) -> bool:
+        """Append ``line``; False once the budget is spent (nothing added)."""
+        if self.full or self.chars + len(line) > _OFFICE_MAX_TEXT_CHARS:
+            self.full = True
+            return False
+        self.lines.append(line)
+        self.chars += len(line) + 1
+        return True
+
+    def write(self, out: Path, *, stopped: Optional[str] = None) -> None:
+        lines = list(self.lines)
+        if stopped is None and self.full:
+            stopped = f"after {_OFFICE_MAX_TEXT_CHARS:,} characters of text"
+        if stopped:
+            lines.append(
+                f"[Extraction stopped {stopped}: the file holds more. "
+                "The original file is beside this one; read it with code for the rest.]"
+            )
+        out.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _office_package_refusal(path: Path, *, docx: bool) -> Optional[str]:
-    """Why this package must not be parsed, or None when it is within limits.
+    """Why this package must not be parsed, or None when it passes the filter.
 
     Reads only the zip directory (declared uncompressed sizes; the zip
-    reader never yields more than a member declares).
+    reader never yields more than a member declares). A first filter, not
+    the bound: see the section comment.
     """
     import zipfile
 
-    with zipfile.ZipFile(path) as package:
-        members = package.infolist()
+    try:
+        with zipfile.ZipFile(path) as package:
+            members = package.infolist()
+    except zipfile.BadZipFile:
+        kind = ".docx" if docx else ".xlsx"
+        return f"it is not a readable {kind} file (password-protected, damaged, or another format)"
     total = sum(m.file_size for m in members)
     mb = 1024 * 1024
     if total > _OFFICE_MAX_UNCOMPRESSED_BYTES:
@@ -494,18 +566,38 @@ def _extract_docx(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]
     if refusal:
         return _write_no_extraction_note(out, refusal)
     from docx import Document
+    from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph
+
     doc = Document(str(path))
-    parts: list[str] = []
-    for para in doc.paragraphs:
-        if para.text:
-            parts.append(para.text)
-    # Capture tables too — common in word docs and easy to miss.
-    for table in doc.tables:
-        for row in table.rows:
-            row_text = " | ".join(cell.text.strip() for cell in row.cells)
-            if row_text.strip(" |"):
-                parts.append(row_text)
-    out.write_text("\n".join(parts), encoding="utf-8")
+    tag_p, tag_tbl, tag_tr, tag_tc = qn("w:p"), qn("w:tbl"), qn("w:tr"), qn("w:tc")
+    text = _TextBudget()
+
+    def paragraph_text(element) -> str:
+        return Paragraph(element, doc).text
+
+    # The body in document order, each paragraph and each table cell read
+    # ONCE from the XML. python-docx's ``row.cells`` repeats a cell for every
+    # column it spans and resolves vertical merges recursively, so a table's
+    # cost was whatever its XML claimed (a 34 KB file: over a minute; a tall
+    # merged column in an honest document: RecursionError and no text).
+    for block in doc.element.body.iterchildren():
+        if block.tag == tag_p:
+            line = paragraph_text(block)
+            if line and not text.add(line):
+                break
+        elif block.tag == tag_tbl:
+            for row in block.iter(tag_tr):
+                cells = [
+                    " ".join(filter(None, (paragraph_text(p) for p in cell.iter(tag_p)))).strip()
+                    for cell in row.iterchildren(tag_tc)
+                ]
+                line = " | ".join(cells)
+                if line.strip(" |") and not text.add(line):
+                    break
+            if text.full:
+                break
+    text.write(out)
     return out, None
 
 
@@ -515,37 +607,160 @@ def _extract_xlsx(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]
         return _write_no_extraction_note(out, refusal)
     from openpyxl import load_workbook
     wb = load_workbook(str(path), data_only=True, read_only=True)
-    lines: list[str] = []
+    text = _TextBudget()
     cells_read = 0
-    truncated = False
+    stopped: Optional[str] = None
     try:
         # ``worksheets`` only: a chart sheet has no rows, and reaching one
         # through ``sheetnames`` raised and cost the whole workbook its text.
         for ws in wb.worksheets:
-            lines.append(f"--- Sheet: {ws.title} ---")
+            if not text.add(f"--- Sheet: {ws.title} ---"):
+                break
             # A sheet's declared dimensions are a claim, not a fact: a 5 KB
             # file can declare A1:XFD1048576 and read-only mode then pads
             # every row to 16,384 cells. Without them it reads what is there.
             ws.reset_dimensions()
             for row in ws.iter_rows(values_only=True):
-                cells_read += len(row)
+                # An empty row still costs a step: openpyxl yields one for
+                # every row NUMBER a sheet skips, so a single row numbered in
+                # the billions is billions of steps that hold no cell.
+                cells_read += len(row) or 1
                 if cells_read > _XLSX_MAX_CELLS:
-                    truncated = True
+                    stopped = f"after {_XLSX_MAX_CELLS:,} cells"
                     break
-                cells = ["" if c is None else str(c) for c in row]
-                if any(c.strip() for c in cells):
-                    lines.append(",".join(cells))
-            if truncated:
+                cells = ["" if c is None else str(c)[:_XLSX_MAX_CELL_CHARS] for c in row]
+                if any(c.strip() for c in cells) and not text.add(",".join(cells)):
+                    break
+            if stopped or text.full:
                 break
     finally:
         wb.close()  # read-only mode holds the file open until closed
-    if truncated:
-        lines.append(
-            f"[Extraction stopped after {_XLSX_MAX_CELLS:,} cells: the workbook holds more. "
-            "The original file is beside this one; read it with code for the rest.]"
-        )
-    out.write_text("\n".join(lines), encoding="utf-8")
+    text.write(out, stopped=stopped)
     return out, None
+
+
+_OFFICE_EXTRACTORS = {_DOCX_MIME: _extract_docx, _XLSX_MIME: _extract_xlsx}
+
+
+def _extract_office_isolated(
+    path: Path, mime: str, out: Path
+) -> tuple[Optional[Path], Optional[int]]:
+    """Run an Office extractor in a limited child process (see the section comment).
+
+    Always returns ``out``: the extracted text, or a one-line note saying
+    why there is none.
+    """
+    import subprocess
+    import sys
+
+    from ..exec_sandbox import SandboxError, shim_refusal
+    from ..oom import oom_score_preexec
+    from ..subprocess_env import scrubbed_subprocess_env
+    from .exec_policy import sandbox_argv_launch
+
+    over_budget = "reading it needed more time or memory than extraction allows"
+    spawn_kwargs = dict(
+        cwd=str(out.parent),
+        capture_output=True,
+        text=True,
+        timeout=_EXTRACT_CHILD_WALL_SECONDS,
+        # A parse that balloons must be the OOM victim, not the API.
+        preexec_fn=oom_score_preexec(),
+        # The child reads one upload and writes one text file: no secret of
+        # this process is of any use to it. PYTHONPATH keeps a non-standard
+        # install layout's parsers importable.
+        env=scrubbed_subprocess_env(("PYTHONPATH",)),
+    )
+    # -P: do not put this file's directory on sys.path (core/ holds modules
+    # named like stdlib ones). The script form needs no package import, so
+    # the child starts in a fraction of a second.
+    argv = [sys.executable, "-P", str(Path(__file__).resolve()), str(path), mime, str(out)]
+    reason: Optional[str] = None
+    try:
+        launch = sandbox_argv_launch(argv, spawn_kwargs, creation_roots=[str(out.parent)])
+        result = subprocess.run(launch, **spawn_kwargs)
+    except subprocess.TimeoutExpired:
+        reason = over_budget
+    except SandboxError as exc:
+        logger.warning("Office extraction of %s could not be confined: %s", path, exc)
+        reason = "the extractor could not be started safely on this host"
+    else:
+        if result.returncode != 0:
+            refusal = shim_refusal(result.returncode, result.stderr)
+            logger.warning(
+                "Office extraction of %s ended with status %s: %s",
+                path,
+                result.returncode,
+                refusal or (result.stderr or "").strip()[-300:],
+            )
+            reason = (
+                "the extractor could not be started safely on this host"
+                if refusal
+                else over_budget
+                if result.returncode < 0 or result.returncode == _CHILD_EXIT_OVER_BUDGET
+                else "the file could not be read as the type it claims to be"
+            )
+        elif not out.is_file():
+            reason = "the extractor produced no text"
+    if reason is None:
+        return out, None
+    try:
+        out.unlink(missing_ok=True)  # a partial write from a killed child
+    except OSError:
+        logger.debug("Could not remove partial extraction %s", out, exc_info=True)
+    return _write_no_extraction_note(out, reason)
+
+
+_CHILD_EXIT_FAILED = 2
+_CHILD_EXIT_OVER_BUDGET = 3
+
+
+def _apply_extraction_child_limits() -> None:
+    """Cap this (child) process: CPU seconds, address space, file size.
+
+    POSIX only; elsewhere the parent's wall-clock timeout is the bound.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    for name, soft, hard in (
+        ("RLIMIT_CPU", _EXTRACT_CHILD_CPU_SECONDS, _EXTRACT_CHILD_CPU_SECONDS + 2),
+        ("RLIMIT_AS", _EXTRACT_CHILD_MEMORY_BYTES, _EXTRACT_CHILD_MEMORY_BYTES),
+        ("RLIMIT_FSIZE", _EXTRACT_CHILD_OUTPUT_BYTES, _EXTRACT_CHILD_OUTPUT_BYTES),
+    ):
+        limit = getattr(resource, name, None)
+        if limit is None:
+            continue
+        try:
+            resource.setrlimit(limit, (soft, hard))
+        except (ValueError, OSError):
+            pass  # an inherited hard limit below ours already binds
+
+
+def _extraction_child_main(argv: list[str]) -> int:
+    """Entry point of the extraction child: ``<path> <mime> <out>``."""
+    import sys
+
+    if len(argv) != 3 or argv[1] not in _OFFICE_EXTRACTORS:
+        return _CHILD_EXIT_FAILED
+    _apply_extraction_child_limits()
+    path, mime, out = Path(argv[0]), argv[1], Path(argv[2])
+    try:
+        _OFFICE_EXTRACTORS[mime](path, out)
+    except (MemoryError, RecursionError):
+        return _CHILD_EXIT_OVER_BUDGET
+    except OSError as exc:
+        import errno
+
+        if exc.errno in (errno.EFBIG, errno.ENOMEM):
+            return _CHILD_EXIT_OVER_BUDGET
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return _CHILD_EXIT_FAILED
+    except Exception as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return _CHILD_EXIT_FAILED
+    return 0
 
 
 def find_attachment_by_id(thread_id: str, attachment_id: str) -> Optional[AttachmentRecord]:
@@ -754,3 +969,9 @@ def build_attached_image_note(paths: list[str]) -> str:
         "view it again in a later turn or thread (past images live under "
         "workspace/images/). You may rename or organize files there.]\n\n"
     )
+
+
+if __name__ == "__main__":  # the Office extraction child (see _extract_office_isolated)
+    import sys as _sys
+
+    raise SystemExit(_extraction_child_main(_sys.argv[1:]))
