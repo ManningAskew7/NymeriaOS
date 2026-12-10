@@ -661,7 +661,7 @@ Discord has a 2000-character message limit. The bot uses the shared trigger mess
 The bot accepts message attachments alongside (or instead of) text. Files are downloaded, base64-encoded, and forwarded to the API as the same `attachments` payload the desktop frontend uses.
 
 - **Images:** `image/jpeg`, `image/png`, `image/gif`, `image/webp`  -  10 MB max.
-- **Documents:** `application/pdf`, `text/plain`, `text/markdown`, `text/csv`  -  20 MB max.
+- **Documents:** PDF, Word (`.docx`), Excel (`.xlsx`), `text/plain`, `text/markdown`, `text/csv`  -  20 MB max. The legacy `.doc` and `.xls` formats are refused (nothing can extract them); a Word or Excel file is saved to the thread's attachment sandbox with a text extraction beside it (Excel: each worksheet's cell VALUES, up to 500,000 cells; formulas stay in the workbook itself).
 - **Limit:** 4 files per message; extras are dropped with a warning.
 
 If a message has attachments but no text, a short `[attachment]` placeholder is substituted so the API's non-empty-message requirement is satisfied. Unsupported MIME types and oversized files are rejected with a short reply in the channel  -  the rest of the message still goes through.

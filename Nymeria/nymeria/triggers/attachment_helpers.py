@@ -11,11 +11,22 @@ from __future__ import annotations
 import base64
 from typing import Any, Dict, List, Optional, Tuple
 
-# Allowed MIME types — must match nymeria-desktop/src/lib/utils/fileProcessing.ts
+# Allowed MIME types: must match nymeria-desktop/src/lib/utils/fileProcessing.ts
+# (tests/test_attachment_helpers.py compares the two lists and the backend
+# classifier's, so one cannot drift again: #674).
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ALLOWED_IMAGE_MIME = {"image/jpeg", "image/png", "image/gif", "image/webp"}
-ALLOWED_DOC_MIME = {"application/pdf", "text/plain", "text/markdown", "text/csv"}
+ALLOWED_DOC_MIME = {
+    "application/pdf",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    DOCX_MIME,
+    XLSX_MIME,
+}
 
-# Size limits (bytes) — match desktop constraints.
+# Size limits (bytes): match desktop constraints.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_DOC_BYTES = 20 * 1024 * 1024    # 20 MB
 MAX_FILES_PER_MESSAGE = 4
@@ -29,6 +40,8 @@ EXT_TO_MIME: Dict[str, str] = {
     ".txt": "text/plain",
     ".csv": "text/csv",
     ".pdf": "application/pdf",
+    ".docx": DOCX_MIME,
+    ".xlsx": XLSX_MIME,
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
@@ -77,8 +90,11 @@ def classify(mime: Optional[str]) -> Optional[str]:
 
 
 def supported_types_message() -> str:
-    """Human-readable list of supported file types — for user-facing errors."""
-    return "Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, TXT, MD, CSV)."
+    """Human-readable list of supported file types, for user-facing errors."""
+    return (
+        "Supported: images (JPEG, PNG, GIF, WebP) and documents "
+        "(PDF, DOCX, XLSX, TXT, MD, CSV)."
+    )
 
 
 def build_attachment(

@@ -175,7 +175,7 @@ _NEWLINE_RE = re.compile(rb"\r\n?")
 def _inline_script_csp_hashes(index_path: Path) -> list[str]:
     """Return a CSP ``sha256-`` source for each inline script in ``index_path``.
 
-    Hashing at startup rather than pinning literals is load-bearing: the SPA's
+    Hashing the served file rather than pinning literals is load-bearing: the SPA's
     bootstrap script embeds a build-hashed module filename, so a pinned hash
     would go stale on the next ``npm run build`` and take the whole page down
     with it. Reading the file we actually serve keeps the two in step.
@@ -186,11 +186,16 @@ def _inline_script_csp_hashes(index_path: Path) -> list[str]:
     built from a Windows checkout) hashed raw would fail every inline script
     silently, with the page still rendering.
     """
+    return _inline_script_csp_hashes_if_readable(index_path) or []
+
+
+def _inline_script_csp_hashes_if_readable(index_path: Path) -> Optional[list[str]]:
+    """The hashes, or None when ``index_path`` could not be read at all."""
     try:
         html = index_path.read_bytes()
     except OSError:
         logger.debug("Could not read %s for CSP script hashes", index_path, exc_info=True)
-        return []
+        return None
     return [
         f"'sha256-{_inline_script_csp_digest(match.group(1))}'"
         for match in _INLINE_SCRIPT_RE.finditer(html)
@@ -208,18 +213,64 @@ def _inline_script_csp_digest(script_body: bytes) -> str:
 
 
 def _build_csp(frontend_dir: str) -> str:
-    """Build the CSP header value once, for the frontend build being served.
+    """Build the CSP header value for the frontend build on disk.
 
     `script-src` deliberately omits 'unsafe-inline': admitting the SPA's own
     bootstrap scripts by hash is what makes the policy worth having, since
     inline injection is the vector it exists to stop.
     """
-    script_src = [
-        "'self'",
-        _CSP_OFFICE_JS_ORIGIN,
-        *_inline_script_csp_hashes(Path(frontend_dir) / "index.html"),
-    ]
+    return _csp_for_script_hashes(_inline_script_csp_hashes(Path(frontend_dir) / "index.html"))
+
+
+def _csp_for_script_hashes(hashes: list[str]) -> str:
+    script_src = ["'self'", _CSP_OFFICE_JS_ORIGIN, *hashes]
     return "; ".join(("script-src " + " ".join(script_src), *_CSP_STATIC_DIRECTIVES))
+
+
+class _FrontendCsp:
+    """The CSP header for the frontend build on disk RIGHT NOW.
+
+    ``index.html`` is read from disk on every page load, so a header built
+    once at startup goes stale the moment the bundle is rebuilt under a
+    running process: the new bootstrap script's hash is not in the old
+    header, the browser blocks it, and the web client is a blank page until
+    the process restarts (measured 2026-12-10 on three live instances; a
+    deployment restarted by hand stays broken until someone does). The
+    header is therefore rebuilt whenever the served ``index.html`` changes
+    identity (mtime, ctime, size, inode), at the cost of one ``stat`` per
+    response.
+
+    The stat is taken BEFORE the read, so a file caught mid-copy is hashed
+    under a signature its finished copy will not have, and is re-read. A
+    file that is there but could not be READ (a transient error during a
+    rebuild) is not remembered either: the next response tries again,
+    where remembering would leave the page blank until the next rebuild.
+    """
+
+    _NEVER_BUILT: object = object()
+
+    def __init__(self, frontend_dir: str) -> None:
+        self._index_path = Path(frontend_dir) / "index.html"
+        self._signature: object = self._NEVER_BUILT
+        self._header = ""
+
+    def _index_signature(self) -> Optional[tuple[int, int, int, int]]:
+        try:
+            stat = self._index_path.stat()
+        except OSError:
+            return None  # no bundle (yet): a header without script hashes
+        return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
+
+    def header(self) -> str:
+        signature = self._index_signature()
+        if signature != self._signature:
+            hashes = _inline_script_csp_hashes_if_readable(self._index_path)
+            self._header = _csp_for_script_hashes(hashes or [])
+            # Remember the answer when it is the file's (read fine) or the
+            # absence's (no file); a present-but-unreadable file is retried.
+            readable_or_absent = hashes is not None or signature is None
+            self._signature = signature if readable_or_absent else self._NEVER_BUILT
+        return self._header
 
 
 def _first_path_segment(path: str) -> str:
@@ -1028,9 +1079,10 @@ def create_api_app(
 
     # Resolved once here rather than at the frontend-hosting block below,
     # because the CSP hashes the served index.html and the middleware closes
-    # over the result.
+    # over the result. The DIRECTORY is fixed for the process; the header
+    # follows the index.html in it (see _FrontendCsp).
     _frontend_dir = _frontend_static_dir()
-    _csp_header = _build_csp(_frontend_dir)
+    _frontend_csp = _FrontendCsp(_frontend_dir)
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
@@ -1042,7 +1094,7 @@ def create_api_app(
         if "referrer-policy" not in response.headers:
             response.headers["Referrer-Policy"] = "no-referrer"
         if "content-security-policy" not in response.headers:
-            response.headers["Content-Security-Policy"] = _csp_header
+            response.headers["Content-Security-Policy"] = _frontend_csp.header()
         return response
 
     # Reject oversized request bodies before any handler buffers them. Added

@@ -43,10 +43,15 @@
     }
   }
 
-  // Image artifacts render inline below the card (always visible, even when the
-  // card is collapsed); non-image artifacts stay as chips inside the details.
+  // Shared files render below the card, always visible, even when the card is
+  // collapsed: images inline, every other file as a chip that opens it. They
+  // used to sit inside the collapsed details, where users did not find them
+  // and reported that nothing had been attached (#675).
   let imageArtifacts = $derived(
     (toolCall.artifacts ?? []).filter((a) => a.mimeType.startsWith('image/'))
+  );
+  let fileArtifacts = $derived(
+    (toolCall.artifacts ?? []).filter((a) => !a.mimeType.startsWith('image/'))
   );
 
   // Deferred execution (tool_invoke): the model ran a tool by name without
@@ -186,28 +191,6 @@
         </div>
       {/if}
 
-      {#if toolCall.artifacts?.length}
-        <div class="detail-section">
-          <h3 class="section-label">Artifacts</h3>
-          <div class="artifact-list">
-            {#each toolCall.artifacts as artifact (artifact.path)}
-              <button
-                type="button"
-                class="artifact-chip"
-                onclick={() => { modalArtifact = artifact; }}
-              >
-                <Icon name={getArtifactIcon(artifact.mimeType)} size={20} />
-                <span class="artifact-copy">
-                  <span class="artifact-name">{artifact.name}</span>
-                  <span class="artifact-meta">{formatFileSize(artifact.sizeBytes)} • {artifact.mimeType}</span>
-                </span>
-                <Icon name="chevronRight" size={18} />
-              </button>
-            {/each}
-          </div>
-        </div>
-      {/if}
-
       {#if toolCall.startTime}
         <div class="timing">
           <span>Started: {formatMessageTime(toolCall.startTime)}</span>
@@ -252,6 +235,25 @@
       {#if approvalError}
         <p class="approval-error" role="alert">{approvalError}</p>
       {/if}
+    </div>
+  {/if}
+
+  {#if fileArtifacts.length}
+    <div class="tool-call-files artifact-list">
+      {#each fileArtifacts as artifact (artifact.path)}
+        <button
+          type="button"
+          class="artifact-chip"
+          onclick={() => { modalArtifact = artifact; }}
+        >
+          <Icon name={getArtifactIcon(artifact.mimeType)} size={20} />
+          <span class="artifact-copy">
+            <span class="artifact-name">{artifact.name}</span>
+            <span class="artifact-meta">{formatFileSize(artifact.sizeBytes)} • {artifact.mimeType}</span>
+          </span>
+          <Icon name="chevronRight" size={18} />
+        </button>
+      {/each}
     </div>
   {/if}
 
@@ -549,6 +551,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--spacing-sm);
+  }
+
+  .tool-call-files {
+    padding: var(--spacing-sm);
+    border-top: 1px solid var(--glass-border);
   }
 
   .artifact-chip {

@@ -17,8 +17,10 @@ The web client is the desktop app's SvelteKit build (adapter-static with an
 - Concrete API routes always win over frontend paths.
 - Every response carries a Content-Security-Policy whose `script-src` has no
   `'unsafe-inline'`: the bundle's own inline scripts are admitted by sha256
-  hash, computed at startup from the `index.html` actually served, with CR
-  and CRLF folded to LF first. The browser hashes the parsed script text, not
+  hash, computed from the `index.html` actually served and recomputed
+  whenever that file changes on disk (so a bundle rebuilt under a running
+  backend still loads; restart anyway, because a NEW root-level asset is
+  only routed at startup), with CR and CRLF folded to LF first. The browser hashes the parsed script text, not
   the file bytes, so a bundle built from a CRLF checkout would otherwise have
   every inline script (theme and preference pre-boot included) silently
   blocked while the page still rendered.

@@ -3760,7 +3760,7 @@ class NymeriaTelegramBot:
                     logger.warning(f"Failed to download Telegram photo: {e}")
                     errors.append("Couldn't download that photo. Try resending.")
 
-        # ---- Document (image-as-file, PDF, txt, md, csv) -------------------
+        # ---- Document (image-as-file, PDF, docx, xlsx, txt, md, csv) -------
         # Audio documents are handled by the voice path (_transcribe_inbound_audio),
         # so they must not fall through to the image/doc MIME allowlist here.
         if msg.document and not (msg.document.mime_type or "").startswith("audio/"):

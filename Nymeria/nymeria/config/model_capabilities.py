@@ -28,7 +28,17 @@ TEXT_DOCUMENT_MIME_TYPES = {
     "text/csv",
 }
 
-SUPPORTED_DOCUMENT_MIME_TYPES = TEXT_DOCUMENT_MIME_TYPES | {"application/pdf"}
+#: Word and Excel documents (the modern zip formats only; python-docx and
+#: openpyxl cannot read the legacy .doc/.xls). The attachment sandbox
+#: extracts both to text, so the model needs no file modality for them.
+OFFICE_DOCUMENT_MIME_TYPES = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+SUPPORTED_DOCUMENT_MIME_TYPES = (
+    TEXT_DOCUMENT_MIME_TYPES | OFFICE_DOCUMENT_MIME_TYPES | {"application/pdf"}
+)
 
 EXTENSION_MIME_FALLBACKS = {
     ".md": "text/markdown",
@@ -36,6 +46,8 @@ EXTENSION_MIME_FALLBACKS = {
     ".txt": "text/plain",
     ".csv": "text/csv",
     ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
@@ -2649,7 +2661,7 @@ class _ClassifiedAttachment(NamedTuple):
     Exactly one of the four shapes is produced per attachment:
     - image:          ("image", False, False, None)
     - pdf document:   ("file",  True,  False, None)
-    - text document:  ("text",  False, False, None)
+    - text or Office document: ("text", False, False, None)
     - other/unknown:  (None,    False, True,  "<warning>")
     """
 
@@ -2678,7 +2690,9 @@ def _classify_attachment(attachment: Dict[str, str]) -> _ClassifiedAttachment:
         if mime_type == "application/pdf":
             return _ClassifiedAttachment("file", True, False, None)
 
-        if mime_type in TEXT_DOCUMENT_MIME_TYPES:
+        # Office documents ride the text modality: the sandbox extracts them
+        # and the agent reads the text with its file tools (#674).
+        if mime_type in TEXT_DOCUMENT_MIME_TYPES or mime_type in OFFICE_DOCUMENT_MIME_TYPES:
             return _ClassifiedAttachment("text", False, False, None)
 
         return _ClassifiedAttachment(
@@ -2686,7 +2700,7 @@ def _classify_attachment(attachment: Dict[str, str]) -> _ClassifiedAttachment:
             False,
             True,
             f"Unsupported document type '{mime_type or 'unknown'}'. "
-            "Supported documents are PDF, TXT, MD, and CSV.",
+            "Supported documents are PDF, DOCX, XLSX, TXT, MD, and CSV.",
         )
 
     return _ClassifiedAttachment(

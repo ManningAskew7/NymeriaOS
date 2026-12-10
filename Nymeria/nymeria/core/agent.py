@@ -3224,8 +3224,16 @@ class NymeriaAgent:
             # ``message`` references the resulting sandbox paths so the agent can
             # ``file_read`` them via existing core tools instead of carrying the
             # bytes through every turn of context.
+            # Off the event loop: this decodes the uploads, writes them, and
+            # extracts text from PDF and Office files, which is seconds of
+            # CPU for a large document. Run inline it stalled every request
+            # on the instance for that long (measured: 32 s for a 6 MB
+            # workbook).
             message, image_attachments, sandbox_records, attachment_error = (
-                self._sandbox_pending_attachments(thread_id, user_id, message, attachments, images)
+                await asyncio.to_thread(
+                    self._sandbox_pending_attachments,
+                    thread_id, user_id, message, attachments, images,
+                )
             )
             if attachment_error is not None:
                 yield {"type": "error", "content": attachment_error}

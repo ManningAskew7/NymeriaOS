@@ -8,8 +8,13 @@ exercise classify/infer_mime_type indirectly) are included alongside.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, Dict, List
 
+import pytest
+
+from nymeria.config import model_capabilities
 from nymeria.triggers import attachment_helpers
 from nymeria.triggers.attachment_helpers import MAX_FILES_PER_MESSAGE, finalize_attachments
 
@@ -112,3 +117,64 @@ def test_build_attachment_rejects_parameterized_unsupported_type():
     assert att is None
     assert err is not None
     assert "Unsupported file type" in err
+
+
+_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@pytest.mark.parametrize(
+    "mime, name, expected",
+    [
+        (_XLSX, "book.xlsx", _XLSX),
+        (_DOCX, "letter.docx", _DOCX),
+        # Telegram often sends no MIME, Discord a generic one: the name decides.
+        (None, "book.xlsx", _XLSX),
+        ("application/octet-stream", "Letter.DOCX", _DOCX),
+    ],
+)
+def test_build_attachment_accepts_office_documents(mime, name, expected):
+    """#674: every bot refused .xlsx and .docx the backend can read."""
+    att, err = attachment_helpers.build_attachment(b"PK\x03\x04", mime, name)
+    assert err is None
+    assert att is not None
+    assert att["file_type"] == "document"
+    assert att["mime_type"] == expected
+    assert att["data_url"].startswith(f"data:{expected};base64,")
+    assert att["file_name"] == name
+
+
+def test_refusal_copy_names_every_supported_document_kind():
+    _att_, err = attachment_helpers.build_attachment(b"data", "application/zip", "a.zip")
+    assert err is not None
+    for kind in ("PDF", "DOCX", "XLSX", "TXT", "MD", "CSV"):
+        assert kind in err
+
+
+def _ts_list(source: str, section: str) -> set[str]:
+    """The TYPES array of one FILE_CONSTRAINTS section in fileProcessing.ts."""
+    block = re.search(rf"{section}:\s*\{{(.*?)\}}", source, re.S)
+    assert block, f"no {section} section in fileProcessing.ts"
+    types = re.search(r"TYPES:\s*\[(.*?)\]", block.group(1), re.S)
+    assert types, f"no TYPES in the {section} section"
+    return set(re.findall(r"'([^']+)'", types.group(1)))
+
+
+@pytest.mark.parametrize("app", ["nymeria-desktop", "nymeria-mobile"])
+def test_every_surface_accepts_the_same_attachment_types(app):
+    """One list, four copies (#674 was the copies drifting from what the
+    backend reads): the GUI validators, the bots' helper and the backend
+    classifier must agree on images and documents."""
+    path = Path(__file__).resolve().parents[2] / app / "src/lib/utils/fileProcessing.ts"
+    if not path.exists():
+        pytest.skip(f"{app} sources are not in this checkout")
+    source = path.read_text(encoding="utf-8")
+
+    documents = _ts_list(source, "document")
+    assert documents == attachment_helpers.ALLOWED_DOC_MIME
+    assert documents == model_capabilities.SUPPORTED_DOCUMENT_MIME_TYPES
+    assert _ts_list(source, "image") == attachment_helpers.ALLOWED_IMAGE_MIME
+
+    fallbacks = dict(re.findall(r"'(\.[a-z0-9]+)':\s*'([^']+)'", source))
+    assert fallbacks == attachment_helpers.EXT_TO_MIME
+    assert fallbacks == model_capabilities.EXTENSION_MIME_FALLBACKS

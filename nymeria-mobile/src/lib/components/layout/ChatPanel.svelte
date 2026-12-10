@@ -782,6 +782,19 @@
         break;
       }
 
+      // Files the agent shares mid-turn (file_read attach, generated images).
+      // Without this case they appeared only after a history reload (#675).
+      case 'workspace_artifact': {
+        const data = event.data as {
+          toolCallId?: string;
+          artifact: import('$lib/types').WorkspaceArtifact;
+        };
+        if (data.toolCallId) {
+          chatStore.addToolCallArtifacts(data.toolCallId, [data.artifact]);
+        }
+        break;
+      }
+
       case 'provider_retry': {
         const data = event.data as {
           provider?: string;

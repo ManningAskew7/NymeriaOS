@@ -611,6 +611,145 @@ def test_csp_survives_a_missing_frontend_build(tmp_path: Path):
     assert "sha256-" not in csp
 
 
+def _served_page_and_its_admitted_hashes(client):
+    """(inline script hashes of the page served, hashes its CSP admits)."""
+    import base64
+    import hashlib
+
+    from nymeria.triggers.api import _INLINE_SCRIPT_RE
+
+    page = client.get("/")
+    served = {
+        "'sha256-" + base64.b64encode(hashlib.sha256(body).digest()).decode() + "'"
+        for body in _INLINE_SCRIPT_RE.findall(page.content)
+    }
+    script_src = next(
+        part
+        for part in page.headers["content-security-policy"].split(";")
+        if part.strip().startswith("script-src")
+    )
+    return served, {token for token in script_src.split() if token.startswith("'sha256-")}
+
+
+def test_csp_follows_a_bundle_rebuilt_under_a_running_process(
+    tmp_path: Path, monkeypatch, api_client_builder
+):
+    """The page is read from disk on every load, so its policy must be too.
+
+    A header fixed at startup admits the OLD bootstrap script after the
+    bundle is rebuilt in place (build_frontend.sh, a release upgrade): the
+    browser blocks the new one and the web client is a blank page until the
+    process restarts. Measured live on 2026-12-10.
+    """
+    import os
+
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    index = frontend_dir / "index.html"
+    index.write_text("<script>import('/_app/start.AAAA.js')</script>", encoding="utf-8")
+    monkeypatch.setattr(api_module, "_frontend_static_dir", lambda: str(frontend_dir))
+    client, _agent = _client(tmp_path, api_client_builder)
+
+    served, admitted = _served_page_and_its_admitted_hashes(client)
+    assert len(served) == 1 and served == admitted
+    first = served
+
+    # Rebuild the way the bundle script does it: remove, then copy a new file in.
+    index.unlink()
+    assert "sha256-" not in client.get("/health").headers["content-security-policy"]
+    index.write_text("<script>import('/_app/start.BBBB.js')</script>", encoding="utf-8")
+
+    served, admitted = _served_page_and_its_admitted_hashes(client)
+    assert len(served) == 1 and served != first
+    assert admitted == served  # the old hash is gone, the new one is admitted
+
+    # Same size, same content length, written in place: identity still moves.
+    index.write_text("<script>import('/_app/start.CCCC.js')</script>", encoding="utf-8")
+    stat = index.stat()
+    os.utime(index, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+    served, admitted = _served_page_and_its_admitted_hashes(client)
+    assert admitted == served
+
+
+def _count_index_reads(monkeypatch, on_read=None):
+    reads = []
+    real = api_module._inline_script_csp_hashes_if_readable
+
+    def counting(index_path):
+        reads.append(index_path)
+        result = real(index_path)
+        if on_read is not None:
+            on_read(len(reads), index_path)
+        return result
+
+    monkeypatch.setattr(api_module, "_inline_script_csp_hashes_if_readable", counting)
+    return reads
+
+
+def _frontend_with_script(tmp_path: Path, body: str = "one()") -> Path:
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    (frontend_dir / "index.html").write_text(f"<script>{body}</script>", encoding="utf-8")
+    return frontend_dir
+
+
+def test_csp_is_not_rebuilt_while_the_bundle_is_unchanged(tmp_path: Path, monkeypatch):
+    frontend_dir = _frontend_with_script(tmp_path)
+    expected = api_module._build_csp(str(frontend_dir))
+    reads = _count_index_reads(monkeypatch)
+    csp = api_module._FrontendCsp(str(frontend_dir))
+
+    assert csp.header() == csp.header() == expected
+    assert len(reads) == 1
+
+    # No bundle at all is an answer too, not a reason to re-read every time.
+    (frontend_dir / "index.html").unlink()
+    assert "sha256-" not in csp.header() and "sha256-" not in csp.header()
+    assert len(reads) == 2
+
+
+def test_csp_rereads_an_index_replaced_while_it_was_being_read(tmp_path: Path, monkeypatch):
+    """The identity is taken BEFORE the read. Taken after, a file swapped
+    during the read would be remembered under the new file's identity with
+    the old file's hashes, and stay wrong until the next rebuild."""
+    frontend_dir = _frontend_with_script(tmp_path, "old()")
+    index = frontend_dir / "index.html"
+
+    def swap_after_first_read(count, _path):
+        if count == 1:
+            index.unlink()
+            index.write_text("<script>brand_new_bundle()</script>", encoding="utf-8")
+
+    _count_index_reads(monkeypatch, on_read=swap_after_first_read)
+    csp = api_module._FrontendCsp(str(frontend_dir))
+
+    stale = csp.header()  # hashed old(), and the file changed underneath
+    fresh = csp.header()
+    assert fresh != stale
+    assert fresh == api_module._build_csp(str(frontend_dir))
+
+
+def test_csp_retries_an_index_that_was_there_but_unreadable(tmp_path: Path, monkeypatch):
+    """A transient read error during a rebuild must not pin a header with no
+    script hashes onto a healthy bundle."""
+    frontend_dir = _frontend_with_script(tmp_path)
+    real = api_module._inline_script_csp_hashes_if_readable
+    failures = [1]
+
+    def flaky(index_path):
+        if failures[0]:
+            failures[0] -= 1
+            return None
+        return real(index_path)
+
+    monkeypatch.setattr(api_module, "_inline_script_csp_hashes_if_readable", flaky)
+    csp = api_module._FrontendCsp(str(frontend_dir))
+
+    assert "sha256-" not in csp.header()
+    assert csp.header() == api_module._build_csp(str(frontend_dir))
+    assert "sha256-" in csp.header()
+
+
 def test_api_responses_include_request_id(
     tmp_path: Path,
     api_client_builder,

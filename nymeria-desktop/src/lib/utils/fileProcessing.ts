@@ -11,6 +11,8 @@ const MIME_FALLBACK_BY_EXTENSION: Record<string, string> = {
   '.txt': 'text/plain',
   '.csv': 'text/csv',
   '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
@@ -32,7 +34,17 @@ export const FILE_CONSTRAINTS = {
   },
   document: {
     MAX_SIZE: 20 * 1024 * 1024,           // 20MB max file size
-    TYPES: ['application/pdf', 'text/plain', 'text/markdown', 'text/csv'] as const
+    // Mirrored by the bots (nymeria/triggers/attachment_helpers.py) and the
+    // backend classifier (nymeria/config/model_capabilities.py); a backend
+    // test compares all of them (tests/test_attachment_helpers.py).
+    TYPES: [
+      'application/pdf',
+      'text/plain',
+      'text/markdown',
+      'text/csv',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    ] as const
   }
 };
 
@@ -107,7 +119,7 @@ export function validateImageType(file: File): boolean {
  * Get a user-friendly error message for invalid file type.
  */
 export function getTypeErrorMessage(): string {
-  return 'Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, TXT, MD, CSV)';
+  return 'Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)';
 }
 
 /**

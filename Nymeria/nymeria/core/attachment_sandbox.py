@@ -312,15 +312,11 @@ def extract_text(path: Path, mime_type: str) -> tuple[Optional[Path], Optional[i
     try:
         if mime == "application/pdf":
             return _extract_pdf(path, extracted_path)
-        if mime in {
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/msword",  # legacy .doc - python-docx will reject but we try
-        }:
+        # The modern zip formats only: python-docx and openpyxl cannot read
+        # the legacy .doc/.xls, which stay in the sandbox with no text.
+        if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
             return _extract_docx(path, extracted_path)
-        if mime in {
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "application/vnd.ms-excel",
-        }:
+        if mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
             return _extract_xlsx(path, extracted_path)
         if mime.startswith("text/") or mime in {"application/json", "application/xml"}:
             # Copy as a sibling so the agent can `file_read` the .txt path
@@ -435,7 +431,68 @@ def _extract_pdf(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:
     return out, len(pages)
 
 
+# Extraction limits for the two Office formats (#674). Both are zip packages
+# of XML, so a small upload can expand into a very large parse: MEASURED on
+# the reference host, python-docx costs about 0.5 to 3 s and 6 to 20 MB of
+# memory per MB of document XML (a 95 KB file holding 20 MB of XML took 64 s
+# and 390 MB), and openpyxl reads about 60,000 cells a second. A file over a
+# limit keeps its place in the sandbox; its text sibling says why there is
+# no (or only partial) text, so the agent can tell the user.
+_OFFICE_MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
+_DOCX_MAX_XML_BYTES = 10 * 1024 * 1024
+_XLSX_MAX_SHARED_STRINGS_BYTES = 50 * 1024 * 1024
+_XLSX_MAX_CELLS = 500_000
+
+
+def _office_package_refusal(path: Path, *, docx: bool) -> Optional[str]:
+    """Why this package must not be parsed, or None when it is within limits.
+
+    Reads only the zip directory (declared uncompressed sizes; the zip
+    reader never yields more than a member declares).
+    """
+    import zipfile
+
+    with zipfile.ZipFile(path) as package:
+        members = package.infolist()
+    total = sum(m.file_size for m in members)
+    mb = 1024 * 1024
+    if total > _OFFICE_MAX_UNCOMPRESSED_BYTES:
+        return (
+            f"the file unpacks to {total // mb} MB, over the "
+            f"{_OFFICE_MAX_UNCOMPRESSED_BYTES // mb} MB extraction limit"
+        )
+    if docx:
+        xml = sum(m.file_size for m in members if m.filename.lower().endswith(".xml"))
+        if xml > _DOCX_MAX_XML_BYTES:
+            return (
+                f"the document holds {xml // mb} MB of XML, over the "
+                f"{_DOCX_MAX_XML_BYTES // mb} MB extraction limit"
+            )
+    else:
+        shared = sum(
+            m.file_size for m in members if m.filename.lower() == "xl/sharedstrings.xml"
+        )
+        if shared > _XLSX_MAX_SHARED_STRINGS_BYTES:
+            return (
+                f"the workbook's text table is {shared // mb} MB, over the "
+                f"{_XLSX_MAX_SHARED_STRINGS_BYTES // mb} MB extraction limit"
+            )
+    return None
+
+
+def _write_no_extraction_note(out: Path, reason: str) -> tuple[Optional[Path], Optional[int]]:
+    out.write_text(
+        f"[No text was extracted: {reason}. The original file is beside this one; "
+        "read it with code if a tool for that is available.]\n",
+        encoding="utf-8",
+    )
+    return out, None
+
+
 def _extract_docx(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:
+    refusal = _office_package_refusal(path, docx=True)
+    if refusal:
+        return _write_no_extraction_note(out, refusal)
     from docx import Document
     doc = Document(str(path))
     parts: list[str] = []
@@ -453,16 +510,40 @@ def _extract_docx(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]
 
 
 def _extract_xlsx(path: Path, out: Path) -> tuple[Optional[Path], Optional[int]]:
+    refusal = _office_package_refusal(path, docx=False)
+    if refusal:
+        return _write_no_extraction_note(out, refusal)
     from openpyxl import load_workbook
     wb = load_workbook(str(path), data_only=True, read_only=True)
     lines: list[str] = []
-    for sheet_name in wb.sheetnames:
-        ws = wb[sheet_name]
-        lines.append(f"--- Sheet: {sheet_name} ---")
-        for row in ws.iter_rows(values_only=True):
-            cells = ["" if c is None else str(c) for c in row]
-            if any(c.strip() for c in cells):
-                lines.append(",".join(cells))
+    cells_read = 0
+    truncated = False
+    try:
+        # ``worksheets`` only: a chart sheet has no rows, and reaching one
+        # through ``sheetnames`` raised and cost the whole workbook its text.
+        for ws in wb.worksheets:
+            lines.append(f"--- Sheet: {ws.title} ---")
+            # A sheet's declared dimensions are a claim, not a fact: a 5 KB
+            # file can declare A1:XFD1048576 and read-only mode then pads
+            # every row to 16,384 cells. Without them it reads what is there.
+            ws.reset_dimensions()
+            for row in ws.iter_rows(values_only=True):
+                cells_read += len(row)
+                if cells_read > _XLSX_MAX_CELLS:
+                    truncated = True
+                    break
+                cells = ["" if c is None else str(c) for c in row]
+                if any(c.strip() for c in cells):
+                    lines.append(",".join(cells))
+            if truncated:
+                break
+    finally:
+        wb.close()  # read-only mode holds the file open until closed
+    if truncated:
+        lines.append(
+            f"[Extraction stopped after {_XLSX_MAX_CELLS:,} cells: the workbook holds more. "
+            "The original file is beside this one; read it with code for the rest.]"
+        )
     out.write_text("\n".join(lines), encoding="utf-8")
     return out, None
 

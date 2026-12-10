@@ -365,6 +365,57 @@ def test_eval_text_document_types_supported(monkeypatch):
         assert report["compatible"] is True, mime
 
 
+_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@pytest.mark.parametrize(
+    "declared_type, mime, name, expected_mime",
+    [
+        ("document", _XLSX, "book.xlsx", _XLSX),
+        ("document", _DOCX, "letter.docx", _DOCX),
+        # No usable MIME (a picker on a host with no Office type registered,
+        # Telegram): the extension decides.
+        ("", "", "book.xlsx", _XLSX),
+        ("", "application/octet-stream", "Letter.DOCX", _DOCX),
+    ],
+)
+def test_office_documents_are_documents_needing_only_text(
+    monkeypatch, declared_type, mime, name, expected_mime
+):
+    """#674: the sandbox extracts DOCX and XLSX to text, so they are
+    supported documents and no model lacks the modality for them."""
+    _clear_model_cache(monkeypatch)
+    monkeypatch.setattr(capabilities, "supports_documents", lambda mid: False)
+    monkeypatch.setattr(capabilities, "supports_vision", lambda mid: False)
+
+    assert capabilities.infer_mime_type(mime, name) == expected_mime
+    assert capabilities.normalize_attachment_file_type(declared_type, mime, name) == "document"
+    report = capabilities.evaluate_attachment_compatibility(
+        "m", "openai", [_att(declared_type or "document", mime, name)]
+    )
+    assert report["compatible"] is True
+    assert report["required_modalities"] == ["text"]
+    assert report["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "mime, name",
+    [
+        ("", "old.doc"),
+        ("application/msword", "old.doc"),
+        ("", "old.xls"),
+        ("application/vnd.ms-excel", "old.xls"),
+        ("", "deck.pptx"),
+        ("application/vnd.openxmlformats-officedocument.presentationml.presentation", "deck.pptx"),
+    ],
+)
+def test_legacy_and_unread_office_formats_stay_unsupported(mime, name):
+    """python-docx and openpyxl cannot read .doc/.xls, and nothing extracts
+    .pptx: accepting them would sandbox a file the agent gets no text for."""
+    assert capabilities.normalize_attachment_file_type("", mime, name) == "unknown"
+
+
 def test_eval_unsupported_document_mime_warns_exact_string(monkeypatch):
     _clear_model_cache(monkeypatch)
     report = capabilities.evaluate_attachment_compatibility(
@@ -374,7 +425,7 @@ def test_eval_unsupported_document_mime_warns_exact_string(monkeypatch):
     assert report["unsupported_modalities"] == ["document"]
     assert report["warnings"] == [
         "Unsupported document type 'application/msword'. "
-        "Supported documents are PDF, TXT, MD, and CSV."
+        "Supported documents are PDF, DOCX, XLSX, TXT, MD, and CSV."
     ]
 
 
@@ -527,7 +578,7 @@ def test_eval_warning_order_loop_warnings_precede_openrouter_pdf_note(monkeypatc
     )
     assert report["warnings"] == [
         "Unsupported document type 'application/msword'. "
-        "Supported documents are PDF, TXT, MD, and CSV.",
+        "Supported documents are PDF, DOCX, XLSX, TXT, MD, and CSV.",
         "This model does not report native file input. "
         "OpenRouter may parse PDFs before sending text to the model.",
     ]
@@ -573,7 +624,7 @@ def test_classify_attachment_outcomes():
     assert other.unsupported is True
     assert other.warning == (
         "Unsupported document type 'application/msword'. "
-        "Supported documents are PDF, TXT, MD, and CSV."
+        "Supported documents are PDF, DOCX, XLSX, TXT, MD, and CSV."
     )
 
     unknown = capabilities._classify_attachment(

@@ -391,3 +391,178 @@ def test_format_pdf_pages_replaces_only_the_garbled_page():
         f"--- Page 2 ---\n{attachment_sandbox.GARBLED_PAGE_NOTE}\n\n"
         "--- Page 3 ---\n\n"
     )
+
+
+# ---------------------------------------------------------------------------
+# #674: Office extraction is bounded (a small upload can unpack into a very
+# large parse) and survives the shapes real workbooks have
+# ---------------------------------------------------------------------------
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _workbook_bytes(build) -> bytes:
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    build(wb)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _rewrite_zip_member(raw: bytes, name: str, rewrite) -> bytes:
+    import io
+    import zipfile
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(
+        out, "w", zipfile.ZIP_DEFLATED
+    ) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == name:
+                data = rewrite(data)
+            dst.writestr(item.filename, data)
+    return out.getvalue()
+
+
+def _extract(tmp_path: Path, name: str, raw: bytes, mime: str) -> str | None:
+    path = tmp_path / name
+    path.write_bytes(raw)
+    extracted, _pages = attachment_sandbox.extract_text(path, mime)
+    return None if extracted is None else extracted.read_text(encoding="utf-8")
+
+
+def test_xlsx_with_a_chart_sheet_still_extracts_its_worksheets(tmp_path: Path):
+    """A chart sheet has no rows; reaching it by name raised and cost the
+    whole workbook its text."""
+    pytest.importorskip("openpyxl")
+
+    def build(wb):
+        ws = wb.active
+        ws.title = "Budget"
+        ws.append(["rent", 1200])
+        from openpyxl.chart import BarChart, Reference
+
+        chart = BarChart()
+        chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=1))
+        wb.create_chartsheet("Chart1").add_chart(chart)
+        wb.create_sheet("After").append(["after the chart"])
+
+    text = _extract(tmp_path, "c.xlsx", _workbook_bytes(build), _XLSX_MIME)
+
+    assert text is not None
+    assert "--- Sheet: Budget ---" in text and "rent,1200" in text
+    assert "--- Sheet: After ---" in text and "after the chart" in text
+
+
+def test_xlsx_declaring_a_huge_range_reads_only_the_cells_it_has(tmp_path: Path, monkeypatch):
+    """The declared dimensions are a claim: a tiny file can say
+    A1:XFD1048576, and read-only openpyxl then pads every row to 16,384
+    cells. With the claim ignored the two real rows are the whole read."""
+    pytest.importorskip("openpyxl")
+
+    def build(wb):
+        wb.active.append(["a", "b"])
+        wb.active.append(["c", "d"])
+
+    raw = _rewrite_zip_member(
+        _workbook_bytes(build),
+        "xl/worksheets/sheet1.xml",
+        lambda xml: xml.replace(b'<dimension ref="A1:B2"', b'<dimension ref="A1:XFD1048576"'),
+    )
+    assert b"XFD1048576" in __import__("zipfile").ZipFile(__import__("io").BytesIO(raw)).read(
+        "xl/worksheets/sheet1.xml"
+    )
+    # Honouring the claim would read 16,384 cells per row and trip this cap.
+    monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_CELLS", 100)
+
+    text = _extract(tmp_path, "claim.xlsx", raw, _XLSX_MIME)
+
+    assert text is not None
+    assert "a,b" in text and "c,d" in text
+    assert "Extraction stopped" not in text
+
+
+def test_xlsx_extraction_stops_at_the_cell_cap_and_says_so(tmp_path: Path, monkeypatch):
+    pytest.importorskip("openpyxl")
+
+    def build(wb):
+        for i in range(50):
+            wb.active.append([f"row{i}", i])
+        wb.create_sheet("Second").append(["never reached"])
+
+    monkeypatch.setattr(attachment_sandbox, "_XLSX_MAX_CELLS", 20)
+
+    text = _extract(tmp_path, "big.xlsx", _workbook_bytes(build), _XLSX_MIME)
+
+    assert text is not None
+    assert "row0,0" in text and "row9,9" in text
+    assert "row10" not in text and "never reached" not in text
+    assert text.splitlines()[-1].startswith("[Extraction stopped after 20 cells")
+
+
+def test_docx_with_more_xml_than_the_limit_is_not_parsed(tmp_path: Path, monkeypatch):
+    """A 95 KB .docx holding 20 MB of XML took 64 s and 390 MB to parse."""
+    docx = pytest.importorskip("docx")
+    import io
+
+    doc = docx.Document()
+    doc.add_paragraph("would be extracted")
+    buf = io.BytesIO()
+    doc.save(buf)
+    opened = []
+    monkeypatch.setattr(docx, "Document", lambda *a, **k: opened.append(a) or doc)
+    monkeypatch.setattr(attachment_sandbox, "_DOCX_MAX_XML_BYTES", 64)
+
+    text = _extract(tmp_path, "bomb.docx", buf.getvalue(), _DOCX_MIME)
+
+    assert opened == []  # refused from the zip directory alone
+    assert text is not None and text.startswith("[No text was extracted: the document holds")
+    assert "would be extracted" not in text
+    assert (tmp_path / "bomb.docx").exists()  # the original stays for the agent
+
+
+def test_office_file_unpacking_past_the_ceiling_is_not_parsed(tmp_path: Path, monkeypatch):
+    pytest.importorskip("openpyxl")
+    monkeypatch.setattr(attachment_sandbox, "_OFFICE_MAX_UNCOMPRESSED_BYTES", 1024)
+
+    text = _extract(
+        tmp_path, "wide.xlsx", _workbook_bytes(lambda wb: wb.active.append(["x"])), _XLSX_MIME
+    )
+
+    assert text is not None and text.startswith("[No text was extracted: the file unpacks to")
+
+
+def test_xlsx_extraction_releases_the_workbook_file(tmp_path: Path):
+    """Read-only openpyxl keeps the file open until closed: one descriptor
+    leaked per attachment until a collection happened to run."""
+    pytest.importorskip("openpyxl")
+    import gc
+    import os
+
+    raw = _workbook_bytes(lambda wb: wb.active.append(["x"]))
+    fd_dir = "/proc/self/fd"
+    if not os.path.isdir(fd_dir):
+        pytest.skip("needs /proc to count open descriptors")
+    gc.collect()
+    gc.disable()
+    try:
+        before = len(os.listdir(fd_dir))
+        for i in range(5):
+            assert _extract(tmp_path, f"w{i}.xlsx", raw, _XLSX_MIME) is not None
+        after = len(os.listdir(fd_dir))
+    finally:
+        gc.enable()
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    "mime, name", [("application/msword", "old.doc"), ("application/vnd.ms-excel", "old.xls")]
+)
+def test_legacy_office_formats_get_no_extraction_attempt(tmp_path: Path, mime, name):
+    assert _extract(tmp_path, name, b"\xd0\xcf\x11\xe0legacy", mime) is None
