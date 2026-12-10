@@ -115,12 +115,13 @@ class FakeTodoManager:
         return SimpleNamespace(items=list(self.todos_by_user.get(user_id, []))), True
 
 
-def _sweep(tmp_path, executor, *, todo_manager=None) -> WatchdogSweep:
+def _sweep(tmp_path, executor, *, todo_manager=None, schedule_db=None) -> WatchdogSweep:
     return WatchdogSweep(
         executor=executor,  # type: ignore[arg-type]
         settings=_settings(tmp_path),  # type: ignore[arg-type]
         todo_manager=todo_manager or FakeTodoManager(),  # type: ignore[arg-type]
         thread_config_manager=SimpleNamespace(),  # type: ignore[arg-type]
+        schedule_db=schedule_db,
     )
 
 
@@ -413,6 +414,116 @@ def test_staleness_filter_matches_standalone_rules(tmp_path, monkeypatch):
     assert sweep._is_stale(_stale_todo(status=TodoStatus.DONE)) is False
     assert sweep._is_stale(_stale_todo(recurrence="1h")) is False
     assert sweep._is_stale(_stale_todo(scheduled_for=future)) is False
+
+
+# ── A scheduled run is the ticker's, not a forgotten item (#650) ───────────
+
+
+def _overdue_todo(**overrides) -> TodoItem:
+    """A one-shot whose time passed while it sat untouched (a missed run)."""
+    overdue = datetime.now(timezone.utc) - timedelta(minutes=10)
+    return _stale_todo(scheduled_for=overdue, **overrides)
+
+
+def _schedule_db_with(tmp_path, *todos: TodoItem):
+    from nymeria.core.todo_schedule_db import TodoScheduleDB
+
+    db = TodoScheduleDB(tmp_path / "todo_schedule.db")
+    for todo in todos:
+        assert todo.scheduled_for is not None
+        db.add_scheduled(
+            todo_id=todo.id,
+            user_id="u1",
+            scheduled_for=todo.scheduled_for,
+            task_preview=todo.task,
+            thread_id=todo.thread_id,
+        )
+    return db
+
+
+def test_a_todo_the_ticker_still_owes_a_run_is_not_nudged(tmp_path, monkeypatch):
+    # The boot collision: the run was missed during downtime, so the TODO is
+    # overdue AND long untouched at the moment the ticker dispatches it.
+    _quiet_publishing(monkeypatch)
+    todo = _overdue_todo()
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"u1": [todo]}),
+        schedule_db=_schedule_db_with(tmp_path, todo),
+    )
+
+    sweep.run_cycle(None)
+
+    assert executor.calls == []
+
+
+def test_only_the_owed_todo_is_left_out_of_the_nudge(tmp_path, monkeypatch):
+    _quiet_publishing(monkeypatch)
+    owed = _overdue_todo(todo_id="t-owed", task="send the morning report")
+    forgotten = _stale_todo(todo_id="t-forgotten", task="renew the domain")
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"u1": [owed, forgotten]}),
+        schedule_db=_schedule_db_with(tmp_path, owed),
+    )
+
+    sweep.run_cycle(None)
+
+    assert len(executor.calls) == 1
+    message = executor.calls[0]["message"]
+    assert "renew the domain" in message
+    assert "send the morning report" not in message
+
+
+def test_a_fired_todo_nobody_closed_is_nudged_once_its_run_has_ended(
+    tmp_path, monkeypatch
+):
+    # The ticker removes the row when the run ends. A TODO still open after
+    # that is exactly what the watchdog is for.
+    _quiet_publishing(monkeypatch)
+    todo = _overdue_todo()
+    db = _schedule_db_with(tmp_path, todo)
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"u1": [todo]}),
+        schedule_db=db,
+    )
+
+    sweep.run_cycle(None)
+    assert executor.calls == []
+
+    db.remove_scheduled(todo.id)
+    sweep.run_cycle(None)
+
+    assert len(executor.calls) == 1
+
+
+def test_a_failed_schedule_lookup_nudges_instead_of_muting_the_watchdog(
+    tmp_path, monkeypatch
+):
+    _quiet_publishing(monkeypatch)
+
+    class BrokenScheduleDB:
+        def get_entry(self, todo_id):
+            raise RuntimeError("database is locked")
+
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"u1": [_overdue_todo()]}),
+        schedule_db=BrokenScheduleDB(),
+    )
+
+    sweep.run_cycle(None)
+
+    assert len(executor.calls) == 1
 
 
 # ── Cycle behavior: pruning, dedupe, kill switches ─────────────────────────

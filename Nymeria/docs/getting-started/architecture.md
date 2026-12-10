@@ -336,6 +336,7 @@ ticker sub-loop (every watchdog_interval_minutes)
     │     TodoManager.get_all_users_with_todos() / get_todos(user)
     │     filter: active + not recurring + scheduled_for not in future
     │            + updated_at older than todo_staleness_minutes
+    │            + no run owed in the ticker's schedule index
     │     group stale TODOs by thread_id
     │
     └─ per thread (autonomous worker pool):
@@ -354,6 +355,8 @@ ticker sub-loop (every watchdog_interval_minutes)
 ```
 
 **Modelling a deliberately idle TODO:** the two filters above are the supported exemptions, and they are the answer for a TODO that is waiting rather than wedged. A `recurrence`, or a `scheduled_for` in the future, takes the TODO out of the staleness check entirely. (Pair them: set `recurrence` together with a future `scheduled_for`. The ticker only fires from the schedule DB, so a recurrence without a schedule never fires; it only silences the watchdog.) Nothing else does: every `nym_todo` write advances `updated_at`, so "touching" a TODO (a notes rewrite, re-setting the same status) only resets the clock and buys one more alert. A long-lived watcher ("check the laundry every 45 minutes") is therefore best modelled as ONE self-rescheduling TODO that re-arms its own `scheduled_for` at the end of each run, not as an unscheduled parent plus a trail of scheduled children: the parent is stripped of its own exemption the moment it fires (`clear_todo_schedule` nulls `scheduled_for` while leaving it active), and nothing links children back to it.
+
+**A scheduled run is the ticker's, not a forgotten item:** once a scheduled TODO's time passes it is judged on `updated_at` alone, so it would read as stale at the moment the ticker dispatches it (always after downtime, when the run was missed; in steady state for any one-shot set more than a staleness window ahead). The sweep therefore skips a TODO that still has a row in the schedule index: the row lives until the run ends, and it covers a missed run held for the owner's release. A TODO whose run ended without the agent closing it has no row and is nudged as before. Before 2026-12-10 the nudge and the TODO's own prompt both reached the thread and the agent handled one occurrence twice.
 
 **Repeat nudges back off:** the nth nudge for one TODO requires `todo_staleness_minutes * 2**n` of quiet since its last touch, so a TODO that keeps being touched without changing status is alerted at 1x, 2x, 4x and so on (capped at 64x), instead of once per sweep forever. The count resets when the TODO's STATUS changes, when it is completed, or when it disappears; an `updated_at` advance alone does not reset it, because that is what a no-op touch produces. Note that `todo_staleness_minutes`, `watchdog_interval_minutes` and `watchdog_enabled` are all captured at construction: changing them through `PATCH /settings` reports `restart_required` and needs a restart of the process that hosts the sweep (in Docker, the worker).
 

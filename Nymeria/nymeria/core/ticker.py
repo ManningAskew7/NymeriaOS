@@ -449,6 +449,7 @@ class Ticker:
                 settings=settings,
                 todo_manager=todo_manager,
                 thread_config_manager=thread_config_manager,
+                schedule_db=schedule_db,
             )
         self._watchdog_sweep_interval = (
             max(1, getattr(settings, "watchdog_interval_minutes", 5)) * 60

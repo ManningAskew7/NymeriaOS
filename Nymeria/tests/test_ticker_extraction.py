@@ -596,6 +596,47 @@ def test_watchdog_sweep_disabled_without_setting(tmp_path: Path):
     assert ticker.watchdog_stats() == {"enabled": False}
 
 
+def test_watchdog_leaves_a_due_todo_to_the_ticker(tmp_path: Path):
+    """#650: the ticker hands its own schedule index to the watchdog, so a TODO
+    whose run is owed (overdue and long untouched, as after downtime) is not
+    nudged while the ticker dispatches it."""
+    agent = FakeAgent(tmp_path)
+    agent.settings.watchdog_enabled = True
+    agent.settings.watchdog_interval_minutes = 5
+    agent.settings.todo_staleness_minutes = 20
+    ticker = Ticker(
+        executor=LocalAgentExecutor(agent),
+        settings=agent.settings,
+        schedule_db=agent._schedule_db,
+        todo_manager=agent.todo_manager,
+        thread_config_manager=agent.thread_config_manager,
+        profile_manager=agent.profile_manager,
+        busy_agent=agent,
+        spawn_sweeper=None,
+    )
+    sweep = ticker._watchdog_sweep
+    assert sweep is not None
+    todo = _add_todo(agent)
+    with agent.todo_manager.atomic_update("owner") as todo_list:
+        todo_list.get_item(todo.id).updated_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    agent._schedule_db.add_scheduled(
+        todo.id, "owner", todo.scheduled_for, todo.task, thread_id="thread-1"
+    )
+    nudged: list = []
+    sweep._nudge_thread = lambda user, thread, todos: nudged.append(  # type: ignore[method-assign]
+        (thread, [item.id for item in todos])
+    )
+
+    sweep.run_cycle(None)
+    assert nudged == []
+
+    # Once the run has ended (row gone) and the TODO is still open, it is the
+    # watchdog's again. This half also proves the fixture really is stale.
+    agent._schedule_db.remove_scheduled(todo.id)
+    sweep.run_cycle(None)
+    assert nudged == [("thread-1", [todo.id])]
+
+
 def test_watchdog_sweep_cadence_and_running_guard(tmp_path: Path):
     agent = FakeAgent(tmp_path)
     agent.settings.watchdog_enabled = True

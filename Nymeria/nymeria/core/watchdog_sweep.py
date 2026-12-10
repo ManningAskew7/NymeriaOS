@@ -53,6 +53,7 @@ from .todo_manager import TodoItem, TodoManager, TodoStatus
 if TYPE_CHECKING:
     from ..config.settings import Settings
     from .thread_config import ThreadConfigManager
+    from .todo_schedule_db import TodoScheduleDB
     from .turn_executor import TurnExecutor
 
 logger = logging.getLogger(__name__)
@@ -96,11 +97,16 @@ class WatchdogSweep:
         settings: "Settings",
         todo_manager: TodoManager,
         thread_config_manager: "ThreadConfigManager",
+        schedule_db: Optional["TodoScheduleDB"] = None,
     ) -> None:
         self._turn_executor = executor
         self.settings = settings
         self.todo_manager = todo_manager
         self.thread_config_manager = thread_config_manager
+        # The ticker's schedule index, read to tell a forgotten TODO from one
+        # whose run the ticker still owes (see _ticker_owns). None in tests
+        # and for a caller with no schedule: every stale TODO is then nudged.
+        self._schedule_db = schedule_db
         self.interval_minutes = max(1, settings.watchdog_interval_minutes)
         self.staleness_minutes = max(1, settings.todo_staleness_minutes)
 
@@ -169,6 +175,37 @@ class WatchdogSweep:
 
         threshold = now - timedelta(minutes=self.staleness_minutes)
         return ensure_aware_utc(todo.updated_at) < threshold
+
+    def _ticker_owns(self, todo: TodoItem) -> bool:
+        """Is the ticker still due to run (or running) this TODO's occurrence?
+
+        ``_is_stale`` exempts a scheduled TODO only while its time is in the
+        future. Once the time passes it is judged on ``updated_at`` alone, so
+        a TODO reads as stale at the very moment the ticker dispatches it:
+        after downtime (the run was missed, the TODO last touched the night
+        before) and in steady state for any one-shot set more than a
+        staleness window ahead. The nudge then races the TODO's own prompt
+        onto the thread and the agent handles one occurrence twice (#650).
+
+        The schedule index answers it: a row lives from the moment a run is
+        owed until that run ends (the ticker re-arms or removes it only
+        then), which also covers a missed run held for the owner's release.
+        A TODO whose run ended without the agent closing it has no row and
+        is nudged as before. A read failure counts as not owned: a spurious
+        nudge is the old behavior, a muted watchdog would be a new fault.
+        """
+        if self._schedule_db is None or todo.scheduled_for is None:
+            return False
+        try:
+            return self._schedule_db.get_entry(todo.id) is not None
+        except Exception as e:
+            logger.warning(
+                "[WATCHDOG] schedule lookup for TODO %s failed, treating it "
+                "as unscheduled: %s",
+                todo.id,
+                e,
+            )
+            return False
 
     def _backoff_ready(self, key: Tuple[str, str], updated_at: datetime) -> bool:
         """Has this TODO been quiet long enough to earn its next nudge?
@@ -256,6 +293,11 @@ class WatchdogSweep:
                     self._nudge_counts.pop(key, None)
 
                 if not self._is_stale(todo):
+                    continue
+
+                # Its scheduled run is the ticker's to deliver, not a
+                # forgotten item: nudging it here doubles the occurrence.
+                if self._ticker_owns(todo):
                     continue
 
                 updated_at = ensure_aware_utc(todo.updated_at)
