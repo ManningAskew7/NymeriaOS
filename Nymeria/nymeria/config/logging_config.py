@@ -125,6 +125,15 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], 
 )
 
 
+def redact_secret_shapes(text: str) -> str:
+    """Mask anything shaped like a known credential in ``text``.
+
+    The log redactor's patterns, for callers outside logging that build
+    user-facing text from provider output (credential test messages).
+    """
+    return _redact_text(text)
+
+
 def _redact_text(text: str) -> str:
     def redact_chunk(chunk: str) -> str:
         for pattern, replacer in _SECRET_PATTERNS:

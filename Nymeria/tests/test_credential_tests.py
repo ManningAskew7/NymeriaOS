@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import nymeria.core.credential_tests as credential_tests
+import pytest
+
 from nymeria.core.credential_tests import (
     CredentialTestResult,
     register_credential_tester,
@@ -712,3 +714,100 @@ def test_perplexity_aliases_resolve_through_the_spec_not_registrations():
     assert "perplexity_api" not in credential_tests._TESTERS
     assert "pplx" not in credential_tests._TESTERS
     assert credential_tests._TESTERS["anthropic_direct"] is credential_tests._test_anthropic
+
+
+# ---------------------------------------------------------------------------
+# #244: a provider that echoes a rejected key truncated or masked
+# ---------------------------------------------------------------------------
+
+_KEY = "sk-proj-Zq7hT2mWcR9vLxPd4EnKs8YbUaGf3JwX"
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "sk-proj-Zq7hT2mWcR9v",  # the head, cut
+        "sk-proj-Zq7hT2mWcR9v...",  # the head, cut with an ellipsis
+        "sk-proj-********************************3JwX",  # head and tail around a mask
+        "****3JwX",  # the tail behind a mask
+        "sk-p...3JwX",
+        "sk-proj-Zq7h…",
+        "xxxxxxxx3JwX",
+    ],
+)
+def test_redact_secrets_catches_a_truncated_or_masked_echo(echo):
+    from nymeria.core.llm_provider_utils import redact_secrets
+
+    message = redact_secrets(f"Incorrect API key provided: {echo}. Check your key.", _KEY)
+
+    assert echo.rstrip(".") not in message
+    assert "Zq7h" not in message and "3JwX" not in message
+    # The sentence around it survives: the user still learns what went wrong.
+    assert message.startswith("Incorrect API key provided: [redacted]")
+    assert message.endswith("Check your key.")
+
+
+def test_redact_secrets_masks_a_key_shaped_run_the_caller_never_submitted():
+    """A proxy can answer with ITS upstream key in the error, not ours."""
+    from nymeria.core.llm_provider_utils import redact_secrets
+
+    other = "sk-ant-api03-Qw8RtYuIoPaSdFgHjKlZxCvBnM1234567890"
+    message = redact_secrets(f"upstream rejected {other}", _KEY)
+
+    assert other not in message
+    assert "Qw8RtYuIoPaSdFgHjKlZxCvBnM" not in message
+    assert message.startswith("upstream rejected ")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Ordinary words that share a few characters with the secret.
+        "sk-proj keys are project keys; rotation is recommended...",
+        # A masked value that is not ours.
+        "card ending ****4242 was declined",
+        "see https://platform.openai.com/account/api-keys for details",
+    ],
+)
+def test_redact_secrets_leaves_unrelated_text_alone(text):
+    from nymeria.core.llm_provider_utils import redact_secrets
+
+    assert redact_secrets(text, _KEY, "https://api.openai.com/v1") == text
+
+
+def test_redact_secrets_does_not_partial_match_a_url_or_a_short_secret():
+    """Callers pass the base URL to redact too. A partial match on it would
+    eat every other URL in the message; on a short value, ordinary words."""
+    from nymeria.core.llm_provider_utils import redact_secrets
+
+    text = "tried https://api.openai.com/v2/models and got token-exile..."
+    assert redact_secrets(text, "https://api.openai.com/v1", "token-exp") == text
+    # The exact pass still removes both.
+    assert (
+        redact_secrets("at https://api.openai.com/v1 with token-exp", "https://api.openai.com/v1", "token-exp")
+        == "at [redacted] with [redacted]"
+    )
+
+
+def test_probe_message_drops_a_masked_echo_of_the_submitted_key():
+    async def echoing_tester(provider, kind, metadata, secret_fields, settings):
+        _ = provider, kind, metadata, settings
+        key = secret_fields["value"]
+        raise RuntimeError(f"Incorrect API key provided: {key[:8]}{'*' * 20}{key[-4:]}.")
+
+    register_credential_tester("echoing-provider", echoing_tester)
+    try:
+        result = asyncio.run(
+            run_credential_test(
+                provider="echoing-provider",
+                kind="api_key",
+                metadata={},
+                secret_fields={"value": _KEY},
+            )
+        )
+    finally:
+        unregister_credential_tester("echoing-provider")
+
+    assert result.ok is False
+    assert "3JwX" not in result.message and "sk-proj-" not in result.message
+    assert "Incorrect API key provided: [redacted]." in result.message

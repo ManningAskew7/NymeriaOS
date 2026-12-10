@@ -578,12 +578,76 @@ def _proxy_provider_from_message(lowered: str) -> str:
     return ""
 
 
+# A run of text that could be one token as a provider prints it: no
+# whitespace, quotes or brackets.
+_ECHO_RUN_RE = re.compile(r"[^\s\"'<>,;()\[\]{}]{6,}")
+# How providers mask the middle or the head of a key they echo back.
+_ECHO_MASK_RE = re.compile(r"\*{2,}|\u2022{2,}|\u2026|\.{2,}|[xX]{4,}")
+_ECHO_MIN_SECRET_CHARS = 12
+_ECHO_UNMASKED_PREFIX_CHARS = 10
+_ECHO_MASKED_EDGE_CHARS = 4
+
+
+def _shared_prefix_length(left: str, right: str) -> int:
+    count = 0
+    for a, b in zip(left, right):
+        if a != b:
+            break
+        count += 1
+    return count
+
+
+def _redact_partial_echoes(text: str, secret: str | None) -> str:
+    """Redact a truncated or masked copy of ``secret`` in ``text`` (#244).
+
+    Providers echo a rejected key in pieces: its head ("sk-proj-AbCdEf..."),
+    or its head and tail around a mask ("sk-proj-****wxyz"). An exact
+    replacement misses both. A run is an echo when it opens with ten or more
+    of the secret's leading characters, or carries a mask and opens or
+    closes with four or more of the secret's own. Short secrets and URLs
+    (callers pass a base URL to redact too) are left to the exact pass: a
+    partial match on those would eat ordinary words and every other URL.
+    """
+    if not secret or len(secret) < _ECHO_MIN_SECRET_CHARS:
+        return text
+    if secret.lower().startswith(("http://", "https://")):
+        return text
+    reversed_secret = secret[::-1]
+
+    def replace(match: re.Match[str]) -> str:
+        run = match.group(0)
+        core = run.rstrip(".,:;!?")
+        tail = run[len(core):]
+        prefix = _shared_prefix_length(core, secret)
+        if prefix >= _ECHO_UNMASKED_PREFIX_CHARS:
+            return "[redacted]" + tail
+        # The mask is looked for in the whole run: a trailing "..." is one.
+        if _ECHO_MASK_RE.search(run):
+            suffix = _shared_prefix_length(core[::-1], reversed_secret)
+            if prefix >= _ECHO_MASKED_EDGE_CHARS or suffix >= _ECHO_MASKED_EDGE_CHARS:
+                return "[redacted]" + tail
+        return run
+
+    return _ECHO_RUN_RE.sub(replace, text)
+
+
 def redact_secrets(text: str, *secrets: str | None) -> str:
+    """Remove ``secrets`` from text bound for a user-facing message.
+
+    Three passes: each secret verbatim, then a truncated or masked echo of
+    each (``_redact_partial_echoes``), then anything shaped like a known
+    credential whoever it belongs to (the log redactor's patterns), because
+    a provider error can quote a key the caller never submitted.
+    """
+    from ..config.logging_config import redact_secret_shapes
+
     redacted = text
     for secret in secrets:
         if secret:
             redacted = redacted.replace(secret, "[redacted]")
-    return redacted
+    for secret in secrets:
+        redacted = _redact_partial_echoes(redacted, secret)
+    return redact_secret_shapes(redacted)
 
 
 def http_error_detail(response: httpx.Response, *secrets: str | None) -> str:
