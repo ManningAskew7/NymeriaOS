@@ -184,6 +184,7 @@ def make_bot(**overrides):
     bot._reaction_chain = 0
     bot._process_sent = deque(maxlen=64)
     bot._last_live_check_at = float("-inf")
+    bot._last_chat_event_at = None
     # Roaming thread, relay identity, commands switch (2026-09-19).
     bot._roaming = False
     bot._chat_commands = True
@@ -1833,6 +1834,7 @@ def test_twitchio_private_surface_the_prune_relies_on_is_still_there():
     from twitchio.eventsub.websockets import Websocket
 
     assert "_closed" in Websocket.__slots__
+    assert "_subscriptions" in Websocket.__slots__  # the stale-subscription release (#661)
     assert "_websockets" in twitchio.Client.__init__.__code__.co_names
 
 
@@ -1910,6 +1912,167 @@ async def test_shared_chat_messages_are_ignored():
     await bot.event_message(foreign)
 
     assert len(bot._buffer) == 0 and processed == []
+
+
+@pytest.mark.asyncio
+async def test_own_channel_messages_are_heard_during_a_shared_chat_session():
+    """#661: in a Shared Chat session Twitch stamps the source channel on
+    every message, this channel's own included (source == broadcaster).
+    Dropping on "source is set" made the bot deaf for the whole session."""
+    bot = make_bot(bot_user_id="111")  # broadcaster id "999"
+    processed = _count_commands(bot)
+    own = _chat_payload("m-own", text="!ask hi")
+    own.source_broadcaster = _duck(id="999")
+    await bot.event_message(own)
+
+    assert [m.message for m in bot._buffer.get_since(0)] == ["!ask hi"]
+    assert processed == [own]
+
+
+@pytest.mark.asyncio
+async def test_a_sourced_message_is_foreign_while_the_channel_id_is_unknown():
+    """Fail closed: without this channel's id nothing proves the message is
+    its own, and a foreign chatter must never reach !commands."""
+    bot = make_bot(broadcaster_id=None)
+    processed = _count_commands(bot)
+    sourced = _chat_payload("m-x", text="!stop")
+    sourced.source_broadcaster = _duck(id="999")
+    await bot.event_message(sourced)
+
+    assert len(bot._buffer) == 0 and processed == []
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_reports_the_age_of_the_last_chat_message(monkeypatch):
+    import nymeria.triggers.twitch_bot as module
+
+    bot = make_bot(bot_user_id="111")
+    _count_commands(bot)
+    live = {CHAT_SUBSCRIPTION_TYPE}
+    assert bot._heartbeat_status(live, api_ok=True)[1]["seconds_since_chat_message"] is None
+
+    clock = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    await bot.event_message(_chat_payload("m-1"))
+    clock[0] += 754.9
+    assert bot._heartbeat_status(live, api_ok=True)[1]["seconds_since_chat_message"] == 754
+
+    # A foreign Shared Chat relay is not this channel's chat: the age keeps growing.
+    foreign = _chat_payload("m-2")
+    foreign.source_broadcaster = _duck(id="777")
+    await bot.event_message(foreign)
+    assert bot._heartbeat_status(live, api_ok=True)[1]["seconds_since_chat_message"] == 754
+
+
+# ---------------------------------------------------------------------------
+# #661: a subscription the client holds but Twitch no longer delivers on
+# ---------------------------------------------------------------------------
+
+
+class _FakeSocket:
+    def __init__(self, session_id, subs):
+        self.session_id = session_id
+        self._subscriptions = dict(subs)
+        self._closed = False
+        self.close_calls = 0
+
+    async def close(self):
+        self.close_calls += 1
+        self._closed = True
+
+
+def _held_from_sockets(bot):
+    """websocket_subscriptions() as twitchio computes it: from the registry."""
+
+    def held():
+        out = {}
+        for sockets in bot._websockets.values():
+            for sock in sockets.values():
+                out.update(sock._subscriptions)
+        return out
+
+    bot.websocket_subscriptions = held
+
+
+def _sub_data(sub_type):
+    return _duck(type=_duck(value=sub_type))
+
+
+@pytest.mark.asyncio
+async def test_a_held_subscription_twitch_revoked_is_released_and_reissued():
+    bot = make_bot()
+    calls = _record_subscribe(bot)
+    await _track(bot, CHAT_SUBSCRIPTION_TYPE, token_for="111")
+    await _track(bot, "channel.ban", token_for="111")
+    calls.clear()
+    sock = _FakeSocket(
+        "sess-1", {"chat-1": _sub_data(CHAT_SUBSCRIPTION_TYPE), "ban-1": _sub_data("channel.ban")}
+    )
+    bot._websockets = {"111": {"sess-1": sock}}
+    _held_from_sockets(bot)
+    deleted = []
+    _fake_helix(
+        bot,
+        {"111": [_helix_sub("chat-1", status="authorization_revoked"), _helix_sub("ban-1")]},
+        deleted,
+    )
+
+    # Before the pass the client's own view reads healthy: that is the bug.
+    assert bot._heartbeat_status(bot._present_subscription_types(), api_ok=True)[0] == "ok"
+
+    await bot._reconcile_subscriptions(force=True)
+
+    # Only the dead one was forgotten; the socket and its live subscription stay.
+    assert set(sock._subscriptions) == {"ban-1"} and sock.close_calls == 0
+    assert [c["sub"].sub_type for c in calls] == [CHAT_SUBSCRIPTION_TYPE]
+    assert deleted == []  # still "held" when listed; the next pass purges it as an orphan
+
+
+@pytest.mark.asyncio
+async def test_a_session_twitch_dropped_closes_its_socket_and_reissues_everything_on_it():
+    bot = make_bot()
+    calls = _record_subscribe(bot)
+    await _track(bot, CHAT_SUBSCRIPTION_TYPE, token_for="111")
+    await _track(bot, "channel.ban", token_for="111")
+    calls.clear()
+    # Registered under a stale session id, as twitchio leaves it after a reconnect.
+    sock = _FakeSocket(
+        "sess-new", {"chat-1": _sub_data(CHAT_SUBSCRIPTION_TYPE), "ban-1": _sub_data("channel.ban")}
+    )
+    other = _FakeSocket("sess-2", {"mod-1": _sub_data("channel.moderate")})
+    bot._websockets = {"111": {"sess-old": sock}, "999": {"sess-2": other}}
+    _held_from_sockets(bot)
+    _fake_helix(
+        bot,
+        {
+            "111": [
+                _helix_sub("chat-1", status="websocket_failed_ping_pong"),
+                _helix_sub("ban-1", status="websocket_failed_ping_pong"),
+            ]
+        },
+        [],
+    )
+
+    await bot._reconcile_subscriptions(force=True)
+
+    assert sock.close_calls == 1
+    assert bot._websockets == {"111": {}, "999": {"sess-2": other}}
+    assert sorted(c["sub"].sub_type for c in calls) == sorted([CHAT_SUBSCRIPTION_TYPE, "channel.ban"])
+
+
+@pytest.mark.asyncio
+async def test_an_enabled_held_subscription_is_left_alone():
+    bot = make_bot()
+    calls = _record_subscribe(bot)
+    await _track(bot, CHAT_SUBSCRIPTION_TYPE, token_for="111")
+    calls.clear()
+    sock = _FakeSocket("sess-1", {"chat-1": _sub_data(CHAT_SUBSCRIPTION_TYPE)})
+    bot._websockets = {"111": {"sess-1": sock}}
+    _held_from_sockets(bot)
+    _fake_helix(bot, {"111": [_helix_sub("chat-1")]}, [])
+
+    assert await bot._reconcile_subscriptions(force=True) == []
+    assert set(sock._subscriptions) == {"chat-1"} and sock.close_calls == 0 and calls == []
 
 
 # ---------------------------------------------------------------------------

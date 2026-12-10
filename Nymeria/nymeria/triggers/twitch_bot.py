@@ -170,6 +170,9 @@ CHATLOG_QUEUE_CAP = 2000
 #: subscription, so a listing can briefly see one the client is about to hold.
 ORPHAN_SUBSCRIPTION_GRACE_SECONDS = 60
 
+#: The one Helix subscription status that delivers events. A held
+#: subscription listed with any other status is deaf (#661).
+ENABLED_SUBSCRIPTION_STATUS = "enabled"
 
 
 @dataclass
@@ -831,6 +834,10 @@ class NymeriaTwitchBot(_BotBase):
         # echoed as the agent's own words.
         self._process_sent: deque[str] = deque(maxlen=64)
         self._last_live_check_at = float("-inf")
+        # Monotonic time of the last chat message heard from this channel
+        # (None until the first): the heartbeat reports its age so a deaf
+        # bot on a live stream is visible (#661).
+        self._last_chat_event_at: Optional[float] = None
         # YouTube half (multistreamers): the reader polls the API, which
         # reads the live YouTube chat with this account's vault grants; its
         # lines join the same buffer and cursor. None when not enabled.
@@ -1121,6 +1128,11 @@ class NymeriaTwitchBot(_BotBase):
                 "listener_speakers": self._speaker_labels_state(),
                 "listener_warnings": self._all_listener_warnings(),
                 "stream_live": self._stream_live,
+                "seconds_since_chat_message": (
+                    None
+                    if self._last_chat_event_at is None
+                    else int(time.monotonic() - self._last_chat_event_at)
+                ),
             },
         )
 
@@ -1270,12 +1282,18 @@ class NymeriaTwitchBot(_BotBase):
         ORPHAN_SUBSCRIPTION_GRACE_SECONDS, or whose age cannot be read, are
         left alone (create-then-record window). Failures are logged per token
         and never block the repair half.
+
+        The same listing is the only place Twitch's STATUS for a held
+        subscription is visible: one it no longer reports as enabled is
+        released (``_release_stale_subscription``) so the repair half
+        re-issues it.
         """
         held = set(self.websocket_subscriptions())
         tokens = sorted({t.token_for for t in self._tracked_subs.values() if t.token_for})
         now = datetime.now(timezone.utc)
         purged = 0
         for token_for in tokens:
+            stale: List[tuple[str, str, str]] = []
             try:
                 listing = await self.fetch_eventsub_subscriptions(token_for=token_for)
                 async for sub in listing.subscriptions:
@@ -1283,6 +1301,9 @@ class NymeriaTwitchBot(_BotBase):
                     if getattr(transport, "method", None) != "websocket":
                         continue
                     if sub.id in held:
+                        status = str(getattr(sub, "status", "") or "")
+                        if status and status != ENABLED_SUBSCRIPTION_STATUS:
+                            stale.append((sub.id, status, str(getattr(sub, "type", "?"))))
                         continue
                     condition = getattr(sub, "condition", None) or {}
                     if str(condition.get("broadcaster_user_id", "")) != str(self._broadcaster_id):
@@ -1310,7 +1331,49 @@ class NymeriaTwitchBot(_BotBase):
                     SUBSCRIPTION_REPAIR_INTERVAL_SECONDS,
                     e,
                 )
+            for sub_id, status, sub_type in stale:
+                await self._release_stale_subscription(sub_id, status, sub_type)
         return purged
+
+    async def _release_stale_subscription(self, sub_id: str, status: str, sub_type: str) -> bool:
+        """Forget a held subscription Twitch reports as no longer enabled.
+
+        The client's registry reads "held" for a subscription Twitch has
+        stopped delivering on (a revocation or a session Twitch already
+        dropped that the socket never heard about), so health reads fine
+        while the bot is deaf (#661). Forgetting it makes the type missing,
+        which the repair half re-issues and the heartbeat reports until it
+        is back. A ``websocket_*`` status means the whole session is gone
+        on Twitch's side: its socket is closed and dropped too, because a
+        re-issue onto it dies with 400 "session does not exist" and nothing
+        else it holds will deliver either (those types are re-issued the
+        same way). The Twitch-side leftover is deleted by the next purge
+        pass, as an orphan. Returns True when a held copy was found.
+        """
+        for token_for, sockets in list(self._websockets.items()):
+            for key, sock in list(sockets.items()):
+                if sub_id not in sock._subscriptions:
+                    continue
+                if status.startswith("websocket_"):
+                    try:
+                        await sock.close()
+                    except Exception:
+                        logger.debug("Closing a dead EventSub socket failed", exc_info=True)
+                    # close() pops the registry by session id, which misses
+                    # after a reconnect (see _prune_closed_sockets).
+                    sockets.pop(key, None)
+                else:
+                    sock._subscriptions.pop(sub_id, None)
+                logger.warning(
+                    "EventSub %s for #%s is held by the client but Twitch reports it %s; "
+                    "dropped it so it is re-subscribed (token %s)",
+                    sub_type,
+                    self._channel_name,
+                    status,
+                    token_for,
+                )
+                return True
+        return False
 
     async def _reissue(self, missing: List[str]) -> List[str]:
         still_missing: List[str] = []
@@ -1387,18 +1450,35 @@ class NymeriaTwitchBot(_BotBase):
     # TwitchIO Event Handlers
     # -----------------------------------------------------------------
 
+    def _is_foreign_shared_chat(self, payload: Any) -> bool:
+        """True for a Shared Chat relay of a message typed in ANOTHER channel.
+
+        Fails closed: with the source set and this channel's id unknown the
+        message counts as foreign (a foreign chatter must never reach
+        !commands).
+        """
+        source = getattr(payload, "source_broadcaster", None)
+        if source is None:
+            return False
+        source_id = str(getattr(source, "id", "") or "")
+        return not (self._broadcaster_id and source_id == str(self._broadcaster_id))
+
     async def event_message(self, payload: Any) -> None:
         """Called for every chat message in the channel."""
-        # Shared Chat sessions relay other channels' messages; the library's
-        # own default handler skips them, and so must this override (else a
-        # foreign channel's chatters reach the buffer AND !commands).
-        if getattr(payload, "source_broadcaster", None) is not None:
+        # Shared Chat sessions relay other channels' messages; those must not
+        # reach the buffer or !commands. During a session Twitch stamps the
+        # source channel on EVERY message, this channel's own included
+        # (source == broadcaster), so "source is set" is not the test: the
+        # library's default handler uses it and drops a whole session's chat
+        # (#661). Only a source that is another channel is foreign.
+        if self._is_foreign_shared_chat(payload):
             return
         # Same message id twice means two sockets delivered it, not two
         # messages: one buffer line, one !command run.
         message_id = str(getattr(payload, "id", "") or "")
         if message_id and self._seen_message_ids.mark_seen(message_id):
             return
+        self._last_chat_event_at = time.monotonic()
         # The bot's own messages are echoed as [YOU] lines so the agent's
         # timeline reads "what I said, then what happened" (the reaction
         # check depends on it). They never reach the command framework or

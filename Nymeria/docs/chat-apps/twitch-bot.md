@@ -939,8 +939,8 @@ already-seen tail), so the agent never needs to pull it.
   Heartbeat details name any tracked subscription that is missing, the
   role, `thread`, `nymeria_user`, `chat_commands`,
   `thread_channel_mismatch` (a thread bound to some other channel), and the
-  listener state (`listener`, `listener_error`, `listener_speakers`, `listener_warnings`, `stream_live`); the
-  listener never flips health.
+  listener state (`listener`, `listener_error`, `listener_speakers`, `listener_warnings`, `stream_live`), and
+  `seconds_since_chat_message`; the listener never flips health.
 - Kill switch persistence: `!stop` writes
   `{data_dir}/flags/twitch-<channel>-stopped` (`/data/flags/...` in
   Docker; the file names the mod and time) and `!start` removes it. A bot
@@ -987,6 +987,23 @@ already-seen tail), so the agent never needs to pull it.
   429 that breaks TwitchIO's own resubscribe). Consequence: run ONE bot
   process per bot token per channel; a second process on the same token
   would lose its subscriptions every minute.
+- Subscriptions Twitch stopped delivering on (#661): the same 60 s Helix
+  listing carries Twitch's status for each subscription the client holds.
+  One that is no longer `enabled` is deaf while the client's view (and so
+  the heartbeat) still reads fine, so the bot forgets it and the repair
+  re-issues it; until it is back the heartbeat names it as missing. A
+  `websocket_*` status means Twitch dropped the whole session: that socket
+  is closed and everything it held is re-issued on a fresh one. The
+  heartbeat also carries `seconds_since_chat_message` (null until the
+  first message): on a live stream with an active chat, a large value is
+  the sign of a deaf bot. It never flips health, because a quiet chat is
+  normal.
+- Shared Chat: during a Shared Chat session Twitch stamps the source
+  channel on every message, this channel's own included. The bot hears
+  messages whose source is this channel (or unset) and ignores the other
+  channels' relayed messages: they reach neither the buffer nor
+  `!commands`. Until 2026-12-10 it dropped every message that had a source
+  set, which made it deaf to its own chat for the whole session (#661).
 
 ## Configuration Reference
 
