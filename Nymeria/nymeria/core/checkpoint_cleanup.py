@@ -3,6 +3,22 @@
 LangGraph exposes checkpoint read/write helpers but not a public delete API.
 Nymeria therefore uses raw SQL for whole-thread cleanup and post-compaction
 pruning. Keep that SQL here so each checkpoint backend has one implementation.
+
+The two savers name their tables differently, and the SQLite one has no blob
+table at all (it stores channel values inline in ``checkpoints``):
+
+==================  =====================  ==========
+logical name        Postgres               SQLite
+==================  =====================  ==========
+checkpoint_writes   ``checkpoint_writes``  ``writes``
+checkpoint_blobs    ``checkpoint_blobs``   (none)
+checkpoints         ``checkpoints``        ``checkpoints``
+==================  =====================  ==========
+
+Delete counts are keyed by the LOGICAL name on every backend, so the
+``DELETE /threads/{id}`` response keeps one shape. Until 2026-12-10 the SQLite
+cleaner used the Postgres spellings: a thread delete left its ``writes`` rows
+behind and every post-compaction prune of them failed quietly (backlog #512).
 """
 
 from __future__ import annotations
@@ -19,7 +35,19 @@ from .checkpoint_sql import postgres_table_exists, sqlite_table_exists
 
 logger = logging.getLogger(__name__)
 
+# Logical table names: the count keys every backend reports, in delete order.
 CHECKPOINT_TABLES = ("checkpoint_writes", "checkpoint_blobs", "checkpoints")
+
+# Logical name -> the table that backend's saver actually creates.
+POSTGRES_TABLE_NAMES: Mapping[str, str] = {
+    "checkpoint_writes": "checkpoint_writes",
+    "checkpoint_blobs": "checkpoint_blobs",
+    "checkpoints": "checkpoints",
+}
+SQLITE_TABLE_NAMES: Mapping[str, str] = {
+    "checkpoint_writes": "writes",
+    "checkpoints": "checkpoints",
+}
 
 
 class CheckpointCleaner(ABC):
@@ -64,11 +92,11 @@ class SQLiteCheckpointCleaner(CheckpointCleaner):
         counts = _empty_delete_counts()
         with closing(sqlite3.connect(str(self.db_path))) as conn:
             existing_tables: list[str] = []
-            for table in CHECKPOINT_TABLES:
+            for logical, table in SQLITE_TABLE_NAMES.items():
                 if not sqlite_table_exists(conn, table):
                     continue
                 cursor = conn.execute(_delete_thread_sql(table, "?"), (thread_id,))
-                counts[f"{table}_deleted"] = _rowcount(cursor.rowcount)
+                counts[f"{logical}_deleted"] = _rowcount(cursor.rowcount)
                 existing_tables.append(table)
             conn.commit()
 
@@ -93,6 +121,7 @@ class SQLiteCheckpointCleaner(CheckpointCleaner):
                 counts = _prune_with_cursor(
                     cur,
                     "?",
+                    SQLITE_TABLE_NAMES,
                     thread_id,
                     boundary_checkpoint_id,
                     floor_channel_versions,
@@ -118,12 +147,12 @@ class PostgresCheckpointCleaner(CheckpointCleaner):
             with conn.cursor() as cur:
                 cur_any: Any = cur
                 existing_tables: list[str] = []
-                for table in CHECKPOINT_TABLES:
+                for logical, table in POSTGRES_TABLE_NAMES.items():
                     if not postgres_table_exists(cur_any, table):
                         continue
                     existing_tables.append(table)
                     cur_any.execute(_delete_thread_sql(table, "%s"), (thread_id,))
-                    counts[f"{table}_deleted"] = _rowcount(cur_any.rowcount)
+                    counts[f"{logical}_deleted"] = _rowcount(cur_any.rowcount)
                 conn.commit()
 
                 remaining = 0
@@ -149,6 +178,7 @@ class PostgresCheckpointCleaner(CheckpointCleaner):
                     counts = _prune_with_cursor(
                         cur,
                         "%s",
+                        POSTGRES_TABLE_NAMES,
                         thread_id,
                         boundary_checkpoint_id,
                         floor_channel_versions,
@@ -220,25 +250,18 @@ def _count_thread_sql(table: str, placeholder: str) -> str:
     return f"SELECT COUNT(*) FROM {table} WHERE thread_id = {placeholder}"
 
 
-def _prune_writes_sql(placeholder: str) -> str:
+def _prune_rows_before_sql(table: str, placeholder: str) -> str:
+    """Root-namespace rows of ``table`` older than the boundary checkpoint."""
     return (
-        "DELETE FROM checkpoint_writes "
+        f"DELETE FROM {table} "
         f"WHERE thread_id = {placeholder} AND checkpoint_ns = '' "
         f"AND checkpoint_id < {placeholder}"
     )
 
 
-def _prune_checkpoints_sql(placeholder: str) -> str:
+def _prune_blobs_sql(table: str, placeholder: str) -> str:
     return (
-        "DELETE FROM checkpoints "
-        f"WHERE thread_id = {placeholder} AND checkpoint_ns = '' "
-        f"AND checkpoint_id < {placeholder}"
-    )
-
-
-def _prune_blobs_sql(placeholder: str) -> str:
-    return (
-        "DELETE FROM checkpoint_blobs "
+        f"DELETE FROM {table} "
         f"WHERE thread_id = {placeholder} AND channel = {placeholder} "
         f"AND CAST(version AS INTEGER) < {placeholder}"
     )
@@ -247,26 +270,32 @@ def _prune_blobs_sql(placeholder: str) -> str:
 def _prune_with_cursor(
     cur: Any,
     placeholder: str,
+    table_names: Mapping[str, str],
     thread_id: str,
     boundary_checkpoint_id: str,
     floor_channel_versions: Mapping[str, Any],
 ) -> Tuple[int, int, int]:
     writes_deleted = _safe_prune_execute(
         cur,
-        _prune_writes_sql(placeholder),
+        _prune_rows_before_sql(table_names["checkpoint_writes"], placeholder),
         (thread_id, boundary_checkpoint_id),
         thread_id,
-        "checkpoint_writes",
+        table_names["checkpoint_writes"],
     )
     checkpoints_deleted = _safe_prune_execute(
         cur,
-        _prune_checkpoints_sql(placeholder),
+        _prune_rows_before_sql(table_names["checkpoints"], placeholder),
         (thread_id, boundary_checkpoint_id),
         thread_id,
-        "checkpoints",
+        table_names["checkpoints"],
     )
 
     blobs_deleted = 0
+    blobs_table = table_names.get("checkpoint_blobs")
+    if blobs_table is None:
+        # The SQLite saver keeps channel values inline in its checkpoint rows,
+        # so the checkpoint delete above already released them.
+        return (checkpoints_deleted, writes_deleted, 0)
     for channel, floor_v in floor_channel_versions.items():
         try:
             floor_int = int(floor_v)
@@ -274,7 +303,7 @@ def _prune_with_cursor(
             continue
         blobs_deleted += _safe_prune_execute(
             cur,
-            _prune_blobs_sql(placeholder),
+            _prune_blobs_sql(blobs_table, placeholder),
             (thread_id, channel, floor_int),
             thread_id,
             f"blob channel={channel}",

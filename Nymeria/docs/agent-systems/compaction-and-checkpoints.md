@@ -164,6 +164,8 @@ DELETE FROM checkpoint_blobs  WHERE thread_id=? AND channel=? AND CAST(version A
 `:boundary` = the post-compact checkpoint's id (UUIDv7, monotonically increasing).
 `:floor` = the post-compact checkpoint's `channel_versions[channel]`.
 
+The table names above are the Postgres saver's. The SQLite saver calls the writes table `writes` and has no blob table (channel values are stored inline in each `checkpoints` row), so on SQLite the prune is the first two deletes against `writes` and `checkpoints`; the cleaner maps the names per backend and reports zero blobs there.
+
 Only the `messages` channel has blob rows in practice  -  `__start__`, `branch:to:agent`, `branch:to:tools` are stored inline in the checkpoint JSON.
 
 **Why it's safe:**

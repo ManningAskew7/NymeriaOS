@@ -99,9 +99,15 @@ class FakeAgent:
         return self.memory_index
 
 
+# The tables LangGraph's SQLite saver creates. These fixtures once spelled the
+# Postgres saver's names, which the cleaner also (wrongly) used on SQLite, so
+# the cascade passed while real `writes` rows were orphaned (backlog #512).
+SQLITE_SAVER_TABLES = ("checkpoints", "writes")
+
+
 def _create_checkpoint_rows(db_path: Path, target: str, survivor: str) -> None:
     with sqlite3.connect(db_path) as conn:
-        for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
+        for table in SQLITE_SAVER_TABLES:
             conn.execute(f"CREATE TABLE {table} (thread_id TEXT, payload TEXT)")
             conn.execute(
                 f"INSERT INTO {table} (thread_id, payload) VALUES (?, ?)",
@@ -268,7 +274,7 @@ def test_cascade_delete_thread_removes_active_and_ui_resources(tmp_path: Path, a
     assert result.deleted["rag_chunks_deleted"] == 3
     assert result.deleted["in_memory_entries_deleted"] == 4
 
-    for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
+    for table in SQLITE_SAVER_TABLES:
         assert _count_rows(settings.db_path, table, target) == 0
         assert _count_rows(settings.db_path, table, survivor) == 1
 
@@ -487,7 +493,7 @@ def test_clear_keeps_the_threads_row_untouched_and_drops_only_its_history(
     asyncio.run(clear_thread_history(agent, settings, "default", target))
 
     # History gone, for this thread only.
-    for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
+    for table in SQLITE_SAVER_TABLES:
         assert _count_rows(settings.db_path, table, target) == 0
         assert _count_rows(settings.db_path, table, survivor) == 1
     # The row is byte-for-byte what it was: title, its source, pin, timestamps, cost.

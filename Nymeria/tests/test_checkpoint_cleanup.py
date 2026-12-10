@@ -5,57 +5,99 @@ from __future__ import annotations
 import sqlite3
 import sys
 import types
+from contextlib import closing
 from pathlib import Path
 
 from nymeria.core.checkpoint_cleanup import (
-    CHECKPOINT_TABLES,
     PostgresCheckpointCleaner,
     SQLiteCheckpointCleaner,
 )
 
 
-def _create_delete_tables(db_path: Path, target: str, survivor: str) -> None:
-    with sqlite3.connect(db_path) as conn:
-        for table in CHECKPOINT_TABLES:
-            conn.execute(f"CREATE TABLE {table} (thread_id TEXT, payload TEXT)")
-            conn.execute(
-                f"INSERT INTO {table} (thread_id, payload) VALUES (?, ?)",
-                (target, "delete-me"),
+def _real_sqlite_store(db_path: Path, threads: dict[str, list[tuple[str, str]]]) -> None:
+    """Build a store with LangGraph's OWN SQLite saver, not hand-made tables.
+
+    The cleaner once targeted the Postgres saver's table names on SQLite, and
+    hand-made fixtures spelled the same wrong names, so the tests agreed with
+    the bug (backlog #512). ``threads`` maps a thread id to its
+    ``(checkpoint_ns, checkpoint_id)`` rows; each gets one pending write.
+    """
+    from langgraph.checkpoint.base import empty_checkpoint
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    with closing(sqlite3.connect(db_path, check_same_thread=False)) as conn:
+        saver = SqliteSaver(conn)
+        saver.setup()
+        for thread_id, rows in threads.items():
+            for checkpoint_ns, checkpoint_id in rows:
+                checkpoint = empty_checkpoint()
+                checkpoint["id"] = checkpoint_id
+                saver.put(
+                    {"configurable": {"thread_id": thread_id, "checkpoint_ns": checkpoint_ns}},
+                    checkpoint,
+                    {},
+                    {},
+                )
+                saver.put_writes(
+                    {
+                        "configurable": {
+                            "thread_id": thread_id,
+                            "checkpoint_ns": checkpoint_ns,
+                            "checkpoint_id": checkpoint_id,
+                        }
+                    },
+                    [("messages", "pending")],
+                    task_id="task",
+                )
+
+
+def _thread_rows(db_path: Path) -> dict[str, list[tuple[str, str, str]]]:
+    """Every ``(thread_id, checkpoint_ns, checkpoint_id)`` row, per table.
+
+    Reads whatever tables the saver created, so a table a later saver version
+    adds is covered without naming it here.
+    """
+    found: dict[str, list[tuple[str, str, str]]] = {}
+    with closing(sqlite3.connect(db_path)) as conn:
+        tables = [
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ]
+        for table in tables:
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if "thread_id" not in columns:
+                continue
+            found[table] = sorted(
+                conn.execute(
+                    f"SELECT thread_id, checkpoint_ns, checkpoint_id FROM {table}"
+                ).fetchall()
             )
-            conn.execute(
-                f"INSERT INTO {table} (thread_id, payload) VALUES (?, ?)",
-                (survivor, "keep-me"),
-            )
-        conn.commit()
+    return found
 
 
-def _count_rows(db_path: Path, table: str, thread_id: str) -> int:
-    with sqlite3.connect(db_path) as conn:
-        return int(
-            conn.execute(
-                f"SELECT COUNT(*) FROM {table} WHERE thread_id = ?",
-                (thread_id,),
-            ).fetchone()[0]
-        )
-
-
-def test_sqlite_delete_thread_removes_only_target_rows(tmp_path: Path) -> None:
+def test_sqlite_delete_thread_removes_every_row_the_saver_wrote(tmp_path: Path) -> None:
     db_path = tmp_path / "nymeria.db"
-    target = "thread-delete"
-    survivor = "thread-keep"
-    _create_delete_tables(db_path, target, survivor)
+    _real_sqlite_store(
+        db_path,
+        {
+            "thread-delete": [("", "0001"), ("", "0002")],
+            "thread-keep": [("", "0001")],
+        },
+    )
+    assert set(_thread_rows(db_path)) == {"checkpoints", "writes"}
 
-    counts = SQLiteCheckpointCleaner(db_path).delete_thread(target)
+    counts = SQLiteCheckpointCleaner(db_path).delete_thread("thread-delete")
 
     assert counts == {
-        "checkpoint_writes_deleted": 1,
-        "checkpoint_blobs_deleted": 1,
-        "checkpoints_deleted": 1,
+        "checkpoint_writes_deleted": 2,
+        "checkpoint_blobs_deleted": 0,
+        "checkpoints_deleted": 2,
         "checkpoint_rows_remaining": 0,
     }
-    for table in CHECKPOINT_TABLES:
-        assert _count_rows(db_path, table, target) == 0
-        assert _count_rows(db_path, table, survivor) == 1
+    assert _thread_rows(db_path) == {
+        "checkpoints": [("thread-keep", "", "0001")],
+        "writes": [("thread-keep", "", "0001")],
+    }
 
 
 def test_sqlite_delete_thread_tolerates_missing_checkpoint_tables(tmp_path: Path) -> None:
@@ -73,40 +115,13 @@ def test_sqlite_prune_before_keeps_boundary_namespace_and_survivor_rows(
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "nymeria.db"
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            "CREATE TABLE checkpoint_writes ("
-            "thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT)"
-        )
-        conn.execute(
-            "CREATE TABLE checkpoints ("
-            "thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT)"
-        )
-        conn.execute(
-            "CREATE TABLE checkpoint_blobs ("
-            "thread_id TEXT, channel TEXT, version TEXT)"
-        )
-        for table in ("checkpoint_writes", "checkpoints"):
-            conn.executemany(
-                f"INSERT INTO {table} (thread_id, checkpoint_ns, checkpoint_id) "
-                "VALUES (?, ?, ?)",
-                [
-                    ("thread", "", "0001"),
-                    ("thread", "", "0002"),
-                    ("thread", "other", "0001"),
-                    ("survivor", "", "0001"),
-                ],
-            )
-        conn.executemany(
-            "INSERT INTO checkpoint_blobs (thread_id, channel, version) VALUES (?, ?, ?)",
-            [
-                ("thread", "messages", "1"),
-                ("thread", "messages", "2"),
-                ("thread", "other", "1"),
-                ("survivor", "messages", "1"),
-            ],
-        )
-        conn.commit()
+    _real_sqlite_store(
+        db_path,
+        {
+            "thread": [("", "0001"), ("", "0002"), ("other", "0001")],
+            "survivor": [("", "0001")],
+        },
+    )
 
     counts = SQLiteCheckpointCleaner(db_path).prune_before(
         "thread",
@@ -114,27 +129,24 @@ def test_sqlite_prune_before_keeps_boundary_namespace_and_survivor_rows(
         {"messages": "2", "bad": "not-an-int"},
     )
 
-    assert counts == (1, 1, 1)
-    with sqlite3.connect(db_path) as conn:
-        for table in ("checkpoint_writes", "checkpoints"):
-            rows = conn.execute(
-                f"SELECT thread_id, checkpoint_ns, checkpoint_id FROM {table} "
-                "ORDER BY thread_id, checkpoint_ns, checkpoint_id"
-            ).fetchall()
-            assert rows == [
-                ("survivor", "", "0001"),
-                ("thread", "", "0002"),
-                ("thread", "other", "0001"),
-            ]
-        blob_rows = conn.execute(
-            "SELECT thread_id, channel, version FROM checkpoint_blobs "
-            "ORDER BY thread_id, channel, version"
-        ).fetchall()
-        assert blob_rows == [
-            ("survivor", "messages", "1"),
-            ("thread", "messages", "2"),
-            ("thread", "other", "1"),
-        ]
+    # One checkpoint and its one write; the SQLite saver has no blob table.
+    assert counts == (1, 1, 0)
+    kept = [
+        ("survivor", "", "0001"),
+        ("thread", "", "0002"),
+        ("thread", "other", "0001"),
+    ]
+    assert _thread_rows(db_path) == {"checkpoints": kept, "writes": kept}
+
+
+def test_sqlite_prune_reports_a_missing_table_instead_of_raising(tmp_path: Path) -> None:
+    # A store that has never run a turn has no tables yet; compaction's prune
+    # must come back with zeros, never fail the compaction it follows.
+    counts = SQLiteCheckpointCleaner(tmp_path / "empty.db").prune_before(
+        "thread", "0002", {"messages": "2"}
+    )
+
+    assert counts == (0, 0, 0)
 
 
 class _FakePostgresCursor:
