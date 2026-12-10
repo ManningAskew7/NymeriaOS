@@ -89,28 +89,78 @@ def test_a_provider_body_with_its_own_blank_line_is_still_bounded():
     assert line.endswith("...")
 
 
+# --- a store with a hard limit (the 200-character notification row) ---------
+
+_PROXY = "http://localhost:8317"
+# The room the ticker's row leaves after "Task failed: ".
+ROW = 187
+# Verbatim proxy refusal for a login whose refresh token was rejected
+# (2026-10-19, the shape that sat unnoticed for 37 hours).
+_LAPSED_503 = (
+    "Error code: 503 - {'type': 'error', 'error': {'type': 'api_error', "
+    "'message': 'auth_unavailable: no auth available (providers=claude, "
+    "model=claude-opus-4-8; last upstream error: token: [REDACTED] "
+    "\"error_description\": \"Refresh token: [REDACTED]); check Claude "
+    "auth/key session and cooldown state via /v0/management/auth-files'}}"
+)
+
+
+class _Status401(RuntimeError):
+    status_code = 401
+
+
+@pytest.mark.parametrize(
+    ("error", "command"),
+    [
+        (_Status401("Error code: 401 - Invalid API key " + "x" * 300), "/provider cliproxy <target>"),
+        (RuntimeError(_LAPSED_503), "/provider cliproxy claude"),
+    ],
+    ids=["rejected-login", "lapsed-refresh-token"],
+)
+def test_a_row_keeps_the_command_from_a_real_classifier_hint(error, command):
+    # Real hints run 250 to 400 characters, longer than the row: a row that
+    # opened with the provider quote cut the hint before its command.
+    chunk = classify_stream_exception(error, base_url=_PROXY)
+    assert chunk["code"] == "cliproxy_model_error"
+    assert len(chunk["content"].partition("\n\n")[2]) > ROW
+
+    row = summarize_failure(chunk["content"], total_chars=ROW, joiner=" ")
+
+    assert len(row) <= ROW
+    assert "\n" not in row
+    assert command in row
+
+
 @pytest.mark.parametrize("total", [187, 120])
-def test_within_a_row_limit_the_hint_gets_the_room(total):
-    line = summarize_failure(
+def test_within_a_row_limit_a_short_hint_leads_and_the_quote_follows(total):
+    row = summarize_failure(
         f"An error occurred: {RAW}\n\n{HINT}", total_chars=total, joiner=" "
     )
 
-    assert len(line) <= total
-    assert "\n" not in line
-    assert line.endswith(HINT)
-    assert line.startswith("An error occurred: Error code: 500")
+    assert len(row) <= total
+    assert "\n" not in row
+    assert row.startswith(f"{HINT} An error occurred: Error code: 500")
+    assert row.endswith("...")
 
 
-def test_within_a_row_limit_a_long_hint_leaves_a_third_for_the_provider_text():
+def test_within_a_row_limit_a_hint_that_fills_the_row_stands_alone():
     long_hint = "Do this. " * 60
-    line = summarize_failure(
+    row = summarize_failure(
         f"An error occurred: {RAW}\n\n{long_hint}", total_chars=180, joiner=" "
     )
 
-    assert len(line) <= 180
-    body = line.split("... ")[0]
-    assert 50 <= len(body) <= 60
-    assert "Do this." in line
+    assert len(row) == 180
+    assert row.startswith("Do this. Do this.")
+    assert row.endswith("...")
+    assert "An error occurred" not in row
+
+
+def test_within_a_row_limit_a_sliver_of_quote_is_left_out():
+    # 30 characters of provider text say nothing; the hint goes alone.
+    hint = "h" * 150
+    row = summarize_failure(f"{RAW}\n\n{hint}", total_chars=181, joiner=" ")
+
+    assert row == hint
 
 
 def test_within_a_row_limit_a_hintless_failure_uses_the_whole_row():

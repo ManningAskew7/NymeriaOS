@@ -196,6 +196,37 @@ def test_a_shown_tool_embed_is_a_message_so_typing_follows_it(clock):
     assert channel.typing_posts == [456, 456]
 
 
+@pytest.mark.parametrize("make_handler", [_interactive, _autonomous])
+@pytest.mark.parametrize(
+    "post_a_notice",
+    [
+        lambda handler: handler.on_tool_reload(["web_search"], "5 turns"),
+        lambda handler: handler._send_compaction_embed("summary", 12),
+        lambda handler: handler.on_iteration_limit("limit reached, continuing"),
+    ],
+    ids=["tool-reload", "compaction", "iteration-limit"],
+)
+def test_a_mid_turn_notice_is_a_message_so_typing_follows_it(
+    make_handler, post_a_notice, clock
+):
+    # Every message the bot posts clears its indicator, the notices too: the
+    # turn goes on working after each of these.
+    channel = _LibraryChannel()
+    handler = make_handler(channel)
+
+    async def run() -> None:
+        await handler.on_thinking()
+        clock.now += 1
+        await post_a_notice(handler)
+        clock.now += 1
+        await handler.on_thinking()
+
+    asyncio.run(run())
+
+    assert len(channel.sent) == 1
+    assert channel.typing_posts == [456, 456]
+
+
 def test_two_streams_in_one_channel_keep_separate_throttles(clock):
     channel = _LibraryChannel()
     first, second = _interactive(channel), _interactive(channel)

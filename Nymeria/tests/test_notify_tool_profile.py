@@ -260,6 +260,123 @@ def test_notify_thread_override_takes_precedence_over_user_default(fake_env):
     assert seen_urls == ["https://email.example.com"]
 
 
+def _two_profiles_for_alice(fake_env) -> list:
+    """Alice has the built-in ``default`` profile and her own ``work`` one;
+    returns the list each delivered URL is appended to."""
+    for name in ("phone", "work"):
+        fake_env.repo.create_destination(
+            user_id="alice", name=name, type="webhook",
+            config={"url": f"https://{name}.example.com"},
+        )
+    fake_env.repo.create_profile(
+        user_id="alice", name="default", destination_names=["phone"],
+    )
+    fake_env.repo.create_profile(
+        user_id="alice", name="work", destination_names=["work"],
+    )
+    return []
+
+
+def _choose_default_profile(fake_env, name: str) -> None:
+    """Alice picks ``name`` as her default profile: on disk, and in what the
+    fake agent's profile manager answers, so a test holds whichever of the
+    two the tool reads."""
+    from nymeria.core.user_profile import UserProfileManager
+
+    with UserProfileManager(fake_env.settings.data_dir).atomic_update("alice") as profile:
+        profile.set_notification_preference("default_profile", name)
+    fake_env.agent.profile_manager.get_profile.return_value = SimpleNamespace(
+        get_notification_preferences=lambda: {"default_profile": name}
+    )
+
+
+def _send_recording(seen_urls: list, **kwargs):
+    def fake_send(method, url, headers=None, json=None, timeout=None):
+        seen_urls.append(url)
+        return MagicMock(status_code=200)
+
+    with patch(
+        "nymeria.core.notification_channels._send_with_egress_policy",
+        side_effect=fake_send,
+    ):
+        return _invoke("routed", **kwargs)
+
+
+def test_notify_follows_the_users_chosen_default_where_no_agent_runs(
+    fake_env, monkeypatch
+):
+    """#522: a poll trigger's notify action runs this tool on the Docker
+    worker, which builds no agent. The preference was read through the
+    agent, so every such notification went to the built-in profile."""
+    import nymeria.core.agent as agent_mod
+
+    seen_urls = _two_profiles_for_alice(fake_env)
+    _choose_default_profile(fake_env, "work")
+    monkeypatch.setattr(agent_mod, "get_current_agent", lambda: None)
+
+    result = _send_recording(seen_urls)
+
+    assert seen_urls == ["https://work.example.com"]
+    assert "delivered to work" in result
+
+
+def test_notify_with_a_deleted_chosen_profile_uses_the_built_in_default(fake_env):
+    # Before, a chosen default that had been deleted resolved to a profile
+    # with no destinations and the message left the app nowhere.
+    seen_urls = _two_profiles_for_alice(fake_env)
+    _choose_default_profile(fake_env, "gone")
+
+    result = _send_recording(seen_urls)
+
+    assert seen_urls == ["https://phone.example.com"]
+    assert "delivered to phone" in result
+
+
+def test_notify_without_a_chosen_default_uses_the_built_in_default(fake_env):
+    seen_urls = _two_profiles_for_alice(fake_env)
+
+    _send_recording(seen_urls)
+
+    assert seen_urls == ["https://phone.example.com"]
+
+
+def test_the_workflow_notify_verb_follows_the_users_chosen_default(
+    fake_env, monkeypatch
+):
+    # nym.notify passed no user default at all, so it always used the
+    # built-in profile (#522).
+    import asyncio
+
+    from nymeria.core.workflows import verbs_effects
+    from nymeria.core.workflows.registry import VerbContext
+
+    seen_urls = _two_profiles_for_alice(fake_env)
+    _choose_default_profile(fake_env, "work")
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: fake_env.settings)
+
+    def fake_send(method, url, headers=None, json=None, timeout=None):
+        seen_urls.append(url)
+        return MagicMock(status_code=200)
+
+    with patch(
+        "nymeria.core.notification_channels._send_with_egress_policy",
+        side_effect=fake_send,
+    ):
+        ctx = VerbContext(user_id="alice", thread_id="t1", run_id="r1")
+        result = asyncio.run(
+            verbs_effects._notify_verb(ctx, "notify", {"message": "from a workflow"})
+        )
+        explicit = asyncio.run(
+            verbs_effects._notify_verb(
+                ctx, "notify", {"message": "from a workflow", "profile": "default"}
+            )
+        )
+
+    assert result["profile"] == "work"
+    assert explicit["profile"] == "default"
+    assert seen_urls == ["https://work.example.com", "https://phone.example.com"]
+
+
 # -- backward compatibility ------------------------------------------------
 
 

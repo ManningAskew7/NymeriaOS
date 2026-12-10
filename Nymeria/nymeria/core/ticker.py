@@ -265,6 +265,18 @@ def _stream_error_message(chunk: dict) -> str:
     return error_content or f"Agent stream error (code={error_code})"
 
 
+def _last_error_sentence(error: object) -> str:
+    """The "Last error:" tail of an escalation alert, hints included (#643).
+
+    These alerts go to the user's external destinations, where a re-login or
+    add-a-fallback hint matters most; a flat 200-character cut dropped it.
+    One line, closed with a period unless the text already ends a sentence
+    (a hint's own period, or the cut marker).
+    """
+    text = summarize_failure(error, joiner=" ")
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
 def _occurrence_key(scheduled_for: float) -> str:
     """The due time of one scheduled occurrence, as the ISO instant the
     missed-run record keys on and displays (``source_occurrence``). Stable
@@ -2664,8 +2676,10 @@ class Ticker:
                 user_id=entry.user_id,
                 thread_id=thread_id,
                 task_id=todo.id,
-                # The row keeps NOTIFICATION_SUMMARY_MAX_CHARS, so the
-                # hint gets the room and the provider quote gives way.
+                # The row keeps NOTIFICATION_SUMMARY_MAX_CHARS, less than
+                # a real hint alone: the hint leads and the provider quote
+                # follows only when room is left (the event above and the
+                # thread carry both in full).
                 summary="Task failed: "
                 + summarize_failure(
                     error,
@@ -2795,7 +2809,11 @@ class Ticker:
                 if item:
                     count = item.consecutive_failures + 1
                     item.consecutive_failures = count
-                    item.last_failure = str(error)[:300]
+                    # A 300-character field (an older build rejects more):
+                    # the hint leads, as in the notification row (#643).
+                    item.last_failure = summarize_failure(
+                        error, total_chars=300, joiner=" "
+                    )
                     item.last_failure_at = datetime.now(timezone.utc)
         except Exception:
             logger.warning(
@@ -2913,7 +2931,7 @@ class Ticker:
                     f"runs. To resume, reschedule it: /todos schedule "
                     f"{todo.id} ... (its recurrence is kept). Task: "
                     f"\"{(todo.task or '')[:80]}\". Last error: "
-                    f"{str(error)[:200]}."
+                    f"{_last_error_sentence(error)}"
                 ),
                 self.settings,
                 user_id=entry.user_id,
@@ -2950,7 +2968,7 @@ class Ticker:
                     f"failed {failure_count} consecutive runs and keeps "
                     f"retrying on schedule. Manage it with /todos.{pause_note} "
                     f"Task: \"{(todo.task or '')[:80]}\". Last error: "
-                    f"{str(error)[:200]}."
+                    f"{_last_error_sentence(error)}"
                 ),
                 self.settings,
                 user_id=entry.user_id,

@@ -561,16 +561,32 @@ def with_instance_label(message: str, settings) -> str:
     return f"{message} Instance: {label}."
 
 
+# One profile-store reader per data dir: building one logs at INFO and
+# touches the directory, too much for every notify call.
+_profile_stores: dict = {}
+
+
+def _profile_store(data_dir):
+    key = str(data_dir)
+    store = _profile_stores.get(key)
+    if store is None:
+        from .user_profile import UserProfileManager
+
+        store = _profile_stores[key] = UserProfileManager(data_dir)
+    return store
+
+
 def user_default_profile(user_id: str, settings) -> Optional[str]:
     """The notification profile ``user_id`` chose as their default, or None.
 
-    For the harness's own sends (owner alerts, the watchdog's external
-    delivery). The ``notify`` tool reads the same preference through the
-    in-process agent; these callers have none (the Docker worker raises the
-    #154 alerts), so it is read from the profile store on disk. Without it
-    they fell straight to the built-in ``default`` profile, and a user whose
-    destinations live in a differently named default profile got every
-    escalation in app only (#522).
+    The one reader of that preference, for the harness's own sends (owner
+    alerts, the watchdog's external delivery), the ``notify`` tool and the
+    ``nym.notify`` workflow verb. It reads the profile store on disk, not
+    the in-process agent: the Docker worker has no agent, and it raises the
+    #154 alerts and fires poll triggers' ``notify`` action. Without it those
+    fell straight to the built-in ``default`` profile, and a user whose
+    destinations live in a differently named default profile got them in
+    app only (#522).
 
     None means "use the built-in default", and is the answer whenever the
     choice cannot be honoured: no preference, an unreadable profile store, or
@@ -586,9 +602,8 @@ def user_default_profile(user_id: str, settings) -> Optional[str]:
         return None
     try:
         from .notification_destinations import get_destinations_repo
-        from .user_profile import UserProfileManager
 
-        prefs = UserProfileManager(data_dir).get_profile(user_id).get_notification_preferences()
+        prefs = _profile_store(data_dir).get_profile(user_id).get_notification_preferences()
         chosen = str(prefs.get("default_profile") or "").strip()
         if not chosen or chosen == "default":
             return None

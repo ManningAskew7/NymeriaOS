@@ -206,7 +206,9 @@ class WatchdogSweep:
         if self._schedule_db is None:
             return set()
         try:
-            return {entry.todo_id for entry in self._schedule_db.get_for_user(user_id)}
+            # Matched as a path segment: ``user_id`` here is a TODO filename
+            # stem, not always the id a schedule row was written under.
+            return self._schedule_db.scheduled_ids_for_user(user_id)
         except Exception as e:
             logger.warning(
                 "[WATCHDOG] schedule lookup for user %s failed, treating "

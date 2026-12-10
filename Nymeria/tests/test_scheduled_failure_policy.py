@@ -462,9 +462,10 @@ def test_a_failed_run_announces_the_errors_hint_not_just_the_provider_quote(
         assert "q" * 400 not in data["content"]
     assert notifications
     for note in notifications:
+        # The row is shorter than most hints, so the hint leads and the
+        # provider quote takes what is left.
         assert len(note["summary"]) <= 200
-        assert note["summary"].startswith("Task failed: An error occurred")
-        assert note["summary"].endswith(hint)
+        assert note["summary"].startswith(f"Task failed: {hint} An error occurred")
 
 
 def test_non_recurring_failure_keeps_todays_behavior(
@@ -1709,4 +1710,34 @@ def test_scheduled_task_failure_alerts_keep_the_fix_in_the_in_app_row(
 
     for message in (alert, paused):
         assert f'Task: "{_LONG_TASK[:80]}".' in message
-        assert f"Last error: {_LONG_ERROR[:200]}." in message
+        # The provider's words are cut with a visible marker, not mid-word
+        # behind a period that reads as the end of the error.
+        assert f"Last error: {_LONG_ERROR[:197].rstrip()}..." in message
+        assert not message.endswith("....")
+
+
+def test_escalation_alerts_and_the_stored_failure_keep_the_errors_hint(
+    tmp_path, quiet_ticker_module
+):
+    """#643: the alert and pause escalations go to the user's external
+    destinations, where the re-login hint matters most; a flat 200-character
+    cut of the error dropped it. The stored last failure (300 characters,
+    shown on the TODO) leads with it."""
+    alerts = quiet_ticker_module
+    ticker, agent = _make_ticker(tmp_path, alert_after=2, pause_after=3)
+    todo = _add_recurring_todo(agent)
+    quote = "An error occurred: Error code: 500 - " + "q" * 400
+    hint = "Re-login with /provider cliproxy claude, then retry."
+    agent.astream = _failing_astream(f"{quote}\n\n{hint}")  # type: ignore[attr-defined]
+
+    for _ in range(2):
+        _run_one_occurrence(ticker, _entry_for(agent, todo))
+    stored = _get_todo(agent, todo.id).last_failure
+    _run_one_occurrence(ticker, _entry_for(agent, todo))
+
+    alert, paused = (a["message"] for a in alerts)
+    for message in (alert, paused):
+        assert message.endswith(f"... {hint}")
+        assert "q" * 400 not in message
+    assert stored is not None and len(stored) <= 300
+    assert stored.startswith(f"{hint} An error occurred: Error code: 500")

@@ -465,13 +465,16 @@ def cliproxy_failure_hint(
         # on its own (observed 2026-10-19: ~37 h of "usually temporary"), so
         # the copy must not offer waiting as an option.
         target = _proxy_provider_from_message(lowered)
+        # The command leads: a store that keeps only the hint's first
+        # couple of hundred characters (a notification row) must still
+        # carry it (#643).
         return (
             "The proxy's subscription login for this provider has lapsed:"
-            " its token refresh was rejected upstream (the 'last error'"
-            " part above), so every request on it fails until you re-login"
-            f" with /provider cliproxy {target or '<target>'}. Waiting will"
-            " not clear this; a model on a different subscription or route"
-            " works meanwhile."
+            f" re-login with /provider cliproxy {target or '<target>'}."
+            " Its token refresh was rejected upstream (the 'last error'"
+            " part above), so every request on it fails until then."
+            " Waiting will not clear this; a model on a different"
+            " subscription or route works meanwhile."
         )
     if is_cooldown:
         # Proxy-generated cooldown (v7.2+) whose tail names the upstream

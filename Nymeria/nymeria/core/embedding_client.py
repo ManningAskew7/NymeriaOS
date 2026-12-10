@@ -229,8 +229,11 @@ class EmbeddingClient:
         if provider in ("openai", "cohere", "gemini"):
             if missing == len(out):
                 self._note_remote_failure()
-                # A provider that stays down reaches the operator (#668).
-                embedding_health.note_failure(provider, self.model, self.last_error)
+                # A provider that stays down reaches the operator (#668). A
+                # missing or unusable key is not an outage: it is a config
+                # state that never succeeds, so it would alert forever.
+                if self.availability_error() is None:
+                    embedding_health.note_failure(provider, self.model, self.last_error)
             else:
                 embedding_health.note_success()
         return out

@@ -93,6 +93,22 @@ def test_the_stored_notes_round_trip_through_the_todo_list():
     assert reloaded.get_item(item.id).notes == f"{PAUSE} {AT_CAP}"
 
 
+def test_the_legacy_blocked_migration_keeps_the_notes_tail():
+    # An old list with a ``blocked`` TODO: the load rewrites it to pending
+    # and puts the reason in front of the notes. It cut the joined text at
+    # the caller's cap, so notes near the limit lost their tail right here.
+    todo_list = TodoList(user_id="owner")
+    item = todo_list.add_item("task", notes=AT_CAP)
+    assert item is not None
+    raw = todo_list.model_dump(mode="json")
+    raw["items"][0].update(status="blocked", blocked_reason="waiting on the vendor")
+
+    migrated = TodoList.model_validate(raw).get_item(item.id)
+
+    assert migrated.status.value == "pending"
+    assert migrated.notes == f"[was blocked: waiting on the vendor] {AT_CAP}"
+
+
 def test_when_there_is_no_room_the_banner_gives_way_not_the_notes():
     # Not reachable through the harness's own writers (the allowance fits
     # its deepest stack); the net for notes that already carry more banner

@@ -1050,6 +1050,7 @@ class NymeriaDiscordBot(_BotBase):
                 embed.add_field(name="Summary", value=summary_text, inline=False)
             try:
                 await self._channel.send(embed=embed)
+                typing_cleared_by_message(self)
             except Exception as e:
                 logger.warning("Failed to send compaction embed: %s", e)
 
@@ -1139,7 +1140,7 @@ class NymeriaDiscordBot(_BotBase):
                     except Exception as e:
                         logger.warning(f"Failed to edit tool result: {e}")
             for attach_path in attachments:
-                await self._bot._send_workspace_attachment(self._channel, attach_path)
+                await self._send_workspace_attachment(attach_path)
 
         async def on_tool_reload(self, tools: List[str], ttl: str) -> None:
             names = ", ".join(tools) if tools else "tools"
@@ -1150,11 +1151,16 @@ class NymeriaDiscordBot(_BotBase):
             embed.set_author(name="⚙️ Tool Binding")
             try:
                 await self._channel.send(embed=embed)
+                typing_cleared_by_message(self)
             except Exception as e:
                 logger.warning(f"Failed to send tool reload embed: {e}")
 
+        async def _send_workspace_attachment(self, path: str) -> None:
+            if await self._bot._send_workspace_attachment(self._channel, path):
+                typing_cleared_by_message(self)
+
         async def on_workspace_artifact(self, path: str) -> None:
-            await self._bot._send_workspace_attachment(self._channel, path)
+            await self._send_workspace_attachment(path)
 
         async def on_error(self, content: str) -> None:
             try:
@@ -1165,6 +1171,7 @@ class NymeriaDiscordBot(_BotBase):
         async def on_iteration_limit(self, content: str) -> None:
             try:
                 await self._channel.send(f"⚠️ {content}")
+                typing_cleared_by_message(self)
             except Exception:
                 logger.warning("Failed to send iteration-limit warning to Discord", exc_info=True)
 
@@ -1991,12 +1998,14 @@ class NymeriaDiscordBot(_BotBase):
             if summary_text:
                 embed.add_field(name="Summary", value=summary_text, inline=False)
             await self._channel.send(embed=embed)
+            typing_cleared_by_message(self)
 
         async def _send_workspace_attachment_once(self, path: str) -> None:
             if not path or path in self._sent_artifacts:
                 return
             if await self._bot._send_workspace_attachment(self._channel, path):
                 self._sent_artifacts.add(path)
+                typing_cleared_by_message(self)
 
         # -- SSEEventHandler callbacks ----------------------------------------
 
@@ -2090,6 +2099,7 @@ class NymeriaDiscordBot(_BotBase):
             )
             embed.set_author(name="Tool Binding")
             await self._channel.send(embed=embed)
+            typing_cleared_by_message(self)
 
         async def on_workspace_artifact(self, path: str) -> None:
             await self._send_workspace_attachment_once(path)
@@ -2100,6 +2110,7 @@ class NymeriaDiscordBot(_BotBase):
 
         async def on_iteration_limit(self, content: str) -> None:
             await self._channel.send(f"⚠️ {content}")
+            typing_cleared_by_message(self)
 
         async def on_turn_rewound(self, content: str) -> None:
             await self._channel.send(content)

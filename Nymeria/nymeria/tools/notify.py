@@ -69,24 +69,16 @@ def _resolve_thread_default_profile(thread_id: str) -> Optional[str]:
 
 
 def _resolve_user_default_profile(user_id: str) -> Optional[str]:
-    """Read the user-level ``default_profile`` notification preference."""
-    if not user_id:
-        return None
-    try:
-        from ..core.agent import get_current_agent
+    """The user-level ``default_profile`` preference, read from disk.
 
-        agent = get_current_agent()
-        if agent is None:
-            return None
-        profile_manager = getattr(agent, "profile_manager", None)
-        if profile_manager is None:
-            return None
-        prof = profile_manager.get_profile(user_id)
-        prefs = prof.get_notification_preferences()
-        return prefs.get("default_profile")
-    except Exception as exc:
-        logger.debug("notify: user profile resolution failed for %s: %s", user_id, exc)
-        return None
+    Not through the in-process agent: a poll trigger's ``notify`` action
+    runs this tool on the Docker worker, which has no agent, and every such
+    notification then went to the built-in profile whatever the user chose
+    (#522). A chosen profile that no longer exists reads as no preference.
+    """
+    from ..core.notification_dispatch import user_default_profile
+
+    return user_default_profile(user_id, get_settings())
 
 
 def _resolve_thread_in_app_level(thread_id: str) -> str:

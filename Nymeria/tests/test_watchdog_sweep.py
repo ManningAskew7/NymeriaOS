@@ -425,7 +425,7 @@ def _overdue_todo(**overrides) -> TodoItem:
     return _stale_todo(scheduled_for=overdue, **overrides)
 
 
-def _schedule_db_with(tmp_path, *todos: TodoItem):
+def _schedule_db_with(tmp_path, *todos: TodoItem, user_id: str = "u1"):
     from nymeria.core.todo_schedule_db import TodoScheduleDB
 
     db = TodoScheduleDB(tmp_path / "todo_schedule.db")
@@ -433,7 +433,7 @@ def _schedule_db_with(tmp_path, *todos: TodoItem):
         assert todo.scheduled_for is not None
         db.add_scheduled(
             todo_id=todo.id,
-            user_id="u1",
+            user_id=user_id,
             scheduled_for=todo.scheduled_for,
             task_preview=todo.task,
             thread_id=todo.thread_id,
@@ -543,13 +543,35 @@ def test_another_users_schedule_row_does_not_shield_a_todo(tmp_path, monkeypatch
     assert len(executor.calls) == 1
 
 
+def test_a_row_written_under_an_older_user_id_still_shields_its_todo(
+    tmp_path, monkeypatch
+):
+    # The sweep walks TODO files and knows a user by filename stem; the row
+    # was written under the id the caller had then. An older id with "@" or
+    # "." is not its own stem, and an exact match would nudge the owed TODO.
+    _quiet_publishing(monkeypatch)
+    todo = _overdue_todo()
+    db = _schedule_db_with(tmp_path, todo, user_id="ann@example.com")
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"annexamplecom": [todo]}),
+        schedule_db=db,
+    )
+
+    sweep.run_cycle(None)
+
+    assert executor.calls == []
+
+
 def test_a_failed_schedule_lookup_nudges_instead_of_muting_the_watchdog(
     tmp_path, monkeypatch
 ):
     _quiet_publishing(monkeypatch)
 
     class BrokenScheduleDB:
-        def get_for_user(self, user_id):
+        def scheduled_ids_for_user(self, user_id):
             raise RuntimeError("database is locked")
 
     executor = FakeExecutor()

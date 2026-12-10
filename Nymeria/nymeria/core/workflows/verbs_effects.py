@@ -186,10 +186,20 @@ async def _todo_add_verb(ctx: VerbContext, verb: str, args: dict) -> Any:
 
 
 def _send_via_profile(**kwargs: Any) -> Any:
-    """Seam: the profile-routed notification dispatcher."""
-    from ..notification_dispatch import send_via_profile
+    """Seam: the profile-routed notification dispatcher.
 
-    return send_via_profile(**kwargs)
+    Without an explicit ``profile`` the user's chosen default profile
+    applies, as it does for the ``notify`` tool (#522).
+    """
+    from ...config import get_settings
+    from ..notification_dispatch import send_via_profile, user_default_profile
+
+    settings = get_settings()
+    return send_via_profile(
+        **kwargs,
+        user_default_profile=user_default_profile(kwargs["user_id"], settings),
+        settings=settings,
+    )
 
 
 @register_verb(

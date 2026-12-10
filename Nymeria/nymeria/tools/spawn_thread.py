@@ -1570,9 +1570,10 @@ def _invoke_spawned(
                 # The child's turn died before it could reply: tell the parent
                 # now (inline to its wait, else a [NoReply] wake-up).
                 try:
-                    tr.fail_request(
-                        req, f"initial message failed: {summarize_failure(e)}", agent
-                    )
+                    # fail_request keeps 400 characters on one line: the hint
+                    # leads so the cut lands on the provider quote.
+                    reason = summarize_failure(e, total_chars=370, joiner=" ")
+                    tr.fail_request(req, f"initial message failed: {reason}", agent)
                 except Exception:  # noqa: BLE001
                     logger.warning("spawn request failure notice failed", exc_info=True)
             try:

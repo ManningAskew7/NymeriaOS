@@ -544,6 +544,27 @@ class TodoScheduleDB:
             finally:
                 conn.close()
 
+    def scheduled_ids_for_user(self, user_id: str) -> set[str]:
+        """IDs of every TODO this user has a schedule row for.
+
+        The user is matched as a PATH SEGMENT, the key ``rebuild_from_todos``
+        uses: a caller walking the TODO files knows a user only by filename
+        stem, while a row carries the id the caller had at write time, and
+        the two differ for an older id that is not its own segment (one with
+        ``.`` or ``@``). ``get_for_user`` matches the id exactly and finds
+        nothing for those.
+        """
+        wanted = safe_path_segment(user_id)
+        with self._lock:
+            conn = self._get_connection()
+            try:
+                rows = conn.execute(
+                    "SELECT todo_id, user_id FROM scheduled_todos"
+                ).fetchall()
+            finally:
+                conn.close()
+        return {row[0] for row in rows if safe_path_segment(row[1]) == wanted}
+
     def get_next_for_user(self, user_id: str) -> Optional[ScheduledTodoEntry]:
         """
         Get the next scheduled TODO for a user.

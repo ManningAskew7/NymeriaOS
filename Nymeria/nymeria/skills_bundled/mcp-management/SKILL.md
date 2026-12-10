@@ -95,7 +95,7 @@ form has no field for them.
 
 The preview lists a `sensitive` field, or an install without the key answers
 `[draft] ... missing required MCP configuration` and `inspect` names the field
-and its pending vault record under `missing_config`. Never ask the user to
+and its pending vault record under `missing_config` (to an admin). Never ask the user to
 paste the key. Choose by where the key is now:
 
 - Not in the conversation (the usual case). Request it and install by

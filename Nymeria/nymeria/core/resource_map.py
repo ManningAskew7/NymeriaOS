@@ -488,8 +488,10 @@ _STORE_ROWS: tuple[_StoreRow, ...] = (
         control_note=(
             "Dedupe bookkeeping for the embedding-outage alert (#668): a "
             "timestamp, the provider and the model, never a key. A planted "
-            "recent timestamp suppresses the alert for the current outage "
-            "until the weekly reminder, and can be re-planted. Exempt because "
+            "recent timestamp (naming the current provider and model, and "
+            "not in the future: anything else reads as no record) suppresses "
+            "the alert for the current outage until the weekly reminder, and "
+            "can be re-planted. Exempt because "
             "it cannot change what is embedded or searched, the first "
             "successful call deletes it, and the outage is logged at WARNING "
             "on every pass before the record is consulted."

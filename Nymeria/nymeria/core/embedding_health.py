@@ -9,16 +9,21 @@ ran keyword-only for 55 days before anyone read a log.
 ``EmbeddingClient.embed_batch`` reports each remote call's outcome here. When
 a provider has failed every call for ``ALERT_AFTER_SECONDS`` (and at least
 ``ALERT_MIN_FAILURES`` calls), every enabled human admin gets ONE owner alert
-for the outage, with a reminder each ``REMIND_AFTER`` while it lasts. The
-dedupe is a small file in the data dir, so a restart mid-outage (deploy-sync
-restarts on every push) does not alert again. The first success ends the
-outage and clears the file, so the next one alerts.
+for the outage, with a reminder each ``REMIND_AFTER`` while it lasts. Within
+a process the dedupe is in memory; a small file in the data dir carries it
+across a restart mid-outage (deploy-sync restarts on every push). The first
+success ends the outage and clears both, so the next one alerts.
 
 Contract, shared with the client it serves: nothing here raises, and nothing
 here blocks an embedding call. The alert itself runs on a daemon thread.
 
-Local embedders are not tracked: their failures are an install problem the
-caller's own warning already names, not a vendor outage.
+Not tracked: local embedders, and a remote provider with no usable key
+(``EmbeddingClient`` skips the report). Both are an install or config state
+the caller's own warning already names, not a vendor outage, and neither
+ever succeeds to end one.
+
+One embedding provider and model per process is assumed (one
+``EMBEDDING_*`` config): any tracked success ends the outage.
 """
 
 from __future__ import annotations
@@ -38,8 +43,9 @@ logger = logging.getLogger(__name__)
 ALERT_AFTER_SECONDS = 15 * 60
 ALERT_MIN_FAILURES = 3
 REMIND_AFTER = timedelta(days=7)
-# A dispatch that could not complete (no admin yet, the store unreadable) is
-# retried, but not on every failed call.
+# How often a standing outage is looked at again: the log line, the weekly
+# reminder check, and a retry when no admin could be found. Never on every
+# failed call.
 RETRY_DISPATCH_SECONDS = 60 * 60
 STATE_FILENAME = "embedding_health.json"
 # The alert's in-app row keeps 200 characters, so the provider's own words go
@@ -60,6 +66,10 @@ class _Streak:
 
 _lock = threading.Lock()
 _streak: Optional[_Streak] = None
+# When THIS process last sent the alert for the current streak. The record on
+# disk is for the next process; this one must not depend on that write having
+# worked, or a read-only data dir turns one alert into one an hour.
+_announced_at: Optional[datetime] = None
 # Whether this process has looked for a leftover outage record on a success
 # (an outage that began before a restart and ended after it).
 _cleared_leftover = False
@@ -80,20 +90,23 @@ def _spawn(work: Callable[[], None]) -> None:
 
 def reset_for_tests() -> None:
     """Forget the current streak (the suite's per-test pin calls this)."""
-    global _streak, _cleared_leftover
+    global _streak, _announced_at, _cleared_leftover
     with _lock:
         _streak = None
+        _announced_at = None
         _cleared_leftover = False
 
 
 def note_failure(provider: str, model: str, error: Optional[str]) -> None:
     """A remote embedding call failed outright. Never raises."""
-    global _streak
+    global _streak, _announced_at
     try:
         now = _monotonic()
         with _lock:
             if _streak is None or _streak.provider != provider or _streak.model != model:
+                # A different provider or model is a different outage.
                 _streak = _Streak(provider, model, now, _utcnow())
+                _announced_at = None
             streak = _streak
             streak.failures += 1
             streak.last_error = error or streak.last_error
@@ -120,11 +133,12 @@ def note_failure(provider: str, model: str, error: Optional[str]) -> None:
 
 def note_success() -> None:
     """A remote embedding call returned vectors: any outage is over."""
-    global _streak, _cleared_leftover
+    global _streak, _announced_at, _cleared_leftover
     try:
         with _lock:
             had_streak = _streak is not None
             _streak = None
+            _announced_at = None
             check_file = had_streak or not _cleared_leftover
             _cleared_leftover = True
         if check_file:
@@ -139,14 +153,61 @@ def _state_path() -> Path:
     return Path(get_settings().data_dir) / STATE_FILENAME
 
 
-def _load_state(path: Path) -> dict:
-    """The outage record; anything unreadable reads as none (alerting again
-    is the safe failure)."""
+def _aware_past(value: object, now: datetime) -> Optional[datetime]:
+    """``value`` as a timezone-aware moment not after ``now``, else None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None or moment > now:
+        return None
+    return moment
+
+
+def _load_record(path: Path, streak: _Streak, now: datetime) -> dict:
+    """The saved record of THIS outage: ``alerted_at`` (and ``started_at``
+    when usable) as datetimes, or ``{}``.
+
+    Anything else reads as no record, because alerting again is the safe
+    failure: an unreadable file, a record of another provider or model (the
+    operator switched embedder mid-outage, and the old one never succeeded to
+    clear it), a timestamp with no timezone, or one in the future (a planted
+    or clock-skewed record would otherwise mute the alert until a success).
+    """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return raw if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        return {}
+    if raw.get("provider") != streak.provider or raw.get("model") != streak.model:
+        return {}
+    alerted_at = _aware_past(raw.get("alerted_at"), now)
+    if alerted_at is None:
+        return {}
+    record = {"alerted_at": alerted_at}
+    started_at = _aware_past(raw.get("started_at"), now)
+    if started_at is not None:
+        record["started_at"] = started_at
+    return record
+
+
+def _admin_ids() -> list[str]:
+    """Enabled human admins, read from the accounts store itself.
+
+    Not through the in-process agent: the Docker worker embeds too (it
+    indexes each completed TODO) and builds no agent, so the agent-based
+    lookup found nobody there and would load the agent module to do it.
+    """
+    from ..config import get_settings
+    from .accounts import AccountsRepo
+    from .service_bootstrap import active_human_admin_ids
+
+    settings = get_settings()
+    repo = AccountsRepo.from_settings(settings, Path(settings.data_dir) / "accounts.db")
+    return active_human_admin_ids(repo)
 
 
 def _clear_outage_record() -> None:
@@ -164,12 +225,14 @@ def _remedy(error: str) -> str:
     lowered = error.lower()
     if any(mark in lowered for mark in ("quota", "credit", "billing", "balance")):
         return (
-            "The provider says the account is out of credit or over quota: "
-            "top it up, or switch EMBEDDING_PROVIDER (Settings > RAG)."
+            "The account is out of credit or over quota: top it up, or "
+            "switch EMBEDDING_PROVIDER (Settings > RAG)."
         )
     if any(
         mark in lowered
-        for mark in ("401", "403", "api key", "unauthorized", "authentication", "permission")
+        for mark in (
+            "401", "403", "api key", "api_key", "unauthorized", "authentication", "permission",
+        )
     ):
         return (
             "The provider rejected the key: set a working EMBEDDING_API_KEY "
@@ -178,24 +241,31 @@ def _remedy(error: str) -> str:
     return "Check the provider's status and the EMBEDDING_* settings (Settings > RAG)."
 
 
+def _count(number: int, unit: str) -> str:
+    return f"{number} {unit}" if number == 1 else f"{number} {unit}s"
+
+
 def outage_message(streak: _Streak, *, reminder: bool, now: datetime) -> str:
-    """The alert text: tag, verdict and remedy first, the provider's words last."""
+    """The alert text. Tag, verdict and remedy fit the in-app row's 200
+    characters (the owner-alert convention, #406); the detail and the
+    provider's own words follow for the channels that carry them."""
     down_for = now - streak.started_at
     hours = down_for.total_seconds() / 3600
     if hours >= 48:
-        duration = f"{int(hours // 24)} days"
+        duration = _count(int(hours // 24), "day")
     elif hours >= 1:
-        duration = f"{int(hours)} hours"
+        duration = _count(int(hours), "hour")
     else:
-        duration = f"{max(int(down_for.total_seconds() // 60), 1)} minutes"
-    still = "still failing" if reminder else "failing"
+        duration = _count(max(int(down_for.total_seconds() // 60), 1), "minute")
+    verdict = "still down" if reminder else "down"
     detail = " ".join((streak.last_error or "no error text").split())
     if len(detail) > _ERROR_DETAIL_CHARS:
         detail = detail[: _ERROR_DETAIL_CHARS - 3].rstrip() + "..."
     return (
-        f"[EMBEDDINGS DOWN] Embedding calls are {still} ({duration}): memory, "
-        f"tool and skill search are on keyword matching only. "
+        f"[EMBEDDINGS DOWN] The embedding provider is {verdict} ({duration}). "
         f"{_remedy(streak.last_error)} "
+        f"Until it answers, memory, tool and skill search are on keyword "
+        f"matching only. "
         f"Provider: {streak.provider}, model: {streak.model or 'default'}. "
         f"Last error: {detail}"
     )
@@ -203,43 +273,35 @@ def outage_message(streak: _Streak, *, reminder: bool, now: datetime) -> str:
 
 def _alert_if_due(streak: _Streak) -> None:
     """Send the outage alert unless this outage was already announced."""
+    global _announced_at
     try:
         from .notification_dispatch import send_owner_alert_with_push
-        from .service_bootstrap import active_human_admin_ids
         from .storage_paths import write_text_atomic
 
         now = _utcnow()
         path = _state_path()
-        state = _load_state(path)
-        announced = False
-        reminder = False
-        alerted_at = state.get("alerted_at")
-        if isinstance(alerted_at, str):
-            try:
-                last = datetime.fromisoformat(alerted_at)
-            except ValueError:
-                last = None
-            if last is not None:
-                announced = now - last < REMIND_AFTER
-                reminder = not announced
-                # The outage began when it was first announced, not when this
-                # process (restarted since) first saw it fail.
-                began = state.get("started_at")
-                if isinstance(began, str):
-                    try:
-                        streak.started_at = datetime.fromisoformat(began)
-                    except ValueError:
-                        pass
+        record = _load_record(path, streak, now)
+        with _lock:
+            sent_here = _announced_at
+        last_alert = max(
+            (t for t in (record.get("alerted_at"), sent_here) if t is not None),
+            default=None,
+        )
+        # The outage began when it was first announced, not when this
+        # process (restarted since) first saw it fail.
+        if "started_at" in record:
+            streak.started_at = min(streak.started_at, record["started_at"])
+        announced = last_alert is not None and now - last_alert < REMIND_AFTER
 
         # Logged on every pass (about hourly while the outage lasts), before
         # the dedupe: the log is the channel that survives a broken or
         # tampered notification record.
-        message = outage_message(streak, reminder=reminder or announced, now=now)
+        message = outage_message(streak, reminder=last_alert is not None, now=now)
         logger.warning("%s", message)
         if announced:
             return
 
-        admin_ids = active_human_admin_ids()
+        admin_ids = _admin_ids()
         if not admin_ids:
             logger.warning(
                 "Embedding provider %s is down and there is no enabled human "
@@ -249,17 +311,28 @@ def _alert_if_due(streak: _Streak) -> None:
             return
         for admin_id in admin_ids:
             send_owner_alert_with_push(message, user_id=admin_id)
-        write_text_atomic(
-            path,
-            json.dumps(
-                {
-                    "alerted_at": now.isoformat(),
-                    "started_at": streak.started_at.isoformat(),
-                    "provider": streak.provider,
-                    "model": streak.model,
-                },
-                indent=2,
-            ),
-        )
+        with _lock:
+            live = _streak
+            if live is not None and (live.provider, live.model) == (streak.provider, streak.model):
+                _announced_at = now
+        try:
+            write_text_atomic(
+                path,
+                json.dumps(
+                    {
+                        "alerted_at": now.isoformat(),
+                        "started_at": streak.started_at.isoformat(),
+                        "provider": streak.provider,
+                        "model": streak.model,
+                    },
+                    indent=2,
+                ),
+            )
+        except OSError as exc:
+            logger.warning(
+                "Could not save the embedding outage record (%s): a restart "
+                "during this outage will alert again",
+                exc,
+            )
     except Exception:  # noqa: BLE001 - an alert fault must stay an alert fault
         logger.warning("Embedding outage alert failed", exc_info=True)

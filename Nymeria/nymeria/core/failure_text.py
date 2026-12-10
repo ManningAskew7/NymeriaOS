@@ -26,6 +26,9 @@ FAILURE_BODY_MAX_CHARS = 200
 FAILURE_HINTS_MAX_CHARS = 1000
 
 _CUT = "..."
+# A provider quote shorter than this says nothing; a hard-limited row then
+# carries the hint alone.
+_MIN_QUOTE_CHARS = 40
 
 
 def _cut(text: str, limit: int) -> str:
@@ -51,10 +54,13 @@ def summarize_failure(
     ``FAILURE_HINTS_MAX_CHARS``. A text with no blank line is just cut to
     ``body_chars``.
 
-    ``total_chars`` is for a store with a hard row limit (a notification
-    summary). The hint then gets the room: the body shrinks to as little as a
-    third of the total before the hint is cut. ``joiner`` replaces the blank
-    line between the two parts (a one-line store wants a space).
+    ``total_chars`` is for a store with a hard limit (a notification row, a
+    stored last-failure field). Real hints run 250 to 400 characters, longer
+    than such a row, so there the hint LEADS and the provider quote follows
+    only when at least ``_MIN_QUOTE_CHARS`` are left for it: what to do
+    outranks what the provider said, the same order owner alerts use (#406).
+    ``joiner`` replaces the blank line between the two parts (a one-line
+    store wants a space).
     """
     text = str(error).strip()
     body, _, hints = text.partition("\n\n")
@@ -69,7 +75,8 @@ def summarize_failure(
 
     if not hints:
         return _cut(body, min(body_chars, total_chars))
-    room_for_body = total_chars - len(joiner) - len(hints)
-    body = _cut(body, min(body_chars, max(room_for_body, total_chars // 3)))
-    hints = _cut(hints, total_chars - len(joiner) - len(body))
-    return f"{body}{joiner}{hints}"
+    hints = _cut(hints, total_chars)
+    room_for_body = total_chars - len(hints) - len(joiner)
+    if room_for_body < _MIN_QUOTE_CHARS:
+        return hints
+    return f"{hints}{joiner}{_cut(body, min(body_chars, room_for_body))}"

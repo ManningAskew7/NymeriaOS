@@ -30,7 +30,6 @@ class _World:
         self.now = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
         self.admins = ["owner"]
         self.alerts: list[tuple[str, str]] = []
-        self.send_error: Exception | None = None
         self.state_path = tmp_path / health.STATE_FILENAME
 
     def advance(self, seconds: float) -> None:
@@ -38,9 +37,10 @@ class _World:
         self.now += timedelta(seconds=seconds)
 
     def send(self, message: str, *, user_id: str, **kwargs) -> None:
-        if self.send_error is not None:
-            raise self.send_error
         self.alerts.append((user_id, message))
+
+    def plant_record(self, **fields) -> None:
+        self.state_path.write_text(json.dumps(fields), encoding="utf-8")
 
     def restart_process(self) -> None:
         """A new process: the streak is gone, the record on disk is not."""
@@ -57,17 +57,21 @@ def world(tmp_path, monkeypatch) -> _World:
     monkeypatch.setattr(
         "nymeria.core.notification_dispatch.send_owner_alert_with_push", w.send
     )
-    monkeypatch.setattr(
-        "nymeria.core.service_bootstrap.active_human_admin_ids",
-        lambda repo=None: list(w.admins),
-    )
+    monkeypatch.setattr(health, "_admin_ids", lambda: list(w.admins))
     return w
 
 
-def _fail(world: _World, times: int = 1, every: float = 0.0, error: str = QUOTA_ERROR):
+def _fail(
+    world: _World,
+    times: int = 1,
+    every: float = 0.0,
+    error: str = QUOTA_ERROR,
+    provider: str = "openai",
+    model: str = "text-embedding-3-small",
+):
     for _ in range(times):
         world.advance(every)
-        health.note_failure("openai", "text-embedding-3-small", error)
+        health.note_failure(provider, model, error)
 
 
 def _outage(world: _World) -> None:
@@ -126,7 +130,7 @@ def test_an_outage_that_lasts_gets_a_reminder_that_counts_from_its_start(world):
 
     assert len(world.alerts) == 2
     reminder = world.alerts[1][1]
-    assert "still failing (7 days)" in reminder
+    assert "still down (7 days)" in reminder
 
 
 def test_a_success_ends_the_outage_and_the_next_one_alerts(world):
@@ -138,7 +142,7 @@ def test_a_success_ends_the_outage_and_the_next_one_alerts(world):
 
     _outage(world)
     assert len(world.alerts) == 2
-    assert "still failing" not in world.alerts[1][1]
+    assert "still down" not in world.alerts[1][1]
 
 
 def test_recovery_after_a_restart_clears_the_record_too(world):
@@ -158,20 +162,42 @@ def test_a_success_between_failures_restarts_the_clock(world):
     assert world.alerts == []
 
 
-def test_a_failed_send_never_raises_and_is_tried_again_later(world):
-    world.send_error = RuntimeError("notification store unreadable")
+def test_an_alert_fault_never_raises_into_the_embedding_call(world, monkeypatch):
+    def boom() -> list[str]:
+        raise RuntimeError("accounts store unreadable")
 
-    _outage(world)  # must not raise into the embedding call
-    assert world.alerts == [] and not world.state_path.exists()
+    monkeypatch.setattr(health, "_admin_ids", boom)
 
-    world.send_error = None
-    _fail(world, times=1, every=60)
-    assert world.alerts == []  # not on every failed call
-    _fail(world, times=1, every=health.RETRY_DISPATCH_SECONDS)
+    _outage(world)
+
+    assert world.alerts == []
+
+
+def test_a_record_that_cannot_be_saved_does_not_turn_into_an_alert_an_hour(
+    world, monkeypatch, caplog
+):
+    # A read-only or full data dir: the admins have the alert, only the
+    # restart dedupe is lost. Keyed on the file alone, every hourly pass of
+    # this process sent it again.
+    def read_only(path, text):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr("nymeria.core.storage_paths.write_text_atomic", read_only)
+
+    with caplog.at_level("WARNING", logger=health.logger.name):
+        _outage(world)
+        _fail(world, times=5, every=health.RETRY_DISPATCH_SECONDS)
+
     assert len(world.alerts) == 1
+    assert "a restart during this outage will alert again" in caplog.text
+
+    # The weekly reminder still comes, from memory alone.
+    _fail(world, times=1, every=health.REMIND_AFTER.total_seconds())
+    assert len(world.alerts) == 2
+    assert "still down" in world.alerts[1][1]
 
 
-def test_with_no_admin_the_outage_is_logged_and_not_marked_announced(world, caplog):
+def test_with_no_admin_the_outage_is_logged_and_tried_again_later(world, caplog):
     world.admins = []
 
     with caplog.at_level("WARNING", logger=health.logger.name):
@@ -179,6 +205,101 @@ def test_with_no_admin_the_outage_is_logged_and_not_marked_announced(world, capl
 
     assert world.alerts == [] and not world.state_path.exists()
     assert "no enabled human admin" in caplog.text
+
+    world.admins = ["owner"]
+    _fail(world, times=1, every=60)
+    assert world.alerts == []  # not on every failed call
+    _fail(world, times=1, every=health.RETRY_DISPATCH_SECONDS)
+    assert [user for user, _ in world.alerts] == ["owner"]
+
+
+def test_the_admins_are_read_from_the_accounts_store_with_no_agent_running(
+    tmp_path, monkeypatch
+):
+    # The Docker worker embeds (it indexes completed TODOs) and builds no
+    # agent: an agent-based lookup found nobody there, so its alert never went.
+    from nymeria.core import agent as agent_module
+    from nymeria.core.accounts import AccountsRepo
+    from nymeria.core.service_bootstrap import SLIM_SERVICE_USER_ID
+
+    settings = SimpleNamespace(data_dir=tmp_path)
+    repo = AccountsRepo.from_settings(settings, tmp_path / "accounts.db")
+    repo.create_user("owner", "owner@example.com", "Owner", role="admin")
+    repo.create_user("second", "second@example.com", "Second", role="admin")
+    repo.create_user("guest", "guest@example.com", "Guest", role="user")
+    repo.create_user(SLIM_SERVICE_USER_ID, "bot@example.com", "Bot", role="admin")
+    repo.set_disabled("second", True)
+    monkeypatch.setattr("nymeria.config.get_settings", lambda: settings)
+    monkeypatch.setattr(agent_module, "get_current_agent", lambda: None)
+
+    assert health._admin_ids() == ["owner"]
+
+
+# -- The record on disk ------------------------------------------------------
+
+
+def test_a_record_of_another_provider_neither_mutes_nor_backdates_the_alert(world):
+    # The operator switched embedder mid-outage; the old one never succeeded
+    # to clear its record, and the new one is now down too.
+    world.plant_record(
+        alerted_at=(world.now - timedelta(days=2)).isoformat(),
+        started_at=(world.now - timedelta(days=30)).isoformat(),
+        provider="openai",
+        model="text-embedding-3-small",
+    )
+
+    _fail(world, times=4, every=health.ALERT_AFTER_SECONDS / 3, provider="cohere", model="embed-v4")
+
+    assert len(world.alerts) == 1
+    message = world.alerts[0][1]
+    assert "is down (15 minutes)" in message
+    assert json.loads(world.state_path.read_text())["provider"] == "cohere"
+
+
+@pytest.mark.parametrize(
+    "alerted_at",
+    ["2026-12-10T09:00:00", "2031-01-01T00:00:00+00:00", "not a time", 17],
+    ids=["no-timezone", "in-the-future", "garbage", "wrong-type"],
+)
+def test_a_record_with_an_unusable_time_reads_as_no_record(world, alerted_at):
+    # A hand-edited, planted or clock-skewed record must not mute the alert
+    # (a naive time used to raise before the outage was even logged).
+    world.plant_record(
+        alerted_at=alerted_at,
+        started_at=alerted_at,
+        provider="openai",
+        model="text-embedding-3-small",
+    )
+
+    _outage(world)
+
+    assert len(world.alerts) == 1
+    assert "is down (15 minutes)" in world.alerts[0][1]
+
+
+def test_a_different_provider_or_model_starts_its_own_clock(world):
+    third = health.ALERT_AFTER_SECONDS / 3
+    _fail(world, times=3, every=third)  # openai, 10 minutes so far
+    _fail(world, times=3, every=third, provider="cohere", model="embed-v4")
+
+    # 20 minutes of failures in all, but neither run has lasted 15.
+    assert world.alerts == []
+
+    _fail(world, times=2, every=third, provider="cohere", model="embed-v4")
+    assert len(world.alerts) == 1
+    assert "Provider: cohere" in world.alerts[0][1]
+
+
+def test_the_suite_keeps_the_outage_record_off_the_checkout(tmp_path):
+    # conftest pins the record per test: a process's first successful remote
+    # embed deletes it, and the settings data dir is the checkout's own.
+    from nymeria.config import get_settings
+
+    assert health._state_path().parent == tmp_path
+    assert health._state_path().parent != get_settings().data_dir
+
+
+# -- The alert text ----------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -194,6 +315,42 @@ def test_the_alert_names_the_remedy_for_the_kind_of_failure(world, error, remedy
     _fail(world, times=4, every=health.ALERT_AFTER_SECONDS / 3, error=error)
 
     assert remedy in world.alerts[0][1]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        QUOTA_ERROR,
+        "embedding call failed: AuthenticationError: 401 Incorrect API key",
+        "embedding call failed: APITimeoutError: Request timed out.",
+    ],
+    ids=["quota", "key", "other"],
+)
+@pytest.mark.parametrize("days_down", [0, 55])
+def test_the_in_app_row_holds_the_whole_remedy(world, error, days_down):
+    # The in-app row keeps 200 characters (#406): verdict and remedy must
+    # both fit, even on the reminder of a long outage.
+    from nymeria.core.notifications import NOTIFICATION_SUMMARY_MAX_CHARS
+
+    _fail(world, times=4, every=health.ALERT_AFTER_SECONDS / 3, error=error)
+    if days_down:
+        _fail(world, times=1, every=days_down * 86_400, error=error)
+
+    row = world.alerts[-1][1][:NOTIFICATION_SUMMARY_MAX_CHARS]
+    assert row.startswith("[EMBEDDINGS DOWN] The embedding provider is ")
+    assert row.rstrip().endswith("(Settings > RAG).") or "(Settings > RAG). " in row
+
+
+@pytest.mark.parametrize(
+    ("minutes", "shown"),
+    [(1, "1 minute"), (59, "59 minutes"), (90, "1 hour"), (150, "2 hours"), (60 * 72, "3 days")],
+)
+def test_the_duration_reads_naturally(world, minutes, shown):
+    streak = health._Streak(
+        "openai", "m1", 0.0, world.now - timedelta(minutes=minutes), 3, "boom"
+    )
+
+    assert f"is down ({shown})." in health.outage_message(streak, reminder=False, now=world.now)
 
 
 def test_the_providers_words_come_last_and_are_bounded(world):
@@ -263,6 +420,38 @@ def test_a_client_that_recovers_ends_the_outage(world):
     assert client.embed_batch(["hello"]) == [[0.1, 0.2, 0.3]]
 
     assert not world.state_path.exists()
+
+
+def test_a_partly_answered_batch_is_a_success_not_a_failure(world):
+    def half(inputs):
+        return SimpleNamespace(data=_vectors(inputs).data[:1])
+
+    client = _client(half)
+    _outage(world)
+    assert world.state_path.exists()
+
+    for _ in range(4):
+        world.advance(health.ALERT_AFTER_SECONDS / 3)
+        answered = client.embed_batch(["hello", "world"])
+    assert answered[0] is not None and answered[1] is None
+
+    # The provider answers: the outage is over, and no new one is counted.
+    assert not world.state_path.exists()
+    assert len(world.alerts) == 1
+
+
+@pytest.mark.parametrize("api_key", [None, "cpx-gatekeeper-key"])
+def test_a_missing_or_unusable_key_is_not_an_outage(world, api_key):
+    # A config state, named by the caller's own warning. It never succeeds,
+    # so tracked it would alert weekly forever.
+    client = EmbeddingClient(provider="openai", api_key=api_key, model="m1", dimensions=3)
+    assert client.availability_error() is not None
+
+    for _ in range(6):
+        world.advance(health.ALERT_AFTER_SECONDS / 3)
+        assert client.embed_batch(["hello"]) == [None]
+
+    assert world.alerts == []
 
 
 def test_a_local_embedder_is_not_tracked(world, monkeypatch):

@@ -464,19 +464,27 @@ def clear_settings_cache():
 
 
 @pytest.fixture(autouse=True)
-def _fresh_embedding_health() -> None:
-    """Start every test with no embedding-outage streak.
+def _fresh_embedding_health(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Start every test with no embedding-outage streak, and keep the
+    tracker off the checkout.
 
     ``core/embedding_health.py`` keeps a process-wide failure streak and,
     once one has lasted 15 minutes, alerts the admins and writes a record
-    under ``get_settings().data_dir`` (the CHECKOUT under the suite). Many
-    tests fail a remote embedder on purpose; without this reset their
-    failures would add up across a long worker run into one "outage" and a
-    real notification row in the checkout's data.
+    under ``get_settings().data_dir`` (the CHECKOUT under the suite); a
+    process's first successful remote embed DELETES that record. Many tests
+    fail or fake a remote embedder: unpinned, the first fake success in any
+    test removed the checkout's live record, and failures could add up
+    across a long worker run into one "outage" with a real notification
+    row. So the streak is reset, the record lives in the test's own temp
+    dir, and no alert thread is ever started (the module's own tests
+    install their inline runner over this).
     """
     from nymeria.core import embedding_health
 
     embedding_health.reset_for_tests()
+    record = tmp_path / embedding_health.STATE_FILENAME
+    monkeypatch.setattr(embedding_health, "_state_path", lambda: record)
+    monkeypatch.setattr(embedding_health, "_spawn", lambda work: None)
 
 
 @pytest.fixture(autouse=True)

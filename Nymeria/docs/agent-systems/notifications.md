@@ -209,12 +209,15 @@ Owner alerts, and the stale-TODO watchdog's external delivery, go to the
 profile the user chose as their default (`default_profile` in their
 notification preferences), else the built-in `default` (#522; before
 2026-12-10 they always used the built-in one, so a user whose destinations
-lived in their own default profile got escalations in app only). They read
-the preference from the profile store on disk, because the Docker worker
-that raises most of them has no in-process agent. A chosen profile that no
-longer exists falls back to the built-in `default` with a logged warning: a
-deleted profile must not swallow an escalation. A THREAD's profile is never
-used for these: it may point at a customer-facing channel.
+lived in their own default profile got escalations in app only). The
+preference has one reader, `notification_dispatch.user_default_profile`,
+shared with the `notify` tool and the `nym.notify` workflow verb. It reads
+the profile store on disk, because the Docker worker (which raises most
+owner alerts and fires poll triggers' `notify` action) has no in-process
+agent. A chosen profile that no longer exists falls back to the built-in
+`default` with a logged warning: a deleted profile must not swallow a
+message. A THREAD's profile is never used for owner alerts: it may point at
+a customer-facing channel.
 
 An embedding provider that stays down is announced the same way
 (`core/embedding_health.py`, #668). Memory, tool and skill search fall back
@@ -225,8 +228,12 @@ minutes (and at least three calls), each enabled human admin gets one
 `[EMBEDDINGS DOWN]` owner alert naming the remedy for the kind of failure
 (out of credit, key rejected, other), with a reminder every 7 days while it
 lasts. A restart during the outage does not alert again (the record is
-`embedding_health.json` in the data dir), and the first successful call
-ends the outage and re-arms the alert. Local embedders are not tracked.
+`embedding_health.json` in the data dir; a record naming another provider
+or model, or carrying an unusable time, reads as none), and the first
+successful call ends the outage and re-arms the alert. The admins are read
+from the accounts store, so the alert also goes out from the Docker worker.
+Not tracked: local embedders, and a remote provider with no usable key (a
+configuration state, which the search surfaces already name).
 
 The admin watches (the CLIProxy login watch in `cliproxy/login_health.py`
 and the service-token expiry sweep in `core/service_bootstrap.py`) send

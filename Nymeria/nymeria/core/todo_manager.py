@@ -260,9 +260,12 @@ class TodoItem(BaseModel):
             if data.get('status') == 'blocked':
                 data['status'] = 'pending'
                 if data.get('blocked_reason'):
-                    existing_notes = data.get('notes') or ''
-                    migrated = f"[was blocked: {data['blocked_reason']}] {existing_notes}".strip()
-                    data['notes'] = migrated[:TODO_NOTES_MAX_CHARS]  # Respect max_length
+                    # The reason gives way before the notes do (#524): this
+                    # used to cut the joined text, so near-limit notes lost
+                    # their tail to the migration's own banner.
+                    data['notes'] = notes_with_banner(
+                        data.get('notes'), f"[was blocked: {data['blocked_reason']}]"
+                    )
             # Strip removed fields. Pydantic drops unknown keys at validation
             # (extra='ignore'), so for purely-retired keys these pops are
             # documentation of deliberate retirement, not load-bearing; the
