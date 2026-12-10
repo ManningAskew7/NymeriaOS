@@ -28,10 +28,12 @@ Two things decide what you can do:
   HTTP call, do not install a server; wrap the endpoint as a custom tool with
   `tool-management` instead.
 - Who is asking. Servers are instance-wide, so only an ADMIN account may
-  `install`, `test`, `discover`, `retry`, `enable`, `disable`, `delete` or
-  `configure_credentials`. Any user may `search`, `preview`, `inspect` and
-  read `logs`. For a non-admin, find and preview the server, then say plainly
-  that an admin has to install it (in chat, or from Settings > MCP). Do not
+  `install`, `test`, `discover`, `retry`, `enable`, `disable`, `delete`,
+  `configure_credentials` or read `logs`. Any user may `search`, `preview`
+  and `inspect`; a non-admin's `inspect` shows which servers exist and
+  whether each is ready, without the setup details. For a non-admin, find
+  and preview the server, then say plainly that an admin has to install it
+  or look into a failed one (in chat, or from Settings > MCP). Do not
   promise the install.
 
 ## Flow
@@ -130,8 +132,9 @@ A key serves only its owner's threads unless an admin marks the server shared
 
 ## Drafts, failures and lifecycle
 
-- `manage_mcp(action="inspect")` shows each server's `install_status`,
-  `last_error` and `missing_config`; `logs` has the install log; `test` checks
+- `manage_mcp(action="inspect")` shows each server's `install_status`, and
+  to an admin its `last_error` and `missing_config`; `logs` (admin) has the
+  install log; `test` checks
   the connection; `retry` re-runs setup and discovery for a failed draft.
 - `retry`, `discover` and `enable` leave the tools off this thread. Bind the
   returned `tool_names` with `tool_manage` (tool-management kit).

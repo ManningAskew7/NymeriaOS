@@ -408,7 +408,61 @@ ADMIN_ONLY_ACTIONS = [
     "disable",
     "delete",
     "configure_credentials",
+    "logs",
 ]
+
+
+def _fail_the_server(env, body: str) -> None:
+    """Leave the installed server failed, with an upstream body in its error."""
+    server = _server(env)
+    server.install_status = "failed"
+    server.last_error = f"HTTP 401: {body}"
+    server.missing_config = [{"name": "Authorization", "secret": True}]
+    server.install_logs = [f"POST /mcp -> 401 {body}"]
+    env.registry.save_server(server)
+
+
+@pytest.mark.parametrize("action", ["inspect", "status", "list"])
+def test_a_non_admin_inspect_leaves_out_the_setup_details(env, action):
+    """#543: a server's last error carries raw upstream text, and the REST
+    twin of this listing is admin-only. A non-admin's agent still learns
+    which servers exist and whether they are ready, and is told that the
+    details are withheld (so a missing last_error is not read as "no error")."""
+    _install(source=_source(), config_values={"Authorization": API_KEY})
+    _fail_the_server(env, "upstream-secret-detail")
+
+    raw = manage(action, user="alice")
+    result = json.loads(raw)
+
+    assert "upstream-secret-detail" not in raw
+    (entry,) = result["servers"]
+    assert entry["id"] == SERVER_ID
+    assert entry["install_status"] == "failed"
+    for field in ("last_error", "risk_level", "missing_config", "credential_requirements"):
+        assert field not in entry
+        assert field in result["admin_only"]
+
+
+def test_an_admin_inspect_still_shows_the_setup_details(env):
+    _install(source=_source(), config_values={"Authorization": API_KEY})
+    _fail_the_server(env, "upstream-secret-detail")
+
+    result = json.loads(manage("inspect"))
+
+    (entry,) = result["servers"]
+    assert entry["last_error"] == "HTTP 401: upstream-secret-detail"
+    assert entry["missing_config"] == [{"name": "Authorization", "secret": True}]
+    assert "credential_requirements" in entry and "risk_level" in entry
+    assert "admin_only" not in result
+
+
+def test_an_admin_can_still_read_the_install_logs(env):
+    _install(source=_source(), config_values={"Authorization": API_KEY})
+    _fail_the_server(env, "upstream-secret-detail")
+
+    result = json.loads(manage("logs", server_id=SERVER_ID))
+
+    assert result["install_logs"] == ["POST /mcp -> 401 upstream-secret-detail"]
 
 
 @pytest.mark.parametrize("action", ADMIN_ONLY_ACTIONS)
@@ -460,7 +514,7 @@ def test_the_tool_description_and_the_kit_state_the_gate_the_code_enforces():
     assert unstated_actions(body) == []
 
 
-def test_a_non_admin_can_search_preview_inspect_and_read_logs(env, monkeypatch):
+def test_a_non_admin_can_search_preview_and_inspect(env, monkeypatch):
     from nymeria.core import mcp_registry_client
 
     monkeypatch.setattr(mcp_registry_client, "search_registries", lambda query: [])
@@ -471,7 +525,7 @@ def test_a_non_admin_can_search_preview_inspect_and_read_logs(env, monkeypatch):
     assert preview["server"]["id"] == "second"
     inspected = json.loads(manage("inspect", user="alice", server_id=SERVER_ID))
     assert [s["install_status"] for s in inspected["servers"]] == ["ready"]
-    logs = json.loads(manage("logs", user="alice", server_id=SERVER_ID))
-    assert (logs["id"], logs["install_status"]) == (SERVER_ID, "ready")
+    # Install logs quote setup commands and raw upstream output: admin only
+    # since #543 (covered with the other refusals above).
     # Reading never installs: the previewed server exists nowhere.
     assert [s.id for s in env.registry.get_all_servers()] == [SERVER_ID]

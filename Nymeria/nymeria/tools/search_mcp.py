@@ -83,7 +83,19 @@ def search_mcp(query: str, top_k: int = 10) -> str:
     return json.dumps({"count": len(payload), "results": payload}, indent=2)
 
 
-def _inspect_mcp(name: str = "") -> str:
+# What inspect shows an ADMIN only. A server's last error carries raw
+# upstream text (a refused request's response body), and the rest describes
+# how the instance is set up and what its credentials are; the REST twin
+# (/mcp-servers) is admin-only for the same data (#543).
+ADMIN_ONLY_INSPECT_FIELDS = (
+    "last_error",
+    "risk_level",
+    "missing_config",
+    "credential_requirements",
+)
+
+
+def _inspect_mcp(name: str = "", *, admin: bool = False) -> str:
     from ..core.mcp_servers import get_mcp_server_registry
 
     registry = get_mcp_server_registry()
@@ -125,7 +137,20 @@ def _inspect_mcp(name: str = "") -> str:
                 "credential_requirements": server.credential_requirements,
             }
         )
-    return json_result(count=len(payload), servers=payload)
+    if admin:
+        return json_result(count=len(payload), servers=payload)
+    for entry in payload:
+        for field in ADMIN_ONLY_INSPECT_FIELDS:
+            entry.pop(field, None)
+    return json_result(
+        count=len(payload),
+        servers=payload,
+        admin_only=(
+            "Setup details (" + ", ".join(ADMIN_ONLY_INSPECT_FIELDS) + ") and "
+            "install logs are shown to admin accounts only. For a server that "
+            "is not ready, an admin has to look."
+        ),
+    )
 
 
 def _preview_mcp_source(source: str, name: Optional[str] = None) -> str:
@@ -739,11 +764,12 @@ def mcp_manage(
 
     MCP servers are instance-wide: installing, enabling, disabling or
     deleting one changes it for every user. Any user may run search,
-    preview, inspect and logs. Every other action (install, test, discover,
-    retry, enable, disable, delete, configure_credentials) needs an ADMIN
-    account and otherwise returns {error: "manage_mcp lifecycle actions
-    require admin role"}: tell a non-admin user that an admin has to do it,
-    here or from Settings > MCP.
+    preview and inspect (a non-admin's inspect leaves out the setup
+    details). Every other action (install, logs, test, discover, retry,
+    enable, disable, delete, configure_credentials) needs an ADMIN account
+    and otherwise returns {error: "manage_mcp lifecycle actions require
+    admin role"}: tell a non-admin user that an admin has to do it, here or
+    from Settings > MCP.
 
     Risky installs and retries need the user's approval in chat, in TWO
     turns. Risky means: an npx or uvx launcher or an npm or PyPI package
@@ -874,7 +900,10 @@ def mcp_manage(
         sign-in), "needs_config" (a required value is missing: missing_config
         lists it and, for a secret, the pending credential_id), "failed"
         (last_error says why), "disabled", or briefly "preparing" or
-        "discovering".
+        "discovering". For a NON-admin caller the server entries carry no
+        last_error, risk_level, missing_config or credential_requirements,
+        and the result adds admin_only saying so: a missing last_error there
+        does not mean there was no error.
         logs: JSON {id, install_status, last_error, missing_config,
         install_logs} with the last 80 install log lines.
         enable, disable: JSON {status, server_id, enabled}. delete: JSON
@@ -901,6 +930,8 @@ def mcp_manage(
         "delete",
         "configure_credentials",
         "test",
+        # Install logs quote setup commands and raw upstream output (#543).
+        "logs",
     }
     if action_key in admin_actions and not _caller_is_admin(config):
         return json_result(error="manage_mcp lifecycle actions require admin role")
@@ -921,7 +952,7 @@ def mcp_manage(
             config=config,
         )
     if action_key in {"inspect", "status", "list"}:
-        return _inspect_mcp(name=server_id or name)
+        return _inspect_mcp(name=server_id or name, admin=_caller_is_admin(config))
     if action_key == "logs":
         return _mcp_logs(server_id or name)
     if action_key == "test":
