@@ -1834,7 +1834,9 @@ def test_twitchio_private_surface_the_prune_relies_on_is_still_there():
     from twitchio.eventsub.websockets import Websocket
 
     assert "_closed" in Websocket.__slots__
-    assert "_subscriptions" in Websocket.__slots__  # the stale-subscription release (#661)
+    # The stale-subscription release (#661):
+    assert "_subscriptions" in Websocket.__slots__
+    assert "_connection_tasks" in Websocket.__slots__
     assert "_websockets" in twitchio.Client.__init__.__code__.co_names
 
 
@@ -1963,6 +1965,18 @@ async def test_heartbeat_reports_the_age_of_the_last_chat_message(monkeypatch):
     await bot.event_message(foreign)
     assert bot._heartbeat_status(live, api_ok=True)[1]["seconds_since_chat_message"] == 754
 
+    # Nor is the bot's own echo: the 2026-10-07 incident's pulses still held
+    # [YOU] lines, so a bot that posts while deaf must not read as hearing.
+    echo = _chat_payload("m-3", text="hello chat")
+    echo.chatter = _duck(id="111", name="bot", display_name="bot")
+    await bot.event_message(echo)
+    assert bot._heartbeat_status(live, api_ok=True)[1]["seconds_since_chat_message"] == 754
+
+    # A second delivery of a message already heard is not new chat either.
+    clock[0] += 10
+    await bot.event_message(_chat_payload("m-1"))
+    assert bot._heartbeat_status(live, api_ok=True)[1]["seconds_since_chat_message"] == 764
+
 
 # ---------------------------------------------------------------------------
 # #661: a subscription the client holds but Twitch no longer delivers on
@@ -1974,6 +1988,7 @@ class _FakeSocket:
         self.session_id = session_id
         self._subscriptions = dict(subs)
         self._closed = False
+        self._connection_tasks = set()  # non-empty while twitchio reconnects
         self.close_calls = 0
 
     async def close(self):
@@ -2058,6 +2073,45 @@ async def test_a_session_twitch_dropped_closes_its_socket_and_reissues_everythin
     assert sock.close_calls == 1
     assert bot._websockets == {"111": {}, "999": {"sess-2": other}}
     assert sorted(c["sub"].sub_type for c in calls) == sorted([CHAT_SUBSCRIPTION_TYPE, "channel.ban"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["websocket_disconnected", "authorization_revoked"])
+async def test_a_socket_twitchio_is_reconnecting_is_left_to_twitchio(status):
+    """An ordinary reconnect reads exactly like the deaf case while it lasts
+    (old ids still held, Twitch already lists them websocket_*). Closing the
+    socket then does not stop twitchio's reconnect, which re-opens it and
+    evicts the replacement from the registry."""
+    bot = make_bot()
+    calls = _record_subscribe(bot)
+    await _track(bot, CHAT_SUBSCRIPTION_TYPE, token_for="111")
+    calls.clear()
+    sock = _FakeSocket("sess-1", {"chat-1": _sub_data(CHAT_SUBSCRIPTION_TYPE)})
+    sock._connection_tasks = {object()}  # a pending twitchio connect task
+    bot._websockets = {"111": {"sess-1": sock}}
+    _held_from_sockets(bot)
+    _fake_helix(bot, {"111": [_helix_sub("chat-1", status=status)]}, [])
+
+    assert await bot._reconcile_subscriptions(force=True) == []
+
+    assert sock.close_calls == 0 and set(sock._subscriptions) == {"chat-1"}
+    assert bot._websockets == {"111": {"sess-1": sock}} and calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_subscription_with_no_readable_status_is_left_alone():
+    """A listing that stops carrying a status must not close sockets."""
+    bot = make_bot()
+    calls = _record_subscribe(bot)
+    await _track(bot, CHAT_SUBSCRIPTION_TYPE, token_for="111")
+    calls.clear()
+    sock = _FakeSocket("sess-1", {"chat-1": _sub_data(CHAT_SUBSCRIPTION_TYPE)})
+    bot._websockets = {"111": {"sess-1": sock}}
+    _held_from_sockets(bot)
+    _fake_helix(bot, {"111": [_helix_sub("chat-1", status=None)]}, [])
+
+    assert await bot._reconcile_subscriptions(force=True) == []
+    assert set(sock._subscriptions) == {"chat-1"} and sock.close_calls == 0 and calls == []
 
 
 @pytest.mark.asyncio

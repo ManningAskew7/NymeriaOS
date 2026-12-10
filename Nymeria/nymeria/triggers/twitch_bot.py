@@ -834,9 +834,10 @@ class NymeriaTwitchBot(_BotBase):
         # echoed as the agent's own words.
         self._process_sent: deque[str] = deque(maxlen=64)
         self._last_live_check_at = float("-inf")
-        # Monotonic time of the last chat message heard from this channel
-        # (None until the first): the heartbeat reports its age so a deaf
-        # bot on a live stream is visible (#661).
+        # Monotonic time of the last chat message heard from a chatter in
+        # this channel (None until the first; the bot's own echoes do not
+        # count): the heartbeat reports its age so a deaf bot on a live
+        # stream is visible (#661).
         self._last_chat_event_at: Optional[float] = None
         # YouTube half (multistreamers): the reader polls the API, which
         # reads the live YouTube chat with this account's vault grants; its
@@ -1335,7 +1336,7 @@ class NymeriaTwitchBot(_BotBase):
                 await self._release_stale_subscription(sub_id, status, sub_type)
         return purged
 
-    async def _release_stale_subscription(self, sub_id: str, status: str, sub_type: str) -> bool:
+    async def _release_stale_subscription(self, sub_id: str, status: str, sub_type: str) -> None:
         """Forget a held subscription Twitch reports as no longer enabled.
 
         The client's registry reads "held" for a subscription Twitch has
@@ -1348,12 +1349,31 @@ class NymeriaTwitchBot(_BotBase):
         re-issue onto it dies with 400 "session does not exist" and nothing
         else it holds will deliver either (those types are re-issued the
         same way). The Twitch-side leftover is deleted by the next purge
-        pass, as an orphan. Returns True when a held copy was found.
+        pass, as an orphan.
+
+        A socket twitchio is reconnecting is left alone. Twitch marks every
+        subscription ``websocket_*`` the moment a session drops, and the old
+        ids stay on the socket until twitchio's own resubscribe replaces
+        them, so an ordinary reconnect looks exactly like the deaf case for
+        its duration. Closing the socket then does not stop the reconnect
+        (the retry loop never checks ``_closed``, and its welcome re-opens
+        the socket and overwrites the token's registry with it): the socket
+        comes back beside the replacement and evicts it (reproduced against
+        twitchio 3.3.2). twitchio finishes or keeps retrying; the forced
+        check after its welcome covers what its resubscribe drops.
         """
         for token_for, sockets in list(self._websockets.items()):
             for key, sock in list(sockets.items()):
                 if sub_id not in sock._subscriptions:
                     continue
+                if sock._connection_tasks:
+                    logger.info(
+                        "EventSub %s for #%s reads %s while its socket reconnects; left to twitchio",
+                        sub_type,
+                        self._channel_name,
+                        status,
+                    )
+                    return
                 if status.startswith("websocket_"):
                     try:
                         await sock.close()
@@ -1372,8 +1392,7 @@ class NymeriaTwitchBot(_BotBase):
                     status,
                     token_for,
                 )
-                return True
-        return False
+                return
 
     async def _reissue(self, missing: List[str]) -> List[str]:
         still_missing: List[str] = []
@@ -1478,7 +1497,6 @@ class NymeriaTwitchBot(_BotBase):
         message_id = str(getattr(payload, "id", "") or "")
         if message_id and self._seen_message_ids.mark_seen(message_id):
             return
-        self._last_chat_event_at = time.monotonic()
         # The bot's own messages are echoed as [YOU] lines so the agent's
         # timeline reads "what I said, then what happened" (the reaction
         # check depends on it). They never reach the command framework or
@@ -1497,6 +1515,9 @@ class NymeriaTwitchBot(_BotBase):
             )
             return
 
+        # Stamped for other chatters only: the bot's own echo above would
+        # keep the age small on a bot that still posts while deaf to chat.
+        self._last_chat_event_at = time.monotonic()
         chatter = payload.chatter
         msg = ChatMessage(
             username=(chatter.name or "unknown") if chatter else "unknown",

@@ -991,15 +991,22 @@ already-seen tail), so the agent never needs to pull it.
   listing carries Twitch's status for each subscription the client holds.
   One that is no longer `enabled` is deaf while the client's view (and so
   the heartbeat) still reads fine, so the bot forgets it and the repair
-  re-issues it; until it is back the heartbeat names it as missing. A
-  `websocket_*` status means Twitch dropped the whole session: that socket
-  is closed and everything it held is re-issued on a fresh one. The
-  heartbeat also carries `seconds_since_chat_message` (null until the
-  first message): on a live stream with an active chat, a large value is
-  the sign of a deaf bot. It never flips health, because a quiet chat is
+  re-issues it (on its own 60 s clock); until it is back the heartbeat
+  names it as missing. A `websocket_*` status means Twitch dropped the
+  whole session: that socket is closed and everything it held is
+  re-issued, on another socket of that token or a new one. A socket
+  TwitchIO is already reconnecting is left alone (an ordinary reconnect
+  reads the same way while it lasts, and closing the socket would not stop
+  the reconnect). The heartbeat also carries `seconds_since_chat_message`
+  (null until the first message from a chatter; the bot's own messages do
+  not count): on a live stream with an active chat, a large value is the
+  sign of a deaf bot. It never flips health, because a quiet chat is
   normal.
-- Shared Chat: during a Shared Chat session Twitch stamps the source
-  channel on every message, this channel's own included. The bot hears
+- Shared Chat: during a Shared Chat session Twitch can stamp the source
+  channel on every message, this channel's own included (its reference
+  says the field is null for own-channel messages; a Twitch forum
+  announcement and other bots' fixes say it carries the channel's own id).
+  The bot handles both: it hears
   messages whose source is this channel (or unset) and ignores the other
   channels' relayed messages: they reach neither the buffer nor
   `!commands`. Until 2026-12-10 it dropped every message that had a source
