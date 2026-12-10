@@ -62,6 +62,7 @@ import secrets
 import time
 from collections.abc import Callable, Collection
 from typing import Annotated, Any, NamedTuple, Optional
+from urllib.parse import unquote_plus
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
@@ -1037,7 +1038,84 @@ async def _run(
     if not isinstance(result, dict):
         return None, f"[Error]: Malformed browser result for '{command_type}'."
     _lease_created_tab(result, user_id=user_id, target=target, thread_id=thread_id)
+    # Here, at the one exit every chrome_* tool reads its payload from, so
+    # the shown result and the spill file both get the masked copy.
+    _mask_request_urls(result)
     return result, None
+
+
+# Query parameters whose VALUE is a credential: a session or CSRF token, an
+# OAuth token or code, a signed-URL signature, an API key. A page's own
+# requests carry them (a DSM export URL holds the session's SynoToken), and
+# the request lists hand those URLs to the transcript and to the spill file
+# on disk (#628). Compared lowercased, after percent-decoding the name.
+_SECRET_QUERY_PARAMS = frozenset(
+    {
+        "synotoken", "_sid", "sid", "sessionid", "session_id", "session",
+        "token", "access_token", "id_token", "refresh_token", "auth_token",
+        "authtoken", "csrf_token", "xsrf_token", "jwt", "code",
+        "sig", "signature", "x-amz-signature", "x-amz-security-token",
+        "x-goog-signature",
+        "key", "api_key", "apikey", "api-key", "secret", "client_secret",
+        "password", "passwd", "pwd", "auth", "authorization",
+    }
+)
+# The payload keys that hold request lists: act-family diagnostics and the
+# chrome_network read (nested inside each step of a batch too).
+_REQUEST_LIST_KEYS = frozenset({"failed_requests", "requests"})
+URL_SECRET_MASK = "***"
+
+
+def _mask_pairs(pairs: str) -> str:
+    """Mask the secret values in an ``a=1&b=2`` string, leaving every other
+    byte as it was (no re-encoding: the URL must still read as the page's)."""
+    out = []
+    for pair in pairs.split("&"):
+        name, eq, value = pair.partition("=")
+        if eq and value and unquote_plus(name).strip().lower() in _SECRET_QUERY_PARAMS:
+            pair = f"{name}={URL_SECRET_MASK}"
+        out.append(pair)
+    return "&".join(out)
+
+
+def mask_url_secrets(url: str) -> str:
+    """``url`` with the values of credential-bearing parameters replaced by
+    ``***``, in the query string and in a fragment written the same way (an
+    OAuth implicit grant returns its token there). Userinfo is masked too.
+    Anything that does not parse is returned unchanged."""
+    if "?" not in url and "#" not in url and "@" not in url:
+        return url
+    head, hash_mark, fragment = url.partition("#")
+    base, question, query = head.partition("?")
+    scheme, sep, rest = base.partition("://")
+    if sep:
+        authority, slash, path = rest.partition("/")
+        userinfo, at, host = authority.rpartition("@")
+        if at and userinfo:
+            user = userinfo.partition(":")[0]
+            authority = f"{user}:{URL_SECRET_MASK}@{host}" if ":" in userinfo else authority
+            base = f"{scheme}{sep}{authority}{slash}{path}"
+    if question:
+        query = _mask_pairs(query)
+    if hash_mark and "=" in fragment:
+        fragment = _mask_pairs(fragment)
+    return f"{base}{question}{query}{hash_mark}{fragment}"
+
+
+def _mask_request_urls(node: Any) -> None:
+    """Mask, in place, the ``url`` of every entry in a request list anywhere
+    in a payload. ONLY request lists: a page or navigation ``url`` stays as it
+    is, because the agent needs the real one to act on."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _REQUEST_LIST_KEYS and isinstance(value, list):
+                for entry in value:
+                    if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                        entry["url"] = mask_url_secrets(entry["url"])
+            _mask_request_urls(value)
+    elif isinstance(node, list):
+        for item in node:
+            _mask_request_urls(item)
 
 
 async def _dispatch(
@@ -3477,7 +3555,8 @@ async def chrome_act(
     NO failed_requests beside it is the ordinary shape on a commercial page
     and means every failure in the window was that class, never that nothing
     failed. For the entries themselves, chrome_network reads the same buffer
-    unfiltered.
+    unfiltered. In both, a request URL's credential-bearing parameter values
+    (session and OAuth tokens, signatures, API keys) are shown as "***".
     Navigation is reported honestly. "url_changed" means the tab's URL
     changed, computed after a pending page load commits, so a click that
     navigates reports true with the new URL (an SPA route change reports it
@@ -4143,7 +4222,9 @@ async def chrome_network(
     Capture runs whenever the tab is being driven, so this is history, not a
     recording you have to start. Use it when a page looks fine but something
     did not take. Cross-origin iframe requests are captured too, attributed
-    with "frame": "<origin>".
+    with "frame": "<origin>". The values of credential-bearing URL parameters
+    (session and OAuth tokens, signatures, API keys) are masked as "***"; the
+    parameter names and the rest of each URL are as the page sent them.
 
     It is not continuous, and the gaps are flagged rather than left to look
     like silence. A first read of a tab attaches it, so nothing was captured

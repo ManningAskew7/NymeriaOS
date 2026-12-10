@@ -7924,3 +7924,130 @@ def test_an_unseen_target_timing_out_does_not_stack_two_conditionals(
     assert "if that is" not in out, "two conditionals were stacked"
     assert "If that is the server browser" in out
     assert "If it is the user's own Chrome" in out
+
+
+# ---------- #628: credentials in request URLs ----------
+
+_DSM_EXPORT = (
+    "https://nas.example.com:5001/webapi/entry.cgi?api=SYNO.Core.Export&version=1"
+    "&SynoToken=abc123SECRETxyz&_sid=SESSIONsecret&file=report%202026.csv"
+)
+_DSM_EXPORT_MASKED = (
+    "https://nas.example.com:5001/webapi/entry.cgi?api=SYNO.Core.Export&version=1"
+    "&SynoToken=***&_sid=***&file=report%202026.csv"
+)
+
+
+def test_network_request_urls_have_their_token_values_masked() -> None:
+    """A DSM export URL carried the session's SynoToken into the transcript.
+    The value is masked; the parameter names and the rest of the URL are
+    byte for byte what the page sent, so the request is still recognisable."""
+    raw = _invoke(
+        chrome_network,
+        {"tab_id": 1},
+        _ok(
+            {
+                "requests": [
+                    {"url": _DSM_EXPORT, "method": "GET", "status": 500, "ts": 1},
+                    {"url": "https://nas.example.com/static/app.js?v=7", "method": "GET", "ts": 2},
+                ],
+                "count": 2,
+            }
+        ),
+    )
+
+    assert "SECRET" not in raw and "SESSIONsecret" not in raw
+    requests = _unfence(raw)["data"]["requests"]
+    assert requests[0]["url"] == _DSM_EXPORT_MASKED
+    assert requests[1]["url"] == "https://nas.example.com/static/app.js?v=7"
+
+
+def test_failed_requests_are_masked_but_the_page_url_is_not() -> None:
+    # The agent needs the real page URL to act on; only the request list is
+    # diagnostics.
+    page = "https://nas.example.com/app?SynoToken=abc123SECRETxyz#/files"
+    raw = _invoke(
+        chrome_navigate,
+        {"tab_id": 7, "url": "https://nas.example.com/app"},
+        _ok(
+            {
+                "url": page,
+                "failed_requests": [{"url": _DSM_EXPORT, "status": 500, "same_origin": True}],
+            }
+        ),
+    )
+
+    data = _unfence(raw)["data"]
+    assert data["url"] == page
+    assert data["failed_requests"][0]["url"] == _DSM_EXPORT_MASKED
+
+
+def test_a_request_list_nested_in_a_batch_step_is_masked_too() -> None:
+    from nymeria.tools.chrome_browser import _mask_request_urls
+
+    payload = _ok(
+        {
+            "steps": [
+                {"ok": True, "data": {"url": _DSM_EXPORT}},
+                {"ok": False, "data": {"failed_requests": [{"url": _DSM_EXPORT}]}},
+            ]
+        }
+    )
+
+    _mask_request_urls(payload)
+
+    steps = payload["data"]["steps"]
+    assert steps[0]["data"]["url"] == _DSM_EXPORT  # a step's page URL
+    assert steps[1]["data"]["failed_requests"][0]["url"] == _DSM_EXPORT_MASKED
+
+
+def test_the_spill_file_holds_the_masked_urls(workspace) -> None:
+    # Masking only the shown copy would leave the token on disk.
+    requests = [
+        {"url": f"{_DSM_EXPORT}&n={i}", "method": "GET", "status": 200, "ts": i}
+        for i in range(2500)
+    ]
+    out = _invoke(chrome_network, {"tab_id": 1}, _ok({"requests": requests, "count": 2500}))
+
+    assert "[Truncated:" in out
+    path = Path(out.split('file_read("', 1)[1].split('"', 1)[0])
+    spilled = path.read_text(encoding="utf-8")
+    assert "SynoToken=***" in spilled
+    assert "SECRET" not in spilled and "SESSIONsecret" not in spilled
+
+
+@pytest.mark.parametrize(
+    ("url", "masked"),
+    [
+        # OAuth: the code in a redirect, the token in an implicit-grant fragment.
+        ("https://app.example/cb?code=4/0AbC&state=xyz", "https://app.example/cb?code=***&state=xyz"),
+        ("https://app.example/#access_token=ya29.a0&token_type=Bearer&expires_in=3600",
+         "https://app.example/#access_token=***&token_type=Bearer&expires_in=3600"),
+        # Signed URLs.
+        ("https://b.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4&X-Amz-Signature=deadbeef",
+         "https://b.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4&X-Amz-Signature=***"),
+        ("https://acct.blob.core.windows.net/c/b?sv=2024&sig=abc%2Fdef%3D", "https://acct.blob.core.windows.net/c/b?sv=2024&sig=***"),
+        # Case and percent-encoding of the NAME do not hide it.
+        ("https://x.example/?API_KEY=k1&Access%5FToken=t1", "https://x.example/?API_KEY=***&Access%5FToken=***"),
+        # Userinfo.
+        ("https://user:hunter2@x.example/p?a=1", "https://user:***@x.example/p?a=1"),
+        # Left alone: a longer name that merely contains one, an empty value,
+        # a fragment that is a route, a URL with no parameters, and junk.
+        ("https://x.example/?tokenizer=bpe&keyboard=us&token=", "https://x.example/?tokenizer=bpe&keyboard=us&token="),
+        ("https://x.example/app#/files/token", "https://x.example/app#/files/token"),
+        ("https://x.example/a/b.js", "https://x.example/a/b.js"),
+        ("data:text/plain;base64,AAAA", "data:text/plain;base64,AAAA"),
+        ("not a url ? at = all & token", "not a url ? at = all & token"),
+        ("", ""),
+    ],
+)
+def test_mask_url_secrets(url: str, masked: str) -> None:
+    from nymeria.tools.chrome_browser import mask_url_secrets
+
+    assert mask_url_secrets(url) == masked
+
+
+@pytest.mark.parametrize("tool", [chrome_network, chrome_act])
+def test_the_request_list_tools_say_that_values_are_masked(tool) -> None:
+    # The agent must know "***" is ours, not what the page sent.
+    assert '"***"' in " ".join(tool.description.split())
