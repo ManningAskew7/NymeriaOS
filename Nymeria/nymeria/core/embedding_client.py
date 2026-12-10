@@ -36,6 +36,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from ..vendor.react_agent.cliproxy import looks_like_cliproxy_gatekeeper_key
+from . import embedding_health
 
 logger = logging.getLogger(__name__)
 
@@ -225,8 +226,13 @@ class EmbeddingClient:
                 "Embedding response missing %s of %s vectors (%s)",
                 missing, len(out), provider,
             )
-        if missing == len(out) and provider in ("openai", "cohere", "gemini"):
-            self._note_remote_failure()
+        if provider in ("openai", "cohere", "gemini"):
+            if missing == len(out):
+                self._note_remote_failure()
+                # A provider that stays down reaches the operator (#668).
+                embedding_health.note_failure(provider, self.model, self.last_error)
+            else:
+                embedding_health.note_success()
         return out
 
     def _note_remote_failure(self) -> None:

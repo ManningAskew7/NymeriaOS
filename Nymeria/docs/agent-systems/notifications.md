@@ -216,6 +216,18 @@ longer exists falls back to the built-in `default` with a logged warning: a
 deleted profile must not swallow an escalation. A THREAD's profile is never
 used for these: it may point at a customer-facing channel.
 
+An embedding provider that stays down is announced the same way
+(`core/embedding_health.py`, #668). Memory, tool and skill search fall back
+to keyword matching when an embedding call fails and say so only in their
+own results, so an outage used to be silent (a prepaid balance at zero went
+unnoticed for 55 days). When a remote provider has failed EVERY call for 15
+minutes (and at least three calls), each enabled human admin gets one
+`[EMBEDDINGS DOWN]` owner alert naming the remedy for the kind of failure
+(out of credit, key rejected, other), with a reminder every 7 days while it
+lasts. A restart during the outage does not alert again (the record is
+`embedding_health.json` in the data dir), and the first successful call
+ends the outage and re-arms the alert. Local embedders are not tracked.
+
 The admin watches (the CLIProxy login watch in `cliproxy/login_health.py`
 and the service-token expiry sweep in `core/service_bootstrap.py`) send
 owner alerts too, one per enabled human admin, through

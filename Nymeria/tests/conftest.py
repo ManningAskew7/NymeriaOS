@@ -464,6 +464,22 @@ def clear_settings_cache():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_embedding_health() -> None:
+    """Start every test with no embedding-outage streak.
+
+    ``core/embedding_health.py`` keeps a process-wide failure streak and,
+    once one has lasted 15 minutes, alerts the admins and writes a record
+    under ``get_settings().data_dir`` (the CHECKOUT under the suite). Many
+    tests fail a remote embedder on purpose; without this reset their
+    failures would add up across a long worker run into one "outage" and a
+    real notification row in the checkout's data.
+    """
+    from nymeria.core import embedding_health
+
+    embedding_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_activity_compaction_counters(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test with zeroed activity-log compaction counters.
 
