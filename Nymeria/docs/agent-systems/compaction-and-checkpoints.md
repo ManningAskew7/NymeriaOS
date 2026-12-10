@@ -9,7 +9,7 @@ How Nymeria's conversation state is persisted, compacted, and displayed  -  and 
 A thread's conversation lives in three places:
 
 1. **LangGraph state (`messages` channel)**  -  the live list the LLM sees on each turn. This is what `/compact` trims.
-2. **LangGraph checkpoint history**  -  every state transition writes a new row to `checkpoints` and a new blob to `checkpoint_blobs`. These accumulate *forever* unless explicitly pruned.
+2. **LangGraph checkpoint history**  -  every state transition writes a new row to `checkpoints` (plus, on Postgres, new blobs in `checkpoint_blobs`; the SQLite saver keeps channel values inline in the row). These accumulate *forever* unless explicitly pruned.
 3. **Display filter**  -  `get_conversation_history()` in `core/agent.py` transforms the raw message list into what the frontend actually renders (hides internal messages, consolidates tool calls into turns).
 
 `/compact` only operates on (1). Until recently, (2) accumulated forever  -  and (3) has a few sharp edges around internal message types.
@@ -150,7 +150,7 @@ For async `/chat` streaming, the client receives `compacting` after recovery rea
 
 ### Checkpoint pruning and deletion
 
-LangGraph has no public checkpoint-delete API, so `core/checkpoint_cleanup.py` centralizes raw SQL cleanup behind a small `CheckpointCleaner` interface. Compaction calls `prune_checkpoints_before()` from that module, and thread deletion calls `delete_thread_checkpoints()` so SQLite and Postgres deletion logic lives in one backend-specific implementation. Pruning runs *inside* `_run_compact_turn_and_prune`, *after* `_verify_retained` confirms the retained tail is present and ends cleanly, so a prune failure never blocks the compaction itself.
+LangGraph's savers can delete a whole thread but report no row counts, and nothing in LangGraph prunes a thread before a boundary checkpoint, so `core/checkpoint_cleanup.py` centralizes raw SQL cleanup behind a small `CheckpointCleaner` interface. Compaction calls `prune_checkpoints_before()` from that module, and thread deletion calls `delete_thread_checkpoints()` so SQLite and Postgres deletion logic lives in one backend-specific implementation. Pruning runs *inside* `_run_compact_turn_and_prune`, *after* `_verify_retained` confirms the retained tail is present and ends cleanly, so a prune failure never blocks the compaction itself.
 
 Three deletes, each try/except-wrapped:
 
@@ -392,7 +392,7 @@ Use `/prune` when the conversation flow is still useful but the tool returns the
 - **No LLM**: the entire operation is a single state read + state update. Sub-second.
 - **No data destruction**: the per-turn conversation indexer preserves tool results in the per-user RAG store. Once the background indexing job finishes, the agent can retrieve the indexed content via `rag_search`.
 - **No token tracker reset**: unlike `/compact`, `/prune` does not call `reset_after_compact`. It subtracts the estimated tokens it removed from the tracked occupancy (`adjust_context_estimate`, floored at the remaining messages) so the context bar and the auto-compact check drop at once with the fixed prompt overhead still counted; the next turn's real `input_tokens` replace the figure.
-- **No checkpoint pruning**: `/prune` does not delete historical checkpoint rows. It only mutates the latest state. Older `checkpoint_blobs` still contain the original tool results.
+- **No checkpoint pruning**: `/prune` does not delete historical checkpoint rows. It only mutates the latest state. Older checkpoints (the `checkpoint_blobs` rows on Postgres, the inline `checkpoints` rows on SQLite) still contain the original tool results.
 - **Idempotent**: running `/prune` twice on the same thread yields `pruned_count=0` on the second call.
 - **Memory baseline kept**: the seeded `memory_read` results (fresh-thread seed, compaction resume tail) are the agent's notepad and profile, injected by the framework; a "call this tool again" placeholder there would silently cost the agent its memory, so they are skipped (`skipped_memory_seed`). A `memory_read` the agent made itself is ordinary output.
 - **Turn-locked**: the read-modify-write holds the thread's turn lock (a running turn writes its next checkpoint from its own in-memory state, so a rewrite under it would be undone). A thread mid-turn refuses with 409 `PRUNE_BUSY_MESSAGE`; while the prune holds the lock the thread is marked releasing, so an arriving prompt waits to run next instead of queueing behind it.

@@ -142,11 +142,25 @@ FALLBACK_REVERT_VIEW_TIMEOUT_SECONDS = 24 * 60 * 60
 TYPING_REFRESH_SECONDS = 8.0
 
 
+def typing_cleared_by_message(handler: Any) -> None:
+    """Note that ``handler`` just POSTED a new message to its channel.
+
+    Discord drops a bot's typing indicator the moment the bot's own message
+    arrives (an edit does not), so the throttle below must not swallow the
+    next request for one: a turn that writes a short preface and then runs a
+    tool would otherwise show nothing for the whole tool run, the very
+    stretch the indicator is for (review of #652). Call it after every send
+    that creates a message; never after an edit.
+    """
+    handler._typing_sent_at = float("-inf")
+
+
 async def show_typing(handler: Any, what: str = "typing indicator") -> None:
     """Show the typing indicator for ``handler``'s channel, throttled.
 
     ``handler`` is one of the stream handlers below (it carries ``_channel``
-    and ``_typing_sent_at``). A refused or failed send is cosmetic and logged
+    and ``_typing_sent_at``; its message-creating sends call
+    ``typing_cleared_by_message``). A refused or failed send is cosmetic and logged
     quietly; anything else is a programming error and logged LOUDLY, because
     the quiet handler is what hid a call discord.py removed in 2.0
     (``trigger_typing``) for the whole life of this bot (#652).
@@ -985,8 +999,11 @@ class NymeriaDiscordBot(_BotBase):
         async def _send(self, content: str) -> discord.Message:
             if not self._first_sent:
                 self._first_sent = True
-                return await self._first_send(content)
-            return await self._channel.send(content)
+                sent = await self._first_send(content)
+            else:
+                sent = await self._channel.send(content)
+            typing_cleared_by_message(self)
+            return sent
 
         async def flush_text(self, final: bool = False) -> None:
             if self._reply_suppressed:
@@ -1008,6 +1025,7 @@ class NymeriaDiscordBot(_BotBase):
             except discord.HTTPException:
                 try:
                     self._current_msg = await self._channel.send(self._text_buffer)
+                    typing_cleared_by_message(self)
                     self._last_edit = time.monotonic()
                 except Exception:
                     logger.warning("Failed to send fallback Discord message", exc_info=True)
@@ -1088,6 +1106,7 @@ class NymeriaDiscordBot(_BotBase):
                 try:
                     tool_msg = await self._channel.send(embed=embed)
                     self._tool_msgs[call_id] = tool_msg
+                    typing_cleared_by_message(self)
                 except Exception as e:
                     logger.warning(f"Failed to send tool call embed: {e}")
             await show_typing(self)
@@ -1898,6 +1917,7 @@ class NymeriaDiscordBot(_BotBase):
             last_msg = None
             for chunk in split_message(content):
                 last_msg = await self._channel.send(chunk)
+                typing_cleared_by_message(self)
             return last_msg
 
         async def send_accounted(self, content: str) -> Optional[discord.Message]:
@@ -1931,6 +1951,7 @@ class NymeriaDiscordBot(_BotBase):
                     self._current_msg = await self._send_text(self._text_buffer)
                 elif self._current_msg is None:
                     self._current_msg = await self._channel.send(self._text_buffer)
+                    typing_cleared_by_message(self)
                 else:
                     await self._current_msg.edit(content=self._text_buffer)
                 self._last_edit = time.monotonic()
@@ -2028,6 +2049,7 @@ class NymeriaDiscordBot(_BotBase):
                 )
                 tool_msg = await self._channel.send(embed=embed)
                 self._tool_msgs[call_id] = tool_msg
+                typing_cleared_by_message(self)
             await show_typing(self, "autonomous typing indicator")
 
         async def on_tool_result(

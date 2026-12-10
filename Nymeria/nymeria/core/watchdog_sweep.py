@@ -104,7 +104,7 @@ class WatchdogSweep:
         self.todo_manager = todo_manager
         self.thread_config_manager = thread_config_manager
         # The ticker's schedule index, read to tell a forgotten TODO from one
-        # whose run the ticker still owes (see _ticker_owns). None in tests
+        # whose run the ticker still owes (see _ticker_owned_ids). None in tests
         # and for a caller with no schedule: every stale TODO is then nudged.
         self._schedule_db = schedule_db
         self.interval_minutes = max(1, settings.watchdog_interval_minutes)
@@ -176,8 +176,8 @@ class WatchdogSweep:
         threshold = now - timedelta(minutes=self.staleness_minutes)
         return ensure_aware_utc(todo.updated_at) < threshold
 
-    def _ticker_owns(self, todo: TodoItem) -> bool:
-        """Is the ticker still due to run (or running) this TODO's occurrence?
+    def _ticker_owned_ids(self, user_id: str) -> set[str]:
+        """IDs of this user's TODOs whose run the ticker still owes or is running.
 
         ``_is_stale`` exempts a scheduled TODO only while its time is in the
         future. Once the time passes it is judged on ``updated_at`` alone, so
@@ -187,25 +187,34 @@ class WatchdogSweep:
         staleness window ahead. The nudge then races the TODO's own prompt
         onto the thread and the agent handles one occurrence twice (#650).
 
-        The schedule index answers it: a row lives from the moment a run is
-        owed until that run ends (the ticker re-arms or removes it only
-        then), which also covers a missed run held for the owner's release.
-        A TODO whose run ended without the agent closing it has no row and
-        is nudged as before. A read failure counts as not owned: a spurious
-        nudge is the old behavior, a muted watchdog would be a new fault.
+        The schedule index answers it, and it is the truth about what will
+        fire (not the TODO's own ``scheduled_for``): a row lives from the
+        moment a run is owed until that run ends (the ticker re-arms or
+        removes it only then), which also covers a missed run held for the
+        owner's release under the ``ask`` policy. That hold has no expiry, so
+        such a TODO is not nudged until it is released; the hold is announced
+        on its own surfaces, and a nudge would get the held work done without
+        the release. A TODO whose run ended without the agent closing it has
+        no row and is nudged as before.
+
+        One read per user per cycle, made BEFORE the caller takes
+        ``_state_lock`` (nudge turns on the worker pool contend for that
+        lock, and a busy database can hold a read for its whole timeout). A
+        read failure answers an empty set: a spurious nudge is the old
+        behavior, a muted watchdog would be a new fault.
         """
-        if self._schedule_db is None or todo.scheduled_for is None:
-            return False
+        if self._schedule_db is None:
+            return set()
         try:
-            return self._schedule_db.get_entry(todo.id) is not None
+            return {entry.todo_id for entry in self._schedule_db.get_for_user(user_id)}
         except Exception as e:
             logger.warning(
-                "[WATCHDOG] schedule lookup for TODO %s failed, treating it "
-                "as unscheduled: %s",
-                todo.id,
+                "[WATCHDOG] schedule lookup for user %s failed, treating "
+                "their TODOs as unscheduled: %s",
+                user_id,
                 e,
             )
-            return False
+            return set()
 
     def _backoff_ready(self, key: Tuple[str, str], updated_at: datetime) -> bool:
         """Has this TODO been quiet long enough to earn its next nudge?
@@ -251,6 +260,7 @@ class WatchdogSweep:
             # forget every nudge and backoff for this user (#394).
             return
         items = todo_list.items
+        ticker_owned = self._ticker_owned_ids(user_id)
 
         stale_by_thread: Dict[str, List[TodoItem]] = {}
         with self._state_lock:
@@ -297,7 +307,7 @@ class WatchdogSweep:
 
                 # Its scheduled run is the ticker's to deliver, not a
                 # forgotten item: nudging it here doubles the occurrence.
-                if self._ticker_owns(todo):
+                if todo.id in ticker_owned:
                     continue
 
                 updated_at = ensure_aware_utc(todo.updated_at)

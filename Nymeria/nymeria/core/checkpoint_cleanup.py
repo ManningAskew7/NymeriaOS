@@ -1,8 +1,11 @@
 """Shared cleanup helpers for LangGraph checkpoint tables.
 
-LangGraph exposes checkpoint read/write helpers but not a public delete API.
-Nymeria therefore uses raw SQL for whole-thread cleanup and post-compaction
-pruning. Keep that SQL here so each checkpoint backend has one implementation.
+Nymeria uses raw SQL for whole-thread cleanup and post-compaction pruning.
+The savers do have a ``delete_thread`` of their own, but it reports no row
+counts, needs a live saver instance, and nothing in LangGraph prunes a thread
+BEFORE a boundary checkpoint; the delete response, the remaining-rows check
+and the prune all need the SQL. Keep it here so each checkpoint backend has
+one implementation.
 
 The two savers name their tables differently, and the SQLite one has no blob
 table at all (it stores channel values inline in ``checkpoints``):

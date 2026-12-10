@@ -504,13 +504,52 @@ def test_a_fired_todo_nobody_closed_is_nudged_once_its_run_has_ended(
     assert len(executor.calls) == 1
 
 
+def test_a_leftover_schedule_row_is_still_the_tickers_run(tmp_path, monkeypatch):
+    # The index is the truth about what will fire, not the TODO's own
+    # scheduled_for: a row left behind after the TODO's schedule was cleared
+    # (a failed row removal) still fires, so a nudge would double it.
+    _quiet_publishing(monkeypatch)
+    todo = _overdue_todo()
+    db = _schedule_db_with(tmp_path, todo)
+    todo.scheduled_for = None
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"u1": [todo]}),
+        schedule_db=db,
+    )
+
+    sweep.run_cycle(None)
+
+    assert executor.calls == []
+
+
+def test_another_users_schedule_row_does_not_shield_a_todo(tmp_path, monkeypatch):
+    # TODO ids are per-user lists; only the owner's own index rows count.
+    _quiet_publishing(monkeypatch)
+    todo = _overdue_todo()
+    db = _schedule_db_with(tmp_path, todo)  # the row belongs to u1
+    executor = FakeExecutor()
+    sweep = _sweep(
+        tmp_path,
+        executor,
+        todo_manager=FakeTodoManager({"u2": [todo]}),
+        schedule_db=db,
+    )
+
+    sweep.run_cycle(None)
+
+    assert len(executor.calls) == 1
+
+
 def test_a_failed_schedule_lookup_nudges_instead_of_muting_the_watchdog(
     tmp_path, monkeypatch
 ):
     _quiet_publishing(monkeypatch)
 
     class BrokenScheduleDB:
-        def get_entry(self, todo_id):
+        def get_for_user(self, user_id):
             raise RuntimeError("database is locked")
 
     executor = FakeExecutor()
