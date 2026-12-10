@@ -543,6 +543,8 @@ that should also be reachable from a Discord channel, as one conversation.
 
 Chat responses (`/ask` and @mentions) are streamed via SSE rather than waiting for the full response. Users see text appear progressively as the model generates it, with edits every ~1.5 seconds.
 
+While the model is reasoning or calling tools, the channel shows the bot as typing. The indicator is re-sent at most once every 8 seconds per reply (Discord keeps one for about ten), so it can lapse during a single long tool call.
+
 **Tool call display modes:**
 
 - **Hidden (default):** Response text streams into a single progressively-edited message. Tool call boundaries are shown as horizontal rule separators (─────). Toggle with `/show-tools`.

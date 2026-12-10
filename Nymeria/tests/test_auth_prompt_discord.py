@@ -54,7 +54,7 @@ class _Channel:
         self.messages.append(message)
         return message
 
-    async def trigger_typing(self) -> None:
+    async def typing(self) -> None:
         return None
 
     def texts(self) -> list[str]:

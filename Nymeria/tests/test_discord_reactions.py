@@ -323,7 +323,7 @@ class _SinkChannel:
         msg.edit = _edit
         return msg
 
-    async def trigger_typing(self) -> None:
+    async def typing(self) -> None:
         return None
 
 

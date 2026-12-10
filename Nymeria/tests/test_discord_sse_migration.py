@@ -154,7 +154,7 @@ class _FakeChannel:
         self.messages.append(msg)
         return msg
 
-    async def trigger_typing(self) -> None:
+    async def typing(self) -> None:
         self.typing_count += 1
 
 

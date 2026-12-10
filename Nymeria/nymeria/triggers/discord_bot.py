@@ -134,6 +134,35 @@ FALLBACK_PROMPT_VIEW_TIMEOUT_SECONDS = 30 * 60
 FALLBACK_REVERT_VIEW_TIMEOUT_SECONDS = 24 * 60 * 60
 
 
+# Discord shows "<bot> is typing" for about ten seconds per call, so a working
+# turn re-sends it; this is the shortest gap between two sends on one stream.
+# The callbacks that ask for it fire per streamed reasoning or tool-argument
+# chunk, many a second, and an unthrottled send would run into Discord's rate
+# limit, which discord.py waits out INSIDE the call, stalling the stream.
+TYPING_REFRESH_SECONDS = 8.0
+
+
+async def show_typing(handler: Any, what: str = "typing indicator") -> None:
+    """Show the typing indicator for ``handler``'s channel, throttled.
+
+    ``handler`` is one of the stream handlers below (it carries ``_channel``
+    and ``_typing_sent_at``). A refused or failed send is cosmetic and logged
+    quietly; anything else is a programming error and logged LOUDLY, because
+    the quiet handler is what hid a call discord.py removed in 2.0
+    (``trigger_typing``) for the whole life of this bot (#652).
+    """
+    now = time.monotonic()
+    if now - handler._typing_sent_at < TYPING_REFRESH_SECONDS:
+        return
+    handler._typing_sent_at = now
+    try:
+        await handler._channel.typing()
+    except discord.HTTPException:
+        logger.debug("Failed to send %s", what, exc_info=True)
+    except Exception:
+        logger.warning("Could not send %s", what, exc_info=True)
+
+
 async def fetch_channel_context(
     channel: Any,
     limit: int = CONTEXT_MESSAGE_COUNT,
@@ -934,6 +963,7 @@ class NymeriaDiscordBot(_BotBase):
             self._first_sent = False
             self._tool_msgs: Dict[str, discord.Message] = {}
             self._reply_suppressed = False
+            self._typing_sent_at = float("-inf")
 
         async def delete_invoking_message(self) -> bool:
             """Delete the user's message this stream answers.
@@ -1008,10 +1038,7 @@ class NymeriaDiscordBot(_BotBase):
         # -- SSEEventHandler callbacks ----------------------------------------
 
         async def on_thinking(self) -> None:
-            try:
-                await self._channel.trigger_typing()
-            except Exception:
-                logger.debug("Failed to send typing indicator")
+            await show_typing(self)
 
         async def on_response_chunk(self, content: str) -> None:
             if self._reply_suppressed:
@@ -1063,10 +1090,7 @@ class NymeriaDiscordBot(_BotBase):
                     self._tool_msgs[call_id] = tool_msg
                 except Exception as e:
                     logger.warning(f"Failed to send tool call embed: {e}")
-            try:
-                await self._channel.trigger_typing()
-            except Exception:
-                logger.debug("Failed to send typing indicator")
+            await show_typing(self)
 
         async def on_tool_result(
             self,
@@ -1857,6 +1881,7 @@ class NymeriaDiscordBot(_BotBase):
             self._response_seen = False
             self._sent_artifacts: set = set()
             self._reply_suppressed = False
+            self._typing_sent_at = float("-inf")
             # Delivery accounting (#247): content-bearing sends only (text
             # flushes plus the completion error bubble), so the outcome
             # reflects whether the turn's OUTPUT reached the channel.
@@ -1955,10 +1980,7 @@ class NymeriaDiscordBot(_BotBase):
         # -- SSEEventHandler callbacks ----------------------------------------
 
         async def on_thinking(self) -> None:
-            try:
-                await self._channel.trigger_typing()
-            except Exception:
-                logger.debug("Failed to send autonomous typing indicator")
+            await show_typing(self, "autonomous typing indicator")
 
         async def on_response_chunk(self, content: str) -> None:
             self._response_seen = True
@@ -2006,10 +2028,7 @@ class NymeriaDiscordBot(_BotBase):
                 )
                 tool_msg = await self._channel.send(embed=embed)
                 self._tool_msgs[call_id] = tool_msg
-            try:
-                await self._channel.trigger_typing()
-            except Exception:
-                logger.debug("Failed to send autonomous typing indicator")
+            await show_typing(self, "autonomous typing indicator")
 
         async def on_tool_result(
             self,

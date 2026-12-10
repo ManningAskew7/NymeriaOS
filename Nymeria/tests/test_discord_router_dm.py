@@ -63,7 +63,7 @@ class _Channel:
                 return message
         raise RuntimeError("Unknown Message")
 
-    async def trigger_typing(self) -> None:
+    async def typing(self) -> None:
         return None
 
     def history(self, **kwargs: Any) -> Any:
