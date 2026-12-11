@@ -3521,6 +3521,34 @@ def _stop_details_of(source: Any) -> Optional[dict[str, Any]]:
     return dict(raw) if isinstance(raw, dict) and raw else None
 
 
+_CACHE_CREATION_TIER_KEYS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+
+def _cache_creation_tiers_of(message: Any) -> Optional[dict[str, int]]:
+    """The per-lifetime split of what a response wrote to the prompt cache,
+    read off an SDK message's ``usage.cache_creation``; None when the response
+    named no tier or wrote nothing.
+
+    Same shape problem as ``input_transformations_of``: an SDK older than the
+    field keeps it only in ``model_extra``.
+    """
+    usage = getattr(message, "usage", None)
+    raw = getattr(usage, "cache_creation", None)
+    if raw is None:
+        extra = getattr(usage, "model_extra", None)
+        if isinstance(extra, dict):
+            raw = extra.get("cache_creation")
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump()
+    if not isinstance(raw, dict):
+        return None
+    tiers: dict[str, int] = {}
+    for key in _CACHE_CREATION_TIER_KEYS:
+        value = raw.get(key)
+        tiers[key] = value if isinstance(value, int) and value > 0 else 0
+    return tiers if any(tiers.values()) else None
+
+
 def _anthropic_chat_model_class_for_config(
     chat_model_cls: type[Any],
     config: LLMConfig,
@@ -3567,6 +3595,17 @@ def _anthropic_chat_model_class_for_config(
                 # growth baseline, distinct from no report (thinking_binding).
                 if entries is not None and chunk is not None:
                     chunk.response_metadata["input_transformations"] = entries
+                # The cache lifetime a response wrote at (5m or 1h) is named
+                # ONLY here on a stream: the closing message_delta repeats the
+                # totals without the split, and langchain-anthropic takes its
+                # usage from that closing event alone. Unlifted, every streamed
+                # one-hour write is priced as a 5-minute one and the lifetime
+                # the route granted is invisible (``cost_calc`` reads this
+                # key; the non-stream path already gets the split through
+                # ``usage_metadata``).
+                tiers = _cache_creation_tiers_of(getattr(event, "message", None))
+                if tiers is not None and chunk is not None:
+                    chunk.response_metadata["cache_creation"] = tiers
                 # On the opening chunk, so the stream knows the mode before
                 # the first thinking delta of this call arrives.
                 _stamp_thinking_display(self, chunk)

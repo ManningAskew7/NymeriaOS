@@ -317,3 +317,142 @@ async def test_stream_agent_node_stamps_the_call_start():
     started = llm_call_started_at(message)
     assert started is not None
     assert before - 0.001 <= started <= after + 0.001
+
+
+# --- the tier on a STREAMED response ---------------------------------------
+#
+# The wire shapes below were captured from the Claude route on 2026-12-11.
+# A streamed response names the cache tier ONLY in its opening
+# ``message_start`` event; the closing ``message_delta`` repeats the totals
+# without the split, and langchain-anthropic takes its usage from that
+# closing event alone. Every real chat turn streams, so a reader fed only by
+# langchain's usage never sees a tier on the path that matters.
+
+
+def _streamed_message(start_usage: dict, delta_usage: dict) -> AIMessage:
+    """What the agent node ends up with: the real converter over real SDK
+    events, chunks summed the way a stream is."""
+    from anthropic.types import Message, RawMessageDeltaEvent, RawMessageStartEvent
+    from langchain_anthropic import ChatAnthropic
+
+    from nymeria.vendor.react_agent.config import LLMConfig
+    from nymeria.vendor.react_agent.providers import (
+        _anthropic_chat_model_class_for_config,
+    )
+
+    config = LLMConfig(
+        provider="anthropic", model="claude-x", base_url="http://cli-proxy-api:8317"
+    )
+    model = _anthropic_chat_model_class_for_config(ChatAnthropic, config)(
+        model="claude-x", api_key="sk-test", anthropic_api_url="http://cli-proxy-api:8317"
+    )
+    start = RawMessageStartEvent(
+        type="message_start",
+        message=Message.model_validate(
+            {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-x",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": start_usage,
+            }
+        ),
+    )
+    delta = RawMessageDeltaEvent.model_validate(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": delta_usage,
+        }
+    )
+    total = None
+    for event in (start, delta):
+        chunk, _ = model._make_message_chunk_from_anthropic_event(
+            event, stream_usage=True, coerce_content_to_string=False
+        )
+        total = chunk if total is None else total + chunk
+    assert isinstance(total, AIMessageChunk)
+    return AIMessage(
+        content="ok",
+        usage_metadata=total.usage_metadata,
+        response_metadata=dict(total.response_metadata),
+    )
+
+
+_WIRE_1H_START = {
+    "input_tokens": 3,
+    "cache_creation_input_tokens": 15795,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+        "ephemeral_5m_input_tokens": 0,
+        "ephemeral_1h_input_tokens": 15795,
+    },
+    "output_tokens": 1,
+}
+_WIRE_1H_DELTA = {
+    "input_tokens": 3,
+    "cache_creation_input_tokens": 15795,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 4,
+}
+
+
+def test_a_streamed_one_hour_write_keeps_its_tier():
+    msg = _streamed_message(_WIRE_1H_START, _WIRE_1H_DELTA)
+    assert cost_calc.cache_write_tier_split(msg) == (0, 15795)
+    usage = cost_calc.parse_usage_from_message(msg, "anthropic")
+    assert (usage.cache_write_5m_tokens, usage.cache_write_1h_tokens) == (0, 15795)
+    # The totals still come from the closing event, unchanged.
+    assert (usage.prompt_tokens, usage.completion_tokens) == (15798, 4)
+
+
+def test_a_streamed_five_minute_write_keeps_its_tier():
+    start = dict(
+        _WIRE_1H_START,
+        cache_creation={
+            "ephemeral_5m_input_tokens": 15795,
+            "ephemeral_1h_input_tokens": 0,
+        },
+    )
+    msg = _streamed_message(start, _WIRE_1H_DELTA)
+    assert cost_calc.cache_write_tier_split(msg) == (15795, 0)
+    usage = cost_calc.parse_usage_from_message(msg, "anthropic")
+    assert (usage.cache_write_5m_tokens, usage.cache_write_1h_tokens) == (15795, 0)
+
+
+def test_a_streamed_turn_yields_a_cache_clock():
+    # End to end for the experimental mode: stream -> stamp -> fold.
+    msg = _streamed_message(_WIRE_1H_START, _WIRE_1H_DELTA)
+    msg.response_metadata[LLM_CALL_STARTED_AT_KEY] = 1_000.0
+    clock = derive_cache_clock([HumanMessage(content="hi"), msg])
+    assert clock == CacheClock(anchor=1_000.0, ttl_seconds=3600)
+
+
+def test_a_streamed_response_that_names_no_tier_proves_none():
+    # A provider (or proxy) that reports the write without the split.
+    start = {k: v for k, v in _WIRE_1H_START.items() if k != "cache_creation"}
+    msg = _streamed_message(start, _WIRE_1H_DELTA)
+    assert "cache_creation" not in msg.response_metadata
+    assert cost_calc.cache_write_tier_split(msg) is None
+    usage = cost_calc.parse_usage_from_message(msg, "anthropic")
+    # Unsplit writes stay in the 5m pricing bucket, as before.
+    assert (usage.cache_write_5m_tokens, usage.cache_write_1h_tokens) == (15795, 0)
+
+
+def test_a_streamed_pure_read_carries_no_write_tier():
+    start = dict(
+        _WIRE_1H_START,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=15795,
+        cache_creation={"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+    )
+    delta = dict(_WIRE_1H_DELTA, cache_creation_input_tokens=0, cache_read_input_tokens=15795)
+    msg = _streamed_message(start, delta)
+    assert "cache_creation" not in msg.response_metadata
+    usage = cost_calc.parse_usage_from_message(msg, "anthropic")
+    assert (usage.cached_tokens, usage.cache_write_5m_tokens, usage.cache_write_1h_tokens) == (
+        15795, 0, 0,
+    )

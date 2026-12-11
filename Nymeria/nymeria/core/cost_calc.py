@@ -159,6 +159,15 @@ def parse_usage_from_message(msg: AIMessage, provider: str) -> NormalizedUsage:
     # CLIProxy Claude route 2026-12-11.
     details_5m = _int(_get(input_details, "ephemeral_5m_input_tokens"))
     details_1h = _int(_get(input_details, "ephemeral_1h_input_tokens"))
+    if not details_5m and not details_1h:
+        # A STREAMED Anthropic message: langchain-anthropic builds its usage
+        # from the closing ``message_delta``, which carries no split, so the
+        # chat model lifts the split off ``message_start`` into
+        # ``response_metadata["cache_creation"]``
+        # (``providers._cache_creation_tiers_of``).
+        lifted = _get(response_metadata, "cache_creation")
+        details_5m = _int(_get(lifted, "ephemeral_5m_input_tokens"))
+        details_1h = _int(_get(lifted, "ephemeral_1h_input_tokens"))
     if details_5m or details_1h:
         cache_write_5m = details_5m
         cache_write_1h = details_1h
@@ -240,13 +249,16 @@ def cache_write_tier_split(msg: AIMessage) -> Optional[Tuple[int, int]]:
     does not say which lifetime the route granted. This reads only the
     explicit split, for callers that need the tier as a fact
     (``core/prompt_cache_clock.py``): langchain's ``input_token_details`` copy
-    first, then the raw Anthropic ``usage.cache_creation`` object.
+    first (non-stream), then the split the chat model lifts off a stream's
+    ``message_start`` (``response_metadata["cache_creation"]``), then the raw
+    Anthropic ``usage.cache_creation`` object.
     """
     usage_metadata = getattr(msg, "usage_metadata", None) or {}
     response_metadata = getattr(msg, "response_metadata", None) or {}
     raw_usage = response_metadata.get("usage") if isinstance(response_metadata, dict) else None
     for holder in (
         _get(usage_metadata, "input_token_details"),
+        _get(response_metadata, "cache_creation"),
         _get(raw_usage, "cache_creation"),
     ):
         if not isinstance(holder, dict):
