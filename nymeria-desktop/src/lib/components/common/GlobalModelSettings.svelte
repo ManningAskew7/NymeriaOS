@@ -28,6 +28,7 @@
     supportedEffortSet,
     type ThinkingDisplayMode,
   } from '$lib/utils/reasoningEffort';
+  import { IDLE_COMPACT_CACHE_AWARE_HELP } from '$lib/utils/idleCompaction';
   import { showsOllamaNumCtx, type ModelSection } from '$lib/utils/settingsLayout';
   import Icon from './Icon.svelte';
   import ModelMetaHint from './ModelMetaHint.svelte';
@@ -75,9 +76,12 @@
     compactThreshold: number;
     compactThresholdTokens: number | null;
     slidingWindowCycles: number;
-    compactProactiveEnabled: boolean;
-    compactProactiveIdleSeconds: number;
-    compactProactiveMinPct: number;
+    idleCompactEnabled: boolean;
+    idleCompactAfterSeconds: number | null;
+    idleCompactMinMode: 'tokens' | 'percentage';
+    idleCompactMinTokens: number | null;
+    idleCompactMinPct: number;
+    idleCompactCacheAware: boolean;
     // Other models page
     llmFallbackModels: string;
     llmFallbackHoldSeconds: number;
@@ -119,9 +123,12 @@
     compactThreshold = $bindable(),
     compactThresholdTokens = $bindable(),
     slidingWindowCycles = $bindable(),
-    compactProactiveEnabled = $bindable(),
-    compactProactiveIdleSeconds = $bindable(),
-    compactProactiveMinPct = $bindable(),
+    idleCompactEnabled = $bindable(),
+    idleCompactAfterSeconds = $bindable(),
+    idleCompactMinMode = $bindable(),
+    idleCompactMinTokens = $bindable(),
+    idleCompactMinPct = $bindable(),
+    idleCompactCacheAware = $bindable(),
     llmFallbackModels = $bindable(),
     llmFallbackHoldSeconds = $bindable(),
     llmFallbackSwitchMode = $bindable(),
@@ -554,41 +561,78 @@
 
   {#if contextManagement === 'auto_compact'}
     <SettingsSection
-      title="Proactive compaction"
-      description="Compact idle threads in the background while the provider's prompt cache is still warm. Threads can override this."
+      title="Idle compaction"
+      description="Summarize a thread in the background once it sits idle, while the provider's prompt cache is still warm, so the next message does not pay full uncached price for the whole context. Threads can override this."
     >
       <ToggleField
-        id="compact-proactive-enabled"
-        label="Proactive idle compaction"
-        bind:checked={compactProactiveEnabled}
-        hint="Compact a thread once it sits idle near the compaction trigger."
+        id="idle-compact-enabled"
+        label="Compact when idle"
+        bind:checked={idleCompactEnabled}
+        hint="Compact a thread once it sits idle at or above the size floor."
       />
 
-      {#if compactProactiveEnabled}
+      {#if idleCompactEnabled}
         <SettingsField
           label="Idle delay (seconds)"
-          for="compact-proactive-idle"
-          hint="How long a thread must sit idle after a turn before it is compacted (30 to 3600)."
+          for="idle-compact-after"
+          hint="Seconds since the last turn ended before the thread is compacted (30 to 3600)."
         >
           <input
-            id="compact-proactive-idle"
+            id="idle-compact-after"
             type="number"
             min="30"
             max="3600"
             step="10"
-            bind:value={compactProactiveIdleSeconds}
+            bind:value={idleCompactAfterSeconds}
           />
         </SettingsField>
 
-        <SliderField
-          id="compact-proactive-pct"
-          label="Occupancy floor"
-          bind:value={compactProactiveMinPct}
-          min={10}
-          max={100}
-          step={5}
-          format={(v) => `${v}%`}
-          hint="Only compact once context usage reaches this share of the compaction trigger."
+        <SettingsField
+          label="Size floor"
+          for="idle-compact-min-mode"
+          hint={idleCompactMinMode === 'percentage'
+            ? 'Compacts only when the context has reached a share of the compaction trigger.'
+            : 'Compacts only when the context holds at least a fixed number of tokens.'}
+        >
+          <select id="idle-compact-min-mode" bind:value={idleCompactMinMode}>
+            <option value="percentage">Percentage of compaction trigger</option>
+            <option value="tokens">Absolute token count</option>
+          </select>
+        </SettingsField>
+
+        {#if idleCompactMinMode === 'percentage'}
+          <SliderField
+            id="idle-compact-min-pct"
+            label="Percentage floor"
+            bind:value={idleCompactMinPct}
+            min={10}
+            max={100}
+            step={5}
+            format={(v) => `${v}%`}
+            hint="Share of the compaction trigger the context must reach."
+          />
+        {:else}
+          <SettingsField
+            label="Token floor"
+            for="idle-compact-min-tokens"
+            hint="Context size in tokens (1,000 to 2,000,000), capped at the compaction trigger."
+          >
+            <input
+              id="idle-compact-min-tokens"
+              type="number"
+              min="1000"
+              max="2000000"
+              step="1000"
+              bind:value={idleCompactMinTokens}
+            />
+          </SettingsField>
+        {/if}
+
+        <ToggleField
+          id="idle-compact-cache-aware"
+          label="Cache-aware timing (experimental)"
+          bind:checked={idleCompactCacheAware}
+          hint={IDLE_COMPACT_CACHE_AWARE_HELP}
         />
       {/if}
     </SettingsSection>

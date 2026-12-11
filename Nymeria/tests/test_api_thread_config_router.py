@@ -480,6 +480,61 @@ def test_thread_config_image_window_size_round_trip(
     assert cleared.image_window_size is None
 
 
+def test_thread_config_idle_compaction_overrides_round_trip(
+    tmp_path: Path,
+    api_client_builder,
+):
+    client, agent, token = _client(tmp_path, api_client_builder)
+    headers = api_client_builder.auth(token)
+    thread_id = "idle-compact-thread"
+    agent.accounts_repo.claim_thread(thread_id, "owner")
+    fields = {
+        "idle_compact_enabled": True,
+        "idle_compact_after_seconds": 600,
+        "idle_compact_min_mode": "percentage",
+        "idle_compact_min_tokens": 150_000,
+        "idle_compact_min_pct": 60,
+        "idle_compact_cache_aware": True,
+    }
+
+    set_resp = client.patch(
+        f"/threads/{thread_id}/config", headers=headers, json={"llm_config": fields}
+    )
+    assert set_resp.status_code == 200, set_resp.text
+    returned = set_resp.json()["llm_config"]
+    assert {key: returned[key] for key in fields} == fields
+    saved = agent.thread_config_manager.get_config(thread_id)
+    assert saved is not None and saved.llm_config is not None
+    assert {key: getattr(saved.llm_config, key) for key in fields} == fields
+
+    # An explicit False is an override, not "inherit": it must survive.
+    off = client.patch(
+        f"/threads/{thread_id}/config",
+        headers=headers,
+        json={"llm_config": {"idle_compact_enabled": False}},
+    )
+    assert off.status_code == 200
+    saved = agent.thread_config_manager.get_config(thread_id)
+    assert saved is not None and saved.llm_config is not None
+    assert saved.llm_config.idle_compact_enabled is False
+    assert saved.llm_config.idle_compact_cache_aware is True  # untouched
+
+    for bad in (
+        {"idle_compact_after_seconds": 29},
+        {"idle_compact_after_seconds": 3601},
+        {"idle_compact_min_mode": "ratio"},
+        {"idle_compact_min_tokens": 999},
+        {"idle_compact_min_pct": 101},
+    ):
+        refused = client.patch(
+            f"/threads/{thread_id}/config", headers=headers, json={"llm_config": bad}
+        )
+        assert refused.status_code == 422, (bad, refused.text)
+    saved = agent.thread_config_manager.get_config(thread_id)
+    assert saved is not None and saved.llm_config is not None
+    assert saved.llm_config.idle_compact_after_seconds == 600
+
+
 def test_thread_config_sequential_tool_execution_round_trip(
     tmp_path: Path,
     api_client_builder,

@@ -60,10 +60,13 @@ class ThreadLLMConfig(BaseModel):
     compact_threshold_mode: Optional[Literal["percentage", "tokens"]] = None
     compact_threshold: Optional[float] = Field(default=None, ge=0.05, le=0.95)
     compact_threshold_tokens: Optional[int] = Field(default=None, ge=1_000, le=2_000_000)
-    # Proactive idle compaction overrides (None inherits the global default).
-    compact_proactive_enabled: Optional[bool] = None
-    compact_proactive_idle_seconds: Optional[int] = Field(default=None, ge=30, le=3600)
-    compact_proactive_min_pct: Optional[int] = Field(default=None, ge=10, le=100)
+    # Idle compaction overrides (None inherits the global default).
+    idle_compact_enabled: Optional[bool] = None
+    idle_compact_after_seconds: Optional[int] = Field(default=None, ge=30, le=3600)
+    idle_compact_min_mode: Optional[Literal["tokens", "percentage"]] = None
+    idle_compact_min_tokens: Optional[int] = Field(default=None, ge=1_000, le=2_000_000)
+    idle_compact_min_pct: Optional[int] = Field(default=None, ge=10, le=100)
+    idle_compact_cache_aware: Optional[bool] = None
     # Consent policy for automatic model fallback. None inherits the global
     # llm_fallback_switch_mode; "auto" swaps silently, "ask" prompts on a
     # consent-capable interactive turn (see agent_llm_config / fallback gate).

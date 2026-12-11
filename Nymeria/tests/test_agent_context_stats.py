@@ -211,6 +211,22 @@ def test_record_turn_usage_records_summed_turn_and_occupancy():
     assert agent._record_cost_calls == [("t1", "u1", 0.0021, False)]
 
 
+def test_record_turn_usage_hands_the_messages_to_the_cache_clock():
+    # Idle compaction derives the thread's prompt-cache window from the same
+    # message list the turn's usage is recorded from, and keeps the route
+    # (the config the turn ran on) with it.
+    agent = _fake_record_agent(context_tokens=(90, 45), turn=(120, 45, None, True))
+    noted: list[tuple] = []
+    agent._compaction = SimpleNamespace(
+        note_cache_clock=lambda tid, msgs, cfg: noted.append((tid, msgs, cfg.model))
+    )
+    messages = ["m1", "m2"]
+
+    record_turn_usage(cast(Any, agent), "t1", "u1", messages)
+
+    assert noted == [("t1", messages, "gpt-4o")]
+
+
 def test_record_turn_usage_empty_extraction_still_updates_tracker():
     """An empty turn records turn_recorded=False (via zero sums) and keeps
     the previous occupancy (context_tokens=None), rather than skipping the

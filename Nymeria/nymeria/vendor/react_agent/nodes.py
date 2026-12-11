@@ -2737,6 +2737,28 @@ def _thread_id_from_config(config: Any) -> Optional[str]:
         return None
 
 
+def _stamp_llm_call_started(response: Any, started_at_wall: float) -> None:
+    """Record when this model call started, on the message it produced.
+
+    A provider's prompt-cache entry lives for a fixed time from the START of
+    the request that wrote or read it, so the start of a thread's last call
+    is what idle compaction times itself against
+    (``core/prompt_cache_clock.py``). The stamp rides ``response_metadata``,
+    which is checkpointed with the message and never sent back to a provider,
+    so it survives a restart and cannot disturb the cached prefix. Wall
+    clock, not monotonic, for the same reason: it has to mean something to a
+    later process. Never breaks a turn.
+    """
+    try:
+        from ...core.prompt_cache_clock import LLM_CALL_STARTED_AT_KEY
+
+        metadata = getattr(response, "response_metadata", None)
+        if isinstance(metadata, dict):
+            metadata[LLM_CALL_STARTED_AT_KEY] = round(float(started_at_wall), 3)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _accumulate_llm_seconds(config: Any, seconds: float) -> None:
     """Add one model call's wall-clock duration to the turn's accumulator.
 
@@ -3202,6 +3224,9 @@ def create_agent_node(
         # accumulated duration includes backoff sleeps; acceptable for the
         # sync path, which the live tokens/s display does not ride.
         call_started_at = time.monotonic()
+        # Earliest start across retries: the conservative anchor for the
+        # prompt-cache clock (an earlier anchor only compacts sooner).
+        call_started_wall = time.time()
         image_strip_attempted = False
         thinking_recovery_attempts = 0
         refusal_swap_attempted = False
@@ -3347,6 +3372,7 @@ def create_agent_node(
                         continue
                 raise
         _accumulate_llm_seconds(config, time.monotonic() - call_started_at)
+        _stamp_llm_call_started(response, call_started_wall)
         return _result_with_fallback_notes(
             _finish_response(
                 response,
@@ -3371,6 +3397,9 @@ def create_agent_node(
         messages_with_system = _prepare_messages(state, config)
         merged_chunk = None
         stream_started_at = time.monotonic()
+        # Reset per attempt beside attempt_started_at; bound here so the
+        # stamp below always has a value.
+        attempt_started_wall = time.time()
         first_chunk_ms: Optional[int] = None
         stream_chunks = 0
         text_chunks = 0
@@ -3413,6 +3442,7 @@ def create_agent_node(
                 # log), it resets on every retry/fallback attempt so backoff
                 # sleeps never count as generation time.
                 attempt_started_at = time.monotonic()
+                attempt_started_wall = time.time()
                 # Streaming is exempt from the SDK's non-streaming guard, so the
                 # user-facing path opts back up to the model's true ceiling that
                 # the shared instance had to clamp for its non-streaming callers.
@@ -3722,6 +3752,7 @@ def create_agent_node(
             first_chunk_ms if first_chunk_ms is not None else "none",
             int((time.monotonic() - stream_started_at) * 1000),
         )
+        _stamp_llm_call_started(response, attempt_started_wall)
         return _result_with_fallback_notes(
             _finish_response(
                 response,

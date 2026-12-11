@@ -85,9 +85,12 @@ class FakeSettings:
     compact_threshold_mode: str = "percentage"
     compact_threshold_tokens: int = 100_000
     compact_keep_messages: int = 4
-    compact_proactive_enabled: bool = False
-    compact_proactive_idle_seconds: int = 210
-    compact_proactive_min_pct: int = 85
+    idle_compact_enabled: bool = False
+    idle_compact_after_seconds: int = 210
+    idle_compact_min_mode: str = "tokens"
+    idle_compact_min_tokens: int = 100_000
+    idle_compact_min_pct: int = 85
+    idle_compact_cache_aware: bool = False
     sliding_window_cycles: int = 20
     tool_output_max_chars: int = 100000
     tool_timeout: int = 300
@@ -303,6 +306,28 @@ class FakeSettingsProvider:
                 "COMPACT_THRESHOLD_TOKENS",
                 self.settings.compact_threshold_tokens,
             ),
+            idle_compact_enabled=os.environ.get(
+                "IDLE_COMPACT_ENABLED", str(self.settings.idle_compact_enabled)
+            ).lower()
+            == "true",
+            idle_compact_after_seconds=env_int(
+                "IDLE_COMPACT_AFTER_SECONDS",
+                self.settings.idle_compact_after_seconds,
+            ),
+            idle_compact_min_mode=os.environ.get(
+                "IDLE_COMPACT_MIN_MODE", self.settings.idle_compact_min_mode
+            ),
+            idle_compact_min_tokens=env_int(
+                "IDLE_COMPACT_MIN_TOKENS", self.settings.idle_compact_min_tokens
+            ),
+            idle_compact_min_pct=env_int(
+                "IDLE_COMPACT_MIN_PCT", self.settings.idle_compact_min_pct
+            ),
+            idle_compact_cache_aware=os.environ.get(
+                "IDLE_COMPACT_CACHE_AWARE",
+                str(self.settings.idle_compact_cache_aware),
+            ).lower()
+            == "true",
             llm_fallback_reclaim_interval_seconds=env_int(
                 "LLM_FALLBACK_RECLAIM_INTERVAL_SECONDS",
                 self.settings.llm_fallback_reclaim_interval_seconds,
@@ -2230,6 +2255,144 @@ def test_real_settings_reclaim_interval_default_bounds_and_env(monkeypatch):
     monkeypatch.setenv("LLM_FALLBACK_RECLAIM_INTERVAL_SECONDS", "0")
     assert Settings().llm_fallback_reclaim_interval_seconds == 0
     monkeypatch.setenv("LLM_FALLBACK_RECLAIM_INTERVAL_SECONDS", "86401")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+_IDLE_COMPACT_PATCH = {
+    "idle_compact_enabled": True,
+    "idle_compact_after_seconds": 900,
+    "idle_compact_min_mode": "percentage",
+    "idle_compact_min_tokens": 150_000,
+    "idle_compact_min_pct": 60,
+    "idle_compact_cache_aware": True,
+}
+
+
+def test_patch_settings_idle_compaction_round_trips_without_a_rebuild(
+    tmp_path: Path, monkeypatch
+):
+    # Read by the sweep per candidate, never baked into a graph: no rebuild.
+    (tmp_path / ".env").write_text("LLM_MODEL=m\n", encoding="utf-8")
+    client, agent, token, _provider = _client(monkeypatch, tmp_path)
+
+    before = client.get("/settings", headers=_auth(token)).json()
+    assert {key: before[key] for key in _IDLE_COMPACT_PATCH} == {
+        "idle_compact_enabled": False,
+        "idle_compact_after_seconds": 210,
+        "idle_compact_min_mode": "tokens",
+        "idle_compact_min_tokens": 100_000,
+        "idle_compact_min_pct": 85,
+        "idle_compact_cache_aware": False,
+    }
+
+    response = client.patch(
+        "/settings", headers=_auth(token), json=_IDLE_COMPACT_PATCH
+    )
+
+    assert response.status_code == 200
+    assert sorted(response.json()["updated"]) == sorted(_IDLE_COMPACT_PATCH)
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    for line in (
+        "IDLE_COMPACT_ENABLED=true",
+        "IDLE_COMPACT_AFTER_SECONDS=900",
+        "IDLE_COMPACT_MIN_MODE=percentage",
+        "IDLE_COMPACT_MIN_TOKENS=150000",
+        "IDLE_COMPACT_MIN_PCT=60",
+        "IDLE_COMPACT_CACHE_AWARE=true",
+    ):
+        assert line in env_text
+    after = client.get("/settings", headers=_auth(token)).json()
+    assert {key: after[key] for key in _IDLE_COMPACT_PATCH} == _IDLE_COMPACT_PATCH
+    assert agent.settings.idle_compact_cache_aware is True
+    assert agent.graph_rebuilds == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"idle_compact_after_seconds": 29},
+        {"idle_compact_after_seconds": 3601},
+        {"idle_compact_min_mode": "ratio"},
+        {"idle_compact_min_tokens": 999},
+        {"idle_compact_min_tokens": 2_000_001},
+        {"idle_compact_min_pct": 9},
+        {"idle_compact_min_pct": 101},
+    ],
+)
+def test_patch_settings_rejects_out_of_range_idle_compaction(
+    tmp_path: Path, monkeypatch, bad: dict
+):
+    (tmp_path / ".env").write_text("LLM_MODEL=m\n", encoding="utf-8")
+    client, _agent, token, provider = _client(monkeypatch, tmp_path)
+
+    response = client.patch("/settings", headers=_auth(token), json=bad)
+
+    assert response.status_code == 422
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "LLM_MODEL=m\n"
+    assert provider.cache_clear_count == 0
+
+
+def test_patch_settings_from_an_older_client_drops_the_proactive_names(
+    tmp_path: Path, monkeypatch
+):
+    """Released desktop builds and the previous web bundle send the three
+    `compact_proactive_*` keys on every model-tab save. They were renamed
+    (2026-12-11), not aliased: the keys are dropped so that client's save
+    still applies, and its values never reach the renamed settings."""
+    (tmp_path / ".env").write_text("LLM_MODEL=old-model\n", encoding="utf-8")
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path)
+
+    response = client.patch(
+        "/settings",
+        headers=_auth(token),
+        json={
+            "llm_model": "new-model",
+            "compact_proactive_enabled": True,
+            "compact_proactive_idle_seconds": 45,
+            "compact_proactive_min_pct": 20,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == ["llm_model"]
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "LLM_MODEL=new-model" in env_text
+    assert "COMPACT_PROACTIVE" not in env_text
+    assert "IDLE_COMPACT" not in env_text
+    after = client.get("/settings", headers=_auth(token)).json()
+    assert after["idle_compact_enabled"] is False
+    assert after["idle_compact_after_seconds"] == 210
+    assert after["idle_compact_min_pct"] == 85
+
+
+def test_real_settings_idle_compaction_defaults_bounds_and_env(monkeypatch):
+    from pydantic import ValidationError
+
+    from nymeria.config.settings import Settings
+
+    for name in (
+        "IDLE_COMPACT_ENABLED", "IDLE_COMPACT_AFTER_SECONDS", "IDLE_COMPACT_MIN_MODE",
+        "IDLE_COMPACT_MIN_TOKENS", "IDLE_COMPACT_MIN_PCT", "IDLE_COMPACT_CACHE_AWARE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings()
+    assert settings.idle_compact_enabled is False  # opt-in
+    assert settings.idle_compact_after_seconds == 210
+    assert settings.idle_compact_min_mode == "tokens"
+    assert settings.idle_compact_min_tokens == 100_000
+    assert settings.idle_compact_min_pct == 85
+    assert settings.idle_compact_cache_aware is False  # experimental, opt-in
+
+    monkeypatch.setenv("IDLE_COMPACT_ENABLED", "true")
+    monkeypatch.setenv("IDLE_COMPACT_MIN_MODE", "percentage")
+    monkeypatch.setenv("IDLE_COMPACT_CACHE_AWARE", "true")
+    settings = Settings()
+    assert settings.idle_compact_enabled is True
+    assert settings.idle_compact_min_mode == "percentage"
+    assert settings.idle_compact_cache_aware is True
+
+    monkeypatch.setenv("IDLE_COMPACT_AFTER_SECONDS", "3601")
     with pytest.raises(ValidationError):
         Settings()
 

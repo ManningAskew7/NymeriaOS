@@ -236,6 +236,12 @@ def record_turn_usage(
         context_model=getattr(llm_config_for_cost, "model", None),
     )
     host._record_turn_cost(thread_id, user_id, cost_usd, cost_unavailable)
+    # Idle compaction times itself off the prompt-cache window this turn's
+    # calls proved; derive it here, where the turn's messages are in hand
+    # (never raises; getattr because hand-built hosts may lack the manager).
+    compaction = getattr(host, "_compaction", None)
+    if compaction is not None:
+        compaction.note_cache_clock(thread_id, messages, llm_config_for_cost)
     return turn_input, turn_output, recorded
 
 

@@ -11,7 +11,7 @@
 //   Model        : Model (provider, route, model), Reasoning (effort, then
 //                  Thinking display where the model supports it), Context
 //                  window, Connection
-//   Context      : Output limit, Compaction, Proactive compaction,
+//   Context      : Output limit, Compaction, Idle compaction,
 //                  Images (thread only)
 //   Other models : Fallback chain (global only), Model-switch consent,
 //                  Background model (global only)
@@ -94,9 +94,12 @@ export const GLOBAL_MODEL_FIELDS = {
     'compactThreshold',
     'compactThresholdTokens',
     'slidingWindowCycles',
-    'compactProactiveEnabled',
-    'compactProactiveIdleSeconds',
-    'compactProactiveMinPct',
+    'idleCompactEnabled',
+    'idleCompactAfterSeconds',
+    'idleCompactMinMode',
+    'idleCompactMinTokens',
+    'idleCompactMinPct',
+    'idleCompactCacheAware',
   ],
   fallback: [
     'llmFallbackModels',
@@ -156,9 +159,12 @@ export const GLOBAL_SETTINGS_WIRE_KEYS = {
   compactThreshold: 'compact_threshold',
   compactThresholdTokens: 'compact_threshold_tokens',
   slidingWindowCycles: 'sliding_window_cycles',
-  compactProactiveEnabled: 'compact_proactive_enabled',
-  compactProactiveIdleSeconds: 'compact_proactive_idle_seconds',
-  compactProactiveMinPct: 'compact_proactive_min_pct',
+  idleCompactEnabled: 'idle_compact_enabled',
+  idleCompactAfterSeconds: 'idle_compact_after_seconds',
+  idleCompactMinMode: 'idle_compact_min_mode',
+  idleCompactMinTokens: 'idle_compact_min_tokens',
+  idleCompactMinPct: 'idle_compact_min_pct',
+  idleCompactCacheAware: 'idle_compact_cache_aware',
   llmFallbackModels: 'llm_fallback_models',
   llmFallbackHoldSeconds: 'llm_fallback_hold_seconds',
   llmFallbackSwitchMode: 'llm_fallback_switch_mode',

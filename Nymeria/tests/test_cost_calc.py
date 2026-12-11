@@ -89,6 +89,62 @@ class TestParseUsage:
         assert usage.cache_write_5m_tokens == 200
         assert usage.cache_write_1h_tokens == 400
 
+    def test_anthropic_ttl_split_from_langchain_details(self):
+        # langchain-anthropic copies the per-TTL write split into
+        # input_token_details and zeroes the generic cache_creation key, and
+        # a streamed message carries no raw nested split. Shape measured on
+        # the CLIProxy Claude route 2026-12-11 (a 1-hour write).
+        details = {
+            "cache_read": 0,
+            "cache_creation": 0,
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 15784,
+        }
+        usage_metadata = {
+            "input_tokens": 15787,
+            "output_tokens": 4,
+            "total_tokens": 15791,
+            "input_token_details": details,
+        }
+        usage = cost_calc.parse_usage_from_message(
+            _ai(usage_metadata=usage_metadata), "anthropic"
+        )
+        assert usage.cache_write_1h_tokens == 15784
+        assert usage.cache_write_5m_tokens == 0
+
+        # A raw total with no nested split must not refile the write as 5m.
+        with_raw_total = _ai(
+            usage_metadata=usage_metadata,
+            response_metadata={
+                "usage": {
+                    "cache_creation_input_tokens": 15784,
+                    "cache_read_input_tokens": 0,
+                }
+            },
+        )
+        usage = cost_calc.parse_usage_from_message(with_raw_total, "anthropic")
+        assert usage.cache_write_1h_tokens == 15784
+        assert usage.cache_write_5m_tokens == 0
+
+    def test_anthropic_mixed_ttl_split_from_langchain_details(self):
+        msg = _ai(
+            usage_metadata={
+                "input_tokens": 1000,
+                "output_tokens": 10,
+                "total_tokens": 1010,
+                "input_token_details": {
+                    "cache_read": 300,
+                    "cache_creation": 0,
+                    "ephemeral_5m_input_tokens": 200,
+                    "ephemeral_1h_input_tokens": 400,
+                },
+            }
+        )
+        usage = cost_calc.parse_usage_from_message(msg, "anthropic")
+        assert usage.cached_tokens == 300
+        assert usage.cache_write_5m_tokens == 200
+        assert usage.cache_write_1h_tokens == 400
+
     def test_openai_cache_and_reasoning(self):
         msg = _ai(
             usage_metadata={

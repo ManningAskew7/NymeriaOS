@@ -368,9 +368,13 @@ export interface ThreadLLMConfig {
   compact_threshold_mode?: 'percentage' | 'tokens' | null;
   compact_threshold?: number | null;
   compact_threshold_tokens?: number | null;
-  compact_proactive_enabled?: boolean | null;
-  compact_proactive_idle_seconds?: number | null;
-  compact_proactive_min_pct?: number | null;
+  // Idle compaction (null inherits the global idle_compact_* value).
+  idle_compact_enabled?: boolean | null;
+  idle_compact_after_seconds?: number | null;
+  idle_compact_min_mode?: 'tokens' | 'percentage' | null;
+  idle_compact_min_tokens?: number | null;
+  idle_compact_min_pct?: number | null;
+  idle_compact_cache_aware?: boolean | null;
   // Consent-policy overrides for model switches (null inherits the global
   // llm_fallback_switch_mode / llm_refusal_swap_mode).
   fallback_switch_mode?: 'auto' | 'ask' | null;
@@ -1476,9 +1480,12 @@ export interface ServerSettings {
   compact_threshold_mode: 'percentage' | 'tokens';
   compact_threshold_tokens: number;
   compact_keep_messages: number;
-  compact_proactive_enabled: boolean;
-  compact_proactive_idle_seconds: number;
-  compact_proactive_min_pct: number;
+  idle_compact_enabled: boolean;
+  idle_compact_after_seconds: number;
+  idle_compact_min_mode: 'tokens' | 'percentage';
+  idle_compact_min_tokens: number;
+  idle_compact_min_pct: number;
+  idle_compact_cache_aware: boolean;
   sliding_window_cycles: number;
   tool_output_max_chars: number;
   tool_timeout: number;
@@ -2013,9 +2020,12 @@ export interface ServerSettingsUpdate {
   compact_threshold_mode?: 'percentage' | 'tokens';
   compact_threshold_tokens?: number;
   compact_keep_messages?: number;
-  compact_proactive_enabled?: boolean;
-  compact_proactive_idle_seconds?: number;
-  compact_proactive_min_pct?: number;
+  idle_compact_enabled?: boolean;
+  idle_compact_after_seconds?: number;
+  idle_compact_min_mode?: 'tokens' | 'percentage';
+  idle_compact_min_tokens?: number;
+  idle_compact_min_pct?: number;
+  idle_compact_cache_aware?: boolean;
   sliding_window_cycles?: number;
   tool_output_max_chars?: number;
   tool_timeout?: number;

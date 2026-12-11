@@ -2989,26 +2989,43 @@ class Settings(BaseSettings):
         le=20,
         description="Minimum messages before compaction is allowed (summary replaces all)"
     )
-    # Proactive idle compaction: when a turn ends with occupancy at or above
-    # compact_proactive_min_pct percent of the auto-compact trigger and the
-    # thread stays idle for compact_proactive_idle_seconds, compact in the
-    # post-turn quiet window while the prompt-cache prefix is still warm,
-    # instead of paying full input price at the next turn's pre-flight.
-    compact_proactive_enabled: bool = Field(
+    # Idle compaction: when a turn ends with the context at or above the size
+    # floor and the thread then sits idle, compact it in the background while
+    # the provider's prompt-cache prefix is still warm, so the next prompt
+    # does not re-write the whole context at full uncached price. The floor
+    # is an absolute token count or a percent of the auto-compact trigger
+    # (idle_compact_min_mode). Timing is the fixed idle delay, or, with
+    # idle_compact_cache_aware, shortly before the cache lifetime the
+    # provider reported for the thread's last request runs out.
+    idle_compact_enabled: bool = Field(
         default=False,
-        description="Compact a near-threshold thread during post-turn idle time (opt-in)"
+        description="Compact a large idle thread in the background while its prompt cache is still warm (opt-in)"
     )
-    compact_proactive_idle_seconds: int = Field(
+    idle_compact_after_seconds: int = Field(
         default=210,
         ge=30,
         le=3600,
-        description="Idle seconds after a turn before proactive compaction fires (default sits inside the ~5 min prompt-cache TTL)"
+        description="Idle seconds after a turn before idle compaction fires (default sits inside a 5-minute prompt-cache lifetime)"
     )
-    compact_proactive_min_pct: int = Field(
+    idle_compact_min_mode: Literal["tokens", "percentage"] = Field(
+        default="tokens",
+        description="Whether the idle-compaction size floor is an absolute 'tokens' count or a 'percentage' of the auto-compact trigger"
+    )
+    idle_compact_min_tokens: int = Field(
+        default=100_000,
+        ge=1_000,
+        le=2_000_000,
+        description="Idle-compact only when the context holds at least this many tokens (idle_compact_min_mode='tokens'); never above the auto-compact trigger"
+    )
+    idle_compact_min_pct: int = Field(
         default=85,
         ge=10,
         le=100,
-        description="Proactively compact only when context occupancy is at least this percent of the auto-compact trigger"
+        description="Idle-compact only when the context is at least this percent of the auto-compact trigger (idle_compact_min_mode='percentage')"
+    )
+    idle_compact_cache_aware: bool = Field(
+        default=False,
+        description="EXPERIMENTAL: time idle compaction off the prompt-cache lifetime the provider reported (just before it expires); falls back to idle_compact_after_seconds when no lifetime is reported"
     )
     # Legacy sliding window (renamed for clarity)
     sliding_window_cycles: int = Field(

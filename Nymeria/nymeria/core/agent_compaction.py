@@ -31,6 +31,7 @@ from ..config.model_capabilities import (
 from .checkpoint_cleanup import prune_checkpoints_before
 from .checkpoint_history import aiter_thread_states, config_thread_id, iter_thread_states
 from .embedding_jobs import schedule_embedding_job
+from .prompt_cache_clock import CacheClock, derive_cache_clock
 from .time_utils import utc_now
 
 if TYPE_CHECKING:
@@ -116,9 +117,71 @@ def hook_context_stats(agent: "NymeriaAgent", thread_id: str) -> Dict[str, Optio
 
 
 COMPACTION_TIMEOUT_SECONDS = 900
-# Heartbeat cadence for the proactive idle-compaction sweep (triggers/api.py).
-# Idle thresholds are per-thread settings; this only bounds detection latency.
-PROACTIVE_SWEEP_INTERVAL_SECONDS = 30
+# Heartbeat cadence for the idle-compaction sweep (triggers/api.py). Due
+# times are per-thread; this only bounds detection latency. A 5-minute
+# cache leaves 50 s between due and deadline (240 s to 290 s), so the
+# interval has to stay under that.
+IDLE_COMPACT_SWEEP_INTERVAL_SECONDS = 30
+# A cache-aware compaction is not started this close to the cache lapsing:
+# its summary request would race the expiry it is trying to beat.
+IDLE_COMPACT_EXPIRY_GUARD_SECONDS = 10.0
+# After a restart, only threads whose newest checkpoint is this recent are
+# examined: one hour (the longest cache tier and the longest fixed delay)
+# plus the restore grace below, with a little slack.
+IDLE_COMPACT_REHYDRATE_LOOKBACK_SECONDS = 3900.0
+# After a restart, a fixed-delay candidate is restored only when it came
+# due at most this long ago: nothing is known about its cache, and one that
+# has been due for much longer than a sweep would have left it is stale.
+IDLE_COMPACT_REHYDRATE_GRACE_SECONDS = 120.0
+# Idle summaries allowed to run at once. Each one is a full-context request
+# on the thread's own route, and several threads can come due together
+# (after a restart, every restored candidate that is already due does).
+# The rest wait their turn and re-check their deadline when they get it.
+IDLE_COMPACT_MAX_CONCURRENT = 2
+
+# A thread's model route, as ``fallback_reclaim.route_key`` builds it.
+RouteKey = tuple
+
+
+def _route_key(llm_config: Any) -> Optional[RouteKey]:
+    """The route a prompt cache belongs to, or None when it cannot be read.
+
+    The shared definition, not a local one: provider, model, base URL, a hash
+    of the credential, provider route and API mode. A cache is private to an
+    account, so a key swap is a different route even at the same URL.
+    """
+    if llm_config is None:
+        return None
+    from .fallback_reclaim import route_key
+
+    return route_key(llm_config)
+
+
+@dataclass(frozen=True)
+class IdleCompactConfig:
+    """A thread's effective idle-compaction settings (override over global)."""
+
+    enabled: bool
+    after_seconds: int
+    min_mode: str
+    min_tokens: int
+    min_pct: int
+    cache_aware: bool
+
+
+@dataclass(frozen=True)
+class _IdleCandidate:
+    """A finished turn waiting for the idle-compaction sweep."""
+
+    user_id: str
+    # Wall-clock turn end (or, rebuilt after a restart, the newest
+    # checkpoint's time).
+    ended_at: float
+    # The proven prompt-cache window as of that turn, when there is one.
+    clock: Optional[CacheClock]
+    # The route that window was proven on. A cache belongs to one route:
+    # after a model or provider switch the window describes nothing.
+    route: Optional[RouteKey] = None
 COMPACTING_MESSAGE = "Compacting thread context..."
 # The refusal every user-facing manual-compaction entry gives a processing
 # thread (REST route, in-process command client, the chat-endpoint /compact
@@ -443,13 +506,24 @@ class CompactionManager:
 
     def __init__(self, agent: "NymeriaAgent") -> None:
         self._agent = agent
-        # Proactive idle compaction candidates: thread_id -> (user_id,
-        # monotonic ended_at). Stamped at every turn end, consumed by the
-        # periodic sweep. In-memory only (a restart just loses pending
-        # proactive compactions, which is fine for an opt-in economics
-        # feature); guarded by a lock because turn ends happen both on the
-        # event loop and in worker threads.
-        self._turn_end_stamps: Dict[str, tuple[str, float]] = {}
+        # Idle compaction candidates by thread id. Stamped at every turn
+        # end, consumed by the periodic sweep. In memory; after a restart
+        # ``rehydrate_idle_candidates`` rebuilds the still-open ones from the
+        # checkpoints. Guarded by a lock because turn ends happen both on
+        # the event loop and in worker threads.
+        self._turn_end_stamps: Dict[str, _IdleCandidate] = {}
+        # Prompt-cache windows derived when a turn's usage is recorded,
+        # waiting for that turn's ``note_turn_end`` to consume them.
+        self._cache_clocks: Dict[str, tuple[CacheClock, Optional[RouteKey]]] = {}
+        # Threads compacted since their usage was last recorded: their
+        # context is the retained tail, so the turn that ends next has
+        # nothing worth an idle compaction (see ``note_compacted``).
+        self._compacted_since_usage: set[str] = set()
+        # Concurrency cap for idle summaries, bound to the loop that uses it.
+        self._idle_slots_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._idle_slots_sem: Optional[asyncio.Semaphore] = None
+        # Compactions the sweep started and has not seen finish.
+        self._idle_compact_tasks: set[asyncio.Task] = set()
         self._turn_end_lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -579,14 +653,15 @@ class CompactionManager:
         return max(1, int(model_limit * threshold))
 
     # ------------------------------------------------------------------
-    # Proactive idle compaction (backlog #28 slice B)
+    # Idle compaction (backlog #28 slice B, reworked 2026-12-11)
     # ------------------------------------------------------------------
 
-    def _resolve_proactive_config(self, thread_id: str) -> tuple[bool, int, int]:
-        """Effective (enabled, idle_seconds, min_pct) with per-thread override.
+    def _resolve_idle_compact_config(self, thread_id: str) -> IdleCompactConfig:
+        """Effective idle-compaction settings with per-thread override.
 
         Mirrors ``_resolve_threshold_config``: thread-level
-        ``llm_config.compact_proactive_*`` fields win; ``None`` inherits.
+        ``llm_config.idle_compact_*`` fields win; ``None`` inherits (so an
+        explicit ``False`` on the thread survives a global ``True``).
         """
         agent = self._agent
         tc_llm = None
@@ -595,158 +670,515 @@ class CompactionManager:
             if tc_obj:
                 tc_llm = tc_obj.llm_config
 
-        def pick(attr: str, fallback: Any) -> Any:
+        def pick(attr: str) -> Any:
             value = getattr(tc_llm, attr, None) if tc_llm else None
-            return value if value is not None else fallback
+            return value if value is not None else getattr(agent.settings, attr)
 
-        enabled = pick(
-            "compact_proactive_enabled", agent.settings.compact_proactive_enabled
+        return IdleCompactConfig(
+            enabled=bool(pick("idle_compact_enabled")),
+            after_seconds=int(pick("idle_compact_after_seconds")),
+            min_mode=str(pick("idle_compact_min_mode")),
+            min_tokens=int(pick("idle_compact_min_tokens")),
+            min_pct=int(pick("idle_compact_min_pct")),
+            cache_aware=bool(pick("idle_compact_cache_aware")),
         )
-        idle = pick(
-            "compact_proactive_idle_seconds",
-            agent.settings.compact_proactive_idle_seconds,
-        )
-        pct = pick(
-            "compact_proactive_min_pct", agent.settings.compact_proactive_min_pct
-        )
-        return bool(enabled), int(idle), int(pct)
+
+    def note_cache_clock(
+        self,
+        thread_id: str,
+        messages: List[Any],
+        llm_config: Any = None,
+        *,
+        usage_recorded: bool = True,
+    ) -> None:
+        """Derive the thread's prompt-cache window from a finished turn.
+
+        Called where a turn's usage is recorded, with the thread's full
+        message list and the config the turn ran on (its route is kept with
+        the window). The result waits for ``note_turn_end``, which CONSUMES
+        it: a later turn that ends without recording usage (an abort) then
+        carries no clock and falls back to the fixed delay, where a stale
+        window from the turn before would have compacted it minutes after
+        the user last typed. ``usage_recorded=False`` is a refresh for a
+        driver that made further model calls after its usage record (the
+        sync path's queued-prompt drain): it moves the window to the last
+        call without claiming new usage was recorded. Never raises: this
+        rides turn teardown.
+        """
+        try:
+            if not thread_id:
+                return
+            clock = derive_cache_clock(messages or [])
+            with self._turn_end_lock:
+                if usage_recorded:
+                    # Usage recorded after a compaction describes the
+                    # rebuilt context: an ordinary candidate again.
+                    self._compacted_since_usage.discard(thread_id)
+                if clock is None:
+                    self._cache_clocks.pop(thread_id, None)
+                else:
+                    self._cache_clocks[thread_id] = (clock, _route_key(llm_config))
+        except Exception:  # noqa: BLE001 - teardown must never be disturbed
+            logger.debug("idle-compaction cache clock failed", exc_info=True)
+
+    def refresh_cache_clock(self, thread_id: str, messages: List[Any]) -> None:
+        """Move the waiting cache window to the turn's last model call.
+
+        For a driver that calls the model again AFTER its usage record (the
+        sync path's queued-prompt and continuation drain): the window must
+        describe the last call, not the one the record saw. Unlike
+        ``note_cache_clock`` this claims no new usage record. Never raises.
+        """
+        try:
+            self.note_cache_clock(
+                thread_id,
+                messages,
+                self._agent._get_llm_config_for_thread(thread_id),
+                usage_recorded=False,
+            )
+        except Exception:  # noqa: BLE001 - never disturbs a turn
+            logger.debug("idle-compaction cache clock refresh failed", exc_info=True)
+
+    def note_compacted(self, thread_id: str) -> None:
+        """A compaction just rebuilt this thread: forget what described the old one.
+
+        The cache window belonged to a prefix that no longer exists, and a
+        pending candidate was a reason to compact a context that is now the
+        retained tail. A post-turn auto-compaction runs AFTER the turn's
+        usage (and clock) was recorded and BEFORE its turn-end stamp, so the
+        flag set here also stops that stamp: without it the thread would be
+        summarised a second time, timed off the prefix the first summary
+        replaced. Never raises.
+        """
+        try:
+            with self._turn_end_lock:
+                self._cache_clocks.pop(thread_id, None)
+                self._turn_end_stamps.pop(thread_id, None)
+                self._compacted_since_usage.add(thread_id)
+        except Exception:  # noqa: BLE001 - never disturbs a compaction
+            logger.debug("idle-compaction reset after compaction failed", exc_info=True)
 
     def note_turn_end(self, thread_id: str, user_id: str) -> None:
-        """Stamp a turn end for the proactive idle-compaction sweep.
+        """Stamp a turn end for the idle-compaction sweep.
 
         Called from the turn ``finally`` blocks just before the per-thread
         lock releases (both chat and astream), so it must never raise or
         block: nothing here may interfere with turn teardown. A newer turn's
-        stamp simply replaces an older one.
+        stamp simply replaces an older one. Wall clock, because a candidate
+        rebuilt after a restart has to be comparable with a live one.
         """
         try:
             if not thread_id:
                 return
             with self._turn_end_lock:
-                self._turn_end_stamps[thread_id] = (
-                    user_id or "default",
-                    time.monotonic(),
+                clock, route = self._cache_clocks.pop(thread_id, (None, None))
+                if thread_id in self._compacted_since_usage:
+                    # Compacted after its usage was recorded (or never
+                    # recorded since): the context is the retained tail.
+                    self._compacted_since_usage.discard(thread_id)
+                    self._turn_end_stamps.pop(thread_id, None)
+                    return
+                self._turn_end_stamps[thread_id] = _IdleCandidate(
+                    user_id=user_id or "default",
+                    ended_at=time.time(),
+                    clock=clock,
+                    route=route,
                 )
         except Exception:  # noqa: BLE001 - teardown must never be disturbed
-            logger.debug("proactive-compaction turn-end stamp failed", exc_info=True)
+            logger.debug("idle-compaction turn-end stamp failed", exc_info=True)
 
-    def _clear_stamp(self, thread_id: str, ended_at: float) -> bool:
+    def _clear_stamp(self, thread_id: str, candidate: "_IdleCandidate") -> bool:
         """Drop a candidate stamp iff it is still the one we examined.
 
         Returns False when a newer turn end replaced it meanwhile (that
         newer stamp then rules, restarting the idle clock).
         """
         with self._turn_end_lock:
-            current = self._turn_end_stamps.get(thread_id)
-            if current is not None and current[1] == ended_at:
+            if self._turn_end_stamps.get(thread_id) is candidate:
                 del self._turn_end_stamps[thread_id]
                 return True
         return False
 
-    def _proactive_occupancy_ready(self, thread_id: str, min_pct: int) -> bool:
-        """True when occupancy is known and >= ``min_pct`` percent of the trigger."""
+    def _idle_floor_ready(self, thread_id: str, cfg: IdleCompactConfig) -> bool:
+        """True when occupancy is known and at or above the configured floor.
+
+        ``percentage`` mode is a share of the auto-compact trigger. ``tokens``
+        mode is an absolute count, capped at the trigger: a thread already at
+        the trigger compacts on its next turn anyway, so a floor above it
+        would only make that compaction happen cold.
+        """
         stats = hook_context_stats(self._agent, thread_id)
         tokens = stats.get("context_tokens")
         trigger = stats.get("compact_trigger_tokens")
         if not tokens or not trigger:
             return False
-        return tokens * 100 >= trigger * min_pct
+        if cfg.min_mode == "percentage":
+            return tokens * 100 >= trigger * cfg.min_pct
+        return tokens >= min(cfg.min_tokens, trigger)
 
-    async def run_proactive_sweep(self) -> int:
-        """One proactive idle-compaction pass; returns compactions performed.
+    @staticmethod
+    def _idle_due_window(
+        candidate: "_IdleCandidate", cfg: IdleCompactConfig
+    ) -> tuple[float, Optional[float]]:
+        """``(due_at, deadline)`` for a candidate, wall clock.
+
+        Cache-aware with a proven window: due shortly before the provider
+        drops the cached prefix, and never started once it has (the deadline;
+        a summary that begins after the lapse pays full price for the whole
+        context, which is the cost the feature exists to avoid). Otherwise
+        the fixed delay after the turn end, with no deadline: nothing is
+        known about the cache, so lateness cannot be judged.
+        """
+        clock = candidate.clock if cfg.cache_aware else None
+        if clock is not None:
+            return (
+                clock.compact_due_at,
+                clock.expires_at - IDLE_COMPACT_EXPIRY_GUARD_SECONDS,
+            )
+        return candidate.ended_at + cfg.after_seconds, None
+
+    async def run_idle_compact_sweep(self) -> int:
+        """One idle-compaction pass; returns the compactions it STARTED.
 
         Driven by an API-process heartbeat (both runtime shapes). For every
-        stamped turn end whose idle delay has elapsed: resolve the per-thread
-        enabled/idle/pct config, drop candidates that are disabled, busy, or
-        below the occupancy floor (a later turn end re-stamps them), then take
-        the per-thread lock (non-blocking; a losing race just defers), re-check
-        occupancy under the lock, and run the manual-compact path. The manual
-        shape is deliberate: no auto-resume, the summary rides the retained
-        tail and the user's next message continues naturally. Compaction here
-        happens while the prompt-cache prefix is still warm, which is the
-        entire point (summary input bills mostly at cache-read rates).
+        stamped turn end that has come due: resolve the per-thread config,
+        drop candidates that are disabled or whose cache already lapsed, and
+        hand the rest to ``_idle_compact_one`` as its own task. The pass never
+        waits for a summary: one can run for minutes, and a candidate behind
+        it would miss a window that is only a minute wide on a 5-minute
+        cache. ``wait_idle_compactions`` joins the started tasks.
         """
         agent = self._agent
         if agent.settings.context_management != "auto_compact":
             return 0
-        now = time.monotonic()
+        now = time.time()
         with self._turn_end_lock:
             candidates = list(self._turn_end_stamps.items())
-        compacted = 0
-        for thread_id, (user_id, ended_at) in candidates:
-            # Config resolution and the occupancy probes read thread-config
-            # files, so run them off-loop (the sweep runs on the API loop).
+        started = 0
+        for thread_id, candidate in candidates:
+            # Config resolution reads thread-config files, so run it off-loop
+            # (the sweep runs on the API loop).
             try:
-                enabled, idle_seconds, min_pct = await asyncio.to_thread(
-                    self._resolve_proactive_config, thread_id
+                cfg = await asyncio.to_thread(
+                    self._resolve_idle_compact_config, thread_id
                 )
             except Exception:  # noqa: BLE001 - a broken thread config skips one candidate
                 logger.debug(
-                    "proactive-compaction config resolve failed for %s",
+                    "idle-compaction config resolve failed for %s",
                     thread_id, exc_info=True,
                 )
                 continue
-            if not enabled:
-                self._clear_stamp(thread_id, ended_at)
+            if not cfg.enabled:
+                self._clear_stamp(thread_id, candidate)
                 continue
-            if now - ended_at < idle_seconds:
-                continue  # not idle long enough yet; keep the stamp
+            due_at, deadline = self._idle_due_window(candidate, cfg)
+            if now < due_at:
+                continue  # not due yet; keep the stamp
             # Consume the stamp: every path below either compacts or defers
             # to a later turn end (which re-stamps). A False return means a
             # newer turn ended meanwhile and its stamp rules.
-            if not self._clear_stamp(thread_id, ended_at):
+            if not self._clear_stamp(thread_id, candidate):
                 continue
-            locks = agent._thread_locks
-            if locks.is_thread_busy(thread_id):
-                continue
-            if not await asyncio.to_thread(
-                self._proactive_occupancy_ready, thread_id, min_pct
-            ):
-                continue
-            lock = locks.get_lock(thread_id)
-            if not lock.acquire(blocking=False):
-                continue  # a turn raced in; it re-stamps at its end
-            try:
-                locks.set_lock_info(thread_id, "proactive_compact")
-                # Re-check under the lock: a turn may have compacted or
-                # grown/shrunk occupancy between the probe and the acquire.
-                if not await asyncio.to_thread(
-                    self._proactive_occupancy_ready, thread_id, min_pct
-                ):
-                    continue
+            if deadline is not None and now >= deadline:
                 logger.info(
-                    "Thread %s: proactive idle compaction starting "
-                    "(idle >= %ss, occupancy >= %s%% of trigger)",
-                    thread_id, idle_seconds, min_pct,
+                    "Thread %s: idle compaction skipped, its prompt cache "
+                    "lapsed before the sweep reached it",
+                    thread_id,
                 )
-                result = await asyncio.wait_for(
-                    self.compact_now(thread_id, user_id),
-                    timeout=COMPACTION_TIMEOUT_SECONDS,
+                continue
+            task = asyncio.create_task(
+                self._idle_compact_one(thread_id, candidate, cfg, deadline)
+            )
+            self._idle_compact_tasks.add(task)
+            task.add_done_callback(self._idle_compact_tasks.discard)
+            started += 1
+        return started
+
+    async def wait_idle_compactions(self) -> int:
+        """Join the compactions the sweep started; returns how many compacted."""
+        tasks = list(self._idle_compact_tasks)
+        if not tasks:
+            return 0
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return sum(1 for result in results if result is True)
+
+    async def shutdown_idle_compactions(self, timeout: float = 5.0) -> None:
+        """Cancel in-flight idle compactions and give them a moment to unwind.
+
+        A cancelled summary has injected a compaction prompt into the thread;
+        its cleanup (``_run_compact_turn_and_prune``) removes that prompt, and
+        it needs the loop for a moment to do so. Bounded: shutdown must not
+        wait a summary out.
+        """
+        tasks = list(self._idle_compact_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+
+    async def _idle_compact_one(
+        self,
+        thread_id: str,
+        candidate: "_IdleCandidate",
+        cfg: IdleCompactConfig,
+        deadline: Optional[float],
+    ) -> bool:
+        """Compact one due candidate under its thread lock; True when it did.
+
+        Skips a busy thread, one under the size floor, and a lost lock race
+        (each defers to a later turn end, which re-stamps). Under the lock it
+        re-checks everything that can have moved since the sweep looked: a
+        newer turn end, the floor, and the cache deadline. The compaction is
+        the manual shape on purpose: no auto-resume, the summary rides the
+        retained tail and the user's next message continues naturally.
+        """
+        async with self._idle_slots():
+            return await self._idle_compact_locked(thread_id, candidate, cfg, deadline)
+
+    def _idle_slots(self) -> asyncio.Semaphore:
+        """The idle-summary concurrency cap, for the running loop."""
+        loop = asyncio.get_running_loop()
+        if self._idle_slots_sem is None or self._idle_slots_loop is not loop:
+            self._idle_slots_loop = loop
+            self._idle_slots_sem = asyncio.Semaphore(IDLE_COMPACT_MAX_CONCURRENT)
+        return self._idle_slots_sem
+
+    def _route_moved(self, thread_id: str, candidate: "_IdleCandidate") -> bool:
+        """True when the thread no longer runs on the route its window was proven on."""
+        if candidate.route is None:
+            return False
+        current = _route_key(self._agent._get_llm_config_for_thread(thread_id))
+        return current != candidate.route
+
+    async def _idle_compact_locked(
+        self,
+        thread_id: str,
+        candidate: "_IdleCandidate",
+        cfg: IdleCompactConfig,
+        deadline: Optional[float],
+    ) -> bool:
+        from .pending_prompt_queue import get_pending_queue
+
+        agent = self._agent
+        locks = agent._thread_locks
+        try:
+            if not await asyncio.to_thread(self._idle_floor_ready, thread_id, cfg):
+                return False
+            if deadline is not None and await asyncio.to_thread(
+                self._route_moved, thread_id, candidate
+            ):
+                # The model, provider or credential changed while the thread
+                # sat idle. The window was the old route's; on the new one
+                # the cache is cold, and a summary now would pay full price.
+                logger.info(
+                    "Thread %s: idle compaction skipped, its model route "
+                    "changed since the cache window was measured",
+                    thread_id,
                 )
+                return False
+        except Exception:  # noqa: BLE001 - one candidate must not surface from a task
+            logger.debug(
+                "idle-compaction pre-check failed for %s", thread_id, exc_info=True
+            )
+            return False
+        # No separate "is it busy" probe: this acquire IS the answer, and a
+        # probe that takes the lock to look would itself be a contender.
+        lock = locks.get_lock(thread_id)
+        if not lock.acquire(blocking=False):
+            return False  # a turn holds it; that turn re-stamps at its end
+        backend = get_pending_queue()
+        try:
+            # This holder has no sub-turn boundaries and never drains the
+            # pending-prompt queue. Mark the thread as releasing for the
+            # whole hold, so a prompt arriving now WAITS for the lock and
+            # runs as the next turn. Left unmarked it would be queued for a
+            # holder that will never absorb it: the desktop would wait on
+            # that queue with no timeout (the same contract as /prune and
+            # thread deletion).
+            backend.begin_release(thread_id)
+            locks.set_lock_info(thread_id, "idle_compact")
+            try:
+                with self._turn_end_lock:
+                    if thread_id in self._turn_end_stamps:
+                        # A whole turn ran between the sweep and this
+                        # acquire: the thread is not idle, its cache is fresh.
+                        return False
+                if thread_id in getattr(agent, "_compacting_threads", ()):
+                    # A manual /compact is summarising this thread right now
+                    # (that route does not take the turn lock).
+                    return False
+                if not await asyncio.to_thread(
+                    self._idle_floor_ready, thread_id, cfg
+                ):
+                    return False
+                if deadline is not None and time.time() >= deadline:
+                    return False
+                logger.info(
+                    "Thread %s: idle compaction starting (%s)",
+                    thread_id,
+                    (
+                        f"prompt cache of {candidate.clock.ttl_seconds}s about to lapse"
+                        if deadline is not None and candidate.clock is not None
+                        else f"idle >= {cfg.after_seconds}s"
+                    ),
+                )
+                # No timeout here: the summary call carries its own
+                # (COMPACTION_TIMEOUT_SECONDS) and cleans up after itself. An
+                # outer one would fire first and CANCEL it mid-call, skipping
+                # that cleanup.
+                result = await self.compact_now(thread_id, candidate.user_id)
                 if result.get("success"):
-                    compacted += 1
-                    self._publish_proactive_compacted(thread_id, user_id, result)
-                else:
-                    logger.info(
-                        "Thread %s: proactive compaction skipped: %s",
-                        thread_id, result.get("reason", "unknown"),
-                    )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "Thread %s: proactive compaction timed out after %ss",
-                    thread_id, COMPACTION_TIMEOUT_SECONDS,
+                    self._publish_idle_compacted(thread_id, candidate.user_id, result)
+                    return True
+                logger.info(
+                    "Thread %s: idle compaction skipped: %s",
+                    thread_id, result.get("reason", "unknown"),
                 )
-            except Exception:  # noqa: BLE001 - one candidate must not kill the sweep
+                return False
+            except Exception:  # noqa: BLE001 - one candidate must not surface from a task
                 logger.warning(
-                    "Thread %s: proactive compaction failed", thread_id, exc_info=True
+                    "Thread %s: idle compaction failed", thread_id, exc_info=True
                 )
+                return False
             finally:
                 locks.clear_lock_info(thread_id)
-                lock.release()
-        return compacted
+        finally:
+            backend.release_lock(thread_id, lock)
+
+    # -- restart survival ------------------------------------------------
+
+    def _recently_ended_threads(self, now: float) -> List[tuple[str, float]]:
+        """``(thread_id, ended_at)`` for every thread whose newest checkpoint
+        is recent enough to still be a candidate. ONE query over checkpoint
+        ids, never a blob: the id carries its own creation time, and ids
+        sort by it, so the store filters by recency itself.
+        """
+        from datetime import datetime
+
+        from .checkpoint_history import (
+            raw_checkpoint_rows,
+            uuid6_floor,
+            uuid6_timestamp,
+        )
+
+        checkpointer = getattr(self._agent._default_async_graph, "checkpointer", None)
+        rows = raw_checkpoint_rows(checkpointer) if checkpointer is not None else None
+        if rows is None:
+            return []
+        oldest = now - IDLE_COMPACT_REHYDRATE_LOOKBACK_SECONDS
+        recent: List[tuple[str, float]] = []
+        for thread_id, tip in rows.newest_checkpoints(uuid6_floor(oldest)):
+            stamp = uuid6_timestamp(tip)
+            if not stamp:
+                continue
+            ended_at = datetime.fromisoformat(stamp).timestamp()
+            if oldest <= ended_at <= now:
+                recent.append((thread_id, ended_at))
+        return recent
+
+    def _thread_owner(self, thread_id: str) -> Optional[str]:
+        """The account a thread belongs to, or None when it cannot be told.
+
+        The compaction runs as that user (their graph, their memory files),
+        so a guess is worse than skipping the thread.
+        """
+        agent = self._agent
+        repo = getattr(agent, "accounts_repo", None)
+        if repo is not None:
+            owner = repo.get_thread_owner(thread_id)
+            if owner:
+                return str(owner)
+        manager = getattr(agent, "thread_metadata_manager", None)
+        if manager is not None:
+            for path in sorted(manager.metadata_dir.glob("*.json")):
+                if manager.get_thread(path.stem, thread_id) is not None:
+                    return path.stem
+        return None
+
+    async def rehydrate_idle_candidates(self) -> int:
+        """Rebuild pending candidates after a restart; returns how many.
+
+        Stamps live in memory, and a cache-aware candidate waits most of an
+        hour, so a restart in that window (every deploy restarts an idle
+        instance) used to forfeit the compaction. Nothing extra is persisted
+        to bring it back: the checkpoint already holds each call's start
+        stamp and usage, so the same fold that runs at turn end rebuilds the
+        clock. A candidate whose window has already closed is NOT restored:
+        firing it late would summarise against a cold cache.
+        """
+        agent = self._agent
+        if agent.settings.context_management != "auto_compact":
+            return 0
+        now = time.time()
+        try:
+            recent = await asyncio.to_thread(self._recently_ended_threads, now)
+        except Exception:  # noqa: BLE001 - best effort: lose the candidates, keep the boot
+            logger.warning("idle-compaction rehydrate scan failed", exc_info=True)
+            return 0
+        restored = 0
+        for thread_id, ended_at in recent:
+            try:
+                if await self._rehydrate_idle_candidate(thread_id, ended_at, now):
+                    restored += 1
+            except Exception:  # noqa: BLE001 - one thread must not stop the pass
+                logger.debug(
+                    "idle-compaction rehydrate failed for %s", thread_id, exc_info=True
+                )
+        return restored
+
+    async def _rehydrate_idle_candidate(
+        self, thread_id: str, ended_at: float, now: float
+    ) -> bool:
+        agent = self._agent
+        with self._turn_end_lock:
+            if thread_id in self._turn_end_stamps:
+                return False  # a turn since boot already stamped it
+        if agent._thread_locks.get_lock(thread_id).locked():
+            # A turn is running on it right now: its newest checkpoint is
+            # mid-turn, and that turn stamps a real candidate when it ends.
+            return False
+        cfg = await asyncio.to_thread(self._resolve_idle_compact_config, thread_id)
+        if not cfg.enabled:
+            return False
+        user_id = await asyncio.to_thread(self._thread_owner, thread_id)
+        if not user_id:
+            return False
+        config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
+        state = await agent._default_async_graph.aget_state(config)
+        messages = state.values.get("messages", [])
+        if not messages:
+            return False
+        candidate = _IdleCandidate(
+            user_id=user_id,
+            ended_at=ended_at,
+            clock=derive_cache_clock(messages),
+            # The route the thread is configured for now; a switch made
+            # before the restart cannot be seen from here.
+            route=_route_key(
+                await asyncio.to_thread(agent._get_llm_config_for_thread, thread_id)
+            ),
+        )
+        due_at, deadline = self._idle_due_window(candidate, cfg)
+        if deadline is not None:
+            if now >= deadline:
+                return False
+        elif now > due_at + IDLE_COMPACT_REHYDRATE_GRACE_SECONDS:
+            return False
+        # The size floor reads the token tracker, which a restart emptied.
+        # Seed it only while it IS empty, like every other caller: a row a
+        # turn has written since boot carries that turn's cost bookkeeping,
+        # and re-seeding it would drop the turn's earlier calls from its bill.
+        usage = agent._token_tracker.get_usage(thread_id)
+        if usage.context_tokens == 0 and usage.total_tokens == 0:
+            await asyncio.to_thread(agent._rehydrate_token_usage, thread_id)
+        with self._turn_end_lock:
+            if thread_id in self._turn_end_stamps:
+                return False  # a turn ended while this one was being read
+            self._turn_end_stamps[thread_id] = candidate
+        return True
 
     @staticmethod
-    def _publish_proactive_compacted(
+    def _publish_idle_compacted(
         thread_id: str, user_id: str, result: Dict[str, Any]
     ) -> None:
         """Best-effort ``compacted`` event so open clients learn of the trim."""
@@ -757,15 +1189,15 @@ class CompactionManager:
                 event_type="compacted",
                 thread_id=thread_id,
                 user_id=user_id,
-                task_id=f"proactive-compact-{thread_id}",
+                task_id=f"idle-compact-{thread_id}",
                 data={
-                    "proactive": True,
+                    "idle": True,
                     "auto_resumed": False,
                     "messages_removed": result.get("messages_removed"),
                 },
             )
         except Exception:  # noqa: BLE001 - visibility only, never affects the compaction
-            logger.debug("proactive compacted event publish failed", exc_info=True)
+            logger.debug("idle compacted event publish failed", exc_info=True)
 
     def should_subturn_compact(self, thread_id: str, messages: List[Any]) -> bool:
         """True if the running context crossed the auto-compact trigger mid-loop.
@@ -1239,7 +1671,23 @@ class CompactionManager:
         pre_ids = {m.id for m in pre_messages}
         conversational_before = self._count_conversational_messages(pre_messages)
 
-        outcome = await self._generate_summary(thread_id, user_id, priority=priority)
+        try:
+            outcome = await self._generate_summary(thread_id, user_id, priority=priority)
+        except asyncio.CancelledError:
+            # The graph checkpoints the injected compaction prompt before the
+            # model is called, so a cancel mid-summary (shutdown, a caller's
+            # timeout) leaves that prompt in the thread, and the user's next
+            # message would be sent with "System Request: Context Compaction"
+            # in front of it. Remove what this turn added before unwinding;
+            # shielded, because the cancellation is still being delivered.
+            try:
+                await asyncio.shield(self._discard_turn_delta(graph, config, pre_ids))
+            except Exception:  # noqa: BLE001 - the cancel must still propagate
+                logger.warning(
+                    "Thread %s: could not remove the compaction prompt after "
+                    "a cancelled summary", thread_id, exc_info=True,
+                )
+            raise
         if outcome.summary is None:
             await self._discard_turn_delta(graph, config, pre_ids)
             return outcome.failure_result()
@@ -1284,6 +1732,7 @@ class CompactionManager:
             remaining_message_count=len(tail),
             context_model=compact_model,
         )
+        self.note_compacted(thread_id)
         logger.info(
             f"Thread {thread_id}: Compaction complete, summarized "
             f"{conversational_removed} conversation messages "
@@ -1368,6 +1817,7 @@ class CompactionManager:
             remaining_message_count=len(tail),
             context_model=compact_model,
         )
+        self.note_compacted(thread_id)
         logger.info(
             f"Thread {thread_id}: Sync compaction complete, summarized "
             f"{conversational_removed} conversation messages "

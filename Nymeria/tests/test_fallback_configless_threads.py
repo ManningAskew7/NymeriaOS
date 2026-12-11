@@ -169,6 +169,7 @@ class _Rig:
         agent._fire_done_observe_sync = lambda **kwargs: None
         agent._compaction = SimpleNamespace(
             note_turn_end=lambda *args: None,
+            refresh_cache_clock=lambda *args: None,
             check_and_compact_sync=lambda *args, **kwargs: None,
         )
         agent._analyze_turn_safety = lambda messages, max_iterations, **kwargs: (

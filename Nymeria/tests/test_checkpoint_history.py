@@ -179,6 +179,72 @@ def test_uuid6_timestamp_matches_checkpoint_ts_and_rejects_other_ids(tmp_path):
     assert uuid6_timestamp(None) is None
 
 
+def test_uuid6_floor_is_the_inverse_of_uuid6_timestamp_and_sorts_by_time():
+    from nymeria.core.checkpoint_history import uuid6_floor
+
+    moment = 1_800_000_000.123456
+    floor = uuid6_floor(moment)
+    derived = uuid6_timestamp(floor)
+    assert derived is not None
+    assert abs(_parse(derived).timestamp() - moment) < 0.001
+    # Ids sort by creation time as plain strings: that is what lets the
+    # store filter by recency without decoding anything.
+    assert uuid6_floor(moment - 1) < floor < uuid6_floor(moment + 1)
+    assert uuid6_floor(moment - 86_400) < uuid6_floor(moment - 3_600)
+
+
+def test_newest_checkpoints_lists_each_recent_thread_once_without_a_blob(tmp_path):
+    import time as _time
+
+    from nymeria.core.checkpoint_history import raw_checkpoint_rows, uuid6_floor
+
+    saver = _file_saver(tmp_path)
+    graph = _build_graph(saver)
+    before = _time.time()
+    for thread_id in ("thread-a", "thread-b"):
+        for i in (1, 2):
+            graph.invoke(
+                {"messages": [HumanMessage(content=f"hi {i}", id=f"{thread_id}-u{i}")]},
+                {"configurable": {"thread_id": thread_id}},
+            )
+    rows = raw_checkpoint_rows(saver)
+    assert rows is not None
+
+    newest = dict(rows.newest_checkpoints(uuid6_floor(before - 5)))
+    assert set(newest) == {"thread-a", "thread-b"}
+    for thread_id, tip in newest.items():
+        # It is the thread's NEWEST checkpoint, the one a live read returns.
+        live = graph.get_state({"configurable": {"thread_id": thread_id}})
+        assert tip == live.config["configurable"]["checkpoint_id"]
+        assert tip == rows.chain_bounds(thread_id)[1]
+
+    # A subgraph's checkpoints share the thread id under their own namespace
+    # and can be newer than the thread's own tip: they are not the thread's
+    # newest checkpoint, and a thread with nothing else recent is not listed.
+    later = uuid6_floor(_time.time() + 60)
+    for thread_id in ("thread-a", "only-a-subgraph"):
+        saver.conn.execute(
+            "INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id, "
+            "parent_checkpoint_id, type, checkpoint, metadata) "
+            "SELECT ?, 'child:1', ?, parent_checkpoint_id, type, checkpoint, "
+            "metadata FROM checkpoints WHERE thread_id = 'thread-a' LIMIT 1",
+            (thread_id, later),
+        )
+    saver.conn.commit()
+    assert dict(rows.newest_checkpoints(uuid6_floor(before - 5))) == newest
+
+    # A floor after the last write finds nothing: recency is filtered in SQL.
+    assert rows.newest_checkpoints(uuid6_floor(_time.time() + 120)) == []
+
+
+def test_newest_checkpoints_on_a_store_with_no_table_is_empty():
+    from nymeria.core.checkpoint_history import raw_checkpoint_rows, uuid6_floor
+
+    rows = raw_checkpoint_rows(_memory_sqlite_saver())
+    assert rows is not None
+    assert rows.newest_checkpoints(uuid6_floor(0)) == []
+
+
 def test_a_rewritten_message_keeps_its_first_appearance(tmp_path):
     # /prune and notice patches rewrite a message under the SAME id through
     # update_state, which stores a second, newer write for that id. The

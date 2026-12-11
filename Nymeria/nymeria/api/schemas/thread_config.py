@@ -29,9 +29,12 @@ class ThreadLLMConfigRequest(BaseModel):
     compact_threshold_mode: Literal["percentage", "tokens"] | None = None
     compact_threshold: float | None = Field(default=None, ge=0.05, le=0.95)
     compact_threshold_tokens: int | None = Field(default=None, ge=1_000, le=2_000_000)
-    compact_proactive_enabled: bool | None = None
-    compact_proactive_idle_seconds: int | None = Field(default=None, ge=30, le=3600)
-    compact_proactive_min_pct: int | None = Field(default=None, ge=10, le=100)
+    idle_compact_enabled: bool | None = None
+    idle_compact_after_seconds: int | None = Field(default=None, ge=30, le=3600)
+    idle_compact_min_mode: Literal["tokens", "percentage"] | None = None
+    idle_compact_min_tokens: int | None = Field(default=None, ge=1_000, le=2_000_000)
+    idle_compact_min_pct: int | None = Field(default=None, ge=10, le=100)
+    idle_compact_cache_aware: bool | None = None
     # Consent policy overrides for model switches (None inherits the global
     # llm_fallback_switch_mode / llm_refusal_swap_mode).
     fallback_switch_mode: Literal["auto", "ask"] | None = None

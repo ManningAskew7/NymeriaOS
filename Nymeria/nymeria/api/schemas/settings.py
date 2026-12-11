@@ -198,9 +198,12 @@ class ServerSettingsResponse(BaseModel):
     compact_threshold_mode: str = "tokens"
     compact_threshold_tokens: int = 200_000
     compact_keep_messages: int
-    compact_proactive_enabled: bool = False
-    compact_proactive_idle_seconds: int = 210
-    compact_proactive_min_pct: int = 85
+    idle_compact_enabled: bool = False
+    idle_compact_after_seconds: int = 210
+    idle_compact_min_mode: str = "tokens"
+    idle_compact_min_tokens: int = 100_000
+    idle_compact_min_pct: int = 85
+    idle_compact_cache_aware: bool = False
     sliding_window_cycles: int
     tool_output_max_chars: int
     tool_timeout: int = 300
@@ -250,7 +253,19 @@ class ServerSettingsResponse(BaseModel):
 # instead of rejecting the whole update as unknown, so an older client keeps
 # saving against a newer server. Shrink-only: delete an entry once no
 # supported client sends it.
-RETIRED_SETTING_KEYS = frozenset({"llm_fast_model", "llm_smart_model"})
+#
+# The three ``compact_proactive_*`` keys were renamed ``idle_compact_*`` on
+# 2026-12-11. They are dropped here, NOT aliased: an older client's value is
+# never applied to the renamed setting, its save just keeps working.
+RETIRED_SETTING_KEYS = frozenset(
+    {
+        "llm_fast_model",
+        "llm_smart_model",
+        "compact_proactive_enabled",
+        "compact_proactive_idle_seconds",
+        "compact_proactive_min_pct",
+    }
+)
 
 
 class ServerSettingsUpdate(BaseModel):
@@ -904,11 +919,16 @@ class ServerSettingsUpdate(BaseModel):
         le=2_000_000,
     )
     compact_keep_messages: Optional[int] = None
-    compact_proactive_enabled: Optional[bool] = None
-    compact_proactive_idle_seconds: Optional[int] = Field(
+    idle_compact_enabled: Optional[bool] = None
+    idle_compact_after_seconds: Optional[int] = Field(
         default=None, ge=30, le=3600
     )
-    compact_proactive_min_pct: Optional[int] = Field(default=None, ge=10, le=100)
+    idle_compact_min_mode: Optional[Literal["tokens", "percentage"]] = None
+    idle_compact_min_tokens: Optional[int] = Field(
+        default=None, ge=1_000, le=2_000_000
+    )
+    idle_compact_min_pct: Optional[int] = Field(default=None, ge=10, le=100)
+    idle_compact_cache_aware: Optional[bool] = None
     sliding_window_cycles: Optional[int] = None
     tool_output_max_chars: Optional[int] = None
     # Bounds mirror the CLI wizard's tuning catalog (setup/tuning_catalog.py).

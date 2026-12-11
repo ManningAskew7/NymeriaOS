@@ -93,6 +93,25 @@ def uuid6_timestamp(checkpoint_id: Any) -> Optional[str]:
         return None
 
 
+def uuid6_floor(timestamp: float) -> str:
+    """The smallest version-6 UUID string minted at ``timestamp`` (epoch seconds).
+
+    The inverse of ``uuid6_timestamp``. Version-6 ids sort by creation time
+    as plain strings, so ``checkpoint_id >= uuid6_floor(t)`` selects exactly
+    the checkpoints written at or after ``t``, in SQL, with no decode. The
+    fourth group is ``8000``: the RFC 4122 variant with a zero clock
+    sequence, the lowest value a real id can carry there.
+    """
+    delta = datetime.fromtimestamp(timestamp, tz=timezone.utc) - _UUID_EPOCH
+    ticks = max(
+        0, (delta.days * 86_400 + delta.seconds) * 10_000_000 + delta.microseconds * 10
+    )
+    return (
+        f"{(ticks >> 28) & 0xFFFFFFFF:08x}-{(ticks >> 12) & 0xFFFF:04x}"
+        f"-6{ticks & 0x0FFF:03x}-8000-000000000000"
+    )
+
+
 def unwrap_checkpointer(checkpointer: Any) -> Any:
     """The sync saver behind ``checkpointer``.
 
@@ -124,6 +143,12 @@ class _RawCheckpointRows:
 
     def chain_bounds(self, thread_id: str) -> Optional[Tuple[str, str]]:
         """``(oldest, newest)`` checkpoint id of the root namespace, no blob read."""
+        raise NotImplementedError
+
+    def newest_checkpoints(self, floor_id: str) -> List[Tuple[str, str]]:
+        """``(thread_id, newest checkpoint id)`` for every thread whose root
+        namespace has a checkpoint at or after ``floor_id`` (``uuid6_floor``).
+        One pass over ids, no blob read, every thread in the store."""
         raise NotImplementedError
 
 
@@ -182,6 +207,18 @@ class _SqliteRows(_RawCheckpointRows):
                 (thread_id,),
             ).fetchone()
             return (str(row[0]), str(row[1])) if row and row[0] else None
+
+    def newest_checkpoints(self, floor_id: str) -> List[Tuple[str, str]]:
+        with self._connection() as conn:
+            if not sqlite_table_exists(conn, "checkpoints"):
+                return []
+            rows = conn.execute(
+                "SELECT thread_id, MAX(checkpoint_id) FROM checkpoints "
+                "WHERE checkpoint_ns = '' AND checkpoint_id >= ? "
+                "GROUP BY thread_id",
+                (floor_id,),
+            ).fetchall()
+            return [(str(row[0]), str(row[1])) for row in rows]
 
 
 def _tuple_row_kwargs() -> Dict[str, Any]:
@@ -250,6 +287,18 @@ class _PostgresRows(_RawCheckpointRows):
             )
             row = cur.fetchone()
             return (str(row[0]), str(row[1])) if row and row[0] else None
+
+    def newest_checkpoints(self, floor_id: str) -> List[Tuple[str, str]]:
+        with self._cursor() as cur:
+            if not postgres_table_exists(cur, "checkpoints"):
+                return []
+            cur.execute(
+                "SELECT thread_id, MAX(checkpoint_id) FROM checkpoints "
+                "WHERE checkpoint_ns = '' AND checkpoint_id >= %s "
+                "GROUP BY thread_id",
+                (floor_id,),
+            )
+            return [(str(row[0]), str(row[1])) for row in cur.fetchall()]
 
 
 def _is_sync_sqlite_saver(saver: Any) -> bool:

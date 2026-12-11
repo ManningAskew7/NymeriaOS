@@ -25,6 +25,7 @@
   import SliderField from '$lib/components/common/SliderField.svelte';
   import { threadShowsOllamaNumCtx, type ModelSection } from '$lib/utils/settingsLayout';
   import { fallbackHoldChip, fallbackHoldExpiresIn, fallbackRevertLabel } from '$lib/utils/fallbackHold';
+  import { IDLE_COMPACT_CACHE_AWARE_HELP } from '$lib/utils/idleCompaction';
   import {
     DEFAULT_CUSTOM_OPENAI_BASE_URL,
     buildProviderGroups,
@@ -81,9 +82,12 @@
     compactThresholdMode: 'default' | 'percentage' | 'tokens';
     compactThresholdPct: string;
     compactThresholdTokens: string;
-    proactiveCompactEnabled: 'default' | 'true' | 'false';
-    proactiveCompactIdleSeconds: string;
-    proactiveCompactMinPct: string;
+    idleCompactEnabled: 'default' | 'true' | 'false';
+    idleCompactAfterSeconds: string;
+    idleCompactMinMode: 'default' | 'tokens' | 'percentage';
+    idleCompactMinTokens: string;
+    idleCompactMinPct: string;
+    idleCompactCacheAware: 'default' | 'true' | 'false';
     fallbackSwitchMode: 'default' | 'auto' | 'ask';
     refusalSwapMode: 'default' | 'off' | 'ask' | 'auto';
     /** Images kept in context ('' keeps up to the model's maximum). */
@@ -121,9 +125,12 @@
     compactThresholdMode = $bindable(),
     compactThresholdPct = $bindable(),
     compactThresholdTokens = $bindable(),
-    proactiveCompactEnabled = $bindable(),
-    proactiveCompactIdleSeconds = $bindable(),
-    proactiveCompactMinPct = $bindable(),
+    idleCompactEnabled = $bindable(),
+    idleCompactAfterSeconds = $bindable(),
+    idleCompactMinMode = $bindable(),
+    idleCompactMinTokens = $bindable(),
+    idleCompactMinPct = $bindable(),
+    idleCompactCacheAware = $bindable(),
     fallbackSwitchMode = $bindable(),
     refusalSwapMode = $bindable(),
     imageWindowSize = $bindable(),
@@ -682,43 +689,81 @@
     </SettingsSection>
 
     <SettingsSection
-      title="Proactive compaction"
-      description="Compact this thread in the background while the provider's prompt cache is still warm."
+      title="Idle compaction"
+      description="Summarize this thread in the background once it sits idle, while the provider's prompt cache is still warm, so the next message does not pay full uncached price for the whole context."
     >
       <SettingsField
-        label="Proactive idle compaction"
-        for="thread-proactive-compact"
-        hint="Compact this thread once it sits idle near the compaction trigger."
+        label="Compact when idle"
+        for="thread-idle-compact"
+        hint="Compact this thread once it sits idle at or above the size floor."
       >
-        <select id="thread-proactive-compact" bind:value={proactiveCompactEnabled}>
+        <select id="thread-idle-compact" bind:value={idleCompactEnabled}>
           <option value="default">Default (inherit global)</option>
           <option value="true">Enabled</option>
           <option value="false">Disabled</option>
         </select>
       </SettingsField>
 
-      {#if proactiveCompactEnabled === 'true'}
+      {#if idleCompactEnabled === 'true'}
         <SettingsField
           label="Idle delay (seconds)"
-          for="thread-proactive-idle"
-          hint="How long the thread must sit idle after a turn before it is compacted (30 to 3600)."
+          for="thread-idle-compact-after"
+          hint="Seconds since the last turn ended before the thread is compacted (30 to 3600). Leave blank to inherit."
         >
-          <input id="thread-proactive-idle" type="number" min="30" max="3600" step="10" bind:value={proactiveCompactIdleSeconds} placeholder="Inherit" />
+          <input id="thread-idle-compact-after" type="number" min="30" max="3600" step="10" bind:value={idleCompactAfterSeconds} placeholder="Inherit" />
         </SettingsField>
 
-        <SliderField
-          id="thread-proactive-pct"
-          label="Occupancy floor"
-          bind:value={() => toNumber(proactiveCompactMinPct), (v) => (proactiveCompactMinPct = toText(v))}
-          min={10}
-          max={100}
-          step={5}
-          format={(v) => `${v}%`}
-          nullable
-          nullPosition={85}
-          nullLabel="Inherit"
-          hint="Only compact once context usage reaches this share of the compaction trigger."
-        />
+        <SettingsField
+          label="Size floor"
+          for="thread-idle-compact-min-mode"
+          hint={idleCompactMinMode === 'percentage'
+            ? 'Compacts only when the context has reached a share of the compaction trigger.'
+            : idleCompactMinMode === 'tokens'
+              ? 'Compacts only when the context holds at least a fixed number of tokens.'
+              : 'Uses the floor set in global Settings.'}
+        >
+          <select id="thread-idle-compact-min-mode" bind:value={idleCompactMinMode}>
+            <option value="default">Default (inherit global)</option>
+            <option value="percentage">Percentage of compaction trigger</option>
+            <option value="tokens">Absolute token count</option>
+          </select>
+        </SettingsField>
+
+        {#if idleCompactMinMode === 'percentage'}
+          <SliderField
+            id="thread-idle-compact-min-pct"
+            label="Percentage floor"
+            bind:value={() => toNumber(idleCompactMinPct), (v) => (idleCompactMinPct = toText(v))}
+            min={10}
+            max={100}
+            step={5}
+            format={(v) => `${v}%`}
+            nullable
+            nullPosition={85}
+            nullLabel="Inherit"
+            hint="Share of the compaction trigger the context must reach."
+          />
+        {:else if idleCompactMinMode === 'tokens'}
+          <SettingsField
+            label="Token floor"
+            for="thread-idle-compact-min-tokens"
+            hint="Context size in tokens, capped at the compaction trigger. Leave blank to inherit."
+          >
+            <input id="thread-idle-compact-min-tokens" type="number" min="1000" max="2000000" step="1000" bind:value={idleCompactMinTokens} placeholder="Inherit" />
+          </SettingsField>
+        {/if}
+
+        <SettingsField
+          label="Cache-aware timing (experimental)"
+          for="thread-idle-compact-cache-aware"
+          hint={IDLE_COMPACT_CACHE_AWARE_HELP}
+        >
+          <select id="thread-idle-compact-cache-aware" bind:value={idleCompactCacheAware}>
+            <option value="default">Default (inherit global)</option>
+            <option value="true">Enabled</option>
+            <option value="false">Disabled</option>
+          </select>
+        </SettingsField>
       {/if}
     </SettingsSection>
 

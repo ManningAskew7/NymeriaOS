@@ -102,9 +102,28 @@ describe('global field ownership', () => {
 
   it('moves compaction to Context and tool execution to Agent', () => {
     expect(GLOBAL_MODEL_FIELDS.context).toContain('contextManagement');
-    expect(GLOBAL_MODEL_FIELDS.context).toContain('compactProactiveEnabled');
+    expect(GLOBAL_MODEL_FIELDS.context).toContain('idleCompactEnabled');
     expect(GLOBAL_AGENT_FIELDS).toContain('sequentialToolExecution');
     expect(GLOBAL_AGENT_FIELDS).toContain('dynamicToolBinding');
+  });
+
+  it('keeps the whole idle-compaction family on Context, saved to the idle_compact_* keys', () => {
+    const idleFields = {
+      idleCompactEnabled: 'idle_compact_enabled',
+      idleCompactAfterSeconds: 'idle_compact_after_seconds',
+      idleCompactMinMode: 'idle_compact_min_mode',
+      idleCompactMinTokens: 'idle_compact_min_tokens',
+      idleCompactMinPct: 'idle_compact_min_pct',
+      idleCompactCacheAware: 'idle_compact_cache_aware',
+    } as const;
+    for (const [field, wireKey] of Object.entries(idleFields)) {
+      expect(GLOBAL_MODEL_FIELDS.context as readonly string[]).toContain(field);
+      expect(GLOBAL_SETTINGS_WIRE_KEYS[field as keyof typeof idleFields]).toBe(wireKey);
+    }
+    // An edit to any of them badges the Context page.
+    const baseline = baselineOf(allModelFields);
+    const current = { ...baseline, idleCompactMinMode: 'percentage', idleCompactCacheAware: true };
+    expect(countModelChangesByPage(current, baseline)['model-context']).toBe(2);
   });
 });
 

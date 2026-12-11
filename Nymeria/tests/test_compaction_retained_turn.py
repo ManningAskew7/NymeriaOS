@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 
 from nymeria.core import agent_memory_seed
@@ -169,6 +171,135 @@ def test_run_compact_turn_and_prune_counts_only_conversation(monkeypatch):
     assert result["messages_before"] == 4
     assert result["messages_after"] == 0
     assert result["messages_removed"] == 4
+
+
+def test_successful_compaction_drops_the_idle_candidate_and_its_cache_window(monkeypatch):
+    # Post-turn auto-compaction runs AFTER the turn recorded its usage (and
+    # with it the prompt-cache window) and BEFORE the turn-end stamp. The
+    # window describes a prefix this compaction just replaced, so the turn
+    # must not leave an idle-compaction candidate timed off it.
+    from nymeria.core.prompt_cache_clock import LLM_CALL_STARTED_AT_KEY
+
+    call = AIMessage(
+        content="ok",
+        id="a1",
+        usage_metadata={
+            "input_tokens": 150_000,
+            "output_tokens": 5,
+            "total_tokens": 150_005,
+            "input_token_details": {
+                "cache_read": 0,
+                "cache_creation": 0,
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 150_000,
+            },
+        },
+        response_metadata={LLM_CALL_STARTED_AT_KEY: 1_800_000_000.0},
+    )
+    pre = [HumanMessage(content=f"m{i}", id=f"m{i}") for i in range(5)] + [call]
+    manager, _graph = _manager_with(pre, monkeypatch)
+    manager.note_turn_end("t1", "u1")  # an older candidate, still pending
+    manager.note_cache_clock("t1", pre)  # this turn's usage is recorded
+
+    result = asyncio.run(
+        manager._run_compact_turn_and_prune("t1", "u1", auto_resumed=False)
+    )
+    assert result["success"] is True
+    assert "t1" not in manager._turn_end_stamps
+
+    manager.note_turn_end("t1", "u1")  # the turn's own finally block
+    assert "t1" not in manager._turn_end_stamps
+
+
+class _FakeSyncCompactGraph:
+    """Sync twin of ``_FakeCompactGraph`` (auto-compaction, overflow recovery)."""
+
+    def __init__(self, messages):
+        self.messages = list(messages)
+        self.checkpointer = SimpleNamespace(
+            get_tuple=lambda config: SimpleNamespace(
+                checkpoint={"channel_versions": {}}
+            )
+        )
+
+    def get_state(self, config):
+        return SimpleNamespace(
+            values={"messages": list(self.messages)},
+            config={"configurable": {"checkpoint_id": "cp1"}},
+        )
+
+    def update_state(self, config, payload):
+        msgs = payload["messages"]
+        remove_ids = {m.id for m in msgs if isinstance(m, RemoveMessage)}
+        keep = [m for m in self.messages if m.id not in remove_ids]
+        self.messages = keep + [m for m in msgs if not isinstance(m, RemoveMessage)]
+
+
+def test_successful_sync_compaction_drops_the_idle_candidate_too(monkeypatch):
+    # The sync path (the chat() driver's auto-compaction) rebuilds the thread
+    # the same way, so it must reset idle-compaction state the same way.
+    pre = [HumanMessage(content=f"m{i}", id=f"m{i}") for i in range(6)]
+    manager, _async_graph = _manager_with(pre, monkeypatch)
+    manager._agent._default_graph = _FakeSyncCompactGraph(pre)
+    manager._generate_summary_sync = (  # type: ignore[method-assign]
+        lambda thread_id, user_id: SummaryOutcome(summary="## Active Goal\nship")
+    )
+    manager.note_turn_end("t1", "u1")
+
+    result = manager._run_compact_turn_and_prune_sync("t1", "u1", auto_resumed=False)
+
+    assert result["success"] is True
+    assert "t1" not in manager._turn_end_stamps
+    manager.note_turn_end("t1", "u1")  # the turn's own finally block
+    assert "t1" not in manager._turn_end_stamps
+
+
+def test_cancelled_summary_removes_the_compaction_prompt_it_injected(monkeypatch):
+    # The graph checkpoints the injected prompt before the model is called.
+    # A cancel mid-summary (shutdown, a caller's timeout) must not leave it
+    # behind: the user's next message would be sent with the hidden
+    # "System Request: Context Compaction" text in front of it.
+    pre = [HumanMessage(content=f"m{i}", id=f"m{i}") for i in range(4)]
+    manager, graph = _manager_with(pre, monkeypatch)
+
+    async def run() -> None:
+        injected = asyncio.Event()
+
+        async def hanging_summary(thread_id, user_id, priority=None):
+            graph.messages = pre + [HumanMessage(content="compact prompt", id="cp")]
+            injected.set()
+            await asyncio.Event().wait()
+
+        manager._generate_summary = hanging_summary  # type: ignore[method-assign]
+        task = asyncio.create_task(
+            manager._run_compact_turn_and_prune("t1", "u1", auto_resumed=False)
+        )
+        await asyncio.wait_for(injected.wait(), 5)
+        assert [m.id for m in graph.messages][-1] == "cp"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert [m.id for m in graph.messages] == ["m0", "m1", "m2", "m3"]
+
+
+def test_failed_compaction_keeps_the_idle_candidate(monkeypatch):
+    pre = [HumanMessage(content=f"m{i}", id=f"m{i}") for i in range(4)]
+    manager, _graph = _manager_with(pre, monkeypatch, summary="")
+
+    async def failed(thread_id, user_id, priority=None):
+        return SummaryOutcome(failure="empty", reason="no summary")
+
+    manager._generate_summary = failed  # type: ignore[method-assign]
+    manager.note_turn_end("t1", "u1")
+
+    result = asyncio.run(
+        manager._run_compact_turn_and_prune("t1", "u1", auto_resumed=False)
+    )
+    assert result["success"] is False
+    # Nothing was rebuilt: the thread is as large and as idle as before.
+    assert "t1" in manager._turn_end_stamps
 
 
 def test_run_compact_turn_and_prune_failure_discards_delta(monkeypatch):

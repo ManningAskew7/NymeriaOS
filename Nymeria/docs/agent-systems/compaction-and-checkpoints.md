@@ -18,14 +18,14 @@ A thread's conversation lives in three places:
 
 ## Compaction flow
 
-Triggered by `/compact`, `POST /threads/{id}/compact`, or automatically when token usage crosses the configured trigger. Auto-compaction fires at three points: **pre-flight** (before a new user turn), **sub-turn** (mid-loop, after a tool batch, see "Sub-turn trigger" below), and as a last resort on a context-overflow exception. A fourth, opt-in point runs on **idle** threads near the trigger (see "Proactive idle compaction" below). The trigger has two modes (`COMPACT_THRESHOLD_MODE`):
+Triggered by `/compact`, `POST /threads/{id}/compact`, or automatically when token usage crosses the configured trigger. Auto-compaction fires at three points: **pre-flight** (before a new user turn), **sub-turn** (mid-loop, after a tool batch, see "Sub-turn trigger" below), and as a last resort on a context-overflow exception. A fourth, opt-in point runs on large **idle** threads (see "Idle compaction" below). The trigger has two modes (`COMPACT_THRESHOLD_MODE`):
 
 - **`tokens`** (default): fires when input tokens reach the absolute count `COMPACT_THRESHOLD_TOKENS` (1,000–2,000,000, default 200,000), clamped at runtime to the model's USABLE window so an oversized setting never disables compaction and never lands where the reply cannot fit: the context window minus an output reserve, which is the output cap the request will carry: per-thread `max_tokens`, else `LLM_MAX_TOKENS`, else the model's discovered output ceiling (the one the provider factory sends anyway; on Anthropic an unset cap is discovered, not omitted), else 20% of the window (so an oversized setting degrades to the 80% that percentage mode defaults to); the reserve never takes more than half the window. A clamped setting logs one warning per (setting, window) pair naming the effective trigger. Absolute counts stay put when you switch models with different context windows, which is why this is the default.
 - **`percentage`**: fires when input tokens reach `COMPACT_THRESHOLD * context_limit`. `COMPACT_THRESHOLD` accepts `0.05` through `0.95` (default 0.8).
 
 The check uses **real provider-reported input tokens**, not character estimates (with two bounded exceptions: after a `/prune` the measured figure minus the estimated tokens the prune removed, and after a compaction the retained tail's estimate, each until the next turn measures again). `core/token_tracker.py` records `last_input_tokens` from each AIMessage via `core/token_usage.py::extract_from_message`, which reads LangChain's `usage_metadata` (`input_tokens` / `prompt_tokens`) and falls back to the Anthropic-native `response_metadata.usage` block. `should_auto_compact_now` compares that value directly against the trigger. The `estimate_tokens()` helper in `agent_compaction.py` is only used by the context-overflow rewind fallback to size the prefix trim  -  never for the primary compaction trigger.
 
-Per-thread `ThreadLLMConfig` may override `compact_threshold_mode`, `compact_threshold`, or `compact_threshold_tokens` independently  -  `None` on any field inherits the global setting. The proactive fields (`compact_proactive_enabled` / `compact_proactive_idle_seconds` / `compact_proactive_min_pct`) override the same way.
+Per-thread `ThreadLLMConfig` may override `compact_threshold_mode`, `compact_threshold`, or `compact_threshold_tokens` independently  -  `None` on any field inherits the global setting. The six `idle_compact_*` fields override the same way.
 
 Nymeria resolves bare OpenAI model IDs from CLIProxy (for example `gpt-5.5`) against provider-qualified metadata (`openai/gpt-5.5`) before falling back to static limits.
 
@@ -109,20 +109,48 @@ Auto-compaction can fire **mid-turn**, not just at turn boundaries. The vendored
 
 Clients see a `compacting` event, then a `compacted` event carrying `subturn: true`, then the resumed assistant output, all within the same turn.
 
-### Proactive idle compaction (opt-in)
+### Idle compaction (opt-in)
 
-Compaction can also fire on an **idle** thread, before the trigger is crossed, so the summary turn runs while the provider's prompt-cache prefix is still warm. That is the entire point of the feature: the summary call's input is the thread's existing prefix, which bills mostly at cache-read rates if it runs within the cache TTL of the last turn, versus full input rates if compaction instead fires cold at the start of the next session hours later. The trade-off is that a proactive compact can be "wasted" spend if the user never returns to the thread, which is why it ships **off by default** (`COMPACT_PROACTIVE_ENABLED=false`).
+Compaction can also fire on an **idle** thread, before the trigger is crossed, so the summary turn runs while the provider's prompt-cache prefix is still warm. That is the entire point of the feature. The summary turn runs through the thread's own graph, so its input is the thread's existing prefix: it bills mostly at cache-read rates while the cache is warm, and the next prompt then starts on the small retained tail. Left alone, a large thread whose cache has lapsed is re-written at full (or cache-write) input price by the next prompt. The trade-off is that an idle compaction is wasted spend if the user never returns, and that a summary is lossy, which is why it ships **off by default** (`IDLE_COMPACT_ENABLED=false`). Called "proactive compaction" (`compact_proactive_*`) before 2026-12-11; the old names are gone, not aliased. `PATCH /settings` drops them from an older client's save (`RETIRED_SETTING_KEYS`) so the rest of that save still applies.
 
-Mechanics (`core/agent_compaction.py`): both turn paths stamp `CompactionManager.note_turn_end(thread_id, user_id)` in their lock-release `finally`; an API-process heartbeat (`_register_proactive_compaction_lifecycle` in `triggers/api.py`, every 30 s, both deployment shapes) sweeps the stamps. A stamped thread compacts when ALL hold:
+Settings, each global with a per-thread override in `ThreadLLMConfig` (`None` inherits):
 
-- `context_management` is `auto_compact` and proactive is enabled for the thread (`compact_proactive_enabled`, per-thread override wins, `None` inherits).
-- The thread has sat idle for `compact_proactive_idle_seconds` (default 210, i.e. comfortably inside a 5-minute cache TTL) since its last turn end.
-- Context occupancy is at least `compact_proactive_min_pct` (default 85) percent of the auto-compact trigger, read via `hook_context_stats`; re-checked under the thread lock before compacting.
-- The thread lock is free (non-blocking acquire; the sweep holds it with holder label `proactive_compact` for the duration).
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `idle_compact_enabled` | `false` | Master switch |
+| `idle_compact_after_seconds` | `210` | Fixed idle delay after a turn ends (30 to 3600) |
+| `idle_compact_min_mode` | `tokens` | Whether the size floor is `tokens` or `percentage` |
+| `idle_compact_min_tokens` | `100000` | Floor as an absolute context size; capped at the auto-compact trigger, since a thread at the trigger compacts on its next turn anyway |
+| `idle_compact_min_pct` | `85` | Floor as a percent of the auto-compact trigger |
+| `idle_compact_cache_aware` | `false` | EXPERIMENTAL: time the compaction off the provider's reported cache lifetime (below) |
 
-Every drop path defers to a later turn end (which re-stamps), and stamps are in-memory only: a restart loses pending candidates, which is acceptable for an economics feature. The compaction itself is the **manual shape** (`compact_now`): no auto-resume, the thread is left on the retained tail and the user's next message continues naturally. Success publishes a best-effort `compacted` autonomous event with `proactive: true` so open clients refresh. Settings are exposed via `PATCH /settings`, per-thread via `ThreadLLMConfig` (`PATCH /threads/{id}/config`), and in the desktop GUI (global Agent tab + the per-thread Model/Context tab).
+Mechanics (`core/agent_compaction.py`): both turn paths stamp `CompactionManager.note_turn_end(thread_id, user_id)` in their lock-release `finally`; an API-process heartbeat (`_register_idle_compaction_lifecycle` in `triggers/api.py`, every 30 s, both deployment shapes) sweeps the stamps. A stamped thread compacts when ALL hold:
 
-Tests for this path live in `tests/test_proactive_compaction.py`: the turn-end stamp bookkeeping, per-thread config resolution and its bounds, the occupancy floor (including the re-check under the thread lock), each of the sweep's drop decisions (not `auto_compact`, disabled for the thread, not yet idle, thread busy, below the occupancy floor, lock race) and the one case that compacts, the `compacted` event payload shape, and the API-side lifecycle registration and clean shutdown.
+- `context_management` is `auto_compact` and idle compaction is enabled for the thread.
+- The thread has come due: `idle_compact_after_seconds` since its last turn end, or the cache-aware due time.
+- Context occupancy is at or above the size floor, read via `hook_context_stats`; re-checked under the thread lock before compacting.
+- The thread lock is free (non-blocking acquire, holder label `idle_compact`), no newer turn has ended since the sweep looked, and no manual `/compact` is summarising the thread.
+
+Every drop path defers to a later turn end (which re-stamps). While it holds the lock the compaction marks the thread as releasing in the pending-prompt queue (the same contract as `/prune`), so a prompt that arrives mid-summary waits for the lock and runs as the next turn, instead of being queued for a holder that never drains it. The sweep hands each due thread to its own task and never waits for a summary: one can run for minutes, and a 5-minute cache leaves a window only a minute wide. At most two idle summaries run at once (`IDLE_COMPACT_MAX_CONCURRENT`); the rest wait and re-check their deadline when a slot frees. Shutdown cancels the in-flight ones and waits up to 5 s for them to unwind; a cancelled summary removes the compaction prompt it had injected, so the thread's history is left as it was. Any successful compaction, on any path, clears the thread's candidate and cache window (`note_compacted`): the context is now the retained tail, so a turn that ends right after a post-turn auto-compaction leaves no candidate. The compaction itself is the **manual shape** (`compact_now`): no auto-resume, the thread is left on the retained tail and the user's next message continues naturally. Success publishes a best-effort `compacted` autonomous event with `idle: true` so open clients refresh. Settings are exposed via `PATCH /settings`, per-thread via `PATCH /threads/{id}/config`, and in the desktop GUI (global Agent tab, per-thread Model tab).
+
+#### Cache-aware timing (experimental)
+
+A fixed delay is a bet on the provider's cache lifetime, and the bet is wrong in both directions: 210 s suits a 5-minute cache, but on a one-hour cache it summarises a thread 56 minutes before anything would have been lost. With `idle_compact_cache_aware`, the due time comes from a per-thread **prompt-cache clock** (`core/prompt_cache_clock.py`) derived from what every response already reports:
+
+- **When:** the graph node stamps each AIMessage with the wall-clock start of its model call (`response_metadata["nymeria_llm_call_started_at"]`). A cache entry's lifetime runs from the START of the request that wrote or read it, and a read restarts it, so the last call's start is the anchor, not the turn end (a long final generation has already spent part of the lifetime).
+- **How long:** the tier the response named for what it wrote (Anthropic's `ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` usage split). That is proof of what the route granted, including a tier a proxy chose on its own. When a response reads an earlier prefix and writes at a different tier, the shorter tier rules.
+
+The thread is then due at `anchor + lifetime - margin`, the margin being a tenth of the lifetime and never under a minute: **240 s** after the last request began on a 5-minute cache, **54 minutes** on a one-hour cache. A due compaction is never started within 10 s of the lapse or after it; that candidate is dropped, because a summary that begins on a cold cache pays full price for the whole context.
+
+Only proof yields a clock. A route that reports cache hits but no lifetime (OpenAI-style automatic caches), a write with no tier named, a call with no cache activity, or a message from before the stamp shipped gives no clock, and the thread **falls back to the fixed delay**. Assumed vendor lifetimes and lifetimes learned from hit and miss history are deliberately not used (backlog #685). No provider offers a way to ask whether a cache entry is still alive without a paid request.
+
+A turn that ends without recording usage (an abort) carries no clock either, so it cannot inherit the window of the turn before it. Within one turn, a call answered by a different model than the call before it (a mid-turn fallback) resets the proof, since that is another model's cache. The window is kept with the route it was proven on (the shared `fallback_reclaim.route_key`: provider, model, base URL, a hash of the credential, provider route, API mode): if any of those is changed while the thread sits idle, the cache-aware compaction is skipped, since the new route's cache is cold.
+
+#### Restart survival
+
+Stamps live in memory, and a cache-aware candidate waits most of an hour. The sweep's first pass after boot therefore rebuilds pending candidates (`rehydrate_idle_candidates`): one query over checkpoint ids (`newest_checkpoints`, filtered in the store by `uuid6_floor`, no blob decode) lists the threads whose newest checkpoint is at most 65 minutes old; for each one that has idle compaction enabled and no turn running, it re-derives the clock from the checkpointed messages, since the checkpoint already holds each call's start stamp and usage. Nothing extra is persisted. The compaction runs as the thread's owner (`accounts_repo.get_thread_owner`, falling back to the per-user thread metadata); a thread whose owner cannot be told is skipped. A candidate whose cache window has closed, or a fixed-delay candidate that came due more than two minutes ago, is not restored.
+
+Tests: `tests/test_idle_compaction.py` (stamps, the clock hand-off, config resolution and bounds, both floor modes, every sweep decision, the prompt-queue hand-off, shutdown, cache-aware due times and deadlines, rehydration, the event payload, lifecycle), `tests/test_prompt_cache_clock.py` (the fold, the tier-split reader, the node stamp on both call paths), and `tests/test_checkpoint_history.py` (the recency query on real SQLite).
 
 ### Overflow rewind recovery
 

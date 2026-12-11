@@ -154,9 +154,12 @@
   let compactThresholdMode = $state<'percentage' | 'tokens'>('percentage');
   // number | null: an emptied number input binds null (saved as "no change").
   let compactThresholdTokens = $state<number | null>(100000);
-  let compactProactiveEnabled = $state(false);
-  let compactProactiveIdleSeconds = $state(210);
-  let compactProactiveMinPct = $state(85);
+  let idleCompactEnabled = $state(false);
+  let idleCompactAfterSeconds = $state<number | null>(210);
+  let idleCompactMinMode = $state<'tokens' | 'percentage'>('tokens');
+  let idleCompactMinTokens = $state<number | null>(100000);
+  let idleCompactMinPct = $state(85);
+  let idleCompactCacheAware = $state(false);
   let slidingWindowCycles = $state(5);
   let memoryCharLimit = $state(8000);
   let logLevel = $state<LogLevel>('INFO');
@@ -715,9 +718,12 @@
       compactThreshold,
       compactThresholdTokens,
       slidingWindowCycles,
-      compactProactiveEnabled,
-      compactProactiveIdleSeconds,
-      compactProactiveMinPct,
+      idleCompactEnabled,
+      idleCompactAfterSeconds,
+      idleCompactMinMode,
+      idleCompactMinTokens,
+      idleCompactMinPct,
+      idleCompactCacheAware,
       // Other models page
       llmFallbackModels,
       llmFallbackHoldSeconds,
@@ -978,9 +984,12 @@
     compactThreshold = settings.compact_threshold ?? 0.8;
     compactThresholdMode = settings.compact_threshold_mode ?? 'percentage';
     compactThresholdTokens = settings.compact_threshold_tokens ?? 100000;
-    compactProactiveEnabled = settings.compact_proactive_enabled ?? false;
-    compactProactiveIdleSeconds = settings.compact_proactive_idle_seconds ?? 210;
-    compactProactiveMinPct = settings.compact_proactive_min_pct ?? 85;
+    idleCompactEnabled = settings.idle_compact_enabled ?? false;
+    idleCompactAfterSeconds = settings.idle_compact_after_seconds ?? 210;
+    idleCompactMinMode = settings.idle_compact_min_mode ?? 'tokens';
+    idleCompactMinTokens = settings.idle_compact_min_tokens ?? 100000;
+    idleCompactMinPct = settings.idle_compact_min_pct ?? 85;
+    idleCompactCacheAware = settings.idle_compact_cache_aware ?? false;
     // Load model metadata for OpenRouter enrichment
     if (settings.llm_provider === 'openrouter') {
       modelsStore.loadModels();
@@ -1246,9 +1255,12 @@
           compact_threshold: compactThreshold,
           compact_threshold_mode: compactThresholdMode,
           compact_threshold_tokens: compactThresholdTokens ?? undefined,
-          compact_proactive_enabled: compactProactiveEnabled,
-          compact_proactive_idle_seconds: compactProactiveIdleSeconds,
-          compact_proactive_min_pct: compactProactiveMinPct,
+          idle_compact_enabled: idleCompactEnabled,
+          idle_compact_after_seconds: idleCompactAfterSeconds ?? undefined,
+          idle_compact_min_mode: idleCompactMinMode,
+          idle_compact_min_tokens: idleCompactMinTokens ?? undefined,
+          idle_compact_min_pct: idleCompactMinPct,
+          idle_compact_cache_aware: idleCompactCacheAware,
           sliding_window_cycles: slidingWindowCycles,
         } satisfies Record<GlobalModelWireKey | 'llm_extended_thinking', unknown>;
       }
@@ -1898,9 +1910,12 @@
           bind:compactThreshold
           bind:compactThresholdTokens
           bind:slidingWindowCycles
-          bind:compactProactiveEnabled
-          bind:compactProactiveIdleSeconds
-          bind:compactProactiveMinPct
+          bind:idleCompactEnabled
+          bind:idleCompactAfterSeconds
+          bind:idleCompactMinMode
+          bind:idleCompactMinTokens
+          bind:idleCompactMinPct
+          bind:idleCompactCacheAware
           bind:llmFallbackModels
           bind:llmFallbackHoldSeconds
           bind:llmFallbackSwitchMode

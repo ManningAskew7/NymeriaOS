@@ -3016,6 +3016,14 @@ class NymeriaAgent:
                             response, _ = _extract_content_parts(msg.content)
                             break
 
+                # The drain loop above can call the model again after this
+                # turn's usage record. The prompt-cache window idle compaction
+                # times itself off must describe the LAST call, so refresh it
+                # from the final message list.
+                _compaction = getattr(self, "_compaction", None)
+                if _compaction is not None:
+                    _compaction.refresh_cache_clock(thread_id, messages)
+
                 # Tripwire, after the LAST loop that can re-invoke. A safety
                 # halt reports itself above. chat() never clears the abort
                 # flag (astream does, at turn start), so a stale stop from an
@@ -3123,7 +3131,7 @@ class NymeriaAgent:
             self._pending_tool_reload.pop(thread_id, None)
             self._compactions_this_turn.pop(thread_id, None)
             self._subturn_compact_requested.discard(thread_id)
-            # Stamp the turn end for the proactive idle-compaction sweep
+            # Stamp the turn end for the idle-compaction sweep
             # (never raises; must not disturb teardown; getattr because
             # partially-built agent stubs in tests may lack the manager).
             _compaction = getattr(self, "_compaction", None)
@@ -4474,7 +4482,7 @@ class NymeriaAgent:
             self._pending_tool_reload.pop(thread_id, None)
             self._compactions_this_turn.pop(thread_id, None)
             self._subturn_compact_requested.discard(thread_id)
-            # Stamp the turn end for the proactive idle-compaction sweep
+            # Stamp the turn end for the idle-compaction sweep
             # (never raises; must not disturb teardown; getattr because
             # partially-built agent stubs in tests may lack the manager).
             _compaction = getattr(self, "_compaction", None)

@@ -150,6 +150,18 @@ def parse_usage_from_message(msg: AIMessage, provider: str) -> NormalizedUsage:
         if ephemeral_5m or ephemeral_1h:
             cache_write_5m = ephemeral_5m
             cache_write_1h = ephemeral_1h
+    # langchain-anthropic copies the same per-TTL split into
+    # ``input_token_details`` and then ZEROES the generic ``cache_creation``
+    # key, and a streamed message carries no raw nested split. Without this
+    # read a 1-hour write was filed as 5m (raw total present) or dropped
+    # (usage_metadata only), so it was priced at the wrong rate and the
+    # cache TTL the route actually granted was invisible. Measured on the
+    # CLIProxy Claude route 2026-12-11.
+    details_5m = _int(_get(input_details, "ephemeral_5m_input_tokens"))
+    details_1h = _int(_get(input_details, "ephemeral_1h_input_tokens"))
+    if details_5m or details_1h:
+        cache_write_5m = details_5m
+        cache_write_1h = details_1h
     if not cache_write_5m and not cache_write_1h:
         # OpenRouter (OpenAI shape): prompt_tokens_details.cache_write_tokens,
         # on token_usage or the raw usage dict. Files under the 5m bucket
@@ -218,6 +230,36 @@ def parse_usage_from_message(msg: AIMessage, provider: str) -> NormalizedUsage:
         audio_out_tokens=audio_out,
         provider_reported_cost_usd=reported_cost,
     )
+
+
+def cache_write_tier_split(msg: AIMessage) -> Optional[Tuple[int, int]]:
+    """``(5m, 1h)`` cache-write tokens when the provider NAMED the tiers, else None.
+
+    ``parse_usage_from_message`` files an unsplit write under its 5m bucket
+    (right for pricing, where 5m is the default rate), so that bucket alone
+    does not say which lifetime the route granted. This reads only the
+    explicit split, for callers that need the tier as a fact
+    (``core/prompt_cache_clock.py``): langchain's ``input_token_details`` copy
+    first, then the raw Anthropic ``usage.cache_creation`` object.
+    """
+    usage_metadata = getattr(msg, "usage_metadata", None) or {}
+    response_metadata = getattr(msg, "response_metadata", None) or {}
+    raw_usage = response_metadata.get("usage") if isinstance(response_metadata, dict) else None
+    for holder in (
+        _get(usage_metadata, "input_token_details"),
+        _get(raw_usage, "cache_creation"),
+    ):
+        if not isinstance(holder, dict):
+            continue
+        if (
+            "ephemeral_5m_input_tokens" in holder
+            or "ephemeral_1h_input_tokens" in holder
+        ):
+            return (
+                _int(holder.get("ephemeral_5m_input_tokens")),
+                _int(holder.get("ephemeral_1h_input_tokens")),
+            )
+    return None
 
 
 def compute_cost_usd(usage: NormalizedUsage, rates: Optional[ModelRates]) -> Optional[float]:

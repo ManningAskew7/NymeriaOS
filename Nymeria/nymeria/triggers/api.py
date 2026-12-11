@@ -1367,10 +1367,10 @@ def create_api_app(
     # ids; creation refuses new ones). Same unconditional reasoning.
     _register_identity_collision_audit(app, agent_getter=get_agent)
 
-    # Proactive idle compaction (opt-in via compact_proactive_enabled).
+    # Idle compaction (opt-in via idle_compact_enabled).
     # Unconditional for the same reason: turns run in the API process in
     # both shapes, so the turn-end stamps and the sweep live here too.
-    _register_proactive_compaction_lifecycle(app, agent_getter=get_agent)
+    _register_idle_compaction_lifecycle(app, agent_getter=get_agent)
 
     # Age out finished turn stream buffers (re-attach replay memory).
     # Unconditional: interactive turns stream through this process in both
@@ -1670,40 +1670,66 @@ def _register_dream_scheduler_lifecycle(
     )
 
 
-def _register_proactive_compaction_lifecycle(
+def _register_idle_compaction_lifecycle(
     app: FastAPI,
     *,
     agent_getter: Callable[[], NymeriaAgent],
 ) -> None:
-    """Sweep idle threads for proactive compaction (opt-in, backlog #28).
+    """Sweep idle threads for idle compaction (opt-in, backlog #28).
 
     Turn ends stamp ``CompactionManager.note_turn_end``; this heartbeat is
-    what turns a stamp into a compaction once the thread has sat idle past
-    its threshold with occupancy near the trigger. Compacting while the
-    prompt-cache prefix is still warm is the point of the feature, so the
-    sweep interval stays short: it bounds detection latency, not cost (the
-    pass is a dict scan unless a candidate actually qualifies).
+    what turns a stamp into a compaction once the thread has come due
+    (its fixed idle delay, or shortly before its prompt cache lapses) with
+    the context above the size floor. Compacting while the prompt-cache
+    prefix is still warm is the point of the feature, so the sweep interval
+    stays short: it bounds detection latency. A pass costs one thread-config
+    read per pending candidate and never waits for a summary to finish.
+
+    The first pass also rebuilds the candidates a restart dropped
+    (``rehydrate_idle_candidates``): a cache-aware candidate waits most of
+    an hour, and every deploy restarts an idle instance.
     """
+    rehydrated = False
 
     async def _run_pass() -> None:
+        nonlocal rehydrated
         agent = agent_getter()
-        compacted = await agent._compaction.run_proactive_sweep()
-        if compacted:
-            logger.info(
-                "Proactive compaction sweep compacted %d thread(s)", compacted
-            )
+        if not rehydrated:
+            rehydrated = True
+            restored = await agent._compaction.rehydrate_idle_candidates()
+            if restored:
+                logger.info(
+                    "Idle compaction: restored %d pending thread(s) after restart",
+                    restored,
+                )
+        started = await agent._compaction.run_idle_compact_sweep()
+        if started:
+            logger.info("Idle compaction sweep started %d compaction(s)", started)
 
-    from ..core.agent_compaction import PROACTIVE_SWEEP_INTERVAL_SECONDS
+    from ..core.agent_compaction import IDLE_COMPACT_SWEEP_INTERVAL_SECONDS
 
     _register_periodic_task(
         app,
-        state_prefix="proactive_compaction",
+        state_prefix="idle_compaction",
         run_pass=_run_pass,
-        interval_seconds=PROACTIVE_SWEEP_INTERVAL_SECONDS,
+        interval_seconds=IDLE_COMPACT_SWEEP_INTERVAL_SECONDS,
         startup_delay_seconds=60,
-        start_log="Proactive compaction sweep task started",
-        error_label="Proactive compaction sweep",
+        start_log="Idle compaction sweep task started",
+        error_label="Idle compaction sweep",
     )
+
+    async def _cancel_idle_compactions() -> None:
+        # A summary can run for minutes; do not let one hold the process
+        # open past its stop grace. Cancel, then wait briefly: the
+        # interrupted compaction removes the prompt it injected into the
+        # thread (history is only pruned after a summary lands, so nothing
+        # else was changed).
+        try:
+            await agent_getter()._compaction.shutdown_idle_compactions()
+        except Exception:  # noqa: BLE001 - shutdown must not raise
+            logger.debug("idle compaction shutdown failed", exc_info=True)
+
+    app.router.add_event_handler("shutdown", _cancel_idle_compactions)
 
 
 def _register_credential_request_sweep_lifecycle(app: FastAPI) -> None:

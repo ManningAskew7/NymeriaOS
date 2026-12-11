@@ -1526,6 +1526,7 @@ def test_chat_services_a_compaction_halt_raised_by_a_queued_prompt_reinvoke():
     agent._fire_done_observe_sync = lambda **kwargs: None
     agent._unreplied_request_reminder = lambda thread_id, user_id: None
     compacted_threads = []
+    clock_refreshes = []
 
     def _compact(tid, uid):
         compacted_threads.append(tid)
@@ -1535,6 +1536,9 @@ def test_chat_services_a_compaction_halt_raised_by_a_queued_prompt_reinvoke():
         _do_compact_sync=_compact,
         check_and_compact_sync=lambda *args, **kwargs: None,
         note_turn_end=lambda *args, **kwargs: None,
+        refresh_cache_clock=lambda tid, msgs: clock_refreshes.append(
+            (tid, [m.content for m in msgs])
+        ),
     )
 
     def _halt_for_compaction():
@@ -1559,6 +1563,10 @@ def test_chat_services_a_compaction_halt_raised_by_a_queued_prompt_reinvoke():
     assert graph.invocations[-1] == {"messages": []}
     assert len(graph.invocations) == 3
     assert answer == "finished after compaction"
+    # The usage record ran after the FIRST drive; the model was called twice
+    # more. The idle-compaction cache window is re-read once, from the
+    # message list the last drive returned.
+    assert clock_refreshes == [(thread_id, ["finished after compaction"])]
 
 
 def test_chat_services_a_compaction_halt_raised_by_the_turn_end_reminder_reinvoke():
@@ -1587,6 +1595,7 @@ def test_chat_services_a_compaction_halt_raised_by_the_turn_end_reminder_reinvok
         _do_compact_sync=_compact,
         check_and_compact_sync=lambda *args, **kwargs: None,
         note_turn_end=lambda *args, **kwargs: None,
+        refresh_cache_clock=lambda *args, **kwargs: None,
     )
 
     def _halt_for_compaction():
@@ -1708,6 +1717,7 @@ def _sync_chat_agent(thread_id: str, compact=None) -> Any:
         _do_compact_sync=compact or (lambda tid, uid: {"success": True}),
         check_and_compact_sync=lambda *args, **kwargs: None,
         note_turn_end=lambda *args, **kwargs: None,
+        refresh_cache_clock=lambda *args, **kwargs: None,
     )
     return agent
 

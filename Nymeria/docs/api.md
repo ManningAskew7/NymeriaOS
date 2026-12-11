@@ -2288,7 +2288,7 @@ this.
 | `response` | Response text chunks | `content` |
 | `context_attached` | Previous context summary attached to this autonomous prompt | `summary` |
 | `compacting` | Context summary generation has started after the compaction path passes its start checks | `message` |
-| `compacted` | Context was compacted | `messages_removed`, `auto_resumed`, `summary`; a background proactive idle compaction also sets `proactive: true` |
+| `compacted` | Context was compacted | `messages_removed`, `auto_resumed`, `summary`; a background idle compaction also sets `idle: true` (was `proactive: true` before 2026-12-11) |
 | `iteration_limit` | Agent hit a turn safety stop | `content`, `reason`, `scope`, `max_iterations`, `tool_call_count`, `resumable`, optional repeated-tool fields |
 | `turn_resumed` | A `/resume` re-drive of a halted turn started | `tool_call_offset` |
 | `notification` | Explicit `notify` tool event or new in-app notification | `message`, `summary`, `in_app_only` |

@@ -25,6 +25,13 @@
   import { isTopOverlay, pushOverlay, removeOverlay } from '$lib/utils/overlayStack';
   import { llmRouteConfigFrom, llmRouteFieldsFrom, type ThreadLlmRouteFields } from '$lib/utils/threadLlmSeed';
   import {
+    hasIdleCompactOverride,
+    idleCompactChanged,
+    idleCompactConfigFrom,
+    idleCompactFieldsFrom,
+    type ThreadIdleCompactFields,
+  } from '$lib/utils/idleCompaction';
+  import {
     threadReasoningPayload,
     threadThinkingDisplayChoice,
     threadThinkingDisplayPayload,
@@ -305,21 +312,10 @@
       : '';
   }
 
-  function getInitialProactiveCompactEnabled(): 'default' | 'true' | 'false' {
-    const value = threadConfig?.llmConfig?.compact_proactive_enabled;
-    return value == null ? 'default' : value ? 'true' : 'false';
-  }
-
-  function getInitialProactiveCompactIdleSeconds(): string {
-    return threadConfig?.llmConfig?.compact_proactive_idle_seconds != null
-      ? String(threadConfig.llmConfig.compact_proactive_idle_seconds)
-      : '';
-  }
-
-  function getInitialProactiveCompactMinPct(): string {
-    return threadConfig?.llmConfig?.compact_proactive_min_pct != null
-      ? String(threadConfig.llmConfig.compact_proactive_min_pct)
-      : '';
+  // Idle-compaction overrides: seed, Save payload and dirty check share one
+  // derivation (utils/idleCompaction.ts).
+  function initialIdleCompact(): ThreadIdleCompactFields {
+    return idleCompactFieldsFrom(threadConfig?.llmConfig);
   }
 
   function getInitialFallbackSwitchMode(): 'default' | 'auto' | 'ask' {
@@ -349,9 +345,20 @@
   let compactThresholdMode = $state<'default' | 'percentage' | 'tokens'>(getInitialCompactThresholdMode());
   let compactThresholdPct = $state<string>(getInitialCompactThreshold());
   let compactThresholdTokens = $state<string>(getInitialCompactThresholdTokens());
-  let proactiveCompactEnabled = $state<'default' | 'true' | 'false'>(getInitialProactiveCompactEnabled());
-  let proactiveCompactIdleSeconds = $state<string>(getInitialProactiveCompactIdleSeconds());
-  let proactiveCompactMinPct = $state<string>(getInitialProactiveCompactMinPct());
+  let idleCompactEnabled = $state(initialIdleCompact().idleCompactEnabled);
+  let idleCompactAfterSeconds = $state(initialIdleCompact().idleCompactAfterSeconds);
+  let idleCompactMinMode = $state(initialIdleCompact().idleCompactMinMode);
+  let idleCompactMinTokens = $state(initialIdleCompact().idleCompactMinTokens);
+  let idleCompactMinPct = $state(initialIdleCompact().idleCompactMinPct);
+  let idleCompactCacheAware = $state(initialIdleCompact().idleCompactCacheAware);
+  const idleCompactFields: ThreadIdleCompactFields = $derived({
+    idleCompactEnabled,
+    idleCompactAfterSeconds,
+    idleCompactMinMode,
+    idleCompactMinTokens,
+    idleCompactMinPct,
+    idleCompactCacheAware,
+  });
   let fallbackSwitchMode = $state<'default' | 'auto' | 'ask'>(getInitialFallbackSwitchMode());
   let refusalSwapMode = $state<'default' | 'off' | 'ask' | 'auto'>(getInitialRefusalSwapMode());
 
@@ -532,8 +539,7 @@
     Boolean(
       llmMaxTokens || compactThresholdMode !== 'default' ||
       compactThresholdPct || compactThresholdTokens ||
-      proactiveCompactEnabled !== 'default' || proactiveCompactIdleSeconds ||
-      proactiveCompactMinPct || String(imageWindowSize ?? '').trim()
+      hasIdleCompactOverride(idleCompactFields) || String(imageWindowSize ?? '').trim()
     )
   );
   const modelFallbackCustomized = $derived(
@@ -683,9 +689,6 @@
       ? String(threadConfig.llmConfig.compact_threshold) : '';
     const origCompactTokens = threadConfig?.llmConfig?.compact_threshold_tokens != null
       ? String(threadConfig.llmConfig.compact_threshold_tokens) : '';
-    const origProactiveEnabled = getInitialProactiveCompactEnabled();
-    const origProactiveIdle = getInitialProactiveCompactIdleSeconds();
-    const origProactivePct = getInitialProactiveCompactMinPct();
 
     const origEnabled = new Set(threadConfig?.enabledTools ?? []);
     const origSystemPrompt = threadConfig?.systemPrompt ?? '';
@@ -725,9 +728,7 @@
     if (compactThresholdMode !== origCompactMode) return true;
     if (compactThresholdPct !== origCompactPct) return true;
     if (compactThresholdTokens !== origCompactTokens) return true;
-    if (proactiveCompactEnabled !== origProactiveEnabled) return true;
-    if (proactiveCompactIdleSeconds !== origProactiveIdle) return true;
-    if (proactiveCompactMinPct !== origProactivePct) return true;
+    if (idleCompactChanged(idleCompactFields, initialIdleCompact())) return true;
     if (fallbackSwitchMode !== getInitialFallbackSwitchMode()) return true;
     if (refusalSwapMode !== getInitialRefusalSwapMode()) return true;
     if (systemPrompt !== origSystemPrompt) return true;
@@ -850,7 +851,7 @@
         llmUseModelDefaults !== 'default' || llmProviderRoute !== 'default' ||
         llmOpenAiApiMode !== 'default' || llmBaseUrl || llmApiKey ||
         compactThresholdMode !== 'default' || compactThresholdPct || compactThresholdTokens ||
-        proactiveCompactEnabled !== 'default' || proactiveCompactIdleSeconds || proactiveCompactMinPct ||
+        hasIdleCompactOverride(idleCompactFields) ||
         fallbackSwitchMode !== 'default' || refusalSwapMode !== 'default';
 
       if (hasLlm) {
@@ -889,15 +890,7 @@
         llm.compact_threshold_mode = compactThresholdMode === 'default' ? null : compactThresholdMode;
         llm.compact_threshold = compactThresholdPct ? parseFloat(compactThresholdPct) : null;
         llm.compact_threshold_tokens = compactThresholdTokens ? parseInt(compactThresholdTokens, 10) : null;
-        llm.compact_proactive_enabled = proactiveCompactEnabled === 'default'
-          ? null
-          : proactiveCompactEnabled === 'true';
-        llm.compact_proactive_idle_seconds = proactiveCompactIdleSeconds
-          ? parseInt(proactiveCompactIdleSeconds, 10)
-          : null;
-        llm.compact_proactive_min_pct = proactiveCompactMinPct
-          ? parseInt(proactiveCompactMinPct, 10)
-          : null;
+        Object.assign(llm, idleCompactConfigFrom(idleCompactFields));
         llm.fallback_switch_mode = fallbackSwitchMode === 'default' ? null : fallbackSwitchMode;
         llm.refusal_swap_mode = refusalSwapMode === 'default' ? null : refusalSwapMode;
         updates.llm_config = llm;
@@ -1090,9 +1083,12 @@
     compactThresholdMode = 'default';
     compactThresholdPct = '';
     compactThresholdTokens = '';
-    proactiveCompactEnabled = 'default';
-    proactiveCompactIdleSeconds = '';
-    proactiveCompactMinPct = '';
+    idleCompactEnabled = 'default';
+    idleCompactAfterSeconds = '';
+    idleCompactMinMode = 'default';
+    idleCompactMinTokens = '';
+    idleCompactMinPct = '';
+    idleCompactCacheAware = 'default';
     fallbackSwitchMode = 'default';
     refusalSwapMode = 'default';
     isCallable = false;
@@ -1314,9 +1310,12 @@
                 bind:compactThresholdMode
                 bind:compactThresholdPct
                 bind:compactThresholdTokens
-                bind:proactiveCompactEnabled
-                bind:proactiveCompactIdleSeconds
-                bind:proactiveCompactMinPct
+                bind:idleCompactEnabled
+                bind:idleCompactAfterSeconds
+                bind:idleCompactMinMode
+                bind:idleCompactMinTokens
+                bind:idleCompactMinPct
+                bind:idleCompactCacheAware
                 bind:fallbackSwitchMode
                 bind:refusalSwapMode
                 bind:imageWindowSize
