@@ -215,3 +215,70 @@ def test_format_binding_result_omits_nudges_when_none():
         credential_nudges=None,
     )
     assert "[Credential]" not in text
+
+
+# ---------------------------------------------------------------------------
+# Providers with account variants (binance_*: live, demo, testnet per call)
+# ---------------------------------------------------------------------------
+
+
+def _save(repo, provider):
+    repo.create_credential(
+        owner_type="user",
+        owner_user_id="alice",
+        name=provider,
+        provider=provider,
+        kind="api_key",
+        secret_fields={"api_key": "k", "api_secret": "s"},
+    )
+
+
+def test_nudge_says_which_account_is_ready_when_the_base_account_is_not(tmp_path, monkeypatch):
+    import nymeria.tools.binance_spot  # noqa: F401
+
+    repo = _vault(tmp_path, monkeypatch)
+    _save(repo, "binance_demo")
+
+    lines = _credential_nudges(["binance_spot_order", "binance_account"], "alice")
+
+    assert len(lines) == 1
+    assert 'provider "binance_live"' in lines[0]
+    assert '"binance_demo" is connected' in lines[0] and "choose the account per call" in lines[0]
+    assert "binance_testnet" not in lines[0]
+    assert "set one up" not in lines[0]
+
+
+def test_nudge_with_no_account_connected_asks_for_setup(tmp_path, monkeypatch):
+    import nymeria.tools.binance_spot  # noqa: F401
+
+    _vault(tmp_path, monkeypatch)
+
+    lines = _credential_nudges(["binance_spot_order"], "alice")
+
+    assert len(lines) == 1 and 'provider "binance_live"' in lines[0] and "no credential saved; before" in lines[0]
+    # The base account is the real-money one. A first-time user must also be
+    # told the same tools run on the paper-money accounts.
+    assert 'also work with provider "binance_demo" or "binance_testnet" (chosen per call)' in lines[0]
+
+
+def test_nudge_names_every_connected_account(tmp_path, monkeypatch):
+    import nymeria.tools.binance_spot  # noqa: F401
+
+    repo = _vault(tmp_path, monkeypatch)
+    _save(repo, "binance_demo")
+    _save(repo, "binance_testnet")
+
+    lines = _credential_nudges(["binance_spot_order"], "alice")
+
+    assert '"binance_demo", "binance_testnet" are connected' in lines[0]
+
+
+def test_nudge_is_silent_for_the_public_market_tools_and_a_connected_base(tmp_path, monkeypatch):
+    import nymeria.tools.binance_market  # noqa: F401
+    import nymeria.tools.binance_spot  # noqa: F401
+
+    repo = _vault(tmp_path, monkeypatch)
+
+    assert _credential_nudges(["binance_ticker", "binance_klines"], "alice") == []
+    _save(repo, "binance_live")
+    assert _credential_nudges(["binance_spot_order"], "alice") == []

@@ -575,7 +575,11 @@ def test_every_other_provider_with_a_destination_keeps_a_real_anchor():
     gated = [
         spec
         for spec in iter_provider_specs()
-        if any(group.names[0] in DESTINATION_PRIMARY_FIELDS for group in spec.groups)
+        # The registry is process-wide, and test_credential_registry.py leaves
+        # its synthetic "testreg_*" specs in it: without this the count depends
+        # on which tests shared a worker with this one.
+        if not spec.provider.startswith("testreg_")
+        and any(group.names[0] in DESTINATION_PRIMARY_FIELDS for group in spec.groups)
         and credential_anchor_fields(spec)
     ]
     assert len(gated) == 170, f"coverage moved: {len(gated)} providers gated"

@@ -851,7 +851,11 @@ def _credential_nudges(tool_names: List[str], user_id: str) -> List[str]:
     if not tool_names:
         return []
     try:
-        from .credential_registry import provider_credential_status_map, spec_for_tool
+        from .credential_registry import (
+            provider_credential_status_map,
+            spec_for_tool,
+            variant_specs,
+        )
 
         specs = []
         claimed: set[str] = set()
@@ -862,11 +866,29 @@ def _credential_nudges(tool_names: List[str], user_id: str) -> List[str]:
             claimed.add(spec.provider)
             specs.append(spec)
         seen = provider_credential_status_map(specs, user_id)
+        # Tools that pick their account per call (binance_*: live, demo,
+        # testnet) are usable once ANY of the accounts is connected, so an
+        # unset base account is named alongside the ones that are ready.
+        variants = {spec.provider: variant_specs(spec) for spec in specs}
+        variant_status = provider_credential_status_map(
+            [variant for group in variants.values() for variant in group], user_id
+        )
         lines = []
         for provider, status in sorted(seen.items()):
             if status == "connected":
                 continue
-            if status == "pending":
+            ready = [
+                f'"{variant.provider}"'
+                for variant in variants.get(provider, ())
+                if variant_status.get(variant.provider) == "connected"
+            ]
+            if ready:
+                detail = (
+                    f"no credential saved for this account, but {', '.join(ready)} "
+                    f"{'is' if len(ready) == 1 else 'are'} connected and these tools "
+                    "choose the account per call"
+                )
+            elif status == "pending":
                 detail = (
                     "a credential setup is pending; the user has not finished "
                     "saving it (auth_inspect shows it)"
@@ -879,6 +901,12 @@ def _credential_nudges(tool_names: List[str], user_id: str) -> List[str]:
                     'up with the credential-management kit (request_credential, '
                     "or auth_write for a user-pasted key)"
                 )
+                others = [f'"{variant.provider}"' for variant in variants.get(provider, ())]
+                if others:
+                    detail += (
+                        f". The same tools also work with provider {' or '.join(others)} "
+                        "(chosen per call), so one of those can be set up instead"
+                    )
             lines.append(f"[Credential]: provider \"{provider}\": {detail}.")
         return lines
     except Exception:

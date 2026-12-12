@@ -39,7 +39,7 @@ def test_catalog_name_set_matches_baseline():
 
 
 def test_catalog_count_matches_baseline():
-    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1308
+    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1318
 
 
 def test_catalog_key_equals_tool_name():
@@ -53,7 +53,7 @@ def test_static_tool_catalog_name_set_matches_baseline():
 
 
 def test_static_tool_catalog_count_matches_baseline():
-    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1327
+    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1337
 
 
 def test_static_tool_catalog_is_seed_union_catalog():
@@ -483,6 +483,16 @@ BASELINE_CATALOG_NAMES = [
     "beeminder_list_datapoints",
     "beeminder_list_goals",
     "beeminder_update_datapoint",
+    "binance_account",
+    "binance_cancel_orders",
+    "binance_klines",
+    "binance_modify_order",
+    "binance_order_book",
+    "binance_orders",
+    "binance_spot_order",
+    "binance_symbol_info",
+    "binance_ticker",
+    "binance_trades",
     "bitly_create_bitlink",
     "bitly_get_bitlink",
     "bitly_update_bitlink",
@@ -1795,6 +1805,16 @@ BASELINE_STATIC_NAMES = [
     "beeminder_list_datapoints",
     "beeminder_list_goals",
     "beeminder_update_datapoint",
+    "binance_account",
+    "binance_cancel_orders",
+    "binance_klines",
+    "binance_modify_order",
+    "binance_order_book",
+    "binance_orders",
+    "binance_spot_order",
+    "binance_symbol_info",
+    "binance_ticker",
+    "binance_trades",
     "bitly_create_bitlink",
     "bitly_get_bitlink",
     "bitly_update_bitlink",

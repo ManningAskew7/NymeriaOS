@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1313 tools found.**
+**1323 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -129,6 +129,16 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `beeminder_list_datapoints` | `nymeria/tools/time_hr_service_integrations.py` | List datapoints for a Beeminder goal. |
 | `beeminder_list_goals` | `nymeria/tools/time_hr_service_integrations.py` | List Beeminder goals for the authenticated user. |
 | `beeminder_update_datapoint` | `nymeria/tools/time_hr_service_integrations.py` | Update a Beeminder datapoint from a JSON object. |
+| `binance_account` | `nymeria/tools/binance_account.py` | Spot wallet balances for a Binance account, with an approximate total value. |
+| `binance_cancel_orders` | `nymeria/tools/binance_spot.py` | Cancel open spot orders on Binance: one order, or every open order on a symbol. |
+| `binance_klines` | `nymeria/tools/binance_market.py` | Candlestick (OHLCV) history for one Binance symbol. No API key needed. |
+| `binance_modify_order` | `nymeria/tools/binance_spot.py` | Change the price, trigger price or remaining quantity of an open spot order on Binance. |
+| `binance_order_book` | `nymeria/tools/binance_market.py` | Resting buy and sell orders near the price for one Binance symbol. No API key needed. |
+| `binance_orders` | `nymeria/tools/binance_account.py` | Spot orders on a Binance account: open orders, order history, or one order. |
+| `binance_spot_order` | `nymeria/tools/binance_spot.py` | Place a spot order on Binance: buy or sell a coin with funds the account holds. |
+| `binance_symbol_info` | `nymeria/tools/binance_market.py` | Trading rules for a Binance symbol, or a search for symbols by asset. No API key needed. |
+| `binance_ticker` | `nymeria/tools/binance_market.py` | Current price and 24-hour statistics for Binance symbols. No API key needed. |
+| `binance_trades` | `nymeria/tools/binance_account.py` | Executed spot trades (fills) on a Binance account for one symbol. |
 | `bitly_create_bitlink` | `nymeria/tools/business_service_integrations.py` | Create a Bitly short link. |
 | `bitly_get_bitlink` | `nymeria/tools/business_service_integrations.py` | Get Bitly bitlink metadata. |
 | `bitly_update_bitlink` | `nymeria/tools/business_service_integrations.py` | Update Bitly bitlink metadata. |

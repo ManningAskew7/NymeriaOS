@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import astuple, dataclass
-from typing import Iterable, Iterator, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,15 @@ class ProviderCredentialSpec:
     # coarse to identify the provider (the web_search_* family all share the
     # service "web"). Checked before the taxonomy in spec_for_tool.
     tools: tuple[str, ...] = ()
+    # An ACCOUNT VARIANT. Some tools pick their credential per CALL, by an
+    # argument, not by tool name (the binance_* tools take account="live",
+    # "demo" or "testnet", each its own provider). The variant names the
+    # provider that owns the tools (``variant_of``) and the (argument name,
+    # value) that selects it instead (``variant_arg``), so spec_for_tool can
+    # answer for the call that was actually made. A variant is reached through
+    # its base and claims no service or tool of its own.
+    variant_of: str = ""
+    variant_arg: tuple[str, ...] = ()
 
     def group(self, role: str) -> tuple[str, ...]:
         """Return the ordered field-name tuple for ``role`` (loud on typos)."""
@@ -106,7 +115,12 @@ class ProviderCredentialSpec:
 
     @property
     def service_keys(self) -> tuple[str, ...]:
-        """Taxonomy service keys claiming this provider (defaults to itself)."""
+        """Taxonomy service keys claiming this provider (defaults to itself).
+
+        A variant claims none: its tools belong to its base.
+        """
+        if self.variant_of:
+            return ()
         return self.services or (self.provider,)
 
     @property
@@ -142,6 +156,8 @@ _NAME_INDEX: dict[str, str] = globals().get("_NAME_INDEX", {})
 _CANONICAL_NAMES: dict[str, str] = globals().get("_CANONICAL_NAMES", {})
 _SERVICE_INDEX: dict[str, str] = globals().get("_SERVICE_INDEX", {})
 _TOOL_INDEX: dict[str, str] = globals().get("_TOOL_INDEX", {})
+# base provider -> {(argument name, value): variant provider}
+_VARIANT_INDEX: dict[str, dict[tuple[str, str], str]] = globals().get("_VARIANT_INDEX", {})
 
 
 def _validate(spec: ProviderCredentialSpec) -> None:
@@ -156,6 +172,23 @@ def _validate(spec: ProviderCredentialSpec) -> None:
         if not grp.names or not all(grp.names):
             raise ValueError(
                 f'provider "{spec.provider}" group "{grp.role}" has empty field names'
+            )
+    if spec.variant_of or spec.variant_arg:
+        if (
+            not spec.variant_of
+            or len(spec.variant_arg) != 2
+            or not all(isinstance(part, str) and part for part in spec.variant_arg)
+        ):
+            raise ValueError(
+                f'provider "{spec.provider}" must declare variant_of and a two-part '
+                "variant_arg (argument name, value) together"
+            )
+        if spec.variant_of == spec.provider:
+            raise ValueError(f'provider "{spec.provider}" cannot be a variant of itself')
+        if spec.services or spec.tools:
+            raise ValueError(
+                f'provider "{spec.provider}" is a variant of "{spec.variant_of}" and is '
+                "reached through it: it cannot claim services or tools of its own"
             )
 
 
@@ -213,6 +246,28 @@ def register_provider_spec(spec: ProviderCredentialSpec) -> ProviderCredentialSp
                     f'tool "{tool_name}" is claimed by both '
                     f'"{claimed}" and "{spec.provider}"'
                 )
+        if spec.variant_of:
+            base = _SPECS.get(spec.variant_of)
+            if base is not None and base.variant_of:
+                raise ValueError(
+                    f'provider "{spec.provider}" is a variant of "{spec.variant_of}", '
+                    "which is itself a variant"
+                )
+            # A record is found by provider name or alias. A name shared with
+            # the base would let one account's record answer another's call.
+            shared = base is not None and {spec.provider, *spec.aliases} & {base.provider, *base.aliases}
+            if shared:
+                raise ValueError(
+                    f'variant "{spec.provider}" shares the name "{sorted(shared)[0]}" with its '
+                    f'base "{spec.variant_of}"'
+                )
+            selector = (spec.variant_arg[0], spec.variant_arg[1])
+            claimed = _VARIANT_INDEX.get(spec.variant_of, {}).get(selector)
+            if claimed is not None and claimed != spec.provider:
+                raise ValueError(
+                    f'variant {selector[0]}="{selector[1]}" of "{spec.variant_of}" is '
+                    f'claimed by both "{claimed}" and "{spec.provider}"'
+                )
         _SPECS[spec.provider] = spec
         for candidate in canonical_candidates:
             shadowed = _NAME_INDEX.get(candidate)
@@ -243,6 +298,10 @@ def register_provider_spec(spec: ProviderCredentialSpec) -> ProviderCredentialSp
             _SERVICE_INDEX[service] = spec.provider
         for tool_name in spec.tools:
             _TOOL_INDEX[tool_name] = spec.provider
+        if spec.variant_of:
+            _VARIANT_INDEX.setdefault(spec.variant_of, {})[
+                (spec.variant_arg[0], spec.variant_arg[1])
+            ] = spec.provider
     return spec
 
 
@@ -521,7 +580,9 @@ def get_provider_spec(name: str) -> Optional[ProviderCredentialSpec]:
     return None
 
 
-def spec_for_tool(tool_name: str) -> Optional[ProviderCredentialSpec]:
+def spec_for_tool(
+    tool_name: str, args: Optional[Mapping[str, Any]] = None
+) -> Optional[ProviderCredentialSpec]:
     """Resolve the provider spec a native tool's credentials come from.
 
     Exact ``spec.tools`` claims win, then the integration taxonomy's
@@ -529,21 +590,37 @@ def spec_for_tool(tool_name: str) -> Optional[ProviderCredentialSpec]:
     Tools nothing claims (and non-integration tools) return None, which
     consumers must treat as "no credential required": the safe default
     dev-todo #7 specifies.
+
+    ``args`` are one call's arguments, when the caller has them. A tool whose
+    provider has account variants then resolves to the variant that call
+    selected; without ``args`` (a question about the tool, not a call) the
+    answer is the base provider.
     """
     if not tool_name:
         return None
     canonical = _TOOL_INDEX.get(tool_name)
-    if canonical is not None:
-        return _SPECS.get(canonical)
-    from .integration_taxonomy import get_integration_grouping
-
-    grouping = get_integration_grouping(tool_name)
-    if not grouping:
-        return None
-    canonical = _SERVICE_INDEX.get(grouping["service"])
     if canonical is None:
-        return None
-    return _SPECS.get(canonical)
+        from .integration_taxonomy import get_integration_grouping
+
+        grouping = get_integration_grouping(tool_name)
+        if not grouping:
+            return None
+        canonical = _SERVICE_INDEX.get(grouping["service"])
+        if canonical is None:
+            return None
+    spec = _SPECS.get(canonical)
+    if spec is None or not isinstance(args, Mapping):
+        return spec
+    for (name, value), variant in _VARIANT_INDEX.get(spec.provider, {}).items():
+        if str(args.get(name, "")).strip().lower() == value.lower():
+            return _SPECS.get(variant, spec)
+    return spec
+
+
+def variant_specs(spec: ProviderCredentialSpec) -> list[ProviderCredentialSpec]:
+    """The registered account variants of ``spec`` (empty for most providers)."""
+    names = sorted(_VARIANT_INDEX.get(spec.provider, {}).values())
+    return [_SPECS[name] for name in names if name in _SPECS]
 
 
 def iter_provider_specs() -> Iterator[ProviderCredentialSpec]:
@@ -687,4 +764,5 @@ __all__ = [
     "register_provider_spec",
     "spec_for_tool",
     "tools_hint_for_spec",
+    "variant_specs",
 ]

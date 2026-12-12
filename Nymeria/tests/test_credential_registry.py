@@ -22,6 +22,7 @@ from nymeria.tools.credential_registry import (
     provider_credential_status,
     register_provider_spec,
     spec_for_tool,
+    variant_specs,
 )
 
 
@@ -174,12 +175,20 @@ def test_every_spec_is_reachable_from_some_catalog_tool():
         if grouping:
             services_in_catalog.add(grouping["service"])
 
+    def claims_a_tool(spec) -> bool:
+        return bool(set(spec.service_keys) & services_in_catalog or set(spec.tools) & catalog)
+
+    def reachable(spec) -> bool:
+        # An account variant is reached through its base, by a call argument.
+        if spec.variant_of:
+            base = get_provider_spec(spec.variant_of)
+            return base is not None and base.provider == spec.variant_of and claims_a_tool(base)
+        return claims_a_tool(spec)
+
     unreachable = [
         spec.provider
         for spec in iter_provider_specs()
-        if not spec.provider.startswith("testreg_")
-        and not set(spec.service_keys) & services_in_catalog
-        and not set(spec.tools) & catalog
+        if not spec.provider.startswith("testreg_") and not reachable(spec)
     ]
     assert unreachable == [], f"specs unreachable from any catalog tool: {unreachable}"
 
@@ -197,6 +206,103 @@ def test_spec_for_tool_prefers_explicit_tool_claim_over_taxonomy():
     ):
         spec = spec_for_tool(tool_name)
         assert spec is not None and spec.provider == provider
+
+
+# ---------------------------------------------------------------------------
+# Account variants: one tool, a provider per account, picked by a call argument
+# ---------------------------------------------------------------------------
+
+
+def _variant_family():
+    base = register_provider_spec(
+        _spec("testreg_var_base", aliases=(), tools=("testreg_var_tool",))
+    )
+    paper = register_provider_spec(
+        _spec("testreg_var_paper", aliases=(), variant_of="testreg_var_base", variant_arg=("account", "paper"))
+    )
+    return base, paper
+
+
+def test_a_call_argument_selects_the_account_variant():
+    base, paper = _variant_family()
+
+    assert spec_for_tool("testreg_var_tool", {"account": "paper"}) is paper
+    assert spec_for_tool("testreg_var_tool", {"account": " PAPER "}) is paper
+    assert variant_specs(base) == [paper]
+
+
+@pytest.mark.parametrize("args", [None, {}, {"account": "live"}, {"other": "paper"}, {"account": None}, "paper"])
+def test_a_call_that_selects_no_variant_resolves_to_the_base(args):
+    base, _ = _variant_family()
+
+    assert spec_for_tool("testreg_var_tool", args) is base
+
+
+def test_a_variant_claims_no_tool_or_service_of_its_own():
+    _, paper = _variant_family()
+
+    assert paper.service_keys == ()
+    # A provider claims its own name as a taxonomy service by default; a
+    # variant must not, or tools named after it would resolve to it directly.
+    from nymeria.tools import credential_registry
+
+    assert "testreg_var_base" in credential_registry._SERVICE_INDEX
+    assert "testreg_var_paper" not in credential_registry._SERVICE_INDEX
+    assert variant_specs(paper) == []
+
+
+@pytest.mark.parametrize(
+    "overrides, reason",
+    [
+        ({"variant_of": "testreg_var_base"}, "together"),
+        ({"variant_arg": ("account", "x")}, "together"),
+        ({"variant_of": "testreg_var_base", "variant_arg": ("account",)}, "together"),
+        ({"variant_of": "testreg_var_base", "variant_arg": ("account", "")}, "together"),
+        ({"variant_of": "testreg_var_base", "variant_arg": ("account", 7)}, "together"),
+        ({"variant_of": "testreg_var_bad", "variant_arg": ("account", "x")}, "variant of itself"),
+        ({"variant_of": "testreg_var_base", "variant_arg": ("account", "x"), "tools": ("t",)}, "cannot claim"),
+        ({"variant_of": "testreg_var_base", "variant_arg": ("account", "x"), "services": ("s",)}, "cannot claim"),
+    ],
+)
+def test_a_malformed_variant_is_refused_at_registration(overrides, reason):
+    with pytest.raises(ValueError, match=reason):
+        register_provider_spec(_spec("testreg_var_bad", aliases=(), **overrides))
+    assert get_provider_spec("testreg_var_bad") is None
+
+
+def test_two_providers_cannot_be_the_same_variant_of_one_base():
+    _variant_family()
+
+    with pytest.raises(ValueError, match="claimed by both"):
+        register_provider_spec(
+            _spec("testreg_var_paper_two", aliases=(), variant_of="testreg_var_base", variant_arg=("account", "paper"))
+        )
+
+
+def test_a_variant_cannot_hang_off_another_variant():
+    _variant_family()
+
+    with pytest.raises(ValueError, match="is itself a variant"):
+        register_provider_spec(
+            _spec("testreg_var_nested", aliases=(), variant_of="testreg_var_paper", variant_arg=("account", "nested"))
+        )
+    assert get_provider_spec("testreg_var_nested") is None
+
+
+def test_a_variant_cannot_share_a_name_with_its_base():
+    """The separate names are what keep one account's record off another account's call."""
+    register_provider_spec(_spec("testreg_var_named", aliases=("testreg_var_shared",), tools=("testreg_var_named_tool",)))
+
+    with pytest.raises(ValueError, match="shares the name"):
+        register_provider_spec(
+            _spec(
+                "testreg_var_named_paper",
+                aliases=("testreg_var_shared",),
+                variant_of="testreg_var_named",
+                variant_arg=("account", "paper"),
+            )
+        )
+    assert get_provider_spec("testreg_var_named_paper") is None
 
 
 # ---------------------------------------------------------------------------

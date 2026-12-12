@@ -191,6 +191,9 @@ from .outlook_organize import OUTLOOK_ORGANIZE_TOOLS
 from .twitch import TWITCH_TOOLS
 from .youtube_live import YOUTUBE_LIVE_TOOLS
 from .security_logs import SECURITY_LOG_TOOLS
+from .binance_market import BINANCE_MARKET_TOOLS
+from .binance_account import BINANCE_ACCOUNT_TOOLS
+from .binance_spot import BINANCE_SPOT_TOOLS
 from .youtube_seo import YOUTUBE_SEO_TOOLS
 from .youtube_studio import YOUTUBE_STUDIO_TOOLS
 from .slash_command import slash_command, SLASH_COMMAND_TOOLS
@@ -1901,6 +1904,9 @@ __all__ = [
     "AUTH_MANAGER_TOOLS",
     "AWS_SERVICE_TOOLS",
     "BASH_JOB_TOOLS",
+    "BINANCE_ACCOUNT_TOOLS",
+    "BINANCE_MARKET_TOOLS",
+    "BINANCE_SPOT_TOOLS",
     "BOOKMARK_LINK_SERVICE_TOOLS",
     "BROWSER_TOOLS",
     "BUILD_CI_SERVICE_TOOLS",

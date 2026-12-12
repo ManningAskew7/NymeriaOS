@@ -434,6 +434,19 @@ tools share `image`), each spec claims its exact tool names via `tools=`;
 when one provider backs several services (aws, microsoft_graph), the spec
 lists them via `services=`.
 
+**Account variants.** Some tools choose their credential per CALL, by an
+argument, not by tool name: every signed `binance_*` tool takes
+`account="live" | "demo" | "testnet"`, each a provider of its own. The base
+provider (`binance_live`) claims the tools; the others declare
+`variant_of="binance_live"` and `variant_arg=("account", "demo")`, claim no
+tool or service themselves, and are reached through the base.
+`spec_for_tool(tool_name, args)` returns the variant a call selected when it
+is handed that call's arguments, and the base when it is not (a question
+about the tool, not about a call). The `[Auth check]` block passes the
+arguments, so a rejected demo key points at `binance_demo`, never at the live
+credential; the enable-time nudge names the variants that are already
+connected instead of calling the tools unconfigured.
+
 When adding a new integration module, declare one spec per provider next to
 the module's config helpers and source the helper arguments from it (see
 `productivity_service_integrations.py` for the reference shape). Registering
@@ -525,6 +538,46 @@ curl -X POST "$NYMERIA_API_URL/credentials" \
 Failures surface as statuses, not exceptions: an expired certificate or a
 refused secret is `unauthorized` with the Entra `AADSTS` reason, a missing
 permission or licence is `forbidden` naming the permission.
+
+#### `binance_live`, `binance_demo`, `binance_testnet`: exchange keys
+
+The Binance trading tools (`tools.md`, "Binance Trading Tools") read one
+provider per account, declared in `tools/binance_client.py`:
+
+| Provider | Alias | Account | Where the key is created |
+| --- | --- | --- | --- |
+| `binance_live` | `binance` | `live`, real money | Binance API Management |
+| `binance_demo` | `binance_paper` | `demo`, paper money | demo.binance.com |
+| `binance_testnet` | | `testnet`, paper money, spot only | testnet.binance.vision |
+
+Fields (all in `secret_fields`): `api_key`, plus `api_secret` for a
+system-generated (HMAC) key or `private_key` (the Ed25519 private key PEM)
+for a self-generated one. A key from one environment is rejected by the
+others, and the providers are separate so a paper key can never be the one a
+live call resolves.
+
+Three rules are stricter than the usual native-tool lookup, because the
+credential moves money:
+
+- **User-owned only.** The record must be owned by the calling user. A
+  system-owned record is refused, since an instance-wide exchange key would
+  let any user who binds the tools trade the operator's account.
+- **No settings or environment fallback.** The vault is the only source.
+- **One record, chosen the same way every time.** The resolver first picks
+  one record among those the caller owns (active, holding a key plus a
+  secret or PEM, admitted for the tool), then reads every field from it. The
+  most specific grant wins: a binding, then the tool by name in
+  `allowed_targets`, then `native_tool:*`, which is how a read-only key can
+  serve the read tools and a trading key the order tools. Two records that
+  tie are refused by name, never broken by last use (the generic per-field
+  lookup re-ranks by `updated_at`, which every secret read bumps). A call
+  with no user identity is refused.
+
+Create a live key with trading enabled and **withdrawals disabled** (the
+tools have no withdrawal call, and `binance_account` warns when a live key
+has them enabled), ideally restricted to the server's egress IP. There is no
+verification probe for these providers yet (the Connections **Test** button
+reports "no verification probe yet"); `binance_account` is the working check.
 
 ### Path 2: Custom HTTP Tools
 

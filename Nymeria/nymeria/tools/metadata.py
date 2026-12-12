@@ -184,6 +184,9 @@ _CATEGORY_GROUPS: tuple[tuple[ToolCategory, tuple[str, ...]], ...] = (
             "MICROSOFT_GRAPH_SERVICE_TOOLS",
             "GOOGLE_BUSINESS_PROFILE_SERVICE_TOOLS",
             "SECURITY_LOG_TOOLS",
+            "BINANCE_MARKET_TOOLS",
+            "BINANCE_ACCOUNT_TOOLS",
+            "BINANCE_SPOT_TOOLS",
         ),
     ),
     (ToolCategory.MCP_SERVER, ("SEARCH_MCP_TOOLS",)),
@@ -369,6 +372,15 @@ _GOOGLE_DOCS_SAFE_TOOL_NAMES = frozenset(
     }
 )
 
+# Integration tools that can commit real money in one call. SENSITIVE makes
+# binding them say so (tool_search's enable warning); it gates nothing.
+_INTEGRATION_SENSITIVE_TOOL_NAMES = frozenset(
+    {
+        "binance_spot_order",
+        "binance_modify_order",
+    }
+)
+
 _INTEGRATION_SAFE_TOOL_NAMES = frozenset(
     {
         # Read-only security log tools (tools/security_logs.py).
@@ -382,6 +394,15 @@ _INTEGRATION_SAFE_TOOL_NAMES = frozenset(
         "security_tenant_posture",
         "security_audit_search",
         "security_hunting_query",
+        # Binance market data and account reads (tools/binance_market.py,
+        # tools/binance_account.py). The trading tools are not here.
+        "binance_ticker",
+        "binance_klines",
+        "binance_order_book",
+        "binance_symbol_info",
+        "binance_account",
+        "binance_orders",
+        "binance_trades",
         "calculator",
         "wikipedia_search",
         "wolfram_alpha_query",
@@ -1092,6 +1113,8 @@ def _infer_security_level(
     if category == ToolCategory.SKILLS:
         return SecurityLevel.MODERATE if tool_name in {"install_skill", "skill_manage"} else SecurityLevel.SAFE
     if category == ToolCategory.INTEGRATIONS:
+        if tool_name in _INTEGRATION_SENSITIVE_TOOL_NAMES:
+            return SecurityLevel.SENSITIVE
         return SecurityLevel.SAFE if tool_name in _INTEGRATION_SAFE_TOOL_NAMES else SecurityLevel.MODERATE
     if category == ToolCategory.MCP_SERVER:
         return SecurityLevel.MODERATE if tool_name in {"install_mcp_server", "manage_mcp"} else SecurityLevel.SAFE

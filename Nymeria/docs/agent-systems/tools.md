@@ -1986,6 +1986,159 @@ characters. Failures are one line, `[Error] <status>: <detail>`, with the same
 statuses as `POST /security/collect` (`not_configured` carries the setup
 steps; `throttled` carries the wait).
 
+### Binance Trading Tools (10)
+
+Market data, account reads and spot trading on Binance, catalog-only (never
+seeded), in the `finance_trading` integration group. Three tool modules over
+one shared client (`tools/binance_client.py`): `binance_market.py` (4, SAFE,
+no API key), `binance_account.py` (3, SAFE), `binance_spot.py` (3: the two
+that can commit money, `binance_spot_order` and `binance_modify_order`, are
+SENSITIVE, which adds a warning line when they are enabled and gates nothing;
+`binance_cancel_orders` is MODERATE). Futures, margin and trigger sources are
+not built yet.
+
+**Accounts.** Every tool takes `account`: `live` (real money), `demo`
+(Binance Demo Trading: paper money, realistic prices, the same rules as live)
+or `testnet` (Spot Testnet: paper money, its own order books, wiped about
+monthly, spot only). The value selects a row of a module-constant host table,
+so no argument, credential field or setting can name a host. On the signed
+tools `account` is REQUIRED with no default: the model states which money a
+call touches every time, and every result starts with `[LIVE]`, `[DEMO]` or
+`[TESTNET]` (an error starts `[Error]: [LIVE] ...`). The market tools default
+to `live` and accept the others because the paper exchanges keep their own
+order books: price against the exchange you will trade on.
+
+**Credentials.** One vault provider per account: `binance_live` (alias
+`binance`), `binance_demo`, `binance_testnet`, each holding `api_key` plus
+`api_secret` (HMAC) or `private_key` (Ed25519 PEM). All fields must come from
+ONE record that the calling user OWNS, chosen the same way on every call:
+the most specific grant wins (a binding, then the tool by name, then
+`native_tool:*`), and two records that tie are refused instead of one being
+picked by last use. There is no settings or environment fallback, a
+system-owned record is never used, and a call with no user identity is
+refused: an instance-wide exchange key would let any user who binds the tools
+trade the operator's account. The
+live provider claims the six signed tools (`SIGNED_TOOL_NAMES`) and the other
+two are its account variants, so credential hints follow the `account` a
+call used; the four market tools map to no provider and are never flagged as
+needing a key. See `credentials.md`.
+
+**No built-in spending limit.** By the owner's decision (2026-12-11) the
+tools enforce the exchange's own rules and nothing more; what a thread may
+trade is governed by its instructions and by which tools it binds. A
+per-order limit and an approval hook template are filed follow-ups. There is
+deliberately NO withdrawal tool and no raw mutating request tool: create API
+keys with withdrawals disabled (`binance_account` warns when a live key has
+them enabled).
+
+- `binance_ticker(symbols, market, account)`: last price, 24h change, high
+  and low, best bid and ask, volume for up to 20 symbols; `market="futures"`
+  adds mark price and funding. One unknown symbol in a list is reported on
+  its own line, not as a failure.
+- `binance_klines(symbol, interval, limit, market, account, end_time)`: CSV
+  candles oldest first (up to 500), flagging a last row that is still
+  forming.
+- `binance_order_book(symbol, depth, market, account)`: best bid and ask,
+  spread, and each side with cumulative quantity (up to 50 levels).
+- `binance_symbol_info(symbol | search, market, account)`: the rules an order
+  must meet (tick size, quantity step and limits, minimum order value, order
+  types, the limit-price band around the recent average, the trailing
+  distance range, and the caps on open orders, trigger orders and order
+  lists), or the tradable symbols involving an asset (futures: perpetual
+  contracts only).
+- `binance_account(account)`: non-zero spot balances by approximate USDT
+  value, the total, fees, and for a live key its permission flags.
+- `binance_orders(account, symbol, scope, order_id, limit)`: open orders
+  (every symbol when `symbol` is empty), a symbol's history, or one order.
+  An order placed by these tools carries its role (entry, take profit, stop
+  loss) in its client order id, `nym-<role>-<hex>`, which is how a read names
+  the leg; a sell placed elsewhere falls back to its type (a buy that waits
+  for a price is an entry on spot, so its type labels nothing). An exit leg
+  still waiting on a buy entry reads "quantity set when the entry fills".
+- `binance_trades(account, symbol, limit, order_id)`: fills with fees, and
+  totals per side.
+- `binance_spot_order(account, symbol, side, order_type, quantity |
+  quote_amount, price, trigger_price, trailing_percent, take_profit,
+  stop_loss, time_in_force, post_only, validate_only)`: `order_type` is
+  `market`, `limit`, `stop`, `take_profit`, `trailing_stop` or `oco`. Size is
+  a base `quantity` (or `"50%"` of the free balance when selling) or a
+  `quote_amount` (or a percentage of the free quote balance when buying).
+  `take_profit` / `stop_loss` attach exits to a market or limit entry.
+- `binance_cancel_orders(account, symbol, order_id)`: one order, or
+  `order_id="all"` for every open order on the symbol. Cancelling one leg of
+  an order list cancels the whole list. An empty `order_id` is refused, never
+  read as "all".
+- `binance_modify_order(account, symbol, order_id, price, trigger_price,
+  quantity)`: a quantity-only reduction keeps queue priority (amend, sent
+  with the order's own client id so its role label survives); any other
+  change is a cancel-and-replace with a new order id. Refused: a leg of an
+  order list (replacing it would cancel the list; the refusal says what to
+  place instead, and warns against repeating an entry that already filled),
+  a trailing stop (a replacement would restart its trail), a pegged order,
+  and a change that changes nothing.
+
+Order invariants (each pinned by `tests/test_binance_spot_tools.py`):
+
+- **Local checks first.** Price, quantity and minimum order value are checked
+  against the symbol's cached rules before anything is sent. A refusal names
+  the rule and the nearest valid value. A quantity is rounded DOWN to the
+  step (never up) and the result says so. An exit or trigger on the wrong
+  side of the market, which would fire at once, is refused, naming the order
+  type that does what was probably meant. Numbers are parsed strictly: a
+  comma is refused ("0,5" and "1,000" mean different things to different
+  people, and guessing sizes an order ten or a thousand times over). Not
+  checked locally: the limit-price band and the total open-order cap, which
+  Binance rejects cleanly with nothing lost.
+- **An entry whose exits would fail is refused before the entry.** The exits
+  cover what the entry delivers (for a buy: quantity less the fee, floored to
+  the step), so an entry near the minimum order value leaves exits under it.
+  Binance would reject those after the fill (hours later for a resting
+  entry) and leave a position too small to protect. The check assumes the
+  highest standard fee (0.2%) and names the smallest entry that works. A
+  market entry with exits also reads the open orders once and refuses when
+  the exits would exceed the symbol's trigger-order or order-list cap. An
+  IOC entry cannot carry exits (they activate only on a complete fill).
+- **Exits are the exchange's own linked orders.** A limit entry with exits is
+  one order list (OPOCO/OPO for a buy where the symbol allows it, so the
+  exits are sized from what the entry delivered after fees; else OTOCO/OTO).
+  `oco` is an OCO pair. They execute on Binance whether or not Nymeria is
+  running.
+- **A market entry with exits is two steps**, because a list's entry leg must
+  be a limit order: the entry, then the exits for exactly what arrived (the
+  buy fee is usually taken from the coins bought). If the second step fails
+  the result's first line is `UNPROTECTED`, with the entry still reported in
+  full and the command that would protect it. If the exits' placement got no
+  answer the first line is `EXITS UNKNOWN` instead (they may exist; a second
+  set could be accepted), with the instruction to read the open orders
+  first. An entry resolved by lookup carries no fee, so its trades are read
+  for it (or the highest standard fee is assumed).
+- **An unanswered placement is looked up, never repeated.** A timeout, a
+  dropped connection, a 5xx, a non-JSON answer, `-1006` or `-1007` means the
+  order may exist. The tool
+  asks Binance for the client order id it minted; found is reported as
+  placed, anything else as UNKNOWN with the id to check. `-1021` (clock) is a
+  definitive rejection, so the client resynchronises its offset and sends
+  once more.
+- **A replace is refused when Binance would reject it after the cancel.**
+  Binance cancels the old order first and judges the new one second, so a
+  rejected replacement leaves nothing working. The two foreseeable
+  rejections are refused before the cancel: a trigger price on the wrong
+  side of the last price, and a post-only price at or through the opposite
+  best price. A replacement keeps the order's iceberg size, self-trade rule
+  and strategy tags.
+- **A failed replace says what is left.** Cancel succeeded but the new order
+  was rejected: "CANCELLED ... No order is working now". Cancel failed: the
+  order is unchanged. No answer: the new order is looked up, then the
+  original, and the result says which of them is working.
+- **`validate_only`** runs the local checks and, for a single order, Binance's
+  test endpoint; an order list has no test endpoint, so the result says it
+  was validated locally only (and for a market entry with exits, that only
+  the entry was tested). Nothing that can fill is placed either way.
+- **Rate limits are obeyed per host.** A 429 or 418 starts a cooldown from
+  `Retry-After` (10 s and 120 s without the header) during which calls to
+  that host are refused locally: Binance bans an address that keeps calling,
+  and every user of the instance shares the address.
+
 ### tool_manage
 
 Enable, disable, prune, or inspect current-thread tool bindings. This is

@@ -57,8 +57,10 @@ auth_inspect(view="list", provider="<provider>")
 
 For a 401, a 403 or a "No <provider> credential found":
 
-1. `auth_test(tool_name="<the failing tool>")` resolves the tool's provider
-   and tests the credential the tool would use.
+1. `auth_test(provider="<the provider the failure names>")` tests the
+   credential the tool would use. When the failure names no provider,
+   `auth_test(tool_name="<the failing tool>")` resolves it (for a tool that
+   picks an account per call, that is the tool's base account).
 2. Act on the result:
    - `no active credential found`: do NOT request yet. Find an `invalid`
      record (`auth_inspect(view="list", provider=..., status="invalid")`) and

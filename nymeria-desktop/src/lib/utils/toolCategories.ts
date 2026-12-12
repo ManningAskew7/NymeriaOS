@@ -150,6 +150,7 @@ export const GROUP_INFO: Record<string, ToolGroupInfo> = {
   marketing_email: { label: "Marketing & Email Automation", icon: "send", order: 150 },
   support_helpdesk: { label: "Support & Helpdesk", icon: "info", order: 160 },
   ecommerce_billing: { label: "E-commerce & Billing", icon: "copy", order: 170 },
+  finance_trading: { label: "Finance & Trading", icon: "sort", order: 175 },
   databases_nocode: { label: "Databases & No-Code", icon: "folder", order: 180 },
   events_webinars: { label: "Events & Webinars", icon: "calendar", order: 190 },
   time_tracking_hr: { label: "Time Tracking & HR", icon: "clock", order: 200 },

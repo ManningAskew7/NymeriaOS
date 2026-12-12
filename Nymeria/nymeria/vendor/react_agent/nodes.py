@@ -3906,7 +3906,7 @@ _AUTH_FAILURE_RE = re.compile(
 )
 
 
-def _auth_failure_guidance(tool_name: str, provider: str, status: str) -> str:
+def _auth_failure_guidance(provider: str, status: str) -> str:
     """The [Auth check] block appended to an auth-shaped tool failure.
 
     Status-tailored next step consuming the credential-spec registry; the
@@ -3933,7 +3933,10 @@ def _auth_failure_guidance(tool_name: str, provider: str, status: str) -> str:
         )
     else:  # connected: something is saved but the call still failed
         step = (
-            f'run auth_test(tool_name="{tool_name}") to verify the saved '
+            # By provider, not by tool name: for a tool with account variants
+            # the tool name alone would test the base account, not the one
+            # this call used.
+            f'run auth_test(provider="{provider}") to verify the saved '
             f'credential; if it is invalid, request_credential(provider="{provider}") '
             'or auth_write(operation="replace_secret", ...) with a user-pasted key'
         )
@@ -4294,7 +4297,9 @@ class SafeToolNode(ToolNode):
                 spec_for_tool,
             )
 
-            spec = spec_for_tool(tool_name)
+            # The call's arguments pick the account variant, where a provider
+            # has them, so the guidance names the credential this call used.
+            spec = spec_for_tool(tool_name, call.get("args") if isinstance(call, dict) else None)
             if spec is None:
                 return result
             configurable = (
@@ -4302,7 +4307,7 @@ class SafeToolNode(ToolNode):
             )
             user_id = str(configurable.get("user_id") or "default")
             status = provider_credential_status(spec, user_id)
-            guidance = _auth_failure_guidance(tool_name, spec.provider, status)
+            guidance = _auth_failure_guidance(spec.provider, status)
             return result.model_copy(update={"content": result.content + guidance})
         except Exception:
             logger.debug("auth-failure augmentation skipped", exc_info=True)
