@@ -51,6 +51,10 @@ BOT_SCOPES = [
     "moderator:read:moderators",
     "moderator:read:vips",
     "clips:edit",
+    # Staff whispers (TWITCH_WHISPERS_ENABLED): receive whispers over EventSub
+    # and answer them. Sending also needs a verified phone number on the bot
+    # account, which no scope grants.
+    "user:manage:whispers",
 ]
 
 # Scopes for a CHATTER bot: a plain viewer account in any channel. Reading

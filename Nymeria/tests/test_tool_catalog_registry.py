@@ -39,7 +39,7 @@ def test_catalog_name_set_matches_baseline():
 
 
 def test_catalog_count_matches_baseline():
-    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1318
+    assert len(T.CATALOG_TOOLS) == len(BASELINE_CATALOG_NAMES) == 1319
 
 
 def test_catalog_key_equals_tool_name():
@@ -53,7 +53,7 @@ def test_static_tool_catalog_name_set_matches_baseline():
 
 
 def test_static_tool_catalog_count_matches_baseline():
-    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1337
+    assert len(T.static_tool_catalog()) == len(BASELINE_STATIC_NAMES) == 1338
 
 
 def test_static_tool_catalog_is_seed_union_catalog():
@@ -1549,6 +1549,7 @@ BASELINE_CATALOG_NAMES = [
     "twitch_timeout",
     "twitch_unban",
     "twitch_warn",
+    "twitch_whisper",
     "twitter_create_post",
     "twitter_delete_post",
     "twitter_get_me",
@@ -2888,6 +2889,7 @@ BASELINE_STATIC_NAMES = [
     "twitch_timeout",
     "twitch_unban",
     "twitch_warn",
+    "twitch_whisper",
     "twitter_create_post",
     "twitter_delete_post",
     "twitter_get_me",

@@ -1442,6 +1442,7 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
     print(f"  - Thread: {relay_thread_id(settings.twitch_channel or '', settings.twitch_thread_id)}")
     print(f"  - Nymeria user: {settings.twitch_nymeria_user_id or 'default'}")
     print(f"  - Commands: {'enabled' if settings.twitch_chat_commands else 'disabled'}")
+    print(f"  - Staff whispers: {'enabled' if settings.twitch_whispers_enabled else 'disabled'}")
     print(f"  - API: {api_url}")
     print(f"  - Buffer size: {settings.twitch_buffer_size}")
     print(f"  - Pulse: {'enabled' if settings.twitch_pulse_enabled else 'disabled'}")
@@ -1518,6 +1519,7 @@ def run_twitch_bot(args: argparse.Namespace) -> None:
         chat_commands=settings.twitch_chat_commands,
         youtube_enabled=settings.youtube_chat_enabled,
         youtube_poll_seconds=settings.youtube_chat_poll_seconds,
+        whispers_enabled=settings.twitch_whispers_enabled,
     )
 
     _install_exit_handlers("\nShutdown signal received, stopping Twitch bot...")

@@ -9,7 +9,7 @@ dynamically constructed ones: the per-thread `Skill` meta-tool,
 callable-thread and kit-template tools, custom HTTP/Python tools,
 `mcp__*` tools, or workflow tools.
 
-**1323 tools found.**
+**1324 tools found.**
 
 | Tool | File | Description |
 |------|------|-------------|
@@ -1198,6 +1198,7 @@ callable-thread and kit-template tools, custom HTTP/Python tools,
 | `twitch_timeout` | `nymeria/tools/twitch.py` | Timeout a user in Twitch chat. Requires moderator permissions. |
 | `twitch_unban` | `nymeria/tools/twitch.py` | Unban or untimeout a user in Twitch chat. Requires moderator permissions. |
 | `twitch_warn` | `nymeria/tools/twitch.py` | Issue an official warning to a user. They see a popup in chat. |
+| `twitch_whisper` | `nymeria/tools/twitch.py` | Send a private Twitch whisper to the channel's broadcaster or one of its moderators. |
 | `twitter_create_post` | `nymeria/tools/community_publishing_service_integrations.py` | Create an X/Twitter post, reply, or quote post. |
 | `twitter_delete_post` | `nymeria/tools/community_publishing_service_integrations.py` | Delete an X/Twitter post by ID or URL. |
 | `twitter_get_me` | `nymeria/tools/community_publishing_service_integrations.py` | Get the authenticated X/Twitter user. |

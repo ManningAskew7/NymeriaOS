@@ -410,6 +410,8 @@ services:
       TWITCH_BROADCASTER_TOKEN: ${TWITCH_BROADCASTER_TOKEN:-}
       TWITCH_BROADCASTER_REFRESH_TOKEN: ${TWITCH_BROADCASTER_REFRESH_TOKEN:-}
       TWITCH_CHANNEL: ${TWITCH_CHANNEL:-}
+      # twitch_whisper may reach these logins beside the channel's staff.
+      TWITCH_OPERATOR_LOGINS: ${TWITCH_OPERATOR_LOGINS:-}
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_BUSINESS_ACCOUNT_ID: ${WHATSAPP_BUSINESS_ACCOUNT_ID:-}
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
@@ -656,6 +658,7 @@ services:
       TWITCH_LISTEN_SPEAKERS: ${TWITCH_LISTEN_SPEAKERS:-}
       TWITCH_LISTEN_WAKE_WORDS: ${TWITCH_LISTEN_WAKE_WORDS:-}
       TWITCH_REACTION_CHECK_SECONDS: ${TWITCH_REACTION_CHECK_SECONDS:-75}
+      TWITCH_WHISPERS_ENABLED: ${TWITCH_WHISPERS_ENABLED:-false}
       # YouTube half (multistreamers): the bot reads the live YouTube chat
       # through the API with the relay account's google_youtube vault grants,
       # so no Google credential is passed here.

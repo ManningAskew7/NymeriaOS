@@ -1498,8 +1498,9 @@ class Settings(BaseSettings):
         default=None,
         description=(
             "Comma-separated Twitch logins allowed the control commands "
-            "(!stop, !start, !pulse, !clear, !context) without a mod badge; "
-            "the operator's own account when the bot sits in someone else's channel"
+            "(!stop, !start, !pulse, !clear, !context) without a mod badge, and "
+            "staff whispers when those are on; the operator's own account when "
+            "the bot sits in someone else's channel"
         ),
     )
     twitch_listen_enabled: bool = Field(
@@ -1572,6 +1573,15 @@ class Settings(BaseSettings):
         description=(
             "Serve the ! chat commands and the @mention ask; off makes the bot a silent "
             "reader that acts only through the pulse, the reaction check, and the wake"
+        ),
+    )
+    twitch_whispers_enabled: bool = Field(
+        default=False,
+        description=(
+            "Take prompts from Twitch whispers to the bot account, only from the "
+            "watched channel's broadcaster, its current moderators, and "
+            "TWITCH_OPERATOR_LOGINS. Needs user:manage:whispers on the bot token "
+            "and, to confirm moderators, moderation:read on the broadcaster token"
         ),
     )
     # YouTube half of the Twitch bot (multistreamers): the bot reads the live
