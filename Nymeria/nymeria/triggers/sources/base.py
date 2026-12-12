@@ -47,6 +47,11 @@ class BaseTriggerSource(ABC):
     #: Prompt an ``agent_prompt`` action renders when its config names no
     #: ``prompt_template``; "" means the generic one-line fallback.
     default_prompt_template: str = ""
+    #: Appended to the agent's "created" reply for a trigger of this source:
+    #: what its author has to know and may never have read, since an agent
+    #: can create a trigger without listing the sources first (a polling
+    #: delay, for one).
+    creation_note: str = ""
 
     @abstractmethod
     def check(
@@ -102,6 +107,36 @@ class BaseTriggerSource(ABC):
         consumer as if the sender had written it.
         """
         return event
+
+    def initial_state(self, config: dict, user_id: str = "", thread_id: Optional[str] = None) -> dict:
+        """State a new trigger starts with; ``{}`` (the default) for none.
+
+        Called once when a trigger is created enabled, after
+        ``validate_config`` passed and before the trigger is stored, outside
+        the store lock (it may ask its service). For a source that reports
+        CHANGES it is where "from now on" starts: without it the starting
+        point is taken by the first poll, up to a poll interval later, and
+        whatever happened in between is never reported.
+
+        Raise :class:`~nymeria.triggers.sources.SourceSetupRefused` to refuse
+        the creation with a reason its author is shown (a missing
+        credential). Any other exception is logged and the trigger starts
+        with no state, so ``check()`` must still cope with an empty one (it
+        has to anyway: a trigger created disabled, or whose config changed,
+        never passes through here).
+        """
+        return {}
+
+    def describe_state(self, config: dict, state: dict) -> str:
+        """One line on what this trigger is watching right now, "" for none.
+
+        Shown as ``Watching:`` in the trigger's detail view. For a source
+        whose saved state decides whether it can still fire (a one-time price
+        alert that has fired is finished), this is the only place a reader
+        can tell an armed trigger from a spent one. Read-only: it must not
+        change ``state`` or reach the network.
+        """
+        return ""
 
     def validate_config(self, config: dict) -> Tuple[bool, str]:
         """Validate source config against the declared schema.

@@ -240,7 +240,7 @@ def _trigger_create(
         ),
         config=action_config,
     )
-    from ..triggers.sources import MaskedSecretRejected
+    from ..triggers.sources import MaskedSecretRejected, SourceSetupRefused
 
     try:
         trigger = manager.add_trigger(
@@ -254,7 +254,7 @@ def _trigger_create(
             thread_id=thread_id,
             conditions=condition_objects,
         )
-    except MaskedSecretRejected as e:
+    except (MaskedSecretRejected, SourceSetupRefused) as e:
         return f"[Error]: {e}"
 
     if trigger is None:
@@ -271,6 +271,9 @@ def _trigger_create(
         result += f"\nCooldown: {cooldown_seconds}s"
     if conditions:
         result += f"\nConditions: {len(conditions)} filter(s) active"
+    note = source.creation_note
+    if note:
+        result += f"\nNote: {note}"
     return result
 
 
@@ -620,6 +623,25 @@ def _trigger_inspect(
         return f"[Error]: Unknown action '{action}'. Use 'detail', 'test', or 'history'."
 
 
+def _watching_line(trigger: Any) -> str:
+    """What the trigger's source says it is watching right now ("" for none).
+
+    A source whose saved state decides whether it can still fire (a one-time
+    price alert that already fired) is otherwise indistinguishable from an
+    armed one: both read ENABLED and healthy.
+    """
+    from ..triggers.sources import get_source
+
+    describe = getattr(get_source(trigger.source_type), "describe_state", None)
+    if not callable(describe):
+        return ""
+    try:
+        return str(describe(trigger.source_config, trigger.state) or "")
+    except Exception:  # noqa: BLE001 - a status line must never cost the detail view
+        logger.warning("[TRIGGER] %s: describe_state failed", trigger.id, exc_info=True)
+        return ""
+
+
 def _inspect_detail(manager: TriggerManager, user_id: str, trigger_id: str) -> str:
     trigger = manager.get_trigger(user_id, trigger_id)
     if trigger is None:
@@ -661,6 +683,9 @@ def _inspect_detail(manager: TriggerManager, user_id: str, trigger_id: str) -> s
         for c in trigger.conditions:
             cs = " (case-sensitive)" if c.case_sensitive else ""
             lines.append(f"    - {c.field} {c.operator} '{c.value}'{cs}")
+    watching = _watching_line(trigger)
+    if watching:
+        lines.append(f"  Watching: {watching}")
     if trigger.auto_paused_at is not None:
         paused = trigger.auto_paused_at.strftime("%Y-%m-%d %H:%M")
         lines.append(

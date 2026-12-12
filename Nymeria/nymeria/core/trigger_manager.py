@@ -868,6 +868,26 @@ class TriggerManager:
             logger.error(f"Invalid source config for {source_type}: {msg}")
             return None
 
+        # Where "from now on" starts for a source that reports changes (see
+        # BaseTriggerSource.initial_state). Before the store lock: the source
+        # may ask its service, and every trigger of this user waits on that
+        # lock. A disabled trigger starts from its first poll instead, so
+        # enabling it later does not replay everything since it was created.
+        initial_state: dict = {}
+        existing = self._load(user_id)  # a create the limit will refuse asks the source nothing
+        if enabled and len(existing.triggers) < existing.MAX_TRIGGERS:
+            from ..triggers.sources import SourceSetupRefused
+
+            try:
+                initial_state = dict(source.initial_state(source_config, user_id=user_id, thread_id=thread_id) or {})
+            except SourceSetupRefused:
+                raise
+            except Exception:
+                logger.warning(
+                    "Trigger source %s could not take its starting state; the first poll will", source_type,
+                    exc_info=True,
+                )
+
         with self.atomic_update(user_id) as store:
             # Refuse a fingerprint posing as a secret (#307). Update repairs
             # this silently by comparing against the stored value; create has
@@ -905,6 +925,7 @@ class TriggerManager:
                 thread_id=thread_id or f"trigger-{uuid.uuid4()}",
                 conditions=conditions or [],
             )
+            trigger.state.update(initial_state)
             # Inject trigger_id into state so sources can identify it
             trigger.state["trigger_id"] = trigger.id
             store.triggers.append(trigger)

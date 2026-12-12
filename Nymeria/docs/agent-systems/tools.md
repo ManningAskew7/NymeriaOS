@@ -1994,8 +1994,12 @@ one shared client (`tools/binance_client.py`): `binance_market.py` (4, SAFE,
 no API key), `binance_account.py` (3, SAFE), `binance_spot.py` (3: the two
 that can commit money, `binance_spot_order` and `binance_modify_order`, are
 SENSITIVE, which adds a warning line when they are enabled and gates nothing;
-`binance_cancel_orders` is MODERATE). Futures, margin and trigger sources are
-not built yet.
+`binance_cancel_orders` is MODERATE). Futures and margin are not built yet.
+Two trigger sources ride the same client: `binance_price` (price alerts) and
+`binance_orders` (fills and other order events on the owner's account); they
+are documented in `triggers.md` ("Binance price alert", "Binance order
+events") and are poll sources, so they report up to about 30 seconds after
+the event.
 
 **Accounts.** Every tool takes `account`: `live` (real money), `demo`
 (Binance Demo Trading: paper money, realistic prices, the same rules as live)

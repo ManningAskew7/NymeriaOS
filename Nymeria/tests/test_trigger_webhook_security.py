@@ -320,9 +320,9 @@ def test_webhook_trigger_creation_requires_secret(
     )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == (
-        "Failed to create trigger. Check source_type and config."
-    )
+    # The refusal names what is missing (it used to say only "Failed to
+    # create trigger. Check source_type and config.").
+    assert response.json()["detail"] == "Invalid source config: Missing required field: secret"
 
 
 def test_webhook_fire_routes_non_agent_actions_through_fire_action(

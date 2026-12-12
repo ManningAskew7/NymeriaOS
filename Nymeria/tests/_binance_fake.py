@@ -76,6 +76,7 @@ def symbol_entry(symbol: str = "BTCUSDT", base: str = "BTC", quote: str = "USDT"
 
 _PRICED = ("LIMIT", "LIMIT_MAKER", "STOP_LOSS_LIMIT", "TAKE_PROFIT_LIMIT")
 _TIMED = ("LIMIT", "STOP_LOSS_LIMIT", "TAKE_PROFIT_LIMIT")
+_WORKING = ("NEW", "PARTIALLY_FILLED", "PENDING_NEW", "PENDING_CANCEL")
 _ORDER_PATHS = ("/api/v3/order", "/api/v3/order/test", "/api/v3/order/cancelReplace")
 
 
@@ -199,6 +200,12 @@ class FakeBinance:
             {"asset": "BTC", "free": "0.12345678", "locked": "0.01000000"},
         ]
     )
+    #: One-minute candles as Binance rows ``[open_time_ms, open, high, low,
+    #: close, ...]``, oldest first, served on the spot and futures klines paths.
+    candles: list[list[Any]] = field(default_factory=list)
+    #: The account's orders, any status, oldest first. When set, the three
+    #: order-reading routes answer from it the way Binance does.
+    orders: list[dict[str, Any]] = field(default_factory=list)
 
     def on(self, method: str, path: str, response: Any) -> None:
         self.routes[(method, path)] = response
@@ -235,8 +242,26 @@ class FakeBinance:
                 "commissionRates": {"maker": "0.00100000", "taker": "0.00100000"},
                 "balances": self.balances,
             }
-        if call.path == "/api/v3/openOrders" and call.method == "GET":
-            return []
+        if call.path in ("/api/v3/klines", "/fapi/v1/klines"):
+            # Binance's rule, which a caller must not get wrong: startTime
+            # selects candles that OPEN at or after it and the answer is the
+            # first ``limit`` of those; with no startTime it is the latest.
+            limit = int(call.params.get("limit", 500))
+            if "startTime" in call.params:
+                start = int(call.params["startTime"])
+                return [row for row in self.candles if int(row[0]) >= start][:limit]
+            return self.candles[-limit:]
+        if call.method == "GET" and call.path in ("/api/v3/openOrders", "/api/v3/allOrders", "/api/v3/order"):
+            mine = [order for order in self.orders if order["symbol"] == call.params.get("symbol", order["symbol"])]
+            if call.path == "/api/v3/openOrders":
+                return [order for order in mine if order["status"] in _WORKING]
+            if call.path == "/api/v3/order":
+                found = [order for order in mine if str(order["orderId"]) == call.params.get("orderId")]
+                return found[0] if found else (400, {"code": -2013, "msg": "Order does not exist."})
+            limit = int(call.params.get("limit", 500))
+            if "orderId" in call.params:
+                return [order for order in mine if order["orderId"] >= int(call.params["orderId"])][:limit]
+            return mine[-limit:]
         return 404, {"code": -1, "msg": f"no fake route for {call.method} {call.path}"}
 
     def _resolve(self, call: Call) -> Any:
@@ -296,6 +321,11 @@ def install(monkeypatch, fake: Optional[FakeBinance] = None) -> FakeBinance:
     monkeypatch.setattr(binance_client, "_request_with_policy", send)
     for name in ("_RULES_CACHE", "_SYMBOL_LIST_CACHE", "_TIME_OFFSETS", "_COOLDOWNS"):
         monkeypatch.setattr(binance_client, name, {})
+    # The order-events trigger source keeps a resolved credential for a few
+    # minutes; one test's key must not serve the next test's check.
+    from nymeria.triggers.sources import binance_orders_source
+
+    monkeypatch.setattr(binance_orders_source, "_CREDENTIALS", {})
     return fake
 
 

@@ -3,6 +3,7 @@
 Mounted as a sub-router on the main FastAPI app at ``/triggers``.
 """
 
+import asyncio
 import inspect
 import logging
 from typing import Any, Dict, List, Literal, Optional, TYPE_CHECKING
@@ -419,6 +420,7 @@ def create_trigger_router(
         if body.thread_id and require_thread_access_fn is not None:
             require_thread_access_fn(user, body.thread_id)
         from .sources import MaskedSecretRejected as _MaskedSecretRejected
+        from .sources import SourceSetupRefused as _SourceSetupRefused
 
         manager = _get_manager()
         if body.action_type == "run_workflow":
@@ -432,9 +434,23 @@ def create_trigger_router(
             if todo_error:
                 raise HTTPException(status_code=400, detail=todo_error)
         action = TriggerAction(type=body.action_type, config=body.action_config)
+        # Validated here so the caller is told WHY (add_trigger validates
+        # again and can only answer "failed"), and off the event loop: a
+        # source may ask its service whether the config is real (a Binance
+        # source checks the symbol with the exchange).
+        from .sources import get_source
+
+        source = get_source(body.source_type)
+        if source is not None:
+            ok, msg = await asyncio.to_thread(source.validate_config, body.source_config)
+            if not ok:
+                raise HTTPException(status_code=400, detail=f"Invalid source config: {msg}")
 
         try:
-            trigger = manager.add_trigger(
+            # In a thread as well: add_trigger validates the config again and
+            # lets the source take its starting state (another request).
+            trigger = await asyncio.to_thread(
+                manager.add_trigger,
                 user_id=user_id,
                 name=body.name,
                 source_type=body.source_type,
@@ -445,7 +461,7 @@ def create_trigger_router(
                 created_by="user",
                 thread_id=body.thread_id,
             )
-        except _MaskedSecretRejected as e:
+        except (_MaskedSecretRejected, _SourceSetupRefused) as e:
             raise HTTPException(status_code=400, detail=str(e))
 
         if trigger is None:
@@ -592,7 +608,9 @@ def create_trigger_router(
             )
             source = get_source(existing.source_type)
             if source:
-                ok, msg = source.validate_config(incoming_config)
+                # Off the event loop, as on create: validation may reach
+                # the source's service.
+                ok, msg = await asyncio.to_thread(source.validate_config, incoming_config)
                 if not ok:
                     raise HTTPException(status_code=400, detail=f"Invalid source config: {msg}")
             kwargs["source_config"] = incoming_config

@@ -409,7 +409,7 @@
                   class="field-input"
                   type="number"
                   value={(formSourceConfig[key] ?? '') as string | number}
-                  oninput={(e) => handleSourceConfigChange(key, parseInt((e.target as HTMLInputElement).value) || undefined)}
+                  oninput={(e) => handleSourceConfigChange(key, (schema.type === 'integer' ? parseInt : parseFloat)((e.target as HTMLInputElement).value) || undefined)}
                 />
               {:else}
                 <!-- `schema.secret` is the source's own declaration that this

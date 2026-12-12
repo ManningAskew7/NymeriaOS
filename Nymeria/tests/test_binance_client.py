@@ -327,6 +327,17 @@ def test_a_non_ed25519_private_key_is_refused_with_guidance(exchange):
         _client().signed("GET", "spot", "/api/v3/account")
 
 
+def test_a_private_key_that_is_not_pem_is_refused_with_what_to_save_not_a_parser_error(exchange):
+    fake, repo = exchange
+    save_credential(repo, fields={"api_key": API_KEY, "private_key": "-----BEGIN PRIVATE KEY-----\nnope\n-----END PRIVATE KEY-----"})
+
+    with pytest.raises(bc.BinanceSetupError, match="could not be read as a PEM private key") as refusal:
+        _client().signed("GET", "spot", "/api/v3/account")
+
+    assert "nope" not in str(refusal.value)
+    assert fake.sent("GET", "/api/v3/account") == []
+
+
 def test_encode_params_spells_values_the_way_binance_reads_them():
     encoded = bc.encode_params(
         {"a": True, "b": Decimal("0.00000001"), "c": None, "d": "", "e": Decimal("1500.00"), "f": 0}

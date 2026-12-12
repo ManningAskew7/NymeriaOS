@@ -15,3 +15,6 @@ Event trigger source implementations. Each source watches an external system and
 - `outlook_email_source.py`  -  Outlook email triggers
 - `slack_source.py`  -  Slack event triggers
 - `teams_source.py`  -  Microsoft Teams triggers
+- `binance_price_source.py`  -  Binance price alerts (cross a level, percent move)
+- `binance_orders_source.py`  -  Binance order events (fills, optionally cancels and new orders)
+- `_binance.py`  -  shared helper for the two Binance sources (not a source; `_` files are skipped by discovery)

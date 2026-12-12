@@ -298,7 +298,14 @@ class BinanceCredential:
             from cryptography.hazmat.primitives import serialization
             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-            key = serialization.load_pem_private_key(self.private_key_pem.encode(), password=None)
+            try:
+                key = serialization.load_pem_private_key(self.private_key_pem.encode(), password=None)
+            except (TypeError, ValueError):
+                # The library's own message is about ASN.1; say what to save.
+                raise BinanceSetupError(
+                    "The saved private_key could not be read as a PEM private key. Save an Ed25519 "
+                    "private key in PEM form (unencrypted), or use api_secret for an HMAC key."
+                ) from None
             if not isinstance(key, Ed25519PrivateKey):
                 raise BinanceSetupError(
                     "The saved private_key is not an Ed25519 key. Save an Ed25519 private "

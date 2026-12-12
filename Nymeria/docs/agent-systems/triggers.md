@@ -34,6 +34,8 @@ Event-driven automations that react to external events  -  webhooks, emails, RSS
 | HTTP Poll | `http_poll` | monitoring | Monitors URLs for changes, status codes, or content matches |
 | Slack | `slack` | communication | Watches Slack channels for new messages |
 | Microsoft Teams | `teams` | communication | Monitors Teams channels for new messages |
+| Binance price alert | `binance_price` | finance | Fires when a symbol crosses a price or moves by a percentage (no API key) |
+| Binance order events | `binance_orders` | finance | Fires when an order on the owner's Binance account fills, partly fills, or (optionally) ends or is placed |
 
 Sources auto-register on startup. Use `POST /triggers/sources/reload` to reload without restart.
 
@@ -155,6 +157,176 @@ Template variables: `{channel_name}`, `{author}`, `{content}`, `{message_url}`, 
 Template variables: `{channel_name}`, `{team_name}`, `{author}`, `{content}`, `{message_url}`, `{created_time}`.
 
 Shares Microsoft OAuth with Outlook source.
+
+### Binance price alert
+
+No API key: public market data, read through the Binance tools' client
+(constant host table, egress policy, rate-limit cooldown; see `tools.md`,
+"Binance Trading Tools").
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `symbol` | string | yes | For example `BTCUSDT`. Checked against the exchange when the trigger is saved (an exchange outage does not block the save) |
+| `condition` | string (closed set) | yes | `crosses_above`, `crosses_below`, `rises_by_percent`, `falls_by_percent` |
+| `price` | number | for `crosses_*` | The level. Ignored by the percent conditions (the setup wizards prefill it and send `0` for a cleared number box, so the other condition's field is never a reason to refuse) |
+| `percent` | number | for `*_by_percent` | Size of the move, measured against the price `window_minutes` ago. Ignored by the crossing conditions |
+| `window_minutes` | integer | no | 1 to 1440 (default: 60) |
+| `repeat` | boolean | no | `false` (default): fire once, then the alert is finished. `true`: fire on every new crossing |
+| `market` | string (closed set) | no | `spot` (default) or `futures` (USDT-margined perpetual prices) |
+| `account` | string (closed set) | no | Whose prices: `live` (default), `demo`, `testnet` |
+
+Template variables: `{summary}`, `{note}`, `{symbol}`, `{condition}`,
+`{target}`, `{level}`, `{price}`, `{high}`, `{low}`, `{change_percent}`,
+`{market}`, `{account}`. `{summary}` is one readable sentence; `{high}` and
+`{low}` are the extremes since the previous check (on a trigger's first
+check, the last price). An `agent_prompt` action may omit its template (a
+default prompt is supplied); the two setup wizards still ask for one.
+
+How it decides:
+
+- **One read of the latest twelve one-minute candles per check** (a percent
+  alert makes a second read, of the candle one window ago). The candles'
+  highs and lows are what catch a spike that came and went between two
+  checks; the same spike is never reported twice (in the minute the last
+  check already saw, only a NEW extreme counts). Two limits follow from
+  that: a second touch later in the same minute that does not go beyond the
+  earlier extreme is not seen, and nothing before the first check is (a
+  spike between saving the alert and its first check is not reported).
+- **Last traded price.** A `futures` alert reads the contract's last price,
+  not its mark price (the one liquidations use); mark-price alerts come with
+  the futures tools.
+- **A crossing is a change of side.** Nothing fires while the price merely
+  stays past the level. With `repeat`, it fires again only after the price
+  has been back on the other side.
+- **Already past the level when created:** it fires at the first check and
+  the summary says so. "Wake me if BTC drops below 45,000", set while it is
+  at 44,900, must not stay silent.
+- **One-time by default.** After firing, the alert is finished: it sends no
+  further requests, and `trigger_info(action="detail")` shows `Watching:
+  finished`. Changing what it watches (its price or percent, symbol,
+  condition, window, market, account) or switching `repeat` on arms it
+  again; saving the same settings again does not. The trigger itself stays
+  enabled and keeps polling, which is what lets a failed action retry its
+  parked event. A trigger CONDITION that rejects the one event still
+  finishes the alert, so filter with the alert's own settings instead.
+- **Timed by the exchange's clock**, never the server's: candles carry their
+  own time. The twelve candles are the look-back: after a longer silence
+  (trigger switched off, server down, a `cooldown_seconds` above about ten
+  minutes) a spike older than that is not reported, while a crossing still
+  is if the price is across the level.
+- **A failed check changes nothing** (the saved state moves only after every
+  request succeeded), so the next successful check still sees what happened
+  in between.
+
+### Binance order events
+
+Signed reads with the trigger owner's own Binance credential for the named
+account, resolved exactly as the `binance_orders` tool resolves it: one
+caller-owned record, never a shared or env-supplied key, and a record
+restricted to named tools serves the trigger only if it is granted to
+`binance_orders`. With nothing saved for the account, or a key Binance
+rejects (wrong key, IP or permission, bad signature: codes -2015, -2014,
+-1022, -1002), creating the trigger is refused with the reason (what to save
+and where). Anything else Binance answers at that moment (rate limit,
+timeout, clock) is not a refusal: the trigger is created and its first
+check takes the starting point. A key removed later makes each check fail
+with the same hint as the trigger's last error.
+
+The vault is read at most once per five minutes per (user, account), not
+once per check: every vault read writes audit rows, and a check every 30
+seconds would write thousands a day per trigger. The resolved credential is
+held in the polling process's memory only, forgotten after its five minutes
+and dropped by any failed check, so a replaced key is picked up on the check
+after Binance refuses the old one. A deleted credential can therefore serve
+these READS for up to five more minutes (backlog #695 has the shape that
+removes that lag). Creating a trigger never uses or fills this cache.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `account` | string (closed set) | yes | `live`, `demo` or `testnet` |
+| `symbols` | string | yes | One to five spot symbols, comma separated |
+| `events` | string (closed set) | no | `fills` (default): complete and partial fills. `fills_and_cancels`: also orders that ended without filling. `all`: also newly placed orders |
+
+Template variables: `{summary}`, `{account}`, `{symbol}`, `{event}`
+(`filled`, `partially_filled`, `canceled`, `expired`, `rejected`,
+`placed`, and `symbol_unavailable` for the one notice below), `{status}`
+(Binance's own), `{side}`, `{order_type}`, `{role}`
+(`entry`, `take profit`, `stop loss` or empty), `{order_id}`,
+`{order_list_id}`, `{quantity}`, `{filled_quantity}`,
+`{new_fill_quantity}`, `{average_price}`, `{quote_amount}`,
+`{limit_price}`, `{trigger_price}`, `{updated_at}`. A default prompt is
+supplied.
+
+How it decides:
+
+- **Complete for the named symbols.** An order can be placed and filled
+  between two checks, and the open-order list alone would never show it. So
+  each check reads, per symbol, the open orders, every order newer than the
+  newest seen so far, and one lookup per order that was open last time and
+  is in neither (at most 20 lookups per check; the rest wait one check).
+  Binance serves order history per symbol only, which is why a trigger names
+  its symbols; a whole-account watch needs the websocket stream (backlog
+  #689).
+- **One event per order per check.** A partial fill reports the newly filled
+  amount; the final fill reports once. `{event}` names the most important
+  thing that happened and `{status}` is the order's state now: an order
+  cancelled after a new partial fill is `partially_filled` under every event
+  set, its summary saying the rest was cancelled; `canceled`, `expired` and
+  `rejected` are for orders that ended with no new fill.
+- **Pairs.** When a take profit or stop loss fills, Binance ends its partner
+  (status `EXPIRED`, measured on the demo exchange). The `filled` summary
+  names the partner; under `fills` the partner raises no event of its own,
+  and under the wider sets its `expired` event says it was ended because the
+  partner filled.
+- **"From now on" starts when the trigger is created**: the source records
+  where each symbol stands as part of the create (the `initial_state` hook),
+  so an order that fills in the seconds before the first check is reported.
+  A trigger created switched off, a symbol added later and an account change
+  start at the first check that sees them instead; changing `events` keeps
+  what is tracked. After a pause, the first check reports what happened on
+  the watched symbols during it.
+- **A failed check changes nothing**, so nothing is lost: the next
+  successful one derives the same events again. More than 20 orders ending
+  at once (a cancel-all) are reported over several checks.
+- **A symbol Binance stops listing** does not silence the others. The owner
+  is told once, by a `symbol_unavailable` event (delivered under every
+  `events` setting; its order fields are empty), the `Watching:` line names
+  the symbol, and the checks stay healthy: a failing trigger is polled one
+  time in ten, which would delay the other symbols' fills by minutes. The
+  symbol keeps its place and is watched again if it returns. Only a trigger
+  with no listed symbol left fails, saying which.
+- **Order ids that start over** (the testnet is wiped about monthly) start
+  that symbol again from where it stands. The sign is an open order below
+  the saved marker that was never seen; on the testnet a quiet check also
+  reads the newest order, because after a wipe with nothing resting, market
+  orders fill at once under ids that would never be read.
+- **Request weight.** Each check costs about 26 weight per symbol on
+  Binance's per-IP budget (6,000 a minute on spot): five symbols is about
+  260 a minute. The budget is shared by everything this server sends to
+  Binance, and an HTTP 429 cools down every Binance call on the server for
+  the time Binance names.
+
+### What both Binance sources tell their author
+
+They are poll sources, so an event is reported up to about 30 seconds after
+it happened (longer while the trigger cools down or its thread is busy; 30
+seconds is the floor, and a `TICKER_POLL_INTERVAL` above 5 lengthens it to
+six times that setting). A take profit or stop loss ORDER is
+not delayed by this: it is triggered on Binance the moment its price is
+reached, and the trigger only reports afterwards. That statement is in each
+source's `description` (what `trigger_info(action="sources")` shows an
+agent, which does not include the setup guide), in the reply to
+`trigger_config(action="create")` (`creation_note`, which for a price alert
+also says it is one-time by default), in both default prompts, and in the
+wizard's setup guide.
+
+Three source hooks carry this, all optional and all on
+`BaseTriggerSource`: `creation_note` (text appended to the agent's create
+reply), `describe_state` (the `Watching:` line of the detail view) and
+`initial_state` (the state a new, enabled trigger starts with, taken before
+it is stored; raising `SourceSetupRefused` there refuses the create with a
+reason on both create surfaces, any other failure leaves the starting point
+to the first check).
 
 ## Action Types
 
@@ -336,6 +508,12 @@ never fired). In `trigger_info(action="sources")` a field the source
 validates is listed as `[one of: ...]`; any other option list reads
 `[common values: ...]`, because the source accepts more (a mail folder also
 takes a custom folder name).
+
+REST create and update validate the source config in a worker thread, not
+on the API's event loop (a source may ask its service whether the config is
+real: the Binance sources check the symbol with the exchange), and both
+answer `400` with the source's own reason. Before 2026-12-12 a create with
+a config its source refused answered only "Failed to create trigger".
 
 A webhook body that is valid JSON but not an object (a list, a string,
 `null`) carries no fields and fires like a non-JSON body; it used to answer
@@ -876,7 +1054,7 @@ Which file does what, for quick navigation:
 | `nymeria/core/ticker.py` | 30s loop that calls `TriggerManager.check_triggers()` and iterates sources |
 | `nymeria/triggers/trigger_api.py` | REST router mounted at `/triggers`: CRUD, `/fire/{id}` webhook endpoint (public, routes internal POST to `/chat`), `/test`, `/executions/recent`, `/sources/list` |
 | `nymeria/triggers/api.py` | Main API app. `/chat` endpoint publishes autonomous events when `is_self_invoke=True`. `/autonomous/stream` SSE endpoint consumes the event bus queue |
-| `nymeria/triggers/sources/` | Individual source implementations (webhook, outlook_email, rss, http_poll, slack, teams). Each exposes `check()`, `validate_config()`, `get_sample_event()`, and optionally `prompt_view(event)`, which returns the event as an agent prompt should render it (reader-only decoration, such as the Outlook preview's cut marker; the stored event, which conditions and the other actions read, stays plain) |
+| `nymeria/triggers/sources/` | Individual source implementations (webhook, outlook_email, rss, http_poll, slack, teams, binance_price, binance_orders; `_binance.py` is the two Binance sources' shared helper, not a source). Each exposes `check()`, `validate_config()`, `get_sample_event()`, optionally `describe_state(config, state)` (one line on what the trigger is watching, shown as `Watching:` in the agent's detail view; the only way to tell an armed one-time alert from a finished one), an optional `creation_note` (appended to the agent's "created" reply), and optionally `prompt_view(event)`, which returns the event as an agent prompt should render it (reader-only decoration, such as the Outlook preview's cut marker; the stored event, which conditions and the other actions read, stays plain) |
 | `nymeria/tools/triggers.py` | Agent-callable trigger tools: `trigger_config` for configuration mutations and `trigger_info` for read-only inspection. Auto-binds created triggers to the current thread via `get_thread_id(config)` |
 | `nymeria/core/event_bus.py` | `EventBus`, `AutonomousEvent`, `publish_autonomous_event`, `publish_sync_event`, factory `create_event_bus()` |
 | `nymeria/core/event_bus_redis.py` | `RedisEventBus`  -  pub/sub across containers |

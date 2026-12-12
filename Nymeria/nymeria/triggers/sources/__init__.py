@@ -206,6 +206,16 @@ def redacted_secret_keys(source_type: str, config: dict) -> List[str]:
     return sorted(key for key, value in config.items() if redacted.get(key) != value)
 
 
+class SourceSetupRefused(ValueError):
+    """A source refused to start a new trigger; the message says why.
+
+    Raised by a source's ``initial_state`` for a reason only it can know
+    after the config itself validated (no credential saved for the account
+    it would read, the service refusing that credential). Both create
+    surfaces show the message to the trigger's author.
+    """
+
+
 class MaskedSecretRejected(ValueError):
     """A caller tried to STORE a fingerprint as if it were the real secret.
 
