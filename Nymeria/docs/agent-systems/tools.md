@@ -2042,7 +2042,7 @@ them enabled).
   spread, and each side with cumulative quantity (up to 50 levels).
 - `binance_symbol_info(symbol | search, market, account)`: the rules an order
   must meet (tick size, quantity step and limits, minimum order value, order
-  types, the limit-price band around the recent average, the trailing
+  types, the price band around the recent average, the trailing
   distance range, and the caps on open orders, trigger orders and order
   lists), or the tradable symbols involving an asset (futures: perpetual
   contracts only).
@@ -2087,8 +2087,20 @@ Order invariants (each pinned by `tests/test_binance_spot_tools.py`):
   type that does what was probably meant. Numbers are parsed strictly: a
   comma is refused ("0,5" and "1,000" mean different things to different
   people, and guessing sizes an order ten or a thousand times over). Not
-  checked locally: the limit-price band and the total open-order cap, which
-  Binance rejects cleanly with nothing lost.
+  checked locally: the total open-order cap, which Binance rejects cleanly
+  with nothing lost.
+- **The price band is checked before anything is sent.** Binance refuses a
+  price too far from the symbol's average price over the last few minutes
+  (`PERCENT_PRICE_BY_SIDE`; on BTCUSDT a sell from 0.8x to 2x, a buy from
+  0.5x to 1.2x). Measured on the demo exchange: it judges trigger prices
+  too (a market stop's included) and the pending exit legs of a list, each
+  by its own side. So a stop loss more than 20% below the average cannot
+  exist on such a symbol. Every price an order carries is checked against
+  one `avgPrice` read, and the refusal names the price, the side and the
+  range that is valid right now. This matters most for a market entry with
+  exits, where the entry would fill and the out-of-band stop be rejected
+  after it. A modify checks the replacement's prices the same way,
+  unchanged ones included.
 - **An entry whose exits would fail is refused before the entry.** The exits
   cover what the entry delivers (for a buy: quantity less the fee, floored to
   the step), so an entry near the minimum order value leaves exits under it.

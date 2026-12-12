@@ -315,6 +315,43 @@ def _check_exit_prices(
             )
 
 
+def _check_price_band(
+    client: BinanceClient, rules: SymbolRules, prices: list[tuple[str, str, Optional[Decimal]]]
+) -> None:
+    """Refuse a price or trigger price Binance would reject as too far from the market.
+
+    Binance judges every price an order carries against a band around the
+    symbol's average price over the last few minutes, each by the side of the
+    order it belongs to. Measured on the demo exchange: a trigger price is
+    judged too (a market stop's included), and so are the pending exit legs
+    of a list, at placement. For most orders that rejection is clean. For a
+    market entry with exits it is not: the entry fills first and the exits
+    are refused after it, leaving a position with no stop.
+
+    ``prices`` is (argument name, side, price) for each price the order
+    carries; a ``None`` price is skipped. The average is read only when there
+    is something to judge.
+    """
+    average: Optional[Decimal] = None
+    for name, side, price in prices:
+        down, up = rules.buy_price_band if side == "BUY" else rules.sell_price_band
+        if price is None or up <= 0:
+            continue
+        if average is None:
+            average = Decimal(str(client.public("spot", "/api/v3/avgPrice", {"symbol": rules.symbol})["price"]))
+        lowest, highest = average * down, average * up
+        if lowest <= price <= highest:
+            continue
+        # Shown rounded inward to the price step, so either end can be used as is.
+        tick = rules.tick_size
+        raise OrderRefused(
+            f"{name} {fmt(price)} is outside the range Binance accepts for a {side.lower()} on {rules.symbol} "
+            f"right now: {fmt(_ceil_to_step(lowest, tick))} to {fmt(floor_to_step(highest, tick))} "
+            f"({fmt(down)}x to {fmt(up)}x of the {rules.average_price_minutes}-minute average price "
+            f"{fmt(floor_to_step(average, tick))})."
+        )
+
+
 def _oco_legs(side: str, take_profit: Decimal, stop_loss: Decimal, *, pending: bool = False) -> dict[str, Any]:
     """The above/below leg parameters of an OCO pair whose orders are on ``side``.
 
@@ -618,6 +655,7 @@ def _market_order(
             rules, exit_side=exit_side, reference=last, reference_name="current price",
             take_profit=profit, stop_loss=loss,
         )
+        _check_price_band(client, rules, [("take_profit", exit_side, profit), ("stop_loss", exit_side, loss)])
         if profit is not None and loss is not None and not rules.oco_allowed:
             raise OrderRefused(f"{rules.symbol} does not allow linked take-profit and stop-loss orders (OCO).")
         expected = sizing.quantity
@@ -757,6 +795,7 @@ def _limit_order(
     described = f"limit {side} {fmt(sizing.quantity)} {rules.base} of {rules.symbol} at {fmt(limit_price)}"
 
     if profit is None and loss is None:
+        _check_price_band(client, rules, [("price", side, limit_price)])
         params: dict[str, Any] = {
             "symbol": rules.symbol,
             "side": side,
@@ -781,6 +820,9 @@ def _limit_order(
     _check_exit_prices(
         rules, exit_side=exit_side, reference=limit_price, reference_name="entry price",
         take_profit=profit, stop_loss=loss,
+    )
+    _check_price_band(
+        client, rules, [("price", side, limit_price), ("take_profit", exit_side, profit), ("stop_loss", exit_side, loss)]
     )
     both = profit is not None and loss is not None
     if not rules.oto_allowed or (both and not rules.oco_allowed):
@@ -862,6 +904,7 @@ def _oco_order(
     _check_exit_prices(
         rules, exit_side=side, reference=last, reference_name="current price", take_profit=profit, stop_loss=loss
     )
+    _check_price_band(client, rules, [("take_profit", side, profit), ("stop_loss", side, loss)])
     sizing = _size_order(
         client, rules, side=side, quantity=quantity, quote_amount="", unit_price=last, market_order=False
     )
@@ -950,6 +993,7 @@ def _trigger_order(
     if kind not in rules.order_types:
         hint = "give price to make it a limit order once triggered" if limit_price is None else "omit price"
         raise OrderRefused(f"{rules.symbol} does not accept {kind} orders; {hint}.")
+    _check_price_band(client, rules, [("trigger_price", side, trigger), ("price", side, limit_price)])
     sizing = _size_order(
         client, rules, side=side, quantity=quantity, quote_amount=quote_amount,
         unit_price=limit_price or trigger or last, market_order=False,
@@ -1181,6 +1225,16 @@ def binance_modify_order(
                 f"{'below' if needs_below else 'above'} the current price {fmt(last)}, got "
                 f"{fmt(effective_trigger)}: it would trigger immediately. {lost}"
             )
+    # A replacement is a new order: Binance judges every price it carries
+    # again, the unchanged ones included.
+    _check_price_band(
+        client,
+        rules,
+        [
+            ("price", side, effective_price if kind in _PRICED_TYPES and effective_price > 0 else None),
+            ("trigger_price", side, effective_trigger if kind in _TRIGGER_TYPES and effective_trigger > 0 else None),
+        ],
+    )
     if kind == "LIMIT_MAKER":
         book = client.public("spot", "/api/v3/ticker/bookTicker", {"symbol": rules.symbol})
         best = Decimal(str(book["askPrice" if side == "BUY" else "bidPrice"]))

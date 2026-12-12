@@ -325,8 +325,9 @@ def binance_symbol_info(
     ]
     if rules.buy_price_band[1] > 0 and rules.sell_price_band[1] > 0:
         lines.append(
-            f"limit price band: a buy from {fmt(rules.buy_price_band[0])}x to {fmt(rules.buy_price_band[1])}x, "
-            f"a sell from {fmt(rules.sell_price_band[0])}x to {fmt(rules.sell_price_band[1])}x "
+            f"price band (limit and trigger prices): a buy from {fmt(rules.buy_price_band[0])}x to "
+            f"{fmt(rules.buy_price_band[1])}x, a sell from {fmt(rules.sell_price_band[0])}x to "
+            f"{fmt(rules.sell_price_band[1])}x "
             f"of the {rules.average_price_minutes}-minute average price"
         )
     if market == "spot":

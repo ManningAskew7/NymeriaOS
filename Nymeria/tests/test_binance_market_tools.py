@@ -412,7 +412,7 @@ def test_symbol_info_shows_the_rules_that_reject_orders_after_the_basics_pass(fa
     result = market.binance_symbol_info.invoke({"symbol": "BTCUSDT", "account": "demo"})
 
     assert (
-        "limit price band: a buy from 0.5x to 1.2x, a sell from 0.8x to 2x of the 5-minute average price"
+        "price band (limit and trigger prices): a buy from 0.5x to 1.2x, a sell from 0.8x to 2x of the 5-minute average price"
         in result
     )
     assert (

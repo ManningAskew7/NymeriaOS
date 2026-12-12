@@ -1646,3 +1646,138 @@ def test_a_market_sell_with_exits_buys_back_what_was_sold(exchange):
     assert (exits["side"], exits["quantity"]) == ("BUY", "0.001")
     assert (exits["aboveType"], exits["aboveStopPrice"]) == ("STOP_LOSS", "52000")
     assert (exits["belowType"], exits["belowStopPrice"]) == ("TAKE_PROFIT", "45000")
+
+
+# -- the price band: Binance refuses a price or trigger too far from the average price --
+#
+# Measured on the demo exchange (2026-12-12): the band applies to a limit
+# price, to a trigger price (a market stop included), and to the pending exit
+# legs of a list, each judged by its own side. The fake's BTCUSDT allows a buy
+# from 0.5x to 1.2x and a sell from 0.8x to 2x of the 5-minute average, which
+# the fake reports as 50000 unless a test routes /api/v3/avgPrice.
+
+AVERAGE = "/api/v3/avgPrice"
+
+
+@pytest.mark.parametrize(
+    "args, named",
+    [
+        # The dangerous one: the entry would fill first and the stop be rejected after it.
+        (dict(side="buy", order_type="market", quantity="0.01", stop_loss="39999"), "stop_loss 39999"),
+        (dict(side="buy", order_type="market", quantity="0.01", take_profit="100001"), "take_profit 100001"),
+        (dict(side="sell", order_type="market", quantity="0.01", stop_loss="60001"), "stop_loss 60001"),
+        (dict(side="buy", order_type="limit", quantity="0.01", price="24999"), "price 24999"),
+        (dict(side="sell", order_type="limit", quantity="0.01", price="100001"), "price 100001"),
+        (dict(side="buy", order_type="limit", quantity="0.01", price="45000", stop_loss="39999"), "stop_loss 39999"),
+        (dict(side="buy", order_type="limit", quantity="0.01", price="45000", take_profit="100001"), "take_profit 100001"),
+        # Only the entry is out of range here; its exit is fine.
+        (dict(side="buy", order_type="limit", quantity="0.01", price="24999", take_profit="45000"), "price 24999"),
+        (dict(side="sell", order_type="oco", quantity="0.01", take_profit="55000", stop_loss="39999"), "stop_loss 39999"),
+        (dict(side="sell", order_type="stop", quantity="0.01", trigger_price="39999"), "trigger_price 39999"),
+        (dict(side="buy", order_type="stop", quantity="0.01", trigger_price="60001"), "trigger_price 60001"),
+        (dict(side="sell", order_type="stop", quantity="0.01", trigger_price="45000", price="39999"), "price 39999"),
+    ],
+)
+@pytest.mark.parametrize("validate_only", [False, True])
+def test_a_price_outside_the_symbols_band_is_refused_and_nothing_is_sent(exchange, args, named, validate_only):
+    fake, _ = exchange
+    fake.on("POST", ORDER, filled_market())
+
+    result = place(**args, validate_only=validate_only)
+
+    assert result.startswith(f"[Error]: [DEMO] {named} is outside the range Binance accepts")
+    assert "5-minute average price 50000" in result
+    assert writes(fake) == []
+
+
+def test_the_band_refusal_gives_the_range_for_that_side(exchange):
+    fake, _ = exchange
+
+    sell = place(side="sell", order_type="stop", quantity="0.01", trigger_price="39999")
+    buy = place(side="buy", order_type="limit", quantity="0.01", price="60001")
+
+    assert "for a sell on BTCUSDT right now: 40000 to 100000 (0.8x to 2x of the" in sell
+    assert "for a buy on BTCUSDT right now: 25000 to 60000 (0.5x to 1.2x of the" in buy
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        dict(side="buy", order_type="market", quantity="0.01", stop_loss="40000", take_profit="100000"),
+        dict(side="buy", order_type="limit", quantity="0.01", price="25000"),
+        dict(side="buy", order_type="limit", quantity="0.01", price="30000"),  # inside the buy band, outside the sell band
+        dict(side="sell", order_type="limit", quantity="0.01", price="70000"),  # inside the sell band, outside the buy band
+        dict(side="sell", order_type="stop", quantity="0.01", trigger_price="40000"),
+        dict(side="buy", order_type="stop", quantity="0.01", trigger_price="60000"),
+    ],
+)
+def test_a_price_on_the_edge_of_the_band_or_inside_it_is_placed(exchange, args):
+    fake, _ = exchange
+    fake.on("POST", ORDER, filled_market() if args["order_type"] == "market" else echo_order)
+    fake.on("POST", OCO, list_response)
+
+    result = place(**args)
+
+    assert result.startswith("[DEMO]")
+    assert fake.sent("POST", ORDER)
+
+
+def test_the_band_is_measured_from_the_average_price_not_the_last_price(exchange):
+    """After a fast move the two differ, and Binance judges by the average."""
+    fake, _ = exchange
+    fake.on("GET", AVERAGE, {"mins": 5, "price": "60000.00"})
+
+    result = place(side="buy", order_type="market", quantity="0.01", stop_loss="45000")
+
+    assert "stop_loss 45000 is outside the range" in result and "48000 to 120000" in result
+    assert writes(fake) == []
+
+
+def test_the_range_shown_is_rounded_inward_to_the_price_step(exchange):
+    """Either end of the range named in the refusal can be used as given."""
+    fake, _ = exchange
+    fake.on("GET", AVERAGE, {"mins": 5, "price": "47677.16646460"})
+
+    result = place(side="sell", order_type="stop", quantity="0.01", trigger_price="38000")
+
+    assert "right now: 38141.74 to 95354.33 (0.8x to 2x of the 5-minute average price 47677.16)" in result
+
+
+def test_a_symbol_with_no_price_band_is_not_checked_against_one(exchange):
+    fake, _ = exchange
+    entry = symbol_entry()
+    entry["filters"] = [f for f in entry["filters"] if f["filterType"] != "PERCENT_PRICE_BY_SIDE"]
+    fake.symbols = [entry]
+    fake.on("POST", ORDER, echo_order)
+
+    result = place(side="sell", order_type="stop", quantity="0.01", trigger_price="20000")
+
+    assert result.startswith("[DEMO] Placed")
+    assert fake.sent("GET", AVERAGE) == []
+
+
+def test_an_order_with_no_price_of_its_own_reads_no_average(exchange):
+    fake, _ = exchange
+    fake.on("POST", ORDER, filled_market())
+
+    place(side="buy", order_type="market", quantity="0.01")
+
+    assert fake.sent("GET", AVERAGE) == []
+
+
+@pytest.mark.parametrize(
+    "order, change, named",
+    [
+        (dict(type="LIMIT", side="BUY", price="45000"), {"price": "24999"}, "price 24999"),
+        (dict(type="STOP_LOSS", side="SELL", price="0", stopPrice="45000"), {"trigger_price": "39999"}, "trigger_price 39999"),
+    ],
+)
+def test_a_modify_to_a_price_outside_the_band_is_refused_before_anything_changes(exchange, order, change, named):
+    fake, _ = exchange
+    fake.on("GET", ORDER, _open(**order))
+    fake.on("POST", REPLACE, replaced)
+
+    result = modify(**change)
+
+    assert f"{named} is outside the range Binance accepts" in result
+    assert writes(fake) == []

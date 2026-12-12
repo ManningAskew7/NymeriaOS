@@ -227,6 +227,8 @@ class FakeBinance:
             if "symbol" in call.params:
                 return {"symbol": call.params["symbol"], "price": self.last_price}
             return [{"symbol": entry["symbol"], "price": self.last_price} for entry in self.symbols]
+        if call.path == "/api/v3/avgPrice":
+            return {"mins": 5, "price": self.last_price}
         if call.path == "/api/v3/account":
             return {
                 "canTrade": True,
