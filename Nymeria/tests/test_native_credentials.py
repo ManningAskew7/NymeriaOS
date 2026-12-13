@@ -192,3 +192,25 @@ def test_field_names_override_forwarded_to_vault(monkeypatch):
         field_names=("base_url", "url", "value"),
     )
     assert recorder["field_names"] == ("base_url", "url", "value")
+
+
+# -- resolve_one_credential_record -------------------------------------------
+# Its record choice is exercised through its two callers, which pass the two
+# values of ``allow_system``: tests/test_security_logs_tools.py (the #694
+# block) and tests/test_binance_client.py.
+
+
+def test_the_one_record_resolver_refuses_a_provider_whose_record_supplies_an_address():
+    """Destination lookups are screened by get_native_credential_value and its gates, not here."""
+    import pytest
+
+    from nymeria.tools.credential_registry import destination_fields_for, get_provider_spec
+
+    spec = get_provider_spec("searxng")
+    assert spec is not None and destination_fields_for(spec)
+
+    with pytest.raises(ValueError, match="destination"):
+        nc.resolve_one_credential_record(
+            spec, user_id="alice", tool_name="web_search_searxng", complete=lambda roles: True
+        )
+

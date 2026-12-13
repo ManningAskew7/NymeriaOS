@@ -342,12 +342,11 @@ def resolve_credential(
     the module docstring for why a shared key is refused), or when two of the
     caller's records could equally serve the call.
     """
-    from ..core.credential_vault import (
-        CredentialAccessDenied,
-        CredentialSecretUnavailable,
-        get_credential_vault_repo,
+    from .native_credentials import (
+        AmbiguousCredentialRecord,
+        NoUsableCredentialRecord,
+        resolve_one_credential_record,
     )
-    from .native_credentials import NATIVE_TOOL_TARGET_TYPE, _target_score, provider_candidates
 
     spec = _SPECS[account]
     # Not get_user_id(): that reads a missing identity as "default", the
@@ -357,76 +356,40 @@ def resolve_credential(
         raise BinanceSetupError(
             "This call carries no user identity, so no Binance credential can be chosen for it."
         )
-    repo = get_credential_vault_repo()
-    providers = provider_candidates(spec.provider, spec.aliases)
-    matching = [
-        record
-        for record in repo.list_credentials(owner_user_id=user_id, include_system=True)
-        if record.provider in providers and record.status == "active"
-    ]
-    bound_ids = {
-        str(row["credential_id"])
-        for row in repo.list_bindings()
-        if row.get("target_type") == NATIVE_TOOL_TARGET_TYPE and row.get("target_id") in {tool_name, "*"}
-    }
-    key_names, secret_names, pem_names = (spec.group(role) for role in ("api_key", "api_secret", "private_key"))
 
-    def usable(record: Any) -> bool:
-        held = set(record.secret_fields or ())
-        return bool(
-            held & set(key_names)
-            and held & (set(secret_names) | set(pem_names))
-            and _target_score(record, tool_name, bound_ids) < 100
+    def unusable() -> BinanceSetupError:
+        return BinanceSetupError(f"No usable Binance {account} credential is saved. {_setup_hint(account)}")
+
+    try:
+        # Owned records only (no allow_system). The most specific grant wins
+        # (a binding, then this tool by name, then the wildcard), which is
+        # what lets a read-only key serve the read tools and a trading key
+        # the order tools. A tie is refused, never broken.
+        record = resolve_one_credential_record(
+            spec,
+            user_id=user_id,
+            tool_name=tool_name,
+            complete=lambda roles: "api_key" in roles and bool(roles & {"api_secret", "private_key"}),
         )
-
-    owned = [
-        record
-        for record in matching
-        if record.owner_type == "user" and record.owner_user_id == user_id and usable(record)
-    ]
-    if not owned:
-        if any(record.owner_type != "user" for record in matching):
+    except AmbiguousCredentialRecord as exc:
+        names = ", ".join(f'"{name}"' for name in exc.names)
+        raise BinanceSetupError(
+            f'{len(exc.names)} saved "{spec.provider}" records could each serve this call ({names}). '
+            "Keep one active (disable or delete the others in Settings > Connections): an order "
+            "must never go to an account picked by chance."
+        ) from None
+    except NoUsableCredentialRecord as exc:
+        if exc.system_only and not (exc.incomplete or exc.ungranted):
             raise BinanceSetupError(
                 f'The saved "{spec.provider}" credential is shared (system-owned), and an exchange key '
                 "is only ever used for the user who owns it. Save the key as your own credential "
                 "in Settings > Connections."
-            )
-        raise BinanceSetupError(f"No usable Binance {account} credential is saved. {_setup_hint(account)}")
-    # The most specific grant wins (a binding, then this tool by name, then
-    # the wildcard), which is what lets a read-only key serve the read tools
-    # and a trading key the order tools. A tie is refused, never broken.
-    best = min(_target_score(record, tool_name, bound_ids) for record in owned)
-    chosen = [record for record in owned if _target_score(record, tool_name, bound_ids) == best]
-    if len(chosen) > 1:
-        names = ", ".join(f'"{record.name}"' for record in chosen)
-        raise BinanceSetupError(
-            f'{len(chosen)} saved "{spec.provider}" records could each serve this call ({names}). '
-            "Keep one active (disable or delete the others in Settings > Connections): an order "
-            "must never go to an account picked by chance."
-        )
-    record = chosen[0]
-
-    def read(names: tuple[str, ...]) -> str:
-        for field_name in names:
-            if field_name not in (record.secret_fields or ()):
-                continue
-            try:
-                value = repo.get_secret_field(
-                    record.id,
-                    field_name,
-                    actor=user_id,
-                    target_type=NATIVE_TOOL_TARGET_TYPE,
-                    target_id=tool_name,
-                )
-            except (CredentialAccessDenied, CredentialSecretUnavailable):
-                continue
-            if value:
-                return value
-        return ""
-
-    api_key, api_secret, private_key = read(key_names).strip(), read(secret_names).strip(), read(pem_names)
+            ) from None
+        raise unusable() from None
+    api_key, api_secret = record.values["api_key"].strip(), record.values["api_secret"].strip()
+    private_key = record.values["private_key"]
     if not api_key or not (api_secret or private_key):
-        raise BinanceSetupError(f"No usable Binance {account} credential is saved. {_setup_hint(account)}")
+        raise unusable()
     return BinanceCredential(api_key=api_key, api_secret=api_secret, private_key_pem=private_key)
 
 

@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Optional
 from langchain_core.runnables import RunnableConfig
 
 from .credential_registry import (
+    ProviderCredentialSpec,
     credential_anchor_fields,
     destination_fields_for,
     get_provider_spec,
@@ -365,6 +366,187 @@ def get_native_credential_value(
             f'remove "{refused_field}" from it and configure the address in settings instead.'
         )
     return None
+
+
+@dataclass(frozen=True)
+class NativeCredentialRecord:
+    """Every requested role of ONE vault record (``""`` for a role it lacks)."""
+
+    credential_id: str
+    name: str
+    values: dict[str, str]
+
+
+class NoUsableCredentialRecord(LookupError):
+    """No saved record can serve the call; the attributes say what WAS found.
+
+    Record names, so a caller's message can point at the record to fix:
+    ``incomplete`` are the records in scope (the caller's own, plus
+    system-owned ones under ``allow_system``) that lack a required field,
+    ``ungranted`` the complete ones whose allowed targets leave this consumer
+    out, and ``system_only`` is true when a system-owned record matched but
+    the caller asked for owned records only.
+    """
+
+    def __init__(
+        self,
+        *,
+        incomplete: tuple[str, ...] = (),
+        ungranted: tuple[str, ...] = (),
+        system_only: bool = False,
+    ) -> None:
+        super().__init__("no usable credential record")
+        self.incomplete = incomplete
+        self.ungranted = ungranted
+        self.system_only = system_only
+
+
+class AmbiguousCredentialRecord(LookupError):
+    """Two or more records could equally serve the call (``names``, sorted)."""
+
+    def __init__(self, names: tuple[str, ...]) -> None:
+        super().__init__("more than one credential record could serve this call")
+        self.names = names
+
+
+def resolve_one_credential_record(
+    spec: ProviderCredentialSpec,
+    *,
+    user_id: str,
+    tool_name: str,
+    complete: Callable[[frozenset[str]], bool],
+    allow_system: bool = False,
+) -> NativeCredentialRecord:
+    """Choose ONE vault record for a multi-field credential, then read it whole.
+
+    For a credential whose fields only work together (an app id with its
+    secret, an API key with its signing key). ``get_native_credential_value``
+    is the wrong tool for that: it answers one field per call and re-ranks
+    the candidates each time on ``updated_at``, which every secret read
+    bumps. With two saved records the fields of one logical credential
+    therefore came from different records (#694: the security-log tools
+    failed their own "one record" check although two complete credentials
+    were saved; the Binance resolver signed with one account's key and the
+    other's secret before it was rewritten). Here the choice is made once,
+    from facts a read does not change, and every field is then read from
+    that record by id.
+
+    The choice, in order:
+
+    - Candidates are active records of ``spec``'s provider (or an alias)
+      that ``complete`` accepts and whose ``allowed_targets`` admit
+      ``tool_name``. ``complete`` receives the ROLES a record names, so it
+      judges by field name; a caller that needs value-level checks makes
+      them on the result. The grant is read from ``allowed_targets`` alone
+      because that is all the vault's read gate honours: a binding only
+      ranks. A record still bound to a tool its targets no longer admit
+      would otherwise be chosen and then refused on every read.
+    - The caller's own records come first. A system-owned record is
+      considered only with ``allow_system`` and only when the caller owns no
+      candidate, so a shared record never shadows a personal one.
+    - The most specific grant wins (a binding, then the tool by name, then
+      a wildcard). A tie is refused (``AmbiguousCredentialRecord``), never
+      broken: which account answers must not be a matter of chance.
+
+    Not for a provider whose record supplies a DESTINATION (a base URL, a
+    host fragment): such a spec is refused with ``ValueError``. Those
+    lookups are screened by ``get_native_credential_value`` and the egress
+    gates that recognise its call sites, and nothing here does that work.
+
+    Vault failures other than a refused or unreadable field propagate.
+    """
+    if destination_fields_for(spec):
+        raise ValueError(
+            f'resolve_one_credential_record does not serve "{spec.provider}": its record supplies a '
+            "destination, which only get_native_credential_value screens."
+        )
+    from ..core.credential_vault import (
+        CredentialAccessDenied,
+        CredentialSecretUnavailable,
+        get_credential_vault_repo,
+    )
+
+    repo = get_credential_vault_repo()
+    providers = provider_candidates(spec.provider, spec.aliases)
+    matching = [
+        record
+        for record in repo.list_credentials(owner_user_id=user_id, include_system=True)
+        if record.provider in providers and record.status == "active"
+    ]
+    bound_ids = {
+        str(row["credential_id"])
+        for row in repo.list_bindings()
+        if row.get("target_type") == NATIVE_TOOL_TARGET_TYPE and row.get("target_id") in {tool_name, "*"}
+    }
+    role_names = {group.role: tuple(group.names) for group in spec.groups}
+
+    def is_complete(record: Any) -> bool:
+        held = set(record.secret_fields or ())
+        return complete(frozenset(role for role, names in role_names.items() if held & set(names)))
+
+    def score(record: Any) -> int:
+        return _target_score(record, tool_name, bound_ids)
+
+    admitting = {"*", f"{NATIVE_TOOL_TARGET_TYPE}:*", f"{NATIVE_TOOL_TARGET_TYPE}:{tool_name}"}
+
+    def is_granted(record: Any) -> bool:
+        # The vault's own rule (``_target_allowed``), which ignores bindings.
+        return bool(admitting & set(record.allowed_targets or ()))
+
+    def is_own(record: Any) -> bool:
+        return record.owner_type == "user" and record.owner_user_id == user_id
+
+    own = [record for record in matching if is_own(record)]
+    shared = [record for record in matching if not is_own(record)]
+    candidates: list[Any] = []
+    for tier in (own, shared) if allow_system else (own,):
+        candidates = [record for record in tier if is_complete(record) and is_granted(record)]
+        if candidates:
+            break
+    if not candidates:
+        seen = own + shared if allow_system else own
+        raise NoUsableCredentialRecord(
+            incomplete=tuple(sorted(record.name for record in seen if not is_complete(record))),
+            ungranted=tuple(
+                sorted(record.name for record in seen if is_complete(record) and not is_granted(record))
+            ),
+            system_only=bool(shared) and not allow_system,
+        )
+    best = min(score(record) for record in candidates)
+    chosen = [record for record in candidates if score(record) == best]
+    if len(chosen) > 1:
+        raise AmbiguousCredentialRecord(tuple(sorted(record.name for record in chosen)))
+    record = chosen[0]
+
+    def read(names: tuple[str, ...]) -> str:
+        for field_name in names:
+            if field_name not in (record.secret_fields or ()):
+                continue
+            try:
+                value = repo.get_secret_field(
+                    record.id,
+                    field_name,
+                    actor=user_id,
+                    target_type=NATIVE_TOOL_TARGET_TYPE,
+                    target_id=tool_name,
+                )
+            except (CredentialAccessDenied, CredentialSecretUnavailable):
+                logger.debug(
+                    "Credential %s field was not readable for native tool %s",
+                    record.id,
+                    tool_name,
+                    exc_info=True,
+                )
+                continue
+            if value:
+                return value
+        return ""
+
+    return NativeCredentialRecord(
+        credential_id=record.id,
+        name=record.name,
+        values={role: read(names) for role, names in role_names.items()},
+    )
 
 
 def resolve_native_credential(

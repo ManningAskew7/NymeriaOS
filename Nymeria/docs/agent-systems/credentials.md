@@ -495,9 +495,19 @@ the record (the example below does): with the default `api_key` targets
 chat channel, could bind `security_signins` and print staff sign-in history
 there, so list `native_tool:security_collect` plus the analyst's tools. The
 tools are read-only, so their own risk class is SAFE: the vault scope is the
-control. Every field
-must come from one record: a second, partial record makes the read fail
-rather than mix two apps' fields. Tokens are cached in-process per credential
+control. One record is chosen, then every field is read from it
+(`native_credentials.py::resolve_one_credential_record`, the resolver the
+Binance keys also use). Only a record that names both ids and a secret or
+certificate, and whose `allowed_targets` admit the consumer, is a candidate,
+so two apps' fields are never mixed and a leftover partial record does not
+break a complete one. Among candidates the caller's own record comes before
+a shared (system-owned) one, which is used only when the caller owns no
+candidate; then the most specific grant wins (a binding, then the consumer
+by name, then `native_tool:*`). Two records that could equally serve a call
+are refused by name: a tenant is never picked by which record was read
+last. A shared record serves every account on the instance whose thread
+binds the tool, so save the app as the owner's own record unless that is
+intended. Tokens are cached in-process per credential
 until 60 seconds before expiry.
 
 Setup (Entra admin centre, then one REST call as the owner):

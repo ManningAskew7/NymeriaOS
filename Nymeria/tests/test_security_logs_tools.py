@@ -155,8 +155,191 @@ def test_fields_are_never_stitched_from_two_records(vault):
         owner_type="user", owner_user_id="alice", name="secret only", provider="microsoft_security",
         kind="api_key", secret_fields={"client_secret": "other"},
     )
-    with pytest.raises(mod.CredentialNotConfigured, match="more than one saved record"):
+    # Neither record is a whole credential, and the message names both.
+    with pytest.raises(mod.CredentialNotConfigured, match="incomplete") as refused:
         mod.resolve_security_credential("alice", "security_collect")
+    assert '"alice security app"' in str(refused.value) and '"secret only"' in str(refused.value)
+
+
+# -- #694: one record is chosen, then every field is read from it ----------
+
+
+@pytest.fixture
+def ticking_vault(vault, monkeypatch):
+    """The vault with a clock that advances one second per stamp.
+
+    A secret read stamps the record's ``updated_at`` (to the second). Real
+    calls are seconds apart, so every read reorders the records by last use;
+    inside one test they would all share a second and hide that.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from nymeria.core import credential_vault as vault_module
+
+    ticks = iter(range(1, 1_000_000))
+    start = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        vault_module, "_now", lambda: (start + timedelta(seconds=next(ticks))).isoformat(timespec="seconds")
+    )
+    return vault
+
+
+def _save_tenant(repo, name, tenant, *, owner="alice", owner_type="user", targets=None):
+    return repo.create_credential(
+        owner_type=owner_type,
+        owner_user_id=owner if owner_type == "user" else None,
+        name=name,
+        provider="microsoft_security",
+        kind="api_key",
+        secret_fields={
+            "tenant_id": tenant,
+            "client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "client_secret": f"secret-of-{tenant}",
+        },
+        allowed_targets=targets,
+        created_by_user_id="alice",
+    )
+
+
+def test_two_complete_records_are_refused_by_name_on_every_call(ticking_vault):
+    """Two tenants' apps saved alike: neither is read, and the answer never alternates."""
+    _save_tenant(ticking_vault.repo, "tenant one app", "one.example.com")
+    _save_tenant(ticking_vault.repo, "tenant two app", "two.example.com")
+
+    for _ in range(4):
+        with pytest.raises(mod.CredentialNotConfigured) as refused:
+            mod.resolve_security_credential("alice", "security_collect")
+        assert '"tenant one app"' in str(refused.value) and '"tenant two app"' in str(refused.value)
+
+
+def test_a_partial_second_record_no_longer_breaks_the_complete_one(ticking_vault):
+    _save(ticking_vault.repo, "alice")
+    ticking_vault.repo.create_credential(
+        owner_type="user", owner_user_id="alice", name="leftover", provider="microsoft_security",
+        kind="api_key", secret_fields={"client_secret": "other", "tenant_id": "other.example.com"},
+    )
+    for _ in range(4):
+        cred = mod.resolve_security_credential("alice", "security_collect")
+        assert (cred.tenant_id, cred.client_secret) == ("contoso.onmicrosoft.com", "s3cret")
+
+
+def test_records_scoped_to_different_consumers_each_serve_their_own(ticking_vault):
+    _save_tenant(ticking_vault.repo, "bot app", "bot.example.com", targets=["native_tool:security_collect"])
+    _save_tenant(ticking_vault.repo, "analyst app", "analyst.example.com", targets=["native_tool:security_signins"])
+
+    for _ in range(3):
+        assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "bot.example.com"
+        assert mod.resolve_security_credential("alice", "security_signins").tenant_id == "analyst.example.com"
+
+
+def test_the_record_granted_to_the_consumer_by_name_wins_over_a_catch_all(ticking_vault):
+    _save_tenant(ticking_vault.repo, "general app", "general.example.com")  # native_tool:*
+    _save_tenant(ticking_vault.repo, "bot app", "bot.example.com", targets=["native_tool:security_collect"])
+
+    for _ in range(3):
+        assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "bot.example.com"
+        assert mod.resolve_security_credential("alice", "security_signins").tenant_id == "general.example.com"
+
+
+def test_a_shared_record_never_shadows_the_callers_own(ticking_vault):
+    _save_tenant(ticking_vault.repo, "my app", "mine.example.com")  # native_tool:*
+    _save_tenant(  # narrower grant than the caller's own, so it used to outrank it
+        ticking_vault.repo, "operator app", "operator.example.com", owner_type="system",
+        targets=["native_tool:security_collect"],
+    )
+    for _ in range(3):
+        assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "mine.example.com"
+
+
+def test_a_shared_record_serves_a_caller_who_owns_none(ticking_vault):
+    _save_tenant(ticking_vault.repo, "operator app", "operator.example.com", owner_type="system")
+    assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "operator.example.com"
+
+
+def test_a_record_not_granted_to_the_consumer_is_named_with_the_missing_target(ticking_vault):
+    _save(ticking_vault.repo, "alice", targets=["native_tool:security_collect"])
+    with pytest.raises(mod.CredentialNotConfigured) as refused:
+        mod.resolve_security_credential("alice", "security_signins")
+    assert '"alice security app"' in str(refused.value)
+    assert "native_tool:security_signins" in str(refused.value)
+
+
+def test_a_shared_record_serves_when_the_callers_own_cannot(ticking_vault):
+    """The caller's leftovers (a partial record, one granted elsewhere) do not hide the shared one."""
+    ticking_vault.repo.create_credential(
+        owner_type="user", owner_user_id="alice", name="leftover", provider="microsoft_security",
+        kind="api_key", secret_fields={"client_secret": "other"},
+    )
+    _save_tenant(ticking_vault.repo, "analyst app", "analyst.example.com", targets=["native_tool:security_signins"])
+    _save_tenant(ticking_vault.repo, "operator app", "operator.example.com", owner_type="system")
+
+    assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "operator.example.com"
+    assert mod.resolve_security_credential("alice", "security_signins").tenant_id == "analyst.example.com"
+
+
+def test_two_shared_records_that_tie_are_refused_by_name(ticking_vault):
+    _save_tenant(ticking_vault.repo, "operator app one", "one.example.com", owner_type="system")
+    _save_tenant(ticking_vault.repo, "operator app two", "two.example.com", owner_type="system")
+
+    with pytest.raises(mod.CredentialNotConfigured) as refused:
+        mod.resolve_security_credential("alice", "security_collect")
+    assert '"operator app one"' in str(refused.value) and '"operator app two"' in str(refused.value)
+
+
+def test_a_binding_ranks_a_record_first_for_the_bound_consumer_only(ticking_vault):
+    bound = _save_tenant(ticking_vault.repo, "bound app", "bound.example.com")
+    _save_tenant(ticking_vault.repo, "other app", "other.example.com")
+    ticking_vault.repo.bind_credential(bound.id, target_type="native_tool", target_id="security_collect")
+
+    for _ in range(3):
+        assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "bound.example.com"
+    with pytest.raises(mod.CredentialNotConfigured, match="2 saved"):
+        mod.resolve_security_credential("alice", "security_signins")
+
+
+def test_a_stale_binding_does_not_choose_a_record_the_vault_will_not_read(ticking_vault):
+    """Narrowing a record's allowed targets leaves its binding behind; the vault honours only the targets."""
+    stale = _save_tenant(
+        ticking_vault.repo, "narrowed app", "narrowed.example.com", targets=["native_tool:security_signins"]
+    )
+    ticking_vault.repo.bind_credential(stale.id, target_type="native_tool", target_id="security_collect")
+    _save_tenant(ticking_vault.repo, "general app", "general.example.com")
+
+    for _ in range(3):
+        assert mod.resolve_security_credential("alice", "security_collect").tenant_id == "general.example.com"
+
+
+def test_a_certificate_record_is_a_whole_credential(ticking_vault):
+    """The documented setup: ids plus a certificate and its key, no client secret."""
+    _save(
+        ticking_vault.repo, "alice", client_secret=None,
+        certificate_pem="-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+        private_key_pem="-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+    )
+    cred = mod.resolve_security_credential("alice", "security_collect")
+    assert cred.uses_certificate and cred.client_secret == ""
+    assert "BEGIN CERTIFICATE" in cred.certificate_pem and "BEGIN PRIVATE KEY" in cred.private_key_pem
+
+
+def test_a_chosen_record_with_an_unusable_value_is_named(ticking_vault):
+    _save(ticking_vault.repo, "alice", client_id="not an application id")
+    with pytest.raises(mod.CredentialNotConfigured) as refused:
+        mod.resolve_security_credential("alice", "security_collect")
+    assert '"alice security app"' in str(refused.value) and "client_id" in str(refused.value)
+
+
+def test_a_vault_that_cannot_be_read_is_an_answer_not_a_crash(vault, monkeypatch):
+    import sqlite3
+
+    _save(vault.repo, "alice")
+
+    def locked(**_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(vault.repo, "list_credentials", locked)
+    with pytest.raises(mod.CredentialNotConfigured, match="could not be read") as refused:
+        mod.resolve_security_credential("alice", "security_collect")
+    assert "OperationalError" in str(refused.value)
 
 
 def test_a_missing_credential_is_an_error_line_with_setup_steps(vault, graph):

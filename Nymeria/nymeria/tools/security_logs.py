@@ -128,79 +128,84 @@ class CredentialNotConfigured(LookupError):
     """No usable microsoft_security record (the message says why)."""
 
 
+def _whole_app(roles: frozenset[str]) -> bool:
+    """A record names a whole app credential: both ids and a way to authenticate."""
+    return {"tenant_id", "client_id"} <= roles and bool(roles & {"client_secret", "certificate_pem"})
+
+
 def resolve_security_credential(user_id: str, consumer: str) -> Any:
     """The calling user's ``microsoft_security`` record as a GraphAppCredential.
 
     ``consumer`` is the vault target the read is made as
     (``native_tool:<consumer>``): a tool's own name, or
-    :data:`COLLECTOR_CONSUMER` for the API routes. Every field must come
-    from ONE record, so two half-filled records cannot be stitched together
-    (raises :class:`CredentialNotConfigured` instead, as it does when
-    nothing usable is saved).
+    :data:`COLLECTOR_CONSUMER` for the API routes. ONE record is chosen and
+    every field is read from it (``resolve_one_credential_record``, #694),
+    so two records are never stitched together and which one answers never
+    depends on which was read last: the caller's own record before a shared
+    one, the most specific grant first, and two records that could equally
+    serve the call refused by name. Raises :class:`CredentialNotConfigured`
+    (the message says why) when no record can serve it.
     """
     from ..core.security_graph import GraphAppCredential
-    from .native_credentials import get_native_credential_value
+    from .native_credentials import (
+        NATIVE_TOOL_TARGET_TYPE,
+        AmbiguousCredentialRecord,
+        NoUsableCredentialRecord,
+        resolve_one_credential_record,
+    )
 
-    config: RunnableConfig = {"configurable": {"user_id": user_id}}
-    # Spelled out per role (not a loop over the groups) so the egress join
-    # gate can classify every lookup statically: none of them is an address,
-    # the hosts are module constants in core/security_graph.py.
-    lookups = {
-        "tenant_id": get_native_credential_value(
-            provider=MICROSOFT_SECURITY.provider,
-            provider_aliases=MICROSOFT_SECURITY.aliases,
-            field_names=MICROSOFT_SECURITY.group("tenant_id"),
+    def quoted(names: tuple[str, ...]) -> str:
+        return ", ".join(f'"{name}"' for name in names)
+
+    try:
+        record = resolve_one_credential_record(
+            MICROSOFT_SECURITY,
+            user_id=user_id,
             tool_name=consumer,
-            config=config,
-        ),
-        "client_id": get_native_credential_value(
-            provider=MICROSOFT_SECURITY.provider,
-            provider_aliases=MICROSOFT_SECURITY.aliases,
-            field_names=MICROSOFT_SECURITY.group("client_id"),
-            tool_name=consumer,
-            config=config,
-        ),
-        "client_secret": get_native_credential_value(
-            provider=MICROSOFT_SECURITY.provider,
-            provider_aliases=MICROSOFT_SECURITY.aliases,
-            field_names=MICROSOFT_SECURITY.group("client_secret"),
-            tool_name=consumer,
-            config=config,
-        ),
-        "certificate_pem": get_native_credential_value(
-            provider=MICROSOFT_SECURITY.provider,
-            provider_aliases=MICROSOFT_SECURITY.aliases,
-            field_names=MICROSOFT_SECURITY.group("certificate_pem"),
-            tool_name=consumer,
-            config=config,
-        ),
-        "private_key_pem": get_native_credential_value(
-            provider=MICROSOFT_SECURITY.provider,
-            provider_aliases=MICROSOFT_SECURITY.aliases,
-            field_names=MICROSOFT_SECURITY.group("private_key_pem"),
-            tool_name=consumer,
-            config=config,
-        ),
-    }
-    values = {role: found.value for role, found in lookups.items() if found is not None and found.value}
-    record_ids = {found.credential_id for found in lookups.values() if found is not None and found.value}
-    if not values:
-        raise CredentialNotConfigured(f"No microsoft_security credential is available. {_SETUP_HINT}")
-    if len(record_ids) > 1:
-        raise CredentialNotConfigured(
-            "The microsoft_security fields come from more than one saved record; keep one "
-            "record holding all of them."
+            complete=_whole_app,
+            allow_system=True,
         )
+    except AmbiguousCredentialRecord as exc:
+        raise CredentialNotConfigured(
+            f"{len(exc.names)} saved microsoft_security records could each serve this call "
+            f"({quoted(exc.names)}), and a tenant is never picked by chance. Keep one active, or "
+            f'scope each record\'s allowed targets (this call reads as "{NATIVE_TOOL_TARGET_TYPE}:{consumer}").'
+        ) from None
+    except NoUsableCredentialRecord as exc:
+        if exc.ungranted:
+            raise CredentialNotConfigured(
+                f"No saved microsoft_security record allows this call ({quoted(exc.ungranted)}): add "
+                f'"{NATIVE_TOOL_TARGET_TYPE}:{consumer}" to the allowed targets of the one that should serve it.'
+            ) from None
+        if exc.incomplete:
+            raise CredentialNotConfigured(
+                f"Every saved microsoft_security record is incomplete ({quoted(exc.incomplete)}): one "
+                "record must hold tenant_id, client_id and either client_secret or certificate_pem "
+                f"(fields are never combined across records). {_SETUP_HINT}"
+            ) from None
+        raise CredentialNotConfigured(f"No microsoft_security credential is available. {_SETUP_HINT}") from None
+    except Exception as exc:
+        # A vault that cannot be read (locked database, a record deleted
+        # between the listing and the read) is an answer for the caller, not
+        # a 500 from the collect routes or a raw traceback in a tool result.
+        logger.warning("microsoft_security credential read failed", exc_info=True)
+        raise CredentialNotConfigured(
+            f"The microsoft_security credential could not be read from the vault ({type(exc).__name__}). "
+            "Try again; if it keeps failing, check the API log."
+        ) from None
+    values = record.values
     credential = GraphAppCredential(
-        tenant_id=values.get("tenant_id", ""),
-        client_id=values.get("client_id", ""),
-        client_secret=values.get("client_secret", ""),
-        certificate_pem=values.get("certificate_pem", ""),
-        private_key_pem=values.get("private_key_pem", ""),
+        tenant_id=values["tenant_id"],
+        client_id=values["client_id"],
+        client_secret=values["client_secret"],
+        certificate_pem=values["certificate_pem"],
+        private_key_pem=values["private_key_pem"],
     )
     problem = credential.problem()
     if problem:
-        raise CredentialNotConfigured(f"The microsoft_security credential is incomplete: {problem}. {_SETUP_HINT}")
+        raise CredentialNotConfigured(
+            f'The microsoft_security record "{record.name}" is incomplete: {problem}. {_SETUP_HINT}'
+        )
     return credential
 
 
