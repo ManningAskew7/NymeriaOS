@@ -811,3 +811,76 @@ def test_probe_message_drops_a_masked_echo_of_the_submitted_key():
     assert result.ok is False
     assert "3JwX" not in result.message and "sk-proj-" not in result.message
     assert "Incorrect API key provided: [redacted]." in result.message
+
+
+# -- #604: which probe results change a record's status ---------------------
+
+
+def _failed(code: str, status_code: int | None = None, **kwargs) -> CredentialTestResult:
+    metadata = {"status_code": status_code} if status_code is not None else None
+    return CredentialTestResult(ok=False, message="", code=code, metadata=metadata, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "result, status",
+    [
+        (CredentialTestResult(ok=True, message="", code="verified"), "active"),
+        # No probe exists: a presence-only pass still reads as usable.
+        (CredentialTestResult(ok=True, message="", code="no_tester", verified=False), "active"),
+        # The provider refused the request. Not only 401 and 403: Brave
+        # answers a bad key with 422 and xAI with 400 (measured 2026-12-13).
+        (_failed("http_error", 401), "invalid"),
+        (_failed("http_error", 403), "invalid"),
+        (_failed("http_error", 400), "invalid"),
+        (_failed("http_error", 422), "invalid"),
+        (_failed("http_error", 402), "invalid"),
+        (_failed("http_error", 404), "invalid"),
+        # The record cannot work as saved.
+        (_failed("refresh_rejected", 400), "invalid"),
+        (_failed("refresh_rejected", 401), "invalid"),
+        (_failed("no_refresh_token"), "invalid"),
+        (_failed("missing_secret", verified=False), "invalid"),
+        (_failed("missing_base_url"), "invalid"),
+        (_failed("blocked_url"), "invalid"),
+        (_failed("json_disabled"), "invalid"),
+        (_failed("bad_response"), "invalid"),
+        # Nothing was learned about the key: leave the record alone.
+        (_failed("timeout"), None),
+        (_failed("probe_error"), None),
+        (_failed("http_error", 500), None),
+        (_failed("http_error", 503), None),
+        (_failed("http_error", 429), None),
+        (_failed("http_error", 408), None),
+        # A throttled or down token endpoint is not a dead sign-in.
+        (_failed("refresh_rejected", 429), None),
+        (_failed("refresh_rejected", 503), None),
+        # An HTTP failure with no status on record proves nothing either.
+        (_failed("http_error"), None),
+    ],
+    ids=lambda value: (
+        None
+        if isinstance(value, (str, type(None)))
+        else f"{value.code}-{(value.metadata or {}).get('status_code', '')}"
+    ),
+)
+def test_only_a_result_about_the_credential_changes_its_status(result, status):
+    assert credential_tests.status_after_test(result) == status
+
+
+@pytest.mark.parametrize("provider", ["gemini", "google", "bedrock"])
+def test_a_provider_with_no_known_base_url_is_unprobed_not_failed(provider):
+    """There is nowhere to send the probe. That used to answer ok=False
+    (`missing_base_url`), which marked every such key invalid on save and on
+    every test, hiding a working key from its tools."""
+    result = asyncio.run(
+        run_credential_test(
+            provider=provider,
+            kind="api_key",
+            metadata={},
+            secret_fields={"api_key": "a-key"},
+            settings=SimpleNamespace(),
+        )
+    )
+
+    assert (result.ok, result.verified, result.code) == (True, False, "no_tester")
+    assert credential_tests.status_after_test(result) == "active"

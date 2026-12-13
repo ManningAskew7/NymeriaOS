@@ -21,6 +21,7 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 
 import nymeria.core.credential_tests as credential_tests
 from nymeria.core import http_policy
@@ -205,3 +206,20 @@ def test_outlook_dispatches_through_test_credential_fields(monkeypatch):
     )
     assert result.code == "verified"
     assert result.ok is True
+
+
+@pytest.mark.parametrize(
+    "token_status, status",
+    [(400, "invalid"), (429, None), (503, None)],
+    ids=["refused", "throttled", "entra-down"],
+)
+def test_only_a_refused_refresh_marks_the_sign_in_invalid(monkeypatch, token_status, status):
+    """#604: every non-200 from the token endpoint reads `refresh_rejected`,
+    and a throttled or down Entra must not take a live sign-in out of service."""
+    _wire(monkeypatch, token=(token_status, {"error": "x"}), me=(200, {"mail": "a@b.com"}))
+
+    result = _run(META, FIELDS)
+
+    assert result.code == "refresh_rejected"
+    assert credential_tests.status_after_test(result) == status
+

@@ -64,15 +64,16 @@ For a 401, a 403 or a "No <provider> credential found":
 2. Act on the result:
    - `no active credential found`: do NOT request yet. Find an `invalid`
      record (`auth_inspect(view="list", provider=..., status="invalid")`) and
-     test it by `credential_id`: a pass restores it, because an outage or a
-     probe timeout can mark a good key invalid. If the user says they saved
-     one, list without the provider filter; a record under a provider key the
-     tool does not look up is fixed by `auth_write(operation="update",
-     provider=...)`.
-   - The provider rejected the key (a 401 or 403): go to step 3.
-   - The probe itself failed (timeout, a 5xx): not the key's fault, yet the
-     record is now `invalid` and a lookup by tool or provider no longer finds
-     it. Test again later by `credential_id`; do not ask for a new key.
+     test it by `credential_id`: a pass restores it, because a test the user
+     ran in Settings during an outage can mark a good key invalid. If the
+     user says they saved one, list without the provider filter; a record
+     under a provider key the tool does not look up is fixed by
+     `auth_write(operation="update", provider=...)`.
+   - The provider rejected the key (a 4xx, usually 401 or 403; the record
+     is now `invalid`): go to step 3.
+   - The probe itself failed (timeout, a 5xx, a 429): not the key's fault, and the
+     record's status is left as it was (`probe.note` says so). Test again
+     later; do not ask for a new key.
    - An OAuth sign-in lapsed: `request_credential(kind="oauth", ...)` again.
    - Two accounts are connected for the provider (two mailboxes) and the tool
      will not pick one: `auth_inspect(view="oauth_accounts")` lists them, and
@@ -185,7 +186,7 @@ disabled record, and the user re-enables one in Settings > Connections.
 ```
 request_credential   -> pending_setup  no value yet
 user saves, check ok -> active         the only status tools resolve
-a probe fails        -> invalid        value kept, hidden from tools
+a probe is refused   -> invalid        value kept, hidden from tools
 cleanup or replaced  -> disabled       soft delete
 ```
 

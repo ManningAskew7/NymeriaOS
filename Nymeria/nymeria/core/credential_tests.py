@@ -25,6 +25,50 @@ class CredentialTestResult:
     metadata: dict[str, Any] | None = None
 
 
+#: Probe failures that say nothing about the credential: the probe never got
+#: an answer (``timeout``) or broke on its way to one (``probe_error``).
+_INCONCLUSIVE_CODES = frozenset({"timeout", "probe_error"})
+#: Failure codes whose meaning depends on the HTTP status they carry.
+_STATUS_CODED = frozenset({"http_error", "refresh_rejected"})
+#: 4xx answers that are about the moment, not the key (timeout, too early,
+#: throttled). Every 5xx is transient too.
+_TRANSIENT_STATUS_CODES = frozenset({408, 425, 429})
+
+
+def status_after_test(result: CredentialTestResult) -> Optional[str]:
+    """The status a probe result earns a record, or None to leave it as it is.
+
+    ``"active"`` for a pass. None for a failure that is not about the
+    record (#604): a timeout, a probe that errored, or an HTTP answer that
+    is transient by its own status (any 5xx, 408, 425, 429), from the
+    provider's API or from an OAuth token endpoint (``refresh_rejected``
+    carries the status too: a throttled or down Entra is not a dead
+    sign-in). Tools resolve ACTIVE records only, so marking a working key
+    ``invalid`` on a provider hiccup took it out of service, and an agent
+    that then read "no active credential found" asked the user for a key
+    they had already given.
+
+    ``"invalid"`` for everything else: the record cannot work as saved.
+    That deliberately includes EVERY other 4xx, not only 401 and 403:
+    providers refuse a bad key with whatever status they like (measured
+    2026-12-13: Brave answers 422, xAI 400), and a mistyped key left
+    ``active`` with a "not the key's fault" note is the worse error. It
+    also covers a lapsed or unrenewable OAuth sign-in, a missing secret, a
+    blocked address and a reply of the wrong shape.
+    """
+    if result.ok:
+        return "active"
+    if result.code in _INCONCLUSIVE_CODES:
+        return None
+    if result.code in _STATUS_CODED:
+        status_code = (result.metadata or {}).get("status_code")
+        if not isinstance(status_code, int):
+            return None  # no answer on record: nothing was learned
+        if status_code >= 500 or status_code in _TRANSIENT_STATUS_CODES:
+            return None
+    return "invalid"
+
+
 CredentialTester = Callable[
     [str, str, dict[str, Any], dict[str, str], Any],
     Awaitable[CredentialTestResult],
@@ -557,11 +601,15 @@ async def _test_openai_compatible_llm(
         include_default=True,
     )
     if not base_url:
+        # Nothing to probe, which is not a failed probe. Providers with no
+        # OpenAI-compatible default (google, gemini, bedrock, vertex, azure)
+        # land here, and answering ok=False marked every such key invalid on
+        # save and on every test, hiding a working key from its tools.
         return CredentialTestResult(
-            ok=False,
-            message="No base URL is known for this provider.",
-            code="missing_base_url",
-            verified=True,
+            ok=True,
+            message="No base URL is known for this provider, so the key was not probed.",
+            code="no_tester",
+            verified=False,
         )
     probe_url = f"{base_url.rstrip('/')}/models"
     return await _get_json_probe(

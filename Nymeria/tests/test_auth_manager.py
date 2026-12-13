@@ -304,6 +304,8 @@ def _patch_probe(monkeypatch, *, ok: bool, code: str = "verified", calls: list |
             message="probe ran" if ok else "probe failed",
             code=code if ok else "http_error",
             verified=True,
+            # A failure here is the provider refusing the key.
+            metadata=None if ok else {"status_code": 401},
         )
 
     import nymeria.core.credential_tests as tests_mod
@@ -368,32 +370,82 @@ def _provider_answers(monkeypatch, outcome):
     monkeypatch.setattr(http_policy, "httpx_request_with_policy", fake_request)
 
 
-@pytest.mark.parametrize(
-    "outage",
-    [503, httpx.ConnectError("connection refused")],
-    ids=["provider-5xx", "network-down"],
-)
-def test_an_outage_hides_a_good_key_until_it_is_retested_by_id(tmp_path, monkeypatch, outage):
-    # The recovery credential-management teaches. A failed probe cannot tell an
-    # outage from a rejected key, so it marks a good key invalid; from then on
-    # a lookup by provider reads exactly like "nothing saved" (with a hint to
-    # set one up), and asking the user for a new key would be a duplicate.
-    repo = _setup(tmp_path, monkeypatch)
-    record = repo.create_credential(
+def _todoist_key(repo, *, status="active"):
+    return repo.create_credential(
         owner_type="user",
         owner_user_id="alice",
         name="todoist key",
         provider="todoist",
         kind="api_key",
-        status="active",
+        status=status,
         secret_fields={"api_key": "good-key"},
     )
 
+
+# #604: a probe that fails for a reason unrelated to the key used to mark the
+# record invalid. Tools resolve active records only, so a provider hiccup took
+# a working key out of service, and the next lookup read "no active
+# credential found": the agent's natural move was to ask for a key again.
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [503, 429, 408, httpx.ConnectError("connection refused"), httpx.ReadTimeout("timed out")],
+    ids=["provider-5xx", "rate-limited", "request-timeout", "network-down", "timeout"],
+)
+def test_a_probe_that_says_nothing_about_the_key_leaves_it_in_service(tmp_path, monkeypatch, outage):
+    repo = _setup(tmp_path, monkeypatch)
+    record = _todoist_key(repo)
+    before = repo.get_credential(record.id)
+
     _provider_answers(monkeypatch, outage)
-    assert _test({"provider": "todoist"})["ok"] is False
+    body = _test({"provider": "todoist"})
+
+    assert body["ok"] is False
+    assert body["status_updated"] is False
+    assert "left as it is" in body["probe"]["note"]
+    after = repo.get_credential(record.id)
+    assert after.status == "active"
+    assert after.updated_at == before.updated_at  # the record did not change
+    assert after.last_tested_at  # the test is still on record
+
+    # The provider is back: the same lookup finds the key and passes.
+    _provider_answers(monkeypatch, 200)
+    assert _test({"provider": "todoist"})["ok"] is True
+
+
+# Not only 401 and 403: Brave refuses a bad key with 422 and xAI with 400.
+@pytest.mark.parametrize("refusal", [401, 403, 400, 422])
+def test_a_key_the_provider_refuses_is_marked_invalid(tmp_path, monkeypatch, refusal):
+    repo = _setup(tmp_path, monkeypatch)
+    record = _todoist_key(repo)
+
+    _provider_answers(monkeypatch, refusal)
+    body = _test({"credential_id": record.id})
+
+    assert body["ok"] is False
+    assert body["status_updated"] is True
+    assert "note" not in body["probe"]
     assert repo.get_credential(record.id).status == "invalid"
 
-    # The provider is back, and the lookup still cannot see the key.
+
+def test_an_inconclusive_probe_does_not_revive_an_invalid_record(tmp_path, monkeypatch):
+    repo = _setup(tmp_path, monkeypatch)
+    record = _todoist_key(repo, status="invalid")
+
+    _provider_answers(monkeypatch, 503)
+    assert _test({"credential_id": record.id})["ok"] is False
+
+    assert repo.get_credential(record.id).status == "invalid"
+
+
+def test_an_invalid_record_is_found_by_status_and_restored_by_a_passing_test(tmp_path, monkeypatch):
+    # The recovery credential-management teaches. The Settings test button
+    # marks a record invalid on any failed test, an outage included, and from
+    # then on a lookup by provider reads exactly like "nothing saved".
+    repo = _setup(tmp_path, monkeypatch)
+    record = _todoist_key(repo, status="invalid")
+
     _provider_answers(monkeypatch, 200)
     lookup = _test({"provider": "todoist"})
     assert lookup["ok"] is False
@@ -407,6 +459,62 @@ def test_an_outage_hides_a_good_key_until_it_is_retested_by_id(tmp_path, monkeyp
     assert _test({"credential_id": record.id})["ok"] is True
     assert repo.get_credential(record.id).status == "active"
     assert _test({"provider": "todoist"})["ok"] is True
+
+
+def test_a_pending_record_is_not_probed_and_stays_pending(tmp_path, monkeypatch):
+    """The user has not filled it in: there is nothing to test, and it must keep reading as waiting."""
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user", owner_user_id="alice", name="requested", provider="todoist",
+        kind="api_key", status="pending_setup",
+    )
+    calls: list = []
+    _patch_probe(monkeypatch, ok=True, calls=calls)
+
+    body = _test({"credential_id": record.id})
+
+    assert calls == []
+    assert body["ok"] is False
+    assert body["probe"]["code"] == "pending_setup"
+    assert body["status_updated"] is False
+    after = repo.get_credential(record.id)
+    assert after.status == "pending_setup"
+    assert after.last_tested_at is None
+
+
+def test_a_pending_record_that_holds_a_value_is_probed(tmp_path, monkeypatch):
+    """REST can save a value onto a pending record without changing its status; a pass activates it."""
+    repo = _setup(tmp_path, monkeypatch)
+    record = repo.create_credential(
+        owner_type="user", owner_user_id="alice", name="filled", provider="todoist",
+        kind="api_key", status="pending_setup", secret_fields={"api_key": "good-key"},
+    )
+    _provider_answers(monkeypatch, 200)
+
+    body = _test({"credential_id": record.id})
+
+    assert body["ok"] is True
+    assert repo.get_credential(record.id).status == "active"
+
+
+def test_an_inconclusive_test_is_still_on_the_audit_trail(tmp_path, monkeypatch):
+    import sqlite3
+
+    repo = _setup(tmp_path, monkeypatch)
+    record = _todoist_key(repo)
+    _provider_answers(monkeypatch, 503)
+
+    _test({"credential_id": record.id})
+
+    with sqlite3.connect(repo.db_path) as conn:
+        rows = conn.execute(
+            "SELECT details_json FROM credential_audit_events WHERE credential_id = ? AND event_type = 'tested'",
+            (record.id,),
+        ).fetchall()
+    assert len(rows) == 1
+    details = json.loads(rows[0][0])
+    assert details["status"] == "active" and details["status_changed"] is False
+    assert details["code"] == "http_error" and details["status_code"] == 503
 
 
 def test_auth_test_provider_prefers_user_owned_over_system(tmp_path, monkeypatch):
@@ -584,7 +692,9 @@ def test_auth_test_probes_a_record_saved_under_a_declared_alias(tmp_path, monkey
     async def fake_probe(url, *, headers, secrets, timeout=10.0):
         _ = secrets, timeout
         probed.append((url, headers))
-        return CredentialTestResult(ok=False, message="HTTP 401", code="http_error")
+        return CredentialTestResult(
+            ok=False, message="HTTP 401", code="http_error", metadata={"status_code": 401}
+        )
 
     monkeypatch.setattr(tests_mod, "_get_json_probe", fake_probe)
 
@@ -822,6 +932,46 @@ def test_auth_write_replace_secret_failing_probe_marks_successor_invalid(tmp_pat
     assert body["probe"]["ok"] is False
     assert repo.get_credential(old.id).status == "disabled"
     assert repo.get_credential(body["credential"]["id"]).status == "invalid"
+
+
+def test_auth_write_create_keeps_a_new_key_in_service_when_the_probe_is_inconclusive(tmp_path, monkeypatch):
+    """#604: a key saved during a provider outage is not written off before it was ever judged."""
+    repo = _setup(tmp_path, monkeypatch)
+    _provider_answers(monkeypatch, 503)
+
+    body = _write(
+        {
+            "operation": "create",
+            "provider": "todoist",
+            "secret_fields": json.dumps({"api_key": "td-new"}),
+        }
+    )
+
+    assert body["probe"]["ok"] is False
+    assert body["status_updated"] is False
+    assert "left as it is" in body["probe"]["note"]
+    assert repo.get_credential(body["credential"]["id"]).status == "active"
+
+
+def test_auth_write_replace_secret_keeps_the_successor_in_service_when_the_probe_is_inconclusive(
+    tmp_path, monkeypatch
+):
+    repo = _setup(tmp_path, monkeypatch)
+    old = _todoist_key(repo)
+    _provider_answers(monkeypatch, 503)
+
+    body = _write(
+        {
+            "operation": "replace_secret",
+            "credential_id": old.id,
+            "secret_fields": json.dumps({"api_key": "td-rotated"}),
+        }
+    )
+
+    assert body["probe"]["ok"] is False and body["status_updated"] is False
+    assert "left as it is" in body["probe"]["note"]
+    assert repo.get_credential(old.id).status == "disabled"
+    assert repo.get_credential(body["credential"]["id"]).status == "active"
 
 
 def test_auth_write_create_bind_without_test_returns_fresh_snapshot(tmp_path, monkeypatch):

@@ -1602,16 +1602,29 @@ class CredentialVaultRepo:
         self,
         credential_id: str,
         *,
-        status: str,
+        status: Optional[str],
         actor_user_id: Optional[str] = None,
         details: Optional[dict[str, Any]] = None,
     ) -> None:
+        """Record a test: its time, an audit row, and the status it earned.
+
+        ``status=None`` records the test and leaves the status (and
+        ``updated_at``) alone, for a probe that failed without saying
+        anything about the credential
+        (``credential_tests.status_after_test``).
+        """
         now = _now()
         with self._lock, self._connect() as conn:
-            conn.execute(
-                "UPDATE credentials SET status = ?, last_tested_at = ?, updated_at = ? WHERE id = ?",
-                (status, now, now, credential_id),
-            )
+            if status is None:
+                conn.execute(
+                    "UPDATE credentials SET last_tested_at = ? WHERE id = ?",
+                    (now, credential_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE credentials SET status = ?, last_tested_at = ?, updated_at = ? WHERE id = ?",
+                    (status, now, now, credential_id),
+                )
             self._audit_locked(
                 conn,
                 credential_id=credential_id,

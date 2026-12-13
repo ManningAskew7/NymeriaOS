@@ -660,11 +660,13 @@ async def auth_test(
       field names) against the provider spec's required fields.
     - a live probe where the provider has one registered; probe.message
       explains the result. probe.code is "verified" (works); "http_error"
-      (the provider answered with an error status: 401 or 403 means a bad
-      or revoked key, 5xx means the provider is having trouble); "timeout"
-      or "probe_error" (the probe itself failed, which says nothing about
-      the key); "refresh_rejected" or "no_refresh_token" (an OAuth sign-in
-      that lapsed or cannot renew: the user signs in again);
+      (the provider answered with an error status: a 4xx is the provider
+      refusing the request, nearly always a bad or revoked key, usually 401
+      or 403 but some answer 400 or 422; a 5xx, 408 or 429 means the
+      provider is having trouble or throttling); "timeout" or "probe_error"
+      (the probe itself failed, which says nothing about the key);
+      "refresh_rejected" or "no_refresh_token" (an OAuth sign-in that
+      lapsed or cannot renew: the user signs in again);
       "missing_secret", "missing_base_url", "blocked_url", "bad_response"
       or "json_disabled" (the record is incomplete or its URL unusable);
       "no_tester" (verified=false: no probe exists for this provider,
@@ -675,12 +677,18 @@ async def auth_test(
     ok is true only when the probe passed and no required field is missing.
 
     The probe result is written back on records the caller owns
-    (status_updated, matching the Settings > Connections test button): a
-    pass marks the record active, and ANY failed probe marks it invalid, a
-    transient one (timeout, probe_error, a 5xx) included. Tools resolve
-    active records only, so when a failure was not the key's fault, run this
-    again with the credential_id to restore the record instead of asking for
-    a new key. System-owned credentials never have their status changed.
+    (status_updated says whether the status was set): a pass marks the record
+    active; a failure that shows the record cannot work as saved marks it
+    invalid (the provider refused it, a lapsed sign-in, a missing or
+    unusable field). A failure that says nothing about the credential
+    (timeout, probe_error, or a transient HTTP status: any 5xx, 408, 429)
+    leaves the status as it was, with probe.note saying so: test again
+    later, do not ask for a new key. A pending_setup record with no value
+    saved yet is not probed and stays pending: probe.code is
+    "pending_setup". System-owned credentials
+    never have their status changed. The Settings > Connections test button
+    is stricter (any failed test there marks the record invalid), so an
+    invalid record may still hold a working key: a pass here restores it.
 
     Not checked: allowed_targets. A credential can test ok while a tool
     still reports none found, because the record is scoped away from that
@@ -766,7 +774,20 @@ async def auth_test(
 
     probe: dict[str, Any]
     status_updated = False
-    if record.owner_type != "user" and not is_admin(user_id):
+    if record.status == "pending_setup" and not saved_fields:
+        # Nothing to probe: the user has not entered a value yet. (A pending
+        # record that does hold a value is probed like any other.) Probing
+        # used to answer "missing_secret" and write the placeholder
+        # "invalid", so it stopped reading as a request still waiting.
+        probe = {
+            "ok": None,
+            "verified": False,
+            "code": "pending_setup",
+            "message": "This credential has not been filled in yet, so nothing was probed. "
+            "The user still has to enter it (the open credential request, or "
+            "Settings > Connections).",
+        }
+    elif record.owner_type != "user" and not is_admin(user_id):
         # Parity with the REST test route: non-admins cannot live-probe
         # system-owned credentials (no key-validity disclosure, no probe
         # traffic on shared keys). Presence check only.
@@ -807,21 +828,9 @@ async def auth_test(
                 "message": result.message,
             }
             if _can_manage(user_id, record):
-                status = "active" if result.ok else "invalid"
-                repo.mark_tested(
-                    record.id,
-                    status=status,
-                    actor_user_id=user_id,
-                    details={
-                        "status": status,
-                        "ok": result.ok,
-                        "verified": result.verified,
-                        "code": result.code,
-                        "message": result.message,
-                        **(result.metadata or {}),
-                    },
-                )
-                status_updated = True
+                status_updated = _record_test(repo, record, user_id, result)
+                if not status_updated:
+                    probe["note"] = _STATUS_KEPT_NOTE
                 record = repo.get_credential(record.id) or record
 
     payload = {
@@ -867,6 +876,39 @@ def _parse_json_object(raw: str, label: str) -> tuple[Optional[dict[str, Any]], 
     return parsed, None
 
 
+def _record_test(repo: Any, record: Any, user_id: str, result: Any) -> bool:
+    """Write a probe result back on a record; True when its status was set.
+
+    The status is the one the result earned (``status_after_test``): a
+    failure that says nothing about the credential records the test and
+    leaves the status as it was.
+    """
+    from ..core.credential_tests import status_after_test
+
+    status = status_after_test(result)
+    repo.mark_tested(
+        record.id,
+        status=status,
+        actor_user_id=user_id,
+        details={
+            "status": status or record.status,
+            "status_changed": status is not None,
+            "ok": result.ok,
+            "verified": result.verified,
+            "code": result.code,
+            "message": result.message,
+            **(result.metadata or {}),
+        },
+    )
+    return status is not None
+
+
+_STATUS_KEPT_NOTE = (
+    "The probe failed for a reason that says nothing about the credential, so the "
+    "record's status was left as it is. Try the test again later; do not ask for a new key."
+)
+
+
 async def _probe_and_mark(repo: Any, record: Any, user_id: str) -> tuple[dict[str, Any], bool]:
     """Live-probe a user-owned record the caller manages and mark_tested it.
 
@@ -902,21 +944,10 @@ async def _probe_and_mark(repo: Any, record: Any, user_id: str) -> tuple[dict[st
         "code": result.code,
         "message": result.message,
     }
-    status = "active" if result.ok else "invalid"
-    repo.mark_tested(
-        record.id,
-        status=status,
-        actor_user_id=user_id,
-        details={
-            "status": status,
-            "ok": result.ok,
-            "verified": result.verified,
-            "code": result.code,
-            "message": result.message,
-            **(result.metadata or {}),
-        },
-    )
-    return probe, True
+    status_updated = _record_test(repo, record, user_id, result)
+    if not status_updated:
+        probe["note"] = _STATUS_KEPT_NOTE
+    return probe, status_updated
 
 
 _PASTED_SECRET_REMINDER = (
@@ -982,8 +1013,11 @@ async def auth_write(
       record from Settings > Connections.
 
     With run_test (default), create/replace_secret run the same live probe as
-    auth_test and mark the record active or invalid (auth_test explains an
-    invalid record). Returns {ok, operation, credential, warnings, reminder,
+    auth_test: a pass marks the record active, a refused or unusable value
+    marks it invalid (auth_test explains an invalid record), and a probe
+    that failed for a reason unrelated to the value (a timeout, a provider
+    outage) leaves it active with probe.note saying so and status_updated
+    false: test it again later with auth_test. Returns {ok, operation, credential, warnings, reminder,
     binding_id, probe, status_updated} as they apply; replace_secret adds
     replaced_credential_id. Responses carry metadata and field NAMES only.
     Only your own user-owned records are writable (system credentials are
