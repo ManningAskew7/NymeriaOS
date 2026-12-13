@@ -390,3 +390,158 @@ def test_notify_legacy_platform_arg_is_accepted(fake_env):
     # No destinations -> "[Logged]" path, but most importantly no exception.
     assert isinstance(result, str)
     assert fake_env.store.get_all("alice")
+
+
+# -- #677: the thread's own facts where no agent runs (the Docker worker) ---
+# A poll trigger's notify action runs this tool in the worker, which builds
+# no agent. The thread's profile, in-app level and label were read through
+# the agent, so there they all read as their defaults.
+
+
+@pytest.fixture()
+def no_agent(fake_env, monkeypatch):
+    """The worker's situation: no agent, the real stores under the data dir."""
+    import nymeria.core.agent as agent_mod
+    from nymeria.core.accounts import AccountsRepo
+    from nymeria.core.thread_config import ThreadConfig, ThreadConfigManager
+    from nymeria.core.thread_metadata import ThreadMetadataManager
+
+    monkeypatch.setattr(agent_mod, "get_current_agent", lambda: None)
+    data_dir = fake_env.settings.data_dir
+    accounts = AccountsRepo(data_dir / "accounts.db")
+    accounts.create_user("alice", "alice@example.com", "Alice")
+    accounts.claim_thread("t1", "alice")
+    configs = ThreadConfigManager(data_dir)
+
+    def set_thread(**fields):
+        assert configs.save_config(ThreadConfig(thread_id="t1", **fields))
+
+    def set_title(title: str):
+        ThreadMetadataManager(data_dir).upsert_thread("alice", "t1", title=title)
+
+    return SimpleNamespace(set_thread=set_thread, set_title=set_title, **vars(fake_env))
+
+
+def test_the_threads_profile_is_followed_where_no_agent_runs(no_agent):
+    seen_urls = _two_profiles_for_alice(no_agent)
+    no_agent.set_thread(notification_profile="work")
+
+    result = _send_recording(seen_urls)
+
+    assert seen_urls == ["https://work.example.com"]
+    assert "delivered to work" in result
+
+
+def test_a_thread_with_in_app_off_writes_no_row_where_no_agent_runs(no_agent):
+    seen_urls = _two_profiles_for_alice(no_agent)
+    no_agent.set_thread(in_app_notification_level="off")
+
+    _send_recording(seen_urls)
+
+    assert seen_urls == ["https://phone.example.com"]  # the external send still goes out
+    assert no_agent.store.get_all("alice") == []
+
+
+def test_the_message_carries_the_threads_label_where_no_agent_runs(no_agent):
+    no_agent.set_title("Ops desk")
+
+    _invoke("disk is full")
+
+    assert [row.summary for row in no_agent.store.get_all("alice")] == ["[Ops desk]\ndisk is full"]
+
+
+def test_the_label_preference_is_honoured_where_no_agent_runs(no_agent):
+    from nymeria.core.user_profile import UserProfileManager
+
+    no_agent.set_title("Ops desk")
+    _invoke("first")
+    with UserProfileManager(no_agent.settings.data_dir).atomic_update("alice") as profile:
+        profile.set_notification_preference("show_sender_label", False)
+    _invoke("second")
+
+    summaries = sorted(row.summary for row in no_agent.store.get_all("alice"))
+    assert summaries == ["[Ops desk]\nfirst", "second"]
+
+
+def test_an_accounts_store_that_will_not_open_costs_only_the_label(no_agent, monkeypatch):
+    """The thread's profile needs the config store alone; one bad store must not lose it."""
+    from nymeria.core.accounts import AccountsRepo
+
+    attempts = []
+
+    def broken(cls, settings, db_path):
+        attempts.append(db_path)
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(AccountsRepo, "from_settings", classmethod(broken))
+    seen_urls = _two_profiles_for_alice(no_agent)
+    no_agent.set_thread(notification_profile="work")
+    no_agent.set_title("Ops desk")
+
+    first = _send_recording(seen_urls)
+    second = _send_recording(seen_urls)
+
+    assert seen_urls == ["https://work.example.com"] * 2
+    assert "delivered to work" in first and "delivered to work" in second
+    assert len(attempts) == 1  # not re-opened (and re-waited on) for every send
+
+
+def test_a_trigger_notify_action_follows_the_threads_settings_where_no_agent_runs(no_agent):
+    """The path the worker takes: TriggerManager._fire_notify, then the tool."""
+    from nymeria.core.trigger_manager import TriggerManager
+
+    seen_urls = _two_profiles_for_alice(no_agent)
+    no_agent.set_thread(notification_profile="work", in_app_notification_level="off")
+    trigger = SimpleNamespace(id="trg1", thread_id="t1")
+
+    def fake_send(method, url, headers=None, json=None, timeout=None):
+        seen_urls.append(url)
+        return MagicMock(status_code=200)
+
+    with patch("nymeria.core.notification_channels._send_with_egress_policy", side_effect=fake_send):
+        TriggerManager._fire_notify(
+            SimpleNamespace(), {"message_template": "price moved"}, {}, "alice", trigger
+        )
+
+    assert seen_urls == ["https://work.example.com"]
+    assert no_agent.store.get_all("alice") == []
+
+
+def test_nothing_sent_and_nothing_recorded_is_not_reported_as_logged(no_agent):
+    """In-app off and no destinations: the message exists nowhere, and the result says so."""
+    no_agent.set_thread(in_app_notification_level="off")
+
+    result = _invoke("into the void")
+
+    assert result.startswith("[Not delivered]")
+    assert no_agent.store.get_all("alice") == []
+
+
+def test_a_thread_change_is_seen_by_the_next_send_where_no_agent_runs(no_agent):
+    """The API process writes these files; the worker must not hold a stale copy."""
+    seen_urls = _two_profiles_for_alice(no_agent)
+
+    _send_recording(seen_urls)
+    no_agent.set_thread(notification_profile="work")
+    _send_recording(seen_urls)
+    no_agent.set_thread(notification_profile=None)
+    _send_recording(seen_urls)
+
+    assert seen_urls == [
+        "https://phone.example.com",
+        "https://work.example.com",
+        "https://phone.example.com",
+    ]
+
+
+def test_the_suite_never_opens_the_checkouts_own_stores():
+    """The conftest pin: unfaked settings point at the checkout's data dir, which must not be opened."""
+    from nymeria.config import get_settings
+    from nymeria.core.notification_dispatch import disk_thread_stores
+
+    settings = get_settings()
+    stores = disk_thread_stores(settings)
+
+    assert stores is not None
+    opened = Path(stores.thread_config_manager.configs_dir).resolve()
+    assert Path(settings.data_dir).resolve() not in (opened, *opened.parents)

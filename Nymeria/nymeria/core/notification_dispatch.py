@@ -10,6 +10,7 @@ direct platform sender kept here is the Telegram default-chat helper, which
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 import httpx
@@ -574,6 +575,108 @@ def _profile_store(data_dir):
 
         store = _profile_stores[key] = UserProfileManager(data_dir)
     return store
+
+
+class DiskThreadStores:
+    """The stores a send reads a thread's notification facts from, over the data dir.
+
+    The same four attributes the agent carries, so a caller can use either.
+    Each store is built on first use and independently: the accounts store
+    is only needed for the label, and a failure to open it must not also
+    lose the thread's profile and in-app level, which need the config store
+    alone. A store that fails to open reads as None, is logged once, and is
+    retried after ``_RETRY_SECONDS`` (not on every send: opening a locked
+    SQLite file can wait out its whole busy timeout).
+    """
+
+    _RETRY_SECONDS = 300.0
+
+    def __init__(self, settings) -> None:
+        self._settings = settings
+        self._data_dir = _stores_data_dir(settings)
+        self._built: dict = {}
+        self._retry_at: dict = {}
+
+    def _store(self, name: str, build):
+        store = self._built.get(name)
+        if store is not None:
+            return store
+        if time.monotonic() < self._retry_at.get(name, 0.0):
+            return None
+        try:
+            store = build()
+        except Exception:  # noqa: BLE001 - a send must not fail on these reads
+            logger.warning(
+                "Could not open the %s store under %s; notifications keep their defaults for it",
+                name, self._data_dir, exc_info=True,
+            )
+            self._retry_at[name] = time.monotonic() + self._RETRY_SECONDS
+            return None
+        # setdefault so a concurrent first use keeps one instance.
+        return self._built.setdefault(name, store)
+
+    @property
+    def thread_config_manager(self):
+        def build():
+            from .thread_config import ThreadConfigManager
+
+            return ThreadConfigManager(self._data_dir)
+
+        return self._store("thread config", build)
+
+    @property
+    def thread_metadata_manager(self):
+        def build():
+            from .thread_metadata import ThreadMetadataManager
+
+            return ThreadMetadataManager(self._data_dir)
+
+        return self._store("thread metadata", build)
+
+    @property
+    def accounts_repo(self):
+        def build():
+            from .accounts import AccountsRepo
+
+            return AccountsRepo.from_settings(self._settings, self._data_dir / "accounts.db")
+
+        return self._store("accounts", build)
+
+    @property
+    def profile_manager(self):
+        return self._store("user profile", lambda: _profile_store(self._data_dir))
+
+
+_disk_thread_stores: dict = {}
+
+
+def _stores_data_dir(settings):
+    """The data dir the disk stores read (a seam the test suite pins)."""
+    from pathlib import Path
+
+    return Path(settings.data_dir)
+
+
+def disk_thread_stores(settings) -> Optional[DiskThreadStores]:
+    """Readers for a thread's notification facts in a process with no agent.
+
+    The Docker worker fires poll triggers' ``notify`` action and builds no
+    agent, so a thread's ``notification_profile``, its
+    ``in_app_notification_level`` and its label all read as their defaults
+    there while the same trigger honoured them on slim (#677). These read
+    the same files the API's managers write (each read goes to disk, so a
+    change made in the API process is seen on the next send). One set per
+    data dir: building a store logs and touches directories. None when the
+    data dir is unknown; a store that cannot be opened is None on the
+    returned object. Callers then keep the defaults. Never raises.
+    """
+    if getattr(settings, "data_dir", None) is None:
+        return None
+    key = str(settings.data_dir)
+    stores = _disk_thread_stores.get(key)
+    if stores is None:
+        stores = _disk_thread_stores.setdefault(key, DiskThreadStores(settings))
+    return stores
 
 
 def user_default_profile(user_id: str, settings) -> Optional[str]:

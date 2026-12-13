@@ -219,6 +219,17 @@ agent. A chosen profile that no longer exists falls back to the built-in
 message. A THREAD's profile is never used for owner alerts: it may point at
 a customer-facing channel.
 
+The `notify` tool's thread-level facts resolve the same way in both runtime
+shapes (#677): the thread's `notification_profile`, its
+`in_app_notification_level`, its label and the user's `show_sender_label`
+preference come from the running agent's managers where there is one, and
+from the same stores read off the data dir where there is none
+(`notification_dispatch.disk_thread_stores`). Before 2026-12-13 a poll
+trigger's `notify` action on the Docker worker read all four as their
+defaults: a thread set to a quiet profile still delivered through the
+user's default, an in-app level of `off` still wrote a row, and the message
+carried no thread label.
+
 An embedding provider that stays down is announced the same way
 (`core/embedding_health.py`, #668). Memory, tool and skill search fall back
 to keyword matching when an embedding call fails and say so only in their
@@ -364,7 +375,9 @@ slash command, agent tool or MCP tool manages them (the MCP server's
 notification tools were removed when it was rebuilt to a small user-shaped
 surface in 2026-12). When `notify` finds a profile with no destinations it
 returns `[Logged]` with a hint naming those two places, so the agent can
-tell the user where to go.
+tell the user where to go. If the thread's in-app level is also `off`, no
+row was written either, and the result is `[Not delivered]` (it used to
+read `[Logged]` for a message that existed nowhere).
 
 Typical REST flow for "send my alerts to email":
 `GET /notifications/channel-types` to see what's available ->

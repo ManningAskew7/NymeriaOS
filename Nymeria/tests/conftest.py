@@ -377,6 +377,33 @@ def _hermetic_chat_bindings_repo(
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_disk_thread_stores(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep the agent-less notification stores off the checkout's data dir.
+
+    ``notification_dispatch.disk_thread_stores`` opens the thread-config,
+    thread-metadata, accounts and profile stores under ``settings.data_dir``
+    whenever the ``notify`` tool runs with no agent, and under the suite
+    that is the checkout's own ``Nymeria/data/`` unless a test fakes
+    settings: an agent-less notify test would create tables in the
+    developer's real ``accounts.db``. A test that passes its own data dir
+    keeps it; only the checkout's is redirected (sibling-placed and lazy,
+    like the pins above). The per-data-dir cache starts empty for every
+    test.
+    """
+    from nymeria.core import notification_dispatch
+
+    checkout_data = (Path(__file__).resolve().parent.parent / "data").resolve()
+    redirected = tmp_path.parent / f"{tmp_path.name}-disk-thread-stores"
+
+    def data_dir(settings) -> Path:
+        chosen = Path(settings.data_dir)
+        return redirected if chosen.resolve() == checkout_data else chosen
+
+    monkeypatch.setattr(notification_dispatch, "_disk_thread_stores", {})
+    monkeypatch.setattr(notification_dispatch, "_stores_data_dir", data_dir)
+
+
+@pytest.fixture(autouse=True)
 def _offline_server_browser_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the server-browser launcher off the network and off this host's rig.
 

@@ -49,17 +49,35 @@ _LEGACY_PLATFORM_TO_DESTINATION = {
 }
 
 
+def _stores():
+    """Where this process reads a thread's notification facts, or None.
+
+    The running agent where there is one (its managers are the process's
+    own). The Docker worker has none, and it runs this tool for a poll
+    trigger's ``notify`` action: there the same stores are read from the
+    data dir, so the thread's profile, in-app level and label apply in both
+    runtime shapes (#677).
+    """
+    from ..core.agent import get_current_agent
+
+    agent = get_current_agent()
+    if agent is not None:
+        return agent
+    from ..core.notification_dispatch import disk_thread_stores
+
+    return disk_thread_stores(get_settings())
+
+
 def _resolve_thread_default_profile(thread_id: str) -> Optional[str]:
     """Read the per-thread ``notification_profile`` override, if any."""
     if not thread_id:
         return None
     try:
-        from ..core.agent import get_current_agent
-
-        agent = get_current_agent()
-        if agent is None:
+        stores = _stores()
+        configs = stores.thread_config_manager if stores is not None else None
+        if configs is None:
             return None
-        tc = agent.thread_config_manager.get_config(thread_id)
+        tc = configs.get_config(thread_id)
         if tc is None:
             return None
         return getattr(tc, "notification_profile", None) or None
@@ -85,19 +103,22 @@ def _resolve_thread_in_app_level(thread_id: str) -> str:
     if not thread_id:
         return "notify_only"
     try:
-        from ..core.agent import get_current_agent
-
-        agent = get_current_agent()
-        if agent is None:
+        stores = _stores()
+        configs = stores.thread_config_manager if stores is not None else None
+        if configs is None:
             return "notify_only"
-        return get_in_app_notification_level(thread_id, agent.thread_config_manager)
+        return get_in_app_notification_level(thread_id, configs)
     except Exception as exc:
         logger.debug("notify: in-app level lookup failed for %s: %s", thread_id, exc)
         return "notify_only"
 
 
-def _format_result(result, profile_name: str) -> str:
-    """Render the dispatch outcome as a single status line for the tool log."""
+def _format_result(result, profile_name: str, *, recorded: bool = True) -> str:
+    """Render the dispatch outcome as a single status line for the tool log.
+
+    ``recorded`` is whether the in-app feed got a row (false when the
+    thread's in-app level is ``off``).
+    """
     if result.delivered_to:
         delivered = ", ".join(result.delivered_to)
         if result.errors:
@@ -107,6 +128,17 @@ def _format_result(result, profile_name: str) -> str:
     if result.errors:
         err = "; ".join(f"{k}: {v}" for k, v in result.errors.items())
         return f"[Error]: profile '{profile_name}' delivered nothing - {err}"
+    if not recorded:
+        # Said plainly: with nothing sent and no row written, "[Logged]"
+        # told the agent (and a trigger's fire record) that the user could
+        # read a message that exists nowhere.
+        return (
+            f"[Not delivered]: nothing was sent and nothing was recorded. Profile "
+            f"'{profile_name}' has no destinations configured, and this thread's in-app "
+            "notifications are off (in_app_notification_level). The user can add a "
+            "destination in the desktop app (Settings, Notifications tab), or turn "
+            "in-app notifications back on in this thread's settings."
+        )
     # There is no slash command, agent tool or MCP tool that adds a
     # destination: the user does it in the desktop app (Settings,
     # Notifications tab) or over REST (api/routers/notifications_config.py:
@@ -127,18 +159,17 @@ def _sender_label(user_id: str, thread_id: str) -> str:
     if not thread_id or thread_id == "default":
         return ""
     try:
-        from ..core.agent import get_current_agent
         from ..core.mention import thread_label
 
-        agent = get_current_agent()
-        if agent is None:
+        stores = _stores()
+        if stores is None:
             return ""
         label = thread_label(
             thread_id,
             user_id=user_id,
-            thread_metadata_manager=agent.thread_metadata_manager,
-            accounts_repo=agent.accounts_repo,
-            thread_config_manager=agent.thread_config_manager,
+            thread_metadata_manager=stores.thread_metadata_manager,
+            accounts_repo=stores.accounts_repo,
+            thread_config_manager=stores.thread_config_manager,
         )
         return label.display if label is not None else ""
     except Exception as exc:  # noqa: BLE001 - a label is decoration
@@ -149,10 +180,8 @@ def _sender_label(user_id: str, thread_id: str) -> str:
 def _show_sender_label(user_id: str) -> bool:
     """The user's ``show_sender_label`` preference (default on)."""
     try:
-        from ..core.agent import get_current_agent
-
-        agent = get_current_agent()
-        profile_manager = getattr(agent, "profile_manager", None) if agent else None
+        stores = _stores()
+        profile_manager = getattr(stores, "profile_manager", None) if stores else None
         if profile_manager is None:
             return True
         prefs = profile_manager.get_profile(user_id).get_notification_preferences()
@@ -312,7 +341,7 @@ def notify(
         except Exception:
             logger.debug("Activity logging failed for notification")
 
-    return fallback_note + _format_result(result, result.profile_name)
+    return fallback_note + _format_result(result, result.profile_name, recorded=in_app_level != "off")
 
 
 # Single unified tool. Exported list kept for tools/__init__.py registration.
