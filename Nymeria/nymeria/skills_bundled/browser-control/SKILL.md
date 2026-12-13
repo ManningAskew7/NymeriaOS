@@ -115,6 +115,12 @@ slow link. Batch when every target is already on the page you read (the four
 fields of one address form). Take steps one call at a time when a later
 target depends on what an earlier step reveals: you hold no ref for it yet.
 If any step is irreversible, confirm the whole sequence before you run it.
+End a sequence with a `screenshot` step to see what it did in the same round
+trip: the last screenshot step of a batch is attached like a
+`chrome_screenshot` capture, and earlier ones are saved and named by path.
+A step that navigates stops the batch before a later screenshot runs, so
+after a submit or a link click, set `continue_on_url_change` or take the
+picture in the next call.
 
 ## Limits
 

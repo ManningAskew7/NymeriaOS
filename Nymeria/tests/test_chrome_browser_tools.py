@@ -8051,3 +8051,295 @@ def test_mask_url_secrets(url: str, masked: str) -> None:
 def test_the_request_list_tools_say_that_values_are_masked(tool) -> None:
     # The agent must know "***" is ours, not what the page sent.
     assert '"***"' in " ".join(tool.description.split())
+
+
+# ---------- #626: a screenshot step inside a batch is a picture, not base64 text ----------
+#
+# The extension's screenshot step answers {mime, base64}. The batch sent that
+# through the JSON path: 20,000 characters of base64 in context, the rest in a
+# spill file, no image saved or shown, and a region step's geometry lines lost.
+
+
+def _batch_shot(data: dict | None = None, *, image: bytes | None = None, ok: bool = True) -> dict:
+    step = {"base64": base64.b64encode(image or _PNG_1PX).decode("ascii"), "mime": "image/png"}
+    step.update(data or {})
+    return {"type": "screenshot", "ok": ok, "data": step}
+
+
+def _batch(results: list[dict], actions: list[dict] | None = None):
+    actions = actions or [{"type": r["type"], "args": {}} for r in results]
+    return _invoke_raw(
+        chrome_batch, {"tab_id": 1, "actions": actions}, _ok({"results": results, "completed": len(results)})
+    )
+
+
+def _artifact_path(artifact: dict) -> Path:
+    from nymeria.core.generated_image_context import NATIVE_IMAGE_ARTIFACT_KEY
+
+    return Path(artifact[NATIVE_IMAGE_ARTIFACT_KEY]["path"])
+
+
+def test_a_batched_screenshot_is_saved_and_attached_not_dumped_as_base64(workspace) -> None:
+    image = _png(40, 30)
+    encoded = base64.b64encode(image).decode("ascii")
+    content, artifact = _batch(
+        [{"type": "act", "ok": True, "data": {"input_delivered": "yes"}}, _batch_shot(image=image)]
+    )
+
+    assert encoded not in content and encoded[:60] not in content
+    saved = _artifact_path(artifact)
+    assert saved.read_bytes() == image
+    # Named outside the fence (our text), attached to the chat, and the step
+    # it came from is identified.
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert str(saved) in after_fence and f"[attach:{saved}]" in after_fence
+    assert "[Step 2 screenshot]" in after_fence
+    # The other step's payload is untouched.
+    assert '"input_delivered": "yes"' in content
+
+
+def test_every_batched_screenshot_is_saved_and_the_last_is_the_one_shown(workspace) -> None:
+    first, last = _png(40, 30), _png(64, 48)
+    content, artifact = _batch([_batch_shot(image=first), _batch_shot(image=last)])
+
+    assert _artifact_path(artifact).read_bytes() == last
+    for image in (first, last):
+        assert base64.b64encode(image).decode("ascii")[:60] not in content
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    step_one = next(line for line in after_fence.splitlines() if line.startswith("[Step 1 screenshot]"))
+    step_two = next(line for line in after_fence.splitlines() if line.startswith("[Step 2 screenshot]"))
+    first_path = Path(step_one.split("saved to ", 1)[1].split(" ", 1)[0].rstrip("."))
+    assert first_path.read_bytes() == first
+    assert "file_read" in step_one and "file_read" not in step_two
+    assert "attached for you to view" in step_two
+
+
+def test_a_batched_screenshot_keeps_its_geometry_lines(workspace) -> None:
+    content, _ = _batch(
+        [
+            _batch_shot(
+                {
+                    "viewport": {"width": 1280, "height": 720},
+                    "scale": 2,
+                    "zoom": 1,
+                    "scroll": {"x": 0, "y": 400},
+                },
+                image=_png(40, 30),
+            )
+        ]
+    )
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert "image 40x30 px" in after_fence
+    assert "viewport 1280x720 CSS px" in after_fence
+    assert "scrolled to (0, 400)" in after_fence
+
+
+def test_a_batched_region_screenshot_keeps_its_frame_and_is_not_called_unsupported(workspace) -> None:
+    """A region the build really clipped (it echoes the box) reads like a
+    chrome_screenshot region: the frame line that makes the crop clickable."""
+    step = {
+        "type": "screenshot",
+        "ok": True,
+        "data": {
+            "base64": base64.b64encode(_png(280, 120)).decode("ascii"),
+            "mime": "image/png",
+            "region": {"x": 700, "y": 400, "width": 140, "height": 60, "scale": 2},
+            "viewport": {"width": 1280, "height": 720},
+            "scale": 1,
+            "scroll": {"x": 500, "y": 340},
+        },
+    }
+    content, _ = _batch(
+        [{"type": "act", "ok": True, "data": {}}, step],
+        actions=[
+            {"type": "act", "args": {"action": "scroll"}},
+            {"type": "screenshot", "args": {"region": [200, 60, 140, 60]}},
+        ],
+    )
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert "[Frame]: this image covers viewport CSS x 200 to 340" in after_fence
+    assert "does not support region capture" not in after_fence
+    assert "region_scale" not in after_fence
+
+
+def test_a_batched_region_scale_outside_the_range_says_it_was_clamped(workspace) -> None:
+    step = _batch_shot(
+        {"region": {"x": 0, "y": 0, "width": 20, "height": 15, "scale": 4}}, image=_png(80, 60)
+    )
+    content, _ = _batch(
+        [step], actions=[{"type": "screenshot", "args": {"region": [0, 0, 20, 15], "region_scale": 9}}]
+    )
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert "region_scale 9 is outside 1-4" in after_fence
+
+    # In range: no note.
+    content, _ = _batch(
+        [step], actions=[{"type": "screenshot", "args": {"region": [0, 0, 20, 15], "region_scale": 4}}]
+    )
+    assert "region_scale" not in content.rsplit("</untrusted_page_content>", 1)[-1]
+
+
+def test_a_batched_screenshot_taken_mid_load_says_so(workspace) -> None:
+    content, _ = _batch([_batch_shot({"page_loading": True})])
+    step_block = content.rsplit("</untrusted_page_content>", 1)[-1].split("[Step 1 screenshot]", 1)[1]
+    assert "still loading" in step_block
+
+
+def test_a_last_screenshot_that_cannot_be_saved_falls_back_to_the_one_that_was(
+    workspace, monkeypatch
+) -> None:
+    """The shown picture is the last one that SAVED. Chosen before the saves,
+    a failed last save attached nothing while step 1's line still promised
+    "a later step has it" (review catch)."""
+    from nymeria.tools import image_generation
+
+    real = image_generation.finalize_screenshot
+    calls = {"n": 0}
+
+    def flaky(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("No space left on device: /secret/host/path")
+        return real(**kwargs)
+
+    monkeypatch.setattr(image_generation, "finalize_screenshot", flaky)
+    first = _png(40, 30)
+    content, artifact = _batch([_batch_shot(image=first), _batch_shot(image=_png(64, 48))])
+
+    assert _artifact_path(artifact).read_bytes() == first
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    step_one = next(line for line in after_fence.splitlines() if line.startswith("[Step 1 screenshot]"))
+    step_two = next(line for line in after_fence.splitlines() if line.startswith("[Step 2 screenshot]"))
+    assert "attached for you to view" in step_one and "later step" not in step_one
+    assert "could not be saved (OSError)" in step_two
+    # The exception's message stays in the log, not in the model's context.
+    assert "/secret/host/path" not in content
+    assert '"image": "not saved"' in content
+
+
+def test_a_screenshot_step_that_sent_no_image_says_so(workspace) -> None:
+    content, artifact = _batch([{"type": "screenshot", "ok": True, "data": {"mime": "image/png"}}])
+
+    assert artifact == {}
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert "[Step 1 screenshot]: the extension returned no image data" in after_fence
+
+
+def test_a_screenshot_taken_before_a_later_step_failed_is_still_saved(workspace) -> None:
+    """The picture of the state the failure started from is the useful one."""
+    image = _png(40, 30)
+    payload = _fail(
+        'action 2 ("act") failed (1 completed, 0 not run)',
+        {
+            "results": [_batch_shot(image=image), {"type": "act", "ok": False, "error": "no such ref"}],
+            "completed": 1,
+            "aborted": 'action 2 ("act") failed',
+        },
+    )
+    content, artifact = _invoke_raw(
+        chrome_batch,
+        {"tab_id": 1, "actions": [{"type": "screenshot", "args": {}}, {"type": "act", "args": {}}]},
+        payload,
+    )
+
+    assert _artifact_path(artifact).read_bytes() == image
+    assert "[Step 1 screenshot]: saved to" in content
+    assert base64.b64encode(image).decode("ascii")[:60] not in content
+    # Still announced as a failure, with the reason left inside the fence.
+    assert "the browser command 'batch' did NOT succeed" in content
+    assert "no such ref" in content.split("</untrusted_page_content>", 1)[0]
+
+
+def test_a_real_tool_call_carries_the_batched_screenshot_as_its_artifact(workspace) -> None:
+    """Through the langchain wrapper, the way the graph calls it: the picture
+    rides the ToolMessage's artifact and the content stays text."""
+    from nymeria.core.generated_image_context import NATIVE_IMAGE_ARTIFACT_KEY
+
+    image = _png(40, 30)
+    message = _invoke(
+        chrome_batch,
+        {
+            "name": "chrome_batch",
+            "args": {"tab_id": 1, "actions": [{"type": "screenshot", "args": {}}]},
+            "id": "call-626",
+            "type": "tool_call",
+        },
+        _ok({"results": [_batch_shot(image=image)], "completed": 1}),
+    )
+
+    assert isinstance(message.content, str) and "[Step 1 screenshot]: saved to" in message.content
+    assert Path(message.artifact[NATIVE_IMAGE_ARTIFACT_KEY]["path"]).read_bytes() == image
+
+
+def test_a_batched_screenshot_accepts_a_data_url(workspace) -> None:
+    image = _png(40, 30)
+    encoded = base64.b64encode(image).decode("ascii")
+    step = {"type": "screenshot", "ok": True, "data": {"data_url": f"data:image/png;base64,{encoded}"}}
+
+    content, artifact = _batch([step])
+
+    assert _artifact_path(artifact).read_bytes() == image
+    assert encoded[:60] not in content
+
+
+def test_an_undecodable_batched_screenshot_says_so_and_the_rest_still_reports(workspace) -> None:
+    content, artifact = _batch(
+        [
+            {"type": "act", "ok": True, "data": {"input_delivered": "yes"}},
+            {"type": "screenshot", "ok": True, "data": {"base64": "!!!not base64!!!", "mime": "image/png"}},
+        ]
+    )
+
+    assert artifact == {}
+    assert "!!!not base64!!!" not in content
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert "[Step 2 screenshot]" in after_fence and "could not be decoded" in after_fence
+    assert '"input_delivered": "yes"' in content
+
+
+def test_a_region_asked_of_a_build_that_cannot_clip_is_not_called_a_region(workspace) -> None:
+    """The same guard chrome_screenshot has: no region echo means the picture is the whole viewport."""
+    results = [{"type": "act", "ok": True, "data": {}}, _batch_shot(image=_png(40, 30))]
+    content, _ = _batch(
+        results,
+        actions=[
+            {"type": "act", "args": {"action": "scroll"}},
+            {"type": "screenshot", "args": {"region": [0, 0, 10, 10]}},
+        ],
+    )
+    after_fence = content.rsplit("</untrusted_page_content>", 1)[-1]
+    assert "does not support region capture" in after_fence
+
+    # The step's OWN action decides, not the batch's first: with the region on
+    # a different step, a plain screenshot is not called a failed region.
+    content, _ = _batch(
+        results,
+        actions=[
+            {"type": "act", "args": {"action": "scroll", "region": [0, 0, 10, 10]}},
+            {"type": "screenshot", "args": {}},
+        ],
+    )
+    assert "does not support region capture" not in content
+
+
+def test_a_batch_without_a_screenshot_has_no_artifact_and_no_step_lines(workspace) -> None:
+    content, artifact = _batch([{"type": "act", "ok": True, "data": {"input_delivered": "yes"}}])
+
+    assert artifact == {}
+    assert "screenshot]" not in content
+
+
+def test_a_refused_batch_still_answers_in_the_tool_s_two_part_shape() -> None:
+    async def run():
+        return await chrome_batch.coroutine(tab_id=1, actions=[], config=_config())
+
+    content, artifact = asyncio.run(run())
+    assert content.startswith("[Error]") and artifact == {}
+
+
+def test_the_batch_docstring_says_what_a_screenshot_step_returns() -> None:
+    doc = " ".join((chrome_batch.description or "").split())
+    assert "screenshot step is saved to the workspace" in doc
+    assert "LAST screenshot step is attached" in doc and "file_read" in doc
+    # The catch that makes "end with a screenshot" fail silently if unsaid.
+    assert "a step that NAVIGATES stops the batch before the screenshot runs" in doc

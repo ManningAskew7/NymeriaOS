@@ -1154,11 +1154,28 @@ async def _dispatch(
     )
     if payload is None:
         return error or "[Error]: The browser command failed."
+    extra = notes(_data(payload)) if notes else ""
+    return _render_payload(payload, command_type=command_type, config=config, extra=extra)
+
+
+def _render_payload(
+    payload: dict[str, Any],
+    *,
+    command_type: str,
+    config: Optional[RunnableConfig],
+    extra: str = "",
+) -> str:
+    """A command's payload as the model reads it: fenced, capped, then OUR lines.
+
+    The second half of :func:`_dispatch`, split out for a tool that has to
+    work on the payload between the round trip and the rendering
+    (``chrome_batch`` saves its screenshot steps first). ``extra`` lands
+    outside the fence, so it must be our text built from whitelisted values.
+    """
     body, note = _cap(
         _format_result(payload), thread_id=get_thread_id(config), prefix=f"chrome-{command_type}"
     )
     failure = "" if payload.get("ok") else _failure_line(command_type)
-    extra = notes(_data(payload)) if notes else ""
     return f"{_fence(body)}{_outside_fence(body, note=note, failure=failure, extra=extra)}"
 
 
@@ -3895,6 +3912,132 @@ async def chrome_screenshot(
     return "\n".join(line for line in lines if line), artifact
 
 
+def _save_batch_screenshots(
+    payload: dict[str, Any], actions: list[Any], config: Optional[RunnableConfig]
+) -> tuple[str, dict]:
+    """Turn each screenshot step of a batch result into a saved picture (#626).
+
+    The extension answers a screenshot step with the PNG as base64, which the
+    JSON path dumped into context as text: no image saved, none shown, and a
+    region step's geometry lines lost. Here every screenshot step's bytes
+    leave the payload (replaced by ``saved_to``), are written to the
+    workspace like a ``chrome_screenshot`` capture, and get the same
+    honesty lines. Returns ``(lines, artifact)``: the lines go OUTSIDE the
+    fence (they are ours: step numbers, workspace paths we chose, shape-gated
+    measurements; never the page URL or any other payload string), and the
+    artifact shows the LAST capture that actually saved to the model, since a
+    tool result carries one image. Earlier ones are on disk and named.
+
+    Mutates ``payload`` in place. Never raises: a step that cannot be decoded
+    or saved says so on its own line and the rest of the batch still reports.
+    A screenshot step is saved even when a LATER step failed the batch: the
+    picture of the state the failure started from is the useful one.
+    """
+    results = _data(payload).get("results")
+    if not isinstance(results, list):
+        return "", {}
+
+    from ..core.generated_image_context import NATIVE_IMAGE_ARTIFACT_KEY
+    from .image_generation import finalize_screenshot
+    from .image_read import read_image_dimensions
+
+    lines: dict[int, list[str]] = {}
+    saved_steps: list[tuple[int, dict[str, Any], bytes, str, dict]] = []
+    for index, entry in enumerate(results, 1):
+        if not isinstance(entry, dict) or entry.get("type") != "screenshot":
+            continue
+        step = entry.get("data")
+        if not isinstance(step, dict):
+            continue
+        encoded = str(step.pop("base64", None) or "")
+        encoded = encoded or str(step.get("data_url") or "")
+        step.pop("data_url", None)
+        if not encoded:
+            # A FAILED step never gets here (it carries no data at all), so
+            # this is a step that claimed success and sent no picture.
+            step["image"] = "not saved (no image data)"
+            lines[index] = [
+                f"[Step {index} screenshot]: the extension returned no image data, so "
+                "nothing was saved. Take it again with chrome_screenshot."
+            ]
+            continue
+        if encoded.startswith("data:") and "," in encoded:
+            encoded = encoded.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except Exception:  # noqa: BLE001
+            raw = b""
+        if not raw:
+            step["image"] = "not saved (undecodable)"
+            lines[index] = [
+                f"[Step {index} screenshot]: the extension's image data could not be decoded, "
+                "so nothing was saved. Take it again with chrome_screenshot."
+            ]
+            continue
+        try:
+            _text, saved = finalize_screenshot(
+                raw=raw,
+                config=config,
+                page_url=str(step.get("url") or ""),
+                model="chrome-extension",
+            )
+            path = str(saved[NATIVE_IMAGE_ARTIFACT_KEY]["path"])
+        except Exception as exc:  # noqa: BLE001
+            logger.error("chrome_batch screenshot finalize failed: %s", exc, exc_info=True)
+            step["image"] = "not saved"
+            lines[index] = [
+                f"[Step {index} screenshot]: the capture could not be saved "
+                f"({type(exc).__name__}). Take it again with chrome_screenshot."
+            ]
+            continue
+        step["saved_to"] = path
+        saved_steps.append((index, step, raw, path, saved))
+
+    # The shown capture is chosen only now, from the ones that actually SAVED:
+    # picking it before the saves meant a failed last save attached nothing
+    # while an earlier line still promised "a later step has it" (review).
+    artifact: dict = saved_steps[-1][4] if saved_steps else {}
+    shown_index = saved_steps[-1][0] if saved_steps else 0
+    for index, step, raw, path, _saved in saved_steps:
+        if index == shown_index:
+            view = "attached for you to view when the active model supports image input"
+        else:
+            view = (
+                "not shown here: a result shows one image and "
+                f"step {shown_index}'s is the one attached, so file_read this path to view it"
+            )
+        asked = actions[index - 1] if index - 1 < len(actions) else None
+        asked_args = asked.get("args") if isinstance(asked, dict) else None
+        asked_args = asked_args if isinstance(asked_args, dict) else {}
+        wanted_region = (
+            asked_args.get("region") is not None or asked_args.get("region_ref") is not None
+        )
+        step_lines = [f"[Step {index} screenshot]: saved to {path} ({view}).", f"[attach:{path}]"]
+        if wanted_region and not isinstance(step.get("region"), dict):
+            # The echo is how a build proves it clipped. chrome_screenshot
+            # REFUSES here; a batch cannot un-run its other steps, so the
+            # picture is kept and labelled as what it really is.
+            step_lines.append(
+                "[Note]: This Chrome extension build does not support region capture, so this "
+                "image is the whole viewport, not the region asked for."
+            )
+        asked_scale = _number(asked_args.get("region_scale")) if wanted_region else None
+        if asked_scale is not None and not (_REGION_SCALE_MIN <= asked_scale <= _REGION_SCALE_MAX):
+            step_lines.append(
+                f"[Note]: region_scale {_num_text(asked_scale)} is outside "
+                f"{_REGION_SCALE_MIN}-{_REGION_SCALE_MAX}, so the extension clamped it; the "
+                "geometry line below states the capture scale used."
+            )
+        loading = _loading_sentence(step)
+        if loading:
+            step_lines.append(f"[Note]: {loading.capitalize()}.")
+        honesty = _screenshot_honesty_lines(step, read_image_dimensions(raw), raw)
+        if honesty:
+            step_lines.append(honesty)
+        lines[index] = step_lines
+    return "\n".join(line for index in sorted(lines) for line in lines[index]), artifact
+
+
 # Extension-side wait constants the batch budget must anticipate, hand-copied
 # mirrors (same pattern as the tabs-create budget): 25 is settle.ts
 # TAB_LOAD_WAIT_MS, 5 is act.ts DEFAULT_WAIT_MS.
@@ -4023,13 +4166,13 @@ def _normalize_batch_actions(actions: list[dict]) -> list[dict] | str:
     return out
 
 
-@tool
+@tool(response_format="content_and_artifact")
 async def chrome_batch(
     tab_id: int,
     actions: list[dict],
     continue_on_url_change: bool = False,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
-) -> str:
+) -> tuple[str, dict]:
     """Run several browser commands in one round trip.
 
     actions: a list of {"type": ..., "args": {...}} entries, run in order.
@@ -4060,6 +4203,18 @@ async def chrome_batch(
     the remainder if the page navigates part-way through, because every later
     action was written against a page that no longer exists. Read the results
     array: each entry carries the same verification payload chrome_act returns.
+
+    A screenshot step is saved to the workspace like a chrome_screenshot
+    capture, with the same geometry lines, on a "[Step N screenshot]" line
+    after the results. One result shows one image: the LAST screenshot step
+    is attached for you to view, and an earlier one is named by its saved
+    path, so file_read it if you need to see it. Ending a sequence with a
+    screenshot step is the cheap way to see what the steps did, with one
+    catch: a step that NAVIGATES stops the batch before the screenshot runs,
+    so after a submit or a link click put continue_on_url_change on that step
+    or take the picture in the next call. A region asked of an extension
+    build that cannot clip is kept as a whole-viewport picture and says so
+    (chrome_screenshot alone refuses that).
 
     The batch's time budget is sized from the actions it contains
     (page-loading steps and declared waits cost more). A batch that declares
@@ -4105,7 +4260,7 @@ async def chrome_batch(
     is irreversible, confirm the sequence before running it.
     """
     if not actions:
-        return "[Error]: actions must be a non-empty list."
+        return "[Error]: actions must be a non-empty list.", {}
     # Mirrors the extension's MAX_BATCH_ACTIONS: it refuses over-long batches
     # anyway, but refusing HERE happens before upload normalization reads
     # files into base64 and before a doomed round trip, and the copy matches.
@@ -4113,11 +4268,11 @@ async def chrome_batch(
         return (
             f"[Error]: batch is limited to 20 actions (got {len(actions)}). "
             "Split the sequence into more than one batch."
-        )
+        ), {}
     normalized = _normalize_batch_actions(actions)
     if isinstance(normalized, str):
         # A doomed upload refuses the whole batch up front (see the helper).
-        return normalized
+        return normalized, {}
     actions = normalized
     # The refusal ceiling is whatever actually caps the granted budget, so
     # lowering the batch entry can never silently admit unfittable batches.
@@ -4142,7 +4297,7 @@ async def chrome_batch(
                     f"{ceiling - _ACT_WAIT_OVERHEAD_S - 1}s (its ~{_ACT_WAIT_OVERHEAD_S}s of "
                     f"overhead must also fit under the {ceiling}s transport ceiling). "
                     "Shorten that timeout, or run it as a single command."
-                )
+                ), {}
     if 10 + declared_total > ceiling:
         return (
             "[Error]: this batch declares more waiting than fits under the "
@@ -4150,9 +4305,9 @@ async def chrome_batch(
             f"coordinator's orphan sweep): {', '.join(declared_parts)}, plus 10s "
             f"of overhead, is {10 + declared_total}s. Split the batch, or "
             "shorten the timeouts."
-        )
+        ), {}
     budget = min(_TIMEOUTS["batch"], 10 + allowance_total)
-    return await _dispatch(
+    payload, error = await _run(
         command_type="batch",
         args={
             "tab_id": tab_id,
@@ -4162,6 +4317,12 @@ async def chrome_batch(
         config=config,
         timeout_override=budget,
     )
+    if payload is None:
+        return error or "[Error]: The browser command failed.", {}
+    # Before rendering: a screenshot step's bytes must leave the payload, or
+    # they reach the model as base64 text (#626).
+    shots, artifact = _save_batch_screenshots(payload, actions, config)
+    return _render_payload(payload, command_type="batch", config=config, extra=shots), artifact
 
 
 # ---------- Diagnostics and escape hatches ----------
