@@ -651,7 +651,9 @@ class WatchdogSweep:
         lines.append(
             "For each TODO above, please do one of the following:\n"
             '- If it is complete: mark it done with nym_todo (status="done").\n'
-            "- If it is no longer needed: delete it with nym_todo_delete.\n"
+            "- If it is no longer needed: delete it with nym_todo_delete (if this "
+            'thread has no nym_todo_delete: nym_todo with status="done" and '
+            "clear_recurrence=true closes it and ends any series).\n"
             "- If it is waiting rather than being worked (parked, blocked, or "
             "due to be looked at later): give it a future scheduled_for with "
             "nym_todo (scheduled_for=..., plus recurrence=... if it repeats). "

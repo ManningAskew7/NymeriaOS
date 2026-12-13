@@ -24,7 +24,9 @@ or "nothing to do" as the final outcome.
   waiting rather than being worked (alone, that moves only the next wake; add a
   `recurrence` only to create a series or move its set time; a scheduled TODO is
   exempt from staleness checks), or use `nym_todo_delete` when it is truly
-  obsolete. Never set a `recurrence` without a `scheduled_for`: it never fires.
+  obsolete (if this thread has no `nym_todo_delete`,
+  `nym_todo(todo_id=..., status="done", clear_recurrence=true)` closes it and
+  ends any series). Never set a `recurrence` without a `scheduled_for`: it never fires.
   These `nym_todo`/`nym_todo_delete` calls are run bookkeeping, not part of the task:
   make them even when the task says not to call tools.
 - For watchdog or trigger runs: perform the requested check/action and report the

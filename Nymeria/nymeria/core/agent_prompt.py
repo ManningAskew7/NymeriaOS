@@ -177,7 +177,12 @@ def build_active_todos_section(
         "",
         "The following tasks are pending. Work on them proactively when appropriate.",
         "Use nym_todo(todo_id=..., status='done') to mark complete, or nym_todo_delete if no longer needed.",
-        "**Recurring TODOs** auto-reschedule when marked done — they act as heartbeats. Only nym_todo_delete stops them permanently.",
+        # Two ways to stop a series, because a curated or kit-bound thread
+        # may not hold nym_todo_delete (#669: "Only nym_todo_delete stops
+        # them" sent such a thread looking for a tool it did not have).
+        "**Recurring TODOs** re-arm when marked done (they act as heartbeats). To stop one for good, "
+        "delete it with nym_todo_delete, or call nym_todo(todo_id=..., status='done', clear_recurrence=true) "
+        "if this thread has no nym_todo_delete.",
         "",
     ]
 

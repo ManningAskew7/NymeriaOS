@@ -382,3 +382,11 @@ def test_a_retired_name_in_an_enabled_list_is_skipped_and_answers_not_found(
     )
     assert isinstance(answer, str) and answer.startswith("[skill not found]")
     assert "skill-management" in answer
+
+
+def test_the_orchestrate_kit_binds_the_todo_tools_run_guidance_prescribes():
+    """#669: the autonomous run rules tell a thread to close or delete its
+    TODOs. A curated thread gets its TODO tools from this kit, which bound
+    nym_todo without nym_todo_delete."""
+    assert {"nym_todo", "nym_todo_list", "nym_todo_delete"} <= set(_load("orchestrate").required_tools)
+

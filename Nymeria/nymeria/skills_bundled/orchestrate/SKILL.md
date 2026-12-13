@@ -8,6 +8,7 @@ metadata:
       - spawn_thread
       - nym_todo
       - nym_todo_list
+      - nym_todo_delete
       - tool_search
     tool_ttl: 24h
 ---

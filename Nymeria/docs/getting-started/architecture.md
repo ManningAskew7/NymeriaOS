@@ -719,7 +719,7 @@ kickoff prompt the agent acts on.
 - Implementation: a single SKILL.md (`nymeria/skills_bundled/orchestrate/`)
   plus the slash-command intercept in `api/routers/chat.py`.
 - Required tools bound on activation: `spawn_thread`, `nym_todo`,
-  `nym_todo_list`, `tool_search`.
+  `nym_todo_list`, `nym_todo_delete`, `tool_search`.
 - Workers are spawned via `spawn_thread(mode="branched",
   ttl_hours=24)` so they inherit X's context up to the spawn point and
   idle-delete when the objective is finished.

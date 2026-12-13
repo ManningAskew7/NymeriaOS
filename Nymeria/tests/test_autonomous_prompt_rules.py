@@ -357,3 +357,49 @@ def test_shipped_system_prompt_says_thinking_is_never_shown():
         )
     )
     assert seen == [((), {})]
+
+
+# #669: a curated or kit-bound thread may hold nym_todo without
+# nym_todo_delete (one production thread did). Every piece of TODO
+# guidance told it to delete with a tool it did not have, and the Active
+# TODOs block said nothing else could stop a series.
+
+
+def _todo_guidance_texts(tmp_path) -> dict[str, str]:
+    agent = _agent_with_configs()
+    agent.todo_manager = TodoManager(tmp_path)
+    with agent.todo_manager.atomic_update("default") as todo_list:
+        todo_list.add_item(
+            "Daily check", scheduled_for=datetime.now(timezone.utc), thread_id="thread-1",
+        )
+    sweep = WatchdogSweep.__new__(WatchdogSweep)
+    sweep.staleness_minutes = 20
+    return {
+        "autonomous rules": _scheduled_todo_bullet(get_autonomous_tail_guidance(True)),
+        "active todos block": agent._build_active_todos_section("default", "thread-1"),
+        "watchdog nudge": sweep._build_nudge_message(
+            [
+                TodoItem(
+                    id="abc12345", task="Check stale task", thread_id="thread-1",
+                    updated_at=datetime(2026, 4, 27, tzinfo=timezone.utc),
+                )
+            ]
+        ),
+    }
+
+
+def test_every_todo_guidance_gives_a_way_to_close_a_todo_without_nym_todo_delete(tmp_path):
+    for where, text in _todo_guidance_texts(tmp_path).items():
+        assert "nym_todo_delete" in text, where
+        # The route that needs only nym_todo, spelled as a call the agent can make.
+        flat = " ".join(text.split())
+        assert "clear_recurrence=true" in flat, where
+        assert "no nym_todo_delete" in flat.replace("`", ""), where
+
+
+def test_the_active_todos_block_no_longer_says_only_delete_stops_a_series(tmp_path):
+    section = _todo_guidance_texts(tmp_path)["active todos block"]
+
+    assert "Only nym_todo_delete" not in section
+    assert "\u2014" not in section  # no em dash in a model-facing string
+

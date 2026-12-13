@@ -1740,7 +1740,7 @@ def test_defer_orchestrate_names_bound_seed_tools_and_binds_no_executor(
     assert skill is not None
     agent = _defer_agent(
         tmp_path,
-        default_tools=["bash_execute", "spawn_thread", "nym_todo", "nym_todo_list"],
+        default_tools=["bash_execute", "spawn_thread", "nym_todo", "nym_todo_list", "nym_todo_delete"],
         dynamic=True,
     )
     with _as_current(agent):
@@ -1750,7 +1750,7 @@ def test_defer_orchestrate_names_bound_seed_tools_and_binds_no_executor(
     assert "# Skill: orchestrate" in text
     listing = _deferred_listing(text)
     assert listing["runnable"] == []
-    assert listing["bound"] == ["spawn_thread", "nym_todo", "nym_todo_list"]
+    assert listing["bound"] == ["spawn_thread", "nym_todo", "nym_todo_list", "nym_todo_delete"]
     assert listing["bind_only"] == ["tool_search"]
     assert "args:" not in text
     assert "auto-bound" not in text
