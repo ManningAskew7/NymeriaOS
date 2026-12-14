@@ -5,8 +5,14 @@
   import { chatStore } from '$lib/stores/chat.svelte';
   import { commandsStore } from '$lib/stores/commands.svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
-  import { filterCommands } from '$lib/utils/commandSearch';
-  import type { AttachmentLimits, FileAttachment, SlashCommandInfo } from '$lib/types';
+  import {
+    enterMarker,
+    paletteInsertion,
+    paletteQuery,
+    paletteRows,
+    type PaletteRow
+  } from '$lib/utils/commandSearch';
+  import type { AttachmentLimits, FileAttachment } from '$lib/types';
   import FilePreview from './FilePreview.svelte';
   import ImageModal from './ImageModal.svelte';
   import InputHintTips from './InputHintTips.svelte';
@@ -45,7 +51,7 @@
   let isDragOver = $state(false);
   let modalFile = $state<FileAttachment | null>(null);
   let errorMessage = $state<string | null>(null);
-  // Escape closes the palette until the "/" name-entry context is left and
+  // Escape closes the palette until the "/" command context is left and
   // re-entered. (Resetting the shared catalog instead would re-arm the fetch
   // effect, so the palette reopened on the next tick.)
   let paletteDismissed = $state(false);
@@ -168,53 +174,51 @@
       cancelled = true;
     };
   });
-  let isCommandNameEntry = $derived(inputValue.startsWith('/') && !/\s/.test(inputValue.slice(1)));
-  let slashQuery = $derived(
-    isCommandNameEntry ? inputValue.slice(1).toLowerCase() : ''
-  );
-  // Tiered ranking lives in the shared commandSearch util (prefix-on-name >
-  // substring-on-name > description-only); the catalog comes from the shared
-  // commands store, which also feeds the send-path routing in MainPanel.
-  let filteredCommands = $derived(
-    isCommandNameEntry ? filterCommands(commandsStore.commands, slashQuery) : []
+  // The palette model (matching, ranking, insertion, markers) lives in the
+  // shared commandSearch util; the catalog comes from the shared commands
+  // store, which also feeds the send-path routing in MainPanel. The query
+  // survives spaces while the text can still be a command (`/thread sw`).
+  let slashQuery = $derived(paletteQuery(inputValue));
+  let filteredRows = $derived(
+    slashQuery === null ? [] : paletteRows(commandsStore.commands, slashQuery)
   );
   let showCommandPalette = $derived(
-    isCommandNameEntry &&
+    slashQuery !== null &&
     !paletteDismissed &&
-    filteredCommands.length > 0 &&
+    filteredRows.length > 0 &&
     !disabled &&
     !isStreaming
   );
 
   $effect(() => {
-    if (isCommandNameEntry) {
+    if (slashQuery !== null) {
       void commandsStore.ensureLoaded();
     }
   });
 
   $effect(() => {
-    if (!isCommandNameEntry) {
+    if (slashQuery === null) {
       paletteDismissed = false;
     }
   });
 
+  // New rows, new choice: the highlight goes back to the most relevant row
+  // instead of keeping a position in a list that just changed under it.
   $effect(() => {
-    if (highlightedCommandIndex >= filteredCommands.length) {
-      highlightedCommandIndex = 0;
-    }
+    void filteredRows;
+    highlightedCommandIndex = 0;
   });
 
   $effect(() => {
     void highlightedCommandIndex;
-    void filteredCommands;
+    void filteredRows;
     if (!paletteRef) return;
     const active = paletteRef.children[highlightedCommandIndex] as HTMLElement | undefined;
     active?.scrollIntoView({ block: 'nearest' });
   });
 
-  function insertCommand(command: SlashCommandInfo) {
-    inputValue = `/${command.name} `;
-    highlightedCommandIndex = 0;
+  function insertCommand(row: PaletteRow) {
+    inputValue = paletteInsertion(row);
     requestAnimationFrame(() => {
       if (!textareaRef) return;
       textareaRef.style.height = 'auto';
@@ -252,18 +256,29 @@
     if (showCommandPalette) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        highlightedCommandIndex = (highlightedCommandIndex + 1) % filteredCommands.length;
+        highlightedCommandIndex = (highlightedCommandIndex + 1) % filteredRows.length;
         return;
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault();
         highlightedCommandIndex =
-          (highlightedCommandIndex - 1 + filteredCommands.length) % filteredCommands.length;
+          (highlightedCommandIndex - 1 + filteredRows.length) % filteredRows.length;
         return;
       }
-      if (event.key === 'Tab' || event.key === 'Enter') {
+      // Tab and plain Enter take the highlighted row; taking a row the
+      // composer already holds in full just closes the palette. Ctrl/Cmd+
+      // Enter is the send chord and always sends: the palette stays open
+      // across spaces, so `/thread` could otherwise never be sent bare.
+      const plainEnter =
+        event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+      if (event.key === 'Tab' || plainEnter) {
         event.preventDefault();
-        insertCommand(filteredCommands[highlightedCommandIndex]);
+        const row = filteredRows[highlightedCommandIndex];
+        if (paletteInsertion(row) === inputValue) {
+          paletteDismissed = true;
+        } else {
+          insertCommand(row);
+        }
         return;
       }
       if (event.key === 'Escape') {
@@ -471,17 +486,28 @@
 
   {#if showCommandPalette}
     <div class="command-palette" bind:this={paletteRef}>
-      {#each filteredCommands as command, index (command.name)}
+      {#each filteredRows as row, index (row.key)}
+        {@const marker = enterMarker(row.command)}
         <button
           type="button"
           class="command-option"
           class:active={index === highlightedCommandIndex}
           onmousedown={(event) => event.preventDefault()}
-          onclick={() => insertCommand(command)}
+          onclick={() => insertCommand(row)}
         >
-          <span class="command-name">/{command.name}</span>
-          <span class="command-description">{command.description}</span>
-          <code class="command-usage">{command.usage}</code>
+          <span class="command-name">/{row.spelling}</span>
+          <span class="command-description"
+            >{#if row.kind === 'alias'}<span class="command-target">→ /{row.command.name}</span
+              >{/if}{row.description}</span
+          >
+          <code class="command-usage">{row.usage}</code>
+          {#if marker}
+            <span
+              class="command-marker"
+              class:changes-state={marker.changesState}
+              data-tooltip={marker.hint}
+            >{marker.label}</span>
+          {/if}
         </button>
       {/each}
     </div>
@@ -685,7 +711,7 @@
 
   .command-option {
     display: grid;
-    grid-template-columns: minmax(96px, auto) 1fr auto;
+    grid-template-columns: minmax(96px, auto) 1fr auto auto;
     align-items: center;
     gap: var(--spacing-sm);
     width: 100%;
@@ -719,6 +745,13 @@
     color: var(--text-secondary);
   }
 
+  /* An alias row names the command it runs ahead of its description. */
+  .command-target {
+    margin-right: var(--spacing-xs);
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+  }
+
   .command-usage {
     max-width: 240px;
     overflow: hidden;
@@ -727,6 +760,30 @@
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
     color: var(--text-muted);
+  }
+
+  /* What Enter does. One box size for every marker so they line up down the
+     palette's right edge. Read-only markers are plain muted words; a marker
+     for a command that changes state at once is outlined amber and heavier,
+     so it reads apart by shape and weight, not by hue alone. Amber text
+     holds 4.5:1 on the palette and on the highlighted row in every theme
+     (worst: Light, highlighted, 5.0:1); the outline is reinforcement only. */
+  .command-marker {
+    min-width: 6ch;
+    padding: 0 var(--spacing-xs);
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    line-height: 1.5;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  .command-marker.changes-state {
+    border-color: color-mix(in srgb, var(--warning) 50%, transparent);
+    font-weight: 600;
+    color: var(--warning);
   }
 
   .message-input {

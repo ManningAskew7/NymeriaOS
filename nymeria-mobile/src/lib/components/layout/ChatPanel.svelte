@@ -252,7 +252,7 @@
     opts: { echoUser?: boolean } = {}
   ) {
     // echoUser=false runs a turn without a user bubble or title change: the
-    // /resume re-drive (backlog #27) adds nothing to the conversation.
+    // /continue re-drive (backlog #27) adds nothing to the conversation.
     const echoUser = opts.echoUser !== false;
     // Create thread if needed
     if (!threadsStore.currentThreadId) {
@@ -314,19 +314,19 @@
   }
 
   // Resume request from the pause card (backlog #27): run the message-less
-  // /resume turn. The "/resume" text is the chat_stream command the backend
+  // /continue turn. The "/continue" text is the chat_stream command the backend
   // intercepts (no HumanMessage is recorded); echoUser=false keeps it out of
   // the visible conversation too. The high-water mark initializes from the
   // store (an untracked read), not 0: the store counter is a session-long
   // singleton, so a panel remount after an earlier resume must not see a
-  // stale delta and auto-fire an unrequested /resume.
+  // stale delta and auto-fire an unrequested /continue.
   let consumedResumeRequest = chatStore.resumeRequest;
   $effect(() => {
     const req = chatStore.resumeRequest;
     if (req > consumedResumeRequest) {
       consumedResumeRequest = req;
       if (!chatStore.isStreaming) {
-        void streamMessage('/resume', undefined, { echoUser: false });
+        void streamMessage('/continue', undefined, { echoUser: false });
       }
     }
   });
@@ -400,7 +400,7 @@
       }
       chatStore.addAssistantMessage();
     } else {
-      // Message-less turn (/resume continuation): the replay carries only
+      // Message-less turn (/continue continuation): the replay carries only
       // the continuation, so reuse the trailing assistant entry (the
       // replay reset clears it) and reconcile at the end to restore the
       // pre-halt steps.
@@ -1059,7 +1059,7 @@
         break;
 
       case 'turn_resumed':
-        // A /resume re-drive started (from this client or another one
+        // A /continue re-drive started (from this client or another one
         // watching the thread): flip the pause card to its resumed state.
         chatStore.markTurnPausedResumed();
         break;

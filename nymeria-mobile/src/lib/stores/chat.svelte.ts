@@ -56,7 +56,7 @@ export function createChatStore() {
   // by InputBar, which appends them to the current composer draft.
   let composerRestore = $state('');
   // Resume request channel (backlog #27): bumped by the pause card's Resume
-  // button, consumed by ChatPanel, which runs the message-less /resume turn.
+  // button, consumed by ChatPanel, which runs the message-less /continue turn.
   let resumeRequest = $state(0);
   // Live-attach request channel (backlog #87): set by navigation (thread
   // open) when the thread has an in-flight holder turn this client does not
@@ -721,7 +721,7 @@ export function createChatStore() {
     /**
      * Mark a tool-call step as held by a require_approval hook (backlog #77).
      * The step is matched by the tool-call id the backend threads end to end;
-     * a step that has not arrived yet is a no-op (the REST list and /hook
+     * a step that has not arrived yet is a no-op (the REST list and /hooks
      * commands stay available as resolve surfaces).
      */
     markToolCallPendingApproval(
@@ -1544,7 +1544,7 @@ export function createChatStore() {
     },
 
     // Flip the most recent un-resumed pause card when the turn_resumed event
-    // arrives (from this client's /resume or another client's).
+    // arrives (from this client's /continue or another client's).
     markTurnPausedResumed() {
       for (let i = messages.length - 1; i >= 0; i--) {
         const info = messages[i].turnPausedInfo;
@@ -1560,7 +1560,7 @@ export function createChatStore() {
     },
 
     // Bumped by the pause card's Resume button; ChatPanel consumes it and
-    // runs the message-less /resume turn through the normal stream path.
+    // runs the message-less /continue turn through the normal stream path.
     requestResume() {
       resumeRequest += 1;
     },

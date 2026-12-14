@@ -75,6 +75,9 @@ function world(options: { current?: string | null; stats?: ContextStats | null }
       cards.push({ line, markdown, success, level });
     },
     describeFailure: (error: unknown, slashRoot: string) => `Could not run the ${slashRoot} command: ${(error as Error).message}`,
+    refreshCommandCatalog: vi.fn(async () => {
+      log.push('catalog');
+    }),
   };
   return { deps, log, state, applied, cards };
 }
@@ -248,5 +251,40 @@ describe('runTypedCommand', () => {
       expect(cards).toEqual([]);
       expect(log).toEqual([]);
     }
+  });
+
+  it('an /alias command re-reads the command catalog, by the command it RESOLVED to', async () => {
+    // A user alias is part of the catalog the composer palette searches, so
+    // creating one must reach the palette without an app restart. The typed
+    // spelling does not decide: `/aliases` is a built-in alias of `/alias`.
+    for (const [line, resolved] of [
+      ['/alias create gm model gpt-5', 'alias create'],
+      ['/aliases delete gm', 'alias delete'],
+      ['/alias', 'alias'],
+    ]) {
+      const { deps, log } = world();
+      deps.executeCommand = vi.fn(async () => ({
+        success: true, markdown: 'Done.', command: resolved, level: 'success' as const,
+      }));
+
+      await runTypedCommand(deps, line, 't-1', line.split(' ')[0]);
+
+      expect(log.filter((entry) => entry === 'catalog')).toEqual(['catalog']);
+    }
+  });
+
+  it('any other command, or a failed request, leaves the catalog alone', async () => {
+    const { deps, log } = world();
+    await runTypedCommand(deps, '/model claude-x thread', 't-1', '/model');
+    deps.executeCommand = vi.fn(async () => ({
+      success: true, markdown: 'Listed.', command: 'aliases-report', level: 'success' as const,
+    }));
+    await runTypedCommand(deps, '/aliases-report', 't-1', '/aliases-report');
+    deps.executeCommand = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    await runTypedCommand(deps, '/alias create gm model', 't-1', '/alias');
+
+    expect(log).not.toContain('catalog');
   });
 });

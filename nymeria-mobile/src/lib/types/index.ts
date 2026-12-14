@@ -113,7 +113,7 @@ export interface ToolReloadInfo {
 // Turn-safety halt card (backlog #27). Present on the inline message that
 // renders when a turn stops at its iteration limit or a repeated tool loop.
 // `resumable` mirrors the backend's iteration_limit event field: true only
-// for graceful main-agent cap halts, where /resume can re-drive the turn.
+// for graceful main-agent cap halts, where /continue can re-drive the turn.
 export interface TurnPausedInfo {
   reason: 'max_iterations' | 'repeated_tool_result' | string;
   scope: 'main_agent' | 'sub_agent' | string;
@@ -183,6 +183,19 @@ export interface SlashCommandParam {
   verbatim?: boolean;
 }
 
+// What sending the BARE command does for this caller. 'picker', 'menu' and
+// 'confirm' reach only a caller that passed supports_forms, which the GUIs
+// never do, so they see view, args or acts; the union is the full contract.
+export type SlashCommandOnEnter = 'view' | 'picker' | 'menu' | 'args' | 'acts' | 'confirm';
+
+// An alias promoted to its own menu row (`new` on `thread create`): it
+// shares the entry's gates, on_enter and params, not its spelling or text.
+export interface SlashCommandListedAlias {
+  name: string; // without the slash
+  usage: string;
+  description: string;
+}
+
 export interface SlashCommandInfo {
   name: string;
   description: string;
@@ -191,9 +204,18 @@ export interface SlashCommandInfo {
   subcommands: string[];
   id: string;
   path: string[];
+  // Every accepted alias spelling, displayed form with the slash ("/new").
   aliases: string[];
+  // The rest are absent on a backend older than each field.
+  user_aliases?: string[];
+  listed_aliases?: SlashCommandListedAlias[];
+  tier?: 'essential' | 'standard' | 'power';
+  on_enter?: SlashCommandOnEnter;
+  agent_access?: 'open' | 'full' | 'never';
+  agent_reason?: string | null;
   scope: 'global' | 'surface_local';
   surfaces: string[];
+  // Legacy twin of agent_access === 'open'.
   agent_allowed: boolean;
   requires_thread: boolean;
   requires_admin: boolean;
@@ -585,7 +607,7 @@ export interface ThreadTurnStatus {
   lastSeq: number;
   truncated: boolean;
   // Graph message id of the turn's initiating user message (null for
-  // message-less turns, e.g. /resume). Matches Message.graphMessageId in
+  // message-less turns, e.g. /continue). Matches Message.graphMessageId in
   // hydrated history; live-attach viewers trim everything after it before
   // replaying the turn (backlog #87).
   userMessageId?: string | null;

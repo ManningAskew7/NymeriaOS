@@ -1328,7 +1328,7 @@
         <div class="section-divider">
           <span class="section-heading">Hooks</span>
           <p class="hint">
-            Control which lifecycle hooks run on this thread. Create and edit hooks from the dashboard Hooks panel or the /hook command.
+            Control which lifecycle hooks run on this thread. Create and edit hooks from the dashboard Hooks panel or the /hooks command.
           </p>
         </div>
         <div class="setting-group">

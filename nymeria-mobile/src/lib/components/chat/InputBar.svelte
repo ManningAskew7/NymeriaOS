@@ -5,8 +5,14 @@
   import { chatStore } from '$lib/stores/chat.svelte';
   import { commandsStore } from '$lib/stores/commands.svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
-  import { filterCommands } from '$lib/utils/commandSearch';
-  import type { AttachmentLimits, FileAttachment, SlashCommandInfo } from '$lib/types';
+  import {
+    enterMarker,
+    paletteInsertion,
+    paletteQuery,
+    paletteRows,
+    type PaletteRow,
+  } from '$lib/utils/commandSearch';
+  import type { AttachmentLimits, FileAttachment } from '$lib/types';
   import FilePreview from './FilePreview.svelte';
   import ImageModal from './ImageModal.svelte';
   import InputHintTips from './InputHintTips.svelte';
@@ -143,55 +149,53 @@
     }
   });
 
-  let isCommandNameEntry = $derived(inputValue.startsWith('/') && !/\s/.test(inputValue.slice(1)));
-  let slashQuery = $derived(
-    isCommandNameEntry ? inputValue.slice(1).toLowerCase() : ''
-  );
-  // Tiered ranking lives in the shared commandSearch util (prefix-on-name >
-  // substring-on-name > description-only); the catalog comes from the shared
-  // commands store, which also feeds the send-path routing in ChatPanel. No
+  // The palette model (matching, ranking, insertion, markers) lives in the
+  // shared commandSearch util; the catalog comes from the shared commands
+  // store, which also feeds the send-path routing in ChatPanel. The query
+  // survives spaces while the text can still be a command (`/thread sw`). No
   // row cap: the palette scrolls (max-height + scroll-into-view below).
-  let filteredCommands = $derived(
-    isCommandNameEntry ? filterCommands(commandsStore.commands, slashQuery) : []
+  let slashQuery = $derived(paletteQuery(inputValue));
+  let filteredRows = $derived(
+    slashQuery === null ? [] : paletteRows(commandsStore.commands, slashQuery)
   );
   let showCommandPalette = $derived(
-    isCommandNameEntry &&
+    slashQuery !== null &&
     !paletteDismissed &&
-    filteredCommands.length > 0 &&
+    filteredRows.length > 0 &&
     !disabled &&
     !isStreaming
   );
 
   $effect(() => {
-    if (isCommandNameEntry) {
+    if (slashQuery !== null) {
       void commandsStore.ensureLoaded();
     }
   });
 
   $effect(() => {
-    if (!isCommandNameEntry) {
+    if (slashQuery === null) {
       paletteDismissed = false;
     }
   });
 
+  // New rows, new choice: the highlight goes back to the most relevant row
+  // instead of keeping a position in a list that just changed under it.
   $effect(() => {
-    if (highlightedCommandIndex >= filteredCommands.length) {
-      highlightedCommandIndex = 0;
-    }
+    void filteredRows;
+    highlightedCommandIndex = 0;
   });
 
   $effect(() => {
     void highlightedCommandIndex;
-    void filteredCommands;
+    void filteredRows;
     if (!paletteRef) return;
     const active = paletteRef.children[highlightedCommandIndex] as HTMLElement | undefined;
     active?.scrollIntoView({ block: 'nearest' });
   });
 
-  function insertCommand(command: SlashCommandInfo) {
+  function insertCommand(row: PaletteRow) {
     hapticImpact('light');
-    inputValue = `/${command.name} `;
-    highlightedCommandIndex = 0;
+    inputValue = paletteInsertion(row);
     requestAnimationFrame(() => {
       if (!textareaRef) return;
       textareaRef.style.height = 'auto';
@@ -230,18 +234,24 @@
     if (showCommandPalette) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        highlightedCommandIndex = (highlightedCommandIndex + 1) % filteredCommands.length;
+        highlightedCommandIndex = (highlightedCommandIndex + 1) % filteredRows.length;
         return;
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault();
         highlightedCommandIndex =
-          (highlightedCommandIndex - 1 + filteredCommands.length) % filteredCommands.length;
+          (highlightedCommandIndex - 1 + filteredRows.length) % filteredRows.length;
         return;
       }
-      if (event.key === 'Tab' || event.key === 'Enter') {
+      // Tab and plain Enter take the highlighted row, except that Enter on a
+      // row the composer already holds in full sends it (Enter is send here)
+      // instead of re-inserting it. Shift+Enter stays a newline.
+      const row = filteredRows[highlightedCommandIndex];
+      const plainEnter =
+        event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (event.key === 'Tab' || (plainEnter && paletteInsertion(row) !== inputValue)) {
         event.preventDefault();
-        insertCommand(filteredCommands[highlightedCommandIndex]);
+        insertCommand(row);
         return;
       }
       if (event.key === 'Escape') {
@@ -389,17 +399,26 @@
 
   {#if showCommandPalette}
     <div class="command-palette" bind:this={paletteRef}>
-      {#each filteredCommands as command, index (command.name)}
+      {#each filteredRows as row, index (row.key)}
+        {@const marker = enterMarker(row.command)}
         <button
           type="button"
           class="command-option"
           class:active={index === highlightedCommandIndex}
           onmousedown={(event) => event.preventDefault()}
-          onclick={() => insertCommand(command)}
+          onclick={() => insertCommand(row)}
         >
-          <span class="command-name">/{command.name}</span>
-          <span class="command-description">{command.description}</span>
-          <code class="command-usage">{command.usage}</code>
+          <span class="command-name">/{row.spelling}</span>
+          <span class="command-description"
+            >{#if row.kind === 'alias'}<span class="command-target">→ /{row.command.name}</span
+              >{/if}{row.description}</span
+          >
+          {#if marker}
+            <span class="command-marker" class:changes-state={marker.changesState}
+              >{marker.label}</span
+            >
+          {/if}
+          <code class="command-usage">{row.usage}</code>
         </button>
       {/each}
     </div>
@@ -508,7 +527,7 @@
 
   .command-option {
     display: grid;
-    grid-template-columns: 92px 1fr;
+    grid-template-columns: 92px 1fr auto;
     gap: 2px var(--spacing-sm);
     width: 100%;
     min-height: 48px;
@@ -540,6 +559,13 @@
     color: var(--text-secondary);
   }
 
+  /* An alias row names the command it runs ahead of its description. */
+  .command-target {
+    margin-right: var(--spacing-xs);
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+  }
+
   .command-usage {
     grid-column: 1 / -1;
     overflow: hidden;
@@ -548,6 +574,30 @@
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
     color: var(--text-muted);
+  }
+
+  /* What Enter does, at the end of the row's first line. Read-only markers
+     are plain muted words; a marker for a command that changes state at once
+     is outlined amber and heavier, so it reads apart by shape and weight, not
+     by hue alone. Amber text holds 4.5:1 on the palette and on the
+     highlighted row in every theme (worst: Light, highlighted, 5.0:1). */
+  .command-marker {
+    align-self: start;
+    min-width: 6ch;
+    padding: 0 var(--spacing-xs);
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    line-height: 1.5;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  .command-marker.changes-state {
+    border-color: color-mix(in srgb, var(--warning) 50%, transparent);
+    font-weight: 600;
+    color: var(--warning);
   }
 
   .attach-btn {

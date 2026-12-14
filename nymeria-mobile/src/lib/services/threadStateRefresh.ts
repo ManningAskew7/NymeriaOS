@@ -33,6 +33,8 @@ export interface TypedCommandDeps extends ThreadStateRefreshDeps {
   addCommandResult(line: string, markdown: string, success: boolean, level?: CommandResultLevel): void;
   /** The error card's copy for a command whose request failed. */
   describeFailure(error: unknown, slashRoot: string): string;
+  /** Re-read the slash-command catalog (it carries the user's own aliases). Never rejects. */
+  refreshCommandCatalog(): Promise<void>;
 }
 
 /**
@@ -83,6 +85,11 @@ export async function refreshThreadState(
  * whose request threw is not (nothing reliable to read). A connection
  * switch while it ran drops both the card and the refresh: the view now
  * belongs to another backend.
+ *
+ * An `/alias` command also re-reads the command catalog, so the composer
+ * palette offers an alias the moment it exists. The response names the
+ * command it RESOLVED to, so `/aliases create` and a user alias for an
+ * `/alias` command count too.
  */
 export async function runTypedCommand(
   deps: TypedCommandDeps,
@@ -103,5 +110,8 @@ export async function runTypedCommand(
   }
   if (deps.identityGeneration() !== generation) return;
   deps.addCommandResult(line, result.markdown, result.success, result.level);
+  const catalog =
+    result.command.split(' ')[0] === 'alias' ? deps.refreshCommandCatalog() : Promise.resolve();
   await refreshThreadState(deps, threadId);
+  await catalog;
 }

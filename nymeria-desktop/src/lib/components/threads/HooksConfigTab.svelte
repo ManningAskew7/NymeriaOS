@@ -13,7 +13,7 @@
 
   /**
    * Hooks tab: per-thread enablement, not authoring. Authoring lives in the
-   * dashboard Hooks panel (or the `/hook` command). Here the user flips the
+   * dashboard Hooks panel (or the `/hooks` command). Here the user flips the
    * per-thread master switch and per-hook overrides that resolve in
    * `agent_safety.get_effective_hook_enabled`.
    *
@@ -79,7 +79,7 @@
 <div class="tab-body">
   <SettingsSection
     title="Hooks"
-    description="Lifecycle hooks run deterministic actions around a turn: guard tool calls, inject context, or react when the turn ends. This tab controls which hooks run on THIS thread. Create and edit hooks from the dashboard Hooks panel or the /hook command."
+    description="Lifecycle hooks run deterministic actions around a turn: guard tool calls, inject context, or react when the turn ends. This tab controls which hooks run on THIS thread. Create and edit hooks from the dashboard Hooks panel or the /hooks command."
   >
     <div class="master-row">
       <span class="master-label">Hooks on this thread</span>

@@ -1,6 +1,7 @@
 import { api } from '$lib/services/api.svelte';
 import { humanizeErrorText } from '$lib/services/api/humanizeError';
 import { chatStore } from '$lib/stores/chat.svelte';
+import { commandsStore } from '$lib/stores/commands.svelte';
 import { identityReloadGeneration } from '$lib/stores/config.svelte';
 import { serverSettingsStore } from '$lib/stores/serverSettings.svelte';
 import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
@@ -34,6 +35,7 @@ export const liveThreadStateDeps: TypedCommandDeps = {
   },
   describeFailure: (error, slashRoot) =>
     humanizeErrorText(error, { action: 'run', resource: `the ${slashRoot} command` }),
+  refreshCommandCatalog: () => commandsStore.refresh(),
 };
 
 /** Re-read a thread's stats, config and the server settings after a config write. */

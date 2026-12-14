@@ -929,7 +929,7 @@ export class ChatApi extends CredentialsApi {
           };
 
         case 'turn_resumed':
-          // A /resume re-drive of a halted turn started (this client or
+          // A /continue re-drive of a halted turn started (this client or
           // another); flips the pause card to its resumed state.
           return {
             type: 'turn_resumed',

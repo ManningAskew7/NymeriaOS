@@ -30,6 +30,7 @@ vi.mock('$lib/services/api.svelte', () => ({
     getThreadContextStats: vi.fn(),
     getThreadConfig: vi.fn(),
     getServerSettings: vi.fn(),
+    listCommands: vi.fn(),
   },
 }));
 vi.mock('$lib/services/api/humanizeError', () => ({
@@ -41,6 +42,7 @@ import { refreshLiveThreadState, runLiveTypedCommand } from './liveThreadState';
 import { api } from '$lib/services/api.svelte';
 import { errorsStore } from '$lib/stores/errors.svelte';
 import { chatStore } from '$lib/stores/chat.svelte';
+import { commandsStore } from '$lib/stores/commands.svelte';
 import { threadsStore } from '$lib/stores/threads.svelte';
 import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
 import { serverSettingsStore } from '$lib/stores/serverSettings.svelte';
@@ -158,6 +160,29 @@ describe('the live thread-state deps reach the stores the chips read', () => {
     expect(api.getThreadContextStats).toHaveBeenCalledTimes(3);
     expect(chatStore.activeModel).toBe('claude-x');
     expect(threadConfigStore.getConfig(threadId)?.llmConfig?.model).toBe('claude-x');
+  });
+
+  it('a typed /alias command lands the new alias in the catalog the composer palette reads', async () => {
+    (api.executeCommand as Mock).mockResolvedValue({
+      success: true,
+      markdown: 'Alias `/gm` created.',
+      command: 'alias create',
+      level: 'success',
+    });
+    (api.getThreadContextStats as Mock).mockResolvedValue(stats(threadId, 'claude-x', 12.5));
+    (api.getThreadConfig as Mock).mockResolvedValue(config(threadId, 'claude-x'));
+    (api.listCommands as Mock).mockResolvedValue([
+      {
+        name: 'model', description: 'Switch the model', usage: '/model [name]', category: 'Model',
+        subcommands: [], id: 'model', path: ['model'], aliases: [], user_aliases: ['/gm'],
+        scope: 'global', surfaces: [], agent_allowed: true, requires_thread: false,
+        requires_admin: false, mutates_state: true, danger_level: 'safe', execution_kind: 'command',
+      },
+    ]);
+
+    await runLiveTypedCommand('/alias create gm model', threadId, '/alias');
+
+    expect(commandsStore.commands.map((c) => c.user_aliases)).toEqual([['/gm']]);
   });
 
   it('a request failure is the humanized error card and nothing else', async () => {

@@ -609,7 +609,7 @@ function createAutonomousStore() {
       // payload (see the workflow_step note below). The hold pins to the
       // tool-call card by the tool_call id the backend threads end to end;
       // marking is scoped to the open thread (elsewhere, the notification and
-      // the /hook approvals surfaces cover it) but clearing is global so a
+      // the /hooks approvals surfaces cover it) but clearing is global so a
       // late thread switch never strands stale buttons.
       case 'hook_approval': {
         const recordId = event.record_id as string | undefined;

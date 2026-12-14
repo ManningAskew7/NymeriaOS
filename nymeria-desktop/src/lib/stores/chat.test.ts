@@ -1108,7 +1108,7 @@ describe('chatStore: live-attach viewer support (backlog #87)', () => {
     const second = store.viewerAttachRequest;
     expect(second?.seq).toBeGreaterThan(first?.seq ?? 0);
     expect(second?.turnId).toBe('turn-b');
-    // Missing anchor (message-less /resume turn) normalizes to null.
+    // Missing anchor (message-less /continue turn) normalizes to null.
     expect(second?.userMessageId).toBeNull();
   });
 

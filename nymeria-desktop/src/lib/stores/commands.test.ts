@@ -23,7 +23,7 @@ import type { SlashCommandInfo } from '$lib/types';
 function cmd(
   name: string,
   execution_kind: SlashCommandInfo['execution_kind'] = 'command',
-  path = name.split(' ')
+  extra: Partial<SlashCommandInfo> = {}
 ): SlashCommandInfo {
   return {
     name,
@@ -32,7 +32,7 @@ function cmd(
     category: 'Test',
     subcommands: [],
     id: name.replace(/\s+/g, '.'),
-    path,
+    path: name.split(' '),
     aliases: [],
     scope: 'global',
     surfaces: [],
@@ -42,7 +42,18 @@ function cmd(
     mutates_state: false,
     danger_level: 'safe',
     execution_kind,
+    ...extra,
   };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 describe('commandsStore: one shared catalog cache (backlog #135)', () => {
@@ -69,6 +80,29 @@ describe('commandsStore: one shared catalog cache (backlog #135)', () => {
     expect(roots.has('/compact')).toBe(true);
   });
 
+  it('routes the one-token aliases of a chat-stream command with it, and nothing else', async () => {
+    listCommandsMock.mockResolvedValue([
+      cmd('compact', 'chat_stream', {
+        aliases: ['/compress', '/Summarize', '/thread compact'],
+        user_aliases: ['/c'],
+      }),
+      cmd('quick', 'chat_stream', {
+        listed_aliases: [{ name: 'btw', usage: '/btw <prompt>', description: 'Ask on the side' }],
+      }),
+      // A command-endpoint command's aliases stay on the command endpoint.
+      cmd('thread switch', 'command', {
+        aliases: ['/switch', '/resume'],
+        listed_aliases: [{ name: 'resume', usage: '/resume <id>', description: 'Open a thread' }],
+      }),
+    ]);
+
+    const roots = await store.chatStreamRoots();
+
+    // `/thread compact` is an alias too, but `/thread` heads every thread
+    // command: routing it to the chat stream would break the rest.
+    expect([...roots].sort()).toEqual(['/btw', '/c', '/compact', '/compress', '/quick', '/summarize']);
+  });
+
   it('derives chat-stream roots from execution_kind and the ROOT path segment', async () => {
     listCommandsMock.mockResolvedValue([
       cmd('compact', 'chat_stream'),
@@ -86,9 +120,12 @@ describe('commandsStore: one shared catalog cache (backlog #135)', () => {
 
     const roots = await store.chatStreamRoots();
 
-    // The static set covers the live chat_stream catalog.
+    // The static set covers the live chat_stream catalog: `/continue`
+    // re-drives a halted turn; `/resume` opens another thread now, so it
+    // must reach the command endpoint like any other command.
     expect(roots.has('/compact')).toBe(true);
-    expect(roots.has('/resume')).toBe(true);
+    expect(roots.has('/continue')).toBe(true);
+    expect(roots.has('/resume')).toBe(false);
     expect(store.commands).toEqual([]);
 
     // Within the retry window every consumer call is a no-op, not a request
@@ -163,5 +200,45 @@ describe('commandsStore: one shared catalog cache (backlog #135)', () => {
     // The stale response must not leak into the new account's cache.
     expect(store.commands).toEqual([]);
     expect(store.loaded).toBe(false);
+  });
+
+  it('refresh re-reads a loaded catalog so a new user alias reaches the palette', async () => {
+    listCommandsMock.mockResolvedValue([cmd('model')]);
+    await store.ensureLoaded();
+    await store.ensureLoaded();
+    expect(listCommandsMock).toHaveBeenCalledTimes(1);
+
+    listCommandsMock.mockResolvedValue([cmd('model', 'command', { user_aliases: ['/gm'] })]);
+    await store.refresh();
+
+    expect(listCommandsMock).toHaveBeenCalledTimes(2);
+    expect(store.commands[0].user_aliases).toEqual(['/gm']);
+  });
+
+  it('a failed refresh keeps the catalog the palette already has', async () => {
+    listCommandsMock.mockResolvedValue([cmd('model'), cmd('think')]);
+    await store.ensureLoaded();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    listCommandsMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    await store.refresh();
+
+    expect(store.commands.map((c) => c.name)).toEqual(['model', 'think']);
+    expect(store.loaded).toBe(true);
+  });
+
+  it('a slower earlier fetch never overwrites a newer refresh', async () => {
+    const first = deferred<SlashCommandInfo[]>();
+    const second = deferred<SlashCommandInfo[]>();
+    listCommandsMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const initial = store.ensureLoaded();
+    const refreshed = store.refresh();
+    second.resolve([cmd('model', 'command', { user_aliases: ['/gm'] })]);
+    await refreshed;
+    first.resolve([cmd('model')]);
+    await initial;
+
+    expect(store.commands[0].user_aliases).toEqual(['/gm']);
   });
 });
