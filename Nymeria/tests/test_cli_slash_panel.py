@@ -76,8 +76,10 @@ def test_filter_prefix_narrows_root_commands() -> None:
 
 def test_filter_switches_to_subcommands_on_space() -> None:
     matches = filter_commands("/model ", _registry())
-    names = sorted(match.text for match in matches)
-    assert names == ["/model claude", "/model gpt-5.5"]
+    names = [match.text for match in matches]
+    # The command typed leads its subcommands.
+    assert names[0] == "/model"
+    assert sorted(names[1:]) == ["/model claude", "/model gpt-5.5"]
 
 
 def test_filter_narrows_subcommands_by_suffix() -> None:
@@ -349,8 +351,14 @@ def _texts(query: str, registry: CommandRegistry | None = None) -> list[str]:
 
 
 def _rendered_rows(query: str, *, width: int = 100) -> list[tuple[str, str]]:
+    return _rendered_rows_for(query, _catalog_registry(), width=width)
+
+
+def _rendered_rows_for(
+    query: str, registry: CommandRegistry, *, width: int = 100
+) -> list[tuple[str, str]]:
     """(row text, marker style) for each rendered panel line."""
-    fragments = slash_panel_fragments(query, _catalog_registry(), width=width, max_rows=50)
+    fragments = slash_panel_fragments(query, registry, width=width, max_rows=50)
     rows: list[tuple[str, str]] = []
     text, marker_style = "", ""
     for style, chunk in fragments:
@@ -512,15 +520,85 @@ def test_a_bare_slash_leads_with_essentials_then_standard_then_power() -> None:
 def test_after_a_space_subcommands_filter_with_markers_and_hints() -> None:
     registry = _catalog_registry()
     rows = filter_commands("/thread ", registry)
-    assert [row.text for row in rows] == _texts("/thread")[1:]
+    # The root still leads, so an unmoved Enter sends /thread itself.
+    assert [row.text for row in rows] == _texts("/thread")
     assert {row.text: row.on_enter for row in rows}["/thread rename"] == "args"
 
     assert _texts("/thread sw") == ["/thread switch"]
     # A typed subcommand alias shows its row and its target.
     (alias,) = filter_commands("/thread new", registry)
     assert (alias.text, alias.target) == ("/thread new", "/thread create")
-    # A root alias reads as the root it names.
-    assert _texts("/threads ") == _texts("/thread ")
+    # A root alias reads as the root it names, and leads as typed.
+    assert _texts("/threads ") == ["/threads", *_texts("/thread ")[1:]]
+    # Nothing can follow a leaf: what comes next is its arguments.
+    assert _texts("/thread rename ") == []
+
+
+def test_a_user_alias_never_promises_to_wait_for_input() -> None:
+    """The client cannot see whether the user's alias already carries the
+    arguments its target needs, so Enter sends it and its marker must not
+    say it waits for input, in either marker mode."""
+    from nymeria.triggers.cli.commands.backend import BackendCommandProvider
+
+    catalog = [
+        _info("todos", on_enter="menu"),
+        _info("todos", "add", usage="/todos add <task>", on_enter="args", user_aliases=("/standup",)),
+    ]
+    registry = CommandRegistry(include_builtins=False)
+    provider = BackendCommandProvider(catalog)
+    provider.register(registry)
+    provider.register_user_alias_proxies(registry)
+
+    def standup() -> tuple[str, str]:
+        (row,) = filter_commands("/standup", registry)
+        (line,) = (
+            line
+            for line, _style in _rendered_rows_for("/standup", registry)
+            if line.startswith("/standup")
+        )
+        return row.on_enter or "", line
+
+    for remark in (False, True):
+        if remark:
+            # What mark_for_forms does once the Rich renderer is known.
+            provider.apply_on_enter(registry)
+        on_enter, line = standup()
+        assert on_enter != "args", remark
+        assert "input" not in line.split(), (remark, line)
+        assert ON_ENTER_MARKERS[on_enter] in line.split(), (remark, line)
+    # The target itself still waits for its task.
+    assert {row.text: row.on_enter for row in filter_commands("/todos", registry)}[
+        "/todos add"
+    ] == "args"
+
+
+def test_a_hidden_command_hides_its_subcommands_too() -> None:
+    registry = CommandRegistry(include_builtins=False)
+    registry.register(
+        Command(
+            name="secret",
+            description="Not for the menu",
+            handler=lambda _s, _a: None,
+            hidden=True,
+            on_enter="view",
+            subcommands={
+                "peek": Command(
+                    name="peek",
+                    description="Peek",
+                    usage="peek <what>",
+                    handler=lambda _s, _a: None,
+                    on_enter="args",
+                ),
+            },
+        )
+    )
+
+    assert filter_commands("/secret ", registry) == []
+    assert filter_commands("/secret pe", registry) == []
+    assert slash_usage_hint("/secret peek", registry) == ""
+    # Still typeable: Tab completion knows every spelling.
+    completions = [row.text for row in registry.get_completion_items()]
+    assert "/secret peek" in completions
 
 
 def test_tab_completes_with_a_trailing_space_only_when_input_can_follow() -> None:

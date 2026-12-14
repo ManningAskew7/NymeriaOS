@@ -70,7 +70,10 @@ def filter_commands(
     After a space, the rows are the subcommands under what was typed, a
     root alias read as the root it names (``/hook `` lists ``/hooks``).
 
-    An exact spelling always leads, so Enter sends what was typed.
+    An exact spelling always leads, trailing spaces aside, so an Enter that
+    has not moved the highlight sends what was typed: ``/thread `` sends
+    ``/thread``, and a subcommand runs only once it is picked or typed. The
+    bare ``/`` menu leads with ``/help`` for the same reason.
     """
 
     if registry is None:
@@ -80,7 +83,8 @@ def filter_commands(
         return []
     rows = [row for row in registry.get_completion_items() if not row.hidden]
     if " " in query:
-        return _subcommand_rows(rows, _with_canonical_root(query, registry))
+        subcommands = _subcommand_rows(rows, _with_canonical_root(query, registry))
+        return _led_by_typed_command(rows, query, subcommands)
     return _root_rows(rows, query)
 
 
@@ -210,6 +214,9 @@ def _root_rows(
         [*sorted(first_class, key=_rank), *sorted(plain, key=_text_key)],
         query,
     )
+    if query == "/":
+        # Help rather than whichever essential sorts first (``/clear``).
+        ordered.sort(key=lambda row: row.text != "/help")
     if not family:
         return ordered
 
@@ -248,6 +255,26 @@ def _subcommand_rows(
         [*sorted(first_class, key=_rank), *sorted(plain, key=_text_key)],
         query,
     )
+
+
+def _led_by_typed_command(
+    rows: list["CommandCompletion"],
+    query: str,
+    subcommands: list["CommandCompletion"],
+) -> list["CommandCompletion"]:
+    """``subcommands``, led by the row ``query`` spells without its trailing space.
+
+    With no subcommand to follow, what comes next is arguments: no rows.
+    """
+
+    typed = query.rstrip()
+    if not subcommands or typed == query:
+        return subcommands
+    spelled = [row for row in rows if row.text.casefold() == typed]
+    if not spelled:
+        return subcommands
+    # The canonical spelling wins a text an alias shares.
+    return [min(spelled, key=lambda row: row.alias), *subcommands]
 
 
 def _named_family(

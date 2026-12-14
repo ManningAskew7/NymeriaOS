@@ -7,6 +7,7 @@
   import { threadsStore } from '$lib/stores/threads.svelte';
   import {
     enterMarker,
+    enterSends,
     paletteInsertion,
     paletteQuery,
     paletteRows,
@@ -244,12 +245,13 @@
         return;
       }
       // Tab and plain Enter take the highlighted row, except that Enter on a
-      // row the composer already holds in full sends it (Enter is send here)
-      // instead of re-inserting it. Shift+Enter stays a newline.
+      // row the text already spells sends what was typed (Enter is send
+      // here), so it never swaps a complete command for a row nobody picked
+      // (enterSends). Shift+Enter stays a newline.
       const row = filteredRows[highlightedCommandIndex];
       const plainEnter =
         event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-      if (event.key === 'Tab' || (plainEnter && paletteInsertion(row) !== inputValue)) {
+      if (event.key === 'Tab' || (plainEnter && !enterSends(row, inputValue))) {
         event.preventDefault();
         insertCommand(row);
         return;

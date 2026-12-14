@@ -3,18 +3,23 @@
  * palette shows for what the user has typed, in what order, what each row
  * inserts, and the marker saying what Enter does.
  *
- * Relevance comes in fixed tiers: exact name > the subcommands of a family
- * the text names exactly > name prefix > listed-alias match > plain-alias
- * match > name substring > description substring. Without tiers, a
- * permissive description match floods the list with commands whose
- * descriptions happen to contain a common letter (e.g. "h" pulls in any
- * command mentioning "the" or "thread"). Within a tier, essential commands
- * lead, then the backend's (category, name) order holds.
+ * Relevance comes in fixed tiers: exact spelling (name, listed alias, plain
+ * or user alias) > the root of a family the text names (exactly, or as a
+ * prefix only that root shares) > that family's subcommands > name prefix >
+ * listed-alias match > plain-alias match > name substring > description
+ * substring. Without tiers, a permissive description match floods the list
+ * with commands whose descriptions happen to contain a common letter (e.g.
+ * "h" pulls in any command mentioning "the" or "thread"). Within a tier,
+ * essential commands lead, then the backend's (category, name) order holds.
  *
  * Once the text holds a space, only spellings it is still a prefix of
  * match (`/thread ` lists the thread subcommands, `/thread sw` narrows
- * them), so the palette follows a command path across spaces and closes
- * as soon as the text is free-text arguments.
+ * them), led by the command the text spells (`/thread` itself), so the
+ * palette follows a command path across spaces and closes as soon as
+ * nothing but arguments can follow.
+ *
+ * The spelling typed always leads, so Enter on an unmoved highlight means
+ * what was typed: a subcommand is taken only once it is picked or typed.
  *
  * Deliberately NOT `toolSearch.ts::filterToolSearch`: the palette wants
  * deterministic tiers that keep the backend's order within each tier, no
@@ -40,12 +45,13 @@ export interface PaletteRow {
 
 // Lower is more relevant.
 const EXACT = 0;
-const FAMILY = 1;
-const PREFIX = 2;
-const LISTED = 3;
-const ALIAS = 4;
-const SUBSTRING = 5;
-const DESCRIPTION = 6;
+const FAMILY_ROOT = 1;
+const FAMILY = 2;
+const PREFIX = 3;
+const LISTED = 4;
+const ALIAS = 5;
+const SUBSTRING = 6;
+const DESCRIPTION = 7;
 
 // An older backend sends no tier; every entry is then 'standard' and the
 // backend's own order stands.
@@ -108,12 +114,13 @@ function aliasUsage(command: SlashCommandInfo, spelling: string): string {
  * matches here its own row outranks the plain one, so it never shows twice.
  */
 function bestPlainAlias(command: SlashCommandInfo, q: string): string | null {
+  const typed = q.trimEnd();
   const matches = [...command.aliases, ...(command.user_aliases ?? [])]
     .map((raw) => raw.replace(/^\//, ''))
-    .filter((spelling) => fold(spelling).startsWith(q));
+    .filter((spelling) => fold(spelling).startsWith(q) || fold(spelling) === typed);
   if (matches.length === 0) return null;
   const preference = (spelling: string) => [
-    fold(spelling) === q ? 0 : 1,
+    fold(spelling) === typed ? 0 : 1,
     spelling.includes('_') ? 1 : 0,
     spelling.length,
   ];
@@ -122,6 +129,19 @@ function bestPlainAlias(command: SlashCommandInfo, q: string): string | null {
     const [pa, pb] = [preference(a), preference(b)];
     return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
   })[0];
+}
+
+/**
+ * The folded name of the command whose family `q` names: an exact name, or
+ * the one root (single-word name) that `q` is a prefix of.
+ */
+function familyNamed(commands: SlashCommandInfo[], q: string): string | null {
+  if (q === '') return null;
+  const names = commands.map((command) => fold(command.name));
+  if (names.includes(q)) return q;
+  if (q.includes(' ')) return null;
+  const roots = names.filter((name) => !name.includes(' ') && name.startsWith(q));
+  return roots.length === 1 ? roots[0] : null;
 }
 
 /**
@@ -136,7 +156,9 @@ function bestPlainAlias(command: SlashCommandInfo, q: string): string | null {
  */
 export function paletteRows(commands: SlashCommandInfo[], q: string): PaletteRow[] {
   const ranked: Array<{ row: PaletteRow; rank: number; tier: number; index: number; order: number }> = [];
-  const familyRoot = q !== '' && commands.some((command) => fold(command.name) === q);
+  // What the text spells, trailing spaces aside: any row spelled so is exact.
+  const typed = q.trimEnd();
+  const family = familyNamed(commands, q);
 
   commands.forEach((command, index) => {
     const tier = tierRank(command);
@@ -144,8 +166,9 @@ export function paletteRows(commands: SlashCommandInfo[], q: string): PaletteRow
 
     const name = fold(command.name);
     let nameRank: number | null;
-    if (q === '' || name === q) nameRank = EXACT;
-    else if (familyRoot && name.startsWith(`${q} `)) nameRank = FAMILY;
+    if (q === '' || name === typed) nameRank = EXACT;
+    else if (name === family) nameRank = FAMILY_ROOT;
+    else if (family !== null && name.startsWith(`${family} `)) nameRank = FAMILY;
     else nameRank = spellingRank(name, q, PREFIX) ?? descriptionRank(command.description, q);
     if (nameRank !== null) {
       candidates.push({
@@ -163,10 +186,11 @@ export function paletteRows(commands: SlashCommandInfo[], q: string): PaletteRow
     }
 
     (command.listed_aliases ?? []).forEach((alias, aliasIndex) => {
+      const spelling = fold(alias.name);
       const rank =
-        q === ''
+        q === '' || spelling === typed
           ? EXACT
-          : spellingRank(fold(alias.name), q, LISTED) ?? descriptionRank(alias.description, q);
+          : spellingRank(spelling, q, LISTED) ?? descriptionRank(alias.description, q);
       if (rank === null) return;
       candidates.push({
         row: {
@@ -183,7 +207,8 @@ export function paletteRows(commands: SlashCommandInfo[], q: string): PaletteRow
     });
 
     const plain = q === '' ? null : bestPlainAlias(command, q);
-    if (plain !== null && candidates.every((candidate) => candidate.rank > ALIAS)) {
+    const plainRank = plain !== null && fold(plain) === typed ? EXACT : ALIAS;
+    if (plain !== null && candidates.every((candidate) => candidate.rank > plainRank)) {
       // The alias row stands in for the canonical row, which ranked below it.
       const canonical = candidates.findIndex((candidate) => candidate.row.kind === 'command');
       if (canonical !== -1) candidates.splice(canonical, 1);
@@ -196,7 +221,7 @@ export function paletteRows(commands: SlashCommandInfo[], q: string): PaletteRow
           usage: aliasUsage(command, plain),
           command,
         },
-        rank: ALIAS,
+        rank: plainRank,
         order: 0,
       });
     }
@@ -204,6 +229,9 @@ export function paletteRows(commands: SlashCommandInfo[], q: string): PaletteRow
     for (const candidate of candidates) ranked.push({ ...candidate, tier, index });
   });
 
+  // After a space with nothing to follow the command typed, what comes next
+  // is its arguments: the palette closes.
+  if (typed !== q && ranked.every((entry) => entry.rank === EXACT)) return [];
   ranked.sort(
     (a, b) => a.rank - b.rank || a.tier - b.tier || a.index - b.index || a.order - b.order
   );
@@ -225,6 +253,20 @@ function wantsMore(command: SlashCommandInfo): boolean {
  */
 export function paletteInsertion(row: PaletteRow): string {
   return `/${row.spelling}${wantsMore(row.command) ? ' ' : ''}`;
+}
+
+/**
+ * Whether plain Enter on `row` sends the composer text as it stands, in a
+ * composer where Enter is send (mobile); otherwise Enter takes the row.
+ *
+ * A row the text already spells (trailing spaces aside) is sent as typed,
+ * so Enter never trades a complete command for a row nobody picked. Its one
+ * wait is for a command that needs input, which first gets the space its
+ * arguments go after; pressed again, Enter sends.
+ */
+export function enterSends(row: PaletteRow, input: string): boolean {
+  if (paletteQuery(input)?.trimEnd() !== fold(row.spelling)) return false;
+  return row.command.on_enter !== 'args' || paletteInsertion(row) === input;
 }
 
 /**

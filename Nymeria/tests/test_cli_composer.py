@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from cli_fixtures import (  # type: ignore[import-not-found]
@@ -756,10 +757,10 @@ def _marked_registry() -> CommandRegistry:
     return registry
 
 
-def _marked_shell(tmp_path: Path):
+def _marked_shell(tmp_path: Path, registry: CommandRegistry | None = None):
     capabilities = FakeTerminalCapabilities(width=100)
     cli_app = CLIApp(None, thread_id="thread-1")
-    cli_app.registry = _marked_registry()
+    cli_app.registry = registry or _marked_registry()
     renderer = RichReplRenderer(capabilities=capabilities, width=100)
     runtime = _RichReplRuntime(app=cli_app, renderer=renderer, capabilities=capabilities)
     shell = _RichReplPromptToolkitShell(
@@ -814,6 +815,172 @@ def test_enter_on_a_row_that_needs_input_fills_it_in_and_waits(tmp_path: Path) -
     buffer.text = "/thread li"
     assert controller.submit_slash_panel_selection(buffer) is True
     assert sent == ["/thread list"]
+
+
+def _run_binding(controller: ComposerController, buffer, key: str) -> None:
+    """Run the one binding prompt_toolkit would run for ``key`` (see _winning_handler)."""
+
+    from prompt_toolkit.key_binding import merge_key_bindings
+    from prompt_toolkit.key_binding.defaults import load_key_bindings
+
+    merged = merge_key_bindings([load_key_bindings(), controller.key_bindings])
+    live = [b for b in merged.get_bindings_for_keys((key,)) if b.filter()]
+    assert live, f"nothing bound to {key}"
+    event: Any = SimpleNamespace(current_buffer=buffer, arg=1)
+    live[-1].handler(event)
+
+
+def test_tab_then_enter_on_a_family_root_sends_the_root(tmp_path: Path) -> None:
+    """After a root and a space the root still leads the panel, so Enter
+    sends what was typed; a subcommand is sent only once it is picked."""
+    from prompt_toolkit.keys import Keys
+
+    controller, buffer, sent = _marked_shell(tmp_path)
+
+    buffer.text = "/thr"
+    _run_binding(controller, buffer, Keys.ControlI)  # Tab
+    assert buffer.text == "/thread "
+    _run_binding(controller, buffer, Keys.ControlM)  # Enter
+    assert sent == ["/thread"]
+
+    # The space typed by hand: the same.
+    buffer.text = "/thread "
+    _run_binding(controller, buffer, Keys.ControlM)
+    assert sent == ["/thread", "/thread"]
+
+    buffer.text = "/thread "
+    _run_binding(controller, buffer, Keys.Down)
+    _run_binding(controller, buffer, Keys.ControlM)
+    assert sent == ["/thread", "/thread", "/thread list"]
+
+
+def _user_alias_registry() -> CommandRegistry:
+    """Two catalog commands that need input, each with the user's own alias."""
+    from nymeria.triggers.cli.commands.backend import BackendCommandProvider
+
+    def info(*path: str, usage: str, alias: str) -> dict:
+        return {
+            "id": ".".join(path),
+            "name": " ".join(path),
+            "path": list(path),
+            "usage": usage,
+            "description": "",
+            "on_enter": "args",
+            "user_aliases": [alias],
+        }
+
+    registry = CommandRegistry(include_builtins=False)
+    provider = BackendCommandProvider(
+        [
+            info("thread", "rename", usage="/thread rename <title>", alias="/r"),
+            info("todos", "add", usage="/todos add <task>", alias="/standup"),
+        ]
+    )
+    provider.register(registry)
+    provider.register_user_alias_proxies(registry)
+    return registry
+
+
+def test_enter_sends_a_user_alias_as_typed(tmp_path: Path) -> None:
+    """A user alias may already carry its target's arguments (``/standup``
+    for ``todos add "Daily standup"``), which the client cannot see: Enter
+    sends it instead of waiting for input it may never need."""
+    from prompt_toolkit.keys import Keys
+
+    controller, buffer, sent = _marked_shell(tmp_path, _user_alias_registry())
+    for alias in ("/standup", "/r"):
+        buffer.text = alias
+        _run_binding(controller, buffer, Keys.ControlM)
+
+    assert sent == ["/standup", "/r"]
+
+
+def test_enter_waits_for_input_only_after_filling_in_its_space(tmp_path: Path) -> None:
+    """Pressed again with nothing left to fill in, Enter sends: it can never
+    do nothing for good (a family that only takes a subcommand answers with
+    its usage)."""
+    from prompt_toolkit.keys import Keys
+
+    registry = CommandRegistry(include_builtins=False)
+    registry.register(
+        Command(
+            name="restart",
+            description="Restart a service",
+            usage="/restart <subcommand>",
+            handler=lambda _state, _args: None,
+            on_enter="args",
+            subcommands={
+                "api": Command(
+                    name="api",
+                    description="Restart the API",
+                    handler=lambda _state, _args: None,
+                    on_enter="confirm",
+                ),
+            },
+        )
+    )
+    controller, buffer, sent = _marked_shell(tmp_path, registry)
+
+    buffer.text = "/restart"
+    _run_binding(controller, buffer, Keys.ControlM)
+    assert (buffer.text, sent) == ("/restart ", [])
+    _run_binding(controller, buffer, Keys.ControlM)
+    assert sent == ["/restart"]
+
+
+def test_enter_on_a_bare_slash_shows_help(tmp_path: Path) -> None:
+    """The bare menu's first row is what an unmoved Enter runs: help, never
+    whichever essential sorts first."""
+    from prompt_toolkit.keys import Keys
+
+    registry = CommandRegistry()
+    registry.register(
+        Command(
+            name="clear",
+            description="Clear the conversation",
+            handler=lambda _state, _args: None,
+            on_enter="confirm",
+            tier="essential",
+        )
+    )
+    controller, buffer, sent = _marked_shell(tmp_path, registry)
+
+    buffer.text = "/"
+    _run_binding(controller, buffer, Keys.ControlM)
+    assert sent == ["/help"]
+
+
+def test_up_on_a_recalled_command_walks_further_back(tmp_path: Path) -> None:
+    """A recalled entry that spells a command shows the panel, but Up keeps
+    walking history rather than moving the panel's highlight."""
+    from prompt_toolkit.keys import Keys
+
+    async def exercise() -> None:
+        controller, buffer, _sent = _marked_shell(tmp_path)
+        for line in ("an older prompt", "/status"):
+            buffer.text = line
+            buffer.append_to_history()
+        buffer.reset()
+        buffer.load_history_if_not_yet_loaded()
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+            if len(buffer._working_lines) > 2:
+                break
+
+        buffer.history_backward()
+        assert buffer.text == "/status"
+        # The panel is up for the recalled command (Tab still takes a row),
+        # yet Up and Down are the editor's again: history, not the panel.
+        assert controller.slash_panel_accept_enabled() is True
+        assert _winning_handler(controller, Keys.Up) is None
+        assert _winning_handler(controller, Keys.Down) is None
+
+        # Typed as a fresh draft, the same text gives the arrows to the panel.
+        buffer.history_forward()
+        buffer.text = "/status"
+        assert _winning_handler(controller, Keys.Up) == "_slash_panel_up"
+
+    run(exercise())
 
 
 def test_active_form_suppresses_slash_panel(tmp_path: Path) -> None:

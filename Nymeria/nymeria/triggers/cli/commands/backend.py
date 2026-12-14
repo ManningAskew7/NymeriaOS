@@ -115,6 +115,8 @@ class BackendCommandProvider:
             command_id = command.metadata.get("backend_command_id")
             if command_id in markers:
                 command.on_enter = markers[command_id]
+                if command.metadata.get("user_alias"):
+                    command.on_enter = _user_alias_on_enter(command.on_enter)
 
     def register_user_alias_proxies(self, registry: CommandRegistry) -> None:
         """The DEFERRED third pass: run this AFTER local command modules.
@@ -227,6 +229,8 @@ class BackendCommandProvider:
             proxy.metadata["alias_of"] = f"/{_display_path(path)}"
             # A menu row of its own, like a listed alias: the user chose it.
             proxy.metadata["listed_alias"] = True
+            proxy.metadata["user_alias"] = True
+            proxy.on_enter = _user_alias_on_enter(proxy.on_enter)
             registry.register(proxy)
 
     def _register_path(
@@ -439,6 +443,17 @@ def _backend_command(
 
 def _on_enter(info: Mapping[str, Any]) -> CommandOnEnter | None:
     return _ON_ENTER_VALUES.get(str(info.get("on_enter")))
+
+
+def _user_alias_on_enter(marker: CommandOnEnter | None) -> CommandOnEnter | None:
+    """A user alias's marker: never one that waits for input.
+
+    The catalog names the alias, not its expansion, so the client cannot
+    tell whether it already carries the arguments its target needs, and
+    Enter sends it as typed. Of the markers left, the one that warns it may
+    change something at once is the safe promise.
+    """
+    return "acts" if marker == "args" else marker
 
 
 def _tier(info: Mapping[str, Any]) -> CommandTier:

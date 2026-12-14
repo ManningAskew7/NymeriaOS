@@ -375,13 +375,13 @@ class CLIApp:
         # A transcript prints whatever a model, a tool or a paste produced.
         replace_unencodable_output(sys.stdout, sys.stderr)
         self._active_capabilities = capabilities
-        self._mark_commands_for(capabilities)
         # FIRST, before any startup I/O: the probe reads the terminal's reply
         # off stdin, and everything typed before that reply lands is consumed
         # with it. Backend selection below can take seconds against a remote
         # or sleeping backend, which is exactly when someone blind-types their
         # first message.
         atomic_repaint = self._resolve_atomic_repaint(capabilities)
+        self._mark_commands_for(capabilities)
         try:
             self._client = asyncio.run(self._select_agent_client())
         except APITransportStartupError as exc:

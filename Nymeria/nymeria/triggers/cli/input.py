@@ -509,7 +509,17 @@ class ComposerController:
         buffer.open_in_editor(validate_and_handle=False)
 
     def slash_panel_navigation_enabled(self) -> bool:
-        return self.on_slash_panel_move is not None and self.slash_panel_is_active()
+        """Up/Down move the panel's highlight, except on a recalled entry.
+
+        A history entry that spells a command shows the panel too, but there
+        the arrows keep walking history (Up goes further back).
+        """
+
+        return (
+            self.on_slash_panel_move is not None
+            and self.slash_panel_is_active()
+            and _on_newest_history_entry(self.text_area.buffer)
+        )
 
     def slash_panel_accept_enabled(self) -> bool:
         return self.on_slash_panel_accept is not None and self.slash_panel_is_active()
@@ -529,13 +539,16 @@ class ComposerController:
 
         A command whose marker says it needs typed input would only answer
         with its usage line, so Enter inserts it (with the trailing space)
-        and waits for the arguments instead, as Tab does.
+        and waits for the arguments instead, as Tab does. It waits only when
+        that filled something in: pressed again, or on a row with nothing to
+        fill in, Enter sends the line.
         """
 
         needs_input = bool(self.slash_panel_needs_input())
+        before = buffer.text
         if not self.accept_slash_panel_selection(buffer):
             return False
-        if needs_input:
+        if needs_input and buffer.text != before:
             return True
         return self.submit_buffer(buffer)
 

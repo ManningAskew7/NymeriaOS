@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   enterMarker,
+  enterSends,
   paletteInsertion,
   paletteQuery,
   paletteRows,
@@ -276,14 +277,41 @@ describe('paletteRows: aliases', () => {
   });
 });
 
+describe('paletteRows: the spelling typed leads', () => {
+  const catalog = [
+    cmd('think', { tier: 'essential' }),
+    cmd('model', { tier: 'essential' }),
+    cmd('memory', { user_aliases: ['/m'] }),
+    cmd('newsletter'),
+    ...threadFamily,
+  ];
+
+  it('ranks an exact alias, listed alias or user alias as exact', () => {
+    expect(labels(rowsFor(catalog, '/t'))[0]).toBe('t -> thread');
+    // The user's own alias, ahead of the other command it prefixes.
+    expect(labels(rowsFor(catalog, '/m')).slice(0, 2)).toEqual(['m -> memory', 'model']);
+    expect(labels(rowsFor(catalog, '/new')).slice(0, 2)).toEqual(['new', 'newsletter']);
+  });
+
+  it('opens the family a prefix only one root shares, root first', () => {
+    expect(labels(rowsFor(catalog, '/thr'))).toEqual(labels(rowsFor(catalog, '/thread')));
+    expect(labels(rowsFor(catalog, '/thr'))[0]).toBe('thread');
+  });
+});
+
 describe('paletteRows: across spaces', () => {
-  it('lists the subcommands after a family root and a space, root excluded', () => {
+  it('lists the subcommands after a family root and a space, root first', () => {
     const catalog = [
       cmd('model', { description: 'Switch the thread model' }), // would match "thread " by description
       ...threadFamily,
     ];
 
-    expect(labels(rowsFor(catalog, '/thread '))).toEqual(['thread create', 'thread switch', 'thread list']);
+    expect(labels(rowsFor(catalog, '/thread '))).toEqual([
+      'thread',
+      'thread create',
+      'thread switch',
+      'thread list',
+    ]);
   });
 
   it('narrows to the subcommands the text is still a prefix of', () => {
@@ -346,6 +374,47 @@ describe('paletteInsertion: what taking a row puts in the composer', () => {
     expect(first(threadFamily, '/ne')).toBe('/new ');
     expect(first(threadFamily, '/sessions')).toBe('/sessions');
     expect(first(threadFamily, '/switch')).toBe('/switch ');
+  });
+});
+
+describe('enterSends: plain Enter where Enter is send (mobile)', () => {
+  /** Enter presses with the highlight left where the palette put it. */
+  function pressEnter(commands: SlashCommandInfo[], typed: string): { trail: string[]; sent: string | null } {
+    let input = typed;
+    const trail: string[] = [];
+    for (let press = 0; press < 4; press++) {
+      const [row] = rowsFor(commands, input);
+      if (row === undefined || enterSends(row, input)) return { trail, sent: input.trim() };
+      input = paletteInsertion(row);
+      trail.push(input);
+    }
+    return { trail, sent: null };
+  }
+
+  it('sends a command the text already spells, not a row nobody picked', () => {
+    expect(pressEnter(threadFamily, '/thread')).toEqual({ trail: [], sent: '/thread' });
+    expect(pressEnter(threadFamily, '/thread ')).toEqual({ trail: [], sent: '/thread' });
+    expect(pressEnter(threadFamily, '/t')).toEqual({ trail: [], sent: '/t' });
+    expect(pressEnter(threadFamily, '/new')).toEqual({ trail: [], sent: '/new' });
+  });
+
+  it('takes a partly typed row first, then sends it', () => {
+    expect(pressEnter(threadFamily, '/thr')).toEqual({ trail: ['/thread '], sent: '/thread' });
+  });
+
+  it('waits once for the input a command needs, then sends', () => {
+    expect(pressEnter(threadFamily, '/thread switch')).toEqual({
+      trail: ['/thread switch '],
+      sent: '/thread switch',
+    });
+  });
+
+  it('takes the row the user moved the highlight to', () => {
+    const list = rowsFor(threadFamily, '/thread ').find((row) => row.spelling === 'thread list');
+
+    expect(list).toBeDefined();
+    expect(enterSends(list!, '/thread ')).toBe(false);
+    expect(paletteInsertion(list!)).toBe('/thread list');
   });
 });
 

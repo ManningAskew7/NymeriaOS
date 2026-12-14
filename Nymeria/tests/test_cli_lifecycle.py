@@ -877,6 +877,39 @@ def test_atomic_repaint_gate_requires_the_static_follow_footer_conditions() -> N
         app_module.resolve_atomic_repaint_support = original
 
 
+def test_the_terminal_probe_runs_before_the_command_markers_are_read(monkeypatch) -> None:
+    """The probe reads the terminal's reply off stdin, and whatever is typed
+    before that reply lands is lost with it, so it runs before any other
+    startup work, the catalog read that sets the slash panel's markers too."""
+    import nymeria.triggers.cli.app as app_module
+    from nymeria.triggers.cli.commands import backend
+
+    order: list[str] = []
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    monkeypatch.setattr(
+        app_module, "resolve_atomic_repaint_support", lambda: order.append("probe") or True
+    )
+    monkeypatch.setattr(backend, "mark_for_forms", lambda _registry: order.append("markers"))
+    app = CLIApp(
+        DummyAgent(),  # type: ignore[bad-argument-type]
+        thread_id="thread-1",
+        runtime_config=CLIRuntimeConfig(
+            renderer="rich", transport="local", rich_scroll_region=True
+        ),
+    )
+
+    async def backend_is_down() -> Any:
+        raise APITransportStartupError(
+            message="backend down", code="unreachable", api_url="http://127.0.0.1:1"
+        )
+
+    app._select_agent_client = backend_is_down  # type: ignore[method-assign]
+    app._run_repl(FakeTerminalCapabilities(renderer="rich"))  # type: ignore[arg-type]
+
+    assert order == ["probe", "markers"]
+
+
 def test_explicit_rich_fallback_is_announced_once_on_stderr(capsys) -> None:
     app = CLIApp(
         DummyAgent(),

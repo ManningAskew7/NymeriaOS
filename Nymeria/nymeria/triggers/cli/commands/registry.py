@@ -732,7 +732,9 @@ def _completion_items_for_command(command: Command) -> list[CommandCompletion]:
     """
     items: list[CommandCompletion] = []
 
-    def walk(node: Command, path: tuple[str, ...]) -> None:
+    def walk(node: Command, path: tuple[str, ...], hidden: bool) -> None:
+        # A hidden command hides its whole subtree, as the palette does.
+        hidden = hidden or node.hidden
         text = f"/{' '.join(path)}"
         hint = usage_suffix(text, _full_usage(node, path))
         if hint.strip() and _find_subcommand(node, hint.split()[0]) is not None:
@@ -750,7 +752,7 @@ def _completion_items_for_command(command: Command) -> list[CommandCompletion]:
                 text=text,
                 description=node.description,
                 command_path=path,
-                hidden=node.hidden and not alias_of,
+                hidden=hidden and not alias_of,
                 alias=bool(alias_of),
                 target=alias_of,
                 listed=bool(node.metadata.get("listed_alias")),
@@ -784,7 +786,7 @@ def _completion_items_for_command(command: Command) -> list[CommandCompletion]:
                         else node.description
                     ),
                     command_path=path,
-                    hidden=node.hidden,
+                    hidden=hidden,
                     alias=True,
                     target=text,
                     listed=listing is not None,
@@ -795,9 +797,9 @@ def _completion_items_for_command(command: Command) -> list[CommandCompletion]:
                 )
             )
         for subcommand in node.subcommands.values():
-            walk(subcommand, (*path, subcommand.name))
+            walk(subcommand, (*path, subcommand.name), hidden)
 
-    walk(command, (command.name,))
+    walk(command, (command.name,), False)
     return items
 
 
