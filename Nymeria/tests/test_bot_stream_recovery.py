@@ -601,7 +601,7 @@ def test_the_dispatched_tail_forwards_only_the_target_turns_prompts():
     assert outcome == "dispatched"
     assert at_return == {"pulled": 1, "closed": False, "chunks": []}
     assert handler.auth_prompts == [auth_prompt]
-    assert [c for c in handler.chunks if "web_search" in c and "/hook approve r1" in c]
+    assert [c for c in handler.chunks if "web_search" in c and "/hooks approve r1" in c]
     assert "Done." not in handler.chunks
     assert handler.done == []
     assert handler.stream_ends == [0]
