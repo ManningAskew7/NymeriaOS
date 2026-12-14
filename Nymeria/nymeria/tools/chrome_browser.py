@@ -2192,6 +2192,85 @@ def _http_status_sentence(data: dict[str, Any]) -> str:
 _SIGNIN_REJECTED_MARKERS = ("/v3/signin/rejected", "flowname=weblitesignin")
 
 
+def _state_markers_sentence(data: dict[str, Any]) -> str:
+    """Say when a tree read comes from an extension that marks NO control state.
+
+    Since extension v0.31.0 a tree line carries ``[checked]``, ``[selected]``,
+    ``[expanded]`` and friends (#617), and the docstring teaches the useful
+    half of that: a control with no marker is off. The two halves deploy
+    apart, and against an older build that rule is false in the worst way: a
+    TICKED box renders unmarked, so an agent that trusts the rule un-ticks
+    nothing, or ticks twice. The build proves it marks state with the
+    ``state_markers`` flag, read as an identity because the payload is
+    extension-supplied and this line renders outside the fence.
+    """
+    if data.get("state_markers") is True:
+        return ""
+    # A read with no controls has no state to misread: say nothing there
+    # rather than become furniture. Unknown (a build older than the count)
+    # still gets the note, since "no controls" cannot be assumed.
+    if _control_refs(data) == 0:
+        return ""
+    return (
+        "[Note]: this browser's extension does not mark control state, so a "
+        "checkbox, radio, tab or toggle reads the same on or off here: an "
+        "unmarked control is NOT known to be off. Confirm state with a "
+        "screenshot. The markers ([checked], [selected], [expanded]) need "
+        "extension 0.31 or later: chrome_health names the build this browser "
+        "runs, and updating it is the user's step, so mention it to them."
+    )
+
+
+def _batch_state_markers_note(payload: dict[str, Any]) -> str:
+    """The same caution for a page read taken as a BATCH step.
+
+    A batched ``snapshot`` step renders as JSON inside the fence, so the
+    read's own note never runs for it, and the tree it carries is read by the
+    same rule. One note for the batch, however many read steps it holds.
+    """
+    results = _data(payload).get("results")
+    if not isinstance(results, list):
+        return ""
+    for entry in results:
+        if not isinstance(entry, dict) or entry.get("type") != "snapshot":
+            continue
+        step = entry.get("data")
+        if isinstance(step, dict) and str(step.get("tree") or "").strip():
+            note = _state_markers_sentence(step)
+            if note:
+                return note
+    return ""
+
+
+def _same_document_sentence(data: dict[str, Any]) -> str:
+    """Say what a same-document navigation did NOT do (#619).
+
+    A hash or pushState route loads no page: the app redraws itself, on its
+    own schedule, after the URL has already moved. The extension waits a
+    bounded moment for the DOM to go quiet, which covers a synchronous
+    router, but an app that fetches before it redraws is quiet while the
+    request is in flight. So the previous screen can still be fully rendered
+    when this returns, and a read or a text wait then matches the OLD screen
+    (the Entra blade-change trap). Read as an identity for the usual reason.
+    """
+    if data.get("same_document") is not True:
+        return ""
+    return (
+        "[Same-document move: the URL changed inside the same page (a hash or "
+        "history route), so no page loaded and the app redraws on its own "
+        "schedule. The previous screen can still be showing: before you read "
+        "or act, confirm arrival with a wait on something only the destination "
+        'shows (wait_for_text with a phrase the previous screen did not have, '
+        'or wait_for_ref="css=..." since this navigation cleared every @e ref).]'
+    )
+
+
+def _navigate_notes(data: dict[str, Any]) -> str:
+    """Every note a navigation result can carry, one per line."""
+    notes = (_signin_rejected_sentence(data), _same_document_sentence(data))
+    return "\n".join(note for note in notes if note)
+
+
 def _signin_rejected_sentence(data: dict[str, Any]) -> str:
     """Name a Google sign-in refusal for what it is: an ENVIRONMENT verdict.
 
@@ -2541,10 +2620,25 @@ async def chrome_navigate(
     the user's browser, so confirm with the user before navigating to one.
     A slow site that has genuinely started
     stays a success with "complete": false and "navigation_pending" naming
-    the destination still in flight; give it a moment and read the page. A
-    fragment or in-page (hash) move succeeds with "same_document": true.
+    the destination still in flight; give it a moment and read the page.
     Back/forward keeps the older shape: it waits for the load and reports
     the final URL, without these guarantees.
+
+    A URL that differs from the current one only after the # (the way a
+    single-page app changes screens, or a jump to an anchor) succeeds with
+    "same_document": true and does not load a page, so "Waits for the page
+    to finish loading" does not apply: the app redraws itself afterwards.
+    The call waits a bounded moment for the page to go quiet ("settled") and
+    reads the title after that, but an app that fetches before it redraws
+    can still be showing the PREVIOUS screen when this returns. Confirm
+    arrival before reading or acting, with a wait on something only the
+    destination shows: wait_for_text with a phrase the previous screen did
+    not have, or wait_for_ref="css=..." (every @e ref was cleared by the
+    navigation). "complete" says nothing about such a move: a current
+    extension omits it, and one older than 0.33 reports true there without
+    having waited for anything. If the route then loads a real page (a
+    guard that redirects to a login), the result is an ordinary load, with
+    no "same_document".
 
     "http_status" is the HTTP status behind the page that loaded, when the
     extension can see it (an error page COMMITS like any other page, so a
@@ -2580,7 +2674,7 @@ async def chrome_navigate(
         config=config,
         # A navigation is where Google's rejected-browser landing shows up
         # first, and the payload carries the URL it actually landed on.
-        notes=_signin_rejected_sentence,
+        notes=_navigate_notes,
     )
 
 
@@ -2617,6 +2711,24 @@ async def chrome_read_page(
     ref too (its "RootWebArea" line, one per frame): those SCROLL rather than
     click, and the header's count deliberately leaves them out, so a tree can
     hold more ref tags than the count names.
+
+    A line also carries the control's STATE, in brackets after its name and
+    value: ``[checked]`` (``[checked=mixed]`` for a partly ticked box),
+    ``[pressed]``, ``[selected]``, ``[expanded]`` or ``[collapsed]``,
+    ``[disabled]``, ``[focused]``, ``[required]``, ``[readonly]``,
+    ``[invalid]``. Only a state that is ON is marked, except the two written
+    both ways: ``[expanded]`` / ``[collapsed]`` and ``[pressed]`` /
+    ``[pressed=false]``. So a checkbox, radio or switch with no marker is
+    off, and re-reading after a click confirms a tick landed without a
+    screenshot. That rule covers the controls that always report their
+    state. A custom control that reports none to the browser (a styled
+    toggle that is just a div, a tab list where NO tab reads ``[selected]``)
+    carries no marker whichever way it stands, so there a missing marker
+    proves nothing and a screenshot is the check. The markers are the
+    browser's own reading and sit outside the quoted name, where page text
+    cannot write. A browser whose extension is older than 0.31 marks
+    nothing: the read says so in a note, and there an unmarked control
+    proves nothing.
 
     detail: "interactive" (default: controls plus enough structure to place
         them), "full" (everything, large), or "minimal" (controls and headings).
@@ -2746,6 +2858,7 @@ async def chrome_read_page(
     if _loading_sentence(data):
         header += f" ({_loading_sentence(data)})"
     honesty = _read_honesty_lines(data, capped=bool(note), scoped=bool(scope_selector or scope_ref))
+    honesty = "\n".join(line for line in (honesty, _state_markers_sentence(data)) if line)
     return f"{header}\n{_fence(capped, url=url)}{_outside_fence(tree, note=note, extra=honesty)}"
 
 
@@ -2877,7 +2990,11 @@ _FIND_SYSTEM = (
     "You match a user's description of a page element against an accessibility "
     "tree. Return ONLY matching refs, best match first, one per line, formatted "
     "exactly as: @eN | role | name | one-clause reason. Return the single word "
-    "NONE if nothing matches. Never invent a ref that is not in the tree."
+    "NONE if nothing matches. Never invent a ref that is not in the tree. "
+    "A line may carry state markers after the name, such as [checked], "
+    "[selected], [expanded], [collapsed], [pressed] or [disabled]: use them "
+    "when the description names a state, and do not treat them as part of "
+    "the name."
 )
 
 
@@ -3412,10 +3529,12 @@ async def chrome_act(
         timeout. Multiple conditions are OR'd: the first to hold ends the
         wait and is the one named; a timeout names them all. The text
         condition is an EXACT, case-sensitive substring of the page's
-        visible text, so wait on the shortest stable fragment ("Added", not
+        rendered text (everything laid out in the document, on screen or
+        scrolled out of view, and including a previous screen an app has not
+        yet replaced), so wait on the shortest stable fragment ("Added", not
         "Added to Cart", which misses when the site says Basket). A missed
         text condition reports what IS there: "page_text_excerpt" carries
-        the ROOT document's visible text (bounded; same-origin frames are
+        the ROOT document's rendered text (bounded; same-origin frames are
         scanned for the match but not excerpted, and a cross-origin frame's
         text is invisible to this report, though the wait itself does match
         it) and "found_case_insensitive": true means a case-insensitive scan
@@ -3535,6 +3654,11 @@ async def chrome_act(
     console errors and failed requests caused by the action, and whether the
     page settled. READ IT. A click that "succeeded"
     while its request came back 500 is a failure, and this is where that shows.
+    "console_errors" is a digest, at most five messages: each text is cut at
+    400 characters ("text_chars" gives its full length), repeats of one
+    message are a single entry with a "count", and "console_errors_total"
+    appears when more distinct messages were raised than are shown.
+    chrome_console returns the whole message.
     "settled" with reason "deadline" means the page never went quiet in the
     window and may still be working: arm a wait condition on the action
     rather than assuming it finished.
@@ -3544,7 +3668,11 @@ async def chrome_act(
     the strong signal, the document made nothing observable of your input
     (the phantom-success shape where every delivery field is truthful and
     nothing happened): verify a page fact before retrying rather than
-    re-firing blind. A zero-mutation fill is additionally MARKED with a
+    re-firing blind. One ordinary exception: ticking a native checkbox or
+    radio changes a property, not the DOM, so a click that worked reads zero
+    there (measured), and the control's [checked] marker in a
+    chrome_read_page re-read is the fact to check. A zero-mutation fill is
+    additionally MARKED with a
     [Fill note] naming the keystroke limit above. A nonzero count is weak
     evidence, since dynamic pages mutate constantly. Synchronous handler reactions ARE counted (the
     watch starts before dispatch); reactions inside shadow roots are not.
@@ -4322,7 +4450,8 @@ async def chrome_batch(
     # Before rendering: a screenshot step's bytes must leave the payload, or
     # they reach the model as base64 text (#626).
     shots, artifact = _save_batch_screenshots(payload, actions, config)
-    return _render_payload(payload, command_type="batch", config=config, extra=shots), artifact
+    extra = "\n".join(line for line in (shots, _batch_state_markers_note(payload)) if line)
+    return _render_payload(payload, command_type="batch", config=config, extra=extra), artifact
 
 
 # ---------- Diagnostics and escape hatches ----------
@@ -4356,6 +4485,14 @@ async def chrome_console(
     THIS read arrived; a lapse that an earlier command already ended was
     that command's, so this is not a continuity claim). An answer the limit
     cut says how many entries it cut (200 are buffered per tab).
+
+    A message here is never cut by the extension (an act result's
+    "console_errors" digest is: 400 characters each, repeats collapsed), so
+    this is where to read a long error message or stack in full. A very
+    long answer still spills to a file like any other result. A logged
+    OBJECT arrives as the browser's short description of it ("Object",
+    "Array(3)"), here and in the digest alike: its contents are not
+    captured.
     """
     return await _dispatch(
         command_type="console",

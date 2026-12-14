@@ -84,7 +84,11 @@ when a task starts and whenever a result surprises you. Then:
 1. Get a tab with `chrome_tabs`. Open your own rather than taking over one
    the user is reading, unless they pointed you at it.
 2. `chrome_navigate`, then check where you landed (URL, title, HTTP status).
-   A redirect or a login wall is not the page you asked for.
+   A redirect or a login wall is not the page you asked for. A move inside a
+   single-page app (the result says `same_document`) loads nothing, so the
+   previous screen can still be showing: wait for something only the
+   destination shows before you read or act (a phrase, or a `css=` target,
+   since the navigation cleared your refs).
 3. Observe with the cheapest tool that answers the question:
    - one element you can describe ("the add to cart button"): `chrome_find`
    - the layout, or the page after a change: `chrome_read_page`, scoped to
@@ -98,6 +102,14 @@ when a task starts and whenever a result surprises you. Then:
    attributes is missing from it without a gap: read that with
    `chrome_read_page`. When `chrome_find` or an extraction reports that no
    background model is set, read the page yourself instead.
+
+   A `chrome_read_page` line carries the control's state after its name:
+   `[checked]`, `[selected]`, `[expanded]` or `[collapsed]`, `[pressed]` or
+   `[pressed=false]`, `[disabled]`. A checkbox, radio or switch with no
+   marker is off, so re-reading the region is the cheap way to confirm a
+   tick landed. Use a screenshot instead for a custom control that shows no
+   marker in either state, or when the read warns that the browser's
+   extension marks no state.
 4. Act with `chrome_act` on a ref from step 3, and name the outcome you
    expect in the same call (its wait arguments), so acting and confirming are
    one call.
