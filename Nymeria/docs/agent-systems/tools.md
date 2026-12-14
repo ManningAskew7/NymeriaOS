@@ -33,7 +33,7 @@ Nymeria has a three-tier tool system: **seed tools** (the code-level default for
 | 12 | `nym_todo_delete` | TODO | SAFE | On | Delete a TODO permanently |
 | 13 | `nym_todo_list` | TODO | SAFE | On | List TODO items |
 | 14 | `notify` | Core | MODERATE | On | Send in-app and external notifications |
-| 15 | `slash_command` | Self | MODERATE | On | Run registered Nymeria slash commands on the current thread. Destructive commands are blocked for the agent. |
+| 15 | `slash_command` | Self | MODERATE | On | Run registered Nymeria slash commands on the current thread. What an agent may run depends on its command access (open, full, never). |
 | 16 | `auth_inspect` | Credentials | SAFE | Opt-in | Inspect credential metadata and OAuth account state without exposing secrets (now bound by the default-on `credential-management` kit, not seeded) |
 | 17 | `auth_cleanup` | Credentials | MODERATE | Opt-in | Disable stale or unwanted user-owned credentials, dry-run by default for bulk cleanup (now bound by the default-on `credential-management` kit, not seeded) |
 | 18 | `auth_bindings` | Credentials | MODERATE | Opt-in | Bind or unbind credentials to runtime targets (now bound by the default-on `credential-management` kit, not seeded) |
@@ -2466,7 +2466,7 @@ trigger_info(action="sources")
 
 Gives the agent a single dispatch tool that invokes the same user-facing slash commands exposed by the Discord and Telegram bots  -  so the agent can inspect and change its own backend (LLM model, tool set, memories, TODOs, env vars, notepad) without dedicated per-setting tools bloating the tool list.
 
-> **Note:** A core seed tool (`SEED_TOOLS`), so it is in every new thread's default set unless the operator unticks it on the `nymeria init` core-toolset screen or removes it later (desktop Settings, Tools, or `/tools disable slash_command global`). Some commands stay user-only (for example `/stop`, `/clear`, `/compact` and `/restart`).
+> **Note:** A core seed tool (`SEED_TOOLS`), so it is in every new thread's default set unless the operator unticks it on the `nymeria init` core-toolset screen or removes it later (desktop Settings, Tools, or `/tools disable slash_command global`). What an agent may run through it depends on its command access, described under "Agent command access" below.
 
 ### slash_command
 
@@ -2485,7 +2485,7 @@ slash_command(command: str)
 **Parameters:**
 - `command` (`str`): The slash command string (with or without a leading `/`). Values with spaces may be quoted.
 
-**How to use:** Tell the agent to call `/help` first. The help output is the source of truth for syntax  -  the tool's own description only lists a handful of examples to keep the tool schema small.
+**How to use:** Tell the agent to call `/help all` first. The help output is the source of truth for syntax; the tool's own description lists a handful of examples plus the commands gated at each access level (generated from the registry, so it cannot drift from the gates).
 
 **Example commands:**
 - `/help`  -  list every supported command
@@ -2497,17 +2497,71 @@ slash_command(command: str)
 - `/tools enable github` / `/tools enable productivity`  -  turn on one integration service or group (keys from `/tools list integrations`; `/tools list <key>` previews it)
 - `/tools enable harness_report global`  -  add it to `default_thread_tools`, so every thread of the account inherits it
 - `/tools enable <custom tool id>`  -  bind a published custom tool definition on this thread (definitions never take `global`)
-- `/skill <name> [prompt]`  -  activate a markdown-only skill on the thread (it stays enabled until `/skill <name> off`) and send its body with this turn
-- `/kit <name> [ttl] [prompt]`  -  activate a visible Skill Kit and bind tools
+- `/context`, then `/compact --resume next: write the tests`: check context size, compact, and carry on (full access)
+- `/thread create Release notes`: create a thread for the user (full access)
 - `/skills list`  -  show skill and Skill Kit activation status on the current thread
 - `/todos add Check logs | 2h | daily`  -  scheduled repeating TODO
 - `/notepad write replace:new notepad contents`  -  overwrite the thread notepad
 
-**Blocked commands:** `/ask`, `/stop`, `/clear`, `/compact`, `/restart`, `/start`  -  these would interrupt or destroy the current conversation and are rejected before any API call.
+**Agent command access.** Every command declares one of three agent levels
+(`agent_access` in the catalog, `GET /commands`):
 
-**Returns:** Markdown from the centralized command service. The REST command
-endpoint also includes a structured `level` (`info`, `success`, `warning`, or
-`error`) and optional `data` for richer clients.
+| Level | Who runs it | Examples |
+| --- | --- | --- |
+| `open` | Every agent | Reads and status, `/model`, `/think`, `/tools`, `/memory`, `/todos`, `/triggers`, `/settings`, `/notepad`, `/alias` |
+| `full` | Only an agent with full command access | `/thread create`, `delete`, `rename`, `pin`, `branch`; `/hooks create`, `edit`, `enable`, `disable`, `delete`, `install`; `/compact`; `/sequential-tools`; `/browser default`; `/code`; `/restart api` |
+| `never` | No agent, at any access level | The consent commands (`/hooks approve`, `deny`, `approvals`; `/fallback approve`, `deny`, `approvals`, `revert`; the whole `/auth` family; `/scheduler release`; `/provider setup` and `/provider cliproxy`) and commands that act on the agent's own running turn or view (`/stop`, `/continue`, `/quick`, `/thread switch`, `/clear`, `/prune`, `/done`, `/thread compact`, `/skill`, `/kit`, `/orchestrate`) |
+
+An agent has **full command access** when all three hold:
+
+1. The account is an admin. The tool reads the stored role itself; an account
+   whose role cannot be read counts as not an admin.
+2. The instance setting `AGENT_COMMAND_ACCESS` is `full` (the default; it is
+   the runtime form of the Unleashed security profile). `standard` keeps every
+   agent to the `open` commands.
+3. The thread is one only its owner writes in. A guild channel, a group chat,
+   a stream chat, a thread bound to one, or a turn currently shown in one gets
+   standard access, because text other people wrote there would otherwise act
+   with the owner's whole command surface. An admin opts such a thread in, or
+   pins a private thread down, with `AGENT_COMMAND_ACCESS_THREADS`
+   (`thread_id=full` or `thread_id=standard`, comma-separated). The instance
+   setting is a ceiling: no entry raises a thread above `standard`.
+
+Agents cannot write either setting (`/settings set`, `/env set`, a clear, or a
+settings reload after editing an env file are all refused for them). The
+`never` level is not a matter of trust in the agent: those commands exist so a
+human can answer something the agent, or content it read, asked for, and an
+agent that could run them would approve its own requests. Admin-only commands
+(`requires_admin`) are refused for a non-admin account's agent whatever their
+agent level.
+
+Each `never` command records its reason, which the refusal and the command's
+help card show. The agent's `/help` lists only what that agent can run.
+Destructive commands run at once for an agent: the confirmation step is for
+form-capable human clients.
+
+**Compacting from inside a turn.** A full-access agent can compact its own
+thread, for example after reading `/context` at the end of a task:
+
+- `/compact --resume [focus]` compacts when the current tool batch finishes and
+  the turn then continues from the summary, exactly as a size-triggered
+  compaction does. The focus text steers the summary, so it is where the agent
+  writes what it is about to do next. At most three compactions per turn
+  (shared with the size trigger); a fourth request is refused.
+- `/compact [focus]` compacts after the turn's reply is delivered, so the next
+  turn starts from the summary.
+
+The command only schedules: nothing can be summarized from inside the turn
+that is still extending the conversation. A thread with too few messages is
+refused up front, and if a scheduled compaction then declines or fails the
+turn continues with a note saying it did not run.
+
+**Returns:** A first line giving the outcome, then the command's markdown:
+`[ok]`, `[error]` (the command failed or was misused; correct the call) or
+`[refused]` (this agent may not run it here; tell the user instead of
+retrying). The REST command endpoint also includes a structured `level`
+(`info`, `success`, `warning`, or `error`) and optional `data` for richer
+clients.
 
 **Runtime behavior:** Works in both normal conversation turns and autonomous scheduled TODO runs. Some tool callers still need a synchronous return value, so `slash_command` provides both sync and async invocation modes while the centralized backend registry handles parsing, metadata, aliases, and execution.
 
@@ -2516,11 +2570,17 @@ adapter when a `NymeriaAgent` is active. The legacy REST compatibility path is
 only a fallback for out-of-process callers and still uses
 `NYMERIA_SERVICE_TOKEN` plus `X-Nymeria-Act-As`.
 
-**Security note:** The tool runs in-process as the calling user. `/env get`
-returns unmasked secrets and is admin-only on local/authenticated command
-surfaces. Telegram no longer exposes `/env_get`; non-admin callers still get
-403 if they try to invoke admin-gated slash commands like `/restart` or
-`/config_*`.
+**Security note:** The tool runs in-process as the calling user, with that
+account's stored role: admin-only commands are refused for a non-admin
+account's agent at the dispatcher (before 2026-12-14 the tool sent no role,
+the admin gate was skipped for "role unknown", and a regular user's agent
+could run admin-only commands with no check of their own, such as `/mcp
+delete`). `/env get` returns unmasked secrets and is admin-only on
+local/authenticated command surfaces. Telegram no longer exposes `/env_get`.
+Known residual, the same one `HOOKS_ENABLED` carries: env files are outside
+the file-tool secrets denylist, so an agent with file tools can write
+`AGENT_COMMAND_ACCESS_THREADS` into one, and it takes effect at the next
+restart (a reload issued by an agent is refused).
 
 **Implementation:** See `nymeria/tools/slash_command.py` (tool entry point) and
 `nymeria/core/command_service.py` (global command registry, path metadata,

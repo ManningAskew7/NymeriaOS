@@ -89,9 +89,56 @@ The prompt also frames the summary as an internal handoff, not a reply: the outp
 
 ### Manual compaction on a busy thread, and failure reasons
 
-Every user-facing manual entry (`POST /threads/{id}/compact`, the `/thread compact` slash command, and the chat endpoint's `/compact` message) refuses a thread that is mid-turn with one sentence, `Cannot compact while the thread is processing` (HTTP 409 on the route, an error result on the command surface, a response line on the chat stream), before any summary call is made. Before this guard a manual compaction ran its summary invoke concurrently with the live turn and reported the summarizer's failure. The guard lives at those entries and never inside `compact_now`: sub-turn auto-compaction legitimately runs under the held lock.
+No manual entry ever runs a summary against a live turn. `POST /threads/{id}/compact` and the `/thread compact` slash command refuse a thread that is mid-turn with one sentence, `Cannot compact while the thread is processing` (HTTP 409 on the route, an error result on the command surface), before any summary call is made: both promise a finished compaction in their reply. The chat endpoint's `/compact` message (the door the desktop, mobile and terminal clients use) hands the request to the running turn instead and answers `Compaction scheduled...`: the turn compacts at its next tool-batch boundary and continues, or right after its reply when no boundary comes first (see "Compaction the turn asks for" below). Before these guards a manual compaction ran its summary invoke concurrently with the live turn and reported the summarizer's failure. The guards live at those entries and never inside `compact_now`: sub-turn auto-compaction legitimately runs under the held lock.
 
 A compaction that produced no summary reports which of three things happened, as `failure` plus a human `reason` in the result: `timeout` (the summary call outlived `COMPACTION_TIMEOUT_SECONDS`), `error` (the invoke raised; the reason names the exception) or `empty` (the summarizer returned no summary text). The command surface renders it as `Compaction failed: <reason>`; a too-short thread is a decline (`declined: true`), rendered as `Skipped: ...`.
+
+### Compaction the turn asks for
+
+A turn can ask for its own compaction, through two doors that share one
+mechanism (`CompactionManager.request_turn_compaction`, which records a
+`TurnCompactRequest` for the thread):
+
+- **The agent's `/compact`**, sent through the `slash_command` tool by an agent
+  with full command access (`tools.md`, "Agent command access"). `/compact
+  --resume [focus]` asks for compaction at the end of the current tool batch,
+  after which the turn continues from the summary; `/compact [focus]` asks for
+  it after the turn's reply. The worked case: the agent finishes a task, reads
+  `/context`, and sends `/compact --resume next: <what it does next>` before
+  starting the next one.
+- **A user's `/compact` typed while a turn is running**, on the chat endpoint.
+  It is recorded as a `--resume` request with the user's focus text.
+
+Nothing is summarized where the request is made, because a turn cannot
+summarize the conversation it is still extending. The request is carried out
+at the next safe point:
+
+- `route_after_tools` halts the graph after the current tool batch when a
+  `--resume` request is pending (`should_halt_for_subturn_compaction`), the same
+  halt the size trigger raises, and the sub-turn loop compacts and re-drives
+  `{"messages": []}`. The halt ignores the context size and the
+  `CONTEXT_MANAGEMENT` mode (the request is explicit), and shares the
+  three-per-turn cap with the size trigger: a fourth `--resume` request in one
+  turn is refused, naming the cap.
+- A request without `--resume`, and a `--resume` request whose boundary never
+  came because the model answered instead, run after the reply is out: in the
+  post-turn step of `astream()` and its sync twin in `chat()`. The next turn
+  starts from the summary.
+
+The focus text reaches the summary through the same `priority` chokepoint as a
+manual `/compact <focus>`. A size-triggered compaction is still called with no
+focus at all, so its prompt stays byte-identical; a pending request's focus is
+used by whichever compaction runs first, since any compaction satisfies it.
+
+Failure handling differs from the size trigger on purpose. A thread with too
+few messages is refused when the agent asks (`Not enough messages to compact`,
+nothing scheduled). If a `--resume` compaction then declines or fails anyway,
+the turn is NOT ended there: it halted only because it asked to and it is
+mid-task, so the loop re-drives it with an internal note (`[System: the
+compaction you requested did not run (...)]`, `internal_type` =
+`compaction_skipped`) instead of leaving the agent to believe its context
+shrank. A failed size-triggered compaction still ends the loop, because
+re-driving would cross the threshold again.
 
 ### Steering the summary (`/compact <focus instruction>`)
 
@@ -99,7 +146,7 @@ A manual `/compact` may carry an optional free-text focus instruction, for examp
 
 The framing is deliberately "prioritize, not filter": the agent still produces every required section and still persists all durable facts to memory, the focus only changes emphasis and ordering, and the addendum explicitly lets the under-1500-word target yield rather than displace other content. So a focus never narrows the summary to just that focus.
 
-It is wired only on the manual (async) path. `api/routers/chat.py` parses the trailing text from the raw (case-preserved) message and threads it through `agent.compact_now(..., priority=...)` to the single `_summary_input` chokepoint in `core/agent_compaction.py` (`_build_compact_prompt`). Auto-compaction and overflow recovery pass no priority, so the base `COMPACT_PROMPT` is byte-identical on those paths. The same `priority` is also accepted as a query param on `POST /threads/{id}/compact` and by the Telegram/Discord `/compact` commands; an MCP client sends the `/compact <focus>` line as a message through the `chat` tool (it is a chat-pipeline command, so `slash_command` answers with a hint to do exactly that).
+It is wired on the manual path and on a compaction the turn asks for (next section). `api/routers/chat.py` parses the trailing text from the raw (case-preserved) message and threads it through `agent.compact_now(..., priority=...)` to the single `_summary_input` chokepoint in `core/agent_compaction.py` (`_build_compact_prompt`). Auto-compaction and overflow recovery pass no priority, so the base `COMPACT_PROMPT` is byte-identical on those paths. The same `priority` is also accepted as a query param on `POST /threads/{id}/compact` and by the Telegram/Discord `/compact` commands; an MCP client sends the `/compact <focus>` line as a message through the `chat` tool (it is a chat-pipeline command, so `slash_command` answers with a hint to do exactly that).
 
 ### Sub-turn trigger
 
@@ -424,7 +471,7 @@ Use `/prune` when the conversation flow is still useful but the tool returns the
 - **Idempotent**: running `/prune` twice on the same thread yields `pruned_count=0` on the second call.
 - **Memory baseline kept**: the seeded `memory_read` results (fresh-thread seed, compaction resume tail) are the agent's notepad and profile, injected by the framework; a "call this tool again" placeholder there would silently cost the agent its memory, so they are skipped (`skipped_memory_seed`). A `memory_read` the agent made itself is ordinary output.
 - **Turn-locked**: the read-modify-write holds the thread's turn lock (a running turn writes its next checkpoint from its own in-memory state, so a rewrite under it would be undone). A thread mid-turn refuses with 409 `PRUNE_BUSY_MESSAGE`; while the prune holds the lock the thread is marked releasing, so an arriving prompt waits to run next instead of queueing behind it.
-- **Agent-blocked**: `agent_allowed=False` (matches `/compact`)  -  prevents the agent from pruning its own in-flight tool results mid-turn.
+- **Agent-blocked**: `agent_access="never"`, so an agent cannot prune its own in-flight tool results mid-turn (the turn lock above would refuse it anyway). An agent that wants a smaller context asks for `/compact` instead (see "Compaction the turn asks for").
 
 ### Marker contract
 

@@ -1957,7 +1957,7 @@ def test_astream_reports_context_usage_as_each_model_call_ends(monkeypatch):
     ]
 
 
-# -- A compaction the turn asked for without --resume runs after the reply ----
+# A compaction the turn asked for without `--resume` runs after the reply.
 
 
 def _request_during(agent, thread_id, *, resume=False, focus="next: ship it"):

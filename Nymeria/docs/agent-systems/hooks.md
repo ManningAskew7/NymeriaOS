@@ -73,7 +73,7 @@ retract their prompt. Resolve surfaces: desktop/mobile **Approve/Deny buttons on
 tool-call card** itself, `GET /hooks/approvals` + `POST /hooks/approvals/{record_id}/resolve`
 (owner-or-admin, decided from the live in-process hold rather than the record file, which only ever serves crash orphans; 404 for a record the caller may not resolve, 409 when no longer pending),
 the `/hooks approvals` / `/hooks approve <id> [note]` / `/hooks deny <id> [note]` commands
-(`agent_allowed=False`: the agent can never approve its own calls), Telegram/Discord inline
+(`agent_access="never"`: no agent can approve its own calls, an admin's included), Telegram/Discord inline
 buttons, and a Rich-CLI decision form. The chat-platform buttons carry **opaque, short-TTL
 callback tokens**, and the **backend authorizes the clicker**, not the token: a click resolves
 through act-as REST as the clicking account (owner-or-admin, same as every other surface), so
@@ -240,8 +240,8 @@ per user, `HookManager` in `core/hook_manager.py`, capped at 50 hooks/user):
   `list` / `show` / `create` / `edit` / `enable` / `disable` / `delete` / `test` / `history` /
   `templates` / `install <template_id> [--scope thread|global] [--text ..] [--disabled]`, plus the
   resolve surface `approvals` / `approve <record_id> [note]` / `deny <record_id> [note]`
-  (record-id prefix match; owner-or-admin; `agent_allowed=False` so the agent cannot
-  approve its own held calls), reaching
+  (record-id prefix match; owner-or-admin; `agent_access="never"` so no agent can
+  approve its own held calls, whatever its access level), reaching
   the same store through `POST /commands/execute` (so it works in the desktop/mobile command
   bar, the terminal CLI, and any chat bot wired to forward it: Telegram forwards the raw
   `/hooks ...` line verbatim, Discord's `hooks` slash-command group assembles the flag grammar
@@ -264,7 +264,8 @@ per user, `HookManager` in `core/hook_manager.py`, capped at 50 hooks/user):
   a single quoted token. It reuses the same flat-field mapping
   (`params_from_fields` / `build_update_kwargs` in `core/hook_manager.py`) as the REST
   surface, so the three authoring paths cannot drift. The mutating subcommands are
-  `agent_allowed=False` (the agent authors via the tool) and hidden from chat command menus
+  `agent_access="full"` (an admin's agent on a private thread may run them; any other agent
+  authors through the hook tools, see `tools.md` "Slash Command Tool") and hidden from chat command menus
   (only the bare `/hooks` lists there). Known limitation: an option value that begins with
   `--` (e.g. a `--text` starting with two dashes) cannot be expressed on the command line
   (shared arg-parser behavior); use the tool, REST, or GUI for such content.
@@ -628,7 +629,7 @@ Consequences, each deliberate:
 - **Hooks always see the canonical command.** User aliases (#133) and
   built-in aliases resolve before the seam, so no spelling dodges a matcher,
   and a hook can never reopen a gate that already refused the command
-  (`blocked_surfaces`, `AGENT_BLOCKED`, `agent_allowed`, `requires_admin`).
+  (`blocked_surfaces`, `AGENT_BLOCKED`, `agent_access`, `requires_admin`).
 - **Matcher = command paths.** On `command_submit` the `matcher` pipe-list
   targets canonical command paths, not tool names. Hyphen, underscore, and
   space spellings fold together (`tools-list` == `tools list`), and an entry
