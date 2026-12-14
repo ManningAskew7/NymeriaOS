@@ -34,7 +34,13 @@ from rich.cells import cell_len
 
 from .autonomous import AutonomousStreamMonitor, thread_title_update
 from .capabilities import TerminalCapabilities
-from .events import PromptQueueEvent, TaskCompletedEvent, TurnRewoundEvent
+from .events import (
+    DoneEvent,
+    ErrorEvent,
+    PromptQueueEvent,
+    TaskCompletedEvent,
+    TurnRewoundEvent,
+)
 from .command_routing import (
     is_chat_stream_command as _is_chat_stream_command,
     queued_notice as _queued_notice,
@@ -57,6 +63,7 @@ from .rendering.status_bar import (
     StatusBarContext,
     StatusBarRenderer,
     StatusNotice,
+    TURN_LEVEL_STATS_KEYS,
     render_turn_summary_text,
 )
 from .script_segments import ScriptSegmentRunner
@@ -70,7 +77,8 @@ from .statusbar_config import (
     normalize_segment_ref,
     save_statusbar_layout,
 )
-from .steering import SteeringQueue
+from .state import reduce_stream_event, select_last_assistant_message
+from .steering import CANCELLED, SteeringQueue
 from .theme import CLITheme, DEFAULT_CLI_THEME, ptk_style
 from .transport.disconnected import DISCONNECTED_MESSAGE, is_disconnected_client
 
@@ -216,6 +224,10 @@ class _RichReplRuntime:
             on_change=self._on_steering_change,
         )
         self._turn_thread_id: str | None = None
+        # How many turns have been opened in the transcript: the number a
+        # turn is given when it opens says later whether it is still the
+        # newest one there (see ``end_open_turn``).
+        self._turns_opened = 0
         # Streams on screen whose request holds a thread right now, each
         # with the thread it holds (the user can switch away mid-turn).
         self._holder_streams: dict[object, str] = {}
@@ -282,6 +294,12 @@ class _RichReplRuntime:
 
         self._turn_thread_id = self.app.state.thread_id
         self.steering.turn_started()
+
+    def note_turn_opened(self) -> int:
+        """A request is about to add its turn to the transcript: its number."""
+
+        self._turns_opened += 1
+        return self._turns_opened
 
     def stream_took_thread(
         self, stream: object, thread_id: str, *, dispatched: bool = False
@@ -749,6 +767,52 @@ class _RichReplRuntime:
         prompt = _turn_rewound_prompt(event)
         if prompt:
             self.restore_texts_to_composer([prompt])
+
+    def turn_open_on_screen(self) -> bool:
+        """The transcript's last reply is still marked as being written.
+
+        That mark is what the activity indicator reads, so it has to come
+        off when the turn is over, whichever way it ended.
+        """
+
+        message = select_last_assistant_message(self.renderer.state)
+        return message is not None and message.status == "streaming"
+
+    async def end_open_turn(self, *events: Any, opened: int | None = None) -> bool:
+        """End a turn no stream will end, by rendering ``events`` as its last.
+
+        For a turn whose own ending cannot arrive: its stream or its
+        rendering raised, or a stop found nothing running behind it. False
+        when there was no turn to end, and then nothing is rendered.
+
+        Events land on the transcript's LAST reply, so a caller ending one
+        particular turn passes the number ``note_turn_opened`` gave it. If
+        another turn has opened since (a command rendering beside it), the
+        last reply is that turn's and is left alone. So is the reply of a
+        background turn the feed is rendering, which the feed ends.
+
+        When an event cannot be rendered it still reaches the state. The
+        failure that ended the turn may be the terminal refusing a write,
+        and it then refuses this one as well.
+        """
+
+        if opened is not None and (
+            opened != self._turns_opened or self.background_turn_live
+        ):
+            return False
+        if not self.turn_open_on_screen():
+            return False
+        for event in events:
+            before = self.renderer.state
+            try:
+                await self.render_event_above_prompt(event)
+            except Exception:  # noqa: BLE001 - the turn ends whatever the terminal does.
+                if self.renderer.state is before:
+                    self.renderer.state = reduce_stream_event(
+                        before, event, now=time.monotonic()
+                    )
+        self.invalidate()
+        return True
 
     def _ensure_tool_row_ticker(self) -> None:
         """Start the elapsed-timer tick while live running tool rows exist."""
@@ -2379,8 +2443,13 @@ class _RichReplPromptToolkitShell:
             restored.extend(self.runtime.drain_pending_submissions())
         count = self.runtime.restore_texts_to_composer(restored)
         if isinstance(result, Mapping) and result.get("status") == "idle":
-            # Nothing runs on the thread: a background turn still believed
-            # live there is over (its end never reached the feed).
+            # Nothing runs on the thread, so the turn the screen still
+            # shows is over. First, because ending the background turn can
+            # start rendering what was steered into it, which then reads as
+            # a request in flight.
+            await self._end_turn_nothing_runs_behind()
+            # A background turn still believed live there is over as well
+            # (its end never reached the feed).
             self.runtime.end_background_turn()
         # Terminal copy: never leave the in-progress "Stopping..." as the
         # resting state of the status bar.
@@ -2400,6 +2469,36 @@ class _RichReplPromptToolkitShell:
             )
         else:
             self.runtime.set_status_notice(f"{outcome}.", level=level)
+
+    async def _end_turn_nothing_runs_behind(self) -> None:
+        """A stop found the thread idle: end the turn the screen still shows.
+
+        Nothing runs, so no event will end it, and the stop is the one way
+        out the user has. It ends as a stopped turn does. A request sent
+        from this terminal is the exception: its own stream ends its turn,
+        and the thread can read idle in the moment before that turn starts.
+        """
+
+        runtime = self.runtime
+        chain = runtime.current_turn_task
+        if runtime.busy or (chain is not None and not chain.done()):
+            return
+        # This ending reports nothing of its own. The context figures stay
+        # the ones the last reported turn left; its rate and cost do not,
+        # or the summary line would credit them to this turn, and its
+        # usage is not counted a second time.
+        carried = {
+            key: value
+            for key, value in runtime.renderer.state.context_stats.items()
+            if key not in TURN_LEVEL_STATS_KEYS
+        }
+        await runtime.end_open_turn(
+            ErrorEvent(code=CANCELLED),
+            DoneEvent(
+                status=CANCELLED,
+                context_stats={**carried, "turn_recorded": False},
+            ),
+        )
 
     def _request_recall(self) -> bool:
         """Down in the composer: take everything queued back (see input.py)."""

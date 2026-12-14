@@ -370,6 +370,32 @@ def enable_windows_vt_output() -> bool:
         return False
 
 
+_RAISING_ERROR_HANDLERS = ("strict", "surrogateescape")
+
+
+def replace_unencodable_output(*streams: Any) -> None:
+    """Make terminal streams print ``?`` for text they cannot encode.
+
+    A transcript holds whatever the model, a tool or a paste produced: a lone
+    surrogate, or on a legacy code page any character outside it. A strict
+    stream raises on the first such character, and one failed write is not
+    the end of it: Rich keeps the text it could not write in its buffer and
+    retries it with every later print, so each render after the first fails
+    the same way. The two handlers that can raise are replaced: ``strict``,
+    and ``surrogateescape``, which is what stdout gets under UTF-8 mode or a
+    C locale and which refuses a high surrogate half (and writes a low one
+    as a raw byte). A handler that cannot raise is left as chosen, and so is
+    a stream that cannot be reconfigured.
+    """
+
+    for stream in streams:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None or getattr(stream, "errors", None) not in _RAISING_ERROR_HANDLERS:
+            continue
+        with suppress(Exception):
+            reconfigure(errors="replace")
+
+
 def _windows_build_number() -> int | None:
     """The running Windows build, or None off Windows / when unknown."""
 
@@ -733,6 +759,7 @@ __all__ = [
     "enable_windows_vt_output",
     "inside_terminal_multiplexer",
     "probe_synchronized_output",
+    "replace_unencodable_output",
     "resolve_atomic_repaint_support",
     "resolve_renderer_mode",
     "synchronized_output_override",

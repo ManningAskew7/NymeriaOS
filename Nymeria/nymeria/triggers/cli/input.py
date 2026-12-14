@@ -59,6 +59,15 @@ if _SHIFT_ENTER_CSI not in ANSI_SEQUENCES:
 _BRACKETED_PASTE_START = "\x1b[200~"
 _BRACKETED_PASTE_END = "\x1b[201~"
 _ATTACHMENT_TOKEN_RE = re.compile(r"(?<!\S)@(?P<path>\S+)")
+# Half of a UTF-16 surrogate pair, held as a code point of its own. A Windows
+# console delivers a character outside the Basic Multilingual Plane (most
+# emoji) as two key events, one per half. prompt_toolkit joins them only on
+# its legacy console reader and only when both land in one read; its
+# VT-input reader (any console that accepts VT input: Windows Terminal and
+# current conhost) never does. Neither half can be encoded as UTF-8, so text
+# holding one can be neither sent nor written to the terminal.
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_REPLACEMENT_CHARACTER = "\N{REPLACEMENT CHARACTER}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +363,7 @@ class ComposerController:
             input_processors=input_processors,
             name="nymeria-composer",
         )
+        keep_surrogate_pairs_joined(self.text_area.buffer)
 
     @property
     def prompt_state(self) -> ComposerPromptState:
@@ -835,7 +845,7 @@ def create_session(
         """Ctrl+C clears the current input instead of exiting."""
         event.current_buffer.reset()
 
-    return PromptSession(
+    session: PromptSession = PromptSession(
         history=_history(history_path, registry),
         auto_suggest=AutoSuggestFromHistory(),
         completer=ComposerCompleter(registry, cwd=Path.cwd()),
@@ -843,6 +853,8 @@ def create_session(
         complete_while_typing=False,
         erase_when_done=erase_when_done,
     )
+    keep_surrogate_pairs_joined(session.default_buffer)
+    return session
 
 
 def create_rich_repl_composer(
@@ -950,10 +962,53 @@ def _on_newest_history_entry(buffer: "Buffer") -> bool:
     return buffer.working_index >= len(lines) - 1
 
 
-def sanitize_composer_text(text: str) -> str:
-    """Normalize pasted composer text before parsing or sending."""
+def join_surrogate_pairs(text: str) -> str:
+    """Turn each high+low surrogate pair in ``text`` into its one character.
 
-    return (
+    A half with no partner beside it is left as it is: its other half may
+    simply not have arrived yet.
+    """
+
+    if not _SURROGATE_RE.search(text):
+        return text
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def keep_surrogate_pairs_joined(buffer: "Buffer") -> None:
+    """Join surrogate halves as they are inserted into ``buffer``.
+
+    Hooked on insertion, the one door typed keys and pastes share, so the
+    buffer holds the character itself: it displays as that character, the
+    caret steps over it once, and it is what history, forms and the
+    submission read. A paste holds both halves at once; a typed character
+    arrives as two insertions and joins on the second.
+    """
+
+    def join(_sender: Any = None) -> None:
+        text = buffer.text
+        joined = join_surrogate_pairs(text)
+        if joined == text:
+            return
+        from prompt_toolkit.document import Document
+
+        # Each pair joined ahead of the caret moves it back by one.
+        before_caret = join_surrogate_pairs(text[: buffer.cursor_position])
+        buffer.set_document(
+            Document(joined, len(before_caret)), bypass_readonly=True
+        )
+
+    buffer.on_text_insert += join
+
+
+def sanitize_composer_text(text: str) -> str:
+    """Normalize pasted composer text before parsing or sending.
+
+    What leaves here can always be encoded: surrogate pairs are joined
+    whatever door the text came in by, and a half left without its partner
+    becomes U+FFFD.
+    """
+
+    cleaned = (
         str(text or "")
         .replace(_BRACKETED_PASTE_START, "")
         .replace(_BRACKETED_PASTE_END, "")
@@ -961,6 +1016,7 @@ def sanitize_composer_text(text: str) -> str:
         .replace("\r", "\n")
         .replace("\x00", "")
     )
+    return _SURROGATE_RE.sub(_REPLACEMENT_CHARACTER, join_surrogate_pairs(cleaned))
 
 
 def parse_composer_submission(text: str, *, cwd: Path | None = None) -> ComposerSubmission:
@@ -1160,6 +1216,8 @@ __all__ = [
     "create_rich_repl_composer",
     "create_session",
     "get_prompt",
+    "join_surrogate_pairs",
+    "keep_surrogate_pairs_joined",
     "parse_composer_submission",
     "sanitize_composer_text",
 ]

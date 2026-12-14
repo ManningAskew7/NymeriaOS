@@ -9,13 +9,13 @@ Interactive terminal CLI for Nymeria.
 ## Contents
 
 - `app.py`  -  main CLI app
-- `capabilities.py`  -  terminal detection and renderer policy: explicit `--renderer` beats the `TERM`/CI heuristics, tty facts beat both; a Windows console with no `TERM` is asked directly (VT enable); `scroll_region_safe` gates the pinned footer (`WT_SESSION` on Windows)
+- `capabilities.py`  -  terminal detection and renderer policy: explicit `--renderer` beats the `TERM`/CI heuristics, tty facts beat both; a Windows console with no `TERM` is asked directly (VT enable); `scroll_region_safe` gates the pinned footer (`WT_SESSION` on Windows); `replace_unencodable_output` keeps the REPL's streams from raising on text they cannot encode
 - `follow_footer.py`  -  pinned-footer / scroll-region engine behind the Rich REPL
 - `commands/`  -  slash command handlers (context, memory, model, system, threads, tools; the todo family is backend-owned since #143)
 - `rendering/`  -  terminal output formatting
 - `transport/`  -  communication layer
 - `state/`  -  CLI session state
-- `input.py`, `completion.py`  -  input handling and tab completion
+- `input.py`, `completion.py`  -  input handling and tab completion; `input.py` joins the two surrogate halves a Windows console delivers for one emoji, as they are inserted and again at submission (neither half can be sent or printed)
 - `autonomous.py`  -  autonomous mode support
 - `steering.py`  -  messages sent while a turn runs: handed to the backend so the turn absorbs them at its next tool boundary, tracked until they show in the transcript or return to the composer
 - `theme.py`  -  terminal color theme

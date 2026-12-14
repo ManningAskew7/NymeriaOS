@@ -228,6 +228,93 @@ def test_sanitize_composer_text_keeps_pasted_multiline_as_one_buffer() -> None:
     assert sanitize_composer_text(text) == "first\nsecond"
 
 
+# How a Windows console hands over a character outside the Basic Multilingual
+# Plane: its two UTF-16 halves as separate code points, not the character.
+_SPLIT_EMOJI = "\ud83d" + "\udcc4"
+_EMOJI = "\N{PAGE FACING UP}"
+_REPLACEMENT = "\N{REPLACEMENT CHARACTER}"
+
+
+def test_a_pasted_emoji_delivered_as_surrogate_halves_becomes_one_character() -> None:
+    async def exercise() -> tuple[str, int]:
+        buffer = ComposerController().text_area.buffer
+        buffer.insert_text(f"time saver for me. {_SPLIT_EMOJI}\nGaps worth considering")
+        return buffer.text, buffer.cursor_position
+
+    text, cursor = run(exercise())
+
+    assert ascii(text) == ascii(f"time saver for me. {_EMOJI}\nGaps worth considering")
+    assert cursor == len(text)
+
+
+def test_an_emoji_typed_as_two_key_events_joins_at_the_caret() -> None:
+    """The first half waits in the buffer as it is; the second completes it."""
+
+    async def exercise() -> tuple[str, str, int]:
+        buffer = ComposerController().text_area.buffer
+        buffer.text = "ab"
+        buffer.cursor_position = 1
+        buffer.insert_text(_SPLIT_EMOJI[0])
+        after_first_half = buffer.text
+        buffer.insert_text(_SPLIT_EMOJI[1])
+        return after_first_half, buffer.text, buffer.cursor_position
+
+    after_first_half, text, cursor = run(exercise())
+
+    assert ascii(after_first_half) == ascii(f"a{_SPLIT_EMOJI[0]}b")
+    assert ascii(text) == ascii(f"a{_EMOJI}b")
+    assert cursor == 2
+
+
+def test_a_paste_mid_text_leaves_the_caret_after_what_was_pasted() -> None:
+    async def exercise() -> tuple[str, int]:
+        buffer = ComposerController().text_area.buffer
+        buffer.text = f"{_EMOJI}xy"
+        buffer.cursor_position = 2
+        buffer.insert_text(f"{_SPLIT_EMOJI} and {_SPLIT_EMOJI}")
+        return buffer.text, buffer.cursor_position
+
+    text, cursor = run(exercise())
+
+    assert ascii(text) == ascii(f"{_EMOJI}x{_EMOJI} and {_EMOJI}y")
+    assert ascii(text[:cursor]) == ascii(f"{_EMOJI}x{_EMOJI} and {_EMOJI}")
+
+
+def test_the_plain_prompt_joins_surrogate_halves_too(tmp_path: Path) -> None:
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    async def exercise() -> str:
+        with create_pipe_input() as pipe_input:
+            with create_app_session(input=pipe_input, output=DummyOutput()):
+                session = create_session(tmp_path, CommandRegistry())
+                session.default_buffer.insert_text(f"hi {_SPLIT_EMOJI}")
+                return session.default_buffer.text
+
+    assert ascii(run(exercise())) == ascii(f"hi {_EMOJI}")
+
+
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        (f"hi {_SPLIT_EMOJI}", f"hi {_EMOJI}"),
+        (f"/skill run {_SPLIT_EMOJI}", f"/skill run {_EMOJI}"),
+        ("half \ud83d here", f"half {_REPLACEMENT} here"),
+        (
+            "low \udcc4 before high \ud83d",
+            f"low {_REPLACEMENT} before high {_REPLACEMENT}",
+        ),
+        (f"already whole {_EMOJI}", f"already whole {_EMOJI}"),
+    ],
+)
+def test_a_submission_only_carries_text_that_can_be_sent(typed: str, sent: str) -> None:
+    submission = parse_composer_submission(typed)
+
+    assert ascii(submission.message) == ascii(sent)
+    assert submission.message.encode("utf-8").decode("utf-8") == sent
+
+
 def test_enter_submits_and_trailing_backslash_inserts_newline() -> None:
     submissions: list[ComposerSubmission] = []
     controller = ComposerController(on_submit=submissions.append)

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from cli_fixtures import (
     CapturedRenderOutput,
     ChatRequest,
@@ -15,9 +18,17 @@ from cli_fixtures import (
 )
 
 from nymeria.triggers.cli.app import CLIApp, CLIRuntimeConfig, _RichReplRuntime
+from nymeria.triggers.cli.capabilities import replace_unencodable_output
 from nymeria.triggers.cli.input import ComposerSubmission
 from nymeria.triggers.cli.rendering.rich_repl import RichReplRenderer
 from nymeria.triggers.cli.repl_runtime import _RichReplPromptToolkitShell
+from nymeria.triggers.cli.state import (
+    select_activity_phase,
+    select_last_assistant_message,
+    select_response_content,
+)
+from nymeria.triggers.cli.state.model import SystemMessage
+from nymeria.triggers.cli.transport.api import APITransportStartupError
 
 
 class DummyAgent:
@@ -26,6 +37,8 @@ class DummyAgent:
 
 def make_rich_harness(
     client: FakeAgentClient,
+    *,
+    stdout: Any = None,
 ) -> tuple[CLIApp, RichReplRenderer, _RichReplRuntime]:
     """Rich-runtime harness mirroring the live REPL wiring (no pt Application)."""
     app = CLIApp(
@@ -37,7 +50,7 @@ def make_rich_harness(
     app._maybe_auto_title = lambda _message: None
     renderer = RichReplRenderer(
         capabilities=FakeTerminalCapabilities(supports_color=False),
-        stdout=CapturedRenderOutput().stdout,
+        stdout=stdout if stdout is not None else CapturedRenderOutput().stdout,
         width=100,
     )
     runtime = _RichReplRuntime(
@@ -46,6 +59,20 @@ def make_rich_harness(
         capabilities=FakeTerminalCapabilities(width=120, supports_color=False),
     )
     return app, renderer, runtime
+
+
+async def _submit_and_wait(
+    app: CLIApp,
+    renderer: RichReplRenderer,
+    runtime: _RichReplRuntime,
+    message: str,
+) -> None:
+    await app._submit_rich_submission_async(
+        ComposerSubmission(message), renderer, runtime=runtime
+    )
+    task = runtime.current_turn_task
+    assert task is not None
+    await task
 
 
 class RaisingStreamClient(FakeAgentClient):
@@ -97,6 +124,360 @@ def test_rich_stream_exception_keeps_prompt_alive_with_status_notice() -> None:
     assert runtime.busy is False
     assert runtime.current_turn_task is None
     assert "Stream failed: network dropped" in runtime.status_text()
+
+
+class FailsOnceClient(FakeAgentClient):
+    """The first request's stream raises; later ones stream normally."""
+
+    async def stream_chat(
+        self,
+        message: str,
+        thread_id: str,
+        user_id: str = "default",
+        attachments: Sequence[Mapping[str, Any]] | None = None,
+        **options: Any,
+    ) -> AsyncIterator[dict[str, Any]]:
+        if not self.chat_requests:
+            self.chat_requests.append(
+                ChatRequest(message=message, thread_id=thread_id, user_id=user_id)
+            )
+            raise RuntimeError("network dropped")
+        async for event in super().stream_chat(
+            message, thread_id, user_id, attachments, **options
+        ):
+            yield event
+
+
+def test_a_stream_that_raises_ends_its_turn_and_the_next_message_runs() -> None:
+    """A failed turn is over: it says why, and stops claiming to be working.
+
+    Left open, its assistant message stays ``streaming``, which is what the
+    activity indicator reads: "Formulating..." with nothing behind it, and no
+    stop to clear it, because the backend has nothing running.
+    """
+
+    stdout = io.StringIO()
+
+    async def exercise() -> tuple[FailsOnceClient, Any, Any, RichReplRenderer]:
+        client = FailsOnceClient()
+        app, renderer, runtime = make_rich_harness(client, stdout=stdout)
+
+        await _submit_and_wait(app, renderer, runtime, "hello")
+        failed = renderer.state
+        failed_output = stdout.getvalue()
+        await _submit_and_wait(app, renderer, runtime, "again")
+        return client, failed, failed_output, renderer
+
+    client, failed, failed_output, renderer = run(exercise())
+
+    assert select_activity_phase(failed) is None
+    assert failed.turn_status == "error"
+    assert "Error: Stream failed: network dropped" in failed_output
+    assert [request.message for request in client.chat_requests] == ["hello", "again"]
+    assert renderer.state.turn_status == "complete"
+    assert "Hello from Nymeria." in stdout.getvalue()[len(failed_output) :]
+
+
+def test_a_turn_that_cannot_be_written_to_the_terminal_still_ends() -> None:
+    """When the failure IS the rendering, the error cannot be rendered either.
+
+    A strict UTF-8 stream refuses a lone surrogate, and Rich keeps what it
+    could not write in its buffer, so the next print fails the same way. The
+    turn has to end in state regardless.
+    """
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+
+    async def exercise() -> tuple[RichReplRenderer, _RichReplRuntime]:
+        app, renderer, runtime = make_rich_harness(FakeAgentClient(), stdout=stream)
+        await _submit_and_wait(app, renderer, runtime, "half an emoji \ud83d")
+        return renderer, runtime
+
+    renderer, runtime = run(exercise())
+
+    assert select_activity_phase(renderer.state) is None
+    assert renderer.state.turn_status == "error"
+    assert runtime.busy is False
+    assert "Stream failed" in runtime.status_text()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors", "written"),
+    [
+        ("utf-8", "strict", b"a\xf0\x9f\x93\x84 b??"),
+        ("cp1252", "strict", b"a? b??"),
+        # What stdout gets under UTF-8 mode or a C locale: it refuses a high
+        # half and writes a low one as a raw byte.
+        ("utf-8", "surrogateescape", b"a\xf0\x9f\x93\x84 b??"),
+    ],
+)
+def test_repl_output_replaces_what_the_stream_cannot_encode(
+    encoding: str, errors: str, written: bytes
+) -> None:
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding=encoding, errors=errors)
+
+    replace_unencodable_output(stream)
+    stream.write("a\N{PAGE FACING UP} b\ud83d")
+    stream.write("\udcc4")
+    stream.flush()
+
+    assert raw.getvalue() == written
+
+
+def test_an_error_handler_that_cannot_raise_is_kept() -> None:
+    """Only the handlers that raise are replaced (PYTHONIOENCODING is theirs)."""
+
+    raw = io.BytesIO()
+    chosen = io.TextIOWrapper(raw, encoding="utf-8", errors="backslashreplace")
+    not_reconfigurable = io.StringIO()
+
+    replace_unencodable_output(chosen, not_reconfigurable)
+    chosen.write("half \ud83d")
+    chosen.flush()
+    not_reconfigurable.write("still writable")
+
+    assert raw.getvalue() == b"half \\ud83d"
+    assert not_reconfigurable.getvalue() == "still writable"
+
+
+def test_starting_the_repl_makes_the_terminal_streams_tolerant(monkeypatch) -> None:
+    """Model and tool output can hold anything; printing it must not raise."""
+
+    raw_out, raw_err = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw_out, encoding="utf-8"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(raw_err, encoding="utf-8"))
+    app = CLIApp(
+        DummyAgent(),  # type: ignore[bad-argument-type]
+        thread_id="thread-1",
+        runtime_config=CLIRuntimeConfig(renderer="plain", transport="local"),
+    )
+
+    async def backend_is_down() -> Any:
+        raise APITransportStartupError(
+            message="backend down", code="unreachable", api_url="http://127.0.0.1:1"
+        )
+
+    app._select_agent_client = backend_is_down  # type: ignore[method-assign]
+    app._run_repl(FakeTerminalCapabilities(renderer="plain"))  # type: ignore[arg-type]
+
+    sys.stdout.write("out \ud83d")
+    sys.stdout.flush()
+    sys.stderr.write("err \ud83d")
+    sys.stderr.flush()
+    assert raw_out.getvalue().endswith(b"out ?")
+    assert raw_err.getvalue().endswith(b"err ?")
+
+
+class IdleStopClient(FakeAgentClient):
+    """The backend's answer to a stop when nothing runs on the thread."""
+
+    async def stop(self, thread_id: str, user_id: str | None = None) -> dict[str, Any]:
+        result = await super().stop(thread_id, user_id)
+        return {**result, "status": "idle"}
+
+
+def test_stop_answered_idle_ends_a_turn_left_open_on_screen(tmp_path: Path) -> None:
+    """Stop is the way out of a turn the screen still shows as running.
+
+    The backend says nothing runs, so nothing will ever end that turn: the
+    stop does, with the marker a stopped turn gets.
+    """
+
+    async def exercise() -> tuple[Any, _RichReplRuntime]:
+        app, runtime, shell, _buffer = make_shell_harness(IdleStopClient(), tmp_path)
+        runtime.renderer.start_turn("hello", thread_id="thread-1")
+        assert select_activity_phase(runtime.renderer.state) is not None
+
+        await shell._stop_current_turn()
+        return runtime.renderer.state, runtime
+
+    state, runtime = run(exercise())
+
+    assert select_activity_phase(state) is None
+    assert state.turn_status == "complete"
+    assert [
+        message.kind for message in state.messages if isinstance(message, SystemMessage)
+    ] == ["turn_stopped"]
+    assert "Nothing is running on this thread" in runtime.status_text()
+
+
+def test_stop_answered_idle_leaves_a_request_in_flight_alone(tmp_path: Path) -> None:
+    """A request sent from here ends its own turn; "idle" can race its start."""
+
+    async def exercise() -> Any:
+        app, runtime, shell, _buffer = make_shell_harness(IdleStopClient(), tmp_path)
+        runtime.renderer.start_turn("hello", thread_id="thread-1")
+        runtime.set_busy(True)
+
+        await shell._stop_current_turn()
+        return runtime.renderer.state
+
+    state = run(exercise())
+
+    assert select_activity_phase(state) is not None
+    assert not any(isinstance(message, SystemMessage) for message in state.messages)
+
+
+def test_stop_answered_idle_leaves_a_request_about_to_start_alone(tmp_path: Path) -> None:
+    """A submission's task exists before it marks the prompt busy."""
+
+    async def exercise() -> Any:
+        app, runtime, shell, _buffer = make_shell_harness(IdleStopClient(), tmp_path)
+        runtime.renderer.start_turn("hello", thread_id="thread-1")
+        starting: Any = asyncio.get_running_loop().create_future()
+        runtime.current_turn_task = starting
+
+        await shell._stop_current_turn()
+        starting.cancel()
+        return runtime.renderer.state
+
+    state = run(exercise())
+
+    assert select_activity_phase(state) is not None
+    assert not any(isinstance(message, SystemMessage) for message in state.messages)
+
+
+def test_stop_answered_idle_credits_the_turn_it_ends_with_nothing(tmp_path: Path) -> None:
+    """The turn it ends reported nothing: no usage, and no rate on its summary.
+
+    The last real turn's figures are still in the state. Its tokens must not
+    be counted again, and its rate must not print on the stopped turn's
+    summary line, which stays in the transcript. Context occupancy is the
+    thread's and stays.
+    """
+
+    stdout = io.StringIO()
+    real_turn = [
+        {"type": "response", "content": "answer", "thread_id": "thread-1"},
+        {
+            "type": "done",
+            "thread_id": "thread-1",
+            "model": "test-model",
+            "context_stats": {
+                "total_tokens": 4200,
+                "context_limit": 10000,
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "tokens_per_second": 988.0,
+            },
+        },
+    ]
+
+    async def exercise() -> tuple[Any, Any, str]:
+        client = IdleStopClient(default_stream=real_turn)
+        app, runtime, shell, _buffer = make_shell_harness(
+            client, tmp_path, stdout=stdout
+        )
+        await _submit_and_wait(app, runtime.renderer, runtime, "real")
+        before = runtime.renderer.state
+        # A reply with something in it: only such a turn gets a summary line.
+        runtime.renderer.start_turn("stuck", thread_id="thread-1")
+        runtime.renderer.render_event(
+            {"type": "response", "content": "partial", "thread_id": "thread-1"}
+        )
+        shown_before = stdout.getvalue()
+
+        await shell._stop_current_turn()
+        return before, runtime.renderer.state, shown_before
+
+    before, after, shown_before = run(exercise())
+    shown_by_stop = stdout.getvalue()[len(shown_before) :]
+
+    assert "988" in shown_before
+    assert "stopped after" in shown_by_stop
+    assert "988" not in shown_by_stop
+    assert before.session_usage.turn_count == 1
+    assert after.session_usage == before.session_usage
+    assert after.context_stats["total_tokens"] == 4200
+
+
+class GatedClient(FakeAgentClient):
+    """Each request waits for its gate; "first" then fails, the rest answer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gates: dict[str, asyncio.Event] = {}
+
+    async def stream_chat(
+        self,
+        message: str,
+        thread_id: str,
+        user_id: str = "default",
+        attachments: Sequence[Mapping[str, Any]] | None = None,
+        **options: Any,
+    ) -> AsyncIterator[dict[str, Any]]:
+        self.chat_requests.append(
+            ChatRequest(message=message, thread_id=thread_id, user_id=user_id)
+        )
+        await self.gates.setdefault(message, asyncio.Event()).wait()
+        if message == "first":
+            raise RuntimeError("connection reset")
+        yield {"type": "response", "content": f"{message} answered", "thread_id": thread_id}
+        yield {"type": "done", "thread_id": thread_id}
+
+
+async def _until(condition: Any) -> None:
+    for _ in range(200):
+        if condition():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition never became true")
+
+
+def test_a_failed_turn_does_not_end_one_that_opened_after_it() -> None:
+    """The failure ends its own turn, not whichever reply is last on screen.
+
+    A command sent while a turn runs renders beside it, and its reply is
+    the transcript's last. When the older stream then fails, that reply is
+    still being written and has to stay so.
+    """
+
+    async def exercise() -> tuple[Any, Any, _RichReplRuntime]:
+        client = GatedClient()
+        app, renderer, runtime = make_rich_harness(client)
+        await app._submit_rich_submission_async(
+            ComposerSubmission("first"), renderer, runtime=runtime
+        )
+        first = runtime.current_turn_task
+        assert first is not None
+        await _until(lambda: len(client.chat_requests) == 1)
+        second = asyncio.create_task(
+            app._send_message_async("second", renderer, runtime=runtime)
+        )
+        await _until(lambda: len(client.chat_requests) == 2)
+
+        client.gates["first"].set()
+        await first
+        while_second_runs = renderer.state
+        client.gates["second"].set()
+        await second
+        return while_second_runs, renderer.state, runtime
+
+    while_second_runs, finished, runtime = run(exercise())
+
+    assert select_activity_phase(while_second_runs) is not None
+    assert while_second_runs.errors == ()
+    assert "Stream failed: connection reset" in runtime.status_text()
+    assert finished.turn_status == "complete"
+    reply = select_last_assistant_message(finished)
+    assert reply is not None
+    assert select_response_content(reply) == "second answered"
+
+
+def test_stop_answered_idle_adds_no_marker_when_no_turn_is_open(tmp_path: Path) -> None:
+    async def exercise() -> Any:
+        app, runtime, shell, _buffer = make_shell_harness(IdleStopClient(), tmp_path)
+        await _submit_and_wait(app, runtime.renderer, runtime, "hello")
+        before = runtime.renderer.state
+
+        await shell._stop_current_turn()
+        return before, runtime.renderer.state
+
+    before, after = run(exercise())
+
+    assert before.turn_status == "complete"
+    assert after.messages == before.messages
 
 
 class StopAwareDisconnectClient(FakeAgentClient):
@@ -168,10 +549,10 @@ def test_rich_explicit_stop_reaches_client_once_and_frees_prompt() -> None:
 
 
 def make_shell_harness(
-    client: FakeAgentClient, tmp_path: Path
+    client: FakeAgentClient, tmp_path: Path, *, stdout: Any = None
 ) -> tuple[CLIApp, _RichReplRuntime, _RichReplPromptToolkitShell, Any]:
     """Harness plus the pt shell (not built) and a fake composer buffer."""
-    app, renderer, runtime = make_rich_harness(client)
+    app, renderer, runtime = make_rich_harness(client, stdout=stdout)
     shell = _RichReplPromptToolkitShell(
         cli_app=app,
         runtime=runtime,

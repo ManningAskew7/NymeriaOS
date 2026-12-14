@@ -1163,7 +1163,7 @@ _TURN_SUMMARY_SEPARATOR_ASCII = " | "
 # context_stats keys that describe the LAST RECORDED turn (stamped by the
 # done event) rather than the thread. An errored turn never refreshes them,
 # so the summary line must not attribute the previous turn's numbers to it.
-_TURN_LEVEL_STATS_KEYS = ("tokens_per_second", "cost_usd_last")
+TURN_LEVEL_STATS_KEYS = ("tokens_per_second", "cost_usd_last")
 
 
 def render_turn_summary_text(
@@ -1197,7 +1197,7 @@ def render_turn_summary_text(
         stripped = {
             key: value
             for key, value in (state.context_stats or {}).items()
-            if key not in _TURN_LEVEL_STATS_KEYS
+            if key not in TURN_LEVEL_STATS_KEYS
         }
         state = replace(state, context_stats=stripped)
     render_width = coerce_width(
@@ -1345,6 +1345,7 @@ __all__ = [
     "NoticeLevel",
     "SCRIPT_REF_PREFIX",
     "SEGMENT_GROUPS",
+    "TURN_LEVEL_STATS_KEYS",
     "STATUS_SEPARATOR",
     "ScriptSource",
     "TEXT_REF_PREFIX",

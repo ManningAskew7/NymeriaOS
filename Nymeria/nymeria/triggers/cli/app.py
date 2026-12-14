@@ -17,6 +17,7 @@ from typing import Any, Literal, Optional, Protocol, TYPE_CHECKING
 from .capabilities import (
     TerminalCapabilities,
     detect_terminal_capabilities,
+    replace_unencodable_output,
     resolve_atomic_repaint_support,
 )
 from .command_routing import (
@@ -33,6 +34,7 @@ from .rendering.command_output import RichConsoleCommandOutputSink
 from .events import (
     PROMPT_QUEUE_PROMOTED,
     DoneEvent,
+    ErrorEvent,
     PromptQueueEvent,
     normalize_stream_event,
 )
@@ -355,6 +357,8 @@ class CLIApp:
         """Run the prompt_toolkit REPL with reducer-backed rich/plain rendering."""
         from .transport.api import APITransportStartupError
 
+        # A transcript prints whatever a model, a tool or a paste produced.
+        replace_unencodable_output(sys.stdout, sys.stderr)
         self._active_capabilities = capabilities
         # FIRST, before any startup I/O: the probe reads the terminal's reply
         # off stdin, and everything typed before that reply lands is consumed
@@ -1642,10 +1646,15 @@ class CLIApp:
 
         if not beside_running_turn:
             runtime.note_turn_started()
+        opened: int | None = None
         try:
             def start_visible_turn() -> None:
+                nonlocal opened
                 if not isinstance(renderer, PlainRenderer):
                     self.state.console.print()
+                # From here the transcript holds this turn, even when
+                # echoing the message is what fails.
+                opened = runtime.note_turn_opened()
                 renderer.start_turn(
                     message,
                     thread_id=self.state.thread_id,
@@ -1665,10 +1674,16 @@ class CLIApp:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - keep the interactive prompt alive.
-            runtime.set_status_notice(
-                f"Stream failed: {exc or exc.__class__.__name__}",
-                level="error",
-            )
+            failure = f"Stream failed: {exc or exc.__class__.__name__}"
+            runtime.set_status_notice(failure, level="error")
+            if opened is not None:
+                # This stream is gone, so nothing it carried can end the
+                # turn it opened. Left open, that turn keeps reading as in
+                # progress for as long as the terminal runs.
+                await runtime.end_open_turn(
+                    ErrorEvent(content=failure, code="stream_failed"),
+                    opened=opened,
+                )
             return False
         finally:
             if isinstance(renderer, RichReplRenderer):
