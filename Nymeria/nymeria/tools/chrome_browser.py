@@ -2678,6 +2678,185 @@ async def chrome_navigate(
     )
 
 
+# The most neighbouring lines `chrome_read_page(context=N)` keeps around a hit.
+_GREP_MAX_CONTEXT = 10
+# Bounds on the filter itself. It runs on the event loop every turn shares,
+# and each alternative is one substring scan per tree line: 2000 of them on
+# a 6000-line tree measured 1.6 s (#622 review). Both are refused before the
+# browser is touched.
+_GREP_MAX_TERMS = 20
+_GREP_MAX_CHARS = 400
+# A quoted name or value on a tree line: the extension escapes `\` and `"`
+# inside it, so the only bare `"` on a line are the ones that open and close.
+_QUOTE_OR_ESCAPE = re.compile(r'\\.|"')
+# The extension writes a node's ref LAST on its line, outside the quotes. A
+# ref-shaped run anywhere else is page text inside a name.
+_REF_AT_END = re.compile(r"\[ref=(@e\d+)\]\Z")
+_DOCUMENT_LINE = re.compile(r"\s*- (?:RootWebArea|WebArea)\b")
+
+
+class _Filtered(NamedTuple):
+    """A page tree cut down to the lines a `grep` asked for (#622)."""
+
+    text: str
+    total: int
+    matched: int
+    shown: int
+
+
+def _tree_entries(tree: str) -> list[str]:
+    """The tree's NODES, one string each, in order.
+
+    One node is one line, and indentation is the only structure the tree
+    carries, so everything that reads structure out of it (the grep filter's
+    ancestors, the word search's "this line is a control") has to know which
+    lines are nodes. From extension 0.36 that is every line: a line break
+    inside a name is escaped. Before it, a multi-line textarea value or a
+    hostile label continued onto lines of its own, at whatever indentation
+    the page chose, and such a line could spell a frame header or a button
+    with a ref (#622 review, reproduced). Quotes settle it without trusting
+    the indentation: inside a node's quoted name every quote and backslash
+    is escaped, so a line that leaves a quote open is continued by the lines after it until
+    one closes it, and those lines belong to the node, never to the tree.
+
+    Splits on the newline character alone, as the extension joins and `_cap` counts:
+    ``str.splitlines`` also breaks on U+2028 and friends, which a name may
+    carry raw. A tree whose quotes never balance (an old extension rendering
+    a frame URL with a bare quote in it) is returned line by line: wrong
+    about one node is better than folding the rest of the page into it.
+    """
+    lines = tree.split("\n")
+    entries: list[str] = []
+    open_quote = False
+    for line in lines:
+        if open_quote and entries:
+            entries[-1] = f"{entries[-1]}\n{line}"
+        else:
+            entries.append(line)
+        if '"' in line and sum(1 for token in _QUOTE_OR_ESCAPE.findall(line) if token == '"') % 2:
+            open_quote = not open_quote
+    return lines if open_quote else entries
+
+
+def _grep_terms(grep: str) -> list[str]:
+    """The alternatives of a `grep` argument: plain text, split on ``|``.
+
+    Deliberately NOT a regular expression. The lines being matched are page
+    content, and a pattern the agent was talked into typing would run against
+    them on the one event loop every turn shares; plain substrings cannot
+    backtrack. It is also what the home-made greps this replaces were doing.
+    """
+    terms = (part.strip().casefold() for part in grep.split("|"))
+    return list(dict.fromkeys(term for term in terms if term))
+
+
+def _filter_tree(tree: str, terms: list[str], context: int) -> _Filtered:
+    """Keep the lines matching any term, with what makes them readable.
+
+    A hit alone is a line out of nowhere: its indentation meant "inside that
+    list, inside that frame", and a ref inside a frame is only usable when
+    you know which frame. So every kept line keeps its ANCESTORS (the lines
+    above it with less indentation, which includes a frame's ``- iframe``
+    header and its own root), plus ``context`` neighbours either side. Each
+    run of dropped lines becomes one counted marker at the indentation of the
+    first line it replaces, so the shape of what is missing stays visible.
+
+    Works on `_tree_entries`, so a name that runs over several lines is
+    matched, kept, dropped and counted as the one node it is, and cannot
+    pose as an ancestor. Kept text is verbatim: nothing here rewrites page
+    text, and the result is fenced by the caller exactly as the whole tree
+    would be.
+    """
+    lines = _tree_entries(tree)
+    depth = [len(line) - len(line.lstrip(" ")) for line in lines]
+    # One pass for every line's parent, so collecting ancestors is a pointer
+    # walk rather than a rescan per hit (a 300k tree has thousands of both).
+    parent: list[int] = [-1] * len(lines)
+    stack: list[int] = []
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        while stack and depth[stack[-1]] >= depth[index]:
+            stack.pop()
+        parent[index] = stack[-1] if stack else -1
+        stack.append(index)
+    hits: list[int] = []
+    for index, line in enumerate(lines):
+        folded = line.casefold()
+        if any(term in folded for term in terms):
+            hits.append(index)
+    keep: set[int] = set()
+    for index in hits:
+        keep.update(range(max(0, index - context), min(len(lines), index + context + 1)))
+    for index in sorted(keep):
+        above = parent[index]
+        while above >= 0 and above not in keep:
+            keep.add(above)
+            above = parent[above]
+    out: list[str] = []
+    previous = -1
+    for index in [*sorted(keep), len(lines)]:
+        gap = index - previous - 1
+        if gap > 0 and keep:
+            first = previous + 1
+            noun = "line" if gap == 1 else "lines"
+            out.append(f"{' ' * depth[first]}... ({gap} {noun} not shown)")
+        if index < len(lines):
+            out.append(lines[index])
+        previous = index
+    return _Filtered("\n".join(out), len(lines), len(hits), len(keep))
+
+
+def _filter_note(
+    result: _Filtered,
+    context: int,
+    *,
+    scoped: bool = False,
+    capped: bool = False,
+    loading: bool = False,
+) -> str:
+    """Our account of a filtered read, for outside the fence. Integers only."""
+    region = "the region you scoped to" if scoped else "the whole page"
+    if not result.matched:
+        # A tree caught mid-load is the first thing a miss can mean, and the
+        # header that normally says so is not built on this path.
+        first = (
+            "this read was captured while the page was still loading, so the content "
+            "may not have arrived yet (re-read in a moment); "
+            if loading
+            else ""
+        )
+        widen = " or read unscoped, since the scope may not hold it" if scoped else ""
+        return (
+            f"[Filtered by grep: no line of the {result.total} read matched, so nothing "
+            "is shown. Matching is plain text, any case, one tree line at a time, with "
+            f'alternatives separated by "|". Usual reasons for a miss: {first}the page '
+            "words it differently, or splits the phrase across several elements, so "
+            "try one distinctive word or read without grep once to see how it is "
+            "worded; or the content is not in what this read covered (hidden, or "
+            f"behind an open dialog: any note below says so){widen}.]"
+        )
+    around = (
+        f", their ancestors in the tree and {context} line(s) either side of each"
+        if context
+        else " and their ancestors in the tree"
+    )
+    cut = (
+        " Even filtered, that was longer than the cap, so only the first part is "
+        "shown (see the truncation note): narrow grep or lower context rather than "
+        "raising the cap."
+        if capped
+        else ""
+    )
+    return (
+        f"[Filtered by grep: {result.matched} of {result.total} lines matched; "
+        f"{result.shown} lines kept (the matches{around}).{cut} A line reading "
+        '"... (N lines not shown)" marks where the rest was left out. The refs shown '
+        "are live and usable as they are. Everything else about this read (the count "
+        f"above, the notes below) describes {region}, not the filtered view.]"
+    )
+
+
 @tool
 async def chrome_read_page(
     tab_id: int,
@@ -2685,6 +2864,8 @@ async def chrome_read_page(
     ref: Optional[str] = None,
     selector: Optional[str] = None,
     max_chars: int = MAX_PAGE_CHARS,
+    grep: Optional[str] = None,
+    context: int = 0,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """Read a Chrome tab's accessibility tree: the map you act on.
@@ -2747,6 +2928,32 @@ async def chrome_read_page(
         renders both).
     max_chars: model-facing cap. Oversized trees are truncated with a pointer
         to the full copy on disk.
+    grep: show only the lines containing this text, instead of the whole
+        tree. Plain text, any case, not a pattern; separate alternatives with
+        "|" ("Save|Cancel", at most 20 of them, 400 characters in all). It
+        matches the whole line, so a role ("button"), a state marker
+        ("[checked]") or a ref ("@e41]", with the bracket, or @e410 matches
+        too) works as well as a name. Displayed text is searched too: the
+        default detail already carries headings, paragraphs and text beside
+        the controls. Each match keeps the lines ABOVE it in the tree (its
+        list, its form, the "- iframe" header and root of the frame it lives
+        in), so you still know where it is, and every stretch left out
+        becomes one "... (N lines not shown)" line. This is the way to look
+        something up on a big page: the answer is a few lines instead of
+        tens of thousands of characters, and nothing has to be saved to a
+        file and searched in a second call. One line is one element, so a
+        phrase the page splits across elements does not match as a whole:
+        search for one distinctive word. Containers such as a table, its
+        rows and cells, or a dialog are only in the tree at detail="full",
+        so pass that with grep when you need to know WHICH row or dialog a
+        match sits in: the filter is what makes that detail level
+        affordable. A filtered read mints and keeps refs exactly like an
+        unfiltered one. Scope (ref, selector) is applied first, then the
+        filter.
+    context: with grep, also keep this many lines before and after each
+        match (0 to 10, default 0; ignored without grep). An element's own
+        text and the controls beside it FOLLOW it in the tree, so a small
+        context is how a match on one cell brings the rest of its row along.
 
     Iframes are included, not blind spots: cross-origin and same-origin
     frames alike each render as their own ``- iframe "<url>"`` section with
@@ -2754,7 +2961,13 @@ async def chrome_read_page(
     [Frames: ...] note counts what was covered and how much of it was nested
     (a frame-farm page reads the first 8 per document and says how many were
     skipped). A scoped read stays in its scope, so an iframe element's own
-    subtree is empty there; read the full page for the frame's section.
+    subtree is empty there; read the full page for the frame's section. To
+    read ONE frame, scope by the ref on that frame's own RootWebArea line
+    (the first line under its "- iframe" header), not by the iframe element:
+    that reads the frame's whole document, a cross-origin one included
+    (frames nested inside it are left out: each has a root ref of its own),
+    and the ref lasts as long as any other, until the frame or the page
+    around it navigates.
 
     Two honesty notes can follow the tree, both read through the browser's
     isolated inspection context, so a page cannot suppress them or write
@@ -2815,6 +3028,23 @@ async def chrome_read_page(
             "[Error]: A read can be scoped by CSS only. Pass selector=\"...\" "
             "(xpath= targets an ACT, not a read scope)."
         )
+    terms: list[str] = []
+    if grep is not None:
+        terms = _grep_terms(grep)
+        if not terms:
+            return (
+                "[Error]: grep carries no text to match. Pass the words to look for "
+                '(alternatives separated by "|"), or leave grep out to read the whole tree.'
+            )
+        if len(grep) > _GREP_MAX_CHARS or len(terms) > _GREP_MAX_TERMS:
+            return (
+                f"[Error]: grep takes at most {_GREP_MAX_TERMS} alternatives and "
+                f"{_GREP_MAX_CHARS} characters (got {len(terms)} and {len(grep)}). It is "
+                "a lookup, not a query language: pass the few words that would be on the "
+                "line you want."
+            )
+    keep_around = max(0, min(context, _GREP_MAX_CONTEXT))
+    scoped = bool(scope_selector or scope_ref)
     args: dict[str, Any] = {"tab_id": tab_id, "detail": detail}
     if scope_ref:
         args["scope_ref"] = scope_ref
@@ -2838,10 +3068,23 @@ async def chrome_read_page(
         # Same rule as the text read's empty branch: an empty answer is exactly
         # when the status explains itself, so the notes come with it.
         empty = "[Note]: The page has no readable accessibility tree yet. It may still be loading."
-        notes = _read_honesty_lines(data, scoped=bool(scope_selector or scope_ref))
+        notes = _read_honesty_lines(data, scoped=scoped)
         return f"{empty}\n{notes}" if notes else empty
+    # #622: the filter runs on the whole tree the extension sent, BEFORE the
+    # cap, so a 300k page answers in a few lines and nothing is spilled.
+    filtered = _filter_tree(tree, terms, keep_around) if terms else None
+    if filtered is not None and not filtered.matched:
+        # Nothing to fence: no page text is shown. The read's own notes still
+        # ride, because they are often WHY (an error page, a modal), and the
+        # loading fact is said here since no header is built to carry it.
+        notes = _read_honesty_lines(data, scoped=scoped)
+        miss = _filter_note(
+            filtered, keep_around, scoped=scoped, loading=bool(_loading_sentence(data))
+        )
+        return f"{miss}\n{notes}" if notes else miss
+    shown = filtered.text if filtered is not None else tree
     capped, note = _cap(
-        tree,
+        shown,
         thread_id=get_thread_id(config),
         prefix="chrome-read-page",
         max_chars=max_chars,
@@ -2854,12 +3097,27 @@ async def chrome_read_page(
     # extension, which cannot tell the two apart.
     control = _control_refs(data)
     counted = control if control is not None else (_int_field(data, "ref_count") or 0)
-    header = f"{counted} actionable elements, detail={data.get('detail', detail)}"
+    whole = ""
+    if filtered is not None:
+        whole = " in the whole region you scoped to" if scoped else " on the whole page"
+    header = f"{counted} actionable elements{whole}, detail={data.get('detail', detail)}"
     if _loading_sentence(data):
         header += f" ({_loading_sentence(data)})"
-    honesty = _read_honesty_lines(data, capped=bool(note), scoped=bool(scope_selector or scope_ref))
-    honesty = "\n".join(line for line in (honesty, _state_markers_sentence(data)) if line)
-    return f"{header}\n{_fence(capped, url=url)}{_outside_fence(tree, note=note, extra=honesty)}"
+    honesty = _read_honesty_lines(data, capped=bool(note), scoped=scoped)
+    honesty = "\n".join(
+        line
+        for line in (
+            _filter_note(filtered, keep_around, scoped=scoped, capped=bool(note))
+            if filtered is not None
+            else "",
+            honesty,
+            _state_markers_sentence(data),
+        )
+        if line
+    )
+    # The heads-up scans what is SHOWN: a line the filter left out never
+    # reaches the model, so it has nothing to warn about.
+    return f"{header}\n{_fence(capped, url=url)}{_outside_fence(shown, note=note, extra=honesty)}"
 
 
 @tool
@@ -2998,6 +3256,132 @@ _FIND_SYSTEM = (
 )
 
 
+# Words that say nothing about WHICH control is meant. Kept short on purpose:
+# role words ("button", "link") are signal here, since a tree line starts
+# with the role.
+_FIND_FILLER = frozenset(
+    "a an and at by for from in is it my of on or that the this to with".split()
+)
+# A query is a description of ONE control. Past this many distinct words the
+# extra ones are noise, and each is a substring scan per line on the event
+# loop (#622 review).
+_FIND_MAX_WORDS = 16
+_FIND_LIST_LIMIT = 20
+
+
+def _lexical_matches(tree: str, query: str) -> tuple[list[str], int]:
+    """Controls whose line carries the query's words, best first (#622).
+
+    The no-background-model route for chrome_find: no meaning, only words.
+    A line scores one per distinct query word it contains (role, name and
+    state markers alike; the ref tag itself is not matched). Lines carrying
+    half or fewer of the best line's words are dropped, so one shared word
+    ("button") does not drag every button in behind a three-word match.
+    Ties keep page order. Only a node whose line ENDS in a ref is a
+    candidate, which is where the extension writes one: a ref-shaped run
+    inside a quoted name is page text, and listing that heading as a control
+    would put a forged ref under our own label. Document roots carry a ref
+    too and are left out, since they scroll rather than click (#208).
+
+    Returns the best lines (at most `_FIND_LIST_LIMIT`) and how many
+    qualified, so the caller can say when the list is a prefix.
+    """
+    words = [
+        word
+        for word in dict.fromkeys(re.findall(r"[^\W_]+", query.casefold()))
+        if len(word) > 1 and word not in _FIND_FILLER
+    ][:_FIND_MAX_WORDS]
+    if not words:
+        return [], 0
+    scored: list[tuple[int, int, str]] = []
+    for index, entry in enumerate(_tree_entries(tree)):
+        line = entry.strip()
+        tag = _REF_AT_END.search(line)
+        if tag is None or _DOCUMENT_LINE.match(line):
+            continue
+        haystack = line[: tag.start()].casefold()
+        score = sum(1 for word in words if word in haystack)
+        if score:
+            scored.append((score, index, line))
+    if not scored:
+        return [], 0
+    best = max(score for score, _, _ in scored)
+    kept = [entry for entry in scored if entry[0] * 2 > best]
+    kept.sort(key=lambda entry: (-entry[0], entry[1]))
+    return [line for _, _, line in kept[:_FIND_LIST_LIMIT]], len(kept)
+
+
+def _lexical_find_result(
+    tree: str, query: str, data: dict[str, Any], *, model_failed: bool = False
+) -> str:
+    """chrome_find's answer when no background model can do the matching (#622).
+
+    Before this the tool was a dead end without one ("[Error]: chrome_find
+    needs a background model"), on exactly the installs where reading a
+    large page to find one button costs the most. The matched lines are page
+    text, so they are fenced; the label, the limits of word matching and the
+    way to get meaning-based matching are ours and sit outside it.
+    `model_failed` is the other way to get here: a model is set but its call
+    failed, and a word match now beats an error the caller cannot act on.
+    """
+    from ..core.background_llm import BACKGROUND_SET_HOW
+
+    notes = [n for n in (_http_status_sentence(data), _view_state_sentence(data)) if n]
+    loading = _loading_sentence(data)
+    if model_failed:
+        why = "the background model's call failed"
+        how = "Calling chrome_find again retries the model."
+    else:
+        why = "no background model is set"
+        how = f"The user can set a background model with {BACKGROUND_SET_HOW} for matching by meaning."
+    matches, qualified = _lexical_matches(tree, query)
+    if not matches:
+        if loading:
+            notes.append(f"[Note]: {loading.capitalize()}.")
+        suffix = ("\n" + "\n".join(notes)) if notes else ""
+        if _control_refs(data) == 0 and not loading:
+            return (
+                "[Note]: No control on this page to match: it has no clickable or "
+                "typable elements, only static content, which this search cannot "
+                "cite. Read it with chrome_read_page; act near the text by css= "
+                'selector or coordinate, and scroll it with a document\'s "@e" ref.'
+                f"{suffix}"
+            )
+        return (
+            "[Note]: No control on this page carries the words of that query in its "
+            f"role, name or state. This search matched words, not meaning ({why}): a "
+            "control named differently from how you described it is missed, a query "
+            "made only of filler words matches nothing, and text that is merely "
+            "displayed is never listed here. Try the words you expect on the control "
+            "itself, or look with chrome_read_page(grep=...), which searches "
+            "displayed text as well. A thing that LOOKS clickable but has no ref in a "
+            "page read is usually a click-handler div with no accessibility role: act "
+            f"on it by css= selector or by coordinate from a screenshot. {how}{suffix}"
+        )
+    if loading:
+        notes.append(f"[Note]: {loading.capitalize()}; these refs may be incomplete or short-lived.")
+    suffix = ("\n" + "\n".join(notes)) if notes else ""
+    listed_count = (
+        f"the first {len(matches)} of {qualified} controls"
+        if qualified > len(matches)
+        else f"these {len(matches)} control(s)"
+    )
+    more = (
+        " The list is cut short: narrow the query, or use chrome_read_page(grep=...) "
+        "to see them all."
+        if qualified > len(matches)
+        else ""
+    )
+    label = (
+        f"[Lexical match: {why}, so {listed_count} "
+        "were matched on the WORDS of your query (role, name, state), most words first, "
+        f"not on meaning.{more} A control worded differently is not listed, so an absence "
+        f"here is weak evidence: check with chrome_read_page(grep=...) before concluding. {how}]"
+    )
+    listed = "\n".join(matches)
+    return f"{_fence(listed, url=str(data.get('url') or ''))}{_outside_fence(listed, extra=label)}{suffix}"
+
+
 @tool
 async def chrome_find(
     tab_id: int,
@@ -3033,20 +3417,19 @@ async def chrome_find(
     whole large page when you already know what you want to interact with.
 
     The matching is done by the user's background model. When the user has not
-    set one, this returns an [Error] before touching the tab: use
-    chrome_read_page and pick the ``[ref=@eN]`` yourself.
+    set one, or its call fails, the search still runs, by WORDS instead of
+    meaning: the answer is labelled "[Lexical match: ...]" and lists the
+    controls whose role, name or state carries the words of your query, the
+    ones carrying most of them first (at most 20, and it says when more
+    qualified). So phrase the query with words you expect ON the control
+    ("save button", not "the way to keep my changes"), and on a miss look
+    with chrome_read_page(grep=...) or read the page.
     """
     if not query.strip():
         return "[Error]: query is required (describe the element you want)."
     from .llm_extract import extraction_available
 
-    if not extraction_available():
-        from ..core.background_llm import background_unset_error
-
-        return background_unset_error(
-            "chrome_find",
-            "Use chrome_read_page and pick the [ref=@eN] tag yourself.",
-        )
+    semantic = extraction_available()
     payload, error = await _run(
         command_type="snapshot", args={"tab_id": tab_id, "detail": "interactive"}, config=config
     )
@@ -3058,6 +3441,8 @@ async def chrome_find(
     tree = str(_data(payload).get("tree") or "")
     if not tree.strip():
         return "[Note]: No readable elements on that page yet. It may still be loading."
+    if not semantic:
+        return _lexical_find_result(tree, query, _data(payload))
 
     from .llm_extract import run_extraction
 
@@ -3067,12 +3452,21 @@ async def chrome_find(
         f"{_FIND_SYSTEM}\n\nFind the elements matching this description: {query}",
     )
     if matched.startswith("[Error]:"):
-        return matched
+        # The search can still answer by words, which beats an error the
+        # caller can do nothing with; the model's own error rides along.
+        said = matched[len("[Error]:") :].strip()
+        fallback = _lexical_find_result(tree, query, _data(payload), model_failed=True)
+        return f"{fallback}\n[Note]: the background model's call failed with: {said}"
 
     lines = [ln.strip() for ln in matched.splitlines() if ln.strip().startswith("@e")]
     # Keep only refs the tree actually contains: a hallucinated ref would fail
-    # confusingly at act time instead of here.
-    real = set(re.findall(r"\[ref=(@e\d+)\]", tree))
+    # confusingly at act time instead of here. A real ref ends its node's
+    # line; a ref-shaped run inside a quoted name is page text.
+    real = {
+        tag.group(1)
+        for tag in (_REF_AT_END.search(entry.rstrip()) for entry in _tree_entries(tree))
+        if tag is not None
+    }
     kept = [ln for ln in lines if ln.split("|")[0].strip() in real]
     loading = _loading_sentence(_data(payload))
     # A modal context explains BOTH outcomes: a no-match because the element
@@ -3339,6 +3733,12 @@ def _act_invisible_sentence(data: dict[str, Any]) -> str:
     lets it render out here.
     """
     if data.get("target_invisible") is not True:
+        return ""
+    # #621: a covered checkbox toggled by keyboard succeeded on a state
+    # read-back, and its usual shape IS an invisible input under styled UI.
+    # "Aim at the thing the user sees" would then send the agent from a
+    # verified result to a covering div that has no ref.
+    if data.get("keyboard_fallback") is True:
         return ""
     return (
         "[Invisible target: the element this act aimed at is not visible to the "
@@ -3895,10 +4295,28 @@ async def chrome_act(
     click anyway, because editors route a click on their visible surface to
     their real input themselves; the result then carries `clicked_through`
     naming the surface, verified by focus having landed in the target, or an
-    honest failure if it did not. Any other target is refused with the
-    blocker named and the exact coordinate included: dismiss a real overlay
-    and retry, or, when the blocker is the target's own widget (a styled
-    control), click that coordinate deliberately.
+    honest failure if it did not. A check or uncheck on a real checkbox or
+    radio input is toggled by KEYBOARD instead (the control is focused and
+    sent a real Space key press), because the usual cover there is the
+    checkbox's own styling drawn over it: the result then carries
+    "keyboard_fallback": true beside "intercepted_by", and it succeeded only
+    if the control's state really changed. "intercepted_by" names what was
+    in the way, and that may be a REAL overlay (a banner, a sticky header):
+    the box was then toggled behind it and the overlay is still up for
+    whatever you do next. When the attempt does not work the call fails with
+    "keyboard_tried" saying how it ended, and nothing is forced. Read
+    "input" on that failure before retrying: "trusted" means a Space key DID
+    reach the page ("unchanged": the control ignored it; "strayed": focus had
+    moved, so it may have hit something else; "unknown": the state could not
+    be read back), so re-read the page first, while "none" means nothing was
+    sent ("unfocusable": something in front holds focus; "budget": the call
+    ran out of time first, safe to retry). Any other target,
+    a custom checkbox that is not a real input included, is refused with the
+    blocker named and, where one can be worked out, the exact coordinate:
+    dismiss a real overlay and retry, or, when the blocker is the target's
+    own widget (a styled control), click that coordinate deliberately. (The
+    keyboard route needs extension 0.36 or later; an older one refuses a
+    covered check the same way it refuses a click.)
 
     Three more refusals come BEFORE anything is dispatched, each naming the
     state it found rather than letting it surface as a mystery. A target the

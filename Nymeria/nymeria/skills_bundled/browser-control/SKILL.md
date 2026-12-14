@@ -93,6 +93,10 @@ when a task starts and whenever a result surprises you. Then:
    - one element you can describe ("the add to cart button"): `chrome_find`
    - the layout, or the page after a change: `chrome_read_page`, scoped to
      the region you care about
+   - a known word or name on a big page (one user's row, one setting):
+     `chrome_read_page` with `grep`. A few lines come back, with the refs
+     to act on. Add `detail="full"` when you need to know which table row
+     or dialog a match sits in
    - a few facts out of a long page: `chrome_read_text` with an
      `extraction_prompt`
    - what it LOOKS like (canvas, charts, icons, custom widgets):
@@ -100,8 +104,11 @@ when a task starts and whenever a result surprises you. Then:
 
    `chrome_read_text` sees text only, so state drawn as icons or kept in
    attributes is missing from it without a gap: read that with
-   `chrome_read_page`. When `chrome_find` or an extraction reports that no
-   background model is set, read the page yourself instead.
+   `chrome_read_page`. When an extraction reports that no background model
+   is set, read the page yourself instead. `chrome_find` still answers
+   without one, by matching the WORDS of your query (its result says so):
+   name the control by the words on it, and confirm a miss with a `grep`
+   read.
 
    A `chrome_read_page` line carries the control's state after its name:
    `[checked]`, `[selected]`, `[expanded]` or `[collapsed]`, `[pressed]` or

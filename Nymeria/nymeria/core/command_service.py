@@ -6901,7 +6901,8 @@ class _CommandExecutor(
                 else [f"Background model: {exc}"]
             )
             off = (
-                "Background features are off: extraction_prompt, chrome_find, "
+                "Background features are off: extraction_prompt, chrome_find by "
+                "meaning (it matches words instead), "
                 "accurate Outlook PDF and image reading, LLM thread titles, workflow "
                 "LLM steps (nym.llm, nym.thread schema=), RAG blurbs and "
                 "rerank, and background sub-agents. Everything else works "
