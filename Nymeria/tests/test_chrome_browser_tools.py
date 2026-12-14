@@ -8589,3 +8589,229 @@ def test_the_navigate_docstring_says_a_same_document_move_does_not_wait_for_a_re
     assert "one older than 0.33 reports true there without having waited" in doc
     act = " ".join((chrome_act.description or "").split())
     assert "rendered text" in act
+
+
+# ---------- #620: a fixed pause, action="wait" with hold_ms ----------
+#
+# A bare wait is a settle: it returns at the first quiet moment. hold_ms holds
+# a set time (extension 0.35+). The backend passes it through, refuses the
+# shapes that cannot mean anything, counts it in a batch's time budget, and
+# says so when the browser's extension is too old to have paused at all.
+
+
+def _held(ms: int = 1500, **over) -> dict:
+    data = {"action": "wait", "url": "https://x.test/", "input": "none", "held_ms": ms}
+    data.update(over)
+    return _ok(data)
+
+
+def test_hold_ms_goes_on_the_wire_as_a_wait_argument() -> None:
+    capture: list = []
+    out = _invoke(
+        chrome_act, {"tab_id": 1, "action": "wait", "hold_ms": 1500}, _held(), capture=capture
+    )
+
+    assert capture[0]["type"] == "act"
+    assert capture[0]["args"]["hold_ms"] == 1500
+    assert capture[0]["args"]["action"] == "wait"
+    assert "extension does not support hold_ms" not in out
+
+
+@pytest.mark.parametrize(
+    "kwargs, phrase",
+    [
+        ({"action": "click", "ref": "@e1", "hold_ms": 500}, 'belongs to action="wait"'),
+        ({"action": "wait", "hold_ms": 500, "wait_for_text": "Done"}, "takes no condition"),
+        ({"action": "wait", "hold_ms": 500, "wait_for_ref": "@e2"}, "takes no condition"),
+        ({"action": "wait", "hold_ms": 500, "wait_for_url": "/done"}, "takes no condition"),
+        ({"action": "wait", "hold_ms": 500, "timeout_ms": 4000}, "not both"),
+        ({"action": "wait", "hold_ms": 60_000}, "at most 10000"),
+    ],
+)
+def test_a_pause_that_cannot_mean_anything_is_refused_before_dispatch(kwargs, phrase) -> None:
+    async def run():
+        return await chrome_act.coroutine(tab_id=1, config=_config(), **kwargs)
+
+    out = asyncio.run(run())
+
+    assert out.startswith("[Error]") and phrase in out
+    assert get_browser_command_coordinator().pending_count() == 0, "nothing was dispatched"
+
+
+def test_a_browser_too_old_to_pause_says_the_pause_did_not_happen() -> None:
+    """An extension before 0.35 ignores hold_ms and runs a bare settle: the
+    call returns in ~250ms looking like a success. Silence there is the
+    half-landed batch this exists to prevent."""
+    settled = _ok(
+        {
+            "action": "wait",
+            "url": "https://x.test/",
+            "input": "none",
+            "condition": "settle",
+            "found": True,
+            "waited_ms": 253,
+        }
+    )
+    out = _invoke(chrome_act, {"tab_id": 1, "action": "wait", "hold_ms": 3000}, settled)
+    after = out.rpartition("</untrusted_page_content>")[2]
+
+    assert "extension does not support hold_ms" in after
+    assert "did NOT pause" in after
+
+
+@pytest.mark.parametrize("forged", ["1500", True, None, -5, 0])
+def test_only_a_real_held_ms_number_counts_as_having_paused(forged) -> None:
+    out = _invoke(
+        chrome_act, {"tab_id": 1, "action": "wait", "hold_ms": 1500}, _held(held_ms=forged)
+    )
+
+    assert "extension does not support hold_ms" in out.rpartition("</untrusted_page_content>")[2]
+
+
+def test_a_failed_pause_is_not_blamed_on_an_old_extension() -> None:
+    """A dialog or the time budget interrupted it: the failure says why."""
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "wait", "hold_ms": 3000},
+        _fail("the pause was interrupted: a confirm dialog opened", {"action": "wait"}),
+    )
+
+    assert "extension does not support hold_ms" not in out
+
+
+def test_a_batch_budgets_for_a_pause_and_counts_it_as_declared_waiting() -> None:
+    from nymeria.tools.chrome_browser import _batch_action_seconds
+
+    plain = _batch_action_seconds({"type": "act", "args": {"action": "click"}})
+    paused = _batch_action_seconds({"type": "act", "args": {"action": "wait", "hold_ms": 8000}})
+
+    assert paused[0] == plain[0] + 9
+    assert paused[1] == 9
+    # Past the cap the extension holds 10s, so that is what is budgeted.
+    capped = _batch_action_seconds({"type": "act", "args": {"action": "wait", "hold_ms": 99_000}})
+    assert capped[1] == 11
+
+
+def test_a_batched_pause_on_an_old_extension_is_named_once() -> None:
+    settled = {"action": "wait", "condition": "settle", "found": True, "waited_ms": 250}
+    content, _ = _batch(
+        [
+            {"type": "act", "ok": True, "data": settled},
+            {"type": "act", "ok": True, "data": {"action": "click", "input_delivered": "yes"}},
+            {"type": "act", "ok": True, "data": settled},
+        ],
+        actions=[
+            {"type": "act", "args": {"action": "wait", "hold_ms": 2000}},
+            {"type": "act", "args": {"action": "click", "ref": "@e1"}},
+            {"type": "act", "args": {"action": "wait", "hold_ms": 2000}},
+        ],
+    )
+    after = content.rpartition("</untrusted_page_content>")[2]
+
+    assert after.count("extension does not support hold_ms") == 1
+    assert "steps 1 and 3" in after
+
+    held = {"action": "wait", "held_ms": 2000}
+    content, _ = _batch(
+        [{"type": "act", "ok": True, "data": held}],
+        actions=[{"type": "act", "args": {"action": "wait", "hold_ms": 2000}}],
+    )
+    assert "extension does not support hold_ms" not in content
+
+
+def test_a_pause_an_old_extension_ran_as_a_settle_that_FAILED_is_still_named() -> None:
+    """An older build runs an ordinary settle in the pause's place, and on a
+    page that never goes quiet that settle fails. The failure alone would
+    read as "the pause timed out"; the truth is it was never a pause."""
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "wait", "hold_ms": 3000},
+        _fail("wait timed out on settle", {"action": "wait", "condition": "settle", "found": False}),
+    )
+    after = out.rpartition("</untrusted_page_content>")[2]
+
+    assert "extension does not support hold_ms" in after
+    assert "did NOT pause" in after
+
+    content, _ = _batch(
+        [
+            {
+                "type": "act",
+                "ok": False,
+                "error": "wait timed out on settle",
+                "data": {"action": "wait", "condition": "settle", "found": False},
+            }
+        ],
+        actions=[{"type": "act", "args": {"action": "wait", "hold_ms": 3000}}],
+    )
+    assert "step 1 did NOT pause" in content.rpartition("</untrusted_page_content>")[2]
+
+
+@pytest.mark.parametrize(
+    ("step", "phrase"),
+    [
+        ({"action": "click", "ref": "@e1", "hold_ms": 500}, 'belongs to action="wait"'),
+        ({"action": "wait", "hold_ms": 500, "wait_for": {"text": "Done"}}, "takes no condition"),
+        ({"action": "wait", "hold_ms": 500, "timeout_ms": 4000}, "not both"),
+        ({"action": "wait", "hold_ms": 60000}, "at most 10000"),
+    ],
+)
+def test_a_batched_pause_is_held_to_the_single_calls_rules_before_anything_runs(
+    step: dict, phrase: str
+) -> None:
+    """The extension refuses the first two only when it reaches that step,
+    after the steps before it already ran, and caps or ignores the other two
+    in silence. Refused here instead, whole, with the step named."""
+
+    async def run() -> tuple[str, int]:
+        _connect()
+        content, _ = await chrome_batch.coroutine(
+            tab_id=1,
+            actions=[
+                {"type": "act", "args": {"action": "click", "ref": "@e9"}},
+                {"type": "act", "args": step},
+            ],
+            config=_config(),
+        )
+        return content, get_browser_command_coordinator().pending_count()
+
+    content, pending = asyncio.run(run())
+
+    assert content.startswith("[Error]: action 2:")
+    assert phrase in content
+    assert "No step of this batch ran" in content
+    assert pending == 0
+
+
+def test_a_batched_pause_that_failed_is_not_blamed_on_the_extension() -> None:
+    """A pause a dialog interrupted has no held_ms either, and says why itself."""
+    content, _ = _batch(
+        [
+            {"type": "act", "ok": True, "data": {"action": "wait", "held_ms": 2000}},
+            {"type": "act", "ok": False, "error": "interrupted", "data": {"action": "wait"}},
+        ],
+        actions=[
+            {"type": "act", "args": {"action": "wait", "hold_ms": 2000}},
+            {"type": "act", "args": {"action": "wait", "hold_ms": 2000}},
+        ],
+    )
+
+    assert "extension does not support hold_ms" not in content
+
+
+def test_the_act_and_batch_docstrings_teach_the_pause() -> None:
+    act = " ".join((chrome_act.description or "").split())
+    assert "hold_ms" in act and "at most 10000" in act
+    # What it is for, and what to prefer when there is an outcome to name.
+    assert "returns at the first quiet moment" in act
+    batch = " ".join((chrome_batch.description or "").split())
+    assert "hold_ms" in batch
+
+
+# ---------- #629: an undelivered act on an invisible target is not a broken tab ----------
+
+
+def test_the_act_docstring_separates_an_invisible_target_from_suppressed_input() -> None:
+    act = " ".join((chrome_act.description or "").split())
+    assert 'One exception: when the failed result also carries "target_invisible": true' in act
+    assert "hidden twin" in act

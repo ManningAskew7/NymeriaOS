@@ -7,7 +7,7 @@ Optional tools — enable per-thread via thread config.
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, InjectedToolArg, tool
@@ -414,6 +414,21 @@ def self_invoke_tool(
     except Exception as e:
         logger.error(f"self_invoke_tool failed: {e}", exc_info=True)
         return f"[Error]: Tool invocation failed: {str(e)}"
+
+
+def _self_invoke_serial_key(args: dict) -> Optional[str]:
+    """The key the tool under test would name (#704): a by-name call keeps
+    its target's place in a same-resource chain. Imported at call time,
+    because ``tools`` imports this module."""
+    from ..tools.tool_invoke import target_serial_key
+
+    return target_serial_key(args)
+
+
+self_invoke_tool.metadata = {
+    **(self_invoke_tool.metadata or {}),
+    "serial_key": _self_invoke_serial_key,
+}
 
 
 @tool

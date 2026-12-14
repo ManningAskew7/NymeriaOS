@@ -298,4 +298,33 @@ async def tool_invoke(
     )
 
 
+def target_serial_key(args: Dict[str, Any]) -> Optional[str]:
+    """The serial key the TARGET tool would name for a by-name call (#704).
+
+    The tool node orders same-step calls that drive one resource by a key the
+    tool derives from its arguments. It reads the call as the model emitted
+    it, so without this a target reached by name would lose the ordering: two
+    clicks on one browser tab sent as two ``tool_invoke`` calls would race
+    where the same two sent directly run in order. Shared by both by-name
+    transports, hence the two spellings (``tool_invoke`` says ``name`` and
+    ``arguments``, ``self_invoke_tool`` says ``tool_name`` and
+    ``arguments_json``). Static catalog only (no other tool names a key), and
+    any miss is simply "no key": the node treats a derivation that raises the
+    same way.
+    """
+    from . import CATALOG_TOOLS
+
+    name = args.get("name") or args.get("tool_name")
+    target = CATALOG_TOOLS.get(name.strip()) if isinstance(name, str) else None
+    derive = (getattr(target, "metadata", None) or {}).get("serial_key")
+    if not callable(derive):
+        return None
+    raw = args["arguments"] if "arguments" in args else args.get("arguments_json")
+    inner, _ = _normalize_arguments(raw)
+    key = derive(inner) if inner is not None else None
+    return key if isinstance(key, str) else None
+
+
+tool_invoke.metadata = {**(tool_invoke.metadata or {}), "serial_key": target_serial_key}
+
 TOOL_INVOKE_TOOLS = [tool_invoke]

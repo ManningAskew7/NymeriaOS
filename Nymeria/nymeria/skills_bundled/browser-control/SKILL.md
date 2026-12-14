@@ -112,7 +112,17 @@ when a task starts and whenever a result surprises you. Then:
    extension marks no state.
 4. Act with `chrome_act` on a ref from step 3, and name the outcome you
    expect in the same call (its wait arguments), so acting and confirming are
-   one call.
+   one call. When the outcome has no name (a button that hides for a second
+   while rows load), pause instead: `action="wait"` with `hold_ms`, a fixed
+   pause of up to ten seconds. A wait with neither a condition nor `hold_ms`
+   returns at the first quiet moment, which is almost at once.
+
+   Several `chrome_act` calls for one tab sent in the same step run in the
+   order you list them, so independent clicks can go out together (tick
+   three boxes). A later one still runs when an earlier one failed, so a
+   pair where the second depends on the first (open a menu, click an item)
+   belongs in a `chrome_batch`, which stops at a failure, or in two steps.
+   Calls for different tabs still overlap.
 5. Verify. The result is a verification payload, not an acknowledgement: did
    the input arrive, did the page react, did a request fail, did the tab
    navigate. Read it before the next step. When it leaves the outcome in
@@ -133,6 +143,7 @@ trip: the last screenshot step of a batch is attached like a
 A step that navigates stops the batch before a later screenshot runs, so
 after a submit or a link click, set `continue_on_url_change` or take the
 picture in the next call.
+A `wait` step with `hold_ms` is the pause between two batched steps.
 
 ## Limits
 

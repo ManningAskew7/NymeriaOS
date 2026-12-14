@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, List, Literal, Optional, cast
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, cast
 from langchain_core.callbacks.manager import (
     adispatch_custom_event,
     dispatch_custom_event,
@@ -4005,6 +4005,60 @@ def call_kill_timeout(metadata: Any, args: Any, default: float) -> float:
     return max(float(default), declared) if declared is not None else float(default)
 
 
+def call_serial_key(metadata: Any, args: Any) -> Optional[str]:
+    """The resource ONE call acts on, or None when it names none (#704).
+
+    A tool whose ``metadata["serial_key"]`` is a callable is asked which
+    resource this call's arguments address (a browser tab, say). Calls in one
+    model step that answer the same key run one after another, in the order
+    the model listed them; calls with no key, or different keys, stay
+    concurrent. The key is the resolver's own string, in one namespace, so
+    two tools that act on the same thing return the same key on purpose.
+
+    Why it exists: a model sends independent calls in parallel by default,
+    and "click A, click B" on one tab looks independent. Dispatched together,
+    the two press/release pairs overlapped, Chrome synthesised ONE click on
+    the buttons' common ancestor, and both calls reported success.
+
+    What a chain is NOT: stop-on-error (a later call runs after an earlier
+    one failed), or a guarantee against overlap with a call that was KILLED
+    at its timeout (the node stops waiting for it and lets the next one go
+    while the killed call may still be finishing). It does honour the
+    cooperative stop and an interrupt: a call still waiting its turn then is
+    cancelled, never started.
+
+    Never raises: a resolver that fails or answers anything but a non-empty
+    string means "no key", which is the old concurrent behaviour.
+    """
+    derive = metadata.get("serial_key") if isinstance(metadata, dict) else None
+    if not callable(derive):
+        return None
+    try:
+        key = derive(args if isinstance(args, dict) else {})
+    except Exception as exc:  # noqa: BLE001 - a bad resolver is "no key"
+        logger.debug("serial_key derivation failed: %s", exc)
+        return None
+    return key if isinstance(key, str) and key else None
+
+
+def serial_predecessors(keys: Sequence[Optional[str]]) -> List[Optional[int]]:
+    """For each call, the index of the previous call with the same serial key.
+
+    ``None`` for a call with no key or the first of its key: it waits for
+    nothing. A call only ever waits on a LOWER index, so the chains cannot
+    form a cycle.
+    """
+    last: Dict[str, int] = {}
+    prior: List[Optional[int]] = []
+    for index, key in enumerate(keys):
+        if key is None:
+            prior.append(None)
+            continue
+        prior.append(last.get(key))
+        last[key] = index
+    return prior
+
+
 def call_display_timeout(metadata: Any, args: Any, default: float) -> float:
     """The budget to SHOW for one call (a client renders elapsed/budget).
 
@@ -4901,11 +4955,62 @@ class SafeToolNode(ToolNode):
         timeouts = [self._call_timeout(call) for call in tool_calls]
         started_at: list = [None] * len(tool_calls)
         started_lock = threading.Lock()
+        # #704: calls that name the same resource run in listed order. Each
+        # waits for the one before it on that resource; everything else is
+        # concurrent as before. ``ready_at`` is when a waiting call's turn
+        # came, so the deadline loop below never judges it from batch start
+        # for time it spent waiting its turn.
+        prior = self._serial_predecessors(tool_calls)
+        successor: list = [None] * len(tool_calls)
+        for index, before in enumerate(prior):
+            if before is not None:
+                successor[before] = index
+        finished = [threading.Event() for _ in tool_calls]
+        ready_at: list = [None] * len(tool_calls)
+        # A call this loop gave up on BEFORE it started (killed at a deadline
+        # while still queued, or the batch left on an interrupt) must not
+        # start later: its result is already decided, and for a chained call
+        # a late start would run after the call that was meant to follow it.
+        dropped = [False] * len(tool_calls)
+        # Set the moment the batch is lost (a call raised an interrupt, or
+        # this loop is leaving): nothing that has not started may start.
+        abandoned = threading.Event()
+        # A chain is a small ordered batch, so it honours the cooperative
+        # stop the way the ordered loop does: a call still waiting its turn
+        # when the user stops the turn is cancelled, not started.
+        abort_event = self._abort_event_for(config)
+
+        def _release(index):
+            """This call is over (finished or killed): let the next one go."""
+            after = successor[index]
+            if after is not None:
+                with started_lock:
+                    if ready_at[after] is None:
+                        ready_at[after] = time.monotonic()
+            finished[index].set()
 
         def _timed(index, call, tool_runtime):
-            with started_lock:
-                started_at[index] = time.monotonic()
-            return self._run_one(call, input_type, tool_runtime)
+            before = prior[index]
+            try:
+                if before is not None:
+                    finished[before].wait()
+                stopped = (
+                    before is not None and abort_event is not None and abort_event.is_set()
+                )
+                with started_lock:
+                    if dropped[index] or stopped or abandoned.is_set():
+                        return self._cancelled_message(call)
+                    started_at[index] = time.monotonic()
+                return self._run_one(call, input_type, tool_runtime)
+            except BaseException:
+                # Only an interrupt gets here (a tool's own failure comes back
+                # as a result). Marked BEFORE the release below wakes the
+                # next call: the waiter runs ahead of the loop that would
+                # otherwise notice, so a flag set out there arrives too late.
+                abandoned.set()
+                raise
+            finally:
+                _release(index)
 
         futures = [
             executor.submit(_timed, index, call, tool_runtime)
@@ -4924,10 +5029,24 @@ class SafeToolNode(ToolNode):
                 # short one's overrun until it happened to finish.
                 with started_lock:
                     origins = {index: started_at[index] for index in pending}
-                deadlines = {
-                    index: (batch_start if origin is None else origin) + timeouts[index]
-                    for index, origin in origins.items()
-                }
+                    ready = {index: ready_at[index] for index in pending}
+                deadlines: dict = {}
+                # Ascending, because a waiting call's deadline is derived from
+                # the deadline of the call it waits on (always a lower index).
+                for index in sorted(pending):
+                    origin = origins[index]
+                    before = prior[index]
+                    if origin is not None:
+                        deadlines[index] = origin + timeouts[index]
+                    elif before is not None and before in deadlines:
+                        # Still waiting its turn: it cannot be due before the
+                        # call ahead of it is, plus its own allowance.
+                        deadlines[index] = deadlines[before] + timeouts[index]
+                    elif ready[index] is not None:
+                        # Its turn came; the worker has not stamped a start yet.
+                        deadlines[index] = ready[index] + timeouts[index]
+                    else:
+                        deadlines[index] = batch_start + timeouts[index]
                 index = min(pending, key=deadlines.__getitem__)
                 call, future = tool_calls[index], futures[index]
                 try:
@@ -4937,17 +5056,39 @@ class SafeToolNode(ToolNode):
                 except concurrent.futures.TimeoutError:
                     with started_lock:
                         latest = started_at[index]
-                    if latest is not None and latest != origins[index]:
+                        rearm = latest is not None and latest != origins[index]
+                        if latest is None:
+                            dropped[index] = True
+                    if rearm:
                         # It left the pool queue after the deadline was
                         # computed: re-arm from its own start.
                         continue
+                    if latest is None:
+                        # Still queued: take it off the pool so it never runs
+                        # after being reported as timed out.
+                        future.cancel()
                     self._notify_single_call_timeout(call, config)
                     results[index] = self._timeout_message(call, timeouts[index])
+                    # A killed call never reaches its own release (its worker
+                    # is still hung), so the chain is released here: the next
+                    # call on that resource runs rather than waiting forever.
+                    # The killed call may still be finishing in its thread, so
+                    # the two can overlap; the tool's own timeout copy says so.
+                    _release(index)
                 pending.discard(index)
                 # GraphBubbleUp re-raises from future.result() and is
                 # intentionally not caught: the interrupt propagates.
         finally:
-            # Never wait on a hung worker; it finishes on its own.
+            # Never wait on a hung worker; it finishes on its own. Anything
+            # that has not STARTED must not start now (its result is already
+            # decided or thrown away, so its side effect must not happen),
+            # then the waiters are woken so no worker stays parked on a chain
+            # whose head will never report.
+            abandoned.set()
+            for future in futures:
+                future.cancel()
+            for event in finished:
+                event.set()
             executor.shutdown(wait=False)
         outputs = [results[index] for index in range(len(tool_calls))]
         return self._combine_tool_outputs(outputs, input_type)
@@ -4959,13 +5100,59 @@ class SafeToolNode(ToolNode):
             self._build_tool_runtime(call, cfg, runtime, input)
             for call, cfg in zip(tool_calls, config_list, strict=False)
         ]
+        # #704: calls that name the same resource run in listed order (see
+        # ``call_serial_key``). Each waits for the one before it on that
+        # resource, then runs under its OWN per-call timeout, which therefore
+        # starts when its turn comes, not when the batch did. A call killed at
+        # its timeout still releases the next one (the ``finally``), so a hung
+        # call can never park the chain.
+        prior = self._serial_predecessors(tool_calls)
+        finished = [asyncio.Event() for _ in tool_calls]
+        # A chain is a small ordered batch, so a call still waiting its turn
+        # honours the cooperative stop exactly as the ordered loop does, and
+        # is not started once the batch has already failed (gather raises on
+        # the first exception WITHOUT cancelling the other calls, so a parked
+        # one would otherwise wake and act for a result nobody reads).
+        abort_event = self._abort_event_for(config)
+        abandoned = False
+
+        async def _in_turn(index, call, tool_runtime):
+            nonlocal abandoned
+            before = prior[index]
+            try:
+                if before is not None:
+                    await finished[before].wait()
+                    if abandoned or (abort_event is not None and abort_event.is_set()):
+                        return self._cancelled_message(call)
+                return await self._arun_one_with_timeout(call, input_type, tool_runtime, config)
+            except BaseException:
+                # Marked HERE, before the ``finally`` wakes the next call: the
+                # waiter resumes ahead of gather's own exception handling, so
+                # a flag set out there would arrive too late to stop it.
+                abandoned = True
+                raise
+            finally:
+                finished[index].set()
+
         outputs = await asyncio.gather(
             *(
-                self._arun_one_with_timeout(call, input_type, tool_runtime, config)
-                for call, tool_runtime in zip(tool_calls, tool_runtimes, strict=False)
+                _in_turn(index, call, tool_runtime)
+                for index, (call, tool_runtime) in enumerate(
+                    zip(tool_calls, tool_runtimes, strict=False)
+                )
             )
         )
         return self._combine_tool_outputs(list(outputs), input_type)
+
+    def _serial_predecessors(self, tool_calls) -> List[Optional[int]]:
+        """Per call, the index of the previous call on the same resource."""
+        keys: List[Optional[str]] = []
+        for call in tool_calls:
+            name = call.get("name") if isinstance(call, dict) else None
+            bound = self.tools_by_name.get(name) if isinstance(name, str) else None
+            args = call.get("args") if isinstance(call, dict) else None
+            keys.append(call_serial_key(getattr(bound, "metadata", None), args))
+        return serial_predecessors(keys)
 
     def _build_tool_runtime(self, call, cfg, runtime, input):
         """Construct the per-call ToolRuntime exactly as the parent does.

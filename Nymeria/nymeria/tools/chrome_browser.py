@@ -3144,6 +3144,126 @@ async def chrome_find(
 _ACT_WAIT_OVERHEAD_S = 15
 
 
+# The longest fixed pause one wait may hold (#620): act.ts MAX_HOLD_MS,
+# hand-copied like the other extension-side wait constants.
+_MAX_HOLD_MS = 10_000
+
+
+def _is_hold(value: Any) -> bool:
+    """Whether a ``hold_ms`` value asks for a pause (a positive number)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _hold_refusal(action: Any, hold_ms: Any, has_condition: bool, timeout_ms: Any) -> str:
+    """Why this pause cannot be sent, or "" when it can (#620).
+
+    One rule set for the single call and for a batch step, so a batched pause
+    is never held to a looser standard than the same pause sent alone. The
+    text is ours and echoes one number, nothing else.
+    """
+    if action != "wait":
+        return (
+            'hold_ms is a fixed pause and belongs to action="wait" only, not to an '
+            "action that does something. Nothing was sent. To pause after an action, "
+            'add a separate action="wait" call (or batch step) with hold_ms; to wait '
+            "for an outcome, give the action a wait condition instead."
+        )
+    if has_condition:
+        return (
+            "hold_ms is a fixed pause and takes no condition: a condition ends the "
+            "wait as soon as it holds, a pause never ends early. Nothing was sent. Pass "
+            "the condition with timeout_ms, or hold_ms alone."
+        )
+    if _is_hold(timeout_ms):
+        return (
+            "pass hold_ms (pause for exactly that long) or timeout_ms (give the page up "
+            "to that long to go quiet), not both. Nothing was sent."
+        )
+    if hold_ms > _MAX_HOLD_MS:
+        return (
+            f"hold_ms={int(hold_ms)} is too long: a pause is at most {_MAX_HOLD_MS} ms. "
+            "Nothing was sent. For longer, wait on a condition (wait_for_text or "
+            "wait_for_ref with timeout_ms), or pause again in a later call."
+        )
+    return ""
+
+
+def _hold_ignored(ok: Any, data: dict[str, Any]) -> bool:
+    """Whether a pause that was asked for was IGNORED by an older extension.
+
+    Two shapes prove it. A wait that succeeded with no ``held_ms``; and a wait
+    that reports ``condition: "settle"``, the ordinary wait an older build runs
+    in the pause's place, which can also FAIL (a page that never goes quiet).
+    A real pause carries no condition, so a pause that failed for its own
+    reasons (a dialog, the time budget) matches neither and explains itself.
+    Both are exact comparisons of extension-supplied values; nothing is echoed.
+    """
+    if _held(data):
+        return False
+    return ok is True or data.get("condition") == "settle"
+
+
+def _held(data: dict[str, Any]) -> bool:
+    """Whether a wait result proves it PAUSED: a real positive ``held_ms``.
+
+    Only an extension that implements the pause (0.35+) sends the key; an
+    older one ignores ``hold_ms`` and answers with a bare settle. The value
+    is extension-supplied, so it is type-checked rather than read for truth.
+    """
+    held = data.get("held_ms")
+    return isinstance(held, (int, float)) and not isinstance(held, bool) and held > 0
+
+
+def _hold_unsupported_sentence(ok: Any, data: dict[str, Any]) -> str:
+    """Say when a pause that was asked for did not happen (#620)."""
+    if not _hold_ignored(ok, data):
+        return ""
+    return (
+        "[Note]: this browser's extension does not support hold_ms (it needs 0.35 or "
+        "later), so the call did NOT pause for the time you asked: it ran as an "
+        "ordinary wait for the page to go quiet. Do not rely on the wait having "
+        "happened. Until the extension is updated (the user's step; chrome_health "
+        "names the build), wait on a condition instead."
+    )
+
+
+def _batch_hold_note(payload: dict[str, Any], actions: list[Any]) -> str:
+    """The same caution for pauses taken as BATCH steps, once per batch.
+
+    Step numbers are ours (positions in the list the agent sent); nothing
+    from the payload is echoed.
+    """
+    results = _data(payload).get("results")
+    if not isinstance(results, list):
+        return ""
+    missed: list[int] = []
+    for index, entry in enumerate(results, 1):
+        asked = actions[index - 1] if index - 1 < len(actions) else None
+        asked_args = asked.get("args") if isinstance(asked, dict) else None
+        if not isinstance(asked, dict) or asked.get("type") != "act":
+            continue
+        hold = asked_args.get("hold_ms") if isinstance(asked_args, dict) else None
+        if not _is_hold(hold) or not isinstance(entry, dict):
+            continue
+        step = entry.get("data")
+        if _hold_ignored(entry.get("ok"), step if isinstance(step, dict) else {}):
+            missed.append(index)
+    if not missed:
+        return ""
+    if len(missed) == 1:
+        where = f"step {missed[0]}"
+    else:
+        where = "steps " + ", ".join(str(n) for n in missed[:-1]) + f" and {missed[-1]}"
+    return (
+        f"[Note]: this browser's extension does not support hold_ms (it needs 0.35 or "
+        f"later), so {where} did NOT pause for the time you asked: a pause there ran "
+        "as an ordinary wait for the page to go quiet, and the steps after it ran "
+        "without the wait. Check the page before trusting what followed. Until the "
+        "extension is updated (the user's step; chrome_health names the build), wait "
+        "on a condition instead."
+    )
+
+
 def _act_wait_seconds(timeout_ms: float) -> int:
     return int(timeout_ms / 1000) + 1
 
@@ -3379,6 +3499,7 @@ async def chrome_act(
     wait_for_ref: Optional[str] = None,
     timeout_ms: Optional[int] = None,
     path: Optional[str] = None,
+    hold_ms: Optional[int] = None,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """Do one thing to a Chrome page: click, type, choose, scroll, drag, wait.
@@ -3554,6 +3675,17 @@ async def chrome_act(
         instead (no chooser opens, and the act FAILS saying so). Either
         way, aim the upload at the file input itself, which is usually
         hidden, so by ref="css=input[type=file]".
+    hold_ms: with action="wait" only, a FIXED pause: hold for exactly this
+        many milliseconds, at most 10000. A wait with no condition returns
+        at the first quiet moment (about a quarter of a second, however
+        large timeout_ms is), which is no use when a page is quiet WHILE it
+        works: a "Load more" button that hides for a second while rows
+        load. Prefer a condition whenever you can name the outcome
+        (wait_for_text, wait_for_ref): a pause is the tool for when there is
+        nothing to name. Takes no condition and no timeout_ms. A pause the
+        time budget cuts short FAILS rather than letting what follows run
+        early. Needs extension 0.35 or later: against an older one the
+        result says the pause did not happen.
 
     Input goes in as real browser-level events, which is what sites that ignore
     script-synthesized clicks (checkout and payment flows especially) require.
@@ -3579,6 +3711,14 @@ async def chrome_act(
     is to navigate the tab elsewhere, and to close it if input is still not
     delivered after that. Note the suppression can OUTLIVE the dialog that
     caused it, so seeing a clean page is not evidence the tab is healthy.
+    One exception: when the failed result also carries "target_invisible": true
+    check the target before the tab. It is often a hidden twin of a control
+    you can see (pages keep an invisible copy of a row or button beside the
+    visible one, and a page read lists both), so re-read and use the VISIBLE
+    element's ref, or click the visible control by coordinate from a
+    screenshot. Only if that is undelivered too is the tab itself dropping
+    input. (An extension from 0.34 on words its error this way; an older one
+    gives the suppressed-input text for both cases.)
     "unknown" is not a failure, it means the check could not be made, and
     "input_delivered_reason" names why; judge those by the rest of the payload.
 
@@ -3773,6 +3913,20 @@ async def chrome_act(
     every ref and selector target gets; only a bare coordinate, having no
     element to read, goes unchecked.
 
+    Several calls to ONE tab sent in the same step (this tool, or any other
+    chrome_* tool naming that tab) run one after another, in the order you
+    list them, not at once: two clicks dispatched together used to overlap
+    and land as a single click on the wrong element. The one exception is a
+    call that TIMED OUT: the next one starts while it may still be finishing
+    in the browser. Calls to different tabs
+    still run side by side. Each is still its own call, so a later one still
+    runs if an earlier one failed: when a step must not run unless the one
+    before it worked, put them in one chrome_batch (it stops at a failure) or
+    send it after you have read the first result. The ordering is applied
+    where your tool calls are dispatched (calls made through tool_invoke
+    included), so it does not reach calls a workflow makes: sequence those
+    yourself.
+
     Acting on something invisible is reported, not refused. A transparent
     element that still wins the hit test is usually the deliberate target
     (custom file pickers and checkboxes are built exactly that way), so the
@@ -3800,6 +3954,16 @@ async def chrome_act(
     wait_for = _wire_wait_for(wait_for_text, wait_for_url, wait_for_ref)
     if wait_for:
         args["wait_for"] = wait_for
+    # A fixed pause (#620). `hold_ms <= 0` reads as unset, like timeout_ms.
+    # Refused here, before dispatch, in the shapes that cannot mean anything:
+    # a pause quietly dropped from a click, or ended early by a condition,
+    # leaves the agent believing it waited.
+    holding = hold_ms is not None and _is_hold(hold_ms)
+    if hold_ms is not None and holding:
+        refusal = _hold_refusal(action, hold_ms, bool(wait_for), timeout_ms)
+        if refusal:
+            return f"[Error]: {refusal}"
+        args["hold_ms"] = int(hold_ms)
 
     if action == "upload":
         if not path:
@@ -3823,12 +3987,28 @@ async def chrome_act(
         if refusal:
             return refusal
         override = max(_TIMEOUTS["act"], int(timeout_ms / 1000) + 15)
-    return await _dispatch(
+    if not holding:
+        return await _dispatch(
+            command_type="act",
+            args=args,
+            config=config,
+            timeout_override=override,
+            notes=_act_honesty_lines,
+        )
+    # A pause needs the payload's own verdict, which a `notes` callback never
+    # sees (`_hold_ignored`).
+    payload, error = await _run(
+        command_type="act", args=args, config=config, timeout_override=override
+    )
+    if payload is None:
+        return error or "[Error]: The browser command failed."
+    data = _data(payload)
+    lines = [_act_honesty_lines(data), _hold_unsupported_sentence(payload.get("ok"), data)]
+    return _render_payload(
+        payload,
         command_type="act",
-        args=args,
         config=config,
-        timeout_override=override,
-        notes=_act_honesty_lines,
+        extra="\n".join(line for line in lines if line),
     )
 
 
@@ -4198,6 +4378,11 @@ def _batch_action_seconds(entry: dict) -> tuple[int, int]:
             wait_s = _act_wait_seconds(timeout)
         elif args.get("wait_for"):
             wait_s = _BATCH_DEFAULT_WAIT_S
+        # A fixed pause (#620) is time the agent asked for outright, so it
+        # counts both ways. Budgeted at what the extension will really hold.
+        hold = args.get("hold_ms")
+        if isinstance(hold, (int, float)) and _is_hold(hold):
+            wait_s += _act_wait_seconds(min(hold, _MAX_HOLD_MS))
         return 15 + wait_s, wait_s
     if ctype in ("navigate", "history"):
         return _BATCH_LOAD_WAIT_S, 0
@@ -4321,7 +4506,15 @@ async def chrome_batch(
         the batch, with the answer route named. A batched act may also carry
         action="upload" with a path: the file loads exactly like the
         single-call upload, and a path that cannot load (missing, denylisted,
-        over the size cap) refuses the whole batch up front.
+        over the size cap) refuses the whole batch up front. To PAUSE between
+        steps, add a step {"type": "act", "args": {"action": "wait",
+        "hold_ms": 1500}}: a fixed pause of at most 10000 ms, for a page that
+        is quiet while it works (a wait step with no condition and no hold_ms
+        returns at the first quiet moment, about a quarter of a second). It
+        takes no wait_for and no timeout_ms, and hold_ms belongs on a wait
+        step only: a batch that breaks either rule is refused before any step
+        runs. Prefer a condition on the step before it whenever the outcome
+        has a name.
 
     Use it for a known sequence, e.g. fill the name, street and city fields
     of an address form, then pick the country. On a remote connection this
@@ -4405,6 +4598,24 @@ async def chrome_batch(
     # The refusal ceiling is whatever actually caps the granted budget, so
     # lowering the batch entry can never silently admit unfittable batches.
     ceiling = min(_TIMEOUTS["batch"], _MAX_TIMEOUT_S)
+    # A pause step is held to the single call's rules (#620), before anything
+    # is sent: the extension refuses the first two mid-batch, after earlier
+    # steps already ran, and caps or ignores the other two without a word
+    # outside the fence.
+    for index, entry in enumerate(actions, 1):
+        step_args = entry.get("args") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or entry.get("type") != "act":
+            continue
+        if not isinstance(step_args, dict) or not _is_hold(step_args.get("hold_ms")):
+            continue
+        refusal = _hold_refusal(
+            step_args.get("action"),
+            step_args.get("hold_ms"),
+            bool(step_args.get("wait_for")),
+            step_args.get("timeout_ms"),
+        )
+        if refusal:
+            return f"[Error]: action {index}: {refusal} No step of this batch ran.", {}
     allowance_total = 0
     declared_total = 0
     declared_parts: list[str] = []
@@ -4450,7 +4661,15 @@ async def chrome_batch(
     # Before rendering: a screenshot step's bytes must leave the payload, or
     # they reach the model as base64 text (#626).
     shots, artifact = _save_batch_screenshots(payload, actions, config)
-    extra = "\n".join(line for line in (shots, _batch_state_markers_note(payload)) if line)
+    extra = "\n".join(
+        line
+        for line in (
+            shots,
+            _batch_state_markers_note(payload),
+            _batch_hold_note(payload, actions),
+        )
+        if line
+    )
     return _render_payload(payload, command_type="batch", config=config, extra=extra), artifact
 
 
@@ -5897,6 +6116,42 @@ __all__ = [
     "chrome_browsers",
     "start_login_handoff",
 ]
+
+
+def _tab_serial_key(args: dict[str, Any]) -> Optional[str]:
+    """Name the tab a call addresses, so same-tab calls in one model step run
+    in the order listed instead of at once (#704).
+
+    A tab is ONE stateful thing: two clicks dispatched together overlapped
+    their press and release pairs, Chrome synthesised a single click on the
+    buttons' common ancestor, and both calls reported success. The tool node
+    reads this through ``metadata["serial_key"]`` and chains the calls that
+    share a key; calls to different tabs, and tab-free calls (list, create),
+    stay concurrent. Every tab-addressed tool shares the key on purpose: a
+    click then a read of one tab is as order-sensitive as two clicks.
+
+    A numeric string or a whole float is the same tab as the number (models
+    do send "5" or 5.0 for an integer argument, and both validate as 5);
+    anything else names no tab. A batch step that names a tab of its own is
+    not read: the key is the call's own tab_id.
+    """
+    tab_id = args.get("tab_id")
+    if isinstance(tab_id, bool):
+        return None
+    if isinstance(tab_id, str) and tab_id.strip().isdigit():
+        tab_id = int(tab_id.strip())
+    elif isinstance(tab_id, float) and tab_id.is_integer():
+        # 5.0 validates as tab 5, so it is tab 5 here too.
+        tab_id = int(tab_id)
+    if not isinstance(tab_id, int):
+        return None
+    return f"chrome-tab:{tab_id}"
+
+
+for _chrome_tool in CHROME_BROWSER_TOOLS:
+    if "tab_id" in _chrome_tool.args:
+        # Merged, never replaced: a tool may already carry metadata.
+        _chrome_tool.metadata = {**(_chrome_tool.metadata or {}), "serial_key": _tab_serial_key}
 
 
 # Register this tool family for catalog auto-discovery (backlog #51).
