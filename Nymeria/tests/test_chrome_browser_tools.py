@@ -8806,7 +8806,10 @@ def test_the_act_docstring_says_a_covered_check_goes_by_keyboard() -> None:
     assert "nothing is forced" in act
     assert "extension 0.36 or later" in act
     # A failed attempt may have put a key into the page: the retry rule.
-    assert 'a Space key DID reach the page' in act
+    # A key that was SENT is not a key that arrived (#710): the old line
+    # said "DID reach the page", which an undelivered Space makes false.
+    assert 'a Space key was SENT' in act
+    assert '"input_delivered" beside it says whether the key arrived' in act
     # A success behind a real overlay leaves the overlay up.
     assert "the overlay is still up" in act
 
@@ -9689,3 +9692,391 @@ def test_the_find_docstring_says_what_happens_without_a_background_model() -> No
     doc = " ".join((chrome_find.description or "").split())
     assert "Lexical match" in doc
     assert "returns an [Error] before touching the tab" not in doc
+
+
+# ---------- #627: a download is reported as a download, not as a failed request ----------
+
+_EXPORT_DOWNLOAD = {
+    "url": _DSM_EXPORT,
+    "suggested_filename": "export.csv",
+    "state": "completed",
+    "received_bytes": 23,
+    "total_bytes": 23,
+}
+
+
+def _after_fence(out: str) -> str:
+    return out.rpartition("</untrusted_page_content>")[2]
+
+
+def test_an_act_that_started_a_download_says_so_outside_the_fence() -> None:
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"action": "click", "input": "trusted", "downloads": [_EXPORT_DOWNLOAD]}),
+    )
+    after = _after_fence(out)
+
+    assert "[Download: a download began while this call ran" in after
+    assert "It finished." in after
+    assert "Downloads folder of the machine the browser runs on" in after
+    assert "Do not repeat the call" in after
+    assert "left out of failed_requests" in after
+    # The filename and the URL are the page's words: inside the fence only.
+    assert "export.csv" not in after
+    assert "nas.example.com" not in after
+
+
+def test_an_act_with_no_download_gets_no_download_line() -> None:
+    for data in (
+        {"action": "click"},
+        {"action": "click", "downloads": []},
+        # Shapes the extension never sends must not be counted.
+        {"action": "click", "downloads": "export.csv"},
+        {"action": "click", "downloads": ["export.csv"]},
+        {"action": "click", "downloads": {"url": "x"}},
+        {"action": "click", "downloads": 3},
+        {"action": "click", "downloads": True},
+        # A total with no list beside it is not a download either.
+        {"action": "click", "downloads": [], "downloads_total": 4},
+    ):
+        out = _invoke(chrome_act, {"tab_id": 1, "action": "click", "ref": "@e1"}, _ok(data))
+        assert "[Download" not in out, data
+        assert not out.startswith("[Error]"), data
+
+
+def test_a_download_still_running_points_at_health_instead_of_claiming_it_finished() -> None:
+    running = {**_EXPORT_DOWNLOAD, "state": "in_progress", "received_bytes": 5}
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"action": "click", "downloads": [running]}),
+    )
+    after = _after_fence(out)
+
+    assert "It finished." not in after
+    assert "may still be running: chrome_health" in after
+
+
+def test_several_downloads_are_counted_and_only_all_finished_says_finished() -> None:
+    two = [_EXPORT_DOWNLOAD, {**_EXPORT_DOWNLOAD, "suggested_filename": "b.csv"}]
+    out = _invoke(
+        chrome_act, {"tab_id": 1, "action": "click", "ref": "@e1"}, _ok({"downloads": two})
+    )
+    assert "2 downloads began while this call ran" in _after_fence(out)
+    assert "All of them finished." in _after_fence(out)
+
+    mixed = [_EXPORT_DOWNLOAD, {**_EXPORT_DOWNLOAD, "state": "unknown"}]
+    out = _invoke(
+        chrome_act, {"tab_id": 1, "action": "click", "ref": "@e1"}, _ok({"downloads": mixed})
+    )
+    assert "All of them finished." not in _after_fence(out)
+    assert "may still be running" in _after_fence(out)
+
+
+def test_the_count_is_the_total_when_the_list_was_cut_at_its_cap() -> None:
+    five = [dict(_EXPORT_DOWNLOAD) for _ in range(5)]
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"downloads": five, "downloads_total": 7}),
+    )
+    after = _after_fence(out)
+    assert "7 downloads began" in after
+    # Five finished of seven is not "all of them".
+    assert "All of them finished." not in after
+
+    # A total that is not a true int larger than the list is ignored.
+    for bad in (True, "9", 2, 7.0):
+        out = _invoke(
+            chrome_act,
+            {"tab_id": 1, "action": "click", "ref": "@e1"},
+            _ok({"downloads": five, "downloads_total": bad}),
+        )
+        assert "5 downloads began" in _after_fence(out), bad
+
+
+def test_a_canceled_download_is_not_called_saved_or_running_and_may_be_retried() -> None:
+    """The browser canceled it, so nothing was saved: telling the agent the
+    file is in Downloads and not to retry reports an export that does not
+    exist and forbids the one thing that would get it."""
+    canceled = {**_EXPORT_DOWNLOAD, "state": "canceled", "received_bytes": 0}
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"action": "click", "input": "trusted", "downloads": [canceled]}),
+    )
+    after = _after_fence(out)
+
+    assert "The browser reports it canceled" in after
+    assert "nothing was saved" in after
+    assert "repeating the call is the way to try again" in after
+    assert "Do not repeat the call" not in after
+    assert "may still be running" not in after
+    assert "A finished file is in the Downloads folder" not in after
+    assert "It finished." not in after
+
+    # One canceled beside one finished: each is described, and the advice
+    # not to repeat still stands for the one that worked.
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"input": "trusted", "downloads": [canceled, dict(_EXPORT_DOWNLOAD)]}),
+    )
+    after = _after_fence(out)
+    assert "The browser reports 1 of them canceled" in after
+    assert "A finished file is in the Downloads folder" in after
+    assert "All of them finished." not in after
+    assert "may still be running" not in after
+
+
+def test_a_call_that_sent_nothing_is_not_told_not_to_repeat_itself() -> None:
+    """A download is joined to a call by time. On a refusal or a spent
+    budget (`input: "none"`) the call did nothing, so the download is some
+    earlier action's, and "do not repeat the call" would be advice about a
+    call that never ran."""
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _fail("covered", {"input": "none", "downloads": [dict(_EXPORT_DOWNLOAD)]}),
+    )
+    after = _after_fence(out)
+    assert "a download began while this call ran" in after
+    assert "Do not repeat the call" not in after
+
+    # `none` is compared whole: anything else keeps the advice.
+    for channel in ("trusted", "synthetic", None, "nonetheless"):
+        data = {"downloads": [dict(_EXPORT_DOWNLOAD)]}
+        if channel is not None:
+            data["input"] = channel
+        out = _invoke(chrome_act, {"tab_id": 1, "action": "click", "ref": "@e1"}, _ok(data))
+        assert "Do not repeat the call" in _after_fence(out), channel
+
+
+def test_a_state_the_page_could_not_have_made_ours_does_not_read_as_finished() -> None:
+    """`completed` is compared whole. A filename or anything else that merely
+    contains the word must not make the line say the download finished."""
+    odd = {**_EXPORT_DOWNLOAD, "state": "completed!", "suggested_filename": "completed"}
+    out = _invoke(
+        chrome_act, {"tab_id": 1, "action": "click", "ref": "@e1"}, _ok({"downloads": [odd]})
+    )
+    assert "It finished." not in _after_fence(out)
+
+
+def test_a_download_url_is_masked_like_a_failed_request_url() -> None:
+    # The DSM export URL that carried a SynoToken into the transcript (#628)
+    # is exactly the URL a download reports.
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"action": "click", "downloads": [dict(_EXPORT_DOWNLOAD)]}),
+    )
+    data = _unfence(out)["data"]
+
+    assert data["downloads"][0]["url"] == _DSM_EXPORT_MASKED
+    assert "abc123SECRETxyz" not in out
+
+
+def test_health_downloads_are_masked_and_an_unknown_state_is_explained() -> None:
+    lapsed = {**_EXPORT_DOWNLOAD, "state": "unknown", "age_ms": 9000, "updated_age_ms": 8000}
+    out = _invoke(chrome_health, {"tab_id": 1}, _ok({"tab": {"id": 1}, "downloads": [lapsed]}))
+
+    assert _unfence(out)["data"]["downloads"][0]["url"] == _DSM_EXPORT_MASKED
+    after = _after_fence(out)
+    assert 'A download here reads "unknown"' in after
+    assert "It does not mean the download failed" in after
+
+    done = {**_EXPORT_DOWNLOAD, "age_ms": 9000, "updated_age_ms": 8000}
+    out = _invoke(chrome_health, {"tab_id": 1}, _ok({"tab": {"id": 1}, "downloads": [done]}))
+    assert 'reads "unknown"' not in out
+
+
+def test_a_navigation_that_downloaded_says_the_tab_did_not_move() -> None:
+    out = _invoke(
+        chrome_navigate,
+        {"tab_id": 7, "url": "https://nas.example.com/export"},
+        _ok(
+            {
+                "tab_id": 7,
+                "url": "https://nas.example.com/app",
+                "requested_url": "https://nas.example.com/export",
+                "navigated": False,
+                "downloads": [dict(_EXPORT_DOWNLOAD)],
+            }
+        ),
+    )
+    after = _after_fence(out)
+
+    assert "[Download: the navigation loaded no page and a download began in its place" in after
+    assert "The tab stayed where it was" in after
+    assert "@e refs were cleared: re-read" in after
+    assert "Do not repeat the call" in after
+    # A navigate result has no failed_requests to explain.
+    assert "failed_requests" not in after
+    assert _unfence(out)["data"]["downloads"][0]["url"] == _DSM_EXPORT_MASKED
+
+
+def test_the_navigation_wording_needs_the_flag_as_a_real_false() -> None:
+    """`navigated: false` is read as an identity. An absent key (an act) or a
+    falsy stand-in must keep the plain wording."""
+    for navigated in (None, 0, "", "false"):
+        data = {"downloads": [dict(_EXPORT_DOWNLOAD)]}
+        if navigated is not None:
+            data["navigated"] = navigated
+        out = _invoke(chrome_act, {"tab_id": 1, "action": "click", "ref": "@e1"}, _ok(data))
+        assert "the navigation loaded no page" not in out, navigated
+        assert "[Download: a download began while this call ran" in _after_fence(out)
+
+
+def test_a_batch_names_the_steps_that_started_a_download() -> None:
+    actions = [
+        {"type": "act", "args": {"action": "click", "ref": "@e1"}},
+        {"type": "act", "args": {"action": "click", "ref": "@e2"}},
+        {"type": "navigate", "args": {"url": "https://nas.example.com/export"}},
+    ]
+    step = {"ok": True, "status": "success"}
+    running = {**_EXPORT_DOWNLOAD, "state": "in_progress"}
+    payload = _ok(
+        {
+            "results": [
+                {**step, "data": {"action": "click"}},
+                {**step, "data": {"action": "click", "downloads": [dict(_EXPORT_DOWNLOAD)]}},
+                {**step, "data": {"navigated": False, "downloads": [running]}},
+            ]
+        }
+    )
+    out = _invoke(chrome_batch, {"tab_id": 1, "actions": actions}, payload)
+    after = _after_fence(out)
+
+    assert "[Download: 2 downloads began during steps 2 and 3" in after
+    assert "may still be running" in after
+    assert "export.csv" not in after
+    # Nested in a step, the URL is masked all the same.
+    results = _unfence(out)["data"]["results"]
+    assert results[1]["data"]["downloads"][0]["url"] == _DSM_EXPORT_MASKED
+
+    quiet = _ok({"results": [{**step, "data": {"action": "click"}}]})
+    out = _invoke(chrome_batch, {"tab_id": 1, "actions": actions[:1]}, quiet)
+    assert "[Download" not in out
+
+
+def test_the_docstrings_teach_what_a_download_looks_like() -> None:
+    act = " ".join((chrome_act.description or "").split())
+    assert '"downloads" lists what the action started downloading' in act
+    for field in ('"suggested_filename"', '"in_progress"', '"downloads_total"', '"url_chars"'):
+        assert field in act, field
+    assert "A download is the action WORKING" in act
+    # What the note cannot carry: a cancel saved nothing, the join is by
+    # time, a stall is read from its age, and a new-tab download is unseen.
+    assert '"canceled" is the exception' in act
+    assert "joined to a call by TIME" in act
+    assert 'stays "in_progress" while its "updated_age_ms" keeps growing' in act
+    assert "a link that opens a NEW TAB and downloads there" in act
+    assert "left OUT of failed_requests because it is the download" in act
+    assert "chrome_health lists the tab's recent downloads" in act
+    # The older-extension reading, so the same click is not retried there.
+    assert "a canceled Document request with a 2xx status" in act
+
+    nav = " ".join((chrome_navigate.description or "").split())
+    assert 'SUCCEEDS with "navigated": false and "downloads"' in nav
+    assert "@e refs are cleared all the same" in nav
+    assert "about 2 minutes after the last command that touched the tab" in nav
+    assert "do NOT navigate again to retry" in nav
+    assert "not in this workspace" in nav
+
+    health = " ".join((chrome_health.description or "").split())
+    assert '"downloads", the last five downloads the tab started' in health
+    assert '"became_download": true' in health
+
+    network = " ".join((chrome_network.description or "").split())
+    assert 'A request marked "download": true became a file download' in network
+    assert "only_failures leaves it out" in network
+
+
+# ---------- #710: check and uncheck say whether their input arrived ----------
+
+
+def test_a_check_set_directly_after_a_dropped_click_says_the_tab_is_dropping_input() -> None:
+    forced = {
+        **_READS,
+        "action": "check",
+        "input": "synthetic",
+        "synthetic_reason": "the real click never reached the page",
+        "input_delivered": "no",
+        "checked": "true",
+    }
+    out = _invoke(chrome_act, {"tab_id": 1, "action": "check", "ref": "@e1"}, _ok(forced))
+    after = _after_fence(out)
+
+    assert "[Input dropped:" in after
+    assert "the real click never reached the page" in after
+    assert "This tab is most likely discarding input" in after
+    assert "chrome_health" in after
+    assert not out.startswith("[Error]")
+
+    # An invisible target explains a dropped click by itself: the tab is
+    # not blamed, and the flag is read as an identity.
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _ok({**forced, "target_invisible": True}),
+    )
+    after = _after_fence(out)
+    assert "[Input dropped:" in after
+    assert "The target is invisible" in after
+    assert "This tab is most likely discarding input" not in after
+    for not_true in ("true", 1):
+        out = _invoke(
+            chrome_act,
+            {"tab_id": 1, "action": "check", "ref": "@e1"},
+            _ok({**forced, "target_invisible": not_true}),
+        )
+        assert "This tab is most likely discarding input" in _after_fence(out), not_true
+
+
+def test_a_routine_forced_check_gets_no_dropped_input_note() -> None:
+    """The click arrived and the widget ignored it: a fixup, not a sick tab.
+    So is an older extension's result, which carries no verdict at all."""
+    base = {**_READS, "action": "check", "input": "synthetic", "checked": "true"}
+    for delivered in ("yes", "unknown", None, True, ["no"]):
+        data = dict(base)
+        if delivered is not None:
+            data["input_delivered"] = delivered
+        out = _invoke(chrome_act, {"tab_id": 1, "action": "check", "ref": "@e1"}, _ok(data))
+        assert "[Input dropped" not in out, delivered
+
+    # A trusted act that was not delivered FAILS with the extension's own
+    # error; this note is only for the success that hides it.
+    trusted = {**base, "input": "trusted", "input_delivered": "no"}
+    out = _invoke(chrome_act, {"tab_id": 1, "action": "check", "ref": "@e1"}, _ok(trusted))
+    assert "[Input dropped" not in out
+
+
+def test_the_unverified_note_claims_delivery_only_when_the_probe_proved_it() -> None:
+    base = {**_READS, "action": "check", "input": "trusted", "state_unverified": "navigated"}
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _ok({**base, "input_delivered": "yes"}),
+    )
+    assert "the click was delivered, but" in _after_fence(out)
+
+    for delivered in ("unknown", None):
+        data = dict(base)
+        if delivered is not None:
+            data["input_delivered"] = delivered
+        out = _invoke(chrome_act, {"tab_id": 1, "action": "check", "ref": "@e1"}, _ok(data))
+        after = _after_fence(out)
+        assert "the click was sent, but" in after, delivered
+        assert "was delivered" not in after
+
+
+def test_the_act_docstring_says_check_reports_delivery() -> None:
+    act = " ".join((chrome_act.description or "").split())
+    assert 'check and uncheck report "input_delivered" like a click does' in act
+    assert '"synthetic_reason": "the real click never reached the page"' in act
+    assert "the click arrived and the control ignored it" in act
+    assert "is likely to fail the same way" in act
+    assert "no position to click, so no click was sent" in act
+    # The one success that hides an undelivered input is named as such.
+    assert "one exception, described above: check or uncheck on a real checkbox" in act

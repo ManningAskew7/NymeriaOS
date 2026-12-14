@@ -128,6 +128,12 @@ when a task starts and whenever a result surprises you. Then:
    `action="check"` or `"uncheck"` rather than a click: it does nothing
    when the control already stands that way, where a click would flip it.
 
+   A click that starts a download says so: the result lists it under
+   `downloads` and a `[Download: ...]` note follows. That is the click
+   working, so do not click again to "retry" (each repeat downloads another
+   copy). The file is on the machine the browser runs on, not in your
+   workspace; `chrome_health` on the tab shows whether a slow one finished.
+
    Several `chrome_act` calls for one tab sent in the same step run in the
    order you list them, so independent clicks can go out together (tick
    three boxes). A later one still runs when an earlier one failed, so a

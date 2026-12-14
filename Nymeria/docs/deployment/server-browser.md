@@ -159,7 +159,7 @@ re-identifies the browser to the backend. Useful flags: `--base-url`,
 `--adopt-home` (below).
 
 **The release is pinned.** Two constants in `nymeria/server_browser.py`
-carry the pin: the release TAG (`v0.37.0`) and the sha256 of that release's
+carry the pin: the release TAG (`v0.38.0`) and the sha256 of that release's
 zip as published by the extension repo's tag-driven workflow. A download that
 does not match the digest is deleted and refused with both digests named, so
 a tampered or partial asset never reaches `ext/`. `--source <dir-or-zip>`

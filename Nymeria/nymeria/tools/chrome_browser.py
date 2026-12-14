@@ -1060,9 +1060,11 @@ _SECRET_QUERY_PARAMS = frozenset(
         "password", "passwd", "pwd", "auth", "authorization",
     }
 )
-# The payload keys that hold request lists: act-family diagnostics and the
-# chrome_network read (nested inside each step of a batch too).
-_REQUEST_LIST_KEYS = frozenset({"failed_requests", "requests"})
+# The payload keys that hold request lists: act-family diagnostics, the
+# chrome_network read, and the downloads an action started (#627: a download
+# URL is the very request whose token #628 was filed for). Nested inside each
+# step of a batch too.
+_REQUEST_LIST_KEYS = frozenset({"failed_requests", "requests", "downloads"})
 URL_SECRET_MASK = "***"
 
 
@@ -2267,8 +2269,155 @@ def _same_document_sentence(data: dict[str, Any]) -> str:
 
 def _navigate_notes(data: dict[str, Any]) -> str:
     """Every note a navigation result can carry, one per line."""
-    notes = (_signin_rejected_sentence(data), _same_document_sentence(data))
+    notes = (
+        _signin_rejected_sentence(data),
+        _same_document_sentence(data),
+        _download_sentence(data),
+    )
     return "\n".join(note for note in notes if note)
+
+
+class _Downloads(NamedTuple):
+    """What a result's ``downloads`` list amounts to, counted from shape."""
+
+    count: int
+    finished: int
+    canceled: int
+
+
+def _download_count(data: dict[str, Any]) -> _Downloads:
+    """How many downloads a result lists, and how they stand.
+
+    Counted from the SHAPE only: entries are objects, and each state is our
+    own word compared whole. Filenames and URLs are the page's and stay
+    inside the fence. ``downloads_total`` (a true int, larger than the list)
+    is the count when the list was cut at its cap.
+    """
+    downloads = data.get("downloads")
+    if not isinstance(downloads, list):
+        return _Downloads(0, 0, 0)
+    entries = [entry for entry in downloads if isinstance(entry, dict)]
+    if not entries:
+        return _Downloads(0, 0, 0)
+    count = len(entries)
+    total = _int_field(data, "downloads_total")
+    if total is not None and total > count:
+        count = total
+    return _Downloads(
+        count,
+        sum(1 for entry in entries if entry.get("state") == "completed"),
+        sum(1 for entry in entries if entry.get("state") == "canceled"),
+    )
+
+
+def _download_body(found: _Downloads, *, sent_nothing: bool, request_list: bool) -> str:
+    """Everything after the lead of a download note: how the downloads stand,
+    where a finished one is, and whether repeating the call is wise.
+
+    A canceled download saved nothing, so it is never described as saved or
+    as running, and it is the one case where repeating the call is the way
+    to get the file (review catch: the first cut told the agent not to retry
+    a download the browser had canceled).
+    """
+    one = found.count == 1
+    parts: list[str] = []
+    if found.canceled:
+        which = "it" if one else f"{found.canceled} of them"
+        parts.append(
+            f"The browser reports {which} canceled (the user or a browser policy can "
+            "do that), so nothing was saved for that; repeating the call is the way "
+            "to try again."
+        )
+    if found.finished and found.finished == found.count:
+        parts.append("It finished." if one else "All of them finished.")
+    elif found.finished + found.canceled < found.count:
+        parts.append(
+            "One not marked completed may still be running: chrome_health on this "
+            "tab lists its recent downloads with their latest state."
+        )
+    if found.canceled < found.count:
+        parts.append(
+            "A finished file is in the Downloads folder of the machine the browser "
+            "runs on (or wherever that browser asks its user to save), not in this "
+            "workspace, and its saved path is not reported."
+        )
+        if not sent_nothing:
+            parts.append(
+                "Do not repeat the call to retry a download that began: every "
+                "repeat downloads another copy."
+            )
+    if request_list:
+        parts.append(
+            "The canceled page request Chrome makes when it turns a link into a "
+            "download is not a failure and is left out of failed_requests."
+        )
+    return " ".join(parts)
+
+
+def _download_sentence(data: dict[str, Any]) -> str:
+    """Say plainly that a download began during the call (#627).
+
+    Before extension 0.38 the only trace of a download in a result was the
+    page request Chrome cancels to make one, listed as a failed same-origin
+    request: an agent told to weigh those heaviest retried (a second
+    download) or reported that the export had failed. The result now lists
+    the download itself; this line is so that a success is not skimmed past
+    and the copy is not looked for in the workspace.
+
+    "Began while this call ran" is all that is claimed: the extension joins
+    a download to a call by time, so a slow export the PREVIOUS action
+    started can land here. On a call that sent nothing (``input: "none"``,
+    a refusal or a spent budget) the do-not-repeat advice is dropped.
+    """
+    found = _download_count(data)
+    if not found.count:
+        return ""
+    navigation = data.get("navigated") is False
+    if navigation:
+        lead = (
+            "[Download: the navigation loaded no page and a download began in its "
+            "place, so the address was most likely a file. The tab stayed where it "
+            "was (the result's url is the page it is still on), but its @e refs "
+            "were cleared: re-read before acting on it."
+        )
+    elif found.count == 1:
+        lead = '[Download: a download began while this call ran, listed under "downloads".'
+    else:
+        lead = (
+            f"[Download: {found.count} downloads began while this call ran, listed "
+            'under "downloads".'
+        )
+    body = _download_body(
+        found, sent_nothing=data.get("input") == "none", request_list=not navigation
+    )
+    return f"{lead} {body}]"
+
+
+def _batch_download_note(payload: dict[str, Any]) -> str:
+    """The download line for a batch: once, naming the steps by our numbering."""
+    results = _data(payload).get("results")
+    if not isinstance(results, list):
+        return ""
+    steps: list[int] = []
+    count = finished = canceled = 0
+    for index, entry in enumerate(results, 1):
+        step = entry.get("data") if isinstance(entry, dict) else None
+        found = _download_count(step if isinstance(step, dict) else {})
+        if found.count:
+            steps.append(index)
+            count += found.count
+            finished += found.finished
+            canceled += found.canceled
+    if not steps:
+        return ""
+    began = "a download began" if count == 1 else f"{count} downloads began"
+    body = _download_body(
+        _Downloads(count, finished, canceled), sent_nothing=False, request_list=True
+    )
+    return (
+        f"[Download: {began} during {_step_list(steps)}, listed under "
+        f'"downloads" in that step\'s result. {body}]'
+    )
 
 
 def _signin_rejected_sentence(data: dict[str, Any]) -> str:
@@ -2616,8 +2765,23 @@ async def chrome_navigate(
     When navigating to a URL, going nowhere is never reported as success. A
     navigation that never starts, or that starts and dies (a download URL, a
     canceled or blocked request), FAILS fast naming what happened, with the
-    tab's real URL in the payload. A download URL can still put the file in
-    the user's browser, so confirm with the user before navigating to one.
+    tab's real URL in the payload. A URL that is a file rather than a page
+    is the exception: the browser downloads it, the tab stays on the page it
+    was on, and the call SUCCEEDS with "navigated": false and "downloads"
+    listing the file (suggested_filename, state, bytes). The tab's @e refs
+    are cleared all the same, so re-read before acting on it. That needs
+    extension 0.38 or later and a tab the browser session is still attached
+    to (one this turn has read or acted on; the session ends with the turn,
+    or about 2 minutes after the last command that touched the tab),
+    because the download is seen through that session. Without one the
+    call still fails as a navigation that never
+    arrived; when the failure says the server answered 2xx, or carries
+    "http_status" 200, the file is most likely downloading, so do NOT
+    navigate again to retry (that downloads it twice). Either way the file
+    lands in the Downloads folder of the machine the browser runs on (or
+    wherever that browser asks its user to save), not in this workspace. A
+    download URL puts a file on the user's machine, so
+    confirm with the user before navigating to one.
     A slow site that has genuinely started
     stays a success with "complete": false and "navigation_pending" naming
     the destination still in flight; give it a moment and read the page.
@@ -3670,10 +3834,48 @@ def _check_state_unverified_sentence(data: dict[str, Any]) -> str:
     why = _STATE_UNVERIFIED.get(reason) if isinstance(reason, str) else None
     if not why:
         return ""
+    # "Delivered" is a claim the delivery probe makes, and only an extension
+    # from 0.38 on arms one for check and uncheck (#710).
+    arrived = "was delivered" if data.get("input_delivered") == "yes" else "was sent"
     return (
-        f"[State not verified: the click was delivered, but {why}. Whether the "
+        f"[State not verified: the click {arrived}, but {why}. Whether the "
         "control now stands the way you asked is UNKNOWN: re-read the page to see "
         "before relying on it, and before repeating the call.]"
+    )
+
+
+def _check_dropped_input_sentence(data: dict[str, Any]) -> str:
+    """Name the dropped click behind a check that still succeeded (#710).
+
+    A real checkbox or radio whose click did nothing is set directly, and the
+    call succeeds: the box is in the asked state. From extension 0.38 the
+    result also says whether that click ever ARRIVED. When it did not, the
+    success hides the one fact the next call needs: the tab is discarding
+    input, so the next click or key on it fails. Only check and uncheck can
+    pair a synthetic channel with an undelivered verdict, and both values
+    are the extension's own words, compared whole.
+    """
+    if data.get("input") != "synthetic" or data.get("input_delivered") != "no":
+        return ""
+    if data.get("target_invisible") is True:
+        # The extension stamps no swallowed input for this case either: an
+        # invisible target that got no event explains itself.
+        return (
+            "[Input dropped: the control is in the state you asked for, but only "
+            "because it was set directly: the real click never reached the page. "
+            "The target is invisible, so the click most likely landed on whatever "
+            "the page shows at that spot, and a page that reacts to the click "
+            "itself (not just the box's state) did not see one. If a later click "
+            "on a VISIBLE control is dropped too, the tab is discarding input.]"
+        )
+    return (
+        "[Input dropped: the control is in the state you asked for, but only "
+        "because it was set directly: the real click never reached the page. "
+        "This tab is most likely discarding input, so the next click or key "
+        "here is likely to fail the same way, and a page that reacts to the click "
+        "itself (not just the box's state) did not see one. chrome_health "
+        "shows the evidence; navigating the tab elsewhere, or a fresh tab if "
+        "that does not clear it, is the recovery.]"
     )
 
 
@@ -3972,6 +4174,8 @@ def _act_honesty_lines(data: dict[str, Any]) -> str:
             _act_fill_sentence(data),
             _act_wait_miss_sentence(data),
             _check_state_unverified_sentence(data),
+            _check_dropped_input_sentence(data),
+            _download_sentence(data),
         )
         if p
     ]
@@ -4206,6 +4410,14 @@ async def chrome_act(
     means a real click was tried and the state was then set directly (only
     ever on a real checkbox or radio input). On one checkbox that is a
     routine fixup; as a pattern across actions, the tab is dropping input.
+    From extension 0.38 the result says which: "input_delivered": "yes"
+    beside it means the click arrived and the control ignored it, while
+    "no" (with "synthetic_reason": "the real click never reached the page"
+    and a note) means the tab dropped it, so the box is set but the next
+    click or key on this tab is likely to fail the same way. A third
+    reason, "the control has no position to click, so no click was sent",
+    is a real input the page keeps undisplayed under its own styling: no
+    click was tried and nothing about the tab is implied.
 
     check and uncheck set a two-state control to the state you name and send
     nothing when it already stands that way, so they are safe to repeat
@@ -4223,7 +4435,11 @@ async def chrome_act(
     re-read and retry). A custom control whose click went in but whose
     state did not move FAILS with "state_unchanged": true and "checked"
     saying what it reads, nothing forced; only a real input is ever set
-    directly (the "synthetic" case above). When the result cannot be read at
+    directly (the "synthetic" case above). From extension 0.38 check and
+    uncheck report "input_delivered" like a click does, so a click (or the
+    keyboard route's Space) that never reached the page fails as undelivered
+    input, with the tab recovery below, instead of as a control that would
+    not change. When the result cannot be read at
     all, because the page navigated with the click or the control vanished
     (a checkable menu item whose menu closes), the call succeeds with
     "state_unverified" and NO "checked", and a note says to re-read: treat
@@ -4240,7 +4456,9 @@ async def chrome_act(
     the page actually received anything.
 
     If nothing arrived, this call FAILS rather than reporting a success you
-    would have to inspect. Believe the failure and do not reload: the recovery
+    would have to inspect (one exception, described above: check or uncheck
+    on a real checkbox or radio, which is then set directly, succeeds, and
+    says so). Believe the failure and do not reload: the recovery
     is to navigate the tab elsewhere, and to close it if input is still not
     delivered after that. Note the suppression can OUTLIVE the dialog that
     caused it, so seeing a clean page is not evidence the tab is healthy.
@@ -4353,6 +4571,32 @@ async def chrome_act(
     (the watch died with the document; the navigation is the reaction),
     hover and scroll (no delivery probe), a document the probe could not
     arm in, or a budget that died before the read.
+    "downloads" lists what the action started downloading (extension 0.38
+    or later): each entry has "url", "suggested_filename" where the browser
+    proposed one, "state" ("in_progress", "completed", "canceled", or
+    "unknown" once the browser session that watched it has ended), and
+    "received_bytes" / "total_bytes" where known; "frame" names the embedded
+    frame that started it, "url_chars" the full length of a URL that was
+    cut, and "downloads_total" appears when more than five began. A
+    download is the action WORKING: a completed file is in the Downloads
+    folder of the machine the browser runs on, or wherever that browser
+    asks its user to save (not this workspace; the saved path is not
+    reported), so do not repeat the action to "retry" it. "canceled" is the
+    exception: the user or a browser policy stopped it and nothing was
+    saved, so repeating is how to try again. A download is joined to a
+    call by TIME (it began while the call ran), so a slow export an earlier
+    action started can show up here. When a link's page load becomes a
+    download, Chrome cancels that request; it is left OUT of
+    failed_requests because it is the download, not a failure. A download
+    that begins after this call returned is not in its result:
+    chrome_health lists the tab's recent downloads, and there an entry
+    that stays "in_progress" while its "updated_age_ms" keeps growing has
+    stalled. Not seen at all: a link that opens a NEW TAB and downloads
+    there (the browser closes that tab again; nothing is reported on this
+    one, so ask the user to check their downloads). An older
+    extension reports no "downloads" and lists that canceled request as a
+    same-origin failure, so there a canceled Document request with a 2xx
+    status after a click on an export or download link is the download.
     Each failed_requests entry carries "same_origin" where it can be judged,
     and the capped list is ranked so a broken first-party POST is never
     crowded out by third-party telemetry beacons; weigh same-origin data
@@ -4442,10 +4686,13 @@ async def chrome_act(
     the box was then toggled behind it and the overlay is still up for
     whatever you do next. When the attempt does not work the call fails with
     "keyboard_tried" saying how it ended, and nothing is forced. Read
-    "input" on that failure before retrying: "trusted" means a Space key DID
-    reach the page ("unchanged": the control ignored it; "strayed": focus had
-    moved, so it may have hit something else; "unknown": the state could not
-    be read back), so re-read the page first, while "none" means nothing was
+    "input" on that failure before retrying: "trusted" means a Space key was
+    SENT ("unchanged": the control ignored it; "strayed": focus had moved,
+    so it may have hit something else; "unknown": the state could not be
+    read back), so re-read the page first, and from extension 0.38
+    "input_delivered" beside it says whether the key arrived ("no" fails as
+    undelivered input, with the tab recovery, rather than with this
+    refusal), while "none" means nothing was
     sent ("unfocusable": something in front holds focus, dismiss it;
     "not_focusable": the control is outside the tab order or cannot take
     focus, so the keyboard is not a route; "budget": the call ran out of
@@ -5235,6 +5482,7 @@ async def chrome_batch(
             _batch_state_markers_note(payload),
             _batch_hold_note(payload, actions),
             _batch_check_note(payload, actions),
+            _batch_download_note(payload),
         )
         if line
     )
@@ -5309,7 +5557,11 @@ async def chrome_network(
     did not take. Cross-origin iframe requests are captured too, attributed
     with "frame": "<origin>". The values of credential-bearing URL parameters
     (session and OAuth tokens, signatures, API keys) are masked as "***"; the
-    parameter names and the rest of each URL are as the page sent them.
+    parameter names and the rest of each URL are as the page sent them. A
+    request marked "download": true became a file download (extension 0.38
+    or later): its "error": "canceled" is how the browser hands a page load
+    over to a download, so it is not a failure and only_failures leaves it
+    out.
 
     It is not continuous, and the gaps are flagged rather than left to look
     like silence. A first read of a tab attaches it, so nothing was captured
@@ -5410,6 +5662,17 @@ def _health_notes(data: dict[str, Any], *, announced: Optional[str] = None) -> s
             "their zeros describe the recycle, not the page. Refs are "
             "unaffected by recycles; the refs section shows what is actually "
             "held (a navigation still invalidates them).]"
+        )
+    downloads = data.get("downloads")
+    if isinstance(downloads, list) and any(
+        isinstance(entry, dict) and entry.get("state") == "unknown" for entry in downloads
+    ):
+        lines.append(
+            '[A download here reads "unknown": the browser session that was '
+            "watching it ended before it finished, so its progress stopped "
+            "being reported. It does not mean the download failed. The file, if "
+            "it completed, is in the Downloads folder of the machine the browser "
+            "runs on.]"
         )
     dialog = data.get("dialog")
     if isinstance(dialog, dict) and _int_field(dialog, "age_ms") is not None:
@@ -5720,8 +5983,17 @@ async def chrome_health(
     something drives the tab; the same field on a console/network read
     measures the lapse that read just ended); any standing dialog
     (answer it with chrome_dialog), recently auto-resolved dialog, or
-    intercepted file chooser; a navigation still in flight or the last one
-    that died; the last main-frame HTTP status when the page-status grant is
+    intercepted file chooser; "downloads", the last five downloads the tab
+    started while this extension worker watched (extension 0.38 or later),
+    each with url, suggested_filename, state, bytes and ages, which is where
+    a slow export that began after its click returned shows up, and where
+    "in_progress" becomes "completed" (state "unknown" means the watching
+    stopped when the browser session ended, not that the download failed;
+    the file lands in the Downloads folder of the machine the browser runs
+    on); a navigation still in flight or the last one
+    that died ("became_download": true on that one means a download began
+    at the same moment, which is what the browser's abort of a file URL
+    looks like, not a failure); the last main-frame HTTP status when the page-status grant is
     on (absent means unknown, never OK); how many refs are held and minted
     (refs survive worker recycles; a navigation invalidates them); when the
     tab was last driven and by which command (the WIRE name, and a note

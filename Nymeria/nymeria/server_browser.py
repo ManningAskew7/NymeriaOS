@@ -93,8 +93,8 @@ from .subprocess_env import NETWORK_RUNTIME_PASSTHROUGH, scrubbed_subprocess_env
 # string means "not pinned yet" (fetch proceeds, digest printed, nothing to
 # refuse against: only acceptable between the release and the pin commit).
 EXTENSION_REPO = "ManningAskew7/nymeria-browser"
-EXTENSION_RELEASE_TAG = "v0.37.0"
-EXTENSION_RELEASE_SHA256 = "8d0e77c1bd63498545d74d9450df9ae060930b34030d552f28d4930ee5b10fd5"
+EXTENSION_RELEASE_TAG = "v0.38.0"
+EXTENSION_RELEASE_SHA256 = "ecf96820f99c12de854f4f67292c9c4053ad6bab9a3372c0b57241fcca23bf9c"
 EXTENSION_RELEASES_URL = f"https://github.com/{EXTENSION_REPO}/releases"
 # Pinned in the manifest's `key` since ext v0.25.0, so it is the same on every
 # install; `status` selects the worker target by it (Chrome's own component
