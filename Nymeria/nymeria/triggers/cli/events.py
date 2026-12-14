@@ -480,7 +480,7 @@ class StreamNoticeEvent(CLIStreamEvent):
 
 # Known events that render nothing. response_refused, empty_turn and
 # thinking_reasoning_dropped come with a note the backend re-emits as a
-# trailing ``response`` chunk; turn_resumed opens every ``/resume``;
+# trailing ``response`` chunk; turn_resumed opens every ``/continue``;
 # reply_suppressed is for chat bots; ui_prompt_result and workflow_step are
 # desktop modal and live-run bookkeeping.
 SILENT_STREAM_EVENT_TYPES = frozenset({

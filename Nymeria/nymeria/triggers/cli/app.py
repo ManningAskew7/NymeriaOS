@@ -238,6 +238,21 @@ class CLIApp:
         # the local root arriving second).
         backend_provider.register_user_alias_proxies(self.registry)
 
+    def _mark_commands_for(self, capabilities: TerminalCapabilities) -> None:
+        """Match the slash panel's Enter markers to this renderer.
+
+        Commands registered with the markers of a client that renders no
+        forms. The Rich REPL does render them (it is the one renderer whose
+        backend calls send ``supports_forms``), so there a bare ``/model``
+        opens a panel and a bare family root a menu, and its catalog is
+        re-read to say so.
+        """
+        if capabilities.renderer != "rich":
+            return
+        from .commands import backend
+
+        backend.mark_for_forms(self.registry)
+
     def run(self) -> None:
         """Main REPL loop, or oneshot mode if a message was provided."""
         if self.runtime_config.oneshot_message is not None:
@@ -360,6 +375,7 @@ class CLIApp:
         # A transcript prints whatever a model, a tool or a paste produced.
         replace_unencodable_output(sys.stdout, sys.stderr)
         self._active_capabilities = capabilities
+        self._mark_commands_for(capabilities)
         # FIRST, before any startup I/O: the probe reads the terminal's reply
         # off stdin, and everything typed before that reply lands is consumed
         # with it. Backend selection below can take seconds against a remote
@@ -1690,7 +1706,7 @@ class CLIApp:
                 # The turn is over, so no tool result can arrive to flip a
                 # still-registered live row. This sits on the single turn
                 # seam rather than on the submission chain, because
-                # chat_stream slash commands (/skill, /orchestrate, /resume,
+                # chat_stream slash commands (/skill, /orchestrate, /continue,
                 # ...) run full agentic turns straight through here without
                 # a chain. Turn STATUS is not the signal either: a mid-turn
                 # `compacted` event reads as complete while results are

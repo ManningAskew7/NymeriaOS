@@ -137,6 +137,7 @@ def register(registry: CommandRegistry) -> None:
             description="Customize local CLI colors",
             usage="/theme show",
             handler=_handle_theme,
+            on_enter="view",
             category="System",
             subcommands={
                 "show": Command(
@@ -144,6 +145,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Show CLI theme colors",
                     usage="show",
                     handler=_handle_theme_show,
+                    on_enter="view",
                     category="System",
                 ),
                 "preset": Command(
@@ -151,6 +153,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Apply a built-in CLI theme preset",
                     usage="preset default",
                     handler=_handle_theme_preset,
+                    on_enter="args",
                     category="System",
                 ),
                 "set": Command(
@@ -158,6 +161,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Set one CLI theme color",
                     usage="set <slot> <#RRGGBB>",
                     handler=_handle_theme_set,
+                    on_enter="args",
                     category="System",
                 ),
                 "reset": Command(
@@ -165,6 +169,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Reset one CLI theme color or all overrides",
                     usage="reset [slot]",
                     handler=_handle_theme_reset,
+                    on_enter="acts",
                     category="System",
                 ),
             },

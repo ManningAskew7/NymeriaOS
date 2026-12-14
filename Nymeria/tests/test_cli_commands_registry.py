@@ -174,7 +174,7 @@ def test_builtin_help_exit_and_clear_are_context_commands() -> None:
     assert "/thread list" in sink.messages[0].content
     assert exit_result.status == "exit"
     assert clear_result.status == "clear"
-    assert "/legacy-help" in registry.get_completions()
+    assert "/legacy-help" in {item.text for item in registry.get_completion_items()}
 
 
 def test_help_deduplicates_default_subcommands_and_wraps_long_rows() -> None:

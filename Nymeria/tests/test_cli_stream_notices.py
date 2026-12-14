@@ -1,7 +1,7 @@
 """Stream events the CLI knows but shows at most as one line, and replays.
 
 Before 2026-11-25 every one of these printed "Diagnostic: Unknown stream
-event type: X" (``turn_resumed`` on every ``/resume``), and a full replay
+event type: X" (``turn_resumed`` on every ``/continue``), and a full replay
 (terminal resize, ``/redraw``) printed the session's whole error and
 diagnostic lists below the latest answer.
 """

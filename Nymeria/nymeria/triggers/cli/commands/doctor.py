@@ -185,6 +185,7 @@ def register(registry: CommandRegistry) -> None:
         description="Inspect recent hidden transcript details",
         usage="/details [tool|thinking|artifact|error] [id-or-index]",
         handler=_handle_details,
+        on_enter="view",
         category="Personal",
     ))
     registry.register(Command(
@@ -200,6 +201,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Show terminal capability diagnostics",
                 usage="terminal",
                 handler=_handle_doctor_terminal,
+                on_enter="view",
                 category="System",
             ),
             "api": Command(
@@ -207,6 +209,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Check API connectivity",
                 usage="api",
                 handler=_handle_doctor_api,
+                on_enter="view",
                 category="System",
             ),
             "auth": Command(

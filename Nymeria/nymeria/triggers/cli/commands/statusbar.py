@@ -139,6 +139,7 @@ def register(registry: CommandRegistry) -> None:
             description="Customize the local CLI status bars",
             usage="/statusbar show",
             handler=_handle_statusbar,
+            on_enter="view",
             category="System",
             subcommands={
                 "show": Command(
@@ -146,6 +147,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Show the status-bar layout",
                     usage="show",
                     handler=_handle_statusbar_show,
+                    on_enter="view",
                     category="System",
                 ),
                 "set": Command(
@@ -153,6 +155,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Set one bar's ordered segments",
                     usage="set <top|under|turn> <segment...>",
                     handler=_handle_statusbar_set,
+                    on_enter="args",
                     category="System",
                 ),
                 "reset": Command(
@@ -160,6 +163,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Reset one bar or the whole layout",
                     usage="reset [top|under|turn]",
                     handler=_handle_statusbar_reset,
+                    on_enter="acts",
                     category="System",
                 ),
             },

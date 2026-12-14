@@ -173,6 +173,7 @@ def register(registry: CommandRegistry) -> None:
         description="Show conversation history",
         usage="/history [--internal] [limit]",
         handler=_handle_history_context,
+        on_enter="view",
         category="System",
     ))
     registry.register(Command(
@@ -181,6 +182,7 @@ def register(registry: CommandRegistry) -> None:
         description="Redraw the CLI",
         usage="/redraw",
         handler=_handle_redraw_context,
+        on_enter="acts",
         category="System",
     ))
     registry.register(Command(
@@ -189,5 +191,6 @@ def register(registry: CommandRegistry) -> None:
         description="Toggle full-screen transcript verbosity",
         usage="/verbose on|off|status",
         handler=_handle_verbose_context,
+        on_enter="view",
         category="System",
     ))

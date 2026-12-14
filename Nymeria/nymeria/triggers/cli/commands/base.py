@@ -9,6 +9,12 @@ from typing import Any, Literal, Protocol, TypeAlias
 
 CommandLevel: TypeAlias = Literal["info", "success", "warning", "error"]
 CommandStatus: TypeAlias = Literal["ok", "error", "exit", "clear", "unhandled"]
+# What Enter on the bare command does, in the catalog's ``on_enter``
+# vocabulary (``GET /commands``): view prints, picker opens a panel, menu
+# opens the family's subcommand menu, args needs typed input, acts changes
+# state at once, confirm asks first.
+CommandOnEnter: TypeAlias = Literal["view", "picker", "menu", "args", "acts", "confirm"]
+CommandTier: TypeAlias = Literal["essential", "standard", "power"]
 
 CommandReturn: TypeAlias = Any
 CommandHandler: TypeAlias = Callable[[Any, list[str]], Any]
@@ -210,6 +216,11 @@ class Command:
     palette_title: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
     builtin: bool = False
+    # The slash panel's marker. Backend proxies copy the catalog's; a
+    # CLI-local command declares its own (None = undeclared, which the panel
+    # ratchet in tests/test_cli_slash_panel.py refuses for any listed row).
+    on_enter: CommandOnEnter | None = None
+    tier: CommandTier = "standard"
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,13 +245,27 @@ class CommandMatch:
 
 @dataclass(frozen=True, slots=True)
 class CommandCompletion:
-    """Completion candidate with display metadata."""
+    """Completion candidate with display metadata.
+
+    ``alias`` marks any spelling other than the canonical path, and
+    ``target`` names the canonical command it resolves to. ``listed`` marks
+    an alias that is a menu row of its own (a catalog listed alias, or the
+    user's own alias); a plain alias is offered only once typed. ``hint`` is
+    the argument part of the row's usage (`` <id-or-title>``), and
+    ``takes_input`` says arguments or subcommands can follow the spelling.
+    """
 
     text: str
     description: str = ""
     command_path: tuple[str, ...] = ()
     hidden: bool = False
     alias: bool = False
+    target: str = ""
+    listed: bool = False
+    hint: str = ""
+    takes_input: bool = False
+    on_enter: CommandOnEnter | None = None
+    tier: CommandTier = "standard"
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,12 +312,14 @@ __all__ = [
     "CommandLevel",
     "CommandMatch",
     "CommandMessage",
+    "CommandOnEnter",
     "CommandOutputSink",
     "CommandPaletteEntry",
     "CommandResult",
     "CommandResultOutputSink",
     "CommandReturn",
     "CommandStatus",
+    "CommandTier",
     "ListCommandOutputSink",
     "PromptHandler",
     "StateDispatcher",

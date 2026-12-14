@@ -1168,14 +1168,28 @@ class _RichReplRuntime:
         return True
 
     def accept_slash_panel_selection(self, buffer: Any) -> bool:
+        """Fill the composer with the selected row.
+
+        A row that takes arguments or has subcommands gets the trailing
+        space, so the next keystroke is the argument (and the panel moves
+        on to the subcommands); a row complete as typed gets none.
+        """
         matches = self._sync_slash_panel_selection()
         if not matches:
             return False
-        selected = matches[self._slash_panel_selected_index].text
+        row = matches[self._slash_panel_selected_index]
+        selected = f"{row.text} " if row.takes_input else row.text
         buffer.text = selected
         buffer.cursor_position = len(selected)
         self.invalidate()
         return True
+
+    def slash_panel_selection_needs_input(self) -> bool:
+        """Whether the selected row's command needs typed input to run."""
+        matches = self._sync_slash_panel_selection()
+        if not matches:
+            return False
+        return matches[self._slash_panel_selected_index].on_enter == "args"
 
     def _sync_slash_panel_selection(self) -> list[Any]:
         text = self._composer_text()
@@ -1762,7 +1776,7 @@ class _RichReplRuntime:
     # These two events never reach the transcript reducer: the hold is a live
     # decision, not turn output. The prompt renders as a dim note above the
     # prompt, the decision surface is the form panel (Approve/Deny radio,
-    # Enter confirms, Esc leaves it for `/hook approvals`), and the resolved
+    # Enter confirms, Esc leaves it for `/hooks approvals`), and the resolved
     # event closes a stale form + notes the outcome from any surface.
 
     async def _on_hook_approval_event(self, event: Any) -> None:
@@ -1805,7 +1819,7 @@ class _RichReplRuntime:
                 return CommandResult.completed()
             self._pending_hook_approval_record = None
             await self.app._dispatch_command_async(  # noqa: SLF001 - runtime helper
-                f"/hook {verdict} {record_id}",
+                f"/hooks {verdict} {record_id}",
                 self.capabilities,
                 self.renderer,
                 runtime=self,
@@ -1839,7 +1853,7 @@ class _RichReplRuntime:
             ),
             on_confirm=_confirm,
             footer_hint=(
-                "Enter decide · Esc later (/hook approvals) · no answer = deny"
+                "Enter decide · Esc later (/hooks approvals) · no answer = deny"
             ),
         )
 
@@ -2086,6 +2100,7 @@ class _RichReplPromptToolkitShell:
             slash_panel_is_active=self.runtime.slash_panel_selectable,
             on_slash_panel_move=self.runtime.move_slash_panel_selection,
             on_slash_panel_accept=self.runtime.accept_slash_panel_selection,
+            slash_panel_needs_input=self.runtime.slash_panel_selection_needs_input,
             form_is_active=self.runtime.form_is_active,
             form_tab_enabled=self.runtime.form_tab_enabled,
             form_has_navigable_list=self.runtime.form_has_navigable_list,
@@ -2645,6 +2660,12 @@ def _repl_prompt_style_dict(theme: CLITheme) -> dict[str, str]:
         ),
         "slash-panel.empty": ptk_style(theme, "status_fg"),
         "slash-panel.more": ptk_style(theme, "separator"),
+        # Composed after the row's own class (rendering/slash_panel.py), so
+        # a selected row keeps its background under these.
+        "slash-panel.hint": ptk_style(theme, "diagnostic"),
+        "slash-panel.target": ptk_style(theme, "status_accent"),
+        "slash-panel.marker": ptk_style(theme, "diagnostic"),
+        "slash-panel.marker.mutates": ptk_style(theme, "warning", bold=True),
         "form-panel": ptk_style(theme, "status_fg"),
         "form-panel.title": ptk_style(theme, "status_accent", bold=True),
         "form-panel.tab": ptk_style(theme, "status_fg"),

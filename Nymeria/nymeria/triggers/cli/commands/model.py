@@ -263,6 +263,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Show effective model",
                 usage="show",
                 handler=_handle_model_show_context,
+                on_enter="view",
                 category="Model",
             ),
             "set": Command(
@@ -270,6 +271,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Set model",
                 usage="set <model-id>",
                 handler=_handle_model_set_context,
+                on_enter="args",
                 category="Model",
             ),
             "available": Command(
@@ -281,6 +283,7 @@ def register(registry: CommandRegistry) -> None:
                 description="List available models",
                 usage="available [provider]",
                 handler=_handle_model_available_context,
+                on_enter="view",
                 category="Model",
             ),
         },

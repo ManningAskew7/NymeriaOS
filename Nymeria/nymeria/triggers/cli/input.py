@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from prompt_toolkit.document import Document
     from prompt_toolkit.completion import CompleteEvent
     from .state import CLIState
-    from .commands import Command, CommandRegistry
+    from .commands import CommandRegistry
 
 
 SubmitHandler = Callable[["ComposerSubmission"], bool | None]
@@ -100,11 +100,10 @@ class ComposerPromptState:
 
 
 class CommandCompleter(Completer):
-    """Tab-completes all registered /commands and subcommands."""
+    """Tab-completes every registered /command spelling, aliases included."""
 
     def __init__(self, registry: "CommandRegistry") -> None:
         self._registry = registry
-        self._metadata = _command_completion_metadata(registry)
 
     def get_completions(
         self, document: "Document", complete_event: "CompleteEvent"
@@ -113,25 +112,18 @@ class CommandCompleter(Completer):
         if not text.startswith("/"):
             return
 
-        candidates = self._registry.get_completions()
-
-        # If the text already has a space, we're completing subcommands
-        if " " in text:
-            for candidate in candidates:
-                if candidate.startswith(text) and candidate != text:
-                    yield Completion(
-                        candidate,
-                        start_position=-len(text),
-                        display_meta=self._metadata.get(candidate, ""),
-                    )
-        else:
-            for candidate in candidates:
-                if candidate.startswith(text) and candidate != text:
-                    yield Completion(
-                        candidate,
-                        start_position=-len(text),
-                        display_meta=self._metadata.get(candidate, ""),
-                    )
+        # Read per call: proxies registered after this completer was built
+        # (the user-alias pass) complete too.
+        seen: set[str] = set()
+        for item in self._registry.get_completion_items():
+            if item.text in seen or item.text == text or not item.text.startswith(text):
+                continue
+            seen.add(item.text)
+            yield Completion(
+                item.text,
+                start_position=-len(text),
+                display_meta=item.description,
+            )
 
 
 class ComposerCompleter(Completer):
@@ -279,6 +271,7 @@ class ComposerController:
         slash_panel_is_active: StateGetter | None = None,
         on_slash_panel_move: SlashPanelMoveHandler | None = None,
         on_slash_panel_accept: SlashPanelAcceptHandler | None = None,
+        slash_panel_needs_input: StateGetter | None = None,
         form_is_active: StateGetter | None = None,
         form_tab_enabled: StateGetter | None = None,
         form_has_navigable_list: StateGetter | None = None,
@@ -306,6 +299,7 @@ class ComposerController:
         self.slash_panel_is_active = slash_panel_is_active or (lambda: False)
         self.on_slash_panel_move = on_slash_panel_move
         self.on_slash_panel_accept = on_slash_panel_accept
+        self.slash_panel_needs_input = slash_panel_needs_input or (lambda: False)
         self.form_is_active = form_is_active or (lambda: False)
         self.form_tab_enabled = form_tab_enabled or (lambda: False)
         self.form_has_navigable_list = form_has_navigable_list or (lambda: False)
@@ -531,8 +525,18 @@ class ComposerController:
         return self.on_slash_panel_accept(buffer) is not False
 
     def submit_slash_panel_selection(self, buffer: "Buffer") -> bool:
+        """Enter on a panel row: send it, or fill it in when it needs input.
+
+        A command whose marker says it needs typed input would only answer
+        with its usage line, so Enter inserts it (with the trailing space)
+        and waits for the arguments instead, as Tab does.
+        """
+
+        needs_input = bool(self.slash_panel_needs_input())
         if not self.accept_slash_panel_selection(buffer):
             return False
+        if needs_input:
+            return True
         return self.submit_buffer(buffer)
 
     def form_active(self) -> bool:
@@ -871,6 +875,7 @@ def create_rich_repl_composer(
     slash_panel_is_active: StateGetter | None = None,
     on_slash_panel_move: SlashPanelMoveHandler | None = None,
     on_slash_panel_accept: SlashPanelAcceptHandler | None = None,
+    slash_panel_needs_input: StateGetter | None = None,
     form_is_active: StateGetter | None = None,
     form_tab_enabled: StateGetter | None = None,
     form_has_navigable_list: StateGetter | None = None,
@@ -898,6 +903,7 @@ def create_rich_repl_composer(
         slash_panel_is_active=slash_panel_is_active,
         on_slash_panel_move=on_slash_panel_move,
         on_slash_panel_accept=on_slash_panel_accept,
+        slash_panel_needs_input=slash_panel_needs_input,
         form_is_active=form_is_active,
         form_tab_enabled=form_tab_enabled,
         form_has_navigable_list=form_has_navigable_list,
@@ -1094,29 +1100,6 @@ def _history(history_path: Path | None, registry: "CommandRegistry | None" = Non
         history = _FileHistory(str(history_path))
     history._registry = registry
     return history
-
-
-def _command_completion_metadata(registry: "CommandRegistry") -> dict[str, str]:
-    metadata: dict[str, str] = {}
-    for command in registry.get_all_commands():
-        _add_command_metadata(metadata, command, f"/{command.name}")
-        for alias in command.aliases:
-            _add_command_metadata(metadata, command, alias)
-        for sub_name, subcommand in command.subcommands.items():
-            _add_command_metadata(metadata, subcommand, f"/{command.name} {sub_name}")
-            for alias in subcommand.aliases:
-                _add_command_metadata(metadata, subcommand, f"/{command.name} {alias}")
-    return metadata
-
-
-def _add_command_metadata(
-    metadata: dict[str, str],
-    command: "Command",
-    candidate: str,
-) -> None:
-    description = command.description
-    if description:
-        metadata[candidate] = description
 
 
 def _without_auto_suggestion(fragments) -> list[tuple[str, str]]:

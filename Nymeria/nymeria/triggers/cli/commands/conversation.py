@@ -149,6 +149,7 @@ def register(registry: CommandRegistry) -> None:
         description="Re-send last message for a new response",
         usage="/retry [new prompt]",
         handler=_handle_retry,
+        on_enter="acts",
         category="Conversation",
     ))
     registry.register(Command(
@@ -157,5 +158,6 @@ def register(registry: CommandRegistry) -> None:
         description="Remove last user+assistant exchange",
         usage="/undo [--yes]",
         handler=_handle_undo,
+        on_enter="confirm",
         category="Conversation",
     ))

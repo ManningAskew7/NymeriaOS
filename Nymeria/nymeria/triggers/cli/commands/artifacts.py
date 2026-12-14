@@ -243,6 +243,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Show artifact path and metadata",
                 usage="open <index-or-path>",
                 handler=_handle_artifacts_open,
+                on_enter="args",
                 category="Personal",
             ),
             "download": Command(
@@ -251,6 +252,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Download a workspace artifact through the API",
                 usage="download <index-or-path>",
                 handler=_handle_artifacts_download,
+                on_enter="args",
                 category="Personal",
             ),
         },

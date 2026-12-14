@@ -378,7 +378,7 @@ def test_palette_speaks_the_canonical_spelling_for_renamed_commands():
         "/skills show",
         "/mcp delete",
         "/artifacts list",
-        "/hook history",
+        "/hooks history",
         "/activity list",
         "/settings",
     ):
@@ -396,7 +396,9 @@ def test_palette_speaks_the_canonical_spelling_for_renamed_commands():
         "/skills inspect",
         "/mcp remove",
         "/artifacts recent",
+        "/hook history",
         "/hook log",
+        "/hooks log",
         "/activity recent",
         "/branch",
         "/models",
@@ -433,18 +435,19 @@ def test_freed_backend_spellings_do_not_fall_through_to_a_local_handler():
 
 
 def test_retired_root_spellings_still_reach_their_replacement():
-    """`/branch`, `/fork`, `/models`, `/tasks` were roots before the rename.
+    """`/branch`, `/models`, `/tasks` were roots before the rename.
 
     They are whole-path aliases of deeper commands now, kept typeable and
     Tab-completable here as hidden proxies. Since the #133 unification the
     proxies forward the ALIAS spelling raw (the backend's own expansion is
     the authority; a substituted canonical path would drop the tokens an
     injected alias carries), so the pin is the raw forward, not a rewritten
-    path.
+    path. (`/fork` was one of them until it became a listed alias: see
+    the listed-alias test below.)
     """
     registry = merged_registry()
 
-    for raw in ("/branch", "/fork", "/models", "/tasks"):
+    for raw in ("/branch", "/models", "/tasks"):
         match = registry.resolve(raw)
         assert match is not None, f"{raw} did not resolve"
         assert match.command.hidden is True, f"{raw} should not be advertised"
@@ -790,20 +793,46 @@ def test_flat_family_aliases_do_not_become_cli_roots():
     """
     registry = merged_registry()
 
-    for flat in ("/thread_new", "/thread_create", "/hook_log", "/mcp_rm", "/tools_core"):
+    # `hook_*` and `config_*` flatten a spelling of the family's root that is
+    # not its canonical name (`/hook` after the `/hooks` flip, `/config` for
+    # `/settings`): still flat, still not roots.
+    for flat in (
+        "/thread_new",
+        "/thread_create",
+        "/hook_log",
+        "/hook_approve",
+        "/config_get",
+        "/mcp_rm",
+        "/tools_core",
+    ):
         assert registry.resolve(flat) is None, f"{flat} should not be a CLI root"
 
 
-def test_new_is_a_typeable_root_for_thread_create():
-    """`/new` (the agentic-CLI habit for a fresh session) reaches
-    `thread create` from the CLI root: typeable and Tab-completable, not
-    advertised, forwarded raw so the backend's alias expansion decides."""
+def test_listed_aliases_are_advertised_roots_that_forward_raw():
+    """`/new`, `/fork`, `/resume`, `/rename` are the catalog's LISTED
+    aliases: menu rows of their own (in the palette, with the catalog's
+    description and usage, naming the command they run), yet still proxies
+    that forward the typed spelling raw, so the backend's alias expansion
+    decides what runs."""
     registry = merged_registry()
+    entries = {entry.text: entry for entry in registry.get_palette_entries()}
 
-    match = registry.resolve("/new")
-    assert match is not None, "/new did not resolve"
-    assert match.command.hidden is True
-    assert match.command.metadata.get("backend_path") == ("new",)
+    for raw, target in (
+        ("/new", "/thread create"),
+        ("/fork", "/thread branch"),
+        ("/resume", "/thread switch"),
+        ("/rename", "/thread rename"),
+    ):
+        match = registry.resolve(raw)
+        assert match is not None, f"{raw} did not resolve"
+        assert match.command.hidden is False, raw
+        assert match.command.metadata.get("alias_of") == target, raw
+        assert match.command.metadata.get("backend_path") == (raw.lstrip("/"),)
+        assert raw in entries, f"{raw} missing from the palette"
+        assert entries[raw].usage.startswith(f"{raw}"), raw
+
+    assert entries["/new"].usage == "/new [title]"
+    assert entries["/new"].description == "Start a new thread and switch to it"
 
     client = _FakeCommandClient()
     result = run(

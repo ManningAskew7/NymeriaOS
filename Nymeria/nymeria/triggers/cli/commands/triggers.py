@@ -576,6 +576,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Create a trigger",
                 usage="create <name> [--source webhook] [--prompt <template>]",
                 handler=_handle_triggers_create,
+                on_enter="args",
                 category="Automation",
             ),
             "edit": Command(
@@ -583,6 +584,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Edit trigger fields",
                 usage="edit <id> key=value [key=value...]",
                 handler=_handle_triggers_edit,
+                on_enter="args",
                 category="Automation",
             ),
             "enable": Command(
@@ -618,6 +620,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Dry-run a trigger",
                 usage="test <id>",
                 handler=_handle_triggers_test,
+                on_enter="args",
                 category="Automation",
             ),
             "delete": Command(

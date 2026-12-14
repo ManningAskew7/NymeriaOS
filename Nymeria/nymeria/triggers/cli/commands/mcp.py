@@ -456,6 +456,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Install an MCP server",
                 usage="add <source> [--name name] [--thread id] [--yes]",
                 handler=_handle_mcp_add,
+                on_enter="args",
                 category="MCP",
             ),
             "discover": Command(

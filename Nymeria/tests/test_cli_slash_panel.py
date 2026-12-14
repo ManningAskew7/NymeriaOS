@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from nymeria.triggers.cli.commands import Command, CommandRegistry
 from nymeria.triggers.cli.rendering.slash_panel import (
+    ON_ENTER_MARKERS,
     filter_commands,
     slash_panel_fragments,
     slash_panel_height,
@@ -238,3 +239,365 @@ def test_fragments_empty_when_panel_hidden() -> None:
     assert slash_panel_fragments("", _registry(), width=80) == []
     assert slash_panel_fragments(" /lo", _registry(), width=80) == []
     assert slash_panel_fragments("hello", _registry(), width=80) == []
+
+
+# ── Family expansion, alias rows, Enter markers (slash-command level-up) ────
+#
+# The catalog below is shaped like `GET /commands` (the plan's wire
+# contract: `on_enter`, `tier`, `listed_aliases`, displayed `aliases`) and
+# goes through the real registration path, so these pin what the panel makes
+# of the contract, independent of what the shipped registry lists today.
+# Edges deliberately not swept: unicode spellings (the registry casefolds
+# names on registration, covered by its own tests) and a catalog with no
+# commands at all (the panel then shows only the local builtins).
+
+
+def _info(
+    *path: str,
+    usage: str = "",
+    on_enter: str = "view",
+    tier: str = "standard",
+    aliases: tuple[str, ...] = (),
+    listed: tuple[tuple[str, str, str], ...] = (),
+    user_aliases: tuple[str, ...] = (),
+) -> dict:
+    name = " ".join(path)
+    return {
+        "id": ".".join(path),
+        "name": name,
+        "path": list(path),
+        "usage": usage or f"/{name}",
+        "description": f"About {name}",
+        "category": "Thread",
+        "execution_kind": "command",
+        "aliases": list(aliases),
+        "user_aliases": list(user_aliases),
+        "listed_aliases": [
+            {"name": alias, "usage": alias_usage, "description": description}
+            for alias, alias_usage, description in listed
+        ],
+        "on_enter": on_enter,
+        "tier": tier,
+    }
+
+
+_CATALOG = [
+    _info("thread", on_enter="menu", aliases=("/threads", "/t")),
+    _info("thread", "list", aliases=("/sessions",)),
+    _info(
+        "thread", "switch",
+        usage="/thread switch <id-or-title>",
+        on_enter="picker",
+        tier="essential",
+        aliases=("/switch", "/resume"),
+        listed=(("resume", "/resume <id-or-title>", "Open another thread"),),
+    ),
+    _info(
+        "thread", "create",
+        usage="/thread create [title]",
+        on_enter="acts",
+        tier="essential",
+        aliases=("/thread new", "/new"),
+        listed=(("new", "/new [title]", "Start a new thread"),),
+    ),
+    _info("thread", "rename", usage="/thread rename <title>", on_enter="args", aliases=("/title",)),
+    _info("thread", "delete", usage="/thread delete <id> [--yes]", on_enter="confirm"),
+    _info(
+        "think",
+        usage="/think [level]",
+        on_enter="picker",
+        tier="essential",
+        aliases=("/effort",),
+        user_aliases=("/deep",),
+    ),
+    _info("tools", on_enter="menu", aliases=("/tool",)),
+    _info("tools", "list"),
+    _info("tools", "enable", usage="/tools enable <name>", on_enter="args"),
+    _info("skill", usage="/skill <name> [prompt]", on_enter="args"),
+    _info("skills", on_enter="menu"),
+    _info("skills", "list"),
+    _info("todos", on_enter="menu"),
+    _info("todos", "add", usage="/todos add <task>", on_enter="args"),
+    _info("clear", on_enter="confirm", tier="essential"),
+    _info("status", tier="essential"),
+    _info("debug", tier="power"),
+]
+
+
+def _catalog_registry() -> CommandRegistry:
+    from nymeria.triggers.cli.commands.backend import BackendCommandProvider
+
+    registry = CommandRegistry(include_builtins=False)
+    provider = BackendCommandProvider(_CATALOG)
+    provider.register(registry)
+    # A CLI-local root sharing the `/tool` prefix, as /toolicon does.
+    registry.register(
+        Command(
+            name="toolicon",
+            description="Customize the tool-row icon",
+            usage="/toolicon <glyph>",
+            handler=lambda _s, _a: None,
+            on_enter="view",
+        )
+    )
+    provider.register_user_alias_proxies(registry)
+    return registry
+
+
+def _texts(query: str, registry: CommandRegistry | None = None) -> list[str]:
+    return [row.text for row in filter_commands(query, registry or _catalog_registry())]
+
+
+def _rendered_rows(query: str, *, width: int = 100) -> list[tuple[str, str]]:
+    """(row text, marker style) for each rendered panel line."""
+    fragments = slash_panel_fragments(query, _catalog_registry(), width=width, max_rows=50)
+    rows: list[tuple[str, str]] = []
+    text, marker_style = "", ""
+    for style, chunk in fragments:
+        if chunk == "\n":
+            rows.append((text, marker_style))
+            text, marker_style = "", ""
+            continue
+        text += chunk
+        if "slash-panel.marker" in style:
+            marker_style = style
+    rows.append((text, marker_style))
+    return rows
+
+
+def test_a_family_root_lists_its_subcommands_before_any_space() -> None:
+    rows = filter_commands("/thread", _catalog_registry())
+
+    assert [row.text for row in rows] == [
+        "/thread",
+        # Essentials lead the family, then the rest alphabetically.
+        "/thread create",
+        "/thread switch",
+        "/thread delete",
+        "/thread list",
+        "/thread rename",
+    ]
+    hints = {row.text: row.hint for row in rows}
+    assert hints["/thread switch"] == " <id-or-title>"
+    assert hints["/thread delete"] == " <id> [--yes]"
+    rendered = "\n".join(text for text, _style in _rendered_rows("/thread"))
+    assert "/thread switch <id-or-title>" in rendered
+
+
+def test_a_unique_prefix_expands_the_same_family() -> None:
+    texts = _texts("/thr")
+    assert texts[0] == "/thread"
+    assert "/thread switch" in texts
+    assert texts == _texts("/thread")
+    # `/threads` is an alias of the root already listed: no second row.
+    assert "/threads" not in texts
+
+
+def test_a_prefix_several_roots_share_lists_roots_only() -> None:
+    texts = _texts("/t")
+
+    assert {"/thread", "/think", "/tools", "/todos", "/toolicon"} <= set(texts)
+    assert not [text for text in texts if " " in text], texts
+    # `/t` is also an alias of /thread here (as in the shipped catalog): a
+    # lone letter is the start of every word, so it does not take the panel
+    # over with one family, but its exact row leads so Enter runs it.
+    assert texts[0] == "/t"
+
+
+def test_an_exact_root_expands_and_the_root_it_prefixes_still_appears() -> None:
+    texts = _texts("/skill")
+    assert texts[0] == "/skill"
+    assert "/skills" in texts
+    # The longer root is listed, not expanded.
+    assert "/skills list" not in texts
+
+    # `/tool` spells the tools family (an alias of the root): the family
+    # opens under `/tools`, and `/toolicon` is still offered.
+    assert _texts("/tool") == [
+        "/tool",
+        "/tools",
+        "/tools enable",
+        "/tools list",
+        "/toolicon",
+    ]
+
+
+def test_a_typed_alias_is_labelled_as_typed_and_names_its_target() -> None:
+    registry = _catalog_registry()
+
+    (row,) = filter_commands("/sessions", registry)
+    assert (row.text, row.target, row.alias) == ("/sessions", "/thread list", True)
+    rendered = "".join(
+        chunk for _style, chunk in slash_panel_fragments("/sessions", registry, width=100)
+    )
+    assert "/sessions" in rendered
+    assert "→ /thread list" in rendered
+
+    # The user's own alias is labelled the same way.
+    (mine,) = filter_commands("/deep", registry)
+    assert (mine.text, mine.target) == ("/deep", "/think")
+
+
+def test_listed_aliases_are_rows_of_their_own() -> None:
+    rows = {row.text: row for row in filter_commands("/", _catalog_registry())}
+
+    new = rows["/new"]
+    assert new.description == "Start a new thread"
+    assert new.hint == " [title]"
+    assert new.target == "/thread create"
+    assert rows["/resume"].hint == " <id-or-title>"
+    # The user's own alias is offered like one too.
+    assert "/deep" in rows
+    assert slash_usage_hint("/new", _catalog_registry()) == " [title]"
+
+
+def test_plain_aliases_appear_only_once_typed_and_after_first_class_rows() -> None:
+    bare = _texts("/")
+    for plain in ("/sessions", "/switch", "/title", "/effort", "/threads", "/t"):
+        assert plain not in bare, plain
+
+    assert _texts("/ef") == ["/effort"]
+    texts = _texts("/s")
+    # Canonical rows first, plain aliases after them.
+    assert texts == ["/status", "/skill", "/skills", "/sessions", "/switch"]
+
+
+def test_every_row_carries_the_marker_for_what_enter_does() -> None:
+    expected = {
+        "/thread": "menu",
+        "/thread create": "runs",
+        "/thread switch": "panel",
+        "/thread delete": "asks",
+        "/thread list": "shows",
+        "/thread rename": "input",
+    }
+    rows = filter_commands("/thread", _catalog_registry())
+    rendered = _rendered_rows("/thread")
+    assert [row.text for row in rows] == list(expected)
+    for row, (line, marker_style) in zip(rows, rendered, strict=True):
+        word = expected[row.text]
+        assert word in line.split(), (row.text, line)
+        # Commands that change something are styled apart from the rest.
+        mutating = word in {"runs", "asks"}
+        assert ("marker.mutates" in marker_style) is mutating, (row.text, marker_style)
+
+
+def test_a_narrow_panel_drops_the_description_before_the_marker() -> None:
+    rows = filter_commands("/thread", _catalog_registry())
+    for width in (20, 30, 40):
+        rendered = _rendered_rows("/thread", width=width)
+        assert all(len(line) <= width for line, _style in rendered), width
+        for row, (line, _style) in zip(rows, rendered, strict=True):
+            word = ON_ENTER_MARKERS[row.on_enter or ""]
+            assert word in line.split(), (width, row.text, line)
+
+
+def test_a_bare_slash_leads_with_essentials_then_standard_then_power() -> None:
+    rows = filter_commands("/", _catalog_registry())
+    tiers = [row.tier for row in rows]
+
+    # `/deep` is the user's alias for /think: it ranks with its target.
+    assert [row.text for row in rows[:6]] == [
+        "/clear",
+        "/deep",
+        "/new",
+        "/resume",
+        "/status",
+        "/think",
+    ]
+    assert tiers == sorted(tiers, key=["essential", "standard", "power"].index)
+    assert rows[-1].text == "/debug"
+
+
+def test_after_a_space_subcommands_filter_with_markers_and_hints() -> None:
+    registry = _catalog_registry()
+    rows = filter_commands("/thread ", registry)
+    assert [row.text for row in rows] == _texts("/thread")[1:]
+    assert {row.text: row.on_enter for row in rows}["/thread rename"] == "args"
+
+    assert _texts("/thread sw") == ["/thread switch"]
+    # A typed subcommand alias shows its row and its target.
+    (alias,) = filter_commands("/thread new", registry)
+    assert (alias.text, alias.target) == ("/thread new", "/thread create")
+    # A root alias reads as the root it names.
+    assert _texts("/threads ") == _texts("/thread ")
+
+
+def test_tab_completes_with_a_trailing_space_only_when_input_can_follow() -> None:
+    rows = {row.text: row for row in filter_commands("/", _catalog_registry())}
+    family = {row.text: row for row in filter_commands("/thread", _catalog_registry())}
+
+    assert family["/thread"].takes_input is True  # subcommands follow
+    assert family["/thread switch"].takes_input is True  # arguments follow
+    assert family["/thread list"].takes_input is False
+    assert rows["/status"].takes_input is False
+    assert rows["/new"].takes_input is True
+
+    # A usage that names the root's default subcommand is not an argument.
+    registry = CommandRegistry(include_builtins=False)
+    registry.register(
+        Command(
+            name="theme",
+            description="Customize colors",
+            usage="/theme show",
+            handler=lambda _s, _a: None,
+            subcommands={
+                "show": Command(name="show", description="Show", handler=lambda _s, _a: None),
+            },
+        )
+    )
+    (theme,) = [row for row in filter_commands("/theme", registry) if row.text == "/theme"]
+    assert theme.hint == ""
+    assert theme.takes_input is True
+
+
+def test_overflow_line_counts_the_rows_left_out() -> None:
+    fragments = slash_panel_fragments("/", _catalog_registry(), width=80, max_rows=4)
+    more = [chunk for style, chunk in fragments if style == "class:slash-panel.more"]
+    total = len(filter_commands("/", _catalog_registry()))
+    assert more and more[0].startswith(f"+{total - 4} more, keep typing to filter")
+
+
+def test_every_row_the_running_cli_offers_declares_its_marker() -> None:
+    """The ratchet: no row without a marker, over the registry a running
+    CLI builds (catalog proxies, alias proxies, local commands), in both
+    marker modes. A new CLI-local command must declare ``on_enter``."""
+    from cli_fixtures import FakeTerminalCapabilities  # type: ignore[import-not-found]
+
+    from nymeria.triggers.cli.app import CLIApp
+
+    app = CLIApp(None, thread_id="thread-1")
+
+    def undeclared() -> list[str]:
+        rows = [row for row in app.registry.get_completion_items() if not row.hidden]
+        return sorted(row.text for row in rows if row.on_enter is None)
+
+    assert not undeclared(), f"rows without an Enter marker: {undeclared()}"
+    app._mark_commands_for(FakeTerminalCapabilities(renderer="rich"))
+    assert not undeclared(), f"rows without an Enter marker: {undeclared()}"
+
+
+def test_markers_match_what_the_renderer_does_with_forms() -> None:
+    """The Rich REPL renders forms, so it reads the catalog with
+    ``supports_forms`` and its markers say panel and menu; every other
+    renderer keeps the formless markers, where the same commands print."""
+    from cli_fixtures import FakeTerminalCapabilities  # type: ignore[import-not-found]
+
+    from nymeria.triggers.cli.app import CLIApp
+
+    def markers(app: "CLIApp") -> dict[str, str | None]:
+        return {row.text: row.on_enter for row in app.registry.get_completion_items()}
+
+    plain = CLIApp(None, thread_id="thread-1")
+    plain._mark_commands_for(FakeTerminalCapabilities(renderer="plain"))
+    assert markers(plain)["/thread"] == "view"
+    assert markers(plain)["/model"] == "view"
+
+    rich = CLIApp(None, thread_id="thread-1")
+    rich._mark_commands_for(FakeTerminalCapabilities(renderer="rich"))
+    assert markers(rich)["/thread"] == "menu"
+    assert markers(rich)["/model"] == "picker"
+    # Alias proxies carry their target's marker in either mode.
+    assert markers(rich)["/new"] == markers(rich)["/thread create"]
+    # CLI-local commands keep their own.
+    assert markers(rich)["/exit"] == markers(plain)["/exit"] == "acts"

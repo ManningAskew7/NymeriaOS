@@ -142,6 +142,54 @@ def test_command_completions_include_descriptions() -> None:
     assert subcommand_completions[0].display_meta_text == "List threads"
 
 
+def test_command_completions_describe_every_depth_and_late_registrations() -> None:
+    """Descriptions come from the same rows the completions do: a depth-3
+    command is described, and so is a command registered after the
+    completer was built (the user-alias proxies register last)."""
+    registry = CommandRegistry(include_builtins=False)
+    registry.register(
+        Command(
+            name="account",
+            description="Account",
+            handler=lambda _state, _args: None,
+            subcommands={
+                "tokens": Command(
+                    name="tokens",
+                    description="List tokens",
+                    handler=lambda _state, _args: None,
+                    subcommands={
+                        "issue": Command(
+                            name="issue",
+                            description="Issue a token",
+                            handler=lambda _state, _args: None,
+                        )
+                    },
+                )
+            },
+        )
+    )
+    completer = CommandCompleter(registry)
+    registry.register(
+        Command(name="alpha", description="Late arrival", handler=lambda _state, _args: None)
+    )
+
+    deep = {
+        completion.text: completion.display_meta_text
+        for completion in completer.get_completions(
+            Document("/account t", 10), CompleteEvent()
+        )
+    }
+    late = list(completer.get_completions(Document("/al", 3), CompleteEvent()))
+
+    assert deep == {
+        "/account tokens": "List tokens",
+        "/account tokens issue": "Issue a token",
+    }
+    assert [(item.text, item.display_meta_text) for item in late] == [
+        ("/alpha", "Late arrival")
+    ]
+
+
 def test_composer_completes_attachment_paths(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
 
@@ -669,6 +717,103 @@ def test_rich_repl_slash_panel_navigation_fills_selected_command(
 
     assert buffer.text == "/loop"
     assert buffer.cursor_position == len("/loop")
+
+
+def _marked_registry() -> CommandRegistry:
+    """A family with one read-only and one input-taking subcommand."""
+    registry = CommandRegistry(include_builtins=False)
+    registry.register(
+        Command(
+            name="thread",
+            description="Manage threads",
+            handler=lambda _state, _args: None,
+            on_enter="menu",
+            subcommands={
+                "list": Command(
+                    name="list",
+                    description="List threads",
+                    handler=lambda _state, _args: None,
+                    on_enter="view",
+                ),
+                "rename": Command(
+                    name="rename",
+                    description="Rename the thread",
+                    usage="rename <title>",
+                    handler=lambda _state, _args: None,
+                    on_enter="args",
+                ),
+            },
+        )
+    )
+    registry.register(
+        Command(
+            name="status",
+            description="Show status",
+            handler=lambda _state, _args: None,
+            on_enter="view",
+        )
+    )
+    return registry
+
+
+def _marked_shell(tmp_path: Path):
+    capabilities = FakeTerminalCapabilities(width=100)
+    cli_app = CLIApp(None, thread_id="thread-1")
+    cli_app.registry = _marked_registry()
+    renderer = RichReplRenderer(capabilities=capabilities, width=100)
+    runtime = _RichReplRuntime(app=cli_app, renderer=renderer, capabilities=capabilities)
+    shell = _RichReplPromptToolkitShell(
+        cli_app=cli_app,
+        runtime=runtime,
+        renderer=renderer,
+        capabilities=capabilities,
+        history_path=tmp_path / "cli_history",
+    )
+    shell.build_application()
+    controller = shell.composer_controller
+    assert controller is not None
+    sent: list[str] = []
+    controller.on_submit = lambda submission: sent.append(submission.message)
+    return controller, controller.text_area.buffer, sent
+
+
+@pytest.mark.parametrize(
+    ("typed", "filled"),
+    [
+        ("/thread rena", "/thread rename "),  # arguments follow
+        ("/thr", "/thread "),  # subcommands follow
+        ("/thread li", "/thread list"),  # complete as typed
+        ("/stat", "/status"),
+    ],
+)
+def test_tab_adds_a_trailing_space_only_where_input_can_follow(
+    tmp_path: Path, typed: str, filled: str
+) -> None:
+    controller, buffer, sent = _marked_shell(tmp_path)
+    buffer.text = typed
+
+    assert controller.accept_slash_panel_selection(buffer) is True
+    assert buffer.text == filled
+    assert buffer.cursor_position == len(filled)
+    assert sent == []
+
+
+def test_enter_on_a_row_that_needs_input_fills_it_in_and_waits(tmp_path: Path) -> None:
+    controller, buffer, sent = _marked_shell(tmp_path)
+
+    buffer.text = "/thread rena"
+    assert controller.submit_slash_panel_selection(buffer) is True
+    assert buffer.text == "/thread rename "
+    assert sent == []
+
+    # The arguments typed, no row matches any more: Enter sends the line.
+    buffer.text = "/thread rename Weekly notes"
+    assert controller.slash_panel_navigation_enabled() is False
+
+    # A row that needs nothing more is sent at once.
+    buffer.text = "/thread li"
+    assert controller.submit_slash_panel_selection(buffer) is True
+    assert sent == ["/thread list"]
 
 
 def test_active_form_suppresses_slash_panel(tmp_path: Path) -> None:

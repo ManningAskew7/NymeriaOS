@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from . import Command, CommandContext, CommandMessage, CommandRegistry, CommandResult
+from .base import CommandOnEnter, CommandTier
+from .registry import usage_suffix
 
 _CLI_CATEGORY_MAP = {
     "LLM": "Model",
@@ -16,6 +18,9 @@ _CLI_CATEGORY_MAP = {
     "Thread": "Context",
     "TODOs": "Personal",
 }
+_ON_ENTER_VALUES: dict[str, CommandOnEnter] = {value: value for value in get_args(CommandOnEnter)}
+_TIER_VALUES: dict[str, CommandTier] = {value: value for value in get_args(CommandTier)}
+
 
 class BackendCommandProvider:
     """Registers backend global commands as CLI proxy handlers."""
@@ -24,8 +29,19 @@ class BackendCommandProvider:
         self.commands = list(commands)
 
     @classmethod
-    def from_service(cls, user_id: str | None = None) -> "BackendCommandProvider":
-        """Build a provider from the in-process backend command registry."""
+    def from_service(
+        cls,
+        user_id: str | None = None,
+        *,
+        supports_forms: bool = False,
+    ) -> "BackendCommandProvider":
+        """Build a provider from the in-process backend command registry.
+
+        ``supports_forms`` is whether this client renders form payloads: it
+        decides whether a command's ``on_enter`` may say it opens a panel,
+        a menu or a confirmation (``CLIApp`` asks for that only when the
+        Rich renderer is the one running).
+        """
         from ....core.command_service import get_command_service
 
         commands = [
@@ -36,6 +52,7 @@ class BackendCommandProvider:
                 is_admin=True,
                 user_id=user_id,
                 include_user_aliases=True,
+                supports_forms=supports_forms,
             )
         ]
         return cls(commands)
@@ -82,6 +99,23 @@ class BackendCommandProvider:
         for info, path in registerable:
             self._register_root_aliases(registry, info, path)
 
+    def apply_on_enter(self, registry: CommandRegistry) -> None:
+        """Re-mark every catalog-derived command with this catalog's markers.
+
+        ``on_enter`` is the one field that depends on how the catalog was
+        asked for (``supports_forms``), so once the renderer is known only
+        the markers need replacing, proxies for alias spellings included
+        (they carry their target's id). CLI-local commands keep their own.
+        """
+        markers = {
+            str(info.get("id") or ".".join(_path(info))): _on_enter(info)
+            for info in self.commands
+        }
+        for command in registry.walk_commands():
+            command_id = command.metadata.get("backend_command_id")
+            if command_id in markers:
+                command.on_enter = markers[command_id]
+
     def register_user_alias_proxies(self, registry: CommandRegistry) -> None:
         """The DEFERRED third pass: run this AFTER local command modules.
 
@@ -110,11 +144,13 @@ class BackendCommandProvider:
         server-side, but the CLI resolves the first token against its own
         registry, so an alias naming a root the catalog no longer has
         (``/branch`` for ``thread branch``, ``/tasks`` for ``todos list``)
-        would be an unknown command. Those register as HIDDEN root proxies:
-        still typeable and Tab-completable, absent from the palette, which
-        speaks canon. (Dispatch alone would survive without them via the
-        registry's unknown-token backend fallback; completion is their
-        remaining value.)
+        would be an unknown command. Those register as root proxies naming
+        their target (``alias_of``). A LISTED alias (``/new``) is a menu row
+        of its own, with the catalog's description and usage; any other is
+        HIDDEN: still typeable and Tab-completable, offered by the slash
+        panel once typed, absent from the palette, which speaks canon.
+        (Dispatch alone would survive without them via the registry's
+        unknown-token backend fallback.)
 
         Proxies forward the ALIAS spelling raw, never the target's
         canonical path: the backend's own expansion is the authority, and a
@@ -123,24 +159,41 @@ class BackendCommandProvider:
 
         Flat ``<family>_<verb>`` aliases are skipped: they are the chat
         platforms' flattening of a path the CLI reaches by typing the path.
+        The family is any spelling of this command's root, so ``hook_log``
+        stays flat after ``/hook`` became an alias of ``/hooks``.
         """
         if len(path) < 2:
             return
+        family = registry.get(_cli_token(path[0]))
+        listings = {
+            str(row.get("name") or "").casefold(): row
+            for row in info.get("listed_aliases") or ()
+            if isinstance(row, Mapping)
+        }
         for raw_alias in info.get("aliases", []):
             if not isinstance(raw_alias, str):
                 continue
             alias = raw_alias.strip().lstrip("/").casefold()
             if not alias or " " in alias:
                 continue
-            if alias == path[0] or alias.startswith(f"{path[0]}_"):
+            head, flat, _verb = alias.partition("_")
+            head_root = registry.get(head) if flat else None
+            if alias == path[0] or (head_root is not None and head_root is family):
                 continue
             if registry.get(alias) is not None:
                 continue
             proxy = _backend_command(info, (alias,))
             proxy.name = alias
             proxy.aliases = []
-            proxy.hidden = True
-            proxy.usage = f"/{alias}"
+            proxy.metadata["alias_of"] = f"/{_display_path(path)}"
+            listing = listings.get(_cli_token(alias))
+            if listing is not None:
+                proxy.metadata["listed_alias"] = True
+                proxy.description = str(listing.get("description") or proxy.description)
+                proxy.usage = str(listing.get("usage") or f"/{alias}")
+            else:
+                proxy.hidden = True
+                proxy.usage = f"/{alias}{_argument_hint(info, path)}"
             registry.register(proxy)
 
     def _register_user_alias_proxies(
@@ -171,6 +224,9 @@ class BackendCommandProvider:
             proxy.aliases = []
             proxy.usage = f"/{alias}"
             proxy.description = f"Your alias for /{_display_path(path)}"
+            proxy.metadata["alias_of"] = f"/{_display_path(path)}"
+            # A menu row of its own, like a listed alias: the user chose it.
+            proxy.metadata["listed_alias"] = True
             registry.register(proxy)
 
     def _register_path(
@@ -245,10 +301,24 @@ def register(
     dispatch authority. Returns the provider so the caller can run
     ``register_user_alias_proxies`` AFTER the local command modules (see
     that method for why the pass must be deferred).
+
+    The catalog is read as for a formless client, which is what every
+    caller is until a renderer says otherwise: see ``mark_for_forms``.
     """
     provider = BackendCommandProvider.from_service(user_id)
     provider.register(registry)
     return provider
+
+
+def mark_for_forms(registry: CommandRegistry) -> None:
+    """Give the registry the markers of a client that renders forms.
+
+    The Rich REPL opens the panels, menus and confirmations a bare command
+    can answer with, so its catalog is read with ``supports_forms`` and the
+    panel can say so; every other renderer keeps the formless markers it
+    registered with.
+    """
+    BackendCommandProvider.from_service(supports_forms=True).apply_on_enter(registry)
 
 
 def _ensure_child(
@@ -304,6 +374,8 @@ def _backend_group_command(path: tuple[str, ...], info: Mapping[str, Any]) -> Co
         handler=_handle_group,
         category=category,
         metadata={"backend_command": True, "backend_group": True},
+        # Bare, it only answers with its usage: Enter needs a subcommand.
+        on_enter="args",
     )
 
 
@@ -355,8 +427,27 @@ def _backend_command(
                 isinstance(param, Mapping) and param.get("no_echo")
                 for param in info.get("params") or ()
             ),
+            # The catalog's own menu rows for alias spellings (``/new``).
+            "listed_aliases": tuple(
+                row for row in info.get("listed_aliases") or () if isinstance(row, Mapping)
+            ),
         },
+        on_enter=_on_enter(info),
+        tier=_tier(info),
     )
+
+
+def _on_enter(info: Mapping[str, Any]) -> CommandOnEnter | None:
+    return _ON_ENTER_VALUES.get(str(info.get("on_enter")))
+
+
+def _tier(info: Mapping[str, Any]) -> CommandTier:
+    return _TIER_VALUES.get(str(info.get("tier")), "standard")
+
+
+def _argument_hint(info: Mapping[str, Any], path: tuple[str, ...]) -> str:
+    """The arguments the catalog's usage names after the command's own path."""
+    return usage_suffix(f"/{_display_path(path)}", str(info.get("usage") or ""))
 
 
 def _chat_stream_command_result(

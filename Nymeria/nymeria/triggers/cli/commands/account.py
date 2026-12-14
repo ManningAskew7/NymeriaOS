@@ -254,6 +254,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Switch API act-as user",
                 usage="switch <user-id>",
                 handler=_handle_account_switch,
+                on_enter="args",
                 category="Personal",
             ),
             "tokens": Command(

@@ -108,6 +108,7 @@ def register(registry: CommandRegistry) -> None:
             description="Customize the transcript tool-row icon",
             usage="/toolicon <glyph>",
             handler=_handle_toolicon,
+            on_enter="view",
             category="System",
             subcommands={
                 "show": Command(
@@ -115,6 +116,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Show the current tool-row icon",
                     usage="show",
                     handler=_handle_toolicon_show,
+                    on_enter="view",
                     category="System",
                 ),
                 "set": Command(
@@ -122,6 +124,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Set the tool-row icon glyph",
                     usage="set <glyph>",
                     handler=_handle_toolicon_set,
+                    on_enter="args",
                     category="System",
                 ),
                 "reset": Command(
@@ -129,6 +132,7 @@ def register(registry: CommandRegistry) -> None:
                     description="Reset the tool-row icon to the default",
                     usage="reset",
                     handler=_handle_toolicon_reset,
+                    on_enter="acts",
                     category="System",
                 ),
             },

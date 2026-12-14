@@ -736,6 +736,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Show or edit the default core toolset",
                 usage="defaults [list|add|remove|set|reset]",
                 handler=_handle_tools_defaults_context,
+                on_enter="view",
                 category="Tools",
             ),
             "search": Command(
@@ -743,6 +744,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Search tools",
                 usage="search <query>",
                 handler=_handle_tools_search_context,
+                on_enter="args",
                 category="Tools",
             ),
             "test": Command(
@@ -750,6 +752,7 @@ def register(registry: CommandRegistry) -> None:
                 description="Test a custom tool",
                 usage="test <custom-tool-id> [json-or-key=value...]",
                 handler=_handle_tools_test_context,
+                on_enter="args",
                 category="Tools",
             ),
         },

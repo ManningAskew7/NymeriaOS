@@ -6,7 +6,7 @@ import inspect
 import re
 import shlex
 import textwrap
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -76,6 +76,9 @@ class CommandRegistry:
                 handler=_handle_help,
                 builtin=True,
                 category="System",
+                on_enter="view",
+                # The catalog's tier for help: this builtin keeps the name.
+                tier="essential",
             )
         )
         self.register(
@@ -86,6 +89,7 @@ class CommandRegistry:
                 handler=_handle_clear,
                 builtin=True,
                 category="System",
+                on_enter="acts",
             )
         )
         self.register(
@@ -97,6 +101,7 @@ class CommandRegistry:
                 handler=_handle_exit,
                 builtin=True,
                 category="System",
+                on_enter="acts",
             )
         )
 
@@ -340,10 +345,14 @@ class CommandRegistry:
             if not command.hidden
         ]
 
-    def get_completions(self) -> list[str]:
-        """Return command strings for prompt_toolkit autocomplete."""
+    def walk_commands(self) -> Iterator[Command]:
+        """Every registered node: roots, subcommands at any depth, hidden ones."""
 
-        return sorted({item.text for item in self.get_completion_items()})
+        stack = list(self._commands.values())
+        while stack:
+            command = stack.pop()
+            yield command
+            stack.extend(command.subcommands.values())
 
     def get_completion_items(
         self,
@@ -377,13 +386,7 @@ class CommandRegistry:
         def walk(command: Command, path: tuple[str, ...]) -> None:
             if command.hidden and not include_hidden:
                 return
-            entries.append(
-                _palette_entry(
-                    command,
-                    path,
-                    parent=" ".join(path[:-1]) or None,
-                )
-            )
+            entries.append(_palette_entry(command, path))
             for subcommand in command.subcommands.values():
                 walk(subcommand, (*path, subcommand.name))
 
@@ -722,34 +725,73 @@ def _completion_items_for_command(command: Command) -> list[CommandCompletion]:
     Recursive for the same reason the palette is: depth-3 leaves are typeable
     spellings, and a completion list that stops at depth 2 teaches the parent
     as if it were the whole family.
+
+    An alias row carries the marker, tier and argument hint of the command
+    it resolves to; a listed one (``metadata["listed_aliases"]``, the
+    catalog's rows) its own description and usage instead.
     """
     items: list[CommandCompletion] = []
 
     def walk(node: Command, path: tuple[str, ...]) -> None:
-        prefix = " ".join(path)
+        text = f"/{' '.join(path)}"
+        hint = usage_suffix(text, _full_usage(node, path))
+        if hint.strip() and _find_subcommand(node, hint.split()[0]) is not None:
+            # ``/theme show``: the usage names the default subcommand (the
+            # convention /help dedupes on), not an argument.
+            hint = ""
+        has_children = bool(node.subcommands)
+        # A proxy registered for an alias spelling (commands/backend.py)
+        # names what it resolves to. Hidden keeps such a proxy out of /help
+        # and the palette; as a completion it is an alias row, which the
+        # slash panel offers once typed, so the row itself is not hidden.
+        alias_of = str(node.metadata.get("alias_of") or "")
         items.append(
             CommandCompletion(
-                text=f"/{prefix}",
+                text=text,
                 description=node.description,
                 command_path=path,
-                hidden=node.hidden,
+                hidden=node.hidden and not alias_of,
+                alias=bool(alias_of),
+                target=alias_of,
+                listed=bool(node.metadata.get("listed_alias")),
+                hint=hint,
+                takes_input=has_children or bool(hint.strip()),
+                on_enter=node.on_enter,
+                tier=node.tier,
             )
         )
+        listings = _listings_by_spelling(node)
         for alias in node.aliases:
             # A root alias is a whole command spelling; a subcommand alias
             # replaces the leaf under the same parent.
-            text = (
+            alias_text = (
                 _display_alias(alias)
                 if len(path) == 1
                 else _subcommand_alias_text(alias, path[:-1])
             )
+            listing = listings.get(_spelling_key(alias_text))
+            alias_hint = (
+                usage_suffix(alias_text, str(listing.get("usage") or ""))
+                if listing is not None
+                else hint
+            )
             items.append(
                 CommandCompletion(
-                    text=text,
-                    description=node.description,
+                    text=alias_text,
+                    description=(
+                        str(listing.get("description") or node.description)
+                        if listing is not None
+                        else node.description
+                    ),
                     command_path=path,
                     hidden=node.hidden,
                     alias=True,
+                    target=text,
+                    listed=listing is not None,
+                    hint=alias_hint,
+                    takes_input=has_children or bool(alias_hint.strip()),
+                    on_enter=node.on_enter,
+                    tier=node.tier,
                 )
             )
         for subcommand in node.subcommands.values():
@@ -759,20 +801,57 @@ def _completion_items_for_command(command: Command) -> list[CommandCompletion]:
     return items
 
 
-def _palette_entry(
-    command: Command,
-    path: tuple[str, ...],
-    *,
-    parent: str | None = None,
-) -> CommandPaletteEntry:
+def _listings_by_spelling(command: Command) -> dict[str, Mapping[str, Any]]:
+    rows = command.metadata.get("listed_aliases") or ()
+    return {
+        _spelling_key(f"/{row.get('name') or ''}"): row
+        for row in rows
+        if isinstance(row, Mapping) and row.get("name")
+    }
+
+
+def _spelling_key(text: str) -> str:
+    """One key for a spelling the catalog shows hyphenated and stores verbatim."""
+
+    return text.strip().lstrip("/").casefold().replace("_", "-")
+
+
+def usage_suffix(command_text: str, usage: str) -> str:
+    """The argument part of ``usage`` after the spelling ``command_text``.
+
+    Empty when the usage names no arguments, or does not start with that
+    spelling (a hand-written usage for some other form of the command).
+    """
+
+    if usage[: len(command_text)].casefold() != command_text.casefold():
+        return ""
+    suffix = usage[len(command_text) :]
+    # A token boundary: `/threads` is not `/thread` with an argument.
+    if not suffix[:1].isspace() or not suffix.strip():
+        return ""
+    return suffix
+
+
+def _full_usage(command: Command, path: tuple[str, ...]) -> str:
+    """The command's usage spelled from the root.
+
+    Local subcommands write theirs relative to the parent (``set <slot>``);
+    backend ones arrive whole.
+    """
+
     text = f"/{' '.join(path)}"
+    parent = " ".join(path[:-1])
     usage = command.usage
     if parent and usage and not usage.startswith(f"/{parent} "):
         usage = f"/{parent} {usage.lstrip('/')}"
+    return usage or text
+
+
+def _palette_entry(command: Command, path: tuple[str, ...]) -> CommandPaletteEntry:
     return CommandPaletteEntry(
-        text=text,
+        text=f"/{' '.join(path)}",
         description=command.description,
-        usage=usage or text,
+        usage=_full_usage(command, path),
         category=command.category,
         command_path=path,
     )

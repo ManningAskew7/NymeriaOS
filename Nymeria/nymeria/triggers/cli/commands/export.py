@@ -358,6 +358,7 @@ def register(registry: CommandRegistry) -> None:
         description="Export current thread to file",
         usage="/export [json|md|jsonl] [--output PATH] [--sanitize]",
         handler=_handle_export,
+        on_enter="acts",
         category="Session",
     ))
     registry.register(Command(
@@ -366,5 +367,6 @@ def register(registry: CommandRegistry) -> None:
         description="Import a thread from an exported JSON file",
         usage="/import <file>",
         handler=_handle_import,
+        on_enter="args",
         category="Session",
     ))
