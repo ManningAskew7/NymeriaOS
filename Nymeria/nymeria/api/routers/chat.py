@@ -848,12 +848,34 @@ def create_chat_router(
             is_compact_cmd,
         )
         if is_compact_cmd and is_thread_processing(agent, thread_id):
-            # Same mid-turn guard as POST /threads/{id}/compact and /thread
-            # compact (#258): this is the entry the desktop's `/compact` takes,
-            # and it used to spawn a summary invoke against the live turn.
+            # A summary invoke must never run against the live turn (#258):
+            # this is the entry the desktop's `/compact` takes, and it once
+            # did exactly that. So nothing is compacted here. The request is
+            # handed to the running turn instead, which compacts at its next
+            # tool-batch boundary and continues (the path the agent's own
+            # `/compact --resume` and the size threshold already use), or
+            # right after its reply when no boundary comes first. POST
+            # /threads/{id}/compact and /thread compact still refuse: they
+            # promise a finished compaction in their reply.
             # A pre-check before any task exists, so it stays orthogonal to
             # the holder-shape work #367 plans for this branch.
             busy_thread_id = original_thread_id if dispatched_target else thread_id
+            _busy_parts = message.strip().split(maxsplit=1)
+            _busy_refusal = agent.request_turn_compaction(
+                thread_id,
+                resume=True,
+                focus=(_busy_parts[1].strip() if len(_busy_parts) > 1 else "") or None,
+            )
+            busy_content = (
+                f"{COMPACT_BUSY_MESSAGE}: {_busy_refusal}"
+                if _busy_refusal
+                else (
+                    "Compaction scheduled. The running turn compacts when its "
+                    "current tool batch finishes and then continues from the "
+                    "summary; if it replies first, compaction runs right after "
+                    "the reply."
+                )
+            )
 
             async def compact_busy_response():
                 if dispatched_target is not None:
@@ -865,7 +887,7 @@ def create_chat_router(
                         **_dispatch_stream_fields(dispatched_target, original_thread_id),
                     }) + "\n\n"
                 yield "data: " + json.dumps({
-                    "type": "response", "content": COMPACT_BUSY_MESSAGE + ".",
+                    "type": "response", "content": busy_content,
                     "thread_id": busy_thread_id,
                     **_dispatch_stream_fields(dispatched_target, original_thread_id),
                 }) + "\n\n"

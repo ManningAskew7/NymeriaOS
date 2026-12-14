@@ -616,7 +616,7 @@ class _RichReplRuntime:
             # way down the feed (see the grace constant): wait for it
             # briefly, then settle without it.
             self._background_end_timer = asyncio.get_running_loop().call_later(
-                _BACKGROUND_END_GRACE_SECONDS, self.end_background_turn
+                _BACKGROUND_END_GRACE_SECONDS, lambda: self.end_background_turn()
             )
         self._steer_what_waited()
         self._sync_queued_notice()

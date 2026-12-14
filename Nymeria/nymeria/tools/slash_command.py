@@ -63,9 +63,23 @@ What you may run depends on your command access:
   writes in (not a group chat, a guild channel or a stream chat, unless an
   admin opted the thread in). Without it these are refused, with the reason.
 - Never available to any agent: {_family_listing("never")}. These are the
-  user's consent commands (approving a request you made) or act on your own
-  running turn. Do not look for another route to them; ask the user.
+  user's consent commands (approving a request you made), commands that act
+  on your own running turn, or commands a tool of yours already covers (the
+  Skill tool for /skill, /kit and /orchestrate). Each refusal says which;
+  do not look for another route to a consent command, ask the user.
 - Admin-only commands are refused on a non-admin account.
+
+Compacting your own context (full access): `/context` reports how full the
+context window is. `/compact --resume <what you are doing next>` summarizes
+the conversation when the current batch of tool calls finishes, and your
+turn then continues from that summary; the words after the flag steer what
+the summary keeps. Use it at a task boundary, before starting a large next
+task on a nearly full context. Everything before the compaction is replaced
+by the summary, this call's own result included, so first save anything you
+need word for word (notepad, memory or a file) and put the next step in the
+focus words. `/compact` without `--resume` compacts after your reply
+instead, so the next turn starts from the summary. A turn compacts at most
+three times.
 
 The result's first line is the outcome: `[ok]`, `[error]` (the command
 failed or was misused: read the message and correct the call) or
@@ -86,6 +100,7 @@ Examples:
     /help all
     /status
     /context
+    /compact --resume next: migrate the billing tests
     /config set llm_model claude-opus-4-8
     /memory save color "deep blue"
     /tools enable browser

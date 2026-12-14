@@ -549,6 +549,11 @@ class NymeriaAgent:
         # per-turn cap. Both are cleared at turn end.
         self._subturn_compact_requested: set[str] = set()
         self._compactions_this_turn: Dict[str, int] = {}
+        # Compaction the running turn asked for itself (the agent's /compact,
+        # agent_compaction.TurnCompactRequest), keyed by thread. Consumed by
+        # the sub-turn loops or the post-turn step; cleared at turn end. Read
+        # through _turn_requests() only.
+        self._turn_compact_requests: Dict[str, Any] = {}
         # Threads currently running a compaction summary turn. The summary turn
         # runs on the still-oversized context and itself calls tools, so it must
         # be exempt from the sub-turn compaction halt or it would never produce
@@ -1642,13 +1647,38 @@ class NymeriaAgent:
         user_id: str,
         *,
         on_started=None,
+        priority: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Prepare auto-compaction (astream() streams the resume afterward)."""
         return await self._compaction._do_auto_compact(
             thread_id,
             user_id,
             on_started=on_started,
+            priority=priority,
         )
+
+    def request_turn_compaction(
+        self, thread_id: str, *, resume: bool, focus: Optional[str] = None
+    ) -> Optional[str]:
+        """The running turn asks to be compacted (the agent's ``/compact``).
+
+        Returns None when recorded, else why it was refused.
+        """
+        return self._compaction.request_turn_compaction(
+            thread_id, resume=resume, focus=focus
+        )
+
+    def _turn_requests(self) -> Dict[str, Any]:
+        """The turn-requested compactions by thread, created on first use
+        (several construction paths build an agent without ``__init__``)."""
+        requests = self.__dict__.get("_turn_compact_requests")
+        if requests is None:
+            requests = self._turn_compact_requests = {}
+        return requests
+
+    def _take_turn_compact_request(self, thread_id: str) -> Optional[Any]:
+        """Consume the compaction the running turn asked for, if any."""
+        return self._turn_requests().pop(thread_id, None)
 
     def _check_and_compact_sync(
         self,
@@ -2086,13 +2116,20 @@ class NymeriaAgent:
         once the cap is hit the continuation runs to completion.
         """
         try:
-            if self.settings.context_management != "auto_compact":
-                return False
             # Never halt a compaction summary turn: it runs on the oversized
             # context and calls tools, so halting it would prevent the summary.
             if thread_id in self._compacting_threads:
                 return False
             if self._compactions_this_turn.get(thread_id, 0) >= self.MAX_COMPACTIONS_PER_TURN:
+                return False
+            # The turn asked for it (the agent's `/compact --resume`): halt at
+            # this boundary whatever the context size and whatever the
+            # context-management mode, under the same per-turn cap.
+            request = self._turn_requests().get(thread_id)
+            if request is not None and request.resume:
+                self._subturn_compact_requested.add(thread_id)
+                return True
+            if self.settings.context_management != "auto_compact":
                 return False
             if not self._compaction.should_subturn_compact(thread_id, messages):
                 return False
@@ -2863,6 +2900,21 @@ class NymeriaAgent:
                     turn_llm_seconds=float(_llm_timing.get("seconds", 0.0)) or None,
                 )
 
+                # A compaction the turn asked for itself (the agent's /compact
+                # without --resume, or one whose boundary never came): the
+                # reply is extracted, so compact now and the next turn starts
+                # from the summary. Mirrors the astream post-turn step.
+                turn_compact_request = self._take_turn_compact_request(thread_id)
+                if turn_compact_request is not None:
+                    try:
+                        self._compaction._do_compact_sync(
+                            thread_id, user_id, priority=turn_compact_request.focus
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"Thread {thread_id}: requested post-turn compaction failed: {e}"
+                        )
+
                 # Detect if the agent was stopped by a turn safety guard.
                 # The resume offset keeps a resumed continuation from
                 # re-reporting the pre-resume count (see astream).
@@ -3131,6 +3183,7 @@ class NymeriaAgent:
             self._pending_tool_reload.pop(thread_id, None)
             self._compactions_this_turn.pop(thread_id, None)
             self._subturn_compact_requested.discard(thread_id)
+            self._take_turn_compact_request(thread_id)
             # Stamp the turn end for the idle-compaction sweep
             # (never raises; must not disturb teardown; getattr because
             # partially-built agent stubs in tests may lack the manager).
@@ -4256,11 +4309,31 @@ class NymeriaAgent:
                         "content": refusal_rewind["content"],
                     }
 
-                # Context management: auto-compact or sliding window
-                if self.settings.context_management == "auto_compact":
+                # Context management: auto-compact or sliding window. A
+                # compaction the turn asked for itself (the agent's /compact)
+                # runs here too, whatever the mode and the context size: the
+                # reply is out, so the summary lands before the next turn.
+                turn_compact_request = self._take_turn_compact_request(thread_id)
+                if (
+                    turn_compact_request is not None
+                    or self.settings.context_management == "auto_compact"
+                ):
                     compact_result = None
-                    if self._should_auto_compact_now(thread_id, user_id):
-                        _compact_sink: list[Optional[dict[str, Any]]] = []
+                    _compact_sink: list[Optional[dict[str, Any]]] = []
+                    if turn_compact_request is not None:
+                        _focus = turn_compact_request.focus
+                        async for evt in compact_with_progress(
+                            lambda on_started: self._do_auto_compact(
+                                thread_id,
+                                user_id,
+                                on_started=on_started,
+                                priority=_focus,
+                            ),
+                            _compact_sink,
+                        ):
+                            yield evt
+                        compact_result = _compact_sink[0] if _compact_sink else None
+                    elif self._should_auto_compact_now(thread_id, user_id):
                         async for evt in compact_with_progress(
                             lambda on_started: self._check_and_compact(
                                 thread_id,
@@ -4482,6 +4555,7 @@ class NymeriaAgent:
             self._pending_tool_reload.pop(thread_id, None)
             self._compactions_this_turn.pop(thread_id, None)
             self._subturn_compact_requested.discard(thread_id)
+            self._take_turn_compact_request(thread_id)
             # Stamp the turn end for the idle-compaction sweep
             # (never raises; must not disturb teardown; getattr because
             # partially-built agent stubs in tests may lack the manager).

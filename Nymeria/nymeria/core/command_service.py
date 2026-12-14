@@ -33,7 +33,7 @@ from .command_executor_auth import AuthCommandsMixin
 from .command_executor_browser import BrowserCommandsMixin
 from .command_executor_claude_code import ClaudeCodeCommandsMixin
 from .command_executor_cliproxy import CliproxyCommandsMixin
-from .command_executor_context import ContextCommandsMixin
+from .command_executor_context import ContextCommandsMixin, request_compaction_from_turn
 from .command_executor_llm import LLMCommandsMixin, model_select_form
 from .command_executor_provider_setup import ProviderSetupCommandsMixin
 from .command_executor_scheduler import SchedulerCommandsMixin
@@ -4474,6 +4474,27 @@ class CommandService:
                     command_label,
                     level="error",
                 )
+        if definition.id == "compact" and actor == "agent":
+            # A user's /compact is a chat-stream command (the chat route runs
+            # it between turns and streams its progress). An agent sends it
+            # from INSIDE a turn, where nothing can be compacted yet, so its
+            # call records a request the turn machinery carries out at the
+            # next safe point (command_executor_context).
+            agent = self._resolve_agent(getattr(api, "agent", None))
+            if agent is None:
+                return CommandResult(
+                    False,
+                    render_outcome("error", "No running agent is available to compact."),
+                    command_label,
+                    level="error",
+                )
+            output = await request_compaction_from_turn(
+                agent, ctx.thread_id or "", ctx.user_id, parsed.rest
+            )
+            return CommandResult(
+                output.level != "error", render_outcome(output.level, output.text),
+                command_label, level=output.level,
+            )
         if not definition.executable:
             # data carries the execution kind so generic bot passthroughs can
             # detect chat_stream commands structurally (no string matching)

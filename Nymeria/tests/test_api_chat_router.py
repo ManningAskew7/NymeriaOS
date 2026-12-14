@@ -1689,30 +1689,65 @@ def test_deleted_turn_cannot_recreate_metadata_by_auto_title(tmp_path, api_clien
     assert '"title": "Auto Title"' not in response.text
 
 
-def test_chat_stream_compact_refuses_a_processing_thread(tmp_path, api_client_builder):
-    """The desktop's `/compact` enters through the chat endpoint; it gets the
-    same mid-turn refusal as the REST route and the slash command (#258), as a
-    response line plus done, with no compaction task ever started."""
-    from nymeria.core.agent_compaction import COMPACT_BUSY_MESSAGE
-
+def _compact_while_busy(tmp_path, api_client_builder, *, refusal=None):
     settings = api_client_builder.settings(tmp_path)
     agent = FakeChatAgent(tmp_path)
     agent._thread_locks.lock_info = {"holder": "turn"}
-    client, token = api_client_builder.authenticated_client(agent, settings, user_id="alice")
+    requests: list[tuple[str, bool, str | None]] = []
 
+    def _request(thread_id, *, resume, focus=None):
+        if refusal is not None:
+            return refusal
+        requests.append((thread_id, resume, focus))
+        return None
+
+    agent.request_turn_compaction = _request
+    client, token = api_client_builder.authenticated_client(agent, settings, user_id="alice")
     response = client.post(
         "/chat",
         headers=api_client_builder.auth(token),
         json={"message": "/compact keep the auth decisions", "thread_id": "thread-busy"},
     )
-
     assert response.status_code == 200
-    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    events = [
+        json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")
+    ]
+    return agent, requests, events
+
+
+def test_chat_stream_compact_on_a_processing_thread_is_handed_to_the_running_turn(
+    tmp_path, api_client_builder
+):
+    """The desktop's `/compact` enters through the chat endpoint. Mid-turn it
+    must never start a summary against the live turn (#258), and it no
+    longer just refuses either: the running turn is asked to compact at its
+    next safe point, with the user's focus text, and the user is told so."""
+    agent, requests, events = _compact_while_busy(tmp_path, api_client_builder)
+
+    assert requests == [("thread-busy", True, "keep the auth decisions")]
     assert [event["type"] for event in events] == ["response", "done"]
-    assert COMPACT_BUSY_MESSAGE in events[0]["content"]
+    assert events[0]["content"].startswith("Compaction scheduled. The running turn compacts")
     assert events[1]["thread_id"] == "thread-busy"
+    # Nothing was compacted by this request itself, and no turn was started.
     assert agent.compact_calls == []
     assert agent.astream_calls == []
+
+
+def test_chat_stream_compact_says_why_when_the_running_turn_cannot_take_it(
+    tmp_path, api_client_builder
+):
+    from nymeria.core.agent_compaction import COMPACT_BUSY_MESSAGE
+
+    agent, requests, events = _compact_while_busy(
+        tmp_path,
+        api_client_builder,
+        refusal="a compaction is already running on this thread.",
+    )
+
+    assert events[0]["content"] == (
+        f"{COMPACT_BUSY_MESSAGE}: a compaction is already running on this thread."
+    )
+    assert agent.compact_calls == [] and agent.astream_calls == []
 
 
 def test_errored_first_turn_still_leaves_a_metadata_row(tmp_path, api_client_builder):

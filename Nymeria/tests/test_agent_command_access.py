@@ -56,9 +56,26 @@ class _Agent(SimpleNamespace):
     def __init__(self, roles: dict[str, str]) -> None:
         super().__init__(accounts_repo=_AccountsRepo(roles))
         self.reloads = 0
+        # What the agent's own /compact reaches: the thread's message count
+        # and the turn machinery's request door.
+        self.settings = SimpleNamespace(compact_keep_messages=4)
+        self.message_count = 12
+        self.compact_refusal: str | None = None
+        self.compact_requests: list[tuple[str, bool, str | None]] = []
+        self._default_graph = SimpleNamespace(
+            get_state=lambda config: SimpleNamespace(
+                values={"messages": [object()] * self.message_count}
+            )
+        )
 
     def reload_mcp_server_tools(self) -> None:
         self.reloads += 1
+
+    def request_turn_compaction(self, thread_id: str, *, resume: bool, focus=None):
+        if self.compact_refusal is not None:
+            return self.compact_refusal
+        self.compact_requests.append((thread_id, resume, focus))
+        return None
 
 
 @pytest.fixture
@@ -220,6 +237,7 @@ def test_the_gated_sets_are_the_ones_this_file_was_written_against() -> None:
     assert FULL_COMMANDS == [
         "/browser default",
         "/code",
+        "/compact",
         "/hooks create",
         "/hooks delete",
         "/hooks disable",
@@ -459,6 +477,35 @@ def test_a_never_command_is_refused_with_its_reason_even_for_full_access(
     )
 
 
+@pytest.mark.parametrize(
+    ("command", "points_at"),
+    [
+        ("/skill summarize the notes", "Skill tool"),
+        ("/kit browser-control 30m", "Skill tool"),
+        ("/orchestrate ship the release", "Skill tool"),
+        ("/orchestrate status", "Skill tool"),
+        ("/prune", "/compact"),
+        ("/clear", "/compact"),
+        ("/thread compact", "/compact"),
+    ],
+)
+def test_a_refusal_with_an_alternative_names_it(
+    host: _Agent, api: _Api, instance, command: str, points_at: str
+) -> None:
+    """A command the agent has another route for says which route.
+
+    `/skill`, `/kit` and `/orchestrate` used to be listed in the agent's
+    `/help` and then always answer that they "run through chat", an error
+    with nothing to correct. Each is a refusal that names the tool now.
+    """
+    out = _tool(command, user="alice")
+
+    assert out.startswith("[refused]\n")
+    assert "is not available to the agent" in out
+    assert points_at in out
+    assert host.compact_requests == []
+
+
 def test_an_agent_cannot_write_its_own_command_access(
     host: _Agent, api: _Api, instance
 ) -> None:
@@ -549,3 +596,78 @@ def test_an_agent_call_with_no_resolved_role_is_not_an_admin_call(
     )
     assert run(command_service.CommandService().execute(human, "/mcp delete alpha")).success
     assert mcp_registry.deleted == ["alpha"]
+
+
+# ── The agent compacts its own thread ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("command", "resume", "focus"),
+    [
+        ("/compact --resume next: write the tests", True, "next: write the tests"),
+        ("/compact next: write the tests --resume", True, "next: write the tests"),
+        ("/compact --resume", True, None),
+        ("/compact", False, None),
+        ("/compact keep the plan", False, "keep the plan"),
+        # The flag in the middle of a sentence is part of the sentence.
+        ("/compact explain --resume to the user", False, "explain --resume to the user"),
+        # An alias reaches the same door.
+        ("/compress --resume next: ship", True, "next: ship"),
+    ],
+)
+def test_a_full_access_agent_schedules_compaction_of_its_own_thread(
+    host: _Agent, api: _Api, instance, command: str, resume: bool, focus: str | None
+) -> None:
+    """The worked example this pass was asked for: read /context, then
+    `/compact --resume` to compact before the next task. The command only
+    schedules; the running turn compacts at its next safe point."""
+    out = _tool(command, user="alice")
+
+    assert host.compact_requests == [("thread-1", resume, focus)]
+    assert out.startswith("[ok]\n**Done.** Compaction scheduled")
+    if resume:
+        assert "when this tool batch finishes" in out and "continues from the summary" in out
+    else:
+        assert "after your reply is delivered" in out
+    assert ("The summary will focus on what you wrote." in out) is (focus is not None)
+
+
+def test_compaction_is_not_scheduled_on_a_thread_too_short_to_compact(
+    host: _Agent, api: _Api, instance
+) -> None:
+    host.message_count = 3
+
+    out = _tool("/compact --resume", user="alice")
+
+    assert out == (
+        "[error]\n**Error:** Not enough messages to compact (3, need 4). Nothing "
+        "was scheduled; continue the task."
+    )
+    assert host.compact_requests == []
+
+
+def test_the_turn_machinerys_refusal_reaches_the_agent(
+    host: _Agent, api: _Api, instance
+) -> None:
+    host.compact_refusal = "this turn has already compacted 3 times, the limit per turn."
+
+    out = _tool("/compact --resume", user="alice")
+
+    assert out == (
+        "[error]\n**Error:** Compaction was not scheduled: this turn has already "
+        "compacted 3 times, the limit per turn."
+    )
+
+
+def test_a_humans_compact_is_still_the_chat_routes_to_run(host: _Agent, api: _Api) -> None:
+    """The agent door must not swallow the user's command: clients read
+    ``execution_kind`` here and re-send `/compact` to the chat route."""
+    ctx = command_service.CommandContext(
+        user_id="alice", thread_id="thread-1", actor="user", surface="cli", is_admin=True
+    )
+
+    result = run(command_service.CommandService().execute(ctx, "/compact keep the plan"))
+
+    assert result.success is False
+    assert result.data == {"execution_kind": "chat_stream"}
+    assert host.compact_requests == []

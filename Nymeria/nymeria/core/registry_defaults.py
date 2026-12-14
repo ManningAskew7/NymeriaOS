@@ -242,7 +242,33 @@ _AGENT_NO_SWITCH = (
     "it changes which thread a client is showing, and your turn stays on its "
     "own thread; use your thread tools to work with another thread."
 )
-_AGENT_NO_MID_TURN = "it rewrites the conversation the running turn is reading."
+_AGENT_NO_PRUNE = (
+    "it rewrites tool results the running turn is still reading. /compact "
+    "shrinks your context safely where you have full command access."
+)
+_AGENT_NO_CLEAR = (
+    "it deletes the conversation the running turn is reading. /compact "
+    "shrinks your context and keeps the thread where you have full command "
+    "access; clearing is the user's call."
+)
+_AGENT_NO_THREAD_COMPACT = (
+    "it refuses a thread with a running turn, which yours is. /compact is "
+    "the form a running turn can service."
+)
+_AGENT_NO_DONE = (
+    "it arms a follow-up prompt for after the turn; you are in the turn, so "
+    "do the follow-up now, or schedule later work as a TODO."
+)
+# Chat-stream commands whose agent-side equivalent is a tool. They were
+# listed in the agent's /help while always answering "runs through chat".
+_AGENT_USE_SKILL_TOOL = (
+    "it runs through the chat stream, which a tool call cannot open. "
+    "Activate a skill or a Skill Kit with your Skill tool instead."
+)
+_AGENT_NO_ORCHESTRATE = (
+    "it runs through the chat stream, which a tool call cannot open. "
+    "Activate the orchestrate Skill Kit with your Skill tool instead."
+)
 
 
 def register_default_commands(service: "CommandService") -> None:
@@ -467,7 +493,7 @@ def register_default_commands(service: "CommandService") -> None:
         mutates_state=True,
         danger_level="normal",
         agent_access="never",
-        agent_reason=_AGENT_NO_MID_TURN,
+        agent_reason=_AGENT_NO_THREAD_COMPACT,
         params=(
             CommandParam(
                 "yes",
@@ -1570,6 +1596,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/skill <name> [prompt]",
         requires_thread=True,
         mutates_state=True,
+        agent_access="never",
+        agent_reason=_AGENT_USE_SKILL_TOOL,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -1581,6 +1609,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/kit <name> [ttl] [prompt]",
         requires_thread=True,
         mutates_state=True,
+        agent_access="never",
+        agent_reason=_AGENT_USE_SKILL_TOOL,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -2826,11 +2856,18 @@ def register_default_commands(service: "CommandService") -> None:
         description="Compact the active chat context (add a focus instruction to steer the summary)",
         category="Thread",
         usage="/compact [focus instruction]",
-        agent_access="never",
-        agent_reason=_AGENT_NO_MID_TURN,
+        # A full-access agent may compact its own thread. Its call is not the
+        # chat-stream command a user sends between turns: the dispatcher
+        # records a request and the running turn compacts at its next safe
+        # point (`--resume`: after the current tool batch, then continue;
+        # otherwise after the reply). See request_compaction_from_turn.
+        agent_access="full",
         requires_thread=True,
         execution_kind="chat_stream",
-        note="Handled by the chat stream endpoint.",
+        note=(
+            "Handled by the chat stream endpoint. An agent adds --resume to "
+            "compact mid-turn and continue from the summary."
+        ),
     )
     service.register(
         "prune",
@@ -2838,7 +2875,7 @@ def register_default_commands(service: "CommandService") -> None:
         description="Compress tool returns in the active thread (no LLM)",
         category="Thread",
         agent_access="never",
-        agent_reason=_AGENT_NO_MID_TURN,
+        agent_reason=_AGENT_NO_PRUNE,
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
@@ -2875,7 +2912,7 @@ def register_default_commands(service: "CommandService") -> None:
         category="Thread",
         usage="/clear",
         agent_access="never",
-        agent_reason=_AGENT_NO_MID_TURN,
+        agent_reason=_AGENT_NO_CLEAR,
         requires_thread=True,
         mutates_state=True,
         danger_level="dangerous",
@@ -2951,6 +2988,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/orchestrate <objective>",
         requires_thread=True,
         mutates_state=True,
+        agent_access="never",
+        agent_reason=_AGENT_NO_ORCHESTRATE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -2962,6 +3001,8 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("orchestrate_clear",),
         requires_thread=True,
         mutates_state=True,
+        agent_access="never",
+        agent_reason=_AGENT_NO_ORCHESTRATE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -2972,6 +3013,8 @@ def register_default_commands(service: "CommandService") -> None:
         category="Orchestration",
         aliases=("orchestrate_status",),
         requires_thread=True,
+        agent_access="never",
+        agent_reason=_AGENT_NO_ORCHESTRATE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -3007,7 +3050,7 @@ def register_default_commands(service: "CommandService") -> None:
         requires_thread=True,
         mutates_state=True,
         agent_access="never",
-        agent_reason=_AGENT_NO_MID_TURN,
+        agent_reason=_AGENT_NO_DONE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )

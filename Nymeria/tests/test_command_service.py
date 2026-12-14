@@ -623,9 +623,19 @@ def test_registry_exposes_full_path_metadata_and_visibility_filters() -> None:
     assert "settings set" not in non_admin
     assert "settings" in non_admin
 
-    agent = _command_names(service, actor="agent", surface="agent", is_admin=True)
-    assert "compact" not in agent
-    assert "tools list" in agent
+    # An agent's listing follows its command access: a full-access command
+    # (`/compact`) is listed for a full-access agent only, and a command no
+    # agent may run (`/clear`) is listed for none.
+    standard = _command_names(
+        service, actor="agent", surface="agent", is_admin=True, agent_full=False
+    )
+    full = _command_names(
+        service, actor="agent", surface="agent", is_admin=True, agent_full=True
+    )
+    assert "compact" not in standard
+    assert "compact" in full
+    assert "clear" not in full
+    assert "tools list" in standard
 
 
 def test_displayed_names_are_hyphenated_and_paths_stay_stored_form() -> None:

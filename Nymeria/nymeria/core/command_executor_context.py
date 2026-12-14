@@ -16,12 +16,14 @@ cycle (``command_service`` imports this module, not the reverse).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .command_forms import CommandOutput, command_error
+from .command_forms import CommandOutput, command_error, command_success
 from .command_params import BoundArgs
 from .time_utils import format_user_time_compact
 
@@ -347,3 +349,64 @@ class ContextCommandsMixin:
                 seen.add(path)
                 artifacts.append(_artifact_dict(raw))
         return artifacts[-limit:] if limit > 0 else artifacts
+
+
+# ── /compact from inside a turn (the agent's own call) ─────────────────────
+
+_RESUME_FLAG = re.compile(r"(?:^|\s)(?:--resume|-r)(?=\s|$)", re.IGNORECASE)
+
+
+def split_compact_request(rest: str) -> tuple[bool, str]:
+    """Read ``[--resume] [focus]`` from what follows ``/compact``.
+
+    The flag is taken from either end of the text (models put flags in both
+    places); anywhere else it is part of the focus instruction.
+    """
+    text = rest.strip()
+    lead = _RESUME_FLAG.match(text)
+    if lead is not None and lead.start() == 0:
+        return True, text[lead.end():].strip()
+    for match in _RESUME_FLAG.finditer(text):
+        if match.end() == len(text):
+            return True, text[: match.start()].strip()
+    return False, text
+
+
+async def request_compaction_from_turn(
+    agent: Any, thread_id: str, user_id: str, rest: str
+) -> CommandOutput:
+    """``/compact [--resume] [focus]`` sent by the agent during its own turn.
+
+    Nothing is compacted here: a turn cannot summarize the conversation it
+    is in the middle of extending. The request is recorded and the turn
+    machinery carries it out at the next safe point, which is the end of
+    the current tool batch for ``--resume`` (the turn then continues from
+    the summary) and the end of the turn otherwise.
+    """
+    resume, focus = split_compact_request(rest)
+    keep = int(getattr(agent.settings, "compact_keep_messages", 0) or 0)
+    try:
+        config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
+        state = await asyncio.to_thread(agent._default_graph.get_state, config)
+        count = len(state.values.get("messages", []))
+    except Exception:  # noqa: BLE001 - the turn loop reports a decline too
+        logger.debug("could not pre-count messages for %s", thread_id, exc_info=True)
+        count = None
+    if count is not None and count < keep:
+        return command_error(
+            f"Not enough messages to compact ({count}, need {keep}). Nothing was "
+            "scheduled; continue the task."
+        )
+    refusal = agent.request_turn_compaction(thread_id, resume=resume, focus=focus or None)
+    if refusal is not None:
+        return command_error(f"Compaction was not scheduled: {refusal}")
+    steer = " The summary will focus on what you wrote." if focus else ""
+    if resume:
+        return command_success(
+            "Compaction scheduled. It runs when this tool batch finishes, and "
+            f"your turn then continues from the summary.{steer}"
+        )
+    return command_success(
+        "Compaction scheduled for the end of this turn. It runs after your "
+        f"reply is delivered, and the next turn starts from the summary.{steer}"
+    )

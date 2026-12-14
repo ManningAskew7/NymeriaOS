@@ -257,16 +257,30 @@ def _fake_sp() -> Any:
     return _FakeStreamProcessor()
 
 
-def _compact_agent(*, results) -> Any:
+def _compact_agent(*, results, request=None) -> Any:
     agent = SimpleNamespace()
     agent._subturn_compact_requested = {"t1"}
     agent._compactions_this_turn = {}
     seq = list(results)
-    agent._compaction = SimpleNamespace(
-        _do_compact_sync=lambda tid, uid: seq.pop(0) if seq else None
-    )
+    # ``request`` is the compaction the turn asked for itself (None for a
+    # threshold halt); ``focuses`` records the focus each compaction got.
+    agent.request = request
+    agent.focuses = []
 
-    async def _do_auto(tid, uid):
+    def _take(tid):
+        taken, agent.request = agent.request, None
+        return taken
+
+    agent._take_turn_compact_request = _take
+
+    def _do_sync(tid, uid, *, priority=None):
+        agent.focuses.append(priority)
+        return seq.pop(0) if seq else None
+
+    agent._compaction = SimpleNamespace(_do_compact_sync=_do_sync)
+
+    async def _do_auto(tid, uid, *, priority=None):
+        agent.focuses.append(priority)
         return seq.pop(0) if seq else None
 
     agent._do_auto_compact = _do_auto
@@ -337,6 +351,95 @@ def test_async_subturn_loop_yields_events_and_redrives():
     assert sink == [agent.built_graphs[0]]
     assert sp.drives[0] == (agent.built_graphs[0], {"messages": []})
     assert "t1" not in agent._subturn_compact_requested
+
+
+def _drive_async_compact_loop(agent):
+    async def _run():
+        sp: Any = _FakeStreamProcessor()
+        events = []
+        async for evt in run_subturn_compact_loop(
+            agent,
+            stream_processor=sp,
+            thread_id="t1",
+            user_id="u1",
+            abort_event=threading.Event(),
+            graph_sink=[],
+        ):
+            events.append(evt)
+        return events, sp
+
+    return asyncio.run(_run())
+
+
+def test_a_requested_compaction_carries_its_focus_and_a_threshold_one_carries_none():
+    """The focus the agent wrote steers the summary; a threshold compaction
+    is still called with no ``priority`` at all (its prompt is unchanged)."""
+    from nymeria.core.agent_compaction import TurnCompactRequest
+
+    asked = _compact_agent(
+        results=[{"success": True}],
+        request=TurnCompactRequest(resume=True, focus="next: write the tests"),
+    )
+    threshold = _compact_agent(results=[{"success": True}])
+
+    _drive_async_compact_loop(asked)
+    _drive_async_compact_loop(threshold)
+    sync_asked = _compact_agent(
+        results=[{"success": True}],
+        request=TurnCompactRequest(resume=True, focus="next: write the tests"),
+    )
+    run_subturn_compact_loop_sync(
+        sync_asked, graph=_FakeSyncGraph(), thread_id="t1", user_id="u1", config={}
+    )
+
+    assert asked.focuses == ["next: write the tests"]
+    assert sync_asked.focuses == ["next: write the tests"]
+    assert threshold.focuses == [None]
+    # Consumed: the same request cannot compact the turn twice.
+    assert asked.request is None and sync_asked.request is None
+    assert asked._compactions_this_turn == {"t1": 1}
+
+
+def test_a_requested_compaction_that_declines_continues_the_turn_and_says_so():
+    """The turn halted only because it asked to. If the compaction then
+    declines, ending there would strand the turn on unprocessed tool
+    results, and carrying on silently would leave the agent believing its
+    context shrank."""
+    from nymeria.core.agent_compaction import TurnCompactRequest
+
+    declined = {"success": False, "declined": True, "reason": "Not enough messages (3, need 4)"}
+    agent = _compact_agent(results=[declined], request=TurnCompactRequest(resume=True))
+    sync_agent = _compact_agent(results=[declined], request=TurnCompactRequest(resume=True))
+    graph = _FakeSyncGraph(messages=["continued"])
+
+    events, sp = _drive_async_compact_loop(agent)
+    messages = run_subturn_compact_loop_sync(
+        sync_agent, graph=graph, thread_id="t1", user_id="u1", config={}
+    )
+
+    for resume_input in (sp.drives[0][1], graph.invocations[0][0]):
+        (note,) = resume_input["messages"]
+        assert "the compaction you requested did not run" in note.content
+        assert "Not enough messages (3, need 4)" in note.content
+        assert note.additional_kwargs == {
+            "internal": True,
+            "internal_type": "compaction_skipped",
+        }
+    assert messages == ["continued"]
+    # No compaction happened: no "compacted" event, nothing counted to the cap.
+    assert [e["type"] for e in events] == ["compacting", "response"]
+    assert agent._compactions_this_turn == {} and sync_agent._compactions_this_turn == {}
+
+
+def test_a_declined_threshold_compaction_still_ends_the_loop():
+    """Unchanged for the trigger the agent did not ask for: re-driving after
+    a failed threshold compaction would cross the threshold again."""
+    agent = _compact_agent(results=[{"success": False, "reason": "small"}])
+
+    events, sp = _drive_async_compact_loop(agent)
+
+    assert sp.drives == []
+    assert [e["type"] for e in events] == ["compacting"]
 
 
 def test_async_subturn_loop_skips_when_aborted():
@@ -1852,3 +1955,120 @@ def test_astream_reports_context_usage_as_each_model_call_ends(monkeypatch):
         }
         for tokens, percent in ((250, 25.0), (400, 40.0))
     ]
+
+
+# -- A compaction the turn asked for without --resume runs after the reply ----
+
+
+def _request_during(agent, thread_id, *, resume=False, focus="next: ship it"):
+    """A side effect that files the agent's ``/compact`` mid-drive, the way
+    its tool call does."""
+    from nymeria.core.agent_compaction import TurnCompactRequest
+
+    def _file() -> None:
+        agent._turn_requests()[thread_id] = TurnCompactRequest(resume=resume, focus=focus)
+
+    return _file
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_astream_compacts_after_the_reply_when_the_turn_asked_to(resume):
+    """`/compact` with no flag waits for the reply. A `--resume` request whose
+    tool-batch boundary never came (the model answered instead) is carried
+    out here too, so an acknowledged request is never dropped. The thread
+    runs with automatic compaction off: the request alone decides."""
+    thread_id = f"turn-loops-post-turn-compact-{resume}"
+    agent = _stream_agent(thread_id)
+    file_request = _request_during(agent, thread_id, resume=resume)
+    compactions = []
+
+    async def events():
+        file_request()
+        yield {"event": "on_chat_model_end", "data": {"output": AIMessage(content="done")}}
+
+    async def _compact(tid, uid, *, on_started=None, priority=None):
+        compactions.append((tid, uid, priority))
+        return {"success": True, "messages_removed": 7, "summary": "s", "auto_resumed": True}
+
+    agent._get_async_graph_for_user = lambda *args, **kwargs: _FakeAsyncGraph(events)
+    agent._do_auto_compact = _compact
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+
+        async def collect():
+            return [
+                chunk
+                async for chunk in agent.astream(
+                    "hello", thread_id=thread_id, user_id="user-a", _is_self_invoke=True
+                )
+            ]
+
+        chunks = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert compactions == [(thread_id, "user-a", "next: ship it")]
+    assert [c["type"] for c in chunks] == ["response", "compacted"]
+    assert chunks[0]["content"] == "done"
+    assert chunks[1]["messages_removed"] == 7 and chunks[1]["summary"] == "s"
+    assert agent._turn_requests() == {}
+
+
+def test_astream_without_a_request_does_not_compact_a_thread_with_compaction_off():
+    thread_id = "turn-loops-post-turn-no-request"
+    agent = _stream_agent(thread_id)
+    compactions = []
+
+    async def events():
+        yield {"event": "on_chat_model_end", "data": {"output": AIMessage(content="done")}}
+
+    async def _compact(tid, uid, *, on_started=None, priority=None):
+        compactions.append(tid)
+        return {"success": True}
+
+    agent._get_async_graph_for_user = lambda *args, **kwargs: _FakeAsyncGraph(events)
+    agent._do_auto_compact = _compact
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+
+        async def collect():
+            return [
+                chunk
+                async for chunk in agent.astream(
+                    "hello", thread_id=thread_id, user_id="user-a", _is_self_invoke=True
+                )
+            ]
+
+        chunks = asyncio.run(collect())
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert compactions == []
+    assert [c["type"] for c in chunks] == ["response"]
+
+
+def test_chat_compacts_after_the_reply_when_the_turn_asked_to():
+    """The sync driver (bots, autonomous turns) honours the same request."""
+    thread_id = "turn-loops-post-turn-compact-sync"
+    compactions = []
+
+    def _compact(tid, uid, *, priority=None):
+        compactions.append((tid, uid, priority))
+        return {"success": True}
+
+    agent = _sync_chat_agent(thread_id, compact=_compact)
+    graph = _ScriptedSyncGraph(
+        ([AIMessage(content="done")], _request_during(agent, thread_id)),
+    )
+    agent._get_graph_for_user = lambda *args, **kwargs: graph
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        reply = agent.chat("hi", thread_id=thread_id, user_id="user-a")
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert reply == "done"
+    assert compactions == [(thread_id, "user-a", "next: ship it")]
+    # One drive only: the compaction came after the reply, not instead of it.
+    assert len(graph.invocations) == 1
+    assert agent._turn_requests() == {}

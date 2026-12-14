@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from nymeria.core import agent_compaction as ac
 from nymeria.core.agent import NymeriaAgent
-from nymeria.core.agent_compaction import CompactionManager
+from nymeria.core.agent_compaction import CompactionManager, TurnCompactRequest
 from nymeria.vendor.react_agent import nodes as vendor_nodes
 
 
@@ -79,8 +79,19 @@ def test_should_subturn_compact_false_without_usage(monkeypatch):
 
 # --- NymeriaAgent.should_halt_for_subturn_compaction -----------------------
 
-def _agent_stub(*, decision: bool, compactions=0, context_management="auto_compact", compacting=()):
+def _agent_stub(
+    *,
+    decision: bool,
+    compactions=0,
+    context_management="auto_compact",
+    compacting=(),
+    request=None,
+):
+    """``request`` is a compaction the turn asked for itself (the agent's
+    ``/compact``), as ``agent_compaction.TurnCompactRequest``."""
+    requests = {"t1": request} if request is not None else {}
     return SimpleNamespace(
+        _turn_requests=lambda: requests,
         settings=SimpleNamespace(context_management=context_management),
         MAX_COMPACTIONS_PER_TURN=NymeriaAgent.MAX_COMPACTIONS_PER_TURN,
         _compactions_this_turn={"t1": compactions} if compactions else {},
@@ -123,6 +134,80 @@ def test_should_halt_false_during_compaction_turn():
     me = _agent_stub(decision=True, compacting=("t1",))
     assert NymeriaAgent.should_halt_for_subturn_compaction(me, "t1", []) is False
     assert "t1" not in me._subturn_compact_requested
+
+
+# --- A compaction the turn asked for itself (the agent's /compact) ----------
+
+def test_a_requested_resume_compaction_halts_whatever_the_context_size():
+    """`/compact --resume` is the agent's call: under the threshold, and with
+    automatic compaction switched off, the boundary still halts for it."""
+    request = TurnCompactRequest(resume=True, focus="next: write the tests")
+    for mode in ("auto_compact", "none", "sliding_window"):
+        me = _agent_stub(decision=False, context_management=mode, request=request)
+        assert NymeriaAgent.should_halt_for_subturn_compaction(me, "t1", []) is True, mode
+        assert "t1" in me._subturn_compact_requested
+
+
+def test_a_request_without_resume_never_halts_the_turn():
+    me = _agent_stub(decision=False, request=TurnCompactRequest(resume=False))
+    assert NymeriaAgent.should_halt_for_subturn_compaction(me, "t1", []) is False
+    assert "t1" not in me._subturn_compact_requested
+
+
+def test_a_requested_compaction_shares_the_per_turn_cap_and_the_summary_exemption():
+    request = TurnCompactRequest(resume=True)
+    capped = _agent_stub(
+        decision=False, compactions=NymeriaAgent.MAX_COMPACTIONS_PER_TURN, request=request
+    )
+    summarizing = _agent_stub(decision=False, compacting=("t1",), request=request)
+
+    assert NymeriaAgent.should_halt_for_subturn_compaction(capped, "t1", []) is False
+    assert NymeriaAgent.should_halt_for_subturn_compaction(summarizing, "t1", []) is False
+
+
+def _requesting_manager(*, compactions=0, compacting=()):
+    requests: dict = {}
+    agent = SimpleNamespace(
+        MAX_COMPACTIONS_PER_TURN=NymeriaAgent.MAX_COMPACTIONS_PER_TURN,
+        _compactions_this_turn={"t1": compactions} if compactions else {},
+        _compacting_threads=set(compacting),
+        _turn_requests=lambda: requests,
+    )
+    mgr = object.__new__(CompactionManager)
+    mgr._agent = agent
+    return mgr, requests
+
+
+def test_request_turn_compaction_records_the_request_with_a_cleaned_focus():
+    mgr, requests = _requesting_manager()
+
+    assert mgr.request_turn_compaction("t1", resume=True, focus="  keep <<<the>>> plan  ") is None
+    assert requests == {"t1": TurnCompactRequest(resume=True, focus="keep the plan")}
+    # A later request replaces one that has not run yet; an empty focus is none.
+    assert mgr.request_turn_compaction("t1", resume=False, focus="   ") is None
+    assert requests == {"t1": TurnCompactRequest(resume=False, focus=None)}
+
+
+def test_a_fourth_resume_compaction_in_one_turn_is_refused_naming_the_cap():
+    cap = NymeriaAgent.MAX_COMPACTIONS_PER_TURN
+    mgr, requests = _requesting_manager(compactions=cap)
+
+    refusal = mgr.request_turn_compaction("t1", resume=True)
+
+    assert refusal is not None and f"already compacted {cap} times" in refusal
+    assert requests == {}
+    # After the reply is a different point: the cap is about halting a turn.
+    assert mgr.request_turn_compaction("t1", resume=False) is None
+    assert requests == {"t1": TurnCompactRequest(resume=False)}
+
+
+def test_a_request_is_refused_while_a_compaction_is_running():
+    mgr, requests = _requesting_manager(compacting=("t1",))
+
+    refusal = mgr.request_turn_compaction("t1", resume=True)
+
+    assert refusal == "a compaction is already running on this thread."
+    assert requests == {}
 
 
 # --- route_after_tools integration -----------------------------------------

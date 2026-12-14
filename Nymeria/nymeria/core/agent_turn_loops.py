@@ -168,6 +168,31 @@ async def run_tool_reload_loop(
         graph_sink.append(reload_graph)
 
 
+def _focus_kwargs(request: Any) -> Dict[str, Any]:
+    """``priority=`` for a compaction the turn asked for with a focus text,
+    else nothing: a threshold compaction is called exactly as it always was,
+    so its summary prompt stays byte-identical."""
+    focus = getattr(request, "focus", None)
+    return {"priority": focus} if focus else {}
+
+
+def requested_compaction_skipped_message(reason: Any) -> Any:
+    """The note a turn gets when the compaction it asked for did not run.
+
+    The agent's ``/compact --resume`` was acknowledged before the boundary
+    was reached, so a compaction that then declines or fails must be
+    reported: otherwise the agent carries on believing its context is small.
+    """
+    from .agent import _create_human_message
+
+    return _create_human_message(
+        f"[System: the compaction you requested did not run ({reason}). "
+        "Your context is unchanged; continue the task.]",
+        internal=True,
+        internal_type="compaction_skipped",
+    )
+
+
 def run_subturn_compact_loop_sync(
     agent: "NymeriaAgent",
     *,
@@ -189,18 +214,30 @@ def run_subturn_compact_loop_sync(
     messages: Optional[List[Any]] = None
     while thread_id in agent._subturn_compact_requested:
         agent._subturn_compact_requested.discard(thread_id)
-        compact_result = agent._compaction._do_compact_sync(thread_id, user_id)
+        # Any compaction satisfies a request the turn made, so its focus
+        # steers this one even when the threshold is what halted the graph.
+        request = agent._take_turn_compact_request(thread_id)
+        compact_result = agent._compaction._do_compact_sync(
+            thread_id, user_id, **_focus_kwargs(request)
+        )
+        resume_input: Dict[str, Any] = {"messages": []}
         if not (compact_result and compact_result.get("success")):
+            reason = compact_result.get("reason") if compact_result else "none"
             logger.warning(
                 f"[CHAT] Thread {thread_id}: sub-turn compaction "
-                f"skipped/failed: "
-                f"{compact_result.get('reason') if compact_result else 'none'}"
+                f"skipped/failed: {reason}"
             )
-            break
-        agent._compactions_this_turn[thread_id] = (
-            agent._compactions_this_turn.get(thread_id, 0) + 1
-        )
-        result = graph.invoke({"messages": []}, config=config)
+            if request is None or not request.resume:
+                break
+            # The turn halted only because it asked to, and it is mid-task:
+            # carry on uncompacted and say so, rather than end on unprocessed
+            # tool results.
+            resume_input = {"messages": [requested_compaction_skipped_message(reason)]}
+        else:
+            agent._compactions_this_turn[thread_id] = (
+                agent._compactions_this_turn.get(thread_id, 0) + 1
+            )
+        result = graph.invoke(resume_input, config=config)
         messages = result.get("messages", [])
     agent._subturn_compact_requested.discard(thread_id)
     return messages
@@ -245,28 +282,40 @@ async def run_subturn_compact_loop(
         and not abort_event.is_set()
     ):
         agent._subturn_compact_requested.discard(thread_id)
+        # Any compaction satisfies a request the turn made, so its focus
+        # steers this one even when the threshold is what halted the graph.
+        request = agent._take_turn_compact_request(thread_id)
         yield _mirror({"type": "compacting", "message": COMPACTING_MESSAGE})
-        compact_result = await agent._do_auto_compact(thread_id, user_id)
+        compact_result = await agent._do_auto_compact(
+            thread_id, user_id, **_focus_kwargs(request)
+        )
+        resume_input: Dict[str, Any] = {"messages": []}
         if not (compact_result and compact_result.get("success")):
+            reason = compact_result.get("reason") if compact_result else "none"
             logger.warning(
                 f"[ASTREAM] Thread {thread_id}: sub-turn compaction "
-                f"skipped/failed: "
-                f"{compact_result.get('reason') if compact_result else 'none'}"
+                f"skipped/failed: {reason}"
             )
-            break
-        agent._compactions_this_turn[thread_id] = (
-            agent._compactions_this_turn.get(thread_id, 0) + 1
-        )
-        yield _mirror({
-            "type": "compacted",
-            "messages_removed": compact_result.get("messages_removed", 0),
-            "auto_resumed": True,
-            "summary": compact_result.get("summary"),
-            "subturn": True,
-        })
+            if request is None or not request.resume:
+                break
+            # The turn halted only because it asked to, and it is mid-task:
+            # carry on uncompacted and say so, rather than end on unprocessed
+            # tool results.
+            resume_input = {"messages": [requested_compaction_skipped_message(reason)]}
+        else:
+            agent._compactions_this_turn[thread_id] = (
+                agent._compactions_this_turn.get(thread_id, 0) + 1
+            )
+            yield _mirror({
+                "type": "compacted",
+                "messages_removed": compact_result.get("messages_removed", 0),
+                "auto_resumed": True,
+                "summary": compact_result.get("summary"),
+                "subturn": True,
+            })
         resume_graph = agent._get_async_graph_for_user(user_id, thread_id=thread_id)
         async for evt in drive_with_fanout(
-            stream_processor, resume_graph, {"messages": []}, fanout
+            stream_processor, resume_graph, resume_input, fanout
         ):
             yield evt
         graph_sink.append(resume_graph)

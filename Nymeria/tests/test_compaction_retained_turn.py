@@ -242,7 +242,9 @@ def test_successful_sync_compaction_drops_the_idle_candidate_too(monkeypatch):
     manager, _async_graph = _manager_with(pre, monkeypatch)
     manager._agent._default_graph = _FakeSyncCompactGraph(pre)
     manager._generate_summary_sync = (  # type: ignore[method-assign]
-        lambda thread_id, user_id: SummaryOutcome(summary="## Active Goal\nship")
+        lambda thread_id, user_id, priority=None: SummaryOutcome(
+            summary="## Active Goal\nship"
+        )
     )
     manager.note_turn_end("t1", "u1")
 

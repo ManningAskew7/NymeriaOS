@@ -190,6 +190,20 @@ COMPACT_BUSY_MESSAGE = "Cannot compact while the thread is processing"
 
 
 @dataclass(frozen=True)
+class TurnCompactRequest:
+    """A compaction the running turn asked for (the agent's ``/compact``).
+
+    ``resume`` picks where it runs: at the end of the current tool batch,
+    with the turn continuing from the summary, or after the turn's reply.
+    ``focus`` steers the summary and is where the agent says what it is
+    about to do next.
+    """
+
+    resume: bool
+    focus: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class SummaryOutcome:
     """What a compaction-summary attempt produced.
 
@@ -1199,6 +1213,36 @@ class CompactionManager:
         except Exception:  # noqa: BLE001 - visibility only, never affects the compaction
             logger.debug("idle compacted event publish failed", exc_info=True)
 
+    # ------------------------------------------------------------------
+    # Compaction requested from inside a turn (the agent's /compact)
+    # ------------------------------------------------------------------
+
+    def request_turn_compaction(
+        self, thread_id: str, *, resume: bool, focus: Optional[str] = None
+    ) -> Optional[str]:
+        """Record that the running turn asked for compaction.
+
+        ``resume=True`` compacts at the end of the current tool batch and
+        continues the turn from the summary (the sub-turn halt that the
+        threshold trigger already uses). ``resume=False`` compacts once the
+        turn's reply is out. Returns None when the request is recorded, else
+        the reason it was refused. A later request in the same turn replaces
+        an earlier one that has not run yet.
+        """
+        agent = self._agent
+        if thread_id in agent._compacting_threads:
+            return "a compaction is already running on this thread."
+        done = agent._compactions_this_turn.get(thread_id, 0)
+        if resume and done >= agent.MAX_COMPACTIONS_PER_TURN:
+            return (
+                f"this turn has already compacted {done} times, the limit per "
+                "turn. Finish the turn; the next one can compact again."
+            )
+        agent._turn_requests()[thread_id] = TurnCompactRequest(
+            resume=resume, focus=_normalize_priority(focus)
+        )
+        return None
+
     def should_subturn_compact(self, thread_id: str, messages: List[Any]) -> bool:
         """True if the running context crossed the auto-compact trigger mid-loop.
 
@@ -1443,12 +1487,16 @@ class CompactionManager:
         user_id: str,
         *,
         on_started: Optional[CompactionStartCallback] = None,
+        priority: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Post-turn auto-compaction: build the retained tail.
 
         The astream driver re-drives the graph with {"messages": []} on success
-        so the agent continues from the read-back tool results.
+        so the agent continues from the read-back tool results. ``priority``
+        is the focus text of a compaction the turn itself asked for
+        (``request_turn_compaction``); threshold compaction passes none.
         """
+        priority = _normalize_priority(priority)
         agent = self._agent
         config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
 
@@ -1473,7 +1521,7 @@ class CompactionManager:
         self._queue_pre_compact_flush(user_id, thread_id, messages, site="compaction.flush")
 
         result = await self._run_compact_turn_and_prune(
-            thread_id, user_id, auto_resumed=True,
+            thread_id, user_id, auto_resumed=True, priority=priority,
         )
         if result.get("success"):
             logger.info(f"Thread {thread_id}: Auto-compact complete")
@@ -1527,8 +1575,13 @@ class CompactionManager:
         user_id: str,
         *,
         on_started: Optional[CompactionStartCallback] = None,
+        priority: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Sync auto-compact: flush -> summarize -> clear -> store pending summary."""
+        """Sync auto-compact: flush -> summarize -> clear -> store pending summary.
+
+        ``priority`` as on :meth:`_do_auto_compact`.
+        """
+        priority = _normalize_priority(priority)
         agent = self._agent
         config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
 
@@ -1552,7 +1605,7 @@ class CompactionManager:
         )
 
         result = self._run_compact_turn_and_prune_sync(
-            thread_id, user_id, auto_resumed=False,
+            thread_id, user_id, auto_resumed=False, priority=priority,
         )
         if result.get("success"):
             logger.info(f"Thread {thread_id}: Sync auto-compact complete")
@@ -1562,6 +1615,7 @@ class CompactionManager:
         self,
         thread_id: str,
         user_id: str,
+        priority: Optional[str] = None,
     ) -> "SummaryOutcome":
         """Generate context summary via sync graph.invoke() (same outcome contract
         as :meth:`_generate_summary`)."""
@@ -1576,12 +1630,13 @@ class CompactionManager:
         future: Optional[concurrent.futures.Future] = None
         agent._compacting_threads.add(thread_id)
         try:
-            # No ``priority`` here on purpose: the sync path serves only
-            # auto-compaction and overflow recovery, which never carry a user
-            # focus instruction. Manual ``/compact <text>`` runs the async chain.
+            # ``priority`` is set only for a compaction the turn itself asked
+            # for (the agent's /compact on the sync path). Auto-compaction and
+            # overflow recovery pass none; a user's manual ``/compact <text>``
+            # runs the async chain.
             future = executor.submit(
                 graph.invoke,
-                self._summary_input(),
+                self._summary_input(priority),
                 config=config,
             )
             result = future.result(timeout=COMPACTION_TIMEOUT_SECONDS)
@@ -1759,7 +1814,8 @@ class CompactionManager:
             logger.warning(f"Thread {config}: Failed to discard compaction-turn delta: {e}")
 
     def _run_compact_turn_and_prune_sync(
-        self, thread_id: str, user_id: str, *, auto_resumed: bool
+        self, thread_id: str, user_id: str, *, auto_resumed: bool,
+        priority: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Sync sibling of :meth:`_run_compact_turn_and_prune`."""
         from .agent_memory_seed import build_resume_compaction_tail
@@ -1772,7 +1828,7 @@ class CompactionManager:
         pre_ids = {m.id for m in pre_messages}
         conversational_before = self._count_conversational_messages(pre_messages)
 
-        outcome = self._generate_summary_sync(thread_id, user_id)
+        outcome = self._generate_summary_sync(thread_id, user_id, priority)
         if outcome.summary is None:
             self._discard_turn_delta_sync(graph, config, pre_ids)
             return outcome.failure_result()
