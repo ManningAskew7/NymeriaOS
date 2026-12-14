@@ -1,6 +1,6 @@
 """Slash command API schemas."""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -24,6 +24,9 @@ CommandScope = Literal["global", "surface_local"]
 CommandDangerLevel = Literal["safe", "normal", "dangerous"]
 CommandExecutionKind = Literal["command", "chat_stream", "surface_local"]
 CommandResultLevel = Literal["info", "success", "warning", "error"]
+CommandAgentAccess = Literal["open", "full", "never"]
+CommandTier = Literal["essential", "standard", "power"]
+CommandOnEnter = Literal["view", "picker", "menu", "args", "acts", "confirm"]
 
 
 class CommandExecuteRequest(BaseModel):
@@ -99,6 +102,27 @@ class CommandParamModel(BaseModel):
     verbatim: bool = False
 
 
+_ON_ENTER_DOC = (
+    "What sending the bare command does for THIS caller. view: prints a "
+    "read-only result. picker: opens a panel for the missing argument. "
+    "menu: prints the family overview and opens its subcommand menu. args: "
+    "needs typed input. acts: changes state at once. confirm: asks first. "
+    "picker, menu and confirm are reported only when the request set "
+    "supports_forms."
+)
+
+
+class CommandListedAlias(BaseModel):
+    """An alias promoted to its own menu row (``/new`` for ``/thread
+    create``). It resolves to the command it is listed under, so it shares
+    that command's gates, marker and params; only the spelling and the
+    row's description differ."""
+
+    name: str = Field(..., description="Alias as displayed, without the slash")
+    usage: str = Field(..., description="Usage with the alias spelling swapped in")
+    description: str
+
+
 class CommandInfoResponse(BaseModel):
     name: str
     description: str
@@ -114,7 +138,23 @@ class CommandInfoResponse(BaseModel):
     surfaces: list[str]
     blocked_surfaces: list[str] = []
     blocked_reason: str | None = None
-    agent_allowed: bool
+    agent_allowed: bool = Field(
+        ..., description="Legacy: true when agent_access is 'open'"
+    )
+    agent_access: CommandAgentAccess = Field(
+        default="open",
+        description=(
+            "Which agents may run this through the slash_command tool: any "
+            "('open'), only a full-access agent ('full'), or none ('never')"
+        ),
+    )
+    agent_reason: str | None = None
+    tier: CommandTier = Field(
+        default="standard",
+        description="Disclosure tier: menus lead with 'essential' commands",
+    )
+    on_enter: Annotated[CommandOnEnter, Field(description=_ON_ENTER_DOC)] = "view"
+    listed_aliases: list[CommandListedAlias] = []
     requires_thread: bool
     requires_admin: bool
     mutates_state: bool

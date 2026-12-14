@@ -214,6 +214,7 @@ def register_default_commands(service: "CommandService") -> None:
 
     service.register(
         "help",
+        bare="view",
         description="Show available commands",
         category="General",
         usage="/help [command|all [category]]",
@@ -288,6 +289,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "thread delete",
+        confirm=True,
         description="Delete a thread permanently",
         category="Thread",
         aliases=("thread_delete", "thread del", "thread rm"),
@@ -487,6 +489,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "model",
+        bare="picker",
         description="Show or change the model",
         category="LLM",
         mutates_state=True,
@@ -694,6 +697,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "fallback approve",
+        bare="args",
         description="Approve a parked model swap (optional hold in minutes or 'permanent')",
         category="LLM",
         usage="/fallback approve <id> [minutes|permanent] [note]",
@@ -703,6 +707,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: int-or-note tail is not expressible as declared params
     service.register(
         "fallback deny",
+        bare="args",
         description="Decline a parked model swap (the turn proceeds on the original model's outcome)",
         category="LLM",
         usage="/fallback deny <id> [note]",
@@ -712,6 +717,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: int-or-note tail is not expressible as declared params
     service.register(
         "think",
+        bare="picker",
         description="Show or change thinking mode (thread-scoped when a thread is active)",
         category="LLM",
         aliases=("reasoning", "thinking"),
@@ -736,6 +742,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "think display",
+        bare="view",
         description=(
             "Show or change how Claude's thinking is shown: summarized"
             " reasoning, or the notes it writes between tool calls"
@@ -781,6 +788,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "provider",
+        bare="picker",
         description="Show the active LLM provider, or browse one provider's actions",
         category="LLM",
         examples=("/provider anthropic", "/provider switch anthropic thread"),
@@ -807,6 +815,7 @@ def register_default_commands(service: "CommandService") -> None:
     # execute() (the generic bot passthroughs forward any typed command).
     service.register(
         "provider setup",
+        bare="picker",
         description=(
             "Guided provider configuration: key, connection, model, test, apply"
         ),
@@ -829,6 +838,7 @@ def register_default_commands(service: "CommandService") -> None:
     # a chat platform would persist them in the platform's message history.
     service.register(
         "provider cliproxy",
+        bare="picker",
         description="CLIProxy subscription OAuth: login and route apply",
         category="LLM",
         usage=(
@@ -1305,6 +1315,7 @@ def register_default_commands(service: "CommandService") -> None:
     # slash_command seam either.
     service.register(
         "browser default",
+        bare="view",
         description="Show or set the account-wide default browser for commands",
         category="Tools",
         aliases=("browser_default",),
@@ -1444,6 +1455,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "sequential-tools",
+        bare="view",
         description="Show or set sequential (ordered, one-at-a-time) tool execution",
         category="Tools",
         mutates_state=True,
@@ -1475,6 +1487,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "skill",
+        bare="args",
         description="Use a markdown-only skill with an optional prompt",
         category="Skills",
         usage="/skill <name> [prompt]",
@@ -1485,6 +1498,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "kit",
+        bare="args",
         description="Use a Skill Kit with optional TTL and prompt",
         category="Skills",
         usage="/kit <name> [ttl] [prompt]",
@@ -1675,6 +1689,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "mcp delete",
+        confirm=True,
         description="Remove an MCP server and its tools",
         category="MCP",
         # `mcp_remove` leads so the chat-bot menu entry keeps its name; the
@@ -1751,6 +1766,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "triggers delete",
+        confirm=True,
         description="Delete an event trigger permanently",
         category="Automation",
         aliases=("triggers_delete",),
@@ -1988,6 +2004,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "hook delete",
+        confirm=True,
         description="Delete a hook permanently",
         category="Automation",
         aliases=("hook_delete",),
@@ -2164,6 +2181,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "account tokens revoke",
+        confirm=True,
         description="Revoke an API token by hash prefix",
         category="Personal",
         aliases=("account_tokens_revoke",),
@@ -2262,6 +2280,7 @@ def register_default_commands(service: "CommandService") -> None:
     # must precede the prompt text.
     service.register(
         "code",
+        bare="view",
         description="Prompt Claude Code on the host directly, no model in the loop (break-glass repair)",
         category="System",
         requires_admin=True,
@@ -2376,6 +2395,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "memory delete",
+        confirm=True,
         description="Forget a memory",
         category="Memory",
         # `memory_forget` leads so the chat-bot menu entry keeps its name; the
@@ -2401,6 +2421,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "memory limit",
+        bare="view",
         description="Show or change memory character limits",
         category="Memory",
         aliases=("memory_limit",),
@@ -2630,6 +2651,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "todos delete",
+        confirm=True,
         description="Delete a TODO",
         category="TODOs",
         aliases=("todos_delete", "todo delete", "todo remove", "todo rm"),
@@ -2674,6 +2696,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "notepad write",
+        bare="args",
         description="Write this thread's notepad",
         category="Thread",
         usage="/notepad write [append:|replace:]<content>",
@@ -2684,6 +2707,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: raw-rest prefix grammar (append:/replace: parsed off `rest`)
     service.register(
         "notepad clear",
+        confirm=True,
         description="Clear this thread's notepad",
         category="Thread",
         aliases=("notepad_clear",),
@@ -2694,6 +2718,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "compact",
+        bare="acts",
         description="Compact the active chat context (add a focus instruction to steer the summary)",
         category="Thread",
         usage="/compact [focus instruction]",
@@ -2704,6 +2729,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "prune",
+        confirm=True,
         description="Compress tool returns in the active thread (no LLM)",
         category="Thread",
         agent_allowed=False,
@@ -2724,6 +2750,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "stop",
+        bare="acts",
         description="Abort the running turn on this thread",
         category="Thread",
         usage="/stop",
@@ -2734,6 +2761,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: act-now, trailing words must never block the stop
     service.register(
         "clear",
+        confirm=True,
         description="Clear conversation history (preserves notepad + tool config)",
         category="Thread",
         usage="/clear",
@@ -2786,6 +2814,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "restart api",
+        confirm=True,
         description="Restart the API server process (admin-only)",
         category="System",
         usage="/restart api",
@@ -2802,6 +2831,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: act-now, trailing words must never block the restart
     service.register(
         "orchestrate",
+        bare="args",
         description=(
             "Decompose a goal into tasks and delegate execution to forked "
             "worker threads. Activates the 'orchestrate' skill kit on this thread."
@@ -2815,6 +2845,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "orchestrate clear",
+        bare="acts",
         description="Exit orchestrate mode and evict its tools from this thread.",
         category="Orchestration",
         aliases=("orchestrate_clear",),
@@ -2825,6 +2856,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "orchestrate status",
+        bare="view",
         description="Show orchestrate mode status and active worker threads.",
         category="Orchestration",
         aliases=("orchestrate_status",),
@@ -2834,6 +2866,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "quick",
+        bare="args",
         description=(
             "Run a one-off query in a fresh, clean-context thread and show the "
             "answer inline here, without leaving the current thread. The scratch "
@@ -2850,6 +2883,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "done",
+        bare="args",
         description=(
             "Arm a one-shot follow-up prompt that fires when the current "
             "turn finishes (a single-use DONE hook, removed after firing). "
@@ -2865,6 +2899,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "resume",
+        bare="acts",
         description=(
             "Resume a turn that stopped at its iteration limit: re-drives "
             "the halted agent loop from the executed tool results, with a "

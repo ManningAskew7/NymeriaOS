@@ -18,6 +18,7 @@ from ..schemas.commands import (
     CommandExecuteRequest,
     CommandExecuteResponse,
     CommandInfoResponse,
+    CommandListedAlias,
     CommandOptionResponse,
     CommandParamModel,
     CommandSource,
@@ -130,6 +131,13 @@ def create_commands_router(
         source: CommandSource | None = Query(default=None),
         actor: CommandActor | None = Query(default=None),
         surface: CommandSurface | None = Query(default=None),
+        supports_forms: bool = Query(
+            default=False,
+            description=(
+                "The caller renders form payloads: on_enter then reports "
+                "'picker', 'menu' and 'confirm' where they apply"
+            ),
+        ),
         user: AuthenticatedUser = Depends(verify_api_key),
     ) -> list[CommandInfoResponse]:
         return [
@@ -148,6 +156,13 @@ def create_commands_router(
                 blocked_surfaces=cmd.blocked_surfaces,
                 blocked_reason=cmd.blocked_reason,
                 agent_allowed=cmd.agent_allowed,
+                agent_access=cmd.agent_access,
+                agent_reason=cmd.agent_reason,
+                tier=cmd.tier,
+                on_enter=cmd.on_enter,
+                listed_aliases=[
+                    CommandListedAlias(**row) for row in cmd.listed_aliases
+                ],
                 requires_thread=cmd.requires_thread,
                 requires_admin=cmd.requires_admin,
                 mutates_state=cmd.mutates_state,
@@ -169,6 +184,7 @@ def create_commands_router(
                 user_id=user.id,
                 agent=get_agent_fn() if get_agent_fn is not None else None,
                 include_user_aliases=True,
+                supports_forms=supports_forms,
             )
         ]
 

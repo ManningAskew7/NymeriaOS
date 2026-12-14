@@ -48,7 +48,7 @@ from .command_forms import (
     render_outcome,
     table_cell,
 )
-from .command_form_generation import generate_param_form
+from .command_form_generation import can_generate_param_form, generate_param_form
 from .command_naming import validate_command_naming
 from .command_option_resolvers import OPTION_RESOLVERS, resolve_models
 from .command_params import (
@@ -88,6 +88,21 @@ CommandSurface = Literal[
 CommandScope = Literal["global", "surface_local"]
 CommandDangerLevel = Literal["safe", "normal", "dangerous"]
 CommandExecutionKind = Literal["command", "chat_stream", "surface_local"]
+# Who among AGENTS may dispatch a command (the slash_command tool):
+# "open" = any agent; "full" = only a full-access agent (admin account,
+# instance AGENT_COMMAND_ACCESS=full, thread not restricted; resolved by
+# core/agent_command_access.py); "never" = no agent, and the definition
+# records why (the reason is the refusal copy).
+CommandAgentAccess = Literal["open", "full", "never"]
+# Progressive disclosure: menus and /help lead with the everyday commands.
+CommandTier = Literal["essential", "standard", "power"]
+# What sending the BARE command does, as a menu marker every client renders
+# the same way: "view" prints a read-only result, "picker" opens a panel to
+# choose the missing argument, "menu" prints the family overview and opens
+# its subcommand menu, "args" needs typed input first, "acts" changes state
+# at once, "confirm" asks before a destructive action. "picker", "menu" and
+# "confirm" exist only for callers that render forms; see ``on_enter_for``.
+CommandOnEnter = Literal["view", "picker", "menu", "args", "acts", "confirm"]
 # CommandResultLevel is imported from command_forms (the leaf that owns the
 # CommandOutput contract); re-exported here for existing importers.
 
@@ -240,7 +255,16 @@ class CommandInfo:
     surfaces: list[str] = field(default_factory=list)
     blocked_surfaces: list[str] = field(default_factory=list)
     blocked_reason: str | None = None
+    # Legacy wire twin of ``agent_access == "open"``; new readers use
+    # ``agent_access``.
     agent_allowed: bool = True
+    agent_access: CommandAgentAccess = "open"
+    agent_reason: str | None = None
+    tier: CommandTier = "standard"
+    on_enter: CommandOnEnter = "view"
+    # Aliases promoted to their own menu row: [{"name", "usage",
+    # "description"}], names displayed without the slash.
+    listed_aliases: list[dict[str, str]] = field(default_factory=list)
     requires_thread: bool = False
     requires_admin: bool = False
     mutates_state: bool = False
@@ -271,7 +295,10 @@ class CommandDefinition:
     # ``blocked_reason`` rendered into the refusal copy.
     blocked_surfaces: tuple[CommandSurface, ...] = ()
     blocked_reason: str | None = None
-    agent_allowed: bool = True
+    agent_access: CommandAgentAccess = "open"
+    # Why an agent may not run this (``never``) or needs full access
+    # (``full``); rendered into the refusal, so it is written for the model.
+    agent_reason: str | None = None
     requires_thread: bool = False
     requires_admin: bool = False
     mutates_state: bool = False
@@ -280,6 +307,18 @@ class CommandDefinition:
     note: str | None = None
     hidden: bool = False
     examples: tuple[str, ...] = ()
+    tier: CommandTier = "standard"
+    # Aliases promoted to their own menu and /help row: alias path ->
+    # the row's description. Every key is also in ``aliases`` (resolution
+    # is unchanged: the canonical definition's gates apply).
+    listed_aliases: tuple[tuple[tuple[str, ...], str], ...] = ()
+    # Declared answer to "what does the bare command do" where the params
+    # cannot say (hand-authored pickers, legacy hand-parsed commands);
+    # None = derived by ``on_enter_for``.
+    bare: CommandOnEnter | None = None
+    # A destructive command a form-capable human caller must confirm
+    # (``--yes`` skips); agents and formless surfaces are never asked.
+    confirm: bool = False
     # None = unadopted legacy command (handler hand-parses ``(args, rest)``);
     # a tuple, even empty, means the dispatcher binds and validates BEFORE
     # the handler runs and the handler receives ``BoundArgs``. ``()`` is the
@@ -301,6 +340,12 @@ class CommandDefinition:
     @property
     def executable(self) -> bool:
         return self.execution_kind == "command"
+
+    @property
+    def agent_allowed(self) -> bool:
+        """Open to EVERY agent (the pre-tier boolean, kept for readers that
+        only ask that question)."""
+        return self.agent_access == "open"
 
 
 @dataclass(frozen=True)
@@ -2926,6 +2971,52 @@ class CommandBackendClient:
         )
 
 
+FAMILY_MENU_MIN_SUBCOMMANDS = 2
+
+
+def on_enter_for(
+    cmd: CommandDefinition, *, has_children: bool, supports_forms: bool
+) -> CommandOnEnter:
+    """What sending ``cmd`` BARE does for a caller, as a menu marker.
+
+    One derivation for every client, so the CLI panel, the GUI palettes and
+    ``/help`` cannot disagree about whether Enter opens a panel or acts.
+    A declared ``bare`` wins (hand-authored pickers, legacy hand-parsed
+    commands); otherwise the declaration decides: a family root opens its
+    subcommand menu, a missing required argument is a picker when the
+    generator can build one and typed input when it cannot, then a
+    confirm-gated command, then anything that mutates state.
+
+    ``picker``, ``menu`` and ``confirm`` are things only a form-rendering
+    caller sees. For everyone else they collapse to what actually happens:
+    a DECLARED picker and a family menu still print their readout
+    (``view``), a generated picker is just a missing argument (``args``),
+    and an unconfirmed destructive command acts (``acts``).
+    """
+    declared_picker = cmd.bare == "picker"
+    if cmd.bare is not None:
+        marker: CommandOnEnter = cmd.bare
+    elif has_children:
+        marker = "menu"
+    elif any(param.required for param in cmd.params or ()):
+        marker = "picker" if can_generate_param_form(cmd) else "args"
+    elif cmd.confirm:
+        marker = "confirm"
+    elif cmd.mutates_state:
+        marker = "acts"
+    else:
+        marker = "view"
+    if supports_forms:
+        return marker
+    if marker == "picker":
+        return "view" if declared_picker else "args"
+    if marker == "menu":
+        return "view"
+    if marker == "confirm":
+        return "acts"
+    return marker
+
+
 class CommandService:
     """Registry and dispatcher for Nymeria slash commands."""
 
@@ -2938,6 +3029,10 @@ class CommandService:
         # here is also a key of _aliases; this map only adds the payload.
         self._alias_injections: dict[tuple[str, ...], tuple[str, ...]] = {}
         self._register_defaults()
+        # The catalog the project ships, as opposed to runtime registrations
+        # (plugins, tests): the built-in-only rules in validate_registry and
+        # the naming canon read this.
+        self._builtin_ids: frozenset[str] = frozenset(self._commands)
         self.validate_registry()
 
     def register(
@@ -2955,7 +3050,9 @@ class CommandService:
         surfaces: tuple[CommandSurface, ...] = DEFAULT_GLOBAL_SURFACES,
         blocked_surfaces: tuple[CommandSurface, ...] = (),
         blocked_reason: str | None = None,
-        agent_allowed: bool = True,
+        agent_allowed: bool | None = None,
+        agent_access: CommandAgentAccess | None = None,
+        agent_reason: str | None = None,
         requires_thread: bool = False,
         requires_admin: bool = False,
         mutates_state: bool = False,
@@ -2966,8 +3063,36 @@ class CommandService:
         examples: tuple[str, ...] = (),
         params: tuple[CommandParam, ...] | None = None,
         injected_aliases: Mapping[str, str | tuple[str, ...]] | None = None,
+        tier: CommandTier = "standard",
+        listed_aliases: Mapping[str, str] | None = None,
+        bare: CommandOnEnter | None = None,
+        confirm: bool = False,
     ) -> None:
+        """Register one command.
+
+        ``agent_access`` is the agent gate (see ``CommandAgentAccess``).
+        ``agent_allowed`` is the boolean it replaced, kept for runtime
+        registrations (plugins, tests): False means ``never``. Passing both
+        is a contradiction and raises.
+
+        ``listed_aliases`` maps an alias spelling to the description its own
+        menu row shows (``{"new": "Start a new thread"}``). A listed alias is
+        an ordinary alias for resolution: it need not be repeated in
+        ``aliases``, and it can never widen access.
+        """
         del handler
+        if agent_allowed is not None and agent_access is not None:
+            raise ValueError(
+                f"Command {name!r}: pass agent_access or the legacy "
+                "agent_allowed, not both"
+            )
+        if agent_access is None:
+            agent_access = "never" if agent_allowed is False else "open"
+        if agent_reason and agent_access == "open":
+            raise ValueError(
+                f"Command {name!r}: agent_reason explains a restriction, but "
+                "the command is open to every agent"
+            )
         path = _normalize_path(name)
         if not path:
             raise ValueError("Command path cannot be empty")
@@ -3019,8 +3144,29 @@ class CommandService:
                     )
             injection_paths[injected_path] = injected_tokens
 
-        alias_paths = tuple(_normalize_path(alias) for alias in aliases) + tuple(
-            injection_paths
+        listed: list[tuple[tuple[str, ...], str]] = []
+        for spelling, alias_description in (listed_aliases or {}).items():
+            listed_path = _normalize_path(spelling)
+            if not listed_path:
+                raise ValueError(f"Empty listed alias for command {command_id}")
+            if not str(alias_description or "").strip():
+                raise ValueError(
+                    f"Listed alias {spelling!r} for {command_id} needs a "
+                    "description: it is shown as its own menu row"
+                )
+            if listed_path in injection_paths:
+                raise ValueError(
+                    f"Listed alias {spelling!r} for {command_id} is also an "
+                    "injected alias; a row cannot advertise hidden arguments"
+                )
+            listed.append((listed_path, str(alias_description).strip()))
+
+        alias_paths = tuple(
+            dict.fromkeys(
+                [_normalize_path(alias) for alias in aliases]
+                + [listed_path for listed_path, _ in listed]
+                + list(injection_paths)
+            )
         )
         for alias_path in alias_paths:
             if not alias_path:
@@ -3050,7 +3196,8 @@ class CommandService:
             surfaces=surfaces,
             blocked_surfaces=blocked_surfaces,
             blocked_reason=blocked_reason,
-            agent_allowed=agent_allowed,
+            agent_access=agent_access,
+            agent_reason=agent_reason,
             requires_thread=requires_thread,
             requires_admin=requires_admin,
             mutates_state=mutates_state,
@@ -3060,6 +3207,10 @@ class CommandService:
             hidden=hidden,
             examples=examples,
             params=params,
+            tier=tier,
+            listed_aliases=tuple(listed),
+            bare=bare,
+            confirm=confirm,
         )
         self._commands[command_id] = definition
         self._path_index[path] = command_id
@@ -3101,6 +3252,25 @@ class CommandService:
                 )
             if cmd.params is not None:
                 validate_params(command_id, cmd.params)
+            if (
+                command_id in self._builtin_ids
+                and cmd.params is None
+                and cmd.bare is None
+                and not cmd.confirm
+                and not self._subcommands_for_path(cmd.path)
+            ):
+                # A hand-parsed command declares nothing the on_enter marker
+                # could be derived from, so it must say what its bare form
+                # does; a guess here is a menu that lies about Enter.
+                raise ValueError(
+                    f"Command {command_id} has no declared params: declare "
+                    "bare= so menus can say what the bare command does"
+                )
+            if cmd.confirm and cmd.agent_access == "open" and not cmd.mutates_state:
+                raise ValueError(
+                    f"Command {command_id} asks for confirmation but does not "
+                    "declare mutates_state"
+                )
             for alias_path in cmd.aliases:
                 path_conflict = seen_paths.get(alias_path)
                 if path_conflict and path_conflict != command_id:
@@ -3168,12 +3338,18 @@ class CommandService:
         user_id: str | None = None,
         agent: Any | None = None,
         include_user_aliases: bool = False,
+        supports_forms: bool = False,
     ) -> list[CommandInfo]:
+        """The catalog as one caller sees it.
+
+        ``supports_forms`` shapes only each entry's ``on_enter`` marker (a
+        formless caller is never told a command opens a panel).
+        """
         effective_actor = (actor or _actor_from_source(source)).lower()
         effective_surface = surface or _surface_from_source(source)
         definitions = list(self._commands.values())
         infos = [
-            self._to_info(cmd)
+            self._to_info(cmd, supports_forms=supports_forms)
             for cmd in sorted(definitions, key=lambda c: (c.category, c.name))
             if self._is_visible(
                 cmd,
@@ -3259,13 +3435,34 @@ class CommandService:
             return False
         return True
 
-    def _to_info(self, cmd: CommandDefinition) -> CommandInfo:
+    def _listed_alias_rows(self, cmd: CommandDefinition) -> list[dict[str, str]]:
+        """The menu rows of ``cmd``'s listed aliases.
+
+        ``usage`` is the canonical usage with the alias spelling swapped in
+        for the path, so the row shows the arguments the alias takes
+        (``/new [title]``), not the path it resolves to.
+        """
+        canonical = _usage_for_path(cmd.path)
+        suffix = cmd.usage[len(canonical):] if cmd.usage.startswith(canonical) else ""
+        return [
+            {
+                "name": _display_path(alias_path),
+                "usage": f"/{_display_path(alias_path)}{suffix}",
+                "description": alias_description,
+            }
+            for alias_path, alias_description in cmd.listed_aliases
+        ]
+
+    def _to_info(
+        self, cmd: CommandDefinition, *, supports_forms: bool = False
+    ) -> CommandInfo:
+        subcommands = list(cmd.subcommands or self._subcommands_for_path(cmd.path))
         return CommandInfo(
             name=cmd.name,
             description=cmd.description,
             usage=cmd.usage,
             category=cmd.category,
-            subcommands=list(cmd.subcommands or self._subcommands_for_path(cmd.path)),
+            subcommands=subcommands,
             id=cmd.id,
             path=list(cmd.path),
             aliases=[_alias_display(alias) for alias in cmd.aliases],
@@ -3274,6 +3471,15 @@ class CommandService:
             blocked_surfaces=list(cmd.blocked_surfaces),
             blocked_reason=cmd.blocked_reason,
             agent_allowed=cmd.agent_allowed,
+            agent_access=cmd.agent_access,
+            agent_reason=cmd.agent_reason,
+            tier=cmd.tier,
+            on_enter=on_enter_for(
+                cmd,
+                has_children=self._has_family_menu(cmd.path),
+                supports_forms=supports_forms,
+            ),
+            listed_aliases=self._listed_alias_rows(cmd),
             requires_thread=cmd.requires_thread,
             requires_admin=cmd.requires_admin,
             mutates_state=cmd.mutates_state,
@@ -3283,6 +3489,12 @@ class CommandService:
             examples=list(cmd.examples),
             params=params_to_payload(cmd.params),
         )
+
+    def _has_family_menu(self, path: tuple[str, ...]) -> bool:
+        """A family root offers a subcommand MENU once it has a real choice
+        to offer: two or more subcommands. A root with one (``/usage`` and
+        its ``session`` view) stays a plain readout."""
+        return len(self._subcommands_for_path(path)) >= FAMILY_MENU_MIN_SUBCOMMANDS
 
     def _subcommands_for_path(self, path: tuple[str, ...]) -> list[str]:
         # Displayed spellings (rule 4): this list is rendered in help cards,

@@ -136,6 +136,30 @@ def _offerable_scopes(scope_param: CommandParam, executor: Any) -> list[str]:
     return sorted(scopes, key=lambda scope: 0 if scope == "thread" else 1)
 
 
+def can_generate_param_form(definition: Any) -> bool:
+    """Whether ``generate_param_form`` has the DECLARATION it needs, without
+    resolving options.
+
+    The static half of the generator's own checks, for the catalog's
+    ``on_enter`` marker: a menu row says "opens a picker" only for a command
+    this returns True for. It cannot see the two runtime outcomes that still
+    yield no form (an option set that resolves empty, a scope param with no
+    offerable scope), so the marker is a promise about the command's shape,
+    and ``generate_param_form`` stays the authority at dispatch.
+    """
+    params: tuple[CommandParam, ...] = definition.params or ()
+    if not params or definition.id in EXCLUDED_COMMANDS:
+        return False
+    if any(param.no_echo for param in params):
+        return False
+    primary = _primary_param(params)
+    if primary is None:
+        return False
+    if primary.choices:
+        return True
+    return bool(primary.choices_ref and primary.choices_ref in OPTION_RESOLVERS)
+
+
 async def generate_param_form(
     definition: Any, executor: Any
 ) -> dict[str, Any] | None:
