@@ -1972,6 +1972,29 @@ class Settings(BaseSettings):
             "enabled flag; this sits on top. Overridable per-thread."
         ),
     )
+    agent_command_access: Literal["full", "standard"] = Field(
+        default="full",
+        description=(
+            "How much of the slash-command surface an agent may run through "
+            "its slash_command tool. 'full': an admin account's agent, on a "
+            "thread only its owner writes in, runs every command except the "
+            "human-only consent commands. 'standard': every agent keeps to "
+            "the commands open to all agents. This is the runtime form of "
+            "the Unleashed security profile. Agents cannot change it."
+        ),
+    )
+    agent_command_access_threads: str = Field(
+        default="",
+        description=(
+            "Per-thread exceptions to AGENT_COMMAND_ACCESS, comma-separated "
+            "thread_id=full or thread_id=standard entries. A thread other "
+            "people can write in (a guild channel, a group chat, a stream "
+            "chat, or a thread bound to one) gets standard access unless it "
+            "is listed here as full; a private thread can be pinned to "
+            "standard. Never raises a thread above AGENT_COMMAND_ACCESS. "
+            "Agents cannot change it."
+        ),
+    )
     hooks_run_command_enabled: bool = Field(
         default=False,
         description=(

@@ -1201,13 +1201,16 @@ def test_a_stray_root_token_can_never_execute_a_restricted_sub(
         thread_id="thread-1",
         actor="agent",
         surface="api",
-        is_admin=True,
+        is_admin=False,
     )
 
+    # A standard-access agent (not an admin) may not disable a hook, by
+    # either root spelling.
     for cmd in (f"/hook disable {hook.id}", f"/hooks disable {hook.id}"):
         result = run(CommandService().execute(agent_ctx, cmd))
         assert result.success is False, (cmd, result.markdown)
-        assert "not available to the agent" in result.markdown, cmd
+        assert "needs full agent command access" in result.markdown, cmd
+    assert manager.get_hook("alice", hook.id).enabled is True
 
     # A token the registry does not know reaches no handler either: the binder
     # rejects it before dispatch, so nothing mutates.

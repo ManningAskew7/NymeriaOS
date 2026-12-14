@@ -27,6 +27,7 @@ import httpx
 
 from ..config import get_settings
 from ..config.secret_keys import is_secret_setting_key
+from .agent_command_access import AgentCommandAccess, resolve_agent_command_access
 from .command_executor_aliases import AliasCommandsMixin
 from .command_executor_auth import AuthCommandsMixin
 from .command_executor_browser import BrowserCommandsMixin
@@ -138,12 +139,17 @@ CHAT_PLATFORM_SURFACES: tuple[CommandSurface, ...] = (
     "twitch",
 )
 
-# Roots the agent actor may never dispatch. "ask" and "start" match no
-# registered command today: they are bot-local chat entries (Telegram /start,
-# the ask commands) pre-blocked so a future registration cannot quietly hand
-# them to the agent; command_naming.AGENT_BLOCKED_UNREGISTERED records them
-# and validate_registry fails on any OTHER unregistered entry.
-AGENT_BLOCKED = {"ask", "stop", "clear", "restart", "compact", "start"}
+# Roots the agent actor may never dispatch, whatever a registration says.
+# "ask" and "start" match no registered command today: they are bot-local
+# chat entries (Telegram /start, the ask commands) pre-blocked so a future
+# registration cannot quietly hand them to the agent;
+# command_naming.AGENT_BLOCKED_UNREGISTERED records them and
+# validate_registry fails on any OTHER unregistered entry. Every REGISTERED
+# command states its own agent level instead (``agent_access``, with a
+# reason when it is ``never``): /stop, /clear, /restart and /compact used to
+# sit here as blanket roots, which is why none of them could be opened to an
+# agent that should have them (core/agent_command_access.py).
+AGENT_BLOCKED = {"ask", "start"}
 
 # Command output budgets, per surface. Truncating a command result is a
 # LAST RESORT, not a product limit: a clipped listing is silently wrong
@@ -3294,6 +3300,18 @@ class CommandService:
                     f"Command {command_id} has no declared params: declare "
                     "bare= so menus can say what the bare command does"
                 )
+            if (
+                command_id in self._builtin_ids
+                and cmd.agent_access == "never"
+                and not cmd.agent_reason
+            ):
+                # The reason is the whole refusal an agent reads, and the
+                # record of why the gate exists when someone later asks to
+                # open it. "Never" with no reason is a gate nobody can weigh.
+                raise ValueError(
+                    f"Command {command_id} is never available to the agent: "
+                    "record why in agent_reason"
+                )
             if cmd.confirm and cmd.agent_access == "open" and not cmd.mutates_state:
                 raise ValueError(
                     f"Command {command_id} asks for confirmation but does not "
@@ -3367,11 +3385,14 @@ class CommandService:
         agent: Any | None = None,
         include_user_aliases: bool = False,
         supports_forms: bool = False,
+        agent_full: bool | None = None,
     ) -> list[CommandInfo]:
         """The catalog as one caller sees it.
 
         ``supports_forms`` shapes only each entry's ``on_enter`` marker (a
         formless caller is never told a command opens a panel).
+        ``agent_full`` narrows an agent's listing to what its command access
+        lets it run (``_is_visible``).
         """
         effective_actor = (actor or _actor_from_source(source)).lower()
         effective_surface = surface or _surface_from_source(source)
@@ -3385,6 +3406,7 @@ class CommandService:
                 surface=effective_surface,
                 is_admin=is_admin,
                 include_hidden=include_hidden,
+                agent_full=agent_full,
             )
         ]
         # Opt-in, not keyed on user_id alone: user_id also gates skill
@@ -3444,6 +3466,36 @@ class CommandService:
             for info in infos
         ]
 
+    @staticmethod
+    def _agent_access(ctx: CommandContext) -> AgentCommandAccess:
+        """This agent's command access on this thread (full or standard)."""
+        return resolve_agent_command_access(is_admin=ctx.is_admin, thread_id=ctx.thread_id)
+
+    @staticmethod
+    def _agent_refusal(
+        definition: CommandDefinition, access: AgentCommandAccess
+    ) -> str | None:
+        """Why an agent with ``access`` may not run ``definition``, or None.
+
+        The text is the agent's only explanation, so it says which of the
+        two refusals this is: a command no agent runs (with its recorded
+        reason), or one this agent lacks the access for (with what is
+        missing, so it can tell its user instead of retrying).
+        """
+        if definition.path[0] in AGENT_BLOCKED:
+            return f"Command `/{definition.path[0]}` is not available to the agent."
+        name = f"`/{definition.name}`"
+        if definition.agent_access == "never":
+            reason = definition.agent_reason or "it is reserved for the human user."
+            return f"Command {name} is not available to the agent: {reason}"
+        if definition.agent_access == "full" and not access.full:
+            return (
+                f"Command {name} needs full agent command access, and you have "
+                f"standard access here because {access.why_standard}. Ask the user "
+                "to run it."
+            )
+        return None
+
     def _is_visible(
         self,
         cmd: CommandDefinition,
@@ -3452,11 +3504,24 @@ class CommandService:
         surface: str | None,
         is_admin: bool | None,
         include_hidden: bool,
+        agent_full: bool | None = None,
     ) -> bool:
+        """Whether ``cmd`` is listed for this caller.
+
+        ``agent_full`` is the calling agent's command access when it is
+        known (its own ``/help``): a ``full`` command is then listed only
+        for a full-access agent. ``None`` is a catalog read with no agent
+        behind it (``GET /commands?actor=agent``), which lists ``full``
+        commands and lets each entry's ``agent_access`` say what it needs.
+        A ``never`` command is not listed for an agent either way.
+        """
         if cmd.hidden and not include_hidden:
             return False
-        if actor == "agent" and not cmd.agent_allowed:
-            return False
+        if actor == "agent":
+            if cmd.agent_access == "never":
+                return False
+            if cmd.agent_access == "full" and agent_full is False:
+                return False
         if surface and surface not in cmd.surfaces:
             return False
         if cmd.requires_admin and is_admin is False:
@@ -3581,6 +3646,7 @@ class CommandService:
         is_admin: bool | None = None,
         user_id: str | None = None,
         agent: Any | None = None,
+        agent_full: bool | None = None,
     ) -> str:
         commands = self.list_commands(
             source,
@@ -3589,6 +3655,7 @@ class CommandService:
             is_admin=is_admin,
             user_id=user_id,
             agent=agent,
+            agent_full=agent_full,
         )
         lines = ["## Nymeria Slash Commands", ""]
         categories = sorted({cmd.category for cmd in commands}, key=str.casefold)
@@ -3657,6 +3724,7 @@ class CommandService:
         is_admin: bool | None = None,
         user_id: str | None = None,
         agent: Any | None = None,
+        agent_full: bool | None = None,
     ) -> str:
         """Compact category index: root names only, with a drill-down hint."""
         commands = self.list_commands(
@@ -3666,6 +3734,7 @@ class CommandService:
             is_admin=is_admin,
             user_id=user_id,
             agent=agent,
+            agent_full=agent_full,
         )
         by_category: dict[str, set[str]] = {}
         for cmd in commands:
@@ -3727,8 +3796,14 @@ class CommandService:
         actor: str | None = None,
         surface: str | None = None,
         is_admin: bool | None = None,
+        agent_full: bool | None = None,
     ) -> str | None:
-        """One command's help card, or None when nothing matches."""
+        """One command's help card, or None when nothing matches.
+
+        A card is shown for a command the caller cannot run too, with the
+        reason on its ``Access:`` line: asking about a refused command is
+        how an agent learns why and what to do instead.
+        """
         definition, group_root = self._resolve_help_target(tokens)
         if definition is None and group_root is None:
             return None
@@ -3770,8 +3845,14 @@ class CommandService:
                 access.append("admin only")
             if definition.requires_thread:
                 access.append("requires an active thread")
-            if not definition.agent_allowed:
-                access.append("not available to the agent")
+            if definition.agent_access == "never":
+                reason = f" ({definition.agent_reason})" if definition.agent_reason else ""
+                access.append(f"not available to the agent{reason}")
+            elif definition.agent_access == "full":
+                access.append(
+                    "an agent needs full command access (an admin account, on a "
+                    "thread only its owner writes in)"
+                )
             if definition.blocked_surfaces:
                 access.append(
                     "not available on " + ", ".join(definition.blocked_surfaces)
@@ -3807,6 +3888,7 @@ class CommandService:
                     surface=None,
                     is_admin=is_admin,
                     include_hidden=False,
+                    agent_full=agent_full,
                 )
                 and (not surface or surface not in cmd.blocked_surfaces)
             ]
@@ -4310,6 +4392,11 @@ class CommandService:
         command_label = definition.name
         actor = ctx.effective_actor
         surface = ctx.effective_surface
+        # The calling agent's command access, resolved once per dispatch
+        # (None for every other actor). The same verdict gates the command
+        # and filters what /help lists, so the two cannot disagree.
+        agent_access = self._agent_access(ctx) if actor == "agent" else None
+        agent_full = agent_access.full if agent_access is not None else None
 
         if surface and surface in definition.blocked_surfaces:
             reason = f" {definition.blocked_reason}" if definition.blocked_reason else ""
@@ -4336,32 +4423,25 @@ class CommandService:
                 actor=actor,
                 surface=surface,
                 is_admin=ctx.is_admin,
+                agent_full=agent_full,
             )
             if card:
                 return CommandResult(True, card, command_label, level="info")
 
-        if actor == "agent" and definition.path[0] in AGENT_BLOCKED:
-            return CommandResult(
-                False,
-                render_outcome(
-                    "error",
-                    f"Command `/{definition.path[0]}` is disabled for the agent "
-                    "because it would interrupt or destroy the current conversation.",
-                ),
-                command_label,
-                level="error",
-            )
-
-        if actor == "agent" and not definition.agent_allowed:
-            return CommandResult(
-                False,
-                render_outcome(
-                    "error", f"Command `/{definition.name}` is not available to the agent."
-                ),
-                command_label,
-                level="error",
-            )
-        if definition.requires_admin and ctx.is_admin is False:
+        if agent_access is not None:
+            refusal = self._agent_refusal(definition, agent_access)
+            if refusal is not None:
+                return CommandResult(
+                    False,
+                    render_outcome("error", refusal),
+                    command_label,
+                    level="error",
+                    data={"refused": True},
+                )
+        # An agent whose role was not resolved is not an admin: "unknown"
+        # passing this gate is how a regular user's agent once ran /mcp.
+        not_admin = ctx.is_admin is not True if actor == "agent" else ctx.is_admin is False
+        if definition.requires_admin and not_admin:
             return CommandResult(
                 False,
                 render_outcome(
@@ -4369,6 +4449,7 @@ class CommandService:
                 ),
                 command_label,
                 level="error",
+                data={"refused": True} if actor == "agent" else None,
             )
         if definition.requires_thread and not ctx.thread_id:
             return CommandResult(
@@ -4416,6 +4497,7 @@ class CommandService:
                 actor=actor,
                 surface=surface,
                 is_admin=ctx.is_admin,
+                agent_full=agent_full,
             )
             args = [arg for arg in parsed.args if arg.strip()]
             if args and args[0].lower() == "all":
@@ -5302,8 +5384,16 @@ class _CommandExecutor(
             return False
         if info.requires_admin and self.is_admin is False:
             return False
-        if self.actor == "agent" and not info.agent_allowed:
-            return False
+        if self.actor == "agent":
+            if info.agent_access == "never":
+                return False
+            if (
+                info.agent_access == "full"
+                and not resolve_agent_command_access(
+                    is_admin=self.is_admin, thread_id=self.thread_id
+                ).full
+            ):
+                return False
         if self.surface and self.surface in info.blocked_surfaces:
             return False
         return True

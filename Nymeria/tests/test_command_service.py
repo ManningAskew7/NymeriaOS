@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1061,7 +1062,7 @@ def test_an_agent_clearing_a_sensitive_setting_alerts_the_owner(
     )
     api = _ClearRecordingApi(_clear_result("LLM_BASE_URL"))
     agent_ctx = CommandContext(user_id="alice", thread_id="thread-1", actor="agent",
-                               surface="cli", is_admin=None)
+                               surface="cli", is_admin=True)
 
     assert run(CommandService().execute(agent_ctx, "/settings clear LLM_BASE_URL", api=api)).success
     assert len(alerts) == 1
@@ -1096,7 +1097,7 @@ def test_an_agent_clearing_any_credential_alerts_the_owner_by_name_only(
     )
     plain = _ClearRecordingApi(_clear_result("USER_TIMEZONE"))
     agent_ctx = CommandContext(user_id="alice", thread_id="thread-1", actor="agent",
-                               surface="telegram", is_admin=None)
+                               surface="telegram", is_admin=True)
 
     run(CommandService().execute(agent_ctx, "/settings clear OPENAI_API_KEY", api=credential))
     run(CommandService().execute(_ctx(), "/settings clear OPENAI_API_KEY", api=credential))
@@ -1138,7 +1139,7 @@ def test_an_agent_clear_alert_says_where_the_value_now_comes_from(
     )
     api = _ClearRecordingApi(_clear_result("POSTGRES_URI", credential=True, source=source))
     agent_ctx = CommandContext(user_id="alice", thread_id="thread-1", actor="agent",
-                               surface="cli", is_admin=None)
+                               surface="cli", is_admin=True)
 
     run(CommandService().execute(agent_ctx, "/settings clear POSTGRES_URI", api=api))
 
@@ -1152,7 +1153,7 @@ def test_settings_clear_is_refused_for_a_non_admin_and_gated_for_an_agent() -> N
         _ctx(is_admin=False), "/settings clear HOOKS_ENABLED", api=api
     ))
     agent_ctx = CommandContext(user_id="alice", thread_id="thread-1", actor="agent",
-                               surface="cli", is_admin=None)
+                               surface="cli", is_admin=True)
     blocked = run(CommandService().execute(agent_ctx, "/settings clear HOOKS_ENABLED", api=api))
     ordinary = run(CommandService().execute(agent_ctx, "/settings clear user_timezone", api=api))
 
@@ -2486,8 +2487,8 @@ def test_provider_action_step_non_admin_gets_thread_scope_only() -> None:
 def test_provider_action_step_agent_actor_omits_the_secret_flows() -> None:
     # provider setup / cliproxy are agent_allowed=False at dispatch; the
     # action step mirrors that cosmetically so the agent is never handed a
-    # submit it cannot run. Switch and test stay (agent context is
-    # is_admin=None, and the gates block only on a definite False).
+    # submit it cannot run. Switch and test stay (these handler gates block
+    # only on a definite False, so an unresolved role shows them).
     api = FakeCommandApi()
     result = run(
         CommandService().execute(
@@ -3111,10 +3112,10 @@ def test_provider_switch_scopes_gate_admin_per_scope() -> None:
 
 
 def test_provider_switch_agent_context_keeps_both_scopes() -> None:
-    # The agent runs commands with is_admin=None (tools/slash_command.py
-    # builds the context without resolving the role); the gate blocks only
-    # on a definite False, so the agent keeps the global switch it has
-    # always had, and gains nothing stronger from the thread scope.
+    # A context whose role nobody resolved: this handler gate blocks only on
+    # a definite False, so the global switch stays offered and the backend
+    # client's own role check has the last word. (The slash_command tool
+    # resolves the role now; tests/test_agent_command_access.py covers it.)
     api = FakeCommandApi()
     service = CommandService()
 
@@ -3578,7 +3579,10 @@ def test_stop_is_blocked_for_agent_actor() -> None:
         )
     )
     assert result.success is False
-    assert "disabled for the agent" in result.markdown
+    assert "`/stop` is not available to the agent: it stops the turn you are in" in (
+        result.markdown
+    )
+    assert result.data == {"refused": True}
 
 
 def test_clear_clears_history_and_preserves_notepad(
@@ -3637,7 +3641,8 @@ def test_clear_is_blocked_for_agent_actor() -> None:
         )
     )
     assert result.success is False
-    assert "disabled for the agent" in result.markdown
+    assert "`/clear` is not available to the agent" in result.markdown
+    assert result.data == {"refused": True}
 
 
 def test_restart_api_requires_admin(
@@ -4873,14 +4878,20 @@ def test_user_alias_cannot_widen_agent_access(alias_repo) -> None:
     service = CommandService()
     api = FakeCommandApi()
 
-    created = run(
-        service.execute(_ctx(), "/alias create hd hook disable someid", api=api)
-    )
-    assert created.success is True, created.markdown
+    for name, target in (("hd", "hook disable someid"), ("ok", "hook approve 1")):
+        created = run(service.execute(_ctx(), f"/alias create {name} {target}", api=api))
+        assert created.success is True, created.markdown
 
-    via_agent = run(service.execute(_agent_ctx(), "/hd", api=api))
-    assert via_agent.success is False
-    assert "not available to the agent" in via_agent.markdown
+    # A command no agent runs, reached by alias from a full-access agent.
+    never = run(service.execute(_agent_ctx(), "/ok", api=api))
+    assert never.success is False
+    assert "`/hooks approve` is not available to the agent" in never.markdown
+
+    # A full-access command, reached by alias from a standard-access agent.
+    standard = dataclasses.replace(_agent_ctx(), is_admin=False)
+    full_only = run(service.execute(standard, "/hd", api=api))
+    assert full_only.success is False
+    assert "`/hooks disable` needs full agent command access" in full_only.markdown
 
 
 def test_agent_authored_alias_is_recorded_as_such(alias_repo) -> None:

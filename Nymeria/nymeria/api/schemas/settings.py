@@ -179,6 +179,8 @@ class ServerSettingsResponse(BaseModel):
     dynamic_tool_binding: bool = True
     sequential_tool_execution: bool = False
     hooks_enabled: bool = True
+    agent_command_access: str = "full"
+    agent_command_access_threads: str = ""
     llm_use_model_defaults: bool = False
     llm_base_url: Optional[str] = None
     llm_context_length: Optional[int] = None
@@ -389,6 +391,8 @@ class ServerSettingsUpdate(BaseModel):
     dynamic_tool_binding: Optional[bool] = None
     sequential_tool_execution: Optional[bool] = None
     hooks_enabled: Optional[bool] = None
+    agent_command_access: Optional[Literal["full", "standard"]] = None
+    agent_command_access_threads: Optional[str] = Field(default=None, max_length=4000)
     llm_use_model_defaults: Optional[bool] = None
     llm_base_url: Optional[str] = None
     llm_context_length: Optional[int] = Field(default=None, ge=1_000, le=2_000_000)
@@ -1113,6 +1117,10 @@ AGENT_WRITE_ALERT_SETTINGS = frozenset({
 # surface). Human admins are unaffected on every surface.
 AGENT_WRITE_BLOCKED_SETTINGS = frozenset({
     "hooks_enabled",
+    # The agent's own command access (core/agent_command_access.py): an agent
+    # that could write these would grant itself the full command surface.
+    "agent_command_access",
+    "agent_command_access_threads",
 })
 
 

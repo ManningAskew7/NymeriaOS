@@ -9,76 +9,134 @@ from typing import Annotated, Any, Callable, Coroutine
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, StructuredTool
 
-from ..core.command_service import AGENT_BLOCKED, CommandContext, get_command_service
-from .utils import get_thread_id, get_user_id
+from ..core.command_service import CommandContext, CommandResult, get_command_service
+from .utils import get_thread_id, get_user_id, is_admin
 
-# Derived, not hand-written: the old literal list here drifted from
-# AGENT_BLOCKED (it omitted /start). The tool description is the ONLY
-# syntax reference the model sees before calling /help, so it must not lie.
-_BLOCKED_DISPLAY = ", ".join("/" + name for name in sorted(AGENT_BLOCKED))
 
-_DESCRIPTION = f"""Invoke a Nymeria slash command on your own thread.
+def _family_listing(level: str) -> str:
+    """Every command at one agent level, grouped by family.
 
-Use this to inspect or modify your own backend state: LLM model,
-reasoning effort, tool set, memories, TODOs, env vars, notepad, and
-general status. Uses the same commands the Discord/Telegram bots
-expose to users.
+    Read from the registry, never hand-written: this description is the only
+    syntax reference the model has before it calls /help, and a hand list
+    here has drifted from the gates before (it once omitted a blocked root).
+    """
+    families: dict[str, list[str]] = {}
+    whole: set[str] = set()
+    for cmd in get_command_service().list_commands(actor="user", include_hidden=True):
+        if cmd.agent_access != level:
+            continue
+        root = cmd.path[0].replace("_", "-")
+        if len(cmd.path) == 1:
+            whole.add(root)
+            families.setdefault(root, [])
+        else:
+            families.setdefault(root, []).append(" ".join(cmd.path[1:]).replace("_", "-"))
+    parts = []
+    for root in sorted(families):
+        subs = sorted(families[root])
+        if not subs:
+            parts.append(f"/{root}")
+        elif root in whole:
+            parts.append(f"/{root} (all of it)")
+        else:
+            parts.append(f"/{root} {'|'.join(subs)}")
+    return ", ".join(parts)
+
+
+_DESCRIPTION = f"""Run a Nymeria slash command on your own thread: the same
+commands the user types in the app, the terminal, or a chat bot.
+
+Use this to inspect or change your own backend state: model, reasoning
+effort, tool set, memories, TODOs, triggers, hooks, settings, notepad,
+threads, context usage and general status.
 
 Prefer a dedicated tool when one covers the need (memories, TODOs,
-settings, tools, and the notepad all have native tools); use this when
-none does, when the native tool failed or is not bound, or when only
-the command catalog exposes the operation. It routes the user-facing
-command surface through the agent seam, which is less exercised than
-the native tools, and a few commands can error or disrupt the current
-thread, so treat it as the fallback rather than the default.
+settings, tools, hooks and the notepad all have native tools); use this
+when none does, when the native tool failed or is not bound, or when only
+the command catalog exposes the operation.
 
-ALWAYS start with `/help all`: on this surface it lists the command
-categories with counts; then `/help all <category>` gives that category's
-exact syntax table, and `/help <command>` one command's card (bare `/help`
-is only a compact name index). Pass
-natural command strings with or without the leading slash. Most
-commands declare an argument schema and are validated before they run,
-so a missing, unknown, or mistyped argument comes back as a usage error
-naming the problem instead of doing something unintended. Quote values
-that contain spaces.
+What you may run depends on your command access:
+- Most commands are open to every agent.
+- Full access commands: {_family_listing("full")}. You have full access
+  when the account is an admin, the instance allows it (the
+  AGENT_COMMAND_ACCESS setting), and this thread is one only its owner
+  writes in (not a group chat, a guild channel or a stream chat, unless an
+  admin opted the thread in). Without it these are refused, with the reason.
+- Never available to any agent: {_family_listing("never")}. These are the
+  user's consent commands (approving a request you made) or act on your own
+  running turn. Do not look for another route to them; ask the user.
+- Admin-only commands are refused on a non-admin account.
+
+The result's first line is the outcome: `[ok]`, `[error]` (the command
+failed or was misused: read the message and correct the call) or
+`[refused]` (you are not allowed to run it here: do not retry, tell the
+user what you needed). The command's own markdown output follows.
+
+Start with `/help all`: on this surface it lists the command categories
+with counts; `/help all <category>` gives that category's exact syntax
+table, and `/help <command>` one command's card, including why a command
+is refused. `/help` lists only what you can run. Pass command strings with
+or without the leading slash. Most commands declare an argument schema and
+are validated before they run, so a missing, unknown, or mistyped argument
+comes back as a usage error naming the problem instead of doing something
+unintended. Quote values that contain spaces. Destructive commands run at
+once for you (no confirmation step), so be sure before you send one.
 
 Examples:
     /help all
     /status
-    /config show
+    /context
     /config set llm_model claude-opus-4-8
-    /env get PERPLEXITY_API_KEY
     /memory save color "deep blue"
     /tools enable browser
     /todos add Check logs | 2h | daily
     /notepad write replace:new notepad contents
-
-Destructive commands ({_BLOCKED_DISPLAY}) are blocked because they
-would interrupt or destroy the current conversation.
+    /thread create Release notes
 
 Args:
     command: The slash command string.
 
 Returns:
-    Markdown-formatted command output. Varies per command; run
-    /help to see available commands and output formats.
+    An outcome line (`[ok]`, `[error]` or `[refused]`), then the command's
+    markdown output, which varies per command.
 """
+
+
+def _outcome(result: CommandResult) -> str:
+    """The one-word outcome the tool result leads with.
+
+    A refusal is told apart from an error because the right reaction
+    differs: an error is corrected and retried, a refusal is reported to
+    the user. Both used to arrive as the same ``**Error:**`` markdown.
+    """
+    if (result.data or {}).get("refused"):
+        return "refused"
+    return "ok" if result.success else "error"
 
 
 async def _dispatch_command(command: str, config: RunnableConfig) -> str:
     """Shared slash-command execution logic for sync and async tool paths."""
     thread_id = get_thread_id(config)
     user_id = get_user_id(config)
+    # The account's stored role, resolved HERE because nothing else on this
+    # path knows it. Sending no role made the dispatcher skip its admin gate,
+    # and a regular user's agent ran admin-only commands such as /mcp delete.
+    # ``is_admin`` fails closed (unknown account or unreadable store: False).
+    #
     # thread_admitted: this is the turn's own thread (the agent cannot name
     # another), which the runtime admitted before the turn started; without
     # it a non-admin user's agent is refused in its own shared-channel turn.
     result = await get_command_service().execute(
         CommandContext(
-            user_id=user_id, thread_id=thread_id, source="agent", thread_admitted=True
+            user_id=user_id,
+            thread_id=thread_id,
+            source="agent",
+            is_admin=is_admin(user_id),
+            thread_admitted=True,
         ),
         command,
     )
-    return result.markdown
+    return f"[{_outcome(result)}]\n{result.markdown}"
 
 
 def _run_async_from_sync(coro_factory: Callable[[], Coroutine[Any, Any, str]]) -> str:

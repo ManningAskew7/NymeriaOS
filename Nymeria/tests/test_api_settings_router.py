@@ -56,6 +56,8 @@ class FakeSettings:
     dynamic_tool_binding: bool = False
     sequential_tool_execution: bool = False
     hooks_enabled: bool = True
+    agent_command_access: str = "full"
+    agent_command_access_threads: str = ""
     # A free-text, naturally multi-line field (#156): the reload half of the
     # newline slice compares the live value against what the reader decodes.
     twitch_system_prompt: str | None = None

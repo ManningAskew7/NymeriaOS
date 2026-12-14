@@ -581,20 +581,39 @@ def test_every_executable_command_declares_params_unless_exempt() -> None:
     assert len(_PARAMS_EXEMPT) <= 10
 
 
-def test_slash_command_tool_description_derives_the_blocked_list() -> None:
-    """The agent tool's description is generated from AGENT_BLOCKED.
+def test_slash_command_tool_description_lists_every_gated_command() -> None:
+    """The agent tool's description is generated from the registry.
 
-    The old hand-written literal drifted (it omitted /start). The description
-    is the only syntax reference the model sees before calling /help, so
-    every blocked root must appear in it.
+    A hand-written list drifted once (it omitted a blocked root). The
+    description is the only reference the model sees before calling /help,
+    so every command an agent cannot simply run must be named in it, under
+    the level that gates it.
     """
-    from nymeria.core.command_service import AGENT_BLOCKED
+    from nymeria.core.command_service import get_command_service
     from nymeria.tools.slash_command import slash_command
 
-    description = slash_command.description or ""
-    for name in AGENT_BLOCKED:
-        assert f"/{name}" in description
+    description = " ".join((slash_command.description or "").split())
+    full_part, never_part = description.split("Never available to any agent:")
+    full_part = full_part.split("Full access commands:")[1]
+    never_part = never_part.split("Admin-only commands")[0]
+
+    gated = [
+        cmd
+        for cmd in get_command_service().list_commands(actor="user", include_hidden=True)
+        if cmd.agent_access != "open"
+    ]
+    assert {cmd.agent_access for cmd in gated} == {"full", "never"}
+    for cmd in gated:
+        part = full_part if cmd.agent_access == "full" else never_part
+        other = never_part if cmd.agent_access == "full" else full_part
+        root = "/" + cmd.path[0].replace("_", "-")
+        leaf = cmd.path[-1].replace("_", "-")
+        assert root in part, cmd.name
+        assert leaf in part or f"{root} (all of it)" in part, cmd.name
+        if len(cmd.path) == 1:
+            assert root not in other.replace(f"{root} ", ""), cmd.name
     assert "argument schema" in description
+    assert "[refused]" in description
 
 
 # ── Dispatcher wiring (parse-and-bind) ───────────────────────────────────────

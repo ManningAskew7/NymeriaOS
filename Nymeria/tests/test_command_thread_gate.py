@@ -284,11 +284,11 @@ def test_slash_command_marks_its_own_turn_admitted(monkeypatch):
     class _Service:
         async def execute(self, ctx, command, **kwargs):
             seen.append(ctx)
-            return SimpleNamespace(markdown="ok")
+            return SimpleNamespace(markdown="ok", success=True, data=None)
 
     monkeypatch.setattr(slash_command, "get_command_service", lambda: _Service())
     config = {"configurable": {"user_id": "bob", "thread_id": "discord_111_222"}}
-    assert run(slash_command._dispatch_command("/notepad read", config)) == "ok"
+    assert run(slash_command._dispatch_command("/notepad read", config)) == "[ok]\nok"
     assert seen[0].thread_admitted is True and seen[0].thread_id == "discord_111_222"
     assert seen[0].via_act_as is False  # hooks keep reading the truthful bit
 

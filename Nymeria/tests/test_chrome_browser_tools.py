@@ -7432,7 +7432,7 @@ def test_browser_switch_command_sets_and_clears_the_thread_target(monkeypatch) -
     assert agent.thread_config_manager.saved["t1"].browser_target is None
 
 
-def test_browser_default_command_shows_sets_and_is_user_only(monkeypatch) -> None:
+def test_browser_default_command_shows_sets_and_needs_full_agent_access(monkeypatch) -> None:
     agent = _stub_target_agent(monkeypatch)
     _connect_browser(_DESK_ID)
     _connect_browser(_RIG_ID)
@@ -7451,18 +7451,28 @@ def test_browser_default_command_shows_sets_and_is_user_only(monkeypatch) -> Non
     assert prefs["default_target"] == _DESK_ID
     assert "deskaaaa" in shown.markdown
 
-    # The account-wide default is the USER's: the agent actor is refused
-    # (its own switch surface is the per-thread chrome_target tool).
+    # The account-wide default is a full-access command: an agent without
+    # full command access is refused (its own switch surface is the
+    # per-thread chrome_target tool), and one with it sets the default as
+    # its user would.
     from nymeria.core.command_service import CommandContext
 
-    agent_ctx = CommandContext(
-        user_id="u1", thread_id="t1", source="agent", is_admin=True
+    standard_ctx = CommandContext(
+        user_id="u1", thread_id="t1", source="agent", is_admin=False
     )
     refused = asyncio.run(
-        svc.execute(agent_ctx, "/browser default rigbbbbb", api=object())
+        svc.execute(standard_ctx, "/browser default rigbbbbb", api=object())
     )
     assert refused.success is False
+    assert "needs full agent command access" in refused.markdown
     assert prefs["default_target"] == _DESK_ID
+
+    full_ctx = CommandContext(user_id="u1", thread_id="t1", source="agent", is_admin=True)
+    allowed = asyncio.run(svc.execute(full_ctx, "/browser default rigbbbbb", api=object()))
+    assert allowed.success is True, allowed.markdown
+    assert (
+        agent.profile_manager.profile.get_browser_preferences()["default_target"] == _RIG_ID
+    )
 
 
 def test_browser_rename_command_labels_a_browser(monkeypatch) -> None:

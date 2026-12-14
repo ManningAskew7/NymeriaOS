@@ -276,9 +276,10 @@ def test_code_is_refused_for_non_admins_agents_and_threadless_callers(env) -> No
     assert denied.success is False
     assert "requires an admin user" in denied.markdown
 
-    agent = _execute("/code fix it", _ctx(actor="agent", source="agent"))
+    # An agent without full command access (here: not an admin account).
+    agent = _execute("/code fix it", _ctx(actor="agent", source="agent", is_admin=False))
     assert agent.success is False
-    assert "not available to the agent" in agent.markdown
+    assert "needs full agent command access" in agent.markdown
 
     threadless = _execute("/code fix it", _ctx(thread_id=None))
     assert threadless.success is False

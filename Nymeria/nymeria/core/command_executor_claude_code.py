@@ -19,8 +19,9 @@ The permission mode defaults to ``bypass`` (Claude Code's
 unattended repair and the operator's host-side deny list
 (``NYMERIA_CLAUDE_CODE_DISALLOWED_TOOLS``) still applies in every mode. A
 per-thread ``claude_code_mode`` override still wins, as it does for the
-tool. Admin-only, thread-bound, never offered to the agent (it has the
-tool).
+tool. Admin-only and thread-bound. An agent reaches it only with full
+command access (``core/agent_command_access.py``); it normally uses the
+tool instead.
 
 House style: backend handler families live in their own domain mixin
 module (see ``command_executor_browser.py``). Runtime leaf: the tool and

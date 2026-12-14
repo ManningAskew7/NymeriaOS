@@ -201,6 +201,50 @@ _SETTING_WRITE_PARAMS = (
 )
 
 
+# Why no agent runs these, whatever its command access. Each text finishes
+# the refusal "Command `/x` is not available to the agent: ..." and is shown
+# on the command's help card, so it is written to the agent and says what to
+# do instead where there is something to do.
+#
+# The first five are the CONSENT PLANE: commands that exist so a human can
+# answer something the agent (or content it read) asked for. They stay
+# human-only for a full-access agent too, because that is the whole point of
+# each: an agent that could run them would approve its own requests.
+_AGENT_NO_AUTH = (
+    "a credential request is answered by the human; the assistant that asked "
+    "must never supply, test, link, or dismiss its own request."
+)
+_AGENT_NO_FALLBACK = (
+    "switching to a fallback model needs the user's consent, which you must "
+    "not give, list, or undo for yourself."
+)
+_AGENT_NO_HOOK_APPROVAL = (
+    "a hook approval holds one of your own tool calls for the user to decide."
+)
+_AGENT_NO_RELEASE = (
+    "the scheduler's ask policy holds missed work for a human decision."
+)
+_AGENT_NO_SECRETS = (
+    "it collects a provider key or login from the human, and credentials do "
+    "not pass through the agent."
+)
+# Commands that make no sense from inside the turn they would act on.
+_AGENT_NO_STOP = "it stops the turn you are in; to stop, finish your reply."
+_AGENT_NO_CONTINUE = (
+    "it re-drives a turn that halted at its iteration limit, and your turn "
+    "is already running."
+)
+_AGENT_NO_QUICK = (
+    "it opens a streamed side conversation for a human; spawn a thread with "
+    "your thread tools instead."
+)
+_AGENT_NO_SWITCH = (
+    "it changes which thread a client is showing, and your turn stays on its "
+    "own thread; use your thread tools to work with another thread."
+)
+_AGENT_NO_MID_TURN = "it rewrites the conversation the running turn is reading."
+
+
 def register_default_commands(service: "CommandService") -> None:
     """Register every built-in slash command on ``service`` in catalog order.
 
@@ -238,9 +282,10 @@ def register_default_commands(service: "CommandService") -> None:
         requires_thread=True,
         params=(),
     )
-    # /thread management subtree. The read verbs are agent-allowed; the
-    # navigation, mutation, and destructive verbs are not (the agent has its
-    # own thread tools, e.g. spawn_thread). Category "Thread" groups these with
+    # /thread management subtree. The read verbs are open to every agent;
+    # the mutating and destructive verbs need full agent command access
+    # (core/agent_command_access.py), and `switch` is never an agent's (it
+    # moves a client's view, and a turn has none). Category "Thread" groups these with
     # the other thread-lifecycle commands (compact/clear/prune/notepad); it
     # also sorts after "Status" so the executable `thread` root registers
     # before its subs in the CLI backend-command proxy.
@@ -261,7 +306,8 @@ def register_default_commands(service: "CommandService") -> None:
         # now; RENAMED_SPELLINGS says so when someone sends it bare.
         listed_aliases={"resume": "Open another thread (bare: pick from a list)"},
         tier="essential",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_SWITCH,
         params=(
             CommandParam(
                 "id_or_title",
@@ -289,7 +335,7 @@ def register_default_commands(service: "CommandService") -> None:
         tier="essential",
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             CommandParam(
                 "title", kind="rest", description="Title for the new thread"
@@ -304,7 +350,7 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("thread_delete", "thread del", "thread rm"),
         mutates_state=True,
         danger_level="dangerous",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             CommandParam(
                 "id",
@@ -339,7 +385,7 @@ def register_default_commands(service: "CommandService") -> None:
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             CommandParam(
                 "title",
@@ -356,7 +402,7 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("thread_pin",),
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         # `state` carries no choices: the handler also accepts the
         # yes/no/true/false synonyms, so a declared choice set would be
         # narrower than what actually works. The label keeps the usage
@@ -394,7 +440,7 @@ def register_default_commands(service: "CommandService") -> None:
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             CommandParam(
                 "from",
@@ -420,7 +466,8 @@ def register_default_commands(service: "CommandService") -> None:
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_MID_TURN,
         params=(
             CommandParam(
                 "yes",
@@ -682,7 +729,7 @@ def register_default_commands(service: "CommandService") -> None:
     # Consent-family children (hook-family idiom). Registration makes the
     # registry's longest-prefix match dispatch "/fallback <sub>" straight to
     # the _cmd_fallback_<sub> executor handlers; the parent handler keeps
-    # only the chain grammar. agent_allowed=False is load-bearing and
+    # only the chain grammar. agent_access="never" is load-bearing and
     # enforced pre-dispatch by CommandService.execute: the agent must not
     # resolve or revert its own model-swap consent.
     _fallback_sub_surfaces = ("desktop", "mobile", "cli", "api", "agent")
@@ -699,7 +746,8 @@ def register_default_commands(service: "CommandService") -> None:
         category="LLM",
         surfaces=_fallback_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_FALLBACK,
         params=(),
     )
     service.register(
@@ -707,7 +755,8 @@ def register_default_commands(service: "CommandService") -> None:
         description="List turns parked on a model-swap consent prompt",
         category="LLM",
         surfaces=_fallback_sub_surfaces,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_FALLBACK,
         params=(),
     )
     service.register(
@@ -718,7 +767,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/fallback approve <id> [minutes|permanent] [note]",
         surfaces=_fallback_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_FALLBACK,
     )  # params-exempt: int-or-note tail is not expressible as declared params
     service.register(
         "fallback deny",
@@ -728,7 +778,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/fallback deny <id> [note]",
         surfaces=_fallback_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_FALLBACK,
     )  # params-exempt: int-or-note tail is not expressible as declared params
     service.register(
         "think",
@@ -847,7 +898,8 @@ def register_default_commands(service: "CommandService") -> None:
         requires_admin=True,
         mutates_state=True,
         danger_level="dangerous",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_SECRETS,
     )  # params-exempt: step-rail grammar over server-side pending state
     # Same surface restriction as "provider setup": OAuth authorization
     # codes ride the typed "/provider cliproxy paste <url>" path, which on
@@ -886,7 +938,8 @@ def register_default_commands(service: "CommandService") -> None:
         requires_admin=True,
         mutates_state=True,
         danger_level="dangerous",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_SECRETS,
     )  # params-exempt: step-rail grammar over server-side pending state
     service.register(
         "provider list",
@@ -1199,7 +1252,7 @@ def register_default_commands(service: "CommandService") -> None:
     # (request_credential) from a surface with no panel and no reachable
     # link. A command line never becomes a model turn, so a value typed after
     # `/auth set` reaches the vault unseen by the assistant or its provider.
-    # agent_allowed=False on the whole family is load-bearing: the assistant
+    # agent_access="never" on the whole family is load-bearing: the assistant
     # that asked must never supply, test, mint a link for, or dismiss its own
     # request. Chat platforms are deliberately NOT blocked (contrast
     # "provider setup"): this is the one sanctioned way to type a credential
@@ -1228,7 +1281,8 @@ def register_default_commands(service: "CommandService") -> None:
         "auth",
         description="List credential requests waiting on you (family overview)",
         category="Personal",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_AUTH,
         params=(),
     )
     service.register(
@@ -1236,7 +1290,8 @@ def register_default_commands(service: "CommandService") -> None:
         description="List credential requests waiting on you",
         category="Personal",
         aliases=("auth_list",),
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_AUTH,
         params=(),
     )
     service.register(
@@ -1245,7 +1300,8 @@ def register_default_commands(service: "CommandService") -> None:
         category="Personal",
         aliases=("auth_show",),
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_AUTH,
         examples=("/auth show K7Q2",),
         params=(_auth_code_param,),
     )
@@ -1255,7 +1311,8 @@ def register_default_commands(service: "CommandService") -> None:
         category="Personal",
         aliases=("auth_set",),
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_AUTH,
         examples=("/auth set K7Q2 <value>", "/auth set K7Q2 api_key=<key> endpoint=<url>"),
         params=(_auth_code_param, _auth_values_param),
     )
@@ -1264,7 +1321,8 @@ def register_default_commands(service: "CommandService") -> None:
         description="Check a value against the provider without saving it",
         category="Personal",
         aliases=("auth_test",),
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_AUTH,
         examples=("/auth test K7Q2 <value>",),
         params=(_auth_code_param, _auth_values_param),
     )
@@ -1274,7 +1332,8 @@ def register_default_commands(service: "CommandService") -> None:
         category="Personal",
         aliases=("auth_deny",),
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_AUTH,
         examples=("/auth deny K7Q2",),
         params=(_auth_code_param,),
     )
@@ -1327,8 +1386,8 @@ def register_default_commands(service: "CommandService") -> None:
     )
     # The account-wide default is the USER's to set (ratified in the
     # single-browser-routing pass): the agent's own switch surface is the
-    # per-thread chrome_target tool, so it may not reach this through the
-    # slash_command seam either.
+    # per-thread chrome_target tool. Only an agent with full command access
+    # reaches this through the slash_command seam, as its user's hand.
     service.register(
         "browser default",
         bare="view",
@@ -1336,7 +1395,7 @@ def register_default_commands(service: "CommandService") -> None:
         category="Tools",
         aliases=("browser_default",),
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="full",
         examples=("/browser default headless-rig", "/browser default clear"),
         params=(
             CommandParam(
@@ -1498,9 +1557,10 @@ def register_default_commands(service: "CommandService") -> None:
                 description="Write the global default or this thread's override",
             ),
         ),
-        # Deterministic operator setting, not something the model should flip; the
-        # agent already has run_tools_in_order for per-batch ordering.
-        agent_allowed=False,
+        # Deterministic operator setting, not something a model should flip
+        # on its own account (it has run_tools_in_order for per-batch
+        # ordering), so only a full-access agent may.
+        agent_access="full",
     )
     service.register(
         "skill",
@@ -1888,7 +1948,7 @@ def register_default_commands(service: "CommandService") -> None:
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         examples=(
             '/hooks create greet --event prompt_submit --action inject_context --text "Be brief."',
         ),
@@ -1998,7 +2058,7 @@ def register_default_commands(service: "CommandService") -> None:
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             _HOOK_ID_PARAM,
             CommandParam(
@@ -2018,7 +2078,7 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("hook_enable",),
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="full",
         params=(_HOOK_ID_PARAM,),
     )
     service.register(
@@ -2029,7 +2089,7 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("hook_disable",),
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="full",
         params=(_HOOK_ID_PARAM,),
     )
     service.register(
@@ -2042,7 +2102,7 @@ def register_default_commands(service: "CommandService") -> None:
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
         danger_level="dangerous",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             _HOOK_ID_PARAM,
             # Accepted for CLI muscle memory and by the Discord cog; it no
@@ -2104,7 +2164,7 @@ def register_default_commands(service: "CommandService") -> None:
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
         danger_level="normal",
-        agent_allowed=False,
+        agent_access="full",
         params=(
             CommandParam(
                 "template_id",
@@ -2130,7 +2190,7 @@ def register_default_commands(service: "CommandService") -> None:
         ),
     )
     # Hook approvals: the human resolve surface for require_approval holds.
-    # agent_allowed=False is load-bearing on approve/deny (the agent must not
+    # agent_access="never" is load-bearing on approve/deny (the agent must not
     # approve its own held tool calls); like the other subcommands they stay
     # out of chat menus but still execute when a bot forwards them. This flag
     # only gates the direct "/hook <sub>" parse path; the plural "/hooks <sub>"
@@ -2143,7 +2203,8 @@ def register_default_commands(service: "CommandService") -> None:
         category="Automation",
         aliases=("hook_approvals",),
         surfaces=_hook_sub_surfaces,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_HOOK_APPROVAL,
         params=(),
     )
     service.register(
@@ -2154,7 +2215,8 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("hook_approve",),
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_HOOK_APPROVAL,
         params=_HOOK_APPROVAL_PARAMS,
     )
     service.register(
@@ -2165,7 +2227,8 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("hook_deny",),
         surfaces=_hook_sub_surfaces,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_HOOK_APPROVAL,
         params=_HOOK_APPROVAL_PARAMS,
     )
     service.register(
@@ -2314,8 +2377,8 @@ def register_default_commands(service: "CommandService") -> None:
     # /code: the user prompts Claude Code on the host directly, with no model
     # in the loop (break-glass repair when the agent itself is broken). The
     # handler lives in command_executor_claude_code.py; it rides the same
-    # transport and session map as the claude_code tool. Admin-only and
-    # never offered to the agent (it has the tool). Rest-primary: options
+    # transport and session map as the claude_code tool. Admin-only, and
+    # an agent needs full command access (it has the tool). Rest-primary: options
     # must precede the prompt text.
     service.register(
         "code",
@@ -2324,7 +2387,7 @@ def register_default_commands(service: "CommandService") -> None:
         category="System",
         requires_admin=True,
         requires_thread=True,
-        agent_allowed=False,
+        agent_access="full",
         mutates_state=True,
         danger_level="dangerous",
         examples=(
@@ -2763,7 +2826,8 @@ def register_default_commands(service: "CommandService") -> None:
         description="Compact the active chat context (add a focus instruction to steer the summary)",
         category="Thread",
         usage="/compact [focus instruction]",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_MID_TURN,
         requires_thread=True,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
@@ -2773,7 +2837,8 @@ def register_default_commands(service: "CommandService") -> None:
         confirm=True,
         description="Compress tool returns in the active thread (no LLM)",
         category="Thread",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_MID_TURN,
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
@@ -2796,7 +2861,8 @@ def register_default_commands(service: "CommandService") -> None:
         description="Abort the running turn on this thread",
         category="Thread",
         usage="/stop",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_STOP,
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
@@ -2808,7 +2874,8 @@ def register_default_commands(service: "CommandService") -> None:
         description="Clear conversation history (preserves notepad + tool config)",
         category="Thread",
         usage="/clear",
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_MID_TURN,
         requires_thread=True,
         mutates_state=True,
         danger_level="dangerous",
@@ -2843,7 +2910,8 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("scheduler_release",),
         # Holding missed work for a human decision is the point of the `ask`
         # policy, so an agent may not make that decision for them.
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_RELEASE,
         requires_admin=True,
         mutates_state=True,
         danger_level="normal",
@@ -2867,7 +2935,7 @@ def register_default_commands(service: "CommandService") -> None:
         # (restarting the BOT, not the API) and which elsewhere only yields
         # the subcommand listing (2026-08-10 outage, bug 3).
         aliases=("restart_api",),
-        agent_allowed=False,
+        agent_access="full",
         requires_admin=True,
         mutates_state=True,
         danger_level="dangerous",
@@ -2921,7 +2989,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/quick <prompt>",
         requires_thread=True,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_QUICK,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -2937,7 +3006,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/done <prompt>",
         requires_thread=True,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_MID_TURN,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -2954,7 +3024,8 @@ def register_default_commands(service: "CommandService") -> None:
         usage="/continue",
         requires_thread=True,
         mutates_state=True,
-        agent_allowed=False,
+        agent_access="never",
+        agent_reason=_AGENT_NO_CONTINUE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
