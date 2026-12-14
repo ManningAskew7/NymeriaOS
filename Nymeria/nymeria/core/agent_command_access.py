@@ -19,7 +19,21 @@ owner could type. It therefore needs all of:
    bound to one or currently rendered in one) carries text the owner never
    saw, so a prompt injection there would otherwise act with the owner's
    whole command surface. Such a thread gets standard access unless an
-   admin names it in ``AGENT_COMMAND_ACCESS_THREADS``.
+   admin names it in ``AGENT_COMMAND_ACCESS_THREADS``. The same goes for
+   a thread the owner did not start: one another thread spawned or calls
+   (``spawned-``, ``agent-``), a trigger's thread (``trigger-``), a dream
+   copy (``dream-``), and any thread while it owes a reply to a thread
+   that itself has standard access. Without that, an agent held to
+   standard access in a guild channel would reach full access in one hop,
+   by handing the work to a thread of its own making.
+
+Standard access is also what a regular user's agent has, so it excludes the
+admin-only commands (``requires_admin``): an admin's agent runs those only
+with full access.
+
+This is defense in depth, not a sandbox. An agent that holds a shell tool
+on an admin account is not contained by a command tier, and a thread keeps
+whatever text a shared chat once put in its history.
 
 ``AGENT_COMMAND_ACCESS_THREADS`` holds the per-thread exceptions, as
 comma-separated ``thread_id=full`` or ``thread_id=standard`` entries. It
@@ -92,21 +106,80 @@ def _instance_settings() -> Any:
     return get_settings()
 
 
-def thread_is_shared(thread_id: str | None) -> bool:
-    """Can people other than the owner write into, or read, this thread's
-    turn? True for a shared platform thread, a thread bound to a shared
-    chat, and a turn currently rendered in one. Unanswerable reads as True.
+# Thread ids the platform mints for work the owner did not start by hand:
+# a thread another thread spawned or calls, a trigger's own thread, and a
+# dream run's copy of a thread.
+DELEGATED_THREAD_PREFIXES: tuple[str, ...] = ("spawned-", "agent-", "trigger-", "dream-")
+
+_WHY_SHARED = "other people can write in this thread's chat"
+_WHY_DELEGATED = (
+    "this thread was started by another thread, a trigger or a dream run, "
+    "not by its owner"
+)
+_WHY_ON_REQUEST = "it is working on a request from a thread that has standard access"
+_WHY_UNKNOWN = "this thread could not be classified"
+
+
+def _read_bindings_strictly(thread_id: str) -> None:
+    """Raise when the chat binding store cannot be read.
+
+    ``resolve_origin`` treats an unreadable store as "no bindings", which is
+    right for its callers (no chat route to offer) and the permissive
+    direction here: a thread bound to a guild channel would read as private.
+    """
+    from .agent import get_current_agent
+
+    repo = getattr(get_current_agent(), "chat_bindings_repo", None)
+    if repo is not None:
+        repo.list_thread_bindings(thread_id)
+
+
+def _requesting_threads(thread_id: str) -> list[str]:
+    """Threads this thread owes a reply to right now."""
+    from .thread_requests import CALLER_THREAD, open_requests
+
+    return [
+        req.caller_thread_id
+        for req in open_requests()
+        if req.target_thread_id == thread_id
+        and req.caller_kind == CALLER_THREAD
+        and req.caller_thread_id
+    ]
+
+
+def why_thread_is_standard(thread_id: str | None, _seen: frozenset[str] = frozenset()) -> str:
+    """Why an agent on this thread is held to standard access, or "".
+
+    Three reasons: people other than the owner can write into the thread
+    (or read the turn now running on it), the owner did not start the
+    thread, or the thread is doing work for a thread held to standard
+    access. Unanswerable reads as a reason.
     """
     if not thread_id:
-        return False
+        return ""
+    if thread_id.startswith(DELEGATED_THREAD_PREFIXES):
+        return _WHY_DELEGATED
     try:
         from .credential_requests import resolve_origin
         from .turn_render import turn_render_targets
 
-        return resolve_origin(thread_id, targets=turn_render_targets(thread_id)).shared_space
+        _read_bindings_strictly(thread_id)
+        if resolve_origin(thread_id, targets=turn_render_targets(thread_id)).shared_space:
+            return _WHY_SHARED
+        seen = _seen | {thread_id}
+        for caller in _requesting_threads(thread_id):
+            if caller not in seen and why_thread_is_standard(caller, seen):
+                return _WHY_ON_REQUEST
     except Exception:  # noqa: BLE001 - fail toward the narrower access
-        logger.warning("could not classify thread %s; treating as shared", thread_id)
-        return True
+        logger.warning("could not classify thread %s; treating as standard", thread_id)
+        return _WHY_UNKNOWN
+    return ""
+
+
+def thread_is_shared(thread_id: str | None) -> bool:
+    """Whether a thread is held to standard access by what it is (see
+    ``why_thread_is_standard``): shared, delegated, or unclassifiable."""
+    return bool(why_thread_is_standard(thread_id))
 
 
 def resolve_agent_command_access(
@@ -132,10 +205,10 @@ def resolve_agent_command_access(
         return AgentCommandAccess(
             "standard", "an admin set this thread to standard in AGENT_COMMAND_ACCESS_THREADS"
         )
-    if pinned != "full" and thread_is_shared(thread_id):
+    why = "" if pinned == "full" else why_thread_is_standard(thread_id)
+    if why:
         return AgentCommandAccess(
             "standard",
-            "other people can write in this thread's chat (an admin can opt it in "
-            "with AGENT_COMMAND_ACCESS_THREADS)",
+            f"{why} (an admin can opt it in with AGENT_COMMAND_ACCESS_THREADS)",
         )
     return AgentCommandAccess("full")

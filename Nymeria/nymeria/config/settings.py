@@ -1977,10 +1977,12 @@ class Settings(BaseSettings):
         description=(
             "How much of the slash-command surface an agent may run through "
             "its slash_command tool. 'full': an admin account's agent, on a "
-            "thread only its owner writes in, runs every command except the "
-            "human-only consent commands. 'standard': every agent keeps to "
-            "the commands open to all agents. This is the runtime form of "
-            "the Unleashed security profile. Agents cannot change it."
+            "thread its owner started and only its owner writes in, runs "
+            "every command except those no agent may run (the human-only "
+            "consent commands and commands that act on its own running "
+            "turn). 'standard': every agent keeps to the commands open to "
+            "all agents, without the admin-only ones. This is the runtime "
+            "form of the Unleashed security profile. Agents cannot change it."
         ),
     )
     agent_command_access_threads: str = Field(
@@ -1989,8 +1991,9 @@ class Settings(BaseSettings):
             "Per-thread exceptions to AGENT_COMMAND_ACCESS, comma-separated "
             "thread_id=full or thread_id=standard entries. A thread other "
             "people can write in (a guild channel, a group chat, a stream "
-            "chat, or a thread bound to one) gets standard access unless it "
-            "is listed here as full; a private thread can be pinned to "
+            "chat, or a thread bound to one) and a thread its owner did not "
+            "start (spawned, called, a trigger's, a dream copy) get standard "
+            "access unless listed here as full; a private thread can be pinned to "
             "standard. Never raises a thread above AGENT_COMMAND_ACCESS. "
             "Agents cannot change it."
         ),

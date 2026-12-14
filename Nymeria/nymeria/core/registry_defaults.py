@@ -228,6 +228,10 @@ _AGENT_NO_SECRETS = (
     "it collects a provider key or login from the human, and credentials do "
     "not pass through the agent."
 )
+_AGENT_NO_TOKEN = (
+    "it prints a new API token for the account, and credentials do not pass "
+    "through the agent. Ask the user to run it."
+)
 # Commands that make no sense from inside the turn they would act on.
 _AGENT_NO_STOP = "it stops the turn you are in; to stop, finish your reply."
 _AGENT_NO_CONTINUE = (
@@ -253,7 +257,7 @@ _AGENT_NO_CLEAR = (
 )
 _AGENT_NO_THREAD_COMPACT = (
     "it refuses a thread with a running turn, which yours is. /compact is "
-    "the form a running turn can service."
+    "the form a running turn can service (it needs full command access)."
 )
 _AGENT_NO_DONE = (
     "it arms a follow-up prompt for after the turn; you are in the turn, so "
@@ -268,6 +272,10 @@ _AGENT_USE_SKILL_TOOL = (
 _AGENT_NO_ORCHESTRATE = (
     "it runs through the chat stream, which a tool call cannot open. "
     "Activate the orchestrate Skill Kit with your Skill tool instead."
+)
+_AGENT_NO_ORCHESTRATE_STATE = (
+    "it runs through the chat stream, which a tool call cannot open. The "
+    "orchestrate Skill Kit is activated and left through your Skill tool."
 )
 
 
@@ -2302,6 +2310,10 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("account_tokens_issue",),
         mutates_state=True,
         danger_level="normal",
+        # The reply IS the raw bearer token. It was open to every agent,
+        # a regular user's in a guild channel included.
+        agent_access="never",
+        agent_reason=_AGENT_NO_TOKEN,
         params=(
             CommandParam(
                 "label",
@@ -2318,6 +2330,9 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("account_tokens_revoke",),
         mutates_state=True,
         danger_level="dangerous",
+        # Revoking the wrong token locks a client or a service out (the
+        # instance's own service token is one of them).
+        agent_access="full",
         params=(
             CommandParam(
                 "prefix",
@@ -2803,7 +2818,7 @@ def register_default_commands(service: "CommandService") -> None:
                 "yes",
                 kind="flag",
                 type="bool",
-                description="Accepted for compatibility; deletion does not prompt",
+                description="Delete without the confirm question",
             ),
         ),
     )
@@ -2850,7 +2865,9 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "compact",
-        aliases=("compress", "summarize"),
+        # No `/summarize`: on a chat app "/summarize the article above" is a
+        # request to the assistant, and an alias would compact the thread.
+        aliases=("compress",),
         tier="essential",
         bare="acts",
         description="Compact the active chat context (add a focus instruction to steer the summary)",
@@ -3002,7 +3019,7 @@ def register_default_commands(service: "CommandService") -> None:
         requires_thread=True,
         mutates_state=True,
         agent_access="never",
-        agent_reason=_AGENT_NO_ORCHESTRATE,
+        agent_reason=_AGENT_NO_ORCHESTRATE_STATE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )
@@ -3014,7 +3031,7 @@ def register_default_commands(service: "CommandService") -> None:
         aliases=("orchestrate_status",),
         requires_thread=True,
         agent_access="never",
-        agent_reason=_AGENT_NO_ORCHESTRATE,
+        agent_reason=_AGENT_NO_ORCHESTRATE_STATE,
         execution_kind="chat_stream",
         note="Handled by the chat stream endpoint.",
     )

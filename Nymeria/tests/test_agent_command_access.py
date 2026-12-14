@@ -235,6 +235,7 @@ NEVER_COMMANDS = sorted(
 def test_the_gated_sets_are_the_ones_this_file_was_written_against() -> None:
     """A command moving between levels is a decision; make it show up here."""
     assert FULL_COMMANDS == [
+        "/account tokens revoke",
         "/browser default",
         "/code",
         "/compact",
@@ -254,6 +255,7 @@ def test_the_gated_sets_are_the_ones_this_file_was_written_against() -> None:
     ]
     # The consent plane, in full: no access level opens any of these.
     assert {
+        "/account tokens issue",
         "/auth",
         "/auth deny",
         "/auth list",
@@ -438,6 +440,171 @@ def test_a_thread_that_cannot_be_classified_counts_as_shared(
     monkeypatch.setattr("nymeria.core.credential_requests.resolve_origin", _boom)
 
     assert agent_command_access.thread_is_shared("thread-1") is True
+
+
+def test_an_unreadable_binding_store_is_not_read_as_no_bindings(host: _Agent) -> None:
+    """The store that says "this thread is bound to a guild channel" failing
+    must not read as "private": that is the permissive direction, and the
+    shared helper it sits behind swallows the error for its other callers."""
+
+    def _boom(_thread_id: str):
+        raise RuntimeError("accounts.db is locked")
+
+    host.chat_bindings_repo = SimpleNamespace(list_thread_bindings=_boom)
+
+    access = agent_command_access.resolve_agent_command_access(
+        is_admin=True, thread_id="thread-1"
+    )
+
+    assert not access.full
+    assert "could not be classified" in access.why_standard
+
+
+def test_a_turn_shown_in_a_shared_chat_has_standard_access(host: _Agent) -> None:
+    """`/quick` or `@thread` typed in a guild channel runs on a private
+    thread and streams back to the channel: the access follows the turn."""
+    from nymeria.core.turn_render import RenderTarget, begin_turn_render, end_turn_render
+
+    token = begin_turn_render("thread-1", RenderTarget(thread_id="discord_111_222"))
+    try:
+        assert agent_command_access.thread_is_shared("thread-1") is True
+    finally:
+        end_turn_render("thread-1", token)
+    assert agent_command_access.thread_is_shared("thread-1") is False
+
+
+@pytest.mark.parametrize(
+    "thread", ["spawned-worker-1a2b3c4d", "agent-researcher", "trigger-77", "dream-thread-1-x"]
+)
+def test_a_thread_the_owner_did_not_start_has_standard_access_until_opted_in(
+    host: _Agent, api: _Api, instance, thread: str
+) -> None:
+    """Without this the standard tier is one hop deep: an agent held to
+    standard access in a guild channel spawns a thread, and the spawned
+    thread (private by its id) runs the full command surface for it."""
+    out = _tool("/thread create X", user="alice", thread=thread)
+
+    assert out.startswith("[refused]\n")
+    assert "started by another thread, a trigger or a dream run" in out
+    assert api.created == []
+
+    instance("full", f"{thread}=full")
+    assert _tool("/thread create X", user="alice", thread=thread).startswith("[ok]\n")
+    assert api.created == ["X"]
+
+
+def test_a_thread_working_for_a_standard_thread_has_standard_access(
+    host: _Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A callable thread is an ordinary private thread; while it owes a
+    reply to a guild channel's thread it is doing that thread's bidding."""
+    from nymeria.core import thread_requests
+
+    def _request(caller: str, kind: str = thread_requests.CALLER_THREAD) -> Any:
+        return SimpleNamespace(
+            target_thread_id="thread-1", caller_thread_id=caller, caller_kind=kind
+        )
+
+    owed: list[Any] = [_request("discord_111_222")]
+    monkeypatch.setattr(thread_requests, "open_requests", lambda: owed)
+
+    access = agent_command_access.resolve_agent_command_access(
+        is_admin=True, thread_id="thread-1"
+    )
+    assert not access.full
+    assert "request from a thread that has standard access" in access.why_standard
+
+    # A request from the owner's own private thread, or from an outside
+    # caller holding the account's token, changes nothing.
+    owed[:] = [_request("thread-2"), _request("", thread_requests.CALLER_EXTERNAL)]
+    assert agent_command_access.resolve_agent_command_access(
+        is_admin=True, thread_id="thread-1"
+    ).full
+    # Two threads waiting on each other do not recurse forever.
+    owed[:] = [
+        _request("thread-2"),
+        SimpleNamespace(
+            target_thread_id="thread-2",
+            caller_thread_id="thread-1",
+            caller_kind=thread_requests.CALLER_THREAD,
+        ),
+    ]
+    assert agent_command_access.resolve_agent_command_access(
+        is_admin=True, thread_id="thread-1"
+    ).full
+
+
+@pytest.mark.parametrize(
+    "command", ["/mcp delete alpha", "/settings reload", "/env get LLM_MODEL", "/mcp"]
+)
+def test_an_admins_agent_at_standard_access_is_refused_admin_commands(
+    host: _Agent, mcp_registry: _McpRegistry, api: _Api, instance, command: str
+) -> None:
+    """Standard access is a regular user's command surface. An admin's agent
+    in a guild channel used to keep every admin command (`/env get` prints
+    the stored value) while `/thread rename` was held back."""
+    out = _tool(command, user="alice", thread="discord_111_222")
+
+    assert out.startswith("[refused]\n")
+    assert "is an admin command" in out and "other people can write" in out
+    assert list(mcp_registry.servers) == ["alpha"] and mcp_registry.deleted == []
+
+
+
+def test_help_at_standard_access_leaves_out_the_admin_commands(
+    host: _Agent, api: _Api, instance
+) -> None:
+    """The listing and the gate read one verdict: what `/help` shows a
+    standard agent is what that agent can run."""
+    service = command_service.get_command_service()
+
+    def names(agent_full: bool) -> set[str]:
+        return {
+            cmd.name
+            for cmd in service.list_commands(
+                actor="agent", surface="agent", is_admin=True, agent_full=agent_full
+            )
+        }
+
+    assert {"settings reload", "mcp delete", "env get"} <= names(True)
+    assert not {"settings reload", "mcp delete", "env get"} & names(False)
+    assert "status" in names(False)
+
+
+def test_a_command_hook_sees_and_can_block_the_agents_compact(
+    host: _Agent, api: _Api, instance, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent's `/compact` leaves the dispatcher before its hook seam, so
+    its own door fires the hooks. Without that it was the one agent command
+    a user's `command_submit` guard could neither see nor stop."""
+    from nymeria.core import command_hooks
+    from nymeria.core.hook_manager import HookManager
+    from nymeria.core.thread_config import ThreadConfigManager
+
+    hooks = HookManager(tmp_path / "hookdata")
+    monkeypatch.setattr(
+        command_hooks,
+        "_managers",
+        lambda: (
+            hooks,
+            ThreadConfigManager(tmp_path / "hookdata"),
+            SimpleNamespace(hooks_enabled=True),
+        ),
+    )
+    hooks.add_hook(
+        "alice",
+        name="no self compaction",
+        event="command_submit",
+        action="block_if_matches",
+        params={"conditions": [], "reason": "compaction is mine to run"},
+        matcher="compact",
+        scope="global",
+    )
+
+    out = _tool("/compact --resume next task", user="alice")
+
+    assert "was blocked by a lifecycle hook" in out and "compaction is mine to run" in out
+    assert host.compact_requests == []
 
 
 # ── Aliases share the gate ────────────────────────────────────────────────
@@ -628,7 +795,7 @@ def test_a_full_access_agent_schedules_compaction_of_its_own_thread(
     if resume:
         assert "when this tool batch finishes" in out and "continues from the summary" in out
     else:
-        assert "after your reply is delivered" in out
+        assert "once your reply is written" in out
     assert ("The summary will focus on what you wrote." in out) is (focus is not None)
 
 

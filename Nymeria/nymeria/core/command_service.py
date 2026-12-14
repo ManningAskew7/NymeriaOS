@@ -3473,7 +3473,9 @@ class CommandService:
 
     @staticmethod
     def _agent_refusal(
-        definition: CommandDefinition, access: AgentCommandAccess
+        definition: CommandDefinition,
+        access: AgentCommandAccess,
+        is_admin: bool | None = None,
     ) -> str | None:
         """Why an agent with ``access`` may not run ``definition``, or None.
 
@@ -3493,6 +3495,16 @@ class CommandService:
                 f"Command {name} needs full agent command access, and you have "
                 f"standard access here because {access.why_standard}. Ask the user "
                 "to run it."
+            )
+        if definition.requires_admin and is_admin is True and not access.full:
+            # Standard access is a regular user's command surface. Without
+            # this an admin's agent in a guild channel kept /env get,
+            # /settings set and /mcp delete while /thread rename was held
+            # back. (A non-admin account gets the plain admin refusal.)
+            return (
+                f"Command {name} is an admin command, which an agent runs only "
+                f"with full command access, and you have standard access here "
+                f"because {access.why_standard}. Ask the user to run it."
             )
         return None
 
@@ -3520,7 +3532,7 @@ class CommandService:
         if actor == "agent":
             if cmd.agent_access == "never":
                 return False
-            if cmd.agent_access == "full" and agent_full is False:
+            if agent_full is False and (cmd.agent_access == "full" or cmd.requires_admin):
                 return False
         if surface and surface not in cmd.surfaces:
             return False
@@ -3848,10 +3860,10 @@ class CommandService:
             if definition.agent_access == "never":
                 reason = f" ({definition.agent_reason})" if definition.agent_reason else ""
                 access.append(f"not available to the agent{reason}")
-            elif definition.agent_access == "full":
+            elif definition.agent_access == "full" or definition.requires_admin:
                 access.append(
                     "an agent needs full command access (an admin account, on a "
-                    "thread only its owner writes in)"
+                    "thread its owner started and only its owner writes in)"
                 )
             if definition.blocked_surfaces:
                 access.append(
@@ -3907,6 +3919,58 @@ class CommandService:
             for example in definition.examples:
                 lines.append(f"- `{example}`")
         return "\n".join(lines).strip()
+
+    @staticmethod
+    def _confirm_question(
+        definition: CommandDefinition, parsed: ParsedCommand, raw_command: str
+    ) -> CommandResult | None:
+        """The confirm form for a confirm-gated command, or None to proceed.
+
+        Asked only once the command line is otherwise complete (a missing or
+        wrong argument is answered by the normal path, there is nothing to
+        confirm yet) and not already confirmed with ``--yes``. The caller
+        has checked that this is a human on a client that can show the
+        question: agents and formless surfaces act as they always have,
+        because for them a refusal to act would just be a second, less
+        discoverable way to pass ``--yes``.
+        """
+        probe, confirmed = _take_confirmation(definition, parsed)
+        if confirmed:
+            return None
+        if definition.params is not None:
+            bound, bind_error = bind_args(definition.params, probe.args, probe.rest)
+            if bind_error is not None or bound is None or bound.get("yes"):
+                return None
+        typed = raw_command.strip().lstrip("/").strip()
+        return CommandResult(
+            True,
+            (
+                f"`/{definition.name}` cannot be undone. Confirm to "
+                "continue, or add `--yes` to skip this question."
+            ),
+            definition.name,
+            level="info",
+            data=command_data(
+                form=confirm_form(
+                    f"/{definition.name}",
+                    f"{definition.description}. This cannot be undone.",
+                    f"{typed} --yes",
+                )
+            ),
+        )
+
+    def spellings_for(self, definition: CommandDefinition) -> tuple[str, ...]:
+        """The other spellings ``definition`` answers to, space-joined: its
+        whole-path aliases, and its path under each alias of its family root
+        (``hook disable`` for ``hooks disable``). Read by command hooks so a
+        matcher written in any accepted spelling matches."""
+        spellings = [" ".join(alias) for alias in definition.aliases]
+        if len(definition.path) > 1:
+            root = self._commands.get(self._path_index.get(definition.path[:1], ""))
+            for alias in root.aliases if root is not None else ():
+                if len(alias) == 1:
+                    spellings.append(" ".join(alias + definition.path[1:]))
+        return tuple(dict.fromkeys(spellings))
 
     def _expand_alias_prefix(self, tokens: tuple[str, ...]) -> tuple[tuple[str, ...], int, int]:
         """Rewrite a leading alias into the command path it stands for.
@@ -4083,21 +4147,29 @@ class CommandService:
         The chat route recognises ``/compact``, ``/quick``, ``/skill`` and the
         other chat-stream commands by their canonical word, because they run
         inside the turn pipeline rather than through ``execute()``. Aliases
-        live here, so without this reading ``/btw question`` or a user's own
-        alias of ``/compact`` would reach the model as plain text. Anything
-        that is not an alias of a chat-stream command comes back untouched.
+        live here, so without this reading ``/btw question`` would reach the
+        model as plain text. Anything that is not an alias of a chat-stream
+        command comes back untouched. Built-in aliases only: ``/alias
+        create`` refuses a chat-stream target, so a user has none to expand
+        (and every slash-led chat message would pay a store read to check).
+
+        One legacy spelling is read here too. A bare ``/resume`` at the chat
+        door is the Resume button of an app build from before the rename
+        (the halted-turn re-drive is ``/continue`` now, and ``/resume`` opens
+        another thread everywhere a command is dispatched). It never meant
+        "switch thread" on this door, where it would otherwise reach the
+        model as the text "/resume".
         """
         stripped = message.strip()
         if not stripped.startswith("/"):
             return message
-        expanded = self._expand_user_alias(
-            CommandContext(user_id=user_id or "", thread_id=None), stripped
-        )
-        parsed = self._parse_for_registry(expanded)
+        if stripped.lower() == "/resume":
+            return "/continue"
+        parsed = self._parse_for_registry(stripped)
         definition = parsed.definition
         if definition is None or definition.execution_kind != "chat_stream":
             return message
-        if expanded == stripped and parsed.tokens[: parsed.matched_input_len] == definition.path:
+        if parsed.tokens[: parsed.matched_input_len] == definition.path:
             return message
         canonical = "/" + " ".join(definition.path)
         return f"{canonical} {parsed.rest}" if parsed.rest else canonical
@@ -4429,7 +4501,7 @@ class CommandService:
                 return CommandResult(True, card, command_label, level="info")
 
         if agent_access is not None:
-            refusal = self._agent_refusal(definition, agent_access)
+            refusal = self._agent_refusal(definition, agent_access, ctx.is_admin)
             if refusal is not None:
                 return CommandResult(
                     False,
@@ -4488,6 +4560,18 @@ class CommandService:
                     command_label,
                     level="error",
                 )
+            # This branch returns ahead of the dispatcher's COMMAND_SUBMIT
+            # fire point below, so it fires the hooks itself: a user's
+            # block or notify hook on /compact must see the agent's call.
+            from .command_hooks import fire_command_submit
+
+            compact_hooks = await fire_command_submit(
+                ctx, definition, parsed, spellings=self.spellings_for(definition)
+            )
+            if compact_hooks.denied is not None:
+                return compact_hooks.denied
+            if compact_hooks.parsed is not None:
+                parsed = compact_hooks.parsed
             output = await request_compaction_from_turn(
                 agent, ctx.thread_id or "", ctx.user_id, parsed.rest
             )
@@ -4584,6 +4668,16 @@ class CommandService:
                 )
             return CommandResult(True, markdown, command_label, level="info")
 
+        # The confirm question comes BEFORE the hooks: a command that is
+        # only being asked about has not been submitted yet. Asked after
+        # them, one confirmed deletion fired every hook twice (the question
+        # and the `--yes` re-send), a cancelled one still notified, and a
+        # require_approval hook held the same request two times.
+        if definition.confirm and ctx.supports_forms and actor != "agent":
+            question = self._confirm_question(definition, parsed, raw_command)
+            if question is not None:
+                return question
+
         # COMMAND_SUBMIT lifecycle hooks (#134): the ONE fire point, after
         # parsing/aliases/gates (so a hook always sees the canonical command
         # and can never reopen a closed gate) and BEFORE the backend client
@@ -4597,7 +4691,11 @@ class CommandService:
         # the bind error below does not quote what was typed.
         misplaced_secret = self._misplaced_secret_risk(definition, parsed)
         hook_outcome = await fire_command_submit(
-            ctx, definition, parsed, redact=misplaced_secret
+            ctx,
+            definition,
+            parsed,
+            redact=misplaced_secret,
+            spellings=self.spellings_for(definition),
         )
         if hook_outcome.denied is not None:
             return hook_outcome.denied
@@ -4648,12 +4746,12 @@ class CommandService:
                 level="error",
             )
 
-        confirmed = True
         if definition.confirm:
             # Every confirm-gated command accepts --yes, whether or not it
             # declares the flag: stripped here for the ones that do not, so
-            # a caller can always pre-confirm with one spelling.
-            parsed, confirmed = _take_confirmation(definition, parsed)
+            # a caller can always pre-confirm with one spelling. (Whether to
+            # ASK was settled before the hooks fired, see _confirm_question.)
+            parsed, _ = _take_confirmation(definition, parsed)
 
         try:
             bound: BoundArgs | None = None
@@ -4736,37 +4834,6 @@ class CommandService:
                         command_label,
                         level="error",
                     ))
-                if bound.get("yes"):
-                    confirmed = True
-            # Asked only once the command line is otherwise complete (a
-            # missing argument is answered above, there is nothing to
-            # confirm yet), and only of a human on a client that can show
-            # the question: agents and formless surfaces act as they always
-            # have, because for them a refusal-to-act would just be a
-            # second, less discoverable way to pass --yes.
-            if (
-                definition.confirm
-                and not confirmed
-                and ctx.supports_forms
-                and actor != "agent"
-            ):
-                typed = raw_command.strip().lstrip("/").strip()
-                return _with_hook_notes(CommandResult(
-                    True,
-                    (
-                        f"`/{definition.name}` cannot be undone. Confirm to "
-                        "continue, or add `--yes` to skip this question."
-                    ),
-                    command_label,
-                    level="info",
-                    data=command_data(
-                        form=confirm_form(
-                            f"/{definition.name}",
-                            f"{definition.description}. This cannot be undone.",
-                            f"{typed} --yes",
-                        )
-                    ),
-                ))
             if bound is not None:
                 raw_output = await method(bound)
             else:
@@ -5409,11 +5476,10 @@ class _CommandExecutor(
             if info.agent_access == "never":
                 return False
             if (
-                info.agent_access == "full"
-                and not resolve_agent_command_access(
-                    is_admin=self.is_admin, thread_id=self.thread_id
-                ).full
-            ):
+                info.agent_access == "full" or info.requires_admin
+            ) and not resolve_agent_command_access(
+                is_admin=self.is_admin, thread_id=self.thread_id
+            ).full:
                 return False
         if self.surface and self.surface in info.blocked_surfaces:
             return False

@@ -1741,7 +1741,7 @@ class GeneratedCommandsCog(commands.Cog):
     )
     @app_commands.describe(
         todo_id="TODO id or unique id prefix",
-        yes="Accepted for compatibility; deletion does not prompt",
+        yes="Delete without the confirm question",
     )
     async def cmd_todos_delete(
         self,

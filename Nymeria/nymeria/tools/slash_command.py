@@ -51,23 +51,26 @@ effort, tool set, memories, TODOs, triggers, hooks, settings, notepad,
 threads, context usage and general status.
 
 Prefer a dedicated tool when one covers the need (memories, TODOs,
-settings, tools, hooks and the notepad all have native tools); use this
+tools, hooks and the notepad all have native tools); use this
 when none does, when the native tool failed or is not bound, or when only
 the command catalog exposes the operation.
 
 What you may run depends on your command access:
 - Most commands are open to every agent.
-- Full access commands: {_family_listing("full")}. You have full access
-  when the account is an admin, the instance allows it (the
-  AGENT_COMMAND_ACCESS setting), and this thread is one only its owner
-  writes in (not a group chat, a guild channel or a stream chat, unless an
-  admin opted the thread in). Without it these are refused, with the reason.
+- Full access commands: {_family_listing("full")}, plus every admin-only
+  command (instance settings and env, providers, MCP servers, skill
+  installs and the like; `/help <command>` says "admin only"). You have
+  full access when the account is an admin, the instance allows it (the
+  AGENT_COMMAND_ACCESS setting), and this thread is one its owner started
+  and only its owner writes in: not a group chat, a guild channel or a
+  stream chat, and not a thread that another thread spawned or calls, a
+  trigger's thread or a dream run, unless an admin opted the thread in.
+  Without it these are refused, with the reason.
 - Never available to any agent: {_family_listing("never")}. These are the
   user's consent commands (approving a request you made), commands that act
   on your own running turn, or commands a tool of yours already covers (the
   Skill tool for /skill, /kit and /orchestrate). Each refusal says which;
   do not look for another route to a consent command, ask the user.
-- Admin-only commands are refused on a non-admin account.
 
 Compacting your own context (full access): `/context` reports how full the
 context window is. `/compact --resume <what you are doing next>` summarizes
@@ -77,14 +80,15 @@ the summary keeps. Use it at a task boundary, before starting a large next
 task on a nearly full context. Everything before the compaction is replaced
 by the summary, this call's own result included, so first save anything you
 need word for word (notepad, memory or a file) and put the next step in the
-focus words. `/compact` without `--resume` compacts after your reply
-instead, so the next turn starts from the summary. A turn compacts at most
-three times.
+focus words. `/compact` without `--resume` compacts at the end of the turn
+instead, so the next turn starts from the summary. A turn compacts
+mid-turn at most three times.
 
 The result's first line is the outcome: `[ok]`, `[error]` (the command
-failed or was misused: read the message and correct the call) or
-`[refused]` (you are not allowed to run it here: do not retry, tell the
-user what you needed). The command's own markdown output follows.
+failed or was misused: read the message, and correct the call unless the
+message says the action is not allowed for an agent) or `[refused]` (you
+are not allowed to run it here: do not retry, tell the user what you
+needed). The command's own markdown output follows.
 
 Start with `/help all`: on this surface it lists the command categories
 with counts; `/help all <category>` gives that category's exact syntax

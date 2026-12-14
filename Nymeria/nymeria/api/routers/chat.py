@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ...core.accounts import AuthenticatedUser
-from ...core.agent_compaction import COMPACT_BUSY_MESSAGE, COMPACTING_MESSAGE
+from ...core.agent_compaction import COMPACT_BUSY_MESSAGE, COMPACTING_MESSAGE, NO_LIVE_TURN
 from ...core.command_forms import CommandResultLevel, render_outcome
 from ...core.command_text import command_candidates
 from ...core.turn_render import end_turn_render, enter_turn_render, render_target
@@ -867,7 +867,11 @@ def create_chat_router(
                 focus=(_busy_parts[1].strip() if len(_busy_parts) > 1 else "") or None,
             )
             busy_content = (
-                f"{COMPACT_BUSY_MESSAGE}: {_busy_refusal}"
+                # Busy with something that is not a turn (a prune, a clear,
+                # an idle compaction): nothing to hand the request to.
+                COMPACT_BUSY_MESSAGE + "."
+                if _busy_refusal == NO_LIVE_TURN
+                else f"{COMPACT_BUSY_MESSAGE}: {_busy_refusal}"
                 if _busy_refusal
                 else (
                     "Compaction scheduled. The running turn compacts when its "

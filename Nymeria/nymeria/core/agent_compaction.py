@@ -187,6 +187,10 @@ COMPACTING_MESSAGE = "Compacting thread context..."
 # thread (REST route, in-process command client, the chat-endpoint /compact
 # branch). One constant so the three surfaces cannot drift (#258).
 COMPACT_BUSY_MESSAGE = "Cannot compact while the thread is processing"
+# request_turn_compaction's refusal when nothing is there to service the
+# request. A thread can be busy with no turn on it (an idle compaction, a
+# prune, a clear, a delete, a completion delivery all hold the thread).
+NO_LIVE_TURN = "no turn is running on this thread."
 
 
 @dataclass(frozen=True)
@@ -1226,20 +1230,32 @@ class CompactionManager:
         continues the turn from the summary (the sub-turn halt that the
         threshold trigger already uses). ``resume=False`` compacts once the
         turn's reply is out. Returns None when the request is recorded, else
-        the reason it was refused. A later request in the same turn replaces
-        an earlier one that has not run yet.
+        the reason it was refused (worded for the agent and for a user at
+        the chat door alike).
+
+        Refused with ``NO_LIVE_TURN`` when no turn is running: a request
+        nobody services would sit until the NEXT turn and compact that one
+        at its first tool batch, unasked. A second request before the first
+        has run is merged, never dropped: ``resume`` if either asked for it,
+        the newer focus unless it has none.
         """
         agent = self._agent
+        if thread_id not in agent._live_turns():
+            return NO_LIVE_TURN
         if thread_id in agent._compacting_threads:
             return "a compaction is already running on this thread."
         done = agent._compactions_this_turn.get(thread_id, 0)
         if resume and done >= agent.MAX_COMPACTIONS_PER_TURN:
             return (
                 f"this turn has already compacted {done} times, the limit per "
-                "turn. Finish the turn; the next one can compact again."
+                "turn. The next turn can compact again."
             )
-        agent._turn_requests()[thread_id] = TurnCompactRequest(
-            resume=resume, focus=_normalize_priority(focus)
+        requests = agent._turn_requests()
+        earlier = requests.get(thread_id)
+        new_focus = _normalize_priority(focus)
+        requests[thread_id] = TurnCompactRequest(
+            resume=resume or bool(earlier and earlier.resume),
+            focus=new_focus or (earlier.focus if earlier else None),
         )
         return None
 

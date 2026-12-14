@@ -82,28 +82,37 @@ def _normalize_command(value: str) -> str:
     )
 
 
-def _matches_command(matcher: Optional[str], command: Optional[str]) -> bool:
-    """Pipe-list matcher against a canonical command path (COMMAND_SUBMIT).
+def _matches_command(
+    matcher: Optional[str], command: Optional[str], spellings: tuple[str, ...] = ()
+) -> bool:
+    """Pipe-list matcher against a command path (COMMAND_SUBMIT).
 
     ``None`` matches every command. Entries are exact path matches after
     normalization (``"tools list"``); an entry whose last segment is ``*``
     prefix-matches a family INCLUDING its root (``"provider *"`` matches
     ``provider``, ``provider set``, ...; a bare ``"*"`` matches everything).
+
+    ``spellings`` are the command's other accepted spellings: an entry
+    matches when it matches the canonical path OR any of them, so a matcher
+    written with an alias, or before a path was renamed, still fires.
     """
     if matcher is None:
         return True
     if not command:
         return False
-    subject = _normalize_command(command)
+    subjects = {_normalize_command(command)}
+    subjects.update(_normalize_command(spelling) for spelling in spellings)
     for raw in matcher.split("|"):
         entry = _normalize_command(raw)
         if not entry:
             continue
         if entry.endswith("*"):
             prefix = entry[:-1].strip()
-            if not prefix or subject == prefix or subject.startswith(prefix + " "):
+            if not prefix or any(
+                subject == prefix or subject.startswith(prefix + " ") for subject in subjects
+            ):
                 return True
-        elif entry == subject:
+        elif entry in subjects:
             return True
     return False
 
@@ -186,7 +195,9 @@ class HookRegistry:
             # command path (with family-prefix support); tool events match the
             # tool name exactly.
             if event is HookEvent.COMMAND_SUBMIT:
-                if not _matches_command(reg.matcher, ctx.command):
+                if not _matches_command(
+                    reg.matcher, ctx.command, ctx.command_spellings
+                ):
                     continue
             elif not _matches(reg.matcher, ctx.tool_name):
                 continue

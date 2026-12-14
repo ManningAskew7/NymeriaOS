@@ -594,8 +594,9 @@ def test_slash_command_tool_description_lists_every_gated_command() -> None:
 
     description = " ".join((slash_command.description or "").split())
     full_part, never_part = description.split("Never available to any agent:")
-    full_part = full_part.split("Full access commands:")[1]
-    never_part = never_part.split("Admin-only commands")[0]
+    # Each generated list ends where its prose begins.
+    full_part = full_part.split("Full access commands:")[1].split(", plus every admin-only")[0]
+    never_part = never_part.split(". These are the")[0]
 
     gated = [
         cmd

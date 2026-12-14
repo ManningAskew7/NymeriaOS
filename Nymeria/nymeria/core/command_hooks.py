@@ -166,6 +166,7 @@ def _build_context(
     parsed: "ParsedCommand",
     *,
     redacted: bool,
+    spellings: tuple[str, ...] = (),
 ) -> HookContext:
     args: Dict[str, Any] = (
         {"rest": _REDACTED, "redacted": True} if redacted else {"rest": parsed.rest}
@@ -176,6 +177,7 @@ def _build_context(
         user_id=ctx.user_id,
         is_autonomous=False,
         command=" ".join(definition.path),
+        command_spellings=spellings,
         command_display=definition.name,
         command_category=definition.category,
         command_danger_level=definition.danger_level,
@@ -241,12 +243,19 @@ async def fire_command_submit(
     parsed: "ParsedCommand",
     *,
     redact: bool = False,
+    spellings: tuple[str, ...] = (),
 ) -> CommandHookOutcome:
     """Fire COMMAND_SUBMIT for one dispatch; apply the reduced decision.
 
     ``redact`` forces the redacted view for a command that takes no secret
     itself but may be holding one (the dispatcher's call: a sibling of a
     secret-taking command whose arguments do not fit it).
+
+    ``spellings`` are the command's other accepted spellings
+    (``CommandService.spellings_for``). Matchers compare against the command
+    PATH, a display spelling that can be renamed (``/hook`` became
+    ``/hooks``): without them a stored guard on ``hook disable`` stopped
+    matching the day of the rename and let the command through.
 
     Returns a :class:`CommandHookOutcome`: ``denied`` short-circuits the
     dispatch with a ready error result; ``parsed`` (when set) replaces the
@@ -262,7 +271,9 @@ async def fire_command_submit(
         if not has_mutating and not has_observe:
             return _NOOP
         redacted = redact or _is_redacted(definition)
-        hook_ctx = _build_context(ctx, definition, parsed, redacted=redacted)
+        hook_ctx = _build_context(
+            ctx, definition, parsed, redacted=redacted, spellings=spellings
+        )
 
         from .hooks.base import PreToolOutcome
         from .hooks.dispatch import adispatch, schedule_observe

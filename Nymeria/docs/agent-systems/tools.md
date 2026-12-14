@@ -2508,9 +2508,9 @@ slash_command(command: str)
 
 | Level | Who runs it | Examples |
 | --- | --- | --- |
-| `open` | Every agent | Reads and status, `/model`, `/think`, `/tools`, `/memory`, `/todos`, `/triggers`, `/settings`, `/notepad`, `/alias` |
-| `full` | Only an agent with full command access | `/thread create`, `delete`, `rename`, `pin`, `branch`; `/hooks create`, `edit`, `enable`, `disable`, `delete`, `install`; `/compact`; `/sequential-tools`; `/browser default`; `/code`; `/restart api` |
-| `never` | No agent, at any access level | The consent commands (`/hooks approve`, `deny`, `approvals`; `/fallback approve`, `deny`, `approvals`, `revert`; the whole `/auth` family; `/scheduler release`; `/provider setup` and `/provider cliproxy`) and commands that act on the agent's own running turn or view (`/stop`, `/continue`, `/quick`, `/thread switch`, `/clear`, `/prune`, `/done`, `/thread compact`, `/skill`, `/kit`, `/orchestrate`) |
+| `open` | Every agent | Reads and status, `/model`, `/think`, `/tools`, `/memory`, `/todos`, `/triggers`, `/notepad`, `/alias` |
+| `full` | Only an agent with full command access | `/thread create`, `delete`, `rename`, `pin`, `branch`; `/hooks create`, `edit`, `enable`, `disable`, `delete`, `install`; `/compact`; `/sequential-tools`; `/browser default`; `/code`; `/restart api`; `/account tokens revoke`. Every admin-only command (`requires_admin`: instance settings and env, `/mcp`, provider and skill installs) is treated the same way |
+| `never` | No agent, at any access level | The consent commands (`/hooks approve`, `deny`, `approvals`; `/fallback approve`, `deny`, `approvals`, `revert`; the whole `/auth` family; `/scheduler release`; `/provider setup` and `/provider cliproxy`; `/account tokens issue`, whose reply is the raw token) and commands that act on the agent's own running turn or view (`/stop`, `/continue`, `/quick`, `/thread switch`, `/clear`, `/prune`, `/done`, `/thread compact`, `/skill`, `/kit`, `/orchestrate`) |
 
 An agent has **full command access** when all three hold:
 
@@ -2518,14 +2518,28 @@ An agent has **full command access** when all three hold:
    whose role cannot be read counts as not an admin.
 2. The instance setting `AGENT_COMMAND_ACCESS` is `full` (the default; it is
    the runtime form of the Unleashed security profile). `standard` keeps every
-   agent to the `open` commands.
-3. The thread is one only its owner writes in. A guild channel, a group chat,
-   a stream chat, a thread bound to one, or a turn currently shown in one gets
-   standard access, because text other people wrote there would otherwise act
-   with the owner's whole command surface. An admin opts such a thread in, or
-   pins a private thread down, with `AGENT_COMMAND_ACCESS_THREADS`
-   (`thread_id=full` or `thread_id=standard`, comma-separated). The instance
-   setting is a ceiling: no entry raises a thread above `standard`.
+   agent to the `open` commands that are not admin-only.
+3. The thread is one its owner started and only its owner writes in. A guild
+   channel, a group chat, a stream chat, a thread bound to one, or a turn
+   currently shown in one gets standard access, because text other people
+   wrote there would otherwise act with the owner's whole command surface.
+   So does a thread the owner did not start (one another thread spawned or
+   calls, a trigger's thread, a dream copy: the `spawned-`, `agent-`,
+   `trigger-` and `dream-` ids) and any thread while it owes a reply to a
+   thread that has standard access: without that, an agent held to standard
+   access would reach full access in one hop, through a thread of its own
+   making. A thread that cannot be classified (the chat binding store is
+   unreadable) counts as standard. An admin opts a thread in, or pins a
+   private thread down, with `AGENT_COMMAND_ACCESS_THREADS` (`thread_id=full`
+   or `thread_id=standard`, comma-separated). The instance setting is a
+   ceiling: no entry raises a thread above `standard`.
+
+Standard access is a regular user's command surface, so an admin's agent
+without full access is refused the admin-only commands as well (before this,
+an admin's agent in a guild channel kept `/env get`, `/settings set` and
+`/mcp delete`). This is defense in depth, not a sandbox: an agent that holds
+a shell tool on an admin account is not contained by a command level, and a
+private thread keeps whatever text a shared chat once put into its history.
 
 Agents cannot write either setting (`/settings set`, `/env set`, a clear, or a
 settings reload after editing an env file are all refused for them). The
@@ -2546,15 +2560,19 @@ thread, for example after reading `/context` at the end of a task:
 - `/compact --resume [focus]` compacts when the current tool batch finishes and
   the turn then continues from the summary, exactly as a size-triggered
   compaction does. The focus text steers the summary, so it is where the agent
-  writes what it is about to do next. At most three compactions per turn
-  (shared with the size trigger); a fourth request is refused.
-- `/compact [focus]` compacts after the turn's reply is delivered, so the next
-  turn starts from the summary.
+  writes what it is about to do next. At most three mid-turn compactions per
+  turn (shared with the size trigger); a fourth `--resume` request is refused.
+- `/compact [focus]` compacts once the turn's reply is written, so the next
+  turn starts from the summary. It is not counted against the mid-turn cap.
 
 The command only schedules: nothing can be summarized from inside the turn
 that is still extending the conversation. A thread with too few messages is
-refused up front, and if a scheduled compaction then declines or fails the
-turn continues with a note saying it did not run.
+refused up front, and so is a call with no turn to carry it out. If a
+`--resume` compaction then declines or fails, the turn continues with a note
+saying it did not run; a failure after the reply is logged. A second request
+before the first has run is merged with it (resume if either asked, the
+newer focus unless it has none). The agent's call fires `command_submit`
+hooks like any dispatched command.
 
 **Returns:** A first line giving the outcome, then the command's markdown:
 `[ok]`, `[error]` (the command failed or was misused; correct the call) or
@@ -2580,7 +2598,8 @@ local/authenticated command surfaces. Telegram no longer exposes `/env_get`.
 Known residual, the same one `HOOKS_ENABLED` carries: env files are outside
 the file-tool secrets denylist, so an agent with file tools can write
 `AGENT_COMMAND_ACCESS_THREADS` into one, and it takes effect at the next
-restart (a reload issued by an agent is refused).
+restart (a reload issued by an agent is refused; `/restart api` is a `full`
+command, so only an agent that already has full access can restart).
 
 **Implementation:** See `nymeria/tools/slash_command.py` (tool entry point) and
 `nymeria/core/command_service.py` (global command registry, path metadata,

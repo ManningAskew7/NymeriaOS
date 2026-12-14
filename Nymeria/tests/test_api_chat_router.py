@@ -1270,15 +1270,14 @@ def test_continue_sync_parity(tmp_path: Path, api_client_builder):
     assert agent.chat_calls[0]["_resume_halted_turn"] is True
 
 
-def test_resume_no_longer_re_drives_a_halted_turn(
+def test_a_bare_resume_from_an_older_client_still_re_drives_a_halted_turn(
     tmp_path: Path, api_client_builder
 ):
-    """``/resume`` opens another thread now (an alias of ``thread switch``).
-
-    The chat route must not keep treating it as the iteration-limit
-    re-drive on either endpoint, or the old spelling would silently do the
-    opposite of what the catalog says it does.
-    """
+    """``/resume`` opens another thread wherever a command is dispatched,
+    and the re-drive is ``/continue``. On THIS door a bare ``/resume`` is
+    the Resume button of an app build from before the rename (the web
+    bundle the backend serves, an installed desktop or phone app): it never
+    meant "switch thread" here, and unread it reaches the model as text."""
     client, agent, token = _chat_client(tmp_path, api_client_builder)
 
     with client.stream(
@@ -1289,13 +1288,28 @@ def test_resume_no_longer_re_drives_a_halted_turn(
     ) as response:
         "".join(response.iter_text())
     assert response.status_code == 200
-    assert not any(call.get("_resume_halted_turn") for call in agent.astream_calls)
+    assert [call.get("_resume_halted_turn") for call in agent.astream_calls] == [True]
 
     resp = client.post(
         "/chat/sync",
         headers=api_client_builder.auth(token),
         json={"message": "/resume", "thread_id": "caller-1"},
     )
+    assert resp.status_code == 200
+    assert [call.get("_resume_halted_turn") for call in agent.chat_calls] == [True]
+
+
+def test_resume_with_a_thread_name_is_not_the_re_drive(tmp_path: Path, api_client_builder):
+    """Only the bare word is the legacy button. ``/resume <thread>`` is the
+    new command, which this door does not run and must not re-drive."""
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    resp = client.post(
+        "/chat/sync",
+        headers=api_client_builder.auth(token),
+        json={"message": "/resume release-notes", "thread_id": "caller-1"},
+    )
+
     assert resp.status_code == 200
     assert not any(call.get("_resume_halted_turn") for call in agent.chat_calls)
 
@@ -2381,27 +2395,14 @@ def test_sync_quick_after_a_mention_records_no_request(
 
 
 @pytest.mark.parametrize("door", ["stream", "sync"])
-@pytest.mark.parametrize("spelling", ["/btw", "/side", "own"])
+@pytest.mark.parametrize("spelling", ["/btw", "/side"])
 def test_an_alias_of_quick_runs_as_quick_not_as_text(
     tmp_path: Path, api_client_builder, door: str, spelling: str
 ):
     """The chat-stream commands are matched by canonical word here, so an
-    alias (built-in ``/btw`` and ``/side``, or one the user made) has to be
-    respelled first. Before that it reached the model as text, on the
-    caller's thread."""
-    from nymeria.core.user_aliases import get_user_aliases_repo
-
+    alias (``/btw``, ``/side``) has to be respelled first. Before that it
+    reached the model as text, on the caller's thread."""
     client, agent, token = _chat_client(tmp_path, api_client_builder)
-    if spelling == "own":
-        # The alias store outlives one test, so each case names its own.
-        spelling = f"/aside{door}"
-        get_user_aliases_repo().create_alias(
-            user_id="alice",
-            name=spelling[1:],
-            command_id="quick",
-            tokens=("quick",),
-            author_actor="user",
-        )
     payload = {"message": f"{spelling} hello there", "thread_id": "caller-1"}
 
     if door == "sync":

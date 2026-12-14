@@ -2497,8 +2497,9 @@ def test_provider_action_step_non_admin_gets_thread_scope_only() -> None:
 def test_provider_action_step_agent_actor_omits_the_secret_flows() -> None:
     # provider setup / cliproxy are agent_allowed=False at dispatch; the
     # action step mirrors that cosmetically so the agent is never handed a
-    # submit it cannot run. Switch and test stay (these handler gates block
-    # only on a definite False, so an unresolved role shows them).
+    # submit it cannot run. Switch and test stay for an admin's agent with
+    # full command access (an unresolved role is not an admin, and is not
+    # offered the admin-only test either).
     api = FakeCommandApi()
     result = run(
         CommandService().execute(
@@ -2507,7 +2508,7 @@ def test_provider_action_step_agent_actor_omits_the_secret_flows() -> None:
                 thread_id="thread-1",
                 actor="agent",
                 surface="agent",
-                is_admin=None,
+                is_admin=True,
                 supports_forms=True,
             ),
             "/provider anthropic",
@@ -9480,7 +9481,10 @@ def test_agent_reload_that_moves_a_sensitive_key_alerts_the_owner(
 # #406: the in-app row is the message cut at NOTIFICATION_SUMMARY_MAX_CHARS,
 # so the remedy must lead the variable parts (a long URL value, a platform
 # thread id, every sensitive key at once).
-_LONG_THREAD = "discord_123456789012345678_987654321098765432_reply_relay"
+# Long on purpose (the alert row must not cut it), and a thread only its
+# owner writes in: an admin's agent in a guild channel has standard command
+# access and is refused these admin commands before any alert exists.
+_LONG_THREAD = "workbench_123456789012345678_987654321098765432_reply_relay"
 
 
 def _long_thread_agent_ctx() -> CommandContext:

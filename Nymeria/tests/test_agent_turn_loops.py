@@ -2072,3 +2072,73 @@ def test_chat_compacts_after_the_reply_when_the_turn_asked_to():
     # One drive only: the compaction came after the reply, not instead of it.
     assert len(graph.invocations) == 1
     assert agent._turn_requests() == {}
+
+
+def test_chat_keeps_a_request_filed_by_the_turns_last_reinvoke():
+    """The sync path can call the model again after the first reply (a
+    queued prompt, a DONE continuation, the turn-end reminder). A `/compact`
+    filed by that later drive was acknowledged, so it must run: the step sat
+    before that loop once, and the teardown then threw the request away."""
+    thread_id = "turn-loops-post-turn-compact-late"
+    compactions = []
+
+    def _compact(tid, uid, *, priority=None):
+        compactions.append((tid, uid, priority))
+        return {"success": True}
+
+    agent = _sync_chat_agent(thread_id, compact=_compact)
+    reminders = [_prompt(user_id="user-a", message="[Unreplied request] ...", is_autonomous=True)]
+    agent._unreplied_request_reminder = (
+        lambda thread_id, user_id: reminders.pop(0) if reminders else None
+    )
+    graph = _ScriptedSyncGraph(
+        ([AIMessage(content="done")], None),
+        ([AIMessage(content="replied to the request")], _request_during(agent, thread_id)),
+    )
+    agent._get_graph_for_user = lambda *args, **kwargs: graph
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        agent.chat("hi", thread_id=thread_id, user_id="user-a")
+    finally:
+        reset_pending_queue_for_tests()
+
+    assert len(graph.invocations) == 2
+    assert compactions == [(thread_id, "user-a", "next: ship it")]
+
+
+def test_a_thread_is_live_for_exactly_as_long_as_its_turn_runs():
+    """Only a live turn can service a compaction request, so the request
+    door asks this set, not the thread lock (which a prune, a clear and an
+    idle compaction hold too). A turn that fails must leave it as well."""
+    thread_id = "turn-loops-live-turn"
+    agent = _sync_chat_agent(thread_id)
+    seen = []
+
+    def _during() -> None:
+        seen.append(thread_id in agent._live_turns())
+
+    graph = _ScriptedSyncGraph(([AIMessage(content="done")], _during))
+    agent._get_graph_for_user = lambda *args, **kwargs: graph
+    set_pending_queue(InMemoryPendingPromptQueue())
+    try:
+        assert thread_id not in agent._live_turns()
+        agent.chat("hi", thread_id=thread_id, user_id="user-a")
+        assert seen == [True]
+        assert thread_id not in agent._live_turns()
+
+        def _fail() -> None:
+            _request_during(agent, thread_id)()
+            raise RuntimeError("provider down")
+
+        graph.runs.append(([], _fail))
+        try:
+            agent.chat("again", thread_id=thread_id, user_id="user-a")
+        except Exception:  # noqa: BLE001 - how the failure surfaces is not the point
+            pass
+    finally:
+        reset_pending_queue_for_tests()
+
+    # The failed turn's request and its live mark are both gone: nothing is
+    # left for the next turn to compact unasked.
+    assert thread_id not in agent._live_turns()
+    assert agent._turn_requests() == {}

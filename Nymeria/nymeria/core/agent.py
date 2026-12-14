@@ -554,6 +554,7 @@ class NymeriaAgent:
         # the sub-turn loops or the post-turn step; cleared at turn end. Read
         # through _turn_requests() only.
         self._turn_compact_requests: Dict[str, Any] = {}
+        self._live_turn_threads: set[str] = set()
         # Threads currently running a compaction summary turn. The summary turn
         # runs on the still-oversized context and itself calls tools, so it must
         # be exempt from the sub-turn compaction halt or it would never produce
@@ -1680,6 +1681,17 @@ class NymeriaAgent:
         """Consume the compaction the running turn asked for, if any."""
         return self._turn_requests().pop(thread_id, None)
 
+    def _live_turns(self) -> set[str]:
+        """Threads with a ``chat()`` or ``astream()`` turn running right now
+        (created on first use, like ``_turn_requests``). Narrower than the
+        thread lock, which a prune, a clear, a delete, an idle compaction and
+        a completion delivery also hold: only a live turn can service a
+        compaction request."""
+        live = self.__dict__.get("_live_turn_threads")
+        if live is None:
+            live = self._live_turn_threads = set()
+        return live
+
     def _check_and_compact_sync(
         self,
         thread_id: str,
@@ -2575,6 +2587,7 @@ class NymeriaAgent:
         try:
             holder = "autonomous" if is_autonomous_source else "user"
             self._thread_locks.set_lock_info(thread_id, holder)
+            self._live_turns().add(thread_id)
 
             self._log_user_turn_activity(
                 message,
@@ -2900,21 +2913,6 @@ class NymeriaAgent:
                     turn_llm_seconds=float(_llm_timing.get("seconds", 0.0)) or None,
                 )
 
-                # A compaction the turn asked for itself (the agent's /compact
-                # without --resume, or one whose boundary never came): the
-                # reply is extracted, so compact now and the next turn starts
-                # from the summary. Mirrors the astream post-turn step.
-                turn_compact_request = self._take_turn_compact_request(thread_id)
-                if turn_compact_request is not None:
-                    try:
-                        self._compaction._do_compact_sync(
-                            thread_id, user_id, priority=turn_compact_request.focus
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            f"Thread {thread_id}: requested post-turn compaction failed: {e}"
-                        )
-
                 # Detect if the agent was stopped by a turn safety guard.
                 # The resume offset keeps a resumed continuation from
                 # re-reporting the pre-resume count (see astream).
@@ -3088,6 +3086,24 @@ class NymeriaAgent:
                         path="CHAT",
                     )
 
+                # A compaction the turn asked for itself (the agent's /compact
+                # without --resume, or one whose boundary never came). It
+                # runs HERE, after the last loop that can call the model: a
+                # request filed during a DONE continuation or a queued-prompt
+                # re-run would otherwise be dropped by the teardown below
+                # after the agent was told it was scheduled. The reply text
+                # is already extracted; the next turn starts from the summary.
+                turn_compact_request = self._take_turn_compact_request(thread_id)
+                if turn_compact_request is not None:
+                    try:
+                        self._compaction._do_compact_sync(
+                            thread_id, user_id, priority=turn_compact_request.focus
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"Thread {thread_id}: requested post-turn compaction failed: {e}"
+                        )
+
                 # DONE lifecycle hooks (observe plane, sync path). Fires once the
                 # continuation loop settles, on normal completion.
                 self._fire_done_observe_sync(
@@ -3184,6 +3200,7 @@ class NymeriaAgent:
             self._compactions_this_turn.pop(thread_id, None)
             self._subturn_compact_requested.discard(thread_id)
             self._take_turn_compact_request(thread_id)
+            self._live_turns().discard(thread_id)
             # Stamp the turn end for the idle-compaction sweep
             # (never raises; must not disturb teardown; getattr because
             # partially-built agent stubs in tests may lack the manager).
@@ -3565,6 +3582,7 @@ class NymeriaAgent:
         try:
             holder = "autonomous" if is_autonomous_source else "user"
             self._thread_locks.set_lock_info(thread_id, holder)
+            self._live_turns().add(thread_id)
 
             # Record the user turn in the activity log (shared helper with
             # chat()). The dream scheduler's turns/idle gates count
@@ -4556,6 +4574,7 @@ class NymeriaAgent:
             self._compactions_this_turn.pop(thread_id, None)
             self._subturn_compact_requested.discard(thread_id)
             self._take_turn_compact_request(thread_id)
+            self._live_turns().discard(thread_id)
             # Stamp the turn end for the idle-compaction sweep
             # (never raises; must not disturb teardown; getattr because
             # partially-built agent stubs in tests may lack the manager).

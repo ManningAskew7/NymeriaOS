@@ -407,6 +407,6 @@ async def request_compaction_from_turn(
             f"your turn then continues from the summary.{steer}"
         )
     return command_success(
-        "Compaction scheduled for the end of this turn. It runs after your "
-        f"reply is delivered, and the next turn starts from the summary.{steer}"
+        "Compaction scheduled for the end of this turn. It runs once your "
+        f"reply is written, and the next turn starts from the summary.{steer}"
     )

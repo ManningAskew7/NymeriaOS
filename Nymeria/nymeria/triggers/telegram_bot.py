@@ -2539,10 +2539,19 @@ class NymeriaTelegramBot:
             return
         query = self._parse_args(context).strip()
         if not query:
-            await update.message.reply_text(
+            usage = (
                 "Usage: /switch <thread title, list number, or thread id>\n"
                 "Use /threads to see numbered choices."
             )
+            typed = (update.message.text or "").strip().lower()
+            if typed.split("@", 1)[0] == "/resume":
+                # The spelling the old iteration-limit notice taught: say
+                # where the re-drive went (plain text, so no backticks).
+                usage = (
+                    "/resume opens another thread now. To continue a turn that "
+                    "stopped at its iteration limit, send /continue.\n\n" + usage
+                )
+            await update.message.reply_text(usage)
             return
 
         try:

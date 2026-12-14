@@ -37,7 +37,6 @@ def service() -> CommandService:
         # Context.
         ("/compact", "compact", []),
         ("/compress keep the plan", "compact", ["keep", "the", "plan"]),
-        ("/summarize", "compact", []),
         ("/stats", "usage", []),
         ("/cost", "usage", []),
         # Model.
@@ -166,7 +165,9 @@ def test_essential_tier_is_the_short_everyday_list(service: CommandService) -> N
         ("/btw what is 2+2", "/quick what is 2+2"),
         ("/side\nmulti line", "/quick multi line"),
         ("/compress Keep The Plan", "/compact Keep The Plan"),
-        ("/summarize", "/compact"),
+        # A bare `/resume` on this door is an older app's Resume button.
+        ("/resume", "/continue"),
+        ("  /Resume  ", "/continue"),
         ("/orchestrate_clear", "/orchestrate clear"),
         # Already canonical, not a command, or not a chat-stream command:
         # the message is handed back byte for byte.
@@ -174,6 +175,10 @@ def test_essential_tier_is_the_short_everyday_list(service: CommandService) -> N
         ("/quick  two spaces", "/quick  two spaces"),
         ("/skill review\nbody's text", "/skill review\nbody's text"),
         ("/sessions", "/sessions"),
+        ("/resume my-thread", "/resume my-thread"),
+        # Not an alias of /compact: on a chat app this is a request to the
+        # assistant, and compacting the thread would be a lossy surprise.
+        ("/summarize the article above", "/summarize the article above"),
         ("/etc/passwd looks odd", "/etc/passwd looks odd"),
         ("tell me about /btw", "tell me about /btw"),
         ("", ""),
@@ -185,25 +190,26 @@ def test_chat_stream_alias_is_respelled_for_the_chat_route(
     assert service.canonical_chat_stream_line("alice", typed) == canonical
 
 
-def test_a_users_own_alias_of_a_chat_stream_command_is_respelled(
-    service: CommandService,
-) -> None:
-    from nymeria.core.user_aliases import get_user_aliases_repo
+def test_a_user_cannot_alias_a_chat_stream_command(service: CommandService) -> None:
+    """Why the respelling above reads built-in aliases only: there is no
+    user alias of a chat-stream command to expand."""
+    from types import SimpleNamespace
 
-    get_user_aliases_repo().create_alias(
-        user_id="alice",
-        name="squash",
-        command_id="compact",
-        tokens=("compact",),
-        author_actor="user",
+    from cli_fixtures import run
+    from nymeria.core.command_service import CommandContext
+
+    result = run(
+        service.execute(
+            CommandContext(user_id="alice", thread_id="thread-1", is_admin=True),
+            "/alias create squashit compact",
+            api=SimpleNamespace(agent=None),
+        )
     )
 
-    assert service.canonical_chat_stream_line("alice", "/squash keep names") == (
-        "/compact keep names"
-    )
-    # Another account has no such alias, so its text is left alone.
-    assert service.canonical_chat_stream_line("bob", "/squash keep names") == (
-        "/squash keep names"
+    assert result.success is False
+    assert "runs as a chat turn" in result.markdown
+    assert service.canonical_chat_stream_line("alice", "/squashit keep names") == (
+        "/squashit keep names"
     )
 
 

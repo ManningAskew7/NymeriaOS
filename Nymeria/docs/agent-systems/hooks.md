@@ -635,7 +635,15 @@ Consequences, each deliberate:
   space spellings fold together (`tools-list` == `tools list`), and an entry
   whose last segment is `*` prefix-matches a family INCLUDING its root
   (`provider *`; bare `*` matches every command). This differs from the tool
-  plane, where `*` is a literal name.
+  plane, where `*` is a literal name. An entry matches the canonical path
+  or any other spelling the command answers to (its aliases, and its path
+  under an alias of its family root), so a matcher written the way the
+  command is typed, or before a path was renamed (`hook disable` for what
+  is now `/hooks disable`), keeps matching. The payload's `command` field
+  and `NYMERIA_HOOK_COMMAND` always carry the canonical path.
+- **A confirm question is not a submission.** A destructive command that
+  asks first on a form-capable client fires no hook for the question; the
+  hooks fire once, when the confirmed command is sent.
 - **Deny/rewrite/approve.** A deny renders as an honest error on the calling
   surface ("Command `/x` was blocked by a lifecycle hook: <reason>"). A
   rewrite may update only the `rest` key (the raw argument tail), and only

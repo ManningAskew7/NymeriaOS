@@ -548,3 +548,56 @@ def test_run_compact_turn_and_prune_threads_priority(monkeypatch):
         )
     )
     assert captured["priority"] == "focus me"
+
+
+def _entry_point_manager(monkeypatch):
+    """A manager whose two turn-facing entry points can run: enough messages
+    on both graphs, the memory flush stubbed, the summary step spied."""
+    pre = [HumanMessage(content=f"m{i}", id=f"m{i}") for i in range(6)]
+    manager, _graph = _manager_with(pre, monkeypatch)
+    agent = manager._agent
+    agent.settings = SimpleNamespace(compact_keep_messages=4)
+    agent._default_graph = _FakeSyncCompactGraph(pre)
+    monkeypatch.setattr(manager, "_queue_pre_compact_flush", lambda *a, **k: None)
+    return manager
+
+
+def test_a_requested_compactions_focus_reaches_the_summary_prompt(monkeypatch):
+    """The words an agent puts after `/compact --resume` steer the summary.
+    Every test of the request stubbed the whole compaction, so dropping the
+    focus anywhere below the turn loop left the suite green. This follows it
+    from the loop's entry point to the prompt the summary model reads."""
+    manager = _entry_point_manager(monkeypatch)
+    prompts: list[str] = []
+
+    async def spy_summary(thread_id, user_id, priority=None):
+        prompts.append(manager._summary_input(priority)["messages"][0].content)
+        return SummaryOutcome(summary="## Active Goal\nship")
+
+    manager._generate_summary = spy_summary  # type: ignore[method-assign]
+
+    result = asyncio.run(
+        manager._do_auto_compact("t1", "u1", priority="next: migrate the billing tests")
+    )
+
+    assert result["success"] is True
+    assert "next: migrate the billing tests" in prompts[0]
+    # A threshold compaction passes no focus, and its prompt is the base one.
+    asyncio.run(manager._do_auto_compact("t1", "u1"))
+    assert prompts[1] == manager._build_compact_prompt(None)
+
+
+def test_the_sync_paths_requested_focus_reaches_the_summary_prompt(monkeypatch):
+    manager = _entry_point_manager(monkeypatch)
+    focuses: list = []
+
+    def spy_summary(thread_id, user_id, priority=None):
+        focuses.append(priority)
+        return SummaryOutcome(summary="## Active Goal\nship")
+
+    manager._generate_summary_sync = spy_summary  # type: ignore[method-assign]
+
+    result = manager._do_compact_sync("t1", "u1", priority="  next: <<<ship>>> it ")
+
+    assert result["success"] is True
+    assert focuses == ["next: ship it"]

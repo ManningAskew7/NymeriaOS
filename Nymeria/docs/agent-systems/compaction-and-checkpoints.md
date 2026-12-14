@@ -121,9 +121,19 @@ at the next safe point:
   three-per-turn cap with the size trigger: a fourth `--resume` request in one
   turn is refused, naming the cap.
 - A request without `--resume`, and a `--resume` request whose boundary never
-  came because the model answered instead, run after the reply is out: in the
-  post-turn step of `astream()` and its sync twin in `chat()`. The next turn
-  starts from the summary.
+  came because the model answered instead, run once the reply is written: in
+  the post-turn step of `astream()` and its sync twin in `chat()`, both placed
+  after the LAST loop that can call the model again (queued prompts, a DONE
+  continuation, the turn-end reminder), so a request one of those drives
+  files is not lost. The next turn starts from the summary.
+- A request needs a live turn to carry it out. A thread can be busy with no
+  turn on it (a prune, a clear, a delete, an idle compaction and a completion
+  delivery all hold the thread), so the request door asks the agent's set of
+  live turns, not the thread lock, and refuses otherwise: a request nobody
+  services would compact the NEXT turn at its first tool batch, unasked. A
+  user's `/compact` in that state gets the plain "thread is processing" reply.
+- Two requests before either has run are merged: `--resume` if either asked
+  for it, the newer focus unless it has none.
 
 The focus text reaches the summary through the same `priority` chokepoint as a
 manual `/compact <focus>`. A size-triggered compaction is still called with no

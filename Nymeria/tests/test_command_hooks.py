@@ -150,6 +150,32 @@ def test_alias_spelling_cannot_dodge_a_canonical_matcher(hook_env, monkeypatch) 
     assert calls == []
 
 
+def test_a_matcher_written_with_an_alias_matches_the_command(hook_env, monkeypatch) -> None:
+    """The other direction: the user wrote the matcher in the spelling they
+    type, which is an alias. It guarded nothing before."""
+    service = CommandService()
+    calls = _register_zz(service, monkeypatch, aliases=("zzalias",))
+    _add_deny(hook_env, matcher="zzalias")
+
+    assert run(service.execute(_ctx(), "/zzhooked", api=_FakeApi())).success is False
+    assert calls == []
+
+
+@pytest.mark.parametrize("matcher", ["hook disable", "hook *", "hook_disable", "hooks disable"])
+@pytest.mark.parametrize("typed", ["/hooks disable abc", "/hook disable abc"])
+def test_a_guard_on_the_hook_family_survives_its_rename(
+    hook_env, matcher: str, typed: str
+) -> None:
+    """`/hook` became `/hooks`. A stored guard written against the old path
+    (`hook disable`, `hook *`) must keep blocking: it failed open."""
+    _add_deny(hook_env, matcher=matcher)
+
+    result = run(CommandService().execute(_ctx(), typed, api=_FakeApi()))
+
+    assert result.success is False
+    assert "was blocked by a lifecycle hook" in result.markdown
+
+
 def test_family_prefix_matcher_covers_root_and_subcommands(hook_env, monkeypatch) -> None:
     service = CommandService()
     fam_calls = _register_zz(service, monkeypatch, name="zzfam")
@@ -687,3 +713,41 @@ def test_underscore_token_display_spelling_folds() -> None:
     assert registry.matching(
         HookEvent.COMMAND_SUBMIT, _cmd_ctx("sequential_tools")
     )
+
+
+def test_a_confirm_question_is_asked_before_any_hook_fires(hook_env, monkeypatch) -> None:
+    """A command that is only being asked about has not been submitted. Asked
+    after the hooks, one confirmed deletion notified twice (the question and
+    the `--yes` re-send) and a cancelled one still notified."""
+    service = CommandService()
+    calls = _register_zz(service, monkeypatch, name="zzwipe", confirm=True)
+    hook_env.hm.add_hook(
+        "alice",
+        name="submission notify",
+        event="command_submit",
+        action="notify",
+        text="ran {command}",
+        matcher="zzwipe",
+        scope="global",
+    )
+    scheduled: list[str] = []
+    import importlib
+
+    dispatch_mod = importlib.import_module("nymeria.core.hooks.dispatch")
+    monkeypatch.setattr(
+        dispatch_mod,
+        "schedule_observe",
+        lambda event, ctx, **kw: scheduled.append(ctx.command or ""),
+    )
+    human = _ctx(supports_forms=True)
+
+    asked = run(service.execute(human, "/zzwipe", api=_FakeApi()))
+
+    assert (asked.data or {}).get("form") is not None
+    assert calls == [] and scheduled == []
+
+    done = run(service.execute(human, "/zzwipe --yes", api=_FakeApi()))
+
+    assert done.success is True
+    assert len(calls) == 1
+    assert scheduled == ["zzwipe"]

@@ -165,13 +165,14 @@ def test_a_requested_compaction_shares_the_per_turn_cap_and_the_summary_exemptio
     assert NymeriaAgent.should_halt_for_subturn_compaction(summarizing, "t1", []) is False
 
 
-def _requesting_manager(*, compactions=0, compacting=()):
+def _requesting_manager(*, compactions=0, compacting=(), live=("t1",)):
     requests: dict = {}
     agent = SimpleNamespace(
         MAX_COMPACTIONS_PER_TURN=NymeriaAgent.MAX_COMPACTIONS_PER_TURN,
         _compactions_this_turn={"t1": compactions} if compactions else {},
         _compacting_threads=set(compacting),
         _turn_requests=lambda: requests,
+        _live_turns=lambda: set(live),
     )
     mgr = object.__new__(CompactionManager)
     mgr._agent = agent
@@ -183,9 +184,25 @@ def test_request_turn_compaction_records_the_request_with_a_cleaned_focus():
 
     assert mgr.request_turn_compaction("t1", resume=True, focus="  keep <<<the>>> plan  ") is None
     assert requests == {"t1": TurnCompactRequest(resume=True, focus="keep the plan")}
-    # A later request replaces one that has not run yet; an empty focus is none.
+    # A second request before the first has run is merged, never dropped:
+    # the turn still resumes, and a request with no focus keeps the earlier
+    # one (a user's bare `/compact` must not erase what the agent asked to keep).
     assert mgr.request_turn_compaction("t1", resume=False, focus="   ") is None
-    assert requests == {"t1": TurnCompactRequest(resume=False, focus=None)}
+    assert requests == {"t1": TurnCompactRequest(resume=True, focus="keep the plan")}
+    assert mgr.request_turn_compaction("t1", resume=False, focus="the migration") is None
+    assert requests == {"t1": TurnCompactRequest(resume=True, focus="the migration")}
+
+
+def test_a_request_with_no_turn_to_service_it_is_refused():
+    """A thread can be busy with no turn on it (a prune, a clear, an idle
+    compaction). A request filed then would sit until the NEXT turn and
+    compact it at its first tool batch, unasked."""
+    from nymeria.core.agent_compaction import NO_LIVE_TURN
+
+    mgr, requests = _requesting_manager(live=())
+
+    assert mgr.request_turn_compaction("t1", resume=True, focus="x") == NO_LIVE_TURN
+    assert requests == {}
 
 
 def test_a_fourth_resume_compaction_in_one_turn_is_refused_naming_the_cap():

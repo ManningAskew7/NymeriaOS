@@ -91,6 +91,11 @@ class HookContext:
     # (redacted for secret-bearing commands) so the guardrail actions'
     # ``conditions`` matching works unchanged; ``tool_name`` stays None.
     command: Optional[str] = None
+    # Every other spelling the same command answers to (its aliases, and its
+    # path under each alias of its family root). A matcher is written by a
+    # user in whatever spelling they type, and a canonical path can be
+    # renamed: `hook disable` must keep guarding what is now `hooks disable`.
+    command_spellings: tuple[str, ...] = ()
     command_display: Optional[str] = None
     command_category: Optional[str] = None
     command_danger_level: Optional[str] = None
