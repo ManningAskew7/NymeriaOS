@@ -3621,33 +3621,122 @@ def _hold_unsupported_sentence(ok: Any, data: dict[str, Any]) -> str:
     )
 
 
+def _check_unverified_sentence(ok: Any, data: dict[str, Any]) -> str:
+    """Say when a check/uncheck's "ok" came from a build that could not judge it (#706).
+
+    From extension 0.37 check and uncheck read the state the control itself
+    reports, and every result of theirs carries ``check_reads_state: true``.
+    An older build judged every target as a native input: on an ARIA
+    checkbox it could click an already-ticked box off, set a property no
+    page reads, and answer success. The flag is read as an identity (the
+    payload is extension-supplied and this line renders outside the fence),
+    and it is a capability flag rather than "the result has a `checked`
+    key" on purpose: a check interrupted by its own dialog succeeds with no
+    state read at all, and keying on the result told the user to update an
+    extension that was current (review catch).
+    """
+    if ok is not True or data.get("check_reads_state") is True:
+        return ""
+    return (
+        "[Note]: this browser's extension is older than 0.37, which is the first to "
+        "verify check and uncheck against the state the control itself reports. On a "
+        "real checkbox or radio input this result is reliable. On a custom one (an "
+        "ARIA checkbox, a switch, a toggle button) it is NOT evidence: the older "
+        "build may have toggled it the wrong way. Re-read the control and trust its "
+        "[checked] or [pressed] marker. Updating the extension is the user's step "
+        "(chrome_health names the build)."
+    )
+
+
+_STATE_UNVERIFIED = {
+    "navigated": "the page navigated with the click, so the control was read on a document on its way out",
+    "unreadable": (
+        "the control stopped reporting a state after the click (a menu that "
+        "closed, a control the page replaced)"
+    ),
+}
+
+
+def _check_state_unverified_sentence(data: dict[str, Any]) -> str:
+    """Say when a check/uncheck went in but its result was not read (#706).
+
+    The extension reports this as a success, because "did not change" would
+    be a false failure on the ordinary cases (a checkable menu item closes
+    its menu; a toggle's handler navigates). A success with no state read is
+    exactly what gets skimmed, so it is said here in our words. The reason is
+    looked up in our own table; an unknown value says nothing.
+    """
+    reason = data.get("state_unverified")
+    why = _STATE_UNVERIFIED.get(reason) if isinstance(reason, str) else None
+    if not why:
+        return ""
+    return (
+        f"[State not verified: the click was delivered, but {why}. Whether the "
+        "control now stands the way you asked is UNKNOWN: re-read the page to see "
+        "before relying on it, and before repeating the call.]"
+    )
+
+
+def _batch_act_steps(payload: dict[str, Any], actions: list[Any]):
+    """Each `act` step of a batch as (step number, the args asked, its result)."""
+    results = _data(payload).get("results")
+    if not isinstance(results, list):
+        return
+    for index, entry in enumerate(results, 1):
+        asked = actions[index - 1] if index - 1 < len(actions) else None
+        if not isinstance(asked, dict) or asked.get("type") != "act" or not isinstance(entry, dict):
+            continue
+        asked_args = asked.get("args")
+        yield index, asked_args if isinstance(asked_args, dict) else {}, entry
+
+
+def _step_list(steps: list[int]) -> str:
+    if len(steps) == 1:
+        return f"step {steps[0]}"
+    return "steps " + ", ".join(str(n) for n in steps[:-1]) + f" and {steps[-1]}"
+
+
+def _batch_check_note(payload: dict[str, Any], actions: list[Any]) -> str:
+    """The older-extension caution for check/uncheck taken as BATCH steps.
+
+    Once per batch, naming the steps by our own numbering; nothing from the
+    payload is echoed.
+    """
+    doubtful: list[int] = []
+    for index, asked_args, entry in _batch_act_steps(payload, actions):
+        if asked_args.get("action") not in ("check", "uncheck"):
+            continue
+        step = entry.get("data")
+        if _check_unverified_sentence(entry.get("ok"), step if isinstance(step, dict) else {}):
+            doubtful.append(index)
+    if not doubtful:
+        return ""
+    return (
+        f"[Note]: this browser's extension is older than 0.37, so the check or uncheck "
+        f"in {_step_list(doubtful)} was judged as if its target were a real checkbox "
+        "input. On a custom control (an ARIA checkbox, a switch, a toggle button) "
+        "that result is NOT evidence: re-read it and trust its [checked] or "
+        "[pressed] marker. Updating the extension is the user's step (chrome_health "
+        "names the build)."
+    )
+
+
 def _batch_hold_note(payload: dict[str, Any], actions: list[Any]) -> str:
     """The same caution for pauses taken as BATCH steps, once per batch.
 
     Step numbers are ours (positions in the list the agent sent); nothing
     from the payload is echoed.
     """
-    results = _data(payload).get("results")
-    if not isinstance(results, list):
-        return ""
     missed: list[int] = []
-    for index, entry in enumerate(results, 1):
-        asked = actions[index - 1] if index - 1 < len(actions) else None
-        asked_args = asked.get("args") if isinstance(asked, dict) else None
-        if not isinstance(asked, dict) or asked.get("type") != "act":
-            continue
-        hold = asked_args.get("hold_ms") if isinstance(asked_args, dict) else None
-        if not _is_hold(hold) or not isinstance(entry, dict):
+    for index, asked_args, entry in _batch_act_steps(payload, actions):
+        if not _is_hold(asked_args.get("hold_ms")):
             continue
         step = entry.get("data")
         if _hold_ignored(entry.get("ok"), step if isinstance(step, dict) else {}):
             missed.append(index)
     if not missed:
         return ""
-    if len(missed) == 1:
-        where = f"step {missed[0]}"
-    else:
-        where = "steps " + ", ".join(str(n) for n in missed[:-1]) + f" and {missed[-1]}"
+    where = _step_list(missed)
     return (
         f"[Note]: this browser's extension does not support hold_ms (it needs 0.35 or "
         f"later), so {where} did NOT pause for the time you asked: a pause there ran "
@@ -3703,6 +3792,23 @@ _ACT_REFUSALS = {
         "where it stands and nothing was sent. Whatever the payload names as "
         "sitting in front of it is not necessarily an overlay to dismiss: this "
         "element would not take the click even with the way clear"
+    ),
+    "no_checked_state": (
+        "the target reports no checked or pressed state to the browser, so check "
+        "and uncheck cannot tell which way it stands, and nothing was sent. Target "
+        "the real control, or use click and confirm by re-reading"
+    ),
+    "state_unread": (
+        "the target's state could not be read just now (the page may be navigating "
+        "or re-rendering), so nothing was sent. Re-read the page and retry"
+    ),
+    "radio_uncheck": (
+        "the target is a selected radio button, which no gesture unchecks, so "
+        "nothing was sent. Check the option you want instead, which unselects it"
+    ),
+    "no_position": (
+        "no position could be worked out for the target and its state is not one "
+        "this tool may set directly, so nothing was sent. Re-read and retry"
     ),
 }
 
@@ -3865,6 +3971,7 @@ def _act_honesty_lines(data: dict[str, Any]) -> str:
             _act_invisible_sentence(data),
             _act_fill_sentence(data),
             _act_wait_miss_sentence(data),
+            _check_state_unverified_sentence(data),
         )
         if p
     ]
@@ -4096,9 +4203,35 @@ async def chrome_act(
     nothing specific was clicked; when you meant a link or button, act on
     that element's own ref instead. Another: on check/uncheck,
     "synthetic_reason": "the real click did not change the control state"
-    means a real click was tried and the state was then set directly. On
-    one checkbox that is a routine fixup; as a pattern across actions, the
-    tab is dropping input.
+    means a real click was tried and the state was then set directly (only
+    ever on a real checkbox or radio input). On one checkbox that is a
+    routine fixup; as a pattern across actions, the tab is dropping input.
+
+    check and uncheck set a two-state control to the state you name and send
+    nothing when it already stands that way, so they are safe to repeat
+    where a click would toggle it back. They work on anything the browser
+    reports a state for: a real checkbox or radio, an ARIA checkbox, switch
+    or radio, and a toggle button (the "[checked]", "[checked=mixed]" and
+    "[pressed]" markers in a page read are that same reading). The result
+    carries "checked", the state afterwards, beside "previous_value". What
+    they refuse, each with nothing sent and "refused" naming why: an element
+    that reports no such state (a label, a wrapper, a styled div with no
+    role: "no_checked_state", because a click there could as easily flip it
+    the wrong way, so target the real control or use click and re-read);
+    uncheck on a selected radio ("radio_uncheck": check the option you want
+    instead); a state that could not be read just then ("state_unread":
+    re-read and retry). A custom control whose click went in but whose
+    state did not move FAILS with "state_unchanged": true and "checked"
+    saying what it reads, nothing forced; only a real input is ever set
+    directly (the "synthetic" case above). When the result cannot be read at
+    all, because the page navigated with the click or the control vanished
+    (a checkable menu item whose menu closes), the call succeeds with
+    "state_unverified" and NO "checked", and a note says to re-read: treat
+    that as unknown, not as done. A partly checked (mixed) control gets one
+    extra press when the first lands on the other state ("presses": 2). All
+    of this needs extension 0.37 or later: an older one judged every target
+    as a real input, so a note follows its result and, on a custom control,
+    the marker in a re-read is the evidence, not the "ok".
 
     Going in at browser level is not the same as arriving: the browser can
     discard the event after accepting it, which is what happens on a tab held by
@@ -4295,12 +4428,16 @@ async def chrome_act(
     click anyway, because editors route a click on their visible surface to
     their real input themselves; the result then carries `clicked_through`
     naming the surface, verified by focus having landed in the target, or an
-    honest failure if it did not. A check or uncheck on a real checkbox or
-    radio input is toggled by KEYBOARD instead (the control is focused and
-    sent a real Space key press), because the usual cover there is the
-    checkbox's own styling drawn over it: the result then carries
-    "keyboard_fallback": true beside "intercepted_by", and it succeeded only
-    if the control's state really changed. "intercepted_by" names what was
+    honest failure if it did not. A check or uncheck is done by KEYBOARD
+    instead (the control is focused and sent a real Space key press),
+    because the usual cover there is the checkbox's own styling drawn over
+    it, and the same goes for one hidden with pointer-events: none under
+    its label (that success also carries "pointer_events_none": true, since
+    a control switched off by styling looks the same): the result then
+    carries "keyboard_fallback": true beside "intercepted_by", and it
+    succeeded only if the control's state really changed. The keyboard goes
+    only where a keyboard user could: a control outside the tab order gets
+    no key. "intercepted_by" names what was
     in the way, and that may be a REAL overlay (a banner, a sticky header):
     the box was then toggled behind it and the overlay is still up for
     whatever you do next. When the attempt does not work the call fails with
@@ -4309,14 +4446,17 @@ async def chrome_act(
     reach the page ("unchanged": the control ignored it; "strayed": focus had
     moved, so it may have hit something else; "unknown": the state could not
     be read back), so re-read the page first, while "none" means nothing was
-    sent ("unfocusable": something in front holds focus; "budget": the call
-    ran out of time first, safe to retry). Any other target,
-    a custom checkbox that is not a real input included, is refused with the
-    blocker named and, where one can be worked out, the exact coordinate:
-    dismiss a real overlay and retry, or, when the blocker is the target's
-    own widget (a styled control), click that coordinate deliberately. (The
-    keyboard route needs extension 0.36 or later; an older one refuses a
-    covered check the same way it refuses a click.)
+    sent ("unfocusable": something in front holds focus, dismiss it;
+    "not_focusable": the control is outside the tab order or cannot take
+    focus, so the keyboard is not a route; "budget": the call ran out of
+    time first, safe to retry). A coordinate offered after a key went in was
+    measured after it, since an unanswered Space can scroll the page. Any other covered target is
+    refused with the blocker named and, where one can be worked out, the
+    exact coordinate: dismiss a real overlay and retry, or, when the blocker
+    is the target's own widget (a styled control), click that coordinate
+    deliberately. (The keyboard route needs extension 0.36 or later for a
+    covered real input, 0.37 for a custom control or a pointer-events: none
+    one; an older build refuses those the way it refuses a click.)
 
     Three more refusals come BEFORE anything is dispatched, each naming the
     state it found rather than letting it surface as a mystery. A target the
@@ -4327,7 +4467,11 @@ async def chrome_act(
     with "refused": "pointer_events_none", which is NOT an overlay to
     dismiss: the element cannot take a click where it stands, and the
     message names what the click would have hit instead. All three sent
-    nothing, so nothing needs undoing. They read the element itself, which
+    nothing, so nothing needs undoing (the one exception: a check or uncheck
+    on a pointer-events: none target tries the keyboard first, as above;
+    when a key did go in, its failure carries "pointer_events_none": true
+    and "input": "trusted" in place of "refused"). They read the element
+    itself, which
     every ref and selector target gets; only a bare coordinate, having no
     element to read, goes unchecked.
 
@@ -4405,7 +4549,8 @@ async def chrome_act(
         if refusal:
             return refusal
         override = max(_TIMEOUTS["act"], int(timeout_ms / 1000) + 15)
-    if not holding:
+    toggling = action in ("check", "uncheck")
+    if not holding and not toggling:
         return await _dispatch(
             command_type="act",
             args=args,
@@ -4413,15 +4558,19 @@ async def chrome_act(
             timeout_override=override,
             notes=_act_honesty_lines,
         )
-    # A pause needs the payload's own verdict, which a `notes` callback never
-    # sees (`_hold_ignored`).
+    # A pause and a check/uncheck need the payload's own verdict, which a
+    # `notes` callback never sees (`_hold_ignored`, `_check_unverified_sentence`).
     payload, error = await _run(
         command_type="act", args=args, config=config, timeout_override=override
     )
     if payload is None:
         return error or "[Error]: The browser command failed."
     data = _data(payload)
-    lines = [_act_honesty_lines(data), _hold_unsupported_sentence(payload.get("ok"), data)]
+    lines = [_act_honesty_lines(data)]
+    if holding:
+        lines.append(_hold_unsupported_sentence(payload.get("ok"), data))
+    if toggling:
+        lines.append(_check_unverified_sentence(payload.get("ok"), data))
     return _render_payload(
         payload,
         command_type="act",
@@ -5085,6 +5234,7 @@ async def chrome_batch(
             shots,
             _batch_state_markers_note(payload),
             _batch_hold_note(payload, actions),
+            _batch_check_note(payload, actions),
         )
         if line
     )

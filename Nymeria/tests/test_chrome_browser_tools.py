@@ -8860,6 +8860,215 @@ def test_a_keyboard_toggled_check_reads_as_a_success_with_its_evidence_fenced() 
     assert "[Error]" not in after
 
 
+# ---------- #706, #707: check/uncheck judged by the state the control reports ----------
+
+
+def test_the_act_docstring_says_what_check_works_on_and_what_it_refuses() -> None:
+    act = " ".join((chrome_act.description or "").split())
+    # Idempotent, and for more than real inputs.
+    assert "send nothing when it already stands that way" in act
+    assert "an ARIA checkbox, switch or radio, and a toggle button" in act
+    # Every result shape a model has no other way to read.
+    for field in (
+        '"no_checked_state"',
+        '"radio_uncheck"',
+        '"state_unread"',
+        '"state_unchanged": true',
+        '"state_unverified"',
+        '"presses": 2',
+        '"pointer_events_none": true',
+        '"not_focusable"',
+    ):
+        assert field in act, field
+    assert 'carries "checked", the state afterwards' in act
+    # An unverified success is unknown, not done.
+    assert "treat that as unknown, not as done" in act
+    # The keyboard route covers the pointer-events: none twin, and the
+    # blanket "sent nothing" claim names that exception.
+    assert "hidden with pointer-events: none under its label" in act
+    assert "tries the keyboard first" in act
+    assert "extension 0.37 or later" in act
+
+
+_READS = {"check_reads_state": True}
+
+
+def test_a_check_from_an_older_extension_says_its_ok_is_not_evidence() -> None:
+    """Extension 0.37 marks every check and uncheck result with
+    `check_reads_state`. A success without it is an older build, whose "ok"
+    on a custom checkbox may be a box it just toggled the wrong way."""
+    old = {"action": "check", "input": "trusted"}
+    for action in ("check", "uncheck"):
+        out = _invoke(chrome_act, {"tab_id": 1, "action": action, "ref": "@e1"}, _ok(old))
+        after = out.rpartition("</untrusted_page_content>")[2]
+        assert "older than 0.37" in after, action
+        assert "NOT evidence" in after
+
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _ok({**old, **_READS, "checked": "true"}),
+    )
+    assert "older than 0.37" not in out
+
+
+def test_a_current_check_interrupted_by_its_own_dialog_is_not_called_old() -> None:
+    """The review's case: a switch whose handler asks confirm(). That success
+    carries a dialog and no `checked`, because the read-back never ran. Keyed
+    on the missing field, the note told the user to update a current build."""
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "uncheck", "ref": "@e1"},
+        _ok(
+            {
+                "action": "uncheck",
+                "input": "trusted",
+                "dialog": {"type": "confirm", "message": "Turn off 2FA?"},
+                **_READS,
+            }
+        ),
+    )
+    assert "older than 0.37" not in out
+
+
+def test_the_older_extension_note_reads_the_flag_as_an_identity() -> None:
+    """The flag is extension-supplied. Only a real true counts: a page that
+    could shape a string into the payload cannot switch the caution off."""
+    for forged in ("true", 1, "zz-forged-flag", ["x"], {"a": 1}):
+        out = _invoke(
+            chrome_act,
+            {"tab_id": 1, "action": "check", "ref": "@e1"},
+            _ok({"action": "check", "input": "trusted", "check_reads_state": forged}),
+        )
+        after = out.rpartition("</untrusted_page_content>")[2]
+        assert "older than 0.37" in after, repr(forged)
+        assert "zz-forged-flag" not in after
+
+
+def test_the_older_extension_note_is_for_a_successful_check_only() -> None:
+    # A failure explains itself, whichever build sent it.
+    failed = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _fail("the check point for @e1 is covered by div.banner", {"input": "none"}),
+    )
+    assert "older than 0.37" not in failed
+
+    # Other verbs never carry the flag and must not be told they should.
+    clicked = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "click", "ref": "@e1"},
+        _ok({"action": "click", "input": "trusted"}),
+    )
+    assert "older than 0.37" not in clicked
+
+
+def test_a_check_whose_result_was_not_read_says_so_outside_the_fence() -> None:
+    """A success with no state read is exactly what gets skimmed. Both
+    reasons are ours, looked up in our own table."""
+    for reason, words in (("navigated", "page navigated"), ("unreadable", "stopped reporting a state")):
+        out = _invoke(
+            chrome_act,
+            {"tab_id": 1, "action": "check", "ref": "@e1"},
+            _ok({"action": "check", "input": "trusted", "state_unverified": reason, **_READS}),
+        )
+        after = out.rpartition("</untrusted_page_content>")[2]
+        assert "[State not verified:" in after, reason
+        assert words in after
+        assert "UNKNOWN" in after
+
+    # An unknown reason is not echoed and claims nothing.
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _ok({"action": "check", "input": "trusted", "state_unverified": "zz-page-text", **_READS}),
+    )
+    after = out.rpartition("</untrusted_page_content>")[2]
+    assert "[State not verified:" not in after and "zz-page-text" not in after
+
+    # A verified check says nothing of the kind.
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _ok({"action": "check", "input": "trusted", "checked": "true", **_READS}),
+    )
+    assert "[State not verified:" not in out
+
+
+def test_each_new_check_refusal_is_named_in_our_words() -> None:
+    for refused, words in (
+        ("no_checked_state", "reports no checked or pressed state"),
+        ("state_unread", "could not be read just now"),
+        ("radio_uncheck", "selected radio button"),
+        ("no_position", "no position could be worked out"),
+    ):
+        out = _invoke(
+            chrome_act,
+            {"tab_id": 1, "action": "uncheck", "ref": "@e1"},
+            _fail("the uncheck was NOT sent", {"refused": refused, "input": "none", **_READS}),
+        )
+        assert "[Refused before dispatch: " in out, refused
+        assert words in out.split("[Refused before dispatch: ", 1)[1], refused
+
+
+def test_a_pointer_events_check_that_sent_a_key_is_not_called_refused_before_dispatch() -> None:
+    """The extension withholds `refused` once a Space went in, because this
+    sentence promises "nothing was sent". With the key withheld the backend
+    must not invent it from the other fields."""
+    out = _invoke(
+        chrome_act,
+        {"tab_id": 1, "action": "check", "ref": "@e1"},
+        _fail(
+            "no click was sent for the check: @e1 has CSS pointer-events: none",
+            {
+                "pointer_events_none": True,
+                "keyboard_tried": "unknown",
+                "input": "trusted",
+                "intercepted_by": "label.switch",
+                **_READS,
+            },
+        ),
+    )
+    assert "Refused before dispatch" not in out
+    assert "nothing was sent" not in out.rpartition("</untrusted_page_content>")[2]
+
+
+def test_a_batch_names_the_check_steps_an_older_extension_could_not_judge() -> None:
+    actions = [
+        {"type": "act", "args": {"action": "click", "ref": "@e1"}},
+        {"type": "act", "args": {"action": "check", "ref": "@e2"}},
+        {"type": "act", "args": {"action": "uncheck", "ref": "@e3"}},
+        {"type": "act", "args": {"action": "check", "ref": "@e4"}},
+    ]
+    step = {"ok": True, "status": "success"}
+    old = _ok(
+        {
+            "results": [
+                {**step, "data": {"action": "click"}},
+                {**step, "data": {"action": "check"}},
+                {**step, "data": {"action": "uncheck"}},
+                # A failed step explains itself and is not named.
+                {"ok": False, "status": "error", "error": "covered", "data": {}},
+            ]
+        }
+    )
+    out = _invoke(chrome_batch, {"tab_id": 1, "actions": actions}, old)
+    assert "older than 0.37" in out
+    assert "steps 2 and 3" in out
+
+    current = _ok(
+        {
+            "results": [
+                {**step, "data": {"action": "click"}},
+                {**step, "data": {"action": "check", **_READS}},
+                {**step, "data": {"action": "uncheck", **_READS}},
+                {**step, "data": {"action": "check", **_READS}},
+            ]
+        }
+    )
+    assert "older than 0.37" not in _invoke(chrome_batch, {"tab_id": 1, "actions": actions}, current)
+
+
 # ---------- #622: a grep filter on the page read, and word matching for chrome_find ----------
 
 # The shape of a detail="full" read: a default read carries the text and the

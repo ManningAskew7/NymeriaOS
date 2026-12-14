@@ -124,6 +124,10 @@ when a task starts and whenever a result surprises you. Then:
    pause of up to ten seconds. A wait with neither a condition nor `hold_ms`
    returns at the first quiet moment, which is almost at once.
 
+   To put a checkbox, switch or toggle button into a known state, use
+   `action="check"` or `"uncheck"` rather than a click: it does nothing
+   when the control already stands that way, where a click would flip it.
+
    Several `chrome_act` calls for one tab sent in the same step run in the
    order you list them, so independent clicks can go out together (tick
    three boxes). A later one still runs when an earlier one failed, so a
