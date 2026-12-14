@@ -128,7 +128,7 @@ def test_telegram_approval_sends_buttons_and_bypasses_delivery_gate():
     assert len(fake.sent) == 1
     sent = fake.sent[0]
     assert "bash_execute" in sent["text"]
-    assert "/hook approve rec-1" in sent["text"]
+    assert "/hooks approve rec-1" in sent["text"]
     markup = sent.get("reply_markup")
     assert markup is not None
     labels = [b.text for row in markup.inline_keyboard for b in row]
@@ -352,7 +352,7 @@ def test_discord_approval_sends_view_and_tracks_record():
     assert len(channel.messages) == 1
     msg = channel.messages[0]
     assert "bash_execute" in msg.content
-    assert "/hook approve rec-1" in msg.content
+    assert "/hooks approve rec-1" in msg.content
     assert msg.view is not None
     labels = [child.label for child in msg.view.children]
     assert "Approve" in labels and "Deny" in labels

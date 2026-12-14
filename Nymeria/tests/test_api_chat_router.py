@@ -951,13 +951,13 @@ def test_chat_stream_command_failures_use_markdown_outcome_not_sentinel(
         assert content == f"**Error:** {marker}", (command, content)
     assert agent.astream_calls == []
 
-    # The busy-thread /resume refusal is the same vocabulary.
+    # The busy-thread /continue refusal is the same vocabulary.
     agent._thread_locks.busy_responses = [True]
     with client.stream(
         "POST",
         "/chat",
         headers=api_client_builder.auth(token),
-        json={"message": "/resume", "thread_id": "caller-1"},
+        json={"message": "/continue", "thread_id": "caller-1"},
     ) as response:
         body = "".join(response.iter_text())
     (resume_content,) = _response_contents(body)
@@ -1193,7 +1193,7 @@ def test_command_catalog_has_no_goal_commands() -> None:
         assert service.find_command(spelling) is None, spelling
 
 
-def test_resume_stream_busy_acks_error_without_queueing(
+def test_continue_stream_busy_acks_error_without_queueing(
     tmp_path: Path, api_client_builder
 ):
     client, agent, token = _chat_client(tmp_path, api_client_builder)
@@ -1203,7 +1203,7 @@ def test_resume_stream_busy_acks_error_without_queueing(
         "POST",
         "/chat",
         headers=api_client_builder.auth(token),
-        json={"message": "/resume", "thread_id": "caller-1"},
+        json={"message": "/continue", "thread_id": "caller-1"},
     ) as response:
         body = "".join(response.iter_text())
 
@@ -1212,11 +1212,11 @@ def test_resume_stream_busy_acks_error_without_queueing(
     assert any(
         e["type"] == "response" and "already running" in e["content"] for e in events
     )
-    # /resume must never run or queue a turn on a busy thread.
+    # /continue must never run or queue a turn on a busy thread.
     assert agent.astream_calls == []
 
 
-def test_resume_stream_idle_runs_message_less_resume(
+def test_continue_stream_idle_runs_message_less_resume(
     tmp_path: Path, api_client_builder
 ):
     client, agent, token = _chat_client(tmp_path, api_client_builder)
@@ -1225,7 +1225,7 @@ def test_resume_stream_idle_runs_message_less_resume(
         "POST",
         "/chat",
         headers=api_client_builder.auth(token),
-        json={"message": "/resume", "thread_id": "caller-1"},
+        json={"message": "/continue", "thread_id": "caller-1"},
     ) as response:
         body = "".join(response.iter_text())
 
@@ -1244,7 +1244,7 @@ def test_resume_stream_idle_runs_message_less_resume(
     assert any(e["type"] == "response" for e in _sse_events(body))
 
 
-def test_resume_sync_parity(tmp_path: Path, api_client_builder):
+def test_continue_sync_parity(tmp_path: Path, api_client_builder):
     client, agent, token = _chat_client(tmp_path, api_client_builder)
 
     # Busy: explicit error, never queued.
@@ -1252,7 +1252,7 @@ def test_resume_sync_parity(tmp_path: Path, api_client_builder):
     resp = client.post(
         "/chat/sync",
         headers=api_client_builder.auth(token),
-        json={"message": "/resume", "thread_id": "caller-1"},
+        json={"message": "/continue", "thread_id": "caller-1"},
     )
     assert resp.status_code == 200
     assert "already running" in resp.json()["response"]
@@ -1262,12 +1262,42 @@ def test_resume_sync_parity(tmp_path: Path, api_client_builder):
     resp = client.post(
         "/chat/sync",
         headers=api_client_builder.auth(token),
-        json={"message": "/resume", "thread_id": "caller-1"},
+        json={"message": "/continue", "thread_id": "caller-1"},
     )
     assert resp.status_code == 200
     assert len(agent.chat_calls) == 1
     assert agent.chat_calls[0]["message"] == ""
     assert agent.chat_calls[0]["_resume_halted_turn"] is True
+
+
+def test_resume_no_longer_re_drives_a_halted_turn(
+    tmp_path: Path, api_client_builder
+):
+    """``/resume`` opens another thread now (an alias of ``thread switch``).
+
+    The chat route must not keep treating it as the iteration-limit
+    re-drive on either endpoint, or the old spelling would silently do the
+    opposite of what the catalog says it does.
+    """
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    with client.stream(
+        "POST",
+        "/chat",
+        headers=api_client_builder.auth(token),
+        json={"message": "/resume", "thread_id": "caller-1"},
+    ) as response:
+        "".join(response.iter_text())
+    assert response.status_code == 200
+    assert not any(call.get("_resume_halted_turn") for call in agent.astream_calls)
+
+    resp = client.post(
+        "/chat/sync",
+        headers=api_client_builder.auth(token),
+        json={"message": "/resume", "thread_id": "caller-1"},
+    )
+    assert resp.status_code == 200
+    assert not any(call.get("_resume_halted_turn") for call in agent.chat_calls)
 
 
 # ---------------------------------------------------------------------------
@@ -2313,3 +2343,46 @@ def test_sync_quick_after_a_mention_records_no_request(
     (call,) = agent.chat_calls
     assert call["message"] == "what time is it"
     assert bound == []
+
+
+@pytest.mark.parametrize("door", ["stream", "sync"])
+@pytest.mark.parametrize("spelling", ["/btw", "/side", "own"])
+def test_an_alias_of_quick_runs_as_quick_not_as_text(
+    tmp_path: Path, api_client_builder, door: str, spelling: str
+):
+    """The chat-stream commands are matched by canonical word here, so an
+    alias (built-in ``/btw`` and ``/side``, or one the user made) has to be
+    respelled first. Before that it reached the model as text, on the
+    caller's thread."""
+    from nymeria.core.user_aliases import get_user_aliases_repo
+
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+    if spelling == "own":
+        # The alias store outlives one test, so each case names its own.
+        spelling = f"/aside{door}"
+        get_user_aliases_repo().create_alias(
+            user_id="alice",
+            name=spelling[1:],
+            command_id="quick",
+            tokens=("quick",),
+            author_actor="user",
+        )
+    payload = {"message": f"{spelling} hello there", "thread_id": "caller-1"}
+
+    if door == "sync":
+        response = client.post("/chat/sync", headers=api_client_builder.auth(token), json=payload)
+        assert response.status_code == 200
+        calls = agent.chat_calls
+    else:
+        with client.stream(
+            "POST", "/chat", headers=api_client_builder.auth(token), json=payload
+        ) as response:
+            "".join(response.iter_text())
+        calls = agent.astream_calls
+
+    assert [call["message"] for call in calls] == ["hello there"]
+    (quick_id,) = {call["thread_id"] for call in calls}
+    assert quick_id != "caller-1"
+    meta = agent.thread_metadata_manager.get_thread("alice", quick_id)
+    assert meta is not None
+    assert meta.platform_meta["lifetime"] == "temporary"

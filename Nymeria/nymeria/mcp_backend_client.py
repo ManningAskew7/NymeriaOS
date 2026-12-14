@@ -712,7 +712,7 @@ def _with_halt_note(
     if not message:
         message = "the turn was stopped by a safety limit"
     follow_up = (
-        " It is resumable: /resume re-drives it from where it stopped."
+        " It is resumable: /continue re-drives it from where it stopped."
         if halted.get("resumable")
         else " The task may require manual follow-up."
     )

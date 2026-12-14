@@ -298,8 +298,8 @@ def test_format_hook_approval_message_full():
     message = format_hook_approval_message(_hook_approval_event())
     assert "bash_execute" in message
     assert "rm -rf build" in message
-    assert "/hook approve rec-abc123" in message
-    assert "/hook deny rec-abc123" in message
+    assert "/hooks approve rec-abc123" in message
+    assert "/hooks deny rec-abc123" in message
     assert "within 180 seconds" in message
     assert "denied" in message  # silence-is-denial is stated up front
 
@@ -315,7 +315,7 @@ def test_format_hook_approval_message_caps_args_preview():
 def test_format_hook_approval_message_tolerates_missing_fields():
     message = format_hook_approval_message({"type": "hook_approval"})
     assert "a tool" in message
-    assert "/hook approve" in message
+    assert "/hooks approve" in message
     assert "within" not in message  # no stamps, no window claim
 
 

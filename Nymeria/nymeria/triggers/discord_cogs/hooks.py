@@ -1,4 +1,4 @@
-"""Lifecycle-hook authoring commands: the /hook group.
+"""Lifecycle-hook authoring commands: the /hooks group.
 
 Each subcommand assembles the backend ``/hook`` flag grammar and forwards it via
 ``_send_backend_command``. Values are ``shlex.quote``-d because the backend
@@ -71,7 +71,7 @@ class HooksCog(commands.Cog):
         self.bot = bot
 
     hook_group = app_commands.Group(
-        name="hook", description="Author lifecycle hooks (when/logic/return)"
+        name="hooks", description="Author lifecycle hooks (when/logic/return)"
     )
 
     @hook_group.command(name="list", description="List lifecycle hooks")

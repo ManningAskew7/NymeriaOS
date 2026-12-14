@@ -844,7 +844,7 @@ def hook_config(
         timeout_seconds: For run_command: subprocess budget (1..300; in-band
             events clamped to 60; defaults to 10). For require_approval: the
             approval window in seconds (10..600; defaults to 180). The user
-            decides via the /hook approve|deny command, the tool-call card, or
+            decides via the /hooks approve|deny command, the tool-call card, or
             a push notification; you never resolve your own approvals. Not
             read for run_workflow: nest its wall clock inside params
             ({"timeout_seconds": ...}, 5..600, defaults to 60).

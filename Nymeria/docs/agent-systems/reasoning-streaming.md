@@ -29,7 +29,7 @@ the Nymeria image/checkout and verify with `tools/check_cliproxy_cloak.py
 
 ## Toggling reasoning with slash commands
 
-Use the `/think` command (aliases `/reasoning` and `/thinking`; one backend
+Use the `/think` command (aliases `/reasoning`, `/thinking` and `/effort`; one backend
 handler serves every surface: CLI, desktop, mobile, bots) instead of manually
 patching two settings. Scope follows the /model convention: with an active
 thread the command writes that thread's llm_config; a trailing `global` or

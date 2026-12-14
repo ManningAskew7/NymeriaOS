@@ -1122,11 +1122,16 @@ def test_a_halt_with_no_output_says_so_instead_of_empty_message():
     assert "manual follow-up" in result["final_response"]
 
 
-def test_a_resumable_halt_names_resume_rather_than_manual_follow_up():
-    """Resumable and terminal halts need different next steps."""
+def test_a_resumable_halt_names_continue_rather_than_manual_follow_up():
+    """Resumable and terminal halts need different next steps.
+
+    The re-drive is ``/continue``; ``/resume`` opens another thread now, so
+    naming it here would send the caller to the wrong command.
+    """
     result = _halted_transcript(with_text=True, resumable=True).as_dict()
 
-    assert "/resume" in result["final_response"]
+    assert "/continue re-drives it" in result["final_response"]
+    assert "/resume" not in result["final_response"]
     assert "manual follow-up" not in result["final_response"]
     assert result["halted"]["resumable"] is True
 

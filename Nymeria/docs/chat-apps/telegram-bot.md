@@ -123,6 +123,7 @@ Or use the `/thread` command  -  it shows the full thread ID including the chat 
 | `/stop` | Abort the current running operation |
 | `/clear` | Clear conversation history (preserves notepad and tool config) |
 | `/compact` | Compress conversation context to reclaim token space |
+| `/continue` | Pick up a turn that stopped at its iteration limit, from where it stopped (served by the passthrough as a chat turn; was `/resume` until December 2026) |
 | `/thread` | Show thread ID, context usage, token count, compaction count |
 | `/context` | Detailed context breakdown: model, tokens, tools, thread overrides |
 | `/tasks [status]` | Retired spelling of `/todo_list`, still registered and still working |
@@ -166,7 +167,7 @@ the "/" menu advertises:
 | `memory forget` | `memory delete` | `/memory_forget` (unchanged) |
 | `account current` | `account show` | `/account_current` (unchanged) |
 | `artifacts recent` | `artifacts list` | `/artifacts_recent` (unchanged) |
-| `hook log` | `hook history` | `/hook_log` (unchanged) |
+| `hook log` | `hooks history` | `/hook_log` (unchanged) |
 | `mcp remove` | `mcp delete` | `/mcp_remove` (unchanged) |
 | `thread info` / `thread new` | `thread show` / `thread create` | `/thread_info`, `/thread_new` (unchanged) |
 | `skills inspect` | `skills show` | `/skills_show` |
@@ -181,6 +182,13 @@ Disabling every active skill at once used to be its own command
 (`/skills_off_all`). That flat name is gone; the replacement is
 `/skills_disable all` (or `/skills off all`), which deactivates every skill
 active on this chat's thread.
+
+### Renamed in December 2026
+
+| Before | Now | What still works |
+|--------|-----|------------------|
+| `/hook ...` | `/hooks ...` | Both names are registered here and run the same handler; the "/" menu shows `/hooks`. The flat spellings (`/hook_create`, `/hook_log`, ...) are unchanged. |
+| `/resume` (pick up a turn that stopped at its iteration limit) | `/continue` | `/resume` now means "open another thread" on every surface (an alias of `thread switch`), and sent bare it adds a line pointing at `/continue`. To move this Telegram chat to another thread, use `/threads` and `/switch` (below). |
 
 Every command WITHOUT a native handler is caught by a generic passthrough
 (registered last, 2026-08-02) and forwarded verbatim to the backend command
@@ -359,7 +367,7 @@ flag grammar is authorable from a Telegram DM.
 
 | Command | Description |
 |---------|-------------|
-| `/hook [list\|create\|show\|edit\|enable\|disable\|delete\|test\|history ...]` | Author and manage lifecycle hooks. `/hook history` was `/hook log` |
+| `/hooks [list\|create\|show\|edit\|enable\|disable\|delete\|test\|history ...]` | Author and manage lifecycle hooks. `/hooks history` was `/hook log`. The family was `/hook` until December 2026; `/hook` is still registered and runs the same thing, so `/hook create ...` keeps working |
 | `/fallback [status\|revert\|approvals\|approve\|deny ...]` | LLM fallback chain, consent prompts, and active swaps |
 
 ### Notepad
@@ -475,7 +483,7 @@ the same Telegram chat by the linked Nymeria user who started that stream.
 
 Buttons and commands work while a turn is streaming: the bot handles every
 Telegram update as its own task (since 2026-10-26), so the Stop button,
-`/stop`, `/fallback`, `/hook` and any backend-answered command are processed
+`/stop`, `/fallback`, `/hooks` and any backend-answered command are processed
 mid-turn, and a model-swap consent prompt parked on your own turn can be
 answered before its window expires. Messages in one chat still run one turn
 at a time, in the order sent: a message sent during a turn gets a 👀
@@ -525,7 +533,7 @@ turn), while the bot keeps listening to that turn in the background for the
 prompts only its sender can answer (a credential request, a hook's approval
 of a tool call, a model-fallback consent) and posts those to the chat; this
 listening is best effort (a dropped connection ends it, the prompts stay
-answerable through `/auth`, `/hook` and `/fallback`) and stops with the bot.
+answerable through `/auth`, `/hooks` and `/fallback`) and stops with the bot.
 In a router chat a mention that resolves to nothing is refused by the backend
 (`mention_required`) instead of running on the chat's own thread; an
 ambiguous one lists the candidates as `Label (id)`. Bound chats also accept
@@ -722,7 +730,7 @@ turn in `ask` mode parks exactly like a GUI turn instead of auto-swapping.
   one-time revert offer, with the same Revert button, arrives on the next
   message the user sends (never on an autonomous turn).
 - `/fallback` (status, revert, approvals, approve, deny) is forwarded to the
-  backend command service like `/hook`.
+  backend command service like `/hooks`.
 
 ## Emoji Reactions
 

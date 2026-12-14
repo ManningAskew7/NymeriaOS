@@ -85,9 +85,9 @@ HAND_WRITTEN_FAMILIES: dict[str, str] = {
     # tools.py `/tools search` is Discord-local: it calls the tool-search API
     # directly and renders a ranked embed. It is not a registry command.
     "tools": "tools.py owns /tools search (Discord-local ranked embed)",
-    # hooks.py owns the whole /hook group; the registry's hook subcommands are
-    # not discord-surfaced, so generating would leave only the family root.
-    "hook": "hooks.py owns /hook (registry hook subcommands are not discord-surfaced)",
+    # hooks.py owns the whole /hooks group; the registry's hook subcommands
+    # are not discord-surfaced, so generating would leave only the family root.
+    "hooks": "hooks.py owns /hooks (registry hook subcommands are not discord-surfaced)",
     # fallback.py owns /fallback status|revert|approvals|approve|deny, which
     # the model-swap consent copy advertises as the buttonless resolve path.
     # None of them are discord-surfaced in the registry.

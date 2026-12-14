@@ -899,7 +899,7 @@ def test_astream_drain_rejects_cross_user_prompts_and_absorbs_own():
 
 
 # ---------------------------------------------------------------------------
-# Integration: /resume of a graceful iteration-cap halt (backlog #27) and the
+# Integration: /continue of a graceful iteration-cap halt (backlog #27) and the
 # drain loop's patch-before-inject guard, driven through the REAL astream.
 # ---------------------------------------------------------------------------
 
@@ -1073,7 +1073,9 @@ def test_astream_resume_second_halt_emits_resumable_iteration_limit():
     assert limit["tool_call_count"] == 6
     assert limit["max_iterations"] == 5
     assert limit["resumable"] is True
-    assert "/resume" in limit["content"]
+    # The hint names the re-drive, /continue (/resume opens another thread).
+    assert "Send /continue" in limit["content"]
+    assert "/resume" not in limit["content"]
 
 
 def test_astream_drain_patches_dangling_before_inject():

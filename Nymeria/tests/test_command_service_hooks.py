@@ -876,7 +876,9 @@ def test_hook_templates_lists_bundled_catalog(manager):
     result = _run("/hook templates")
     assert result.success is True, result.markdown
     assert "context-checkpoint-advisory" in result.markdown
-    assert "/hook install" in result.markdown
+    # The pointer speaks the family's displayed spelling (/hooks since
+    # December 2026); /hook install still works as an alias.
+    assert "Install one with `/hooks install <id>`." in result.markdown
 
 
 def test_hook_install_bundled_template(manager):
@@ -1059,7 +1061,8 @@ def test_hook_commands_reject_arguments_they_used_to_ignore(
     assert unknown.success is False
     assert "Unexpected argument `frobnicate`" in unknown.markdown
     assert "Valid subcommands:" in unknown.markdown
-    assert "Usage: `/hook`." in unknown.markdown
+    # Typed through the old root alias, the guidance names the new root.
+    assert "Usage: `/hooks`. See `/help hooks`." in unknown.markdown
 
 
 def test_hook_options_accept_the_equals_spelling(manager: HookManager) -> None:
@@ -1153,14 +1156,16 @@ def test_hook_detail_alias_survives_the_root_flip(
     """``detail`` was a handler-side synonym; it is a whole-path alias now.
 
     The root takes no arguments any more, so the alias is what keeps
-    ``/hook detail <id>`` working, and the id binds to ``hook show``'s own
-    required positional (including through the ``/hooks`` plural alias).
+    ``/hooks detail <id>`` working, and the id binds to ``hooks show``'s own
+    required positional (including through the old ``/hook`` root alias,
+    which expands as a prefix).
     """
     from nymeria.core.command_service import CommandService as _Service
 
-    resolved = _Service().find_command("hook detail")
-    assert resolved is not None
-    assert resolved.name == "hook show"
+    for spelling in ("hooks detail", "hook detail"):
+        resolved = _Service().find_command(spelling)
+        assert resolved is not None, spelling
+        assert (resolved.name, resolved.id) == ("hooks show", "hook.show"), spelling
 
     hook = manager.add_hook("alice", name="Solo", event="prompt_submit",
                             text="x", scope="global")
@@ -1174,7 +1179,7 @@ def test_hook_detail_alias_survives_the_root_flip(
     bare = _run("/hook detail")
     assert bare.success is False
     assert "Missing required argument: id" in bare.markdown
-    assert "Usage: `/hook show <id>`" in bare.markdown
+    assert "Usage: `/hooks show <id>`" in bare.markdown
 
 
 def test_a_stray_root_token_can_never_execute_a_restricted_sub(

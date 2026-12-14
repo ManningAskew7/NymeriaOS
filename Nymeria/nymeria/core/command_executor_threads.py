@@ -451,13 +451,14 @@ class ThreadCommandsMixin:
     """Thread-domain command bodies mixed into ``_CommandExecutor``.
 
     The host (:class:`nymeria.core.command_service._CommandExecutor`) provides
-    ``api``, ``thread_id``, ``user_id`` and ``_require_thread``; the annotations
+    ``api``, ``thread_id``, ``user_id``, ``surface`` and ``_require_thread``; the annotations
     below let the static checker see them on the mixin in isolation.
     """
 
     api: Any
     thread_id: str
     user_id: str
+    surface: str | None
 
     if TYPE_CHECKING:
         def _require_thread(self) -> CommandOutput | None: ...
@@ -613,6 +614,18 @@ class ThreadCommandsMixin:
     # ── Navigation / creation (ride switch_thread state hints) ────────────
 
     async def _cmd_thread_switch(self, bound: BoundArgs) -> str | CommandOutput:
+        from .command_service import CHAT_PLATFORM_SURFACES
+
+        if self.surface in CHAT_PLATFORM_SURFACES:
+            # The switch is a hint the calling client applies to itself, and
+            # a chat app has no client-side "active thread": its chat stays
+            # on the thread it is bound to. Answering "Switched" there was a
+            # claim nothing carried out.
+            return command_error(
+                "A chat app conversation stays on the thread it is bound to, "
+                "so this command cannot move it. Use the app's own command "
+                "(`/switch` on Telegram, `/bind` on Discord)."
+            )
         match, error = await self._resolve_thread(
             str(bound.get("id_or_title") or "").strip()
         )

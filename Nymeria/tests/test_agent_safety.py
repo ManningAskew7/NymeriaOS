@@ -388,10 +388,14 @@ def test_turn_safety_content_resumable_hint():
         max_iterations=5,
     )
 
+    # The re-drive is /continue; /resume opens another thread now, so the
+    # hint must name the one command that picks this turn back up.
     resumable = turn_safety_content(cast(Any, agent), safety, resumable=True)
-    assert "/resume" in resumable
+    assert "Send /continue to pick up where I left off." in resumable
+    assert "/resume" not in resumable
 
     plain = turn_safety_content(cast(Any, agent), safety, resumable=False)
+    assert "/continue" not in plain
     assert "/resume" not in plain
 
 

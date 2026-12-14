@@ -1297,8 +1297,10 @@ class NymeriaTelegramBot:
         command("todo_complete", self._cmd_todo_complete)
         command("todo_delete", self._cmd_todo_delete)
 
-        # Lifecycle-hook commands (single /hook token; subcommands ride as args
-        # and the backend longest-prefix path match routes them).
+        # Lifecycle-hook commands (single /hooks token; subcommands ride as
+        # args and the backend longest-prefix path match routes them). The
+        # family was /hook before it took the industry plural; both resolve.
+        command("hooks", self._cmd_hook)
         command("hook", self._cmd_hook)
 
         # LLM fallback-consent commands (single /fallback token, same backend
@@ -1346,6 +1348,9 @@ class NymeriaTelegramBot:
         command("bind", self._cmd_bind)
         command("threads", self._cmd_threads)
         command("switch", self._cmd_switch)
+        # The industry word for the same thing; without it `/resume x` falls
+        # to the passthrough, which cannot move this chat's binding.
+        command("resume", self._cmd_switch)
         command("new", self._cmd_new)
         command("unbind", self._cmd_unbind)
 
@@ -2987,14 +2992,14 @@ class NymeriaTelegramBot:
     # =========================================================================
 
     async def _cmd_hook(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /hook [list|create|show|edit|enable|disable|delete|test ...].
+        """Handle /hooks [list|create|show|edit|enable|disable|delete|test ...].
 
-        A single ``/hook`` token: the subcommand and its flags arrive as args and
-        the backend command dispatcher does the longest-prefix path match, so the
-        whole flag grammar (``--event``/``--action``/``--cond``/``--set`` ...) is
+        A single ``/hooks`` token (``/hook`` is the same handler): the
+        subcommand and its flags arrive as args and the backend command
+        dispatcher does the longest-prefix path match, so the whole flag grammar (``--event``/``--action``/``--cond``/``--set`` ...) is
         authorable from a Telegram DM exactly as on the CLI.
         """
-        await self._send_backend_command(update, context, "hook")
+        await self._send_backend_command(update, context, "hooks")
 
     async def _cmd_fallback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /fallback [status|revert|approvals|approve|deny ...].

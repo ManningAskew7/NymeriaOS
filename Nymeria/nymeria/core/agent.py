@@ -1810,7 +1810,7 @@ class NymeriaAgent:
         only on a streaming turn that can show it
         (``fallback_approvals.reclaim_offer_renders``: a human's turn from a
         chat bot or a client that declared it, ``offer_surface``); ``chat()``
-        never spends one. ``resume`` (a ``/resume`` re-drive) only evicts an
+        never spends one. ``resume`` (a ``/continue`` re-drive) only evicts an
         expired hold. Never raises.
         """
         from .fallback_approvals import reclaim_offer_renders
@@ -3330,7 +3330,7 @@ class NymeriaAgent:
                 }
                 return
         if not acquired and _resume_halted_turn:
-            # A resume must never queue: absorbing "/resume" into a RUNNING
+            # A resume must never queue: absorbing "/continue" into a RUNNING
             # turn is meaningless (there is no halt to resume). The router
             # intercept pre-checks busy for a friendlier ack; this is the
             # authoritative under-contention guard.
@@ -4169,7 +4169,7 @@ class NymeriaAgent:
                             "in astream()"
                         )
                         # A graceful cap halt (ToolMessage-terminal tail) is
-                        # resumable via /resume; repeated-tool halts are not.
+                        # resumable via /continue; repeated-tool halts are not.
                         yield self._turn_safety_event(
                             safety,
                             resumable=self._is_resumable_halt(

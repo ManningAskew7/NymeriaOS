@@ -252,7 +252,7 @@ def patch_dangling_tool_calls(
     the next turn sees a clean, valid history.
 
     ``marker`` is the synthetic ToolMessage text the model reads on the
-    next turn (or on a /resume re-drive). It defaults to the cancellation
+    next turn (or on a /continue re-drive). It defaults to the cancellation
     wording; turn-safety stops pass a reason-aware marker via
     ``dangling_marker_for_safety_reason`` so a safety halt is not
     mislabeled as a user cancel.

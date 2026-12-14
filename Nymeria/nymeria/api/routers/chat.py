@@ -502,6 +502,21 @@ def _slash_sse_response(
     )
 
 
+def _canonical_chat_stream_line(user_id: str, message: str) -> str:
+    """The message with an alias of a chat-stream command respelled as the
+    canonical command the intercepts below match on; anything else unchanged.
+    A fault here must never cost the turn, so it degrades to the message."""
+    if not message.lstrip().startswith("/"):
+        return message
+    try:
+        from ...core.command_service import get_command_service
+
+        return get_command_service().canonical_chat_stream_line(user_id, message)
+    except Exception as e:  # noqa: BLE001 - alias reading is best effort here
+        logger.warning("[CHAT] chat-stream alias reading failed: %s", e)
+        return message
+
+
 def _slash_sync_response(
     body: str,
     level: CommandResultLevel,
@@ -819,7 +834,10 @@ def create_chat_router(
                 headers=SSE_RESPONSE_HEADERS,
             )
 
-        # Handle slash commands (e.g., /compact [focus instruction])
+        # Handle slash commands (e.g., /compact [focus instruction]). An alias
+        # of a chat-stream command (/btw, /compress, a user's own) is respelled
+        # first, so every intercept below reads one canonical word.
+        message = _canonical_chat_stream_line(user_id, message)
         msg_stripped = message.strip().lower()
         compact_tokens = msg_stripped.split(maxsplit=1)
         is_compact_cmd = bool(compact_tokens) and compact_tokens[0] == "/compact"
@@ -1083,7 +1101,7 @@ def create_chat_router(
             display_message = done_prompt
             msg_stripped = message.strip().lower()
 
-        # /resume: message-less true resume of a graceful iteration-cap halt
+        # /continue: message-less true resume of a graceful iteration-cap halt
         # (backlog #27). The resume runs as an ordinary holder turn, so SSE
         # streaming, the turn replay buffer, re-attach, and DONE hooks are
         # all inherited. Never queued: a busy thread has nothing to resume,
@@ -1091,7 +1109,7 @@ def create_chat_router(
         # Resumability of the tail is validated inside astream under the
         # thread lock, surfacing as an error event with code=resume_invalid.
         resume_halted_turn = False
-        if not request.is_self_invoke and msg_stripped == "/resume":
+        if not request.is_self_invoke and msg_stripped == "/continue":
             if agent._thread_locks.is_thread_busy(thread_id):
                 return _slash_sse_response(
                     "A turn is already running on this thread; "
@@ -1425,6 +1443,7 @@ def create_chat_router(
                 tool_call_count=0,
             )
 
+        message = _canonical_chat_stream_line(user_id, message)
         msg_stripped = message.strip().lower()
 
         # /quick <prompt>: run in a fresh, clean-context temporary thread and
@@ -1470,9 +1489,9 @@ def create_chat_router(
             message = done_prompt
             msg_stripped = message.strip().lower()
 
-        # /resume: sync parity with the streaming intercept above (see there).
+        # /continue: sync parity with the streaming intercept above (see there).
         resume_halted_turn = False
-        if not request.is_self_invoke and msg_stripped == "/resume":
+        if not request.is_self_invoke and msg_stripped == "/continue":
             if agent._thread_locks.is_thread_busy(thread_id):
                 return _slash_sync_response(
                     "A turn is already running on this thread; "

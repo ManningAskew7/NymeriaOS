@@ -110,7 +110,7 @@ class TurnStreamBuffer:
         self.thread_id = thread_id
         self.user_id = user_id
         # Graph message id of the turn's initiating HumanMessage (None for
-        # message-less turns, e.g. /resume). Lets a live-attach viewer anchor
+        # message-less turns, e.g. /continue). Lets a live-attach viewer anchor
         # its hydrated history to the turn start: history entries expose the
         # same id as ``message_id``, so the viewer trims everything after the
         # anchor and rebuilds the turn from the replay without duplication.

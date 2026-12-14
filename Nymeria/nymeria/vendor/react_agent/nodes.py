@@ -1506,7 +1506,7 @@ def _turn_did_tool_work(state_messages: Any) -> bool:
     compaction, the very window the guard was built for, would otherwise
     read as "after tool work". Scanning stops at the latest HumanMessage:
     tool work belongs to the turn it happened in, which also means a
-    ``/resume`` re-drive keeps the model's earlier tool work in scope and a
+    ``/continue`` re-drive keeps the model's earlier tool work in scope and a
     mid-turn harness HumanMessage (tool reload, tool expiry) opens a fresh
     first round.
     """
@@ -2414,7 +2414,7 @@ def analyze_turn_safety(
       also how the turn drivers detect a graceful cap halt post-drive.
 
     ``tool_call_offset`` anchors the safety window at a resume point: a
-    ``/resume`` re-drive has no fresh ``HumanMessage`` to reset the window
+    ``/continue`` re-drive has no fresh ``HumanMessage`` to reset the window
     (unlike compaction's resume opener or a drained queued prompt), so the
     resume path stamps the tool-call count at resume time and the effective
     count becomes ``count_since_last_human - offset``. If a queued prompt
@@ -5866,7 +5866,7 @@ def route_after_tools(state: AgentState, config=None) -> str:
             # in should_continue, one node later: the crossing batch runs and
             # the halt lands on this clean sub-turn boundary (results in
             # history, model call pending), which a bare ``{"messages": []}``
-            # re-drive can resume (the /resume path). The queue check above
+            # re-drive can resume (the /continue path). The queue check above
             # deliberately wins: a queued prompt absorbing at this boundary
             # injects a fresh HumanMessage and resets the window, which is the
             # implicit resume-with-a-message behavior this preserves.

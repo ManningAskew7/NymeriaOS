@@ -72,7 +72,7 @@ resolution (any outcome, any surface) publishes `hook_approval_resolved` so all 
 retract their prompt. Resolve surfaces: desktop/mobile **Approve/Deny buttons on the
 tool-call card** itself, `GET /hooks/approvals` + `POST /hooks/approvals/{record_id}/resolve`
 (owner-or-admin, decided from the live in-process hold rather than the record file, which only ever serves crash orphans; 404 for a record the caller may not resolve, 409 when no longer pending),
-the `/hook approvals` / `/hook approve <id> [note]` / `/hook deny <id> [note]` commands
+the `/hooks approvals` / `/hooks approve <id> [note]` / `/hooks deny <id> [note]` commands
 (`agent_allowed=False`: the agent can never approve its own calls), Telegram/Discord inline
 buttons, and a Rich-CLI decision form. The chat-platform buttons carry **opaque, short-TTL
 callback tokens**, and the **backend authorizes the clicker**, not the token: a click resolves
@@ -138,7 +138,7 @@ On timeout the whole process group is `SIGKILL`ed. The contract by event: on `pr
 exit 0 stdout is injected as context (**fail-open**: a spawn error or non-zero exit injects
 nothing); on `pre_tool_use`, exit 2 is a **deny** (stderr is the reason), exit 0 with empty
 stdout is allow, exit 0 with a JSON decision object is that decision, any other non-zero exit
-is a script bug and allows WITH a diagnostic note (visible in `/hook log` as
+is a script bug and allows WITH a diagnostic note (visible in `/hooks history` as
 `allow: guardrail exited N...` and as an activity line, instead of an indistinguishable bare
 no-op), and a spawn failure or timeout is a **fail-closed deny**; on `post_tool_use`/`done`
 it is observe (output ignored). Output is read-capped (50 KB retained per stream, 10 KB
@@ -171,7 +171,7 @@ dict output is the decision (`{"decision": "deny", "reason": ...}` /
 `{"decision": "modify", "updates": {...}}` / allow with optional `note` and
 `scratch_patch`), empty output allows, and **every fault** (missing/unapproved workflow,
 crash, timeout, refusal, non-dict output) maps through `on_fault`: `allow` proceeds with
-a diagnostic note in `/hook log`, `deny` fails closed with the fault reason; on
+a diagnostic note in `/hooks history`, `deny` fails closed with the fault reason; on
 `post_tool_use`/`done` it is observe (fire-and-forget side effects, output ignored). One
 caveat: `nym.approve` cannot hold an in-band hook. A workflow that suspends for approval
 counts as a **success on the observe events** (the approval resolves out-of-band, the
@@ -233,20 +233,22 @@ per user, `HookManager` in `core/hook_manager.py`, capped at 50 hooks/user):
   bundled skill front-loads these. Like every surface, `scope` is create-only
   (a re-scope is a delete + create: an update cannot supply the access-gated
   thread binding).
-- **Slash command** `/hook` (the `_cmd_hook*` handlers in `core/command_service.py`, catalog in
-  `core/registry_defaults.py`):
-  `list` / `show` / `create` / `edit` / `enable` / `disable` / `delete` / `test` / `log` /
+- **Slash command** `/hooks` (the `_cmd_hook*` handlers in `core/command_service.py`, catalog in
+  `core/registry_defaults.py`; the family was `/hook` until it took the plural every other
+  agent CLI uses, and `/hook` still works as an alias for it, every subcommand included, so
+  `/hook create ...` reaches `/hooks create`; command ids keep the singular `hook.*`):
+  `list` / `show` / `create` / `edit` / `enable` / `disable` / `delete` / `test` / `history` /
   `templates` / `install <template_id> [--scope thread|global] [--text ..] [--disabled]`, plus the
   resolve surface `approvals` / `approve <record_id> [note]` / `deny <record_id> [note]`
   (record-id prefix match; owner-or-admin; `agent_allowed=False` so the agent cannot
   approve its own held calls), reaching
   the same store through `POST /commands/execute` (so it works in the desktop/mobile command
   bar, the terminal CLI, and any chat bot wired to forward it: Telegram forwards the raw
-  `/hook ...` line verbatim, Discord's `hook` slash-command group assembles the flag grammar
+  `/hooks ...` line verbatim, Discord's `hooks` slash-command group assembles the flag grammar
   from typed UI fields; the other native/webhook bots do not yet forward any backend command,
   tracked as backlog #73). A deterministic authoring
   path that does not depend on the model calling the tool. The grammar is flag-based (a
-  single line, so it round-trips through chat surfaces): `/hook create <name> --event E
+  single line, so it round-trips through chat surfaces): `/hooks create <name> --event E
   --action A [--text ..|--url ..|--cond "field op value"..|--reason ..|--set arg=value..]
   [--fire-cond "field op value"]... [--once] [--single-use] [--matcher A|B]
   [--scope thread|global]
@@ -263,7 +265,7 @@ per user, `HookManager` in `core/hook_manager.py`, capped at 50 hooks/user):
   (`params_from_fields` / `build_update_kwargs` in `core/hook_manager.py`) as the REST
   surface, so the three authoring paths cannot drift. The mutating subcommands are
   `agent_allowed=False` (the agent authors via the tool) and hidden from chat command menus
-  (only the bare `/hook` lists there). Known limitation: an option value that begins with
+  (only the bare `/hooks` lists there). Known limitation: an option value that begins with
   `--` (e.g. a `--text` starting with two dashes) cannot be expressed on the command line
   (shared arg-parser behavior); use the tool, REST, or GUI for such content.
 - **REST** (`api/routers/hooks.py`, mounted at `/hooks`): pure CRUD plus
@@ -317,7 +319,7 @@ instead of duplicating it. Installed hooks are ordinary hooks (edit, disable,
 delete as usual); the provenance field only records where they came from.
 
 All three authoring surfaces expose the catalog: `hook_info(action="templates")` +
-`hook_config(action="install", template_id=...)`, `/hook templates` + `/hook install
+`hook_config(action="install", template_id=...)`, `/hooks templates` + `/hooks install
 <template_id>`, and `GET /hooks/templates` + `POST /hooks/templates/{template_id}/install`.
 Install-time knobs: `scope` (thread installs bind the current/supplied thread through the
 same access gate as create), `text` (override the template's message), `enabled`. Templates
@@ -404,7 +406,7 @@ the zero-hook hot path is unchanged.
 `HookDefinition.single_use` makes a hook delete itself after its first
 successful run: when the execution recorder logs an `ok` status for a
 single-use registration, the definition is removed synchronously via
-`delete_hook(purge_log=False)` (log entries are kept, so `/hook log` still
+`delete_hook(purge_log=False)` (log entries are kept, so `/hooks history` still
 shows the fire). Distinct from `once`, which silences a persistent hook per
 gate crossing via an in-memory sentinel:
 `once` re-arms on restart (the sentinel is lost), while `single_use` cannot
@@ -417,7 +419,7 @@ Non-`ok` runs (`no_op`, `error`, `timeout`) do not consume a single-use hook.
 
 ### Recipe: context checkpoint advisory (backlog #72)
 
-The flagship fire-gate recipe, which now ships as a bundled template: `/hook
+The flagship fire-gate recipe, which now ships as a bundled template: `/hooks
 install context-checkpoint-advisory` (or the tool/REST equivalents) installs
 it ready-made, and the manual create below is the equivalent long-hand. It
 warns the agent once per approach to the
@@ -428,13 +430,13 @@ per crossing (compaction drops occupancy, which re-arms it; a concurrent tool
 batch can rarely duplicate the advisory, which is harmless).
 
 ```
-/hook create context-checkpoint-advisory --event post_tool_use \
+/hooks create context-checkpoint-advisory --event post_tool_use \
   --action inject_context --scope global --once \
   --fire-cond "context_pct_of_trigger gte 85" \
   --text "[Context advisory] Approaching auto-compaction: {context_tokens} of {compact_trigger_tokens} trigger tokens ({context_pct_of_trigger}%). Older messages will soon be summarized. Persist important working state now: durable facts via memory_add(scope=global), in-flight task state via memory_add(scope=thread) or a checkpoint file. Then continue naturally; do not rush to finish before compaction."
 ```
 
-Tune the threshold by editing the condition (`/hook edit <id> --fire-cond
+Tune the threshold by editing the condition (`/hooks edit <id> --fire-cond
 "context_pct_of_trigger gte 90"`). The same shape works on `prompt_submit`
 (warns at turn entry instead of mid-turn), and a sibling `notify` hook with the
 same gate can push the human a heads-up.
@@ -444,35 +446,35 @@ same gate can push the human a heads-up.
 `bash_execute` ships with a small always-on hardline guard against catastrophic
 commands (see `tools.md`); everything softer is user policy, authored as
 `pre_tool_use` hooks. Conditions match the call's args, so `field` is `command`
-(dotted paths reach nested args on other tools). Canned examples, in `/hook`
+(dotted paths reach nested args on other tools). Canned examples, in `/hooks`
 grammar (the tool/REST/GUI express the same fields):
 
 ```
 # Deny sudo in this thread
-/hook create no-sudo --event pre_tool_use --action block_if_matches \
+/hooks create no-sudo --event pre_tool_use --action block_if_matches \
   --matcher bash_execute --cond "command contains sudo" \
   --reason "sudo is not allowed in this thread; ask the user to run it"
 
 # Deny git push (review-before-push policy)
-/hook create no-git-push --event pre_tool_use --action block_if_matches \
+/hooks create no-git-push --event pre_tool_use --action block_if_matches \
   --matcher bash_execute --cond "command matches_regex (^|[;&|]\s*)git\s+push" \
   --reason "Pushing is manual in this project: show the user the diff instead"
 
 # Deny package installs globally
-/hook create no-installs --event pre_tool_use --action block_if_matches \
+/hooks create no-installs --event pre_tool_use --action block_if_matches \
   --matcher bash_execute --scope global \
   --cond "command matches_regex (pip3?|npm|apt(-get)?|uv)\s+(install|add)" \
   --reason "Installs are admin-only; ask the user"
 
 # Pin risky commands to a scratch directory
-/hook create pin-cwd --event pre_tool_use --action rewrite_arg \
+/hooks create pin-cwd --event pre_tool_use --action rewrite_arg \
   --matcher bash_execute --cond "command contains rm -r" \
   --set working_directory=/tmp/agent-scratch
 ```
 
 ```
 # Hold rm -r for a human decision instead of hard-denying it
-/hook create approve-rm --event pre_tool_use --action require_approval \
+/hooks create approve-rm --event pre_tool_use --action require_approval \
   --matcher bash_execute --cond "command contains rm -r" \
   --text "The agent wants to delete files. Allow it?" --timeout 300
 ```
@@ -517,7 +519,7 @@ itself a hook: the reserved system definition `turn-metadata` (action
 `turn_metadata`, event `prompt_submit`, global scope, `created_by: "system"`,
 `system: true` on the REST payload). It appears in every user's hook list without
 being stored anywhere: the definition is **virtual until edited**. The first edit
-(any surface: `/hook edit turn-metadata ...`, `hook_config(action="update",
+(any surface: `/hooks edit turn-metadata ...`, `hook_config(action="update",
 hook_id="turn-metadata", ...)`, `PATCH /hooks/turn-metadata`) materializes a
 stored copy (copy-on-write, exempt from the per-user cap); **delete = reset**: it
 removes the stored copy and the built-in default reappears (the hook is never
@@ -580,7 +582,7 @@ to the per-turn registry (`HookRegistry.recorder`, set by the bridge; the empty
 `default_registry` has none, so the zero-hook path records nothing), and the
 store buffers entries in memory and flushes them on a single worker off the
 turn, so recording adds no file I/O to a tool call. Surfaced through
-`hook_info(action="log")`, `/hook log [id] [--limit N]`, and
+`hook_info(action="log")`, `/hooks history [id] [--limit N]`, and
 `GET /hooks/executions`; deleting a hook purges its entries (except a system-hook
 reset, which keeps them so fallback history survives).
 
@@ -839,7 +841,7 @@ a guarded tool call does not draw a line every time). The fire point streams it:
 (`prompt_submit` under the user message, `pre`/`post_tool_use` around the tool block) rides the
 `hook_activity` custom event; `astream` yields it directly. The lines are **live-only**:
 nothing is persisted, so a reload shows the message without them (the durable record is
-`/hook log`). Observe-plane runs are not surfaced this way (they dispatch off-turn, possibly
+`/hooks history`). Observe-plane runs are not surfaced this way (they dispatch off-turn, possibly
 after the stream closes); the `done` line is likewise deferred. Mobile is a later render port;
 the SSE event is app-agnostic and unknown-event-tolerant on the other clients.
 

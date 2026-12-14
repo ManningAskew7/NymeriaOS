@@ -237,3 +237,57 @@ async def generate_param_form(
         submit_command=f"{command_tokens} {{{first_key}}} {scopes[0]}",
         footer_hint=footer,
     )
+
+
+def family_menu_form(
+    root: str, entries: list[tuple[str, str, str]]
+) -> dict[str, Any] | None:
+    """The subcommand menu a bare family root opens on a form-capable client.
+
+    ``entries`` is ``(subcommand, argument hint, description)`` per
+    subcommand the CALLER may run, in catalog order; the caller of this
+    function owns that filtering, so the menu never offers a command the
+    gate would then refuse. Selecting a row dispatches ``/<root> <sub>``
+    as typed, which runs it, or rescues into that subcommand's own picker
+    when it needs an argument: the menu is a launcher, never a second
+    parser. Returns None when there is nothing to choose between.
+    """
+    if not entries:
+        return None
+    options = [
+        form_option(sub, sub, meta=hint, description=description)
+        for sub, hint, description in entries
+    ]
+    fields: list[dict[str, Any]] = []
+    if len(options) > SEARCH_THRESHOLD:
+        fields.append(search_field("filter", placeholder="Filter commands…"))
+    fields.append(radio_field("action", options))
+    return form_payload(
+        f"/{root}",
+        [form_tab("Commands", fields)],
+        submit_command=f"{root} {{action}}",
+        footer_hint="Enter run · Esc close",
+    )
+
+
+def confirm_form(title: str, description: str, confirmed_command: str) -> dict[str, Any]:
+    """The confirmation a destructive command opens before it acts.
+
+    One described ACTION tab (the form contract's no-fields shape): Enter
+    dispatches ``confirmed_command``, the original line plus ``--yes``, and
+    Esc does nothing. The command line is passed in already complete, so
+    what gets confirmed is exactly what was typed.
+    """
+    return form_payload(
+        title,
+        [
+            form_tab(
+                "Confirm",
+                [],
+                submit_command=confirmed_command,
+                description=description,
+            )
+        ],
+        submit_command=confirmed_command,
+        footer_hint="Enter confirm · Esc cancel",
+    )

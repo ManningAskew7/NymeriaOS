@@ -12,6 +12,7 @@ import asyncio
 import difflib
 import json
 import logging
+import re
 import shlex
 import time
 import uuid
@@ -48,8 +49,13 @@ from .command_forms import (
     render_outcome,
     table_cell,
 )
-from .command_form_generation import can_generate_param_form, generate_param_form
-from .command_naming import validate_command_naming
+from .command_form_generation import (
+    can_generate_param_form,
+    confirm_form,
+    family_menu_form,
+    generate_param_form,
+)
+from .command_naming import RENAMED_SPELLINGS, validate_command_naming
 from .command_option_resolvers import OPTION_RESOLVERS, resolve_models
 from .command_params import (
     BoundArgs,
@@ -2973,6 +2979,28 @@ class CommandBackendClient:
 
 FAMILY_MENU_MIN_SUBCOMMANDS = 2
 
+_CONFIRM_TOKENS = frozenset({"--yes", "-y"})
+_CONFIRM_TOKEN_RE = re.compile(r"(?<!\S)(?:--yes|-y)(?!\S)")
+
+
+def _take_confirmation(
+    definition: CommandDefinition, parsed: ParsedCommand
+) -> tuple[ParsedCommand, bool]:
+    """Read a pre-confirmation off a confirm-gated command's arguments.
+
+    A command that DECLARES a ``yes`` flag keeps its tokens (the binder owns
+    them; the dispatcher reads the bound flag). For every other confirm-gated
+    command the ``--yes``/``-y`` token is removed here, so it never reaches a
+    strict binder as an unexpected argument or a hand parser as content.
+    """
+    if any(param.name == "yes" for param in definition.params or ()):
+        return parsed, False
+    if not any(arg in _CONFIRM_TOKENS for arg in parsed.args):
+        return parsed, False
+    args = [arg for arg in parsed.args if arg not in _CONFIRM_TOKENS]
+    rest = " ".join(_CONFIRM_TOKEN_RE.sub(" ", parsed.rest).split())
+    return dataclasses.replace(parsed, args=args, rest=rest), True
+
 
 def on_enter_for(
     cmd: CommandDefinition, *, has_children: bool, supports_forms: bool
@@ -3490,6 +3518,40 @@ class CommandService:
             params=params_to_payload(cmd.params),
         )
 
+    def _family_menu(
+        self, root: str, ctx: CommandContext
+    ) -> dict[str, Any] | None:
+        """The subcommand menu for the family ``root``, offering only what
+        THIS caller can see and run: the catalog's own visibility filter plus
+        the enforced surface block, so the menu cannot drift from the gates.
+        """
+        actor = ctx.effective_actor
+        surface = ctx.effective_surface
+        entries: list[tuple[str, str, str]] = []
+        for child in self._commands.values():
+            if len(child.path) != 2 or child.path[0] != root:
+                continue
+            if not self._is_visible(
+                child,
+                actor=actor,
+                surface=surface,
+                is_admin=ctx.is_admin,
+                include_hidden=False,
+            ):
+                continue
+            if surface and surface in child.blocked_surfaces:
+                continue
+            canonical = _usage_for_path(child.path)
+            hint = (
+                child.usage[len(canonical):].strip()
+                if child.usage.startswith(canonical)
+                else ""
+            )
+            entries.append(
+                (child.path[1].replace("_", "-"), hint, child.description)
+            )
+        return family_menu_form(root.replace("_", "-"), entries)
+
     def _has_family_menu(self, path: tuple[str, ...]) -> bool:
         """A family root offers a subcommand MENU once it has a real choice
         to offer: two or more subcommands. A root with one (``/usage`` and
@@ -3933,6 +3995,31 @@ class CommandService:
             matched_input_len=1,
         )
 
+    def canonical_chat_stream_line(self, user_id: str | None, message: str) -> str:
+        """Respell a chat-stream command typed by alias as its canonical line.
+
+        The chat route recognises ``/compact``, ``/quick``, ``/skill`` and the
+        other chat-stream commands by their canonical word, because they run
+        inside the turn pipeline rather than through ``execute()``. Aliases
+        live here, so without this reading ``/btw question`` or a user's own
+        alias of ``/compact`` would reach the model as plain text. Anything
+        that is not an alias of a chat-stream command comes back untouched.
+        """
+        stripped = message.strip()
+        if not stripped.startswith("/"):
+            return message
+        expanded = self._expand_user_alias(
+            CommandContext(user_id=user_id or "", thread_id=None), stripped
+        )
+        parsed = self._parse_for_registry(expanded)
+        definition = parsed.definition
+        if definition is None or definition.execution_kind != "chat_stream":
+            return message
+        if expanded == stripped and parsed.tokens[: parsed.matched_input_len] == definition.path:
+            return message
+        canonical = "/" + " ".join(definition.path)
+        return f"{canonical} {parsed.rest}" if parsed.rest else canonical
+
     def _prefix_subcommands(self, prefix: str) -> list[str]:
         # Displayed spellings (rule 4). Only ever rendered or fed to difflib,
         # which is fuzzy enough that a hyphen costs a mistyped token nothing.
@@ -3949,7 +4036,16 @@ class CommandService:
         path = _normalize_path(name)
         if not path:
             return None
+        # A spelling registered token for token wins; otherwise it is
+        # expanded like a typed command, so a root alias names its whole
+        # family ("hook create" finds /hooks create).
         command_id = self._path_index.get(path) or self._aliases.get(path)
+        if command_id is None:
+            canonical, _, produced = self._expand_alias_prefix(path)
+            if produced:
+                command_id = self._path_index.get(canonical) or self._aliases.get(
+                    canonical
+                )
         if command_id is None:
             return None
         return self._to_info(self._commands[command_id])
@@ -4004,6 +4100,23 @@ class CommandService:
         valid_subcommands = self._prefix_subcommands(root)
         if valid_subcommands and len(parsed.tokens) == 1:
             valid = ", ".join(valid_subcommands)
+            if (
+                ctx is not None
+                and ctx.supports_forms
+                and ctx.effective_actor != "agent"
+            ):
+                # A family with no bare action (/restart): on a client that
+                # can show it, the bare send opens the same subcommand menu
+                # every other family root does, instead of an error.
+                menu = self._family_menu(root, ctx)
+                if menu is not None:
+                    return CommandResult(
+                        True,
+                        f"`/{root}` needs a subcommand: {valid}.",
+                        root,
+                        level="info",
+                        data=command_data(form=menu),
+                    )
             return CommandResult(
                 False,
                 render_outcome(
@@ -4093,10 +4206,29 @@ class CommandService:
             result = dataclasses.replace(
                 result, data={**(result.data or {}), "sensitive_input": True}
             )
+        renamed_note = self._renamed_spelling_note(ctx, raw_command)
+        if renamed_note:
+            result = dataclasses.replace(
+                result, markdown=f"{result.markdown}\n\n{renamed_note}"
+            )
         markdown = _truncate(result.markdown, limit=output_budget(ctx.effective_surface))
         if markdown is result.markdown:
             return result
         return dataclasses.replace(result, markdown=markdown)
+
+    @staticmethod
+    def _renamed_spelling_note(ctx: CommandContext, raw_command: str) -> str | None:
+        """The rename line for a bare spelling whose meaning changed.
+
+        Bare only: with arguments the caller is plainly using the new
+        meaning. Humans only: an agent reads the catalog, not old habits.
+        """
+        if ctx.effective_actor == "agent":
+            return None
+        tokens = raw_command.strip().lstrip("/").split()
+        if len(tokens) != 1:
+            return None
+        return RENAMED_SPELLINGS.get(_normalize_token(tokens[0]))
 
     def _in_secret_family(self, definition: CommandDefinition) -> bool:
         """Does any command sharing this one's root take a secret (``/auth
@@ -4396,7 +4528,10 @@ class CommandService:
             chat_private=ctx.chat_private,
         )
 
-        method_name = "_cmd_" + "_".join(definition.path)
+        # Keyed on the id, not the path: a family's displayed path can be
+        # renamed (/hook to /hooks) without renaming its handlers or the id
+        # that stored user aliases and hook matchers refer to.
+        method_name = "_cmd_" + definition.id.replace(".", "_")
         method = getattr(executor, method_name, None)
 
         if method is None:
@@ -4410,7 +4545,15 @@ class CommandService:
                 level="error",
             )
 
+        confirmed = True
+        if definition.confirm:
+            # Every confirm-gated command accepts --yes, whether or not it
+            # declares the flag: stripped here for the ones that do not, so
+            # a caller can always pre-confirm with one spelling.
+            parsed, confirmed = _take_confirmation(definition, parsed)
+
         try:
+            bound: BoundArgs | None = None
             if definition.params is not None:
                 bound, bind_error = bind_args(
                     definition.params, parsed.args, parsed.rest
@@ -4490,6 +4633,38 @@ class CommandService:
                         command_label,
                         level="error",
                     ))
+                if bound.get("yes"):
+                    confirmed = True
+            # Asked only once the command line is otherwise complete (a
+            # missing argument is answered above, there is nothing to
+            # confirm yet), and only of a human on a client that can show
+            # the question: agents and formless surfaces act as they always
+            # have, because for them a refusal-to-act would just be a
+            # second, less discoverable way to pass --yes.
+            if (
+                definition.confirm
+                and not confirmed
+                and ctx.supports_forms
+                and actor != "agent"
+            ):
+                typed = raw_command.strip().lstrip("/").strip()
+                return _with_hook_notes(CommandResult(
+                    True,
+                    (
+                        f"`/{definition.name}` cannot be undone. Confirm to "
+                        "continue, or add `--yes` to skip this question."
+                    ),
+                    command_label,
+                    level="info",
+                    data=command_data(
+                        form=confirm_form(
+                            f"/{definition.name}",
+                            f"{definition.description}. This cannot be undone.",
+                            f"{typed} --yes",
+                        )
+                    ),
+                ))
+            if bound is not None:
                 raw_output = await method(bound)
             else:
                 raw_output = await method(parsed.args, parsed.rest)
@@ -4499,6 +4674,20 @@ class CommandService:
                 data = raw_output.data
                 level = raw_output.level
                 raw_output = raw_output.text
+            if (
+                not (data and "form" in data)
+                and ctx.supports_forms
+                and actor != "agent"
+                and not parsed.args
+                and definition.bare is None
+                and self._has_family_menu(definition.path)
+            ):
+                # Bare family root: the overview the handler just produced,
+                # plus the subcommand menu, so every family answers a bare
+                # send the way /model and /provider always have.
+                menu = self._family_menu(definition.path[0], ctx)
+                if menu is not None:
+                    data = {**(data or {}), "form": menu}
             if data and "form" in data and not ctx.supports_forms:
                 # Form payloads ship only to clients that declared they can
                 # render them (the measured bare-/provider form is ~20KB, and
@@ -5880,7 +6069,7 @@ class _CommandExecutor(
                 f"{hook.get('scope', 'global')} | {table_cell(t.description or t.title)} |"
             )
         lines.append("")
-        lines.append("Install one with `/hook install <id>`.")
+        lines.append("Install one with `/hooks install <id>`.")
         return "\n".join(lines)
 
     async def _cmd_hook_install(self, bound: BoundArgs) -> str | CommandOutput:
@@ -5919,7 +6108,7 @@ class _CommandExecutor(
         if not created:
             return (
                 f"Template '{template_id}' is already installed as hook "
-                f"`{hook.id}` for {scope_desc}. Use /hook edit or /hook delete to "
+                f"`{hook.id}` for {scope_desc}. Use /hooks edit or /hooks delete to "
                 "change or reinstall it."
             )
         return command_success(
@@ -6137,7 +6326,7 @@ class _CommandExecutor(
                 f"| {r.get('thread_id') or '?'} |"
             )
         lines.append("")
-        lines.append("Resolve with /hook approve <id> [note] or /hook deny <id> [note].")
+        lines.append("Resolve with /hooks approve <id> [note] or /hooks deny <id> [note].")
         return "\n".join(lines)
 
     async def _cmd_hook_approve(self, bound: BoundArgs) -> str | CommandOutput:

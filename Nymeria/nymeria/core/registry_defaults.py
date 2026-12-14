@@ -214,6 +214,7 @@ def register_default_commands(service: "CommandService") -> None:
 
     service.register(
         "help",
+        tier="essential",
         bare="view",
         description="Show available commands",
         category="General",
@@ -223,6 +224,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: the dispatcher special-cases /help before binding
     service.register(
         "status",
+        tier="essential",
         description="Model, context, tools, and task summary",
         category="Status",
         requires_thread=True,
@@ -246,14 +248,19 @@ def register_default_commands(service: "CommandService") -> None:
         "thread list",
         description="List threads",
         category="Thread",
-        aliases=("thread_list",),
+        aliases=("thread_list", "sessions"),
         params=(),
     )
     service.register(
         "thread switch",
         description="Switch the active thread",
         category="Thread",
-        aliases=("thread_switch", "thread s"),
+        aliases=("thread_switch", "thread s", "switch"),
+        # The industry word for "open a previous session". It used to
+        # re-drive a turn halted at its iteration limit, which is /continue
+        # now; RENAMED_SPELLINGS says so when someone sends it bare.
+        listed_aliases={"resume": "Open another thread (bare: pick from a list)"},
+        tier="essential",
         agent_allowed=False,
         params=(
             CommandParam(
@@ -278,6 +285,8 @@ def register_default_commands(service: "CommandService") -> None:
         # current thread's context instead); it stays last for the same
         # menu reason, and the CLI exposes it as a hidden root like ``branch``.
         aliases=("thread_new", "thread n", "thread_create", "thread new", "new"),
+        listed_aliases={"new": "Start a new thread and switch to it"},
+        tier="essential",
         mutates_state=True,
         danger_level="normal",
         agent_allowed=False,
@@ -307,7 +316,7 @@ def register_default_commands(service: "CommandService") -> None:
                 kind="flag",
                 type="bool",
                 aliases=("-y",),
-                description="Accepted for muscle memory; no prompt is shown",
+                description="Skip the confirmation",
             ),
         ),
     )
@@ -325,7 +334,8 @@ def register_default_commands(service: "CommandService") -> None:
         "thread rename",
         description="Rename the active thread",
         category="Thread",
-        aliases=("thread_rename",),
+        aliases=("thread_rename", "title"),
+        listed_aliases={"rename": "Rename this thread"},
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
@@ -379,6 +389,8 @@ def register_default_commands(service: "CommandService") -> None:
         # are whole-path aliases of this command now (backlog #131). They come
         # after ``thread_branch`` so the chat-bot menu name does not change.
         aliases=("thread_branch", "thread fork", "branch", "fork"),
+        listed_aliases={"fork": "Fork this thread into a new one"},
+        tier="essential",
         requires_thread=True,
         mutates_state=True,
         danger_level="normal",
@@ -466,6 +478,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "context",
+        tier="essential",
         description="Detailed context and tool breakdown",
         category="Status",
         requires_thread=True,
@@ -475,7 +488,8 @@ def register_default_commands(service: "CommandService") -> None:
         "usage",
         description="Show token usage and cost statistics",
         category="Status",
-        aliases=("tokens", "cost"),
+        aliases=("tokens", "cost", "stats"),
+        tier="essential",
         requires_thread=True,
         params=(),
     )
@@ -489,6 +503,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "model",
+        tier="essential",
         bare="picker",
         description="Show or change the model",
         category="LLM",
@@ -720,7 +735,8 @@ def register_default_commands(service: "CommandService") -> None:
         bare="picker",
         description="Show or change thinking mode (thread-scoped when a thread is active)",
         category="LLM",
-        aliases=("reasoning", "thinking"),
+        aliases=("reasoning", "thinking", "effort"),
+        tier="essential",
         mutates_state=True,
         danger_level="normal",
         examples=("/think high", "/think off global"),
@@ -1355,6 +1371,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "tools",
+        aliases=("tool",),
         description="Show the tools enabled on this thread",
         category="Tools",
         # Bare "/tools" is the enabled readout, the same view as bare
@@ -1712,6 +1729,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "triggers",
+        aliases=("trigger",),
         description="Event-trigger automation commands",
         category="Automation",
         # Bare "/triggers" lists; every verb is a registered child routed before
@@ -1802,10 +1820,16 @@ def register_default_commands(service: "CommandService") -> None:
     # Desktop/mobile/CLI keep full subcommand autocomplete.
     _hook_sub_surfaces = ("desktop", "mobile", "cli", "api", "agent")
     service.register(
-        "hook",
+        "hooks",
+        # The family was /hook until the industry plural won (every other
+        # agent CLI spells it /hooks). Ids and handlers keep the singular,
+        # so stored user aliases and COMMAND_SUBMIT matchers keyed on the id
+        # survive the rename; /hook stays an alias, and because a root alias
+        # expands as a prefix, /hook <sub> still reaches every subcommand.
+        id="hook",
         description="Lifecycle-hook authoring and approval commands",
         category="Automation",
-        aliases=("hooks",),
+        aliases=("hook",),
         # Bare "/hook" lists. Every verb is a registered child routed before
         # this handler by longest-prefix dispatch (the "detail" synonym of show
         # is a whole-path alias on `hook show`), so the root binds strictly with
@@ -1814,7 +1838,8 @@ def register_default_commands(service: "CommandService") -> None:
         params=(),
     )
     service.register(
-        "hook list",
+        "hooks list",
+        id="hook.list",
         description="List lifecycle hooks",
         category="Automation",
         aliases=("hook_list",),
@@ -1846,15 +1871,17 @@ def register_default_commands(service: "CommandService") -> None:
         ),
     )
     service.register(
-        "hook show",
+        "hooks show",
+        id="hook.show",
         description="Show one hook's full configuration",
         category="Automation",
-        aliases=("hook_show", "hook_detail", "hook detail"),
+        aliases=("hook_show", "hook_detail", "hooks detail"),
         surfaces=_hook_sub_surfaces,
         params=(_HOOK_ID_PARAM,),
     )
     service.register(
-        "hook create",
+        "hooks create",
+        id="hook.create",
         description="Create a lifecycle hook",
         category="Automation",
         aliases=("hook_create",),
@@ -1863,7 +1890,7 @@ def register_default_commands(service: "CommandService") -> None:
         danger_level="normal",
         agent_allowed=False,
         examples=(
-            '/hook create greet --event prompt_submit --action inject_context --text "Be brief."',
+            '/hooks create greet --event prompt_submit --action inject_context --text "Be brief."',
         ),
         # The name is the bare-word remainder, exactly as the hand parser
         # read it: options are pulled out from any position and what is left
@@ -1963,7 +1990,8 @@ def register_default_commands(service: "CommandService") -> None:
         ),
     )
     service.register(
-        "hook edit",
+        "hooks edit",
+        id="hook.edit",
         description="Edit a hook (key=value scalars and/or --cond/--set)",
         category="Automation",
         aliases=("hook_edit",),
@@ -1983,7 +2011,8 @@ def register_default_commands(service: "CommandService") -> None:
         + _HOOK_CONDITION_PARAMS,
     )
     service.register(
-        "hook enable",
+        "hooks enable",
+        id="hook.enable",
         description="Enable a hook",
         category="Automation",
         aliases=("hook_enable",),
@@ -1993,7 +2022,8 @@ def register_default_commands(service: "CommandService") -> None:
         params=(_HOOK_ID_PARAM,),
     )
     service.register(
-        "hook disable",
+        "hooks disable",
+        id="hook.disable",
         description="Disable a hook",
         category="Automation",
         aliases=("hook_disable",),
@@ -2003,7 +2033,8 @@ def register_default_commands(service: "CommandService") -> None:
         params=(_HOOK_ID_PARAM,),
     )
     service.register(
-        "hook delete",
+        "hooks delete",
+        id="hook.delete",
         confirm=True,
         description="Delete a hook permanently",
         category="Automation",
@@ -2026,7 +2057,8 @@ def register_default_commands(service: "CommandService") -> None:
         ),
     )
     service.register(
-        "hook test",
+        "hooks test",
+        id="hook.test",
         description="Dry-run render a hook against sample data (no fire)",
         category="Automation",
         aliases=("hook_test",),
@@ -2034,13 +2066,14 @@ def register_default_commands(service: "CommandService") -> None:
         params=(_HOOK_ID_PARAM,),
     )
     service.register(
-        "hook history",
+        "hooks history",
+        id="hook.history",
         description="Show recent hook executions (status, outcome, timing)",
         category="Automation",
         # Aligned with `triggers history` (backlog #131); `log` stays reserved
         # for raw log output (`mcp logs`). `hook_log` leads so the chat-bot
         # menu entry keeps its name.
-        aliases=("hook_log", "hook_history", "hook log"),
+        aliases=("hook_log", "hook_history", "hooks log"),
         surfaces=_hook_sub_surfaces,
         params=(
             CommandParam("id", description="Only this hook's executions"),
@@ -2054,7 +2087,8 @@ def register_default_commands(service: "CommandService") -> None:
         ),
     )
     service.register(
-        "hook templates",
+        "hooks templates",
+        id="hook.templates",
         description="List the bundled hook-template catalog",
         category="Automation",
         aliases=("hook_templates",),
@@ -2062,7 +2096,8 @@ def register_default_commands(service: "CommandService") -> None:
         params=(),
     )
     service.register(
-        "hook install",
+        "hooks install",
+        id="hook.install",
         description="Install a bundled hook template as a real hook",
         category="Automation",
         aliases=("hook_install",),
@@ -2075,7 +2110,7 @@ def register_default_commands(service: "CommandService") -> None:
                 "template_id",
                 required=True,
                 label="template-id",
-                description="Template id from /hook templates",
+                description="Template id from /hooks templates",
             ),
             CommandParam(
                 "scope",
@@ -2102,7 +2137,8 @@ def register_default_commands(service: "CommandService") -> None:
     # alias resolves to the parent handler, so _cmd_hook re-checks the actor
     # before re-dispatching these three (keep both gates).
     service.register(
-        "hook approvals",
+        "hooks approvals",
+        id="hook.approvals",
         description="List tool calls held awaiting your approval",
         category="Automation",
         aliases=("hook_approvals",),
@@ -2111,7 +2147,8 @@ def register_default_commands(service: "CommandService") -> None:
         params=(),
     )
     service.register(
-        "hook approve",
+        "hooks approve",
+        id="hook.approve",
         description="Approve a held tool call (require_approval hook)",
         category="Automation",
         aliases=("hook_approve",),
@@ -2121,7 +2158,8 @@ def register_default_commands(service: "CommandService") -> None:
         params=_HOOK_APPROVAL_PARAMS,
     )
     service.register(
-        "hook deny",
+        "hooks deny",
+        id="hook.deny",
         description="Deny a held tool call (require_approval hook)",
         category="Automation",
         aliases=("hook_deny",),
@@ -2250,6 +2288,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "artifacts",
+        aliases=("artifact",),
         description="Inspect recent workspace artifacts",
         category="Personal",
         requires_thread=True,
@@ -2718,6 +2757,8 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "compact",
+        aliases=("compress", "summarize"),
+        tier="essential",
         bare="acts",
         description="Compact the active chat context (add a focus instruction to steer the summary)",
         category="Thread",
@@ -2750,6 +2791,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "stop",
+        tier="essential",
         bare="acts",
         description="Abort the running turn on this thread",
         category="Thread",
@@ -2761,6 +2803,7 @@ def register_default_commands(service: "CommandService") -> None:
     )  # params-exempt: act-now, trailing words must never block the stop
     service.register(
         "clear",
+        tier="essential",
         confirm=True,
         description="Clear conversation history (preserves notepad + tool config)",
         category="Thread",
@@ -2866,6 +2909,7 @@ def register_default_commands(service: "CommandService") -> None:
     )
     service.register(
         "quick",
+        aliases=("btw", "side"),
         bare="args",
         description=(
             "Run a one-off query in a fresh, clean-context thread and show the "
@@ -2898,16 +2942,16 @@ def register_default_commands(service: "CommandService") -> None:
         note="Handled by the chat stream endpoint.",
     )
     service.register(
-        "resume",
+        "continue",
         bare="acts",
         description=(
-            "Resume a turn that stopped at its iteration limit: re-drives "
+            "Continue a turn that stopped at its iteration limit: re-drives "
             "the halted agent loop from the executed tool results, with a "
             "fresh safety window. No message is added to the conversation. "
             "Only valid right after an iteration-limit stop."
         ),
         category="Thread",
-        usage="/resume",
+        usage="/continue",
         requires_thread=True,
         mutates_state=True,
         agent_allowed=False,

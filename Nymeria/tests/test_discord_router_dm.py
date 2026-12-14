@@ -523,7 +523,7 @@ def test_a_dispatched_turns_prompts_still_reach_the_dm():
     texts = channel.texts()
     assert texts[0] == "Sent to Research."
     assert [t for t in texts if "https://example.test/connect/p1" in t]
-    assert [t for t in texts if "web_search" in t and "/hook approve r1" in t]
+    assert [t for t in texts if "web_search" in t and "/hooks approve r1" in t]
     assert not [t for t in texts if "Done." in t]
 
 

@@ -943,13 +943,13 @@ continuation when the running turn finishes, and the hook deletes itself). If
 the thread is idle, the prompt simply runs as a normal turn. Excluded on
 `is_self_invoke` turns. See `docs/agent-systems/hooks.md`.
 
-**`/resume`** (chat_stream, intercepted on both `/chat` and `/chat/sync`)
+**`/continue`** (chat_stream, intercepted on both `/chat` and `/chat/sync`)
 truly resumes a turn that stopped at its iteration limit. A max-iterations
 halt lands at the sub-turn boundary AFTER the crossing tool batch executed
 (the `iteration_limit` event carries `resumable: true`), so the checkpoint
 tail is clean: the resume re-drives the graph with no new message (the
 compaction-resume shape) and the executed tool results drive the model's
-next call. Nothing is added to model-visible history ("/resume" is never
+next call. Nothing is added to model-visible history ("/continue" is never
 recorded), and the turn-safety window is anchored at the resume point so the
 continuation gets a fresh budget. The resumed turn is an ordinary holder turn
 (SSE streaming, the turn replay buffer, re-attach, queued prompts, DONE hooks
@@ -957,7 +957,11 @@ all apply) and starts by emitting `turn_resumed`. A busy thread answers with
 an error ack (a resume is never queued); a thread whose tail is not a
 resumable halt answers with an `error` event, code `resume_invalid`
 (streaming) or an explanation string (sync). Repeated-tool-loop halts are
-deliberately not resumable. Excluded on `is_self_invoke` turns.
+deliberately not resumable. Excluded on `is_self_invoke` turns. This
+command was `/resume` until December 2026; `/resume` is now a listed alias
+of `/thread switch` (it opens another thread, the meaning other agent CLIs
+give it), and a human who sends it bare gets the switch result plus one line
+pointing at `/continue`.
 
 ---
 
@@ -1032,7 +1036,7 @@ turn, or the most recent one within its ~5-minute retention window):
 `live | done | error | aborted`, `last_seq` is the highest buffered `seq`,
 `truncated` reports replay-buffer overflow, and `user_message_id` is the
 graph message id of the turn's user message (the anchor viewers use to trim
-hydrated history before replaying the turn; `null` for message-less `/resume`
+hydrated history before replaying the turn; `null` for message-less `/continue`
 turns). `holder_kind` is `user` (interactive) or `autonomous` (TODOs,
 triggers, dreams, callables, spawns, watchdog), `source_label` is a
 best-effort short label for the autonomous initiator, and
@@ -1702,7 +1706,7 @@ Returns the callable thread tools actually available from that caller thread aft
 | `auth_prompt_cancelled` | Credential request declined or expired, or one sign-in step ended while the request stays open. `request_open` tells which: `false` with `reason` `cancelled` (Cancel button), `denied` (`/auth deny`, or consent refused at the provider), `expired`, or `error` (the request can no longer be completed); `true` with `reason` `link_expired` (the link or device code ran out) or `sign_in_failed` (the provider rejected the attempt), in which case a surface drops the stale step and offers `/auth show <code>`. Closing the panel publishes nothing | `prompt_id`, `reason`, `request_open`, `provider`, `display_name`, `request_code`, `via`, `resolved_in_thread`, `resume` (true only when the requesting thread is being woken), optional `message`; with `request_open: true` also `event_id` (one per ended step, so a surface that receives a copy twice renders it once) |
 | `ui_prompt` | Interactive HTML form from the `ui_prompt` tool; the agent blocks until it resolves. The desktop app renders the agent-authored HTML in a sandboxed iframe modal (`sandbox="allow-scripts"`, null origin, a `default-src 'none'` CSP so no network request leaves the frame, all assets inlined) and POSTs the user's answer to `POST /ui-prompts/{prompt_id}/result` with `{"status": "submitted"\|"cancelled", "values": {...}}` (owner or admin; the first resolve wins, later POSTs get `delivered: false`). Other clients ignore the event and the tool times out | `prompt_id`, `title`, `html`, `timeout_seconds` (the effective wait: the tool's requested value clamped to 15-600 and capped just below the server's `tool_timeout`, so the countdown always matches the real deadline), `expires_at` |
 | `ui_prompt_result` | A `ui_prompt` was resolved: a client answered or dismissed it, or the backend closed it (tool timeout, thread abort or turn cancellation, orphan sweep); every client retracts its copy of the modal. Deliberately never carries the submitted values | `prompt_id`, `status` (`submitted`/`cancelled` from a client resolve; `timeout`/`aborted`/`turn_cancelled`/`swept` from backend closures) |
-| `hook_approval` | A `require_approval` hook is holding a tool call for the user's decision (resolve via `POST /hooks/approvals/{record_id}/resolve`, the tool-call card buttons, `/hook approve\|deny`, or the Telegram/Discord buttons); no answer by `expires_at` denies the call | `record_id`, `tool_call_id`, `tool_name`, `tool_args_preview`, `prompt`, `hook_id`, `hook_name`, `is_autonomous`, `created_at`, `expires_at` |
+| `hook_approval` | A `require_approval` hook is holding a tool call for the user's decision (resolve via `POST /hooks/approvals/{record_id}/resolve`, the tool-call card buttons, `/hooks approve\|deny`, or the Telegram/Discord buttons); no answer by `expires_at` denies the call | `record_id`, `tool_call_id`, `tool_name`, `tool_args_preview`, `prompt`, `hook_id`, `hook_name`, `is_autonomous`, `created_at`, `expires_at` |
 | `hook_approval_resolved` | A held tool call was resolved from any surface (or timed out, or its turn was aborted); every client retracts its approval prompt | `record_id`, `tool_call_id`, `tool_name`, `outcome` (`approved`/`denied`/`timeout`/`aborted`/`stale`), `resolved_by`, `note` |
 | `fallback_prompt` | An `ask`-mode model switch parked the turn for the user's decision: swap to the fallback model or not (resolve via `POST /llm/fallback-approvals/{record_id}/resolve`, `/fallback approve\|deny`, the GUI/CLI consent cards, or the Telegram/Discord Swap buttons). `kind: transport` means the primary exhausted its retries on a provider error (decline fails the turn); `kind: refusal` means an empty provider refusal can re-run on the fallback (decline falls back to the rewind-and-restore path). No answer by `expires_at` AUTO-SWAPS (a fallback is a resilience action; the inverse of hook-approval timeout). Only a turn a human is watching parks (interactive source, holder kind `user`, an async streaming surface): autonomous turns, callable/handoff child turns, and `/chat/sync` callers swap immediately. Bot-origin turns park only on platforms whose bot renders inline consent buttons (Telegram, Discord); other bot platforms swap immediately, with `/fallback` as the management path | `record_id`, `kind`, `thread_id`, `from_provider`, `from_model`, `to_provider`, `to_model`, `reason`, optional `http_status`, `timeout_seconds`, `hold_options`, `allow_permanent`, `default_hold_seconds`, `is_autonomous`, `created_at`, `expires_at` |
 | `fallback_prompt_resolved` | A parked model switch was resolved from any surface (or timed out, or its turn was aborted); every client retracts its consent prompt. `approved` carries the chosen hold when one was picked | `record_id`, `kind`, `outcome` (`approved`/`declined`/`timeout`/`aborted`/`stale`), `resolved_by`, optional `hold_seconds`, `hold_permanent`, `note` |
@@ -1724,7 +1728,7 @@ Returns the callable thread tools actually available from that caller thread aft
 | `prompt_absorbed` | The queuer's specific prompt finished being absorbed. Mirrors the holder's full event stream to the queuer's connection in real time leading up to this. | `thread_id` |
 | `fanout_dropped` | The queuer's fanout mailbox overflowed its bound (slow consumer); some events were dropped from this queuer's mirror. | `dropped_count` |
 | `iteration_limit` | Agent hit a turn safety stop: either the max tool-call budget or repeated same tool/args/result loop detection. A max-iterations halt lands at the sub-turn boundary AFTER the crossing tool batch executes, leaving a clean resumable tail. | `content`, `reason`, `scope` (`main_agent`/`sub_agent`), `max_iterations`, `tool_call_count`, `resumable` (true only for graceful main-agent cap halts; gates the client Resume affordance), optional `repeated_tool_name`, `repeated_count`, optional `agent_name` (sub-agent scope) |
-| `turn_resumed` | A `/resume` re-drive of a halted turn started. Emitted before the continuation streams; other clients watching the thread receive it via the autonomous mirror and can flip their pause card. | `tool_call_offset` (the tool-call count anchored away so the continuation gets a fresh safety window) |
+| `turn_resumed` | A `/continue` re-drive of a halted turn started. Emitted before the continuation streams; other clients watching the thread receive it via the autonomous mirror and can flip their pause card. | `tool_call_offset` (the tool-call count anchored away so the continuation gets a fresh safety window) |
 | `error` | Error message | `content`, optional `code` (e.g. `thread_busy` (the turn could not take the thread's lock within `LOCK_TIMEOUT`; nothing was queued and nothing ran, so the caller may send the prompt again. A trigger fire treats it as a deferral: it keeps its events for the next poll instead of counting a failure), `queue_wait_timeout` (a fire-and-forget prompt WAS queued into the running turn and the wait for it to be absorbed ran out; it is still queued and will run, so do not resend it), `aborted`, `cancelled` (turn aborted via the stop endpoint; the client should finalize its stop UI on this frame), `restored` (a queued prompt was handed back unprocessed because the user stopped the turn; the queuer's stream ends with this instead of `prompt_absorbed`), `queue_attachments_unsupported`, `cross_user_queue_unsupported`, `queue_overflow`; failed turns carry a classifier code instead: `agent_runtime_error` (default), `openrouter_insufficient_credits`, `anthropic_third_party_tool_name`, or `cliproxy_model_error` (a CLIProxy-shaped provider failure; `content` keeps the raw provider text and appends an actionable hint). Independently of the code, a failure a fallback model would have taken over but none could serve appends copy naming `/fallback add <provider:model>` and sets `details.fallback`: `no_fallbacks` (no chain configured, the default) or `same_route` (an auth or invalid-request failure whose chain has no entry on another provider or base URL)) |
 | `done` | Stream complete | `context_stats` (same shape as `GET /threads/{id}/context`, including the per-turn `input_tokens`/`output_tokens`/`turn_recorded`/`turn_llm_seconds`/`tokens_per_second` fields), `model` (when available), `suppress_reply: true` when the turn requested reply suppression (only for requests that sent `platform_origin`) |
 
@@ -1814,6 +1818,11 @@ them unavailable to agents. Non-admin users do not see admin-only commands.
     "scope": "global",
     "surfaces": ["desktop", "mobile", "cli", "discord", "telegram", "slack", "whatsapp", "teams", "api", "agent"],
     "agent_allowed": true,
+    "agent_access": "open",
+    "agent_reason": null,
+    "tier": "standard",
+    "on_enter": "view",
+    "listed_aliases": [],
     "requires_thread": false,
     "requires_admin": false,
     "mutates_state": false,
@@ -1885,9 +1894,18 @@ the strict zero-argument declaration. Each entry:
 For schema'd commands the `usage` string is GENERATED from `params` and
 cannot drift from what the dispatcher enforces.
 
+The remaining catalog fields describe how a client should present a command:
+
+| Field | Meaning |
+| --- | --- |
+| `agent_access` | Which agents may run it through the `slash_command` tool: `open` (any), `full` (only a full-access agent), or `never`. `agent_allowed` is its legacy twin (`true` exactly when `open`); `agent_reason` is the refusal copy when restricted |
+| `tier` | Disclosure tier, `essential`, `standard` or `power`: menus lead with the essential commands (`/help`, `/status`, `/model`, `/think`, `/compact`, `/stop`, `/new`, ...) |
+| `on_enter` | What sending the bare command does for this caller: `view` (read-only result), `picker` (a panel for the missing argument), `menu` (family overview plus its subcommand menu), `args` (needs typed input), `acts` (changes state at once), or `confirm` (asks first). `picker`, `menu` and `confirm` are reported only when the request passes `supports_forms=true` |
+| `listed_aliases` | Aliases promoted to their own menu row, each `{"name", "usage", "description"}` (name without the slash). A listed alias resolves to the command it is listed under and shares its gates and params: `/new` (thread create), `/resume` (thread switch), `/fork` (thread branch), `/rename` (thread rename) |
+
 `surfaces` filters DISCOVERY only (menus, the `/help` index and `/help all`
 table, this endpoint): `execute()` deliberately ignores it so bots can
-forward surface-hidden subcommands like `/hook create`. The per-command help
+forward surface-hidden subcommands like `/hooks create`. The per-command help
 card (`/help <cmd>`) filters its subcommand table by the ENFORCED axes
 instead, so a chat surface sees every subcommand the bot passthrough can
 actually execute there. `blocked_surfaces` is the enforced axis: execution
@@ -2119,7 +2137,7 @@ the first producers.
 dict of
 client-state sync hints (for example `{"model": ...}` after a model change,
 `{"reasoning": {"enabled": ..., "effort": ...}}` after `/think` or its
-`/reasoning`/`/thinking` aliases change thinking mode, carrying the level the
+`/reasoning`/`/thinking`/`/effort` aliases change thinking mode, carrying the level the
 model will actually run at, or `{"switch_thread": {"thread_id": ...}}` after
 `/thread switch`). The
 markdown fallback is always present, and form payloads ship only to callers
@@ -2141,7 +2159,7 @@ the plain usage error by design, as do secret-adjacent grammars
 (`no_echo`), multi-required shapes, and `fallback set` (an ordered chain a
 single-select picker would misrepresent). Examples live today on
 `/thread switch`, `/tools enable|disable`, `/skills enable|disable`,
-`/triggers enable|disable|delete`, `/hook enable|disable|delete`,
+`/triggers enable|disable|delete`, `/hooks enable|disable|delete`,
 `/mcp test|retry|remove`, `/background set`, `/provider switch`,
 and `/fallback remove` (whose option set is the configured chain itself,
 not the model catalog).
@@ -2290,7 +2308,7 @@ this.
 | `compacting` | Context summary generation has started after the compaction path passes its start checks | `message` |
 | `compacted` | Context was compacted | `messages_removed`, `auto_resumed`, `summary`; a background idle compaction also sets `idle: true` (was `proactive: true` before 2026-12-11) |
 | `iteration_limit` | Agent hit a turn safety stop | `content`, `reason`, `scope`, `max_iterations`, `tool_call_count`, `resumable`, optional repeated-tool fields |
-| `turn_resumed` | A `/resume` re-drive of a halted turn started | `tool_call_offset` |
+| `turn_resumed` | A `/continue` re-drive of a halted turn started | `tool_call_offset` |
 | `notification` | Explicit `notify` tool event or new in-app notification | `message`, `summary`, `in_app_only` |
 | `reaction_request` | The `react` tool asked the origin chat platform's bot to post an emoji reaction; the matching bot (by `platform`) performs it best-effort | `platform`, `channel_id`, `message_id`, `emoji` |
 | `task_completed` | Execution finished | `notify`, `content`, `summary`, `todo_id`, optional `handoff_id`, `caller_thread_id`, `caller_thread_name`; a trigger fire adds `trigger_id`, `trigger_name` and, when it failed, `status`: `error` with `error`, the message. A fire deferred on a busy thread publishes neither `task_started` nor `task_completed`: nothing ran |
@@ -5727,7 +5745,7 @@ worker), or `illegal` (returned the wrong outcome type; dropped). On
 `pre_tool_use` an `error`/`timeout`/`saturated` run also denied the tool call
 (the fail-closed policy). Observe-plane runs record `ok` on success, never
 `no_op` (their return values are ignored). A hook with no entries never fired.
-Also surfaced as `/hook history [id] [--limit N]` and `hook_info(action="log")`.
+Also surfaced as `/hooks history [id] [--limit N]` and `hook_info(action="log")`.
 
 ### Pending Approvals
 
@@ -5764,10 +5782,12 @@ the rarer stale shape: the record still exists but no waiter is parked on it
 (typically a crash orphan surviving a restart); stale records are cleaned up
 on the spot. Every resolution
 (including timeout and turn abort) publishes a `hook_approval_resolved` SSE
-event so all surfaces retract their prompt. The `/hook approvals`,
-`/hook approve <id> [note]`, and `/hook deny <id> [note]` slash commands are a
+event so all surfaces retract their prompt. The `/hooks approvals`,
+`/hooks approve <id> [note]`, and `/hooks deny <id> [note]` slash commands are a
 command-surface front for these endpoints (agent-denied: the agent can never
-approve its own held calls).
+approve its own held calls). The family was `/hook` before it took the plural;
+`/hook` remains an alias that reaches every subcommand, and the command ids
+keep the singular (`hook.approve`).
 
 ### Authoring Schema
 

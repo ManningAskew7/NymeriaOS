@@ -513,7 +513,7 @@ def refused_turn_tail(messages: list) -> Optional[Dict[str, Any]]:
     batch) and nothing else: no tool calls, no ToolMessages, no earlier AI
     output. Anything else in the exchange means the user already saw content
     or side effects already ran (mid-turn tool refusals, DONE-continue
-    re-drives, /resume re-drives on a tool tail), so the turn stays in place
+    re-drives, /continue re-drives on a tool tail), so the turn stays in place
     and the notice is the recovery surface (2026-07-24 review decision).
     """
     if not messages:

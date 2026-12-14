@@ -15,6 +15,6 @@ wrapper cannot express.
 - `tools.py`  -  `/tools` group (kept for the Discord-local `/tools search`)
 - `memory.py`  -  `/notepad` group (kept for `/notepad write`'s mode prefix)
 - `info.py`  -  `/thread`, `/export`, `/channel-context`, `/show-tools`, `/help`
-- `hooks.py`  -  `/hook` group
+- `hooks.py`  -  `/hooks` group
 - `fallback.py`  -  `/fallback` group (model-swap consent)
 - `binding.py`  -  `/bind`, `/unbind` (admin: connect this channel to an existing thread)

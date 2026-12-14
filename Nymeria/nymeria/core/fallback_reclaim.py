@@ -49,7 +49,7 @@ the fallback-consent plan's "Primary reclaim" section, pass note
   at the cap and discards a probe in flight. Route state is in-memory: a restart costs at most one extra probe
   per route.
 - The turn-start seam also evicts an EXPIRED hold (reason ``expired``), a
-  ``/resume`` re-drive included (its note rides the next prompted turn): the
+  ``/continue`` re-drive included (its note rides the next prompted turn): the
   idle-only eviction never saw one at a turn start, because the turn's own
   lock marks the thread busy, so an expired hold used to drive one more
   turn.
@@ -546,7 +546,7 @@ def settle_hold_at_turn_start(
     before). ``offers`` says whether THIS turn can show an offer
     (``fallback_approvals.reclaim_offer_renders``; False for the sync
     ``chat()`` turn): a hold whose action is an offer is neither probed nor
-    offered on a turn that cannot show it. ``resume`` (a ``/resume``
+    offered on a turn that cannot show it. ``resume`` (a ``/continue``
     re-drive) only evicts an expired hold: there is no prompt for a note,
     which then rides the next prompted turn. Never raises: any fault leaves
     the turn on its hold.

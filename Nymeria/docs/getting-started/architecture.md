@@ -99,7 +99,7 @@ The `nymeria/core/` directory contains modular components extracted for maintain
 | `agent_history.py` | Conversation-history projection for API/frontend clients, including checkpoint timestamp recovery, internal-message filtering, reasoning/tool-step rendering, and attachment metadata |
 | `agent_text_extract.py` | Leaf module of pure text/reasoning extraction primitives shared by `agent_history.py` and `agent_streaming.py`: the inline-thinking sanitizer (`InlineThinkingTextStripper`, `strip_inline_thinking_text`), reasoning-text extractors, content-part extraction, and the data-URL MIME helper |
 | `agent_streaming.py` | `GraphStreamProcessor` for converting LangGraph stream events into Nymeria SSE chunks, plus helpers for classifying streamed model chunks and deduplicating reasoning deltas |
-| `command_service.py` | Central slash-command registry, path metadata catalog, alias resolver, direct backend adapter, and markdown dispatcher used by REST, desktop/mobile command input, bots, and the `slash_command` agent tool |
+| `command_service.py` | Central slash-command registry, path metadata catalog, alias resolver, direct backend adapter, and markdown dispatcher used by REST, desktop/mobile command input, bots, and the `slash_command` agent tool. A family root's alias expands as a prefix (`/hook create` reaches `/hooks create`); listed aliases (`/new`, `/resume`, `/fork`, `/rename`) get menu rows of their own; the catalog (`core/registry_defaults.py`) also declares each command's disclosure tier and agent access |
 | `thread_config.py` | Per-thread config (custom instructions, disabled/enabled tools, LLM overrides, callable thread settings) |
 | `thread_metadata.py` | Server-authoritative thread metadata (titles, pins, platform). Replaces frontend-only localStorage titles. |
 | `thread_deletion.py` | Cascade deletion for a thread  -  removes checkpoints, TODOs, triggers bound to the thread, callable-thread bindings, notepad, and activity entries in one transaction so `DELETE /threads/{id}` doesn't leave orphans. |
@@ -430,7 +430,8 @@ Desktop fetch stream parses frames and updates the active chat thread
 | `tool_reload` | Tool registry was reloaded mid-turn | `tools`, `ttl`, `ttl_seconds`, `source`, `skill_name`, `reason` |
 | `response` | Final response chunks | `content` |
 | `context_attached` / `compacting` / `compacted` | Context-management progress | summary/progress fields |
-| `iteration_limit` | Turn safety stop | limit and repeated-tool metadata |
+| `iteration_limit` | Turn safety stop | limit and repeated-tool metadata; `resumable` marks a cap halt that `/continue` can re-drive |
+| `turn_resumed` | A `/continue` re-drive of a halted turn started | `tool_call_offset` |
 | `task_completed` | Execution finishes | `notify`, `content`, `summary` |
 
 **Subscriber Management:**

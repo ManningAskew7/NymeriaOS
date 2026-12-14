@@ -2,7 +2,7 @@
 
 Canned lifecycle-hook recipes that ship with Nymeria. Nothing here fires on
 its own: a template becomes a real hook only when a user installs it
-(`/hook install <id>`, `hook_config(action="install", ...)`, or
+(`/hooks install <id>`, `hook_config(action="install", ...)`, or
 `POST /hooks/templates/{id}/install`), which runs the ordinary hook-create
 path with the template's pre-filled fields. Installs are idempotent per
 (user, template, scope binding).

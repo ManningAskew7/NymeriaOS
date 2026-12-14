@@ -190,7 +190,7 @@ self-restart (`/restart`), Discord-local rendering (`/export`, `/help`,
 back a capability the group rule took (`/set-model`, `/show-settings`, below),
 and the families whose
 group name they must own for one of those reasons (`/tools`,
-`/notepad`, `/thread`, `/hook`, `/fallback`). The generator's
+`/notepad`, `/thread`, `/hooks`, `/fallback`). The generator's
 `HAND_WRITTEN_FAMILIES` and `EXCLUDED_COMMANDS` name each one and why.
 (The `/todos` family moved to the generated half in #143, when the
 registry adopted its whole grammar.)
@@ -240,6 +240,17 @@ gone with nothing to fall back on. What to type instead:
 | `/skills inspect` | `/skills show` |
 | `/skills off all` | `/skills disable all` |
 | `/tasks` | `/todos list` |
+
+### Renamed in December 2026
+
+The lifecycle-hook group took the plural every other agent CLI uses. The same
+hard cutover applies: Discord shows only the new group, so type `/hooks list`,
+`/hooks create`, and so on where you typed `/hook ...` before. (On every
+other surface `/hook` still works as an alias for the whole family.)
+
+| Retired name | Type this now |
+|--------------|---------------|
+| `/hook <subcommand>` | `/hooks <subcommand>` |
 
 `/help` lists the
 registered app commands only, derived from the live command tree plus the
@@ -434,18 +445,18 @@ Telegram, the GUIs, the agent).
 | `/skills enable <name>` | Activate a skill on this channel. |
 | `/skills disable <name>` | Deactivate a skill, or `all` to deactivate every active one (was `/skills off all`). |
 
-### Automation (`/hook`, `/triggers`, `/fallback`, `/scheduler`)
+### Automation (`/hooks`, `/triggers`, `/fallback`, `/scheduler`)
 
 | Command | Description |
 |---------|-------------|
-| `/hook list [scope] [enabled_only]` | List lifecycle hooks. |
-| `/hook create <name> <event> <action> ...` | Create a lifecycle hook (event, action, matcher, condition, scope). |
-| `/hook show <hook_id>` | Show one hook's configuration. |
-| `/hook edit <hook_id> ...` | Edit a hook's fields, condition, or rewrite. |
-| `/hook test <hook_id>` | Dry-run a hook and preview its output. |
-| `/hook enable <hook_id>` | Enable a hook. |
-| `/hook disable <hook_id>` | Disable a hook. |
-| `/hook delete <hook_id>` | Delete a hook permanently. |
+| `/hooks list [scope] [enabled_only]` | List lifecycle hooks. |
+| `/hooks create <name> <event> <action> ...` | Create a lifecycle hook (event, action, matcher, condition, scope). |
+| `/hooks show <hook_id>` | Show one hook's configuration. |
+| `/hooks edit <hook_id> ...` | Edit a hook's fields, condition, or rewrite. |
+| `/hooks test <hook_id>` | Dry-run a hook and preview its output. |
+| `/hooks enable <hook_id>` | Enable a hook. |
+| `/hooks disable <hook_id>` | Disable a hook. |
+| `/hooks delete <hook_id>` | Delete a hook permanently. |
 | `/triggers list` | List trigger sources and their state. |
 | `/triggers enable <trigger_id>` | Enable a trigger. |
 | `/triggers disable <trigger_id>` | Disable a trigger. |
@@ -626,7 +637,7 @@ waits on the target turn after the acknowledgement, while the bot keeps
 listening to it in the background for the prompts only its sender can answer
 (a credential request, a hook's approval of a tool call, a model-fallback
 consent) and posts those to the DM; this listening is best effort (a dropped
-connection ends it, the prompts stay answerable through `/auth`, `/hook` and
+connection ends it, the prompts stay answerable through `/auth`, `/hooks` and
 `/fallback`) and stops with the bot. In a router DM a mention that resolves to
 nothing is refused by the backend (`mention_required`) instead of running on
 the DM's own thread; an ambiguous one lists the candidates as `Label (id)`.
@@ -703,7 +714,7 @@ The name is the sender's server nickname (falling back to their username), the s
 - The context block helps Nymeria follow the ongoing conversation even when invoked via `/ask` rather than a direct @mention.
 - The `[Message from ...]` label matters most on shared-account deployments (`DISCORD_DEFAULT_ACCOUNT`), where every sender in the server resolves to one Nymeria account, so the message text is the only thing that distinguishes one asker from another. An `/ask` is a slash-command interaction rather than a channel message, so it never appears in the context block either: without the label, Nymeria has no way at all to tell who asked.
 - **Direct messages are not labelled.** A DM is a 1:1 conversation and the account already identifies the sender. A DM message leading with `@thread` also gets no context block: the backend reads the mention only as the first token, so the block would demote it to prose (see "DMs route to threads").
-- **A message beginning with `/` is forwarded verbatim**, with neither the context block nor the label, and the bot's own @mention is stripped first so it cannot get in the way. Nymeria recognizes a chat-executed backend command (`/compact`, `/resume`, `/quick`, `/done`, `/skill`, `/kit`, `/orchestrate`) only when the command is the message's first token, so anything prepended to it would silently demote the command to ordinary prose. The check is a leading slash rather than that exact list, so a message that merely starts with a slash (a file path, a subreddit) is also forwarded bare.
+- **A message beginning with `/` is forwarded verbatim**, with neither the context block nor the label, and the bot's own @mention is stripped first so it cannot get in the way. Nymeria recognizes a chat-executed backend command (`/compact`, `/continue`, `/quick`, `/done`, `/skill`, `/kit`, `/orchestrate`) only when the command is the message's first token, so anything prepended to it would silently demote the command to ordinary prose. The check is a leading slash rather than that exact list, so a message that merely starts with a slash (a file path, a subreddit) is also forwarded bare.
 
 ## Model-Swap Consent (LLM Fallback)
 

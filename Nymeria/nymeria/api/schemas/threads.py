@@ -20,7 +20,7 @@ class ThreadTurnStatus(BaseModel):
     last_seq: int
     truncated: bool
     # Graph message id of the turn's initiating user message (None for
-    # message-less turns, e.g. /resume). Live-attach viewers use it to anchor
+    # message-less turns, e.g. /continue). Live-attach viewers use it to anchor
     # hydrated history to the turn start (history exposes it as message_id).
     # Advisory, not guaranteed to resolve: a turn whose input was rejected
     # before graph entry (e.g. incompatible image attachment) errors without

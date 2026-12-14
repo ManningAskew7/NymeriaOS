@@ -150,6 +150,19 @@ SCOPE_OPTION_EXCEPTIONS: dict[str, str] = {
 AGENT_BLOCKED_UNREGISTERED: frozenset[str] = frozenset({"ask", "start"})
 
 
+# Spellings whose MEANING changed (not merely an alias that moved): sending
+# one BARE gets this line appended to the result, so the old habit is
+# answered with what replaced it and never with a silently different action.
+# Key = the typed root token, underscore-normalized. Keep a row until the
+# old meaning has plausibly left muscle memory, then delete it.
+RENAMED_SPELLINGS: dict[str, str] = {
+    "resume": (
+        "`/resume` opens another thread now. To continue a turn that stopped "
+        "at its iteration limit, send `/continue`."
+    ),
+}
+
+
 def validate_command_naming(
     commands: Mapping[str, Any],
     agent_blocked: frozenset[str] | set[str],

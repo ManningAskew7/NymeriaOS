@@ -490,7 +490,7 @@ def format_hook_approval_message(event: Dict[str, Any]) -> str:
     Used for the ``hook_approval`` autonomous event (a ``require_approval``
     hook holding a tool call). Surfaces with native buttons (Telegram inline
     keyboard, Discord view) render their own message and skip this; everything
-    else falls back to this text plus the ``/hook approve|deny`` commands.
+    else falls back to this text plus the ``/hooks approve|deny`` commands.
     """
     tool_name = str(event.get("tool_name") or "a tool")
     record_id = str(event.get("record_id") or "")
@@ -506,7 +506,7 @@ def format_hook_approval_message(event: Dict[str, Any]) -> str:
     window = _approval_window_seconds(event)
     deadline = f" within {window} seconds" if window else ""
     lines.append(
-        f"Reply /hook approve {record_id} or /hook deny {record_id}"
+        f"Reply /hooks approve {record_id} or /hooks deny {record_id}"
         f"{deadline}. No answer means the call is denied."
     )
     return "\n\n".join(lines)

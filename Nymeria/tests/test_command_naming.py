@@ -280,19 +280,29 @@ def test_leading_single_token_aliases_snapshot() -> None:
         "account.tokens.revoke": "account_tokens_revoke",
         "activity.list": "activity_list",
         "activity.notifications": "activity_notifications",
+        # Singular family-root aliases (December 2026); roots, so no menu
+        # name moves.
+        "artifacts": "artifact",
         "artifacts.list": "artifacts_recent",
         "auth.deny": "auth_deny",
         "auth.list": "auth_list",
         "auth.set": "auth_set",
         "auth.show": "auth_show",
         "auth.test": "auth_test",
+        # Industry-habit root aliases (December 2026, `quick` too); roots,
+        # so no menu name moves.
+        "compact": "compress",
         "doctor.auth": "doctor_auth",
         "doctor.model": "doctor_model",
         "env.get": "env_get",
         "env.set": "env_set",
         "env.show": "env_show",
         "help": "h",
-        "hook": "hooks",
+        # December 2026: the family's displayed path became `hooks`, so the
+        # old root spelling is now its alias. A ROOT is named by its path in
+        # the Telegram menu (`_telegram_command_name`), so this row moving is
+        # not a menu rename; the subcommand rows below are, and they held.
+        "hook": "hook",
         "hook.approvals": "hook_approvals",
         "hook.approve": "hook_approve",
         "hook.create": "hook_create",
@@ -326,6 +336,7 @@ def test_leading_single_token_aliases_snapshot() -> None:
         "orchestrate.clear": "orchestrate_clear",
         "orchestrate.status": "orchestrate_status",
         "provider.cliproxy": "provider_cliproxy",
+        "quick": "btw",
         "provider.list": "provider_list",
         "provider.reasoning_passback": "provider_reasoning_passback",
         "provider.set": "provider_set",
@@ -366,6 +377,7 @@ def test_leading_single_token_aliases_snapshot() -> None:
         "thread.show": "thread_info",
         "thread.switch": "thread_switch",
         "todos": "todo",
+        "tools": "tool",
         "todos.add": "todos_add",
         "todos.complete": "todos_complete",
         "todos.delete": "todos_delete",
@@ -376,6 +388,7 @@ def test_leading_single_token_aliases_snapshot() -> None:
         "tools.disable": "tools_disable",
         "tools.enable": "tools_enable",
         "tools.list": "tools_list",
+        "triggers": "trigger",
         "triggers.delete": "triggers_delete",
         "triggers.disable": "triggers_disable",
         "triggers.enable": "triggers_enable",

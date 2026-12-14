@@ -402,7 +402,16 @@ def test_commands_users_see_today_are_still_registered() -> None:
         "export",
         "fallback approve",
         "help",
-        "hook create",
+        # The lifecycle-hook group took the plural in December 2026; every
+        # leaf the hand cog owns must survive under the new group name.
+        "hooks create",
+        "hooks delete",
+        "hooks disable",
+        "hooks edit",
+        "hooks enable",
+        "hooks list",
+        "hooks show",
+        "hooks test",
         "mcp delete",
         "memory delete",
         "memory list",
@@ -440,6 +449,10 @@ def test_the_renamed_discord_names_are_gone_deliberately() -> None:
     The tools family is absent from this list on purpose: its Discord group
     is hand-written (`discord_cogs/tools.py`), so `/tools core` and friends
     survive as relay literals until the hand-cog wave retargets them.
+
+    The ``hook ...`` names are the second, later cutover: the family's
+    displayed path became ``/hooks`` (December 2026) and the hand cog renamed
+    its group with it, so the singular group must not linger beside it.
     """
     registered = _registered_discord_names(invokable_only=True)
     for name in (
@@ -449,6 +462,14 @@ def test_the_renamed_discord_names_are_gone_deliberately() -> None:
         "config get",
         "config set",
         "config show",
+        "hook create",
+        "hook delete",
+        "hook disable",
+        "hook edit",
+        "hook enable",
+        "hook list",
+        "hook show",
+        "hook test",
         "mcp remove",
         "memory forget",
         "model",  # capability loss: the bare model SWITCH
@@ -459,7 +480,7 @@ def test_the_renamed_discord_names_are_gone_deliberately() -> None:
         "tasks",
     ):
         assert name not in registered, (
-            f"/{name} is back on Discord; the #131 cutover retired it."
+            f"/{name} is back on Discord; a deliberate cutover retired it."
         )
 
 

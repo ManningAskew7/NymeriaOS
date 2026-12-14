@@ -233,7 +233,7 @@ def is_backend_command(text: str) -> bool:
     """Does this message lead with a slash, so nothing may precede it?
 
     The chat route intercepts a set of commands by FIRST TOKEN
-    (``api/routers/chat.py``: /compact, /resume, /quick, /done, /skill,
+    (``api/routers/chat.py``: /compact, /continue, /quick, /done, /skill,
     /kit, /orchestrate), so anything prepended hides the token mid-string
     and the command is silently demoted to prose. The check is a LEADING
     SLASH rather than that exact set, deliberately: the set lives in the

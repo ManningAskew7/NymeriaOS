@@ -334,7 +334,7 @@ def turn_safety_content(
     if resumable:
         # Plain-text clients (CLI, bots) get the affordance through this
         # hint with zero client work; GUIs render a Resume button instead.
-        content += " Send /resume to continue where I left off."
+        content += " Send /continue to pick up where I left off."
     else:
         content += " You can ask me to continue where I left off."
     return content

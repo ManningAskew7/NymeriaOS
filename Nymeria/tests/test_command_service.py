@@ -4466,7 +4466,17 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
     assert by_name["thread"].aliases == (("threads",), ("t",))
     assert by_name["thread list"].agent_allowed is True
     assert by_name["thread switch"].agent_allowed is False
-    assert by_name["thread switch"].aliases == (("thread_switch",), ("thread", "s"))
+    # `switch` and the listed `resume` (the agentic-CLI "open a previous
+    # session") come AFTER `thread_switch`, so the chat-bot menu name holds.
+    assert by_name["thread switch"].aliases == (
+        ("thread_switch",),
+        ("thread", "s"),
+        ("switch",),
+        ("resume",),
+    )
+    assert [path for path, _ in by_name["thread switch"].listed_aliases] == [
+        ("resume",)
+    ]
     assert by_name["thread delete"].danger_level == "dangerous"
     assert by_name["thread delete"].mutates_state is True
     assert by_name["thread delete"].aliases == (
@@ -4514,13 +4524,28 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
 
     # Lifecycle-hook commands: mutating subcommands are agent-gated (the agent
     # authors via the hook_config tool) and hidden from chat surfaces, while the
-    # bare `/hook` read command stays available everywhere.
-    assert by_name["hook"].agent_allowed is True
-    assert by_name["hook"].aliases == (("hooks",),)
-    hook_create = by_name["hook create"]
+    # bare `/hooks` read command stays available everywhere. The displayed
+    # path took the plural; the ids keep the singular (stored aliases and
+    # hook matchers name the id) and the old root spelling is the alias.
+    assert "hook" not in by_name
+    assert by_name["hooks"].id == "hook"
+    assert by_name["hooks"].agent_allowed is True
+    assert by_name["hooks"].aliases == (("hook",),)
+    hook_create = by_name["hooks create"]
+    assert hook_create.id == "hook.create"
     assert (hook_create.agent_allowed, hook_create.mutates_state) == (False, True)
     assert "telegram" not in hook_create.surfaces
-    assert by_name["hook delete"].danger_level == "dangerous"
+    assert by_name["hooks delete"].danger_level == "dangerous"
+    assert by_name["hooks history"].aliases == (
+        ("hook_log",),
+        ("hook_history",),
+        ("hooks", "log"),
+    )
+
+    # The iteration-limit re-drive is /continue; /resume is thread switch's.
+    assert "resume" not in by_name
+    assert by_name["continue"].execution_kind == "chat_stream"
+    assert by_name["continue"].agent_allowed is False
 
     # Fallback family: every verb is a registered path, so longest-prefix
     # parsing dispatches "/fallback <sub>" straight to the _cmd_fallback_<sub>
@@ -6395,6 +6420,21 @@ def test_thread_switch_resolves_ref_and_returns_switch_state_hint() -> None:
     }
 
 
+@pytest.mark.parametrize("surface", ["telegram", "discord", "slack", "whatsapp", "teams"])
+@pytest.mark.parametrize("typed", ["/thread switch next", "/resume next", "/thread_switch next"])
+def test_thread_switch_does_not_claim_a_switch_a_chat_app_cannot_make(
+    surface: str, typed: str
+) -> None:
+    """The switch is a hint the CLIENT applies. A chat app conversation is
+    bound to its thread, so "Switched to ..." there described nothing."""
+    result = run(CommandService().execute(_ctx(surface), typed, api=FakeCommandApi()))
+
+    assert result.success is False
+    assert "stays on the thread it is bound to" in result.markdown
+    assert "Switched" not in result.markdown
+    assert not (result.data or {}).get("state")
+
+
 def test_thread_switch_missing_and_ambiguous_refs() -> None:
     service = CommandService()
     api = FakeCommandApi()
@@ -6482,7 +6522,14 @@ def test_thread_delete_guards_active_thread_and_accepts_yes_flag() -> None:
     service = CommandService()
     api = FakeCommandApi()
 
-    active = run(service.execute(_cli_ctx(), "/thread delete thread-1", api=api))
+    # A form-capable client is asked first (tests/test_command_bare_contract.py
+    # owns that step); `--yes` is the confirmed send, and the handler's own
+    # guard still refuses the thread the caller is sitting in.
+    asked = run(service.execute(_cli_ctx(), "/thread delete thread-1", api=api))
+    assert asked.data["form"]["submit"]["command"] == "thread delete thread-1 --yes"
+    assert not any(name == "delete_thread" for name, *_ in api.calls)
+
+    active = run(service.execute(_cli_ctx(), "/thread delete thread-1 --yes", api=api))
     assert active.success is False
     assert "active thread" in active.markdown
     assert not any(name == "delete_thread" for name, *_ in api.calls)
@@ -8463,7 +8510,7 @@ def test_flipped_family_roots_declare_no_arguments() -> None:
     """
     service = CommandService()
     flipped = (
-        "account", "activity", "doctor", "hook", "mcp",
+        "account", "activity", "doctor", "hooks", "mcp",
         "settings", "skills", "triggers", "background",
         # The overview roots backlog #131 minted take the same strict shape.
         "env", "memory", "notepad", "todos", "tools",
@@ -8473,6 +8520,11 @@ def test_flipped_family_roots_declare_no_arguments() -> None:
         assert info is not None, name
         assert info.params == [], (name, info.params)
         assert info.usage == f"/{name}", name
+    # The hook family displays as /hooks now; the old root spelling still
+    # finds the same strict root, and it speaks the new spelling.
+    old_root = service.find_command("hook")
+    assert old_root is not None
+    assert (old_root.id, old_root.usage) == ("hook", "/hooks")
 
     # End to end: a near-miss verb on a flipped root gets the nearest match
     # plus the full valid list, which is the whole point of the flip.
