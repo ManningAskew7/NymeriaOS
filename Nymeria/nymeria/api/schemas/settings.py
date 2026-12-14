@@ -209,8 +209,10 @@ class ServerSettingsResponse(BaseModel):
     tool_timeout: int = 300
     callable_wait_max_seconds: int = 600
     tool_timing_in_results: bool = False
-    memory_char_limit: int = 8000
-    memory_max_entries: int = 100
+    global_memory_char_limit: int = 22_000
+    thread_memory_char_limit: int = 42_000
+    team_memory_char_limit: int = 32_000
+    memory_max_entries: int = 1000
     memory_value_max_chars: int = 1000
     agent_max_iterations: int = 500
     user_timezone: str = "UTC"
@@ -257,6 +259,11 @@ class ServerSettingsResponse(BaseModel):
 # The three ``compact_proactive_*`` keys were renamed ``idle_compact_*`` on
 # 2026-12-11. They are dropped here, NOT aliased: an older client's value is
 # never applied to the renamed setting, its save just keeps working.
+#
+# ``memory_char_limit`` was one budget for global memory, notepads and team
+# memory until 2026-12-14, when it split into ``global_``/``thread_``/
+# ``team_memory_char_limit``. Dropped on the same terms: an older client's
+# single number is not applied to any of the three.
 RETIRED_SETTING_KEYS = frozenset(
     {
         "llm_fast_model",
@@ -264,8 +271,19 @@ RETIRED_SETTING_KEYS = frozenset(
         "compact_proactive_enabled",
         "compact_proactive_idle_seconds",
         "compact_proactive_min_pct",
+        "memory_char_limit",
     }
 )
+
+# What to set instead, for a retired key someone TYPES (`/settings set`,
+# `/env set`): a client's dropped key needs no advice, a person's does.
+RETIRED_SETTING_SUCCESSORS: dict[str, tuple[str, ...]] = {
+    "memory_char_limit": (
+        "global_memory_char_limit",
+        "thread_memory_char_limit",
+        "team_memory_char_limit",
+    ),
+}
 
 
 class ServerSettingsUpdate(BaseModel):
@@ -941,7 +959,9 @@ class ServerSettingsUpdate(BaseModel):
         default=None, ge=1, le=3600
     )
     tool_timing_in_results: Optional[bool] = None
-    memory_char_limit: Optional[int] = Field(default=None, ge=1, le=2_000_000)
+    global_memory_char_limit: Optional[int] = Field(default=None, ge=1, le=2_000_000)
+    thread_memory_char_limit: Optional[int] = Field(default=None, ge=1, le=2_000_000)
+    team_memory_char_limit: Optional[int] = Field(default=None, ge=1, le=2_000_000)
     memory_max_entries: Optional[int] = Field(default=None, ge=1, le=10_000)
     memory_value_max_chars: Optional[int] = Field(default=None, ge=50, le=100_000)
     agent_max_iterations: Optional[int] = Field(default=None, ge=10, le=10_000)

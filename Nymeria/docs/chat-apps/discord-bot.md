@@ -421,7 +421,7 @@ Telegram, the GUIs, the agent).
 | `/memory save <key> <value>` | Save a persistent memory (survives across conversations). |
 | `/memory delete <key>` | Remove a saved memory (was `/memory forget`). |
 | `/memory search <query>` | Search memories by keyword (matches key and value). |
-| `/memory limit [value] [scope]` | Show or set the memory character and entry limits. |
+| `/memory limit [value] [scope]` | Show the global, thread and team memory character limits, or set the global or this thread's limit. |
 
 ### Skills (`/skills`)
 

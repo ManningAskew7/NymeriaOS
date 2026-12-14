@@ -16,7 +16,7 @@ NUDGE = f"; nearly full: consolidate older notes, or raise this thread's limit w
 
 @pytest.fixture
 def notepad(monkeypatch, tmp_path):
-    settings = SimpleNamespace(data_dir=tmp_path, memory_char_limit=100)
+    settings = SimpleNamespace(data_dir=tmp_path, thread_memory_char_limit=100)
     monkeypatch.setattr("nymeria.config.get_settings", lambda: settings)
     monkeypatch.setattr(memory_tools, "_profile_manager", None)
     monkeypatch.setattr(thread_notes, "_notes_dir", None)
@@ -70,7 +70,7 @@ def test_the_cap_error_names_the_thread_limit_as_the_other_remedy(notepad):
 
 def test_a_notepad_left_over_a_lowered_cap_says_so_not_nearly_full(notepad):
     _add("a" * 90)
-    notepad.memory_char_limit = 50  # the cap is lowered under the notes
+    notepad.thread_memory_char_limit = 50  # the cap is lowered under the notes
     assert _edit("", "a" * 60) == (
         # 61: a rewrite stores a trailing newline, and the count is the stored size.
         "[Saved]: Notepad rewritten (61 / 50 chars; over the cap, so only edits that "
@@ -108,7 +108,7 @@ def test_a_dream_writing_its_parents_notepad_is_not_offered_a_raise_it_cannot_ma
 
 
 def test_global_memory_errors_do_not_offer_the_thread_remedy(notepad):
-    notepad.memory_char_limit = 20
+    notepad.global_memory_char_limit = 20
     config = _config()
     memory_tools.memory_add.func(scope="global", key="a", content="1234567890", config=config)
     result = memory_tools.memory_add.func(scope="global", key="b", content="1234567890", config=config)
@@ -262,10 +262,10 @@ def test_the_tool_descriptions_state_the_cap_and_the_remedy(tool):
 
 
 def test_the_add_description_prices_the_remedy_and_names_the_real_default():
-    from nymeria.core.memory_limits import DEFAULT_MEMORY_CHAR_LIMIT
+    from nymeria.core.memory_limits import DEFAULT_THREAD_MEMORY_CHAR_LIMIT
 
     # Raising the cap is not free: the whole notepad re-seeds after every compaction.
     description = " ".join(memory_tools.memory_add.description.split())
     assert "Raise it modestly" in description and "reloaded after every compaction" in description
     # The schema text states the default as a literal: pin it to the constant.
-    assert f"({DEFAULT_MEMORY_CHAR_LIMIT} unless configured)" in description
+    assert f"({DEFAULT_THREAD_MEMORY_CHAR_LIMIT} unless configured)" in description

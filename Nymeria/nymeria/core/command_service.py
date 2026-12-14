@@ -7009,7 +7009,12 @@ class _CommandExecutor(
                 f"  compact threshold: {settings.get('compact_threshold_tokens', '?')} tokens"
             )
         lines.append(f"  keep messages: {settings.get('compact_keep_messages', '?')}")
-        lines.append(f"  memory char limit: {settings.get('memory_char_limit', '?')}")
+        lines.append(
+            "  memory char limits: "
+            f"global {settings.get('global_memory_char_limit', '?')}, "
+            f"thread {settings.get('thread_memory_char_limit', '?')}, "
+            f"team {settings.get('team_memory_char_limit', '?')}"
+        )
         lines.append(f"  memory max entries: {settings.get('memory_max_entries', '?')}")
 
         lines.append("")
@@ -7328,6 +7333,14 @@ class _CommandExecutor(
                 return command_error(
                     f"{key} was not applied: this setting does not support "
                     "clearing. Set a real value instead."
+                )
+            from ..api.schemas.settings import RETIRED_SETTING_SUCCESSORS
+
+            successors = RETIRED_SETTING_SUCCESSORS.get(key)
+            if successors:
+                return command_error(
+                    f"{key} was not applied: it was replaced by "
+                    f"{', '.join(successors)}. Set the one you mean."
                 )
             return command_error(f"{key} was not applied.")
         self._alert_applied_agent_settings(result, {key: parsed}, {key: old_value})
@@ -7945,6 +7958,7 @@ class _CommandExecutor(
         from .memory_limits import (
             MAX_MEMORY_CHAR_LIMIT,
             get_global_memory_char_limit,
+            get_team_memory_char_limit,
             profile_memory_text_from_records,
         )
 
@@ -7991,11 +8005,14 @@ class _CommandExecutor(
                     logger.debug("/memory limit: thread line unavailable", exc_info=True)
                 else:
                     override = (thread_cfg or {}).get("memory_char_limit")
-                    source = f"override {override}" if override is not None else "inherits global"
+                    source = f"override {override}" if override is not None else "thread default"
                     lines.append(
                         f"  thread: {notepad.get('char_count', 0)} / "
                         f"{notepad.get('char_limit', '?')} chars ({source})"
                     )
+            # Team memory is budgeted per team, and a thread may have no team,
+            # so this line states the budget instead of one team's usage.
+            lines.append(f"  team: {get_team_memory_char_limit(settings)} chars per team")
             return "\n".join(lines)
 
         if scope == "global":
@@ -8008,7 +8025,7 @@ class _CommandExecutor(
                 return command_error(f"Limit must be an integer from 1 to {MAX_MEMORY_CHAR_LIMIT}.")
             result = await self.api.update_settings(
                 user_id=self.user_id,
-                memory_char_limit=limit,
+                global_memory_char_limit=limit,
             )
             msg = f"Global memory character limit set to {limit}."
             if result.get("restart_required"):
@@ -8023,7 +8040,7 @@ class _CommandExecutor(
         if value is None:
             return self._usage_error(
                 "memory limit",
-                hint="`thread` takes a character count, or `inherit` to follow the global limit.",
+                hint="`thread` takes a character count, or `inherit` to follow the thread default.",
             )
         # `global` was a third synonym for `inherit` here until wave B; it
         # names the SCOPE now, so it can no longer name a value.
@@ -8033,7 +8050,9 @@ class _CommandExecutor(
                 clear_memory_char_limit=True,
                 user_id=self.user_id,
             )
-            return command_success("This thread now inherits the global memory character limit.")
+            return command_success(
+                "This thread now follows the default thread memory character limit."
+            )
         limit = parse_limit(value)
         if limit is None:
             return command_error(f"Limit must be an integer from 1 to {MAX_MEMORY_CHAR_LIMIT}.")

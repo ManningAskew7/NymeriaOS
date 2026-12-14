@@ -383,8 +383,8 @@ class ThreadConfig(BaseModel):
     # the deployment's must authenticate from its owner's vault record
     # (tools/twitch.py refuses the env credentials there).
     twitch_channel: Optional[str] = Field(default=None, max_length=64)
-    # Optional per-thread notepad character limit. None inherits the global
-    # MEMORY_CHAR_LIMIT setting.
+    # Optional per-thread notepad character limit. None inherits the
+    # THREAD_MEMORY_CHAR_LIMIT setting.
     memory_char_limit: Optional[int] = Field(default=None, ge=1, le=2_000_000)
     # Optional per-thread image window: the max number of images kept visible in
     # context (newest-N sliding window across generated + user-attached images).

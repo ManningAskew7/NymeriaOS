@@ -1489,7 +1489,9 @@ export interface ServerSettings {
   sliding_window_cycles: number;
   tool_output_max_chars: number;
   tool_timeout: number;
-  memory_char_limit: number;
+  global_memory_char_limit: number;
+  thread_memory_char_limit: number;
+  team_memory_char_limit: number;
   memory_max_entries: number;
   memory_value_max_chars: number;
   user_timezone: string;
@@ -1675,7 +1677,9 @@ export interface ServerSettingsUpdate {
   llm_fallback_switch_mode?: 'auto' | 'ask';
   llm_fallback_prompt_timeout_seconds?: number;
   llm_refusal_swap_mode?: 'off' | 'ask' | 'auto';
-  memory_char_limit?: number;
+  global_memory_char_limit?: number;
+  thread_memory_char_limit?: number;
+  team_memory_char_limit?: number;
   // Provider/capability credentials are write-only through PATCH /settings.
   anthropic_api_key?: string | null;
   anthropic_direct_api_key?: string | null;

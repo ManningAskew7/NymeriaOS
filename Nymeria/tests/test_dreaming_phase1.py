@@ -224,7 +224,7 @@ def test_dream_shadow_memory_tools_target_parent(
     """Thread-scoped memory calls from a dream shadow write the parent notepad."""
     settings = SimpleNamespace(
         data_dir=tmp_path,
-        memory_char_limit=8000,
+        thread_memory_char_limit=8000,
         activity_retention_hours=24,
         user_timezone="UTC",
     )
@@ -266,7 +266,7 @@ def test_dream_shadow_todo_tools_target_parent(
     """TODO tools called from a dream shadow create/list items on the parent."""
     settings = SimpleNamespace(
         data_dir=tmp_path,
-        memory_char_limit=8000,
+        thread_memory_char_limit=8000,
         activity_retention_hours=24,
         user_timezone="UTC",
     )

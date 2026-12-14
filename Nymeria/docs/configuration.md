@@ -825,8 +825,10 @@ or tool explicitly requires them.
 | `MAUTIC_PASSWORD` | - | Mautic basic-auth password fallback |
 | `MAUTIC_USERNAME` | - | Mautic basic-auth username fallback |
 | `MCP_REGISTRY_URL` | `https://registry.modelcontextprotocol.io` | Official MCP registry base URL used by `search_mcp` and `install_mcp_server` |
-| `MEMORY_CHAR_LIMIT` | `8000` | Default aggregate character budget for global profile memories and per-thread notepads; also the per-team budget for shared team memory. Threads can override their notepad limit in thread settings |
-| `MEMORY_MAX_ENTRIES` | `100` | Max number of global key-value memories per user (1-10,000), and of shared team memories per team. Upserts of existing keys always pass; only new keys are blocked at the cap |
+| `GLOBAL_MEMORY_CHAR_LIMIT` | `22000` | Aggregate character budget for one user's global profile memories. Global memory is loaded into every thread, so it is the tightest of the three budgets. Replaces `MEMORY_CHAR_LIMIT`, which set all three until 2026-12-14 and is now ignored |
+| `THREAD_MEMORY_CHAR_LIMIT` | `42000` | Default character budget for a thread's notepad. A thread can override its own in thread settings or with `/memory limit <chars> thread` |
+| `TEAM_MEMORY_CHAR_LIMIT` | `32000` | Aggregate character budget for one team's shared memories, applied per team |
+| `MEMORY_MAX_ENTRIES` | `1000` | Max number of global key-value memories per user (1-10,000), and of shared team memories per team. Upserts of existing keys always pass; only new keys are blocked at the cap |
 | `MEMORY_VALUE_MAX_CHARS` | `1000` | Max characters stored per global or team memory value (50-100,000); longer values are truncated |
 | `MICROSOFT_GRAPH_ACCESS_TOKEN` | - | Microsoft Graph OAuth access token fallback for native productivity tools |
 | `MICROSOFT_GRAPH_BASE_URL` | `https://graph.microsoft.com/v1.0` | Microsoft Graph API base URL |
@@ -2005,8 +2007,10 @@ ANTHROPIC_API_KEY=sk-ant-...
 # LLM_REASONING_EFFORT=medium  # off|low|medium|high|xhigh|max (clamped per model)
 # LLM_THINKING_DISPLAY=summarized  # summarized|updates (updates: supported Claude models only)
 # LLM_USE_MODEL_DEFAULTS=false # Let provider use model-specific optimal defaults
-# MEMORY_CHAR_LIMIT=8000       # Global/default persisted memory character budget
-# MEMORY_MAX_ENTRIES=100       # Max global key-value memories per user
+# GLOBAL_MEMORY_CHAR_LIMIT=22000  # Character budget for a user's global memories
+# THREAD_MEMORY_CHAR_LIMIT=42000  # Default character budget for a thread's notepad
+# TEAM_MEMORY_CHAR_LIMIT=32000    # Character budget for one team's shared memories
+# MEMORY_MAX_ENTRIES=1000      # Max global key-value memories per user
 # MEMORY_VALUE_MAX_CHARS=1000  # Max characters per global memory value
 # AGENT_MAX_ITERATIONS=500     # Agent loop safety backstop per turn
 

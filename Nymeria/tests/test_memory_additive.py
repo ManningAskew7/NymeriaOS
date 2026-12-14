@@ -16,7 +16,9 @@ from nymeria.tools import thread_notes
 
 
 def _patch_memory_settings(monkeypatch, tmp_path, *, limit: int = 8000) -> SimpleNamespace:
-    settings = SimpleNamespace(data_dir=tmp_path, memory_char_limit=limit)
+    settings = SimpleNamespace(
+        data_dir=tmp_path, global_memory_char_limit=limit, thread_memory_char_limit=limit
+    )
     monkeypatch.setattr("nymeria.config.get_settings", lambda: settings)
     monkeypatch.setattr(memory_tools, "_profile_manager", None)
     monkeypatch.setattr(thread_notes, "_notes_dir", None)
@@ -138,7 +140,7 @@ def test_memory_edit_thread_empty_find_shrinking_rewrite_allowed_over_limit(monk
     config = _config()
 
     memory_tools.memory_add.func(scope="thread", content="x" * 50, config=config)
-    settings.memory_char_limit = 8  # now the existing notepad is already over limit
+    settings.thread_memory_char_limit = 8  # now the existing notepad is already over limit
     result = memory_tools.memory_edit.func(scope="thread", find="", replace="y" * 20, config=config)
 
     assert result.startswith("[Saved]: Notepad rewritten")

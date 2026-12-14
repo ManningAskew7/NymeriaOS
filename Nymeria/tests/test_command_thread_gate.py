@@ -222,7 +222,7 @@ def notes(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "nymeria.config.get_settings",
-        lambda: SimpleNamespace(data_dir=tmp_path, memory_char_limit=100),
+        lambda: SimpleNamespace(data_dir=tmp_path, thread_memory_char_limit=100),
     )
     monkeypatch.setattr(thread_notes, "_notes_dir", None)
     thread_notes.write_notepad("discord_111_222", "channel notes", mode="replace")

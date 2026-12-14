@@ -6,12 +6,20 @@ import pytest
 
 from nymeria.core.accounts import AccountsRepo
 from nymeria.core.memory_limits import (
+    DEFAULT_GLOBAL_MEMORY_CHAR_LIMIT,
     DEFAULT_MEMORY_MAX_ENTRIES,
     DEFAULT_MEMORY_VALUE_MAX_CHARS,
+    DEFAULT_TEAM_MEMORY_CHAR_LIMIT,
+    DEFAULT_THREAD_MEMORY_CHAR_LIMIT,
+    MAX_MEMORY_CHAR_LIMIT,
     MAX_MEMORY_MAX_ENTRIES,
     MAX_MEMORY_VALUE_MAX_CHARS,
+    get_effective_thread_memory_char_limit,
+    get_global_memory_char_limit,
     get_memory_max_entries,
     get_memory_value_max_chars,
+    get_team_memory_char_limit,
+    get_thread_memory_char_limit,
     memory_entries_full_error,
     validate_profile_memory_write,
 )
@@ -20,8 +28,9 @@ from nymeria.tools import memory as memory_tools
 from nymeria.tools import thread_notes
 
 
-def _patch_memory_settings(monkeypatch, tmp_path, *, limit: int) -> SimpleNamespace:
-    settings = SimpleNamespace(data_dir=tmp_path, memory_char_limit=limit)
+def _patch_memory_settings(monkeypatch, tmp_path, **limits: int) -> SimpleNamespace:
+    """Settings carrying only the named budgets; an unnamed one is its default."""
+    settings = SimpleNamespace(data_dir=tmp_path, **limits)
     monkeypatch.setattr("nymeria.config.get_settings", lambda: settings)
     monkeypatch.setattr(memory_tools, "_profile_manager", None)
     monkeypatch.setattr(thread_notes, "_notes_dir", None)
@@ -33,7 +42,7 @@ def _tool_config(*, user_id: str = "user", thread_id: str = "thread") -> dict:
 
 
 def test_memory_add_global_blocks_growth_over_limit(monkeypatch, tmp_path):
-    _patch_memory_settings(monkeypatch, tmp_path, limit=20)
+    _patch_memory_settings(monkeypatch, tmp_path, global_memory_char_limit=20)
 
     first = memory_tools.memory_add.func(
         scope="global",
@@ -56,12 +65,12 @@ def test_memory_add_global_blocks_growth_over_limit(monkeypatch, tmp_path):
 
 
 def test_memory_edit_global_allows_reducing_existing_over_limit(monkeypatch, tmp_path):
-    settings = _patch_memory_settings(monkeypatch, tmp_path, limit=100)
+    settings = _patch_memory_settings(monkeypatch, tmp_path, global_memory_char_limit=100)
     config = _tool_config()
     memory_tools.memory_add.func(scope="global", key="a", content="1234567890", config=config)
     memory_tools.memory_add.func(scope="global", key="b", content="1234567890", config=config)
 
-    settings.memory_char_limit = 10
+    settings.global_memory_char_limit = 10
     result = memory_tools.memory_edit.func(
         scope="global",
         key="a",
@@ -76,7 +85,7 @@ def test_memory_edit_global_allows_reducing_existing_over_limit(monkeypatch, tmp
 
 
 def test_memory_add_thread_blocks_over_effective_limit(monkeypatch, tmp_path):
-    _patch_memory_settings(monkeypatch, tmp_path, limit=8)
+    _patch_memory_settings(monkeypatch, tmp_path, thread_memory_char_limit=8)
 
     result = memory_tools.memory_add.func(
         scope="thread",
@@ -89,11 +98,11 @@ def test_memory_add_thread_blocks_over_effective_limit(monkeypatch, tmp_path):
 
 
 def test_memory_edit_thread_allows_reducing_existing_over_limit(monkeypatch, tmp_path):
-    settings = _patch_memory_settings(monkeypatch, tmp_path, limit=20)
+    settings = _patch_memory_settings(monkeypatch, tmp_path, thread_memory_char_limit=20)
     config = _tool_config()
     memory_tools.memory_add.func(scope="thread", content="123456789012", config=config)
 
-    settings.memory_char_limit = 8
+    settings.thread_memory_char_limit = 8
     result = memory_tools.memory_edit.func(
         scope="thread",
         find="9012",
@@ -103,6 +112,140 @@ def test_memory_edit_thread_allows_reducing_existing_over_limit(monkeypatch, tmp
 
     assert result.startswith("[Saved]: Text replaced")
     assert thread_notes.read_notepad("thread") == "123456789"
+
+
+def test_the_out_of_box_budgets_are_22k_global_42k_thread_32k_team():
+    from nymeria.config.settings import Settings
+
+    # The literals are the product decision (2026-12-14); the settings fields,
+    # the resolver fallbacks and the REST response defaults must all agree.
+    assert (
+        DEFAULT_GLOBAL_MEMORY_CHAR_LIMIT,
+        DEFAULT_THREAD_MEMORY_CHAR_LIMIT,
+        DEFAULT_TEAM_MEMORY_CHAR_LIMIT,
+        DEFAULT_MEMORY_MAX_ENTRIES,
+    ) == (22_000, 42_000, 32_000, 1000)
+    from nymeria.api.schemas.settings import ServerSettingsResponse
+    from nymeria.core.user_profile import UserProfile
+
+    for model in (Settings, ServerSettingsResponse):
+        fields = model.model_fields
+        assert fields["global_memory_char_limit"].default == 22_000, model
+        assert fields["thread_memory_char_limit"].default == 42_000, model
+        assert fields["team_memory_char_limit"].default == 32_000, model
+        assert fields["memory_max_entries"].default == 1000, model
+    # The fallback a direct add_memory caller gets with no settings cap passed.
+    assert UserProfile.MAX_MEMORIES == 1000
+
+    bare = SimpleNamespace()
+    assert get_global_memory_char_limit(bare) == 22_000
+    assert get_thread_memory_char_limit(bare) == 42_000
+    assert get_team_memory_char_limit(bare) == 32_000
+    assert get_memory_max_entries(bare) == 1000
+
+
+def test_each_budget_reads_only_its_own_setting():
+    settings = {
+        "global_memory_char_limit": 11,
+        "thread_memory_char_limit": 22,
+        "team_memory_char_limit": 33,
+    }
+    assert get_global_memory_char_limit(settings) == 11
+    assert get_thread_memory_char_limit(settings) == 22
+    assert get_team_memory_char_limit(settings) == 33
+    # The retired shared name moves nothing.
+    retired = {"memory_char_limit": 5}
+    assert get_global_memory_char_limit(retired) == 22_000
+    assert get_thread_memory_char_limit(retired) == 42_000
+    assert get_team_memory_char_limit(retired) == 32_000
+
+
+def test_budget_resolvers_fall_back_on_garbage_and_clamp_to_the_ceiling():
+    garbage = SimpleNamespace(
+        global_memory_char_limit="nope", thread_memory_char_limit=0, team_memory_char_limit=-4
+    )
+    assert get_global_memory_char_limit(garbage) == 22_000
+    assert get_thread_memory_char_limit(garbage) == 42_000
+    assert get_team_memory_char_limit(garbage) == 32_000
+    huge = {name: 10**12 for name in (
+        "global_memory_char_limit", "thread_memory_char_limit", "team_memory_char_limit"
+    )}
+    assert get_global_memory_char_limit(huge) == MAX_MEMORY_CHAR_LIMIT
+    assert get_thread_memory_char_limit(huge) == MAX_MEMORY_CHAR_LIMIT
+    assert get_team_memory_char_limit(huge) == MAX_MEMORY_CHAR_LIMIT
+
+
+def test_the_retired_env_name_no_longer_sets_any_budget(monkeypatch):
+    from nymeria.config.settings import Settings
+
+    monkeypatch.setenv("MEMORY_CHAR_LIMIT", "5")
+    settings = Settings(_env_file=None)
+    assert settings.global_memory_char_limit == 22_000
+    assert settings.thread_memory_char_limit == 42_000
+    assert settings.team_memory_char_limit == 32_000
+
+    monkeypatch.setenv("GLOBAL_MEMORY_CHAR_LIMIT", "111")
+    monkeypatch.setenv("THREAD_MEMORY_CHAR_LIMIT", "222")
+    monkeypatch.setenv("TEAM_MEMORY_CHAR_LIMIT", "333")
+    settings = Settings(_env_file=None)
+    assert settings.global_memory_char_limit == 111
+    assert settings.thread_memory_char_limit == 222
+    assert settings.team_memory_char_limit == 333
+
+
+def test_a_tight_global_budget_leaves_the_notepad_alone_and_the_reverse(monkeypatch, tmp_path):
+    settings = _patch_memory_settings(monkeypatch, tmp_path, global_memory_char_limit=10)
+    config = _tool_config()
+
+    # Notepad: far past the global budget, well inside its own default.
+    assert memory_tools.memory_add.func(
+        scope="thread", content="n" * 500, config=config
+    ).startswith("[Saved]:")
+    assert memory_tools.memory_add.func(
+        scope="global", key="k", content="g" * 50, config=config
+    ).startswith("[Error]: Global memory is full: character limit 10 exceeded")
+
+    # Reverse: a tight notepad budget, global back on its default.
+    del settings.global_memory_char_limit
+    settings.thread_memory_char_limit = 600
+    assert memory_tools.memory_add.func(
+        scope="global", key="k", content="g" * 900, config=config
+    ).startswith("[Saved]:")
+    assert memory_tools.memory_add.func(
+        scope="thread", content="n" * 200, config=config
+    ).startswith("[Error]: Thread memory is full")
+    assert thread_notes.read_notepad("thread").strip() == "n" * 500
+
+
+def test_a_thread_without_an_override_follows_the_thread_default_not_the_global_budget():
+    settings = SimpleNamespace(global_memory_char_limit=50, thread_memory_char_limit=500)
+    configs = {
+        "plain": SimpleNamespace(memory_char_limit=None),
+        "pinned": SimpleNamespace(memory_char_limit=77),
+    }
+    manager = SimpleNamespace(get_config=lambda thread_id: configs[thread_id])
+
+    def limit(thread_id):
+        return get_effective_thread_memory_char_limit(
+            thread_id, settings=settings, thread_config_manager=manager
+        )
+
+    assert limit("plain") == 500
+    assert limit("pinned") == 77
+    # Clearing the override returns the thread to the thread default.
+    configs["pinned"].memory_char_limit = None
+    assert limit("pinned") == 500
+
+
+def test_the_default_entry_cap_no_longer_bites_at_100_keys(monkeypatch, tmp_path):
+    _patch_memory_settings(monkeypatch, tmp_path)
+    config = _tool_config()
+    for i in range(101):
+        saved = memory_tools.memory_add.func(
+            scope="global", key=f"k{i:03d}", content="v", config=config
+        )
+        assert saved.startswith("[Saved]:"), (i, saved)
+    assert len(UserProfileManager(tmp_path).get_profile("user").memories) == 101
 
 
 def test_validate_profile_memory_write_entry_cap_blocks_new_key_allows_upsert(tmp_path):
@@ -154,7 +297,7 @@ class _MemoryApiAgent:
     def __init__(self, data_dir):
         self.accounts_repo = AccountsRepo(data_dir / "accounts.db")
         self.profile_manager = UserProfileManager(data_dir)
-        self.settings = SimpleNamespace(data_dir=data_dir, memory_char_limit=20)
+        self.settings = SimpleNamespace(data_dir=data_dir, global_memory_char_limit=20)
 
     def _get_memory_index(self, user_id: str):
         return None
@@ -249,7 +392,7 @@ def test_memory_rest_updates_rag_off_loop(operation, cancel, tmp_path, monkeypat
 
 def test_memory_rest_save_enforces_global_char_limit(tmp_path, api_client_builder):
     agent = _MemoryApiAgent(tmp_path)
-    settings = api_client_builder.settings(tmp_path, memory_char_limit=20)
+    settings = api_client_builder.settings(tmp_path, global_memory_char_limit=20)
     client, token = api_client_builder.authenticated_client(
         agent,
         settings,
@@ -282,10 +425,10 @@ def test_memory_rest_save_accepts_long_value_when_cap_raised(
     agent = _MemoryApiAgent(tmp_path)
     agent.settings = SimpleNamespace(
         data_dir=tmp_path,
-        memory_char_limit=10_000,
+        global_memory_char_limit=10_000,
         memory_value_max_chars=5_000,
     )
-    settings = api_client_builder.settings(tmp_path, memory_char_limit=10_000)
+    settings = api_client_builder.settings(tmp_path, global_memory_char_limit=10_000)
     client, token = api_client_builder.authenticated_client(
         agent,
         settings,
@@ -314,10 +457,10 @@ def test_memory_rest_save_blocks_at_entry_cap_but_allows_upsert(
     agent = _MemoryApiAgent(tmp_path)
     agent.settings = SimpleNamespace(
         data_dir=tmp_path,
-        memory_char_limit=10_000,
+        global_memory_char_limit=10_000,
         memory_max_entries=1,
     )
-    settings = api_client_builder.settings(tmp_path, memory_char_limit=10_000)
+    settings = api_client_builder.settings(tmp_path, global_memory_char_limit=10_000)
     client, token = api_client_builder.authenticated_client(
         agent,
         settings,

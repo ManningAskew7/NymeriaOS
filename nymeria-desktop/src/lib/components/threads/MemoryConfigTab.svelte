@@ -14,7 +14,7 @@
     notepadLoaded: boolean;
     notepadCharLimit: number;
     memoryCharLimit: string | number;
-    globalMemoryLimit?: number | null;
+    defaultThreadMemoryLimit?: number | null;
     teamId?: string | null;
     teamName?: string | null;
   }
@@ -24,7 +24,7 @@
     notepadLoaded,
     notepadCharLimit,
     memoryCharLimit = $bindable(),
-    globalMemoryLimit = null,
+    defaultThreadMemoryLimit = null,
     teamId = null,
     teamName = null,
   }: Props = $props();
@@ -60,10 +60,10 @@
         max="2000000"
         step="500"
         bind:value={memoryCharLimit}
-        placeholder="Inherit global"
+        placeholder="Use default"
       />
       <span class="field-hint">
-        Caps the notepad for this thread. Leave blank to inherit the global limit{globalMemoryLimit ? ` (${globalMemoryLimit.toLocaleString()} chars)` : ''}.
+        Caps the notepad for this thread. Leave blank to use the default thread limit{defaultThreadMemoryLimit ? ` (${defaultThreadMemoryLimit.toLocaleString()} chars)` : ''}.
       </span>
     </div>
   </SettingsSection>

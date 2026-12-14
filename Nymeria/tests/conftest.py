@@ -164,7 +164,9 @@ class ApiTestSettings:
     fcm_credentials_json: str | None = None
     context_management: str = "none"
     sliding_window_cycles: int = 20
-    memory_char_limit: int = 8000
+    global_memory_char_limit: int = 22_000
+    thread_memory_char_limit: int = 42_000
+    team_memory_char_limit: int = 32_000
     todo_auto_archive_days: int = 7
     twitch_chatlog_retention_days: int = 14
     scheduler_missed_work_policy: str = "run"

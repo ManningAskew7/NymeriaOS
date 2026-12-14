@@ -129,9 +129,10 @@ is repaired, never reset: every field and memory that validates is kept and
 the original bytes are preserved in `quarantine/` beside it; an unreadable
 file is never written (#400, `agent-systems/resource-filesystem.md`).
 
-**Limits:**
-- 100 memories per user
-- 1000 characters per memory value
+**Limits (defaults; all are settings):**
+- 22000 characters across a user's memories (`GLOBAL_MEMORY_CHAR_LIMIT`)
+- 1000 characters per memory value (`MEMORY_VALUE_MAX_CHARS`)
+- 1000 memories per user (`MEMORY_MAX_ENTRIES`)
 
 **Key Methods:**
 ```python

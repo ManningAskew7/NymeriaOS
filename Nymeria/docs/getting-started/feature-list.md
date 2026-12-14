@@ -34,8 +34,8 @@ The core differentiating feature. Any conversation thread can be made "callable"
 
 ### Learning & Improvement
 Each thread improves as it's used through two knowledge systems:
-- **Notepad** (thread-local)  -  Persistent markdown scratchpad (`MEMORY_CHAR_LIMIT`, default 8000 chars, per-thread overridable) that survives context compaction. The agent writes findings, decisions, project state, and strategy. Re-injected into the conversation context after every compaction. Acts as the thread's isolated, evolving knowledge base.
-- **Profile** (shared)  -  Key-value store shared across ALL threads (`MEMORY_MAX_ENTRIES`, default 100 entries; `MEMORY_VALUE_MAX_CHARS`, default 1000 chars per value; the same `MEMORY_CHAR_LIMIT` aggregate budget binds first). Contains universal facts about the user: name, preferences, API keys, communication style. Every thread sees this context.
+- **Notepad** (thread-local)  -  Persistent markdown scratchpad (`THREAD_MEMORY_CHAR_LIMIT`, default 42000 chars, per-thread overridable) that survives context compaction. The agent writes findings, decisions, project state, and strategy. Re-injected into the conversation context after every compaction. Acts as the thread's isolated, evolving knowledge base.
+- **Profile** (shared)  -  Key-value store shared across ALL threads (`GLOBAL_MEMORY_CHAR_LIMIT`, default 22000 chars in total, is the size control; `MEMORY_VALUE_MAX_CHARS`, default 1000 chars per value; `MEMORY_MAX_ENTRIES`, default 1000 entries). Contains universal facts about the user: name, preferences, API keys, communication style. Every thread sees this context.
 
 ### Concurrency & Safety
 - **Per-thread locking**  -  `ThreadLockManager` prevents concurrent access to the same thread
@@ -54,14 +54,14 @@ NymeriaOS threads don't just respond  -  they learn. Three interconnected system
 - **Purpose**: Universal facts (name, role, preferences, API keys, communication style)
 - **Auto-injected**: Into every thread's conversation context as a `memory_read` exchange (configurable per-thread)
 - **Tools**: `memory_add(scope="global", ...)`, `memory_edit(scope="global", ...)`, `memory_read(scope="global", ...)`, `personality_set`
-- **Limits**: configurable; defaults 100 memories (`MEMORY_MAX_ENTRIES`), 1000 chars per value (`MEMORY_VALUE_MAX_CHARS`), 8000-char aggregate budget (`MEMORY_CHAR_LIMIT`)
+- **Limits**: configurable; defaults 22000-char aggregate budget (`GLOBAL_MEMORY_CHAR_LIMIT`), 1000 chars per value (`MEMORY_VALUE_MAX_CHARS`), 1000 memories (`MEMORY_MAX_ENTRIES`)
 
 ### Notepad (Per-Thread Knowledge Base)
 - **Scope**: Thread-local  -  isolated to one conversation
 - **Purpose**: Thread-specific state: project context, decisions, findings, strategy, file paths
 - **Survives compaction**: Automatically re-injected after context summarization
 - **Tools**: `memory_add(scope="thread", ...)`, `memory_edit(scope="thread", ...)`, `memory_read(scope="thread", ...)` (same unified verbs as profile, just `scope="thread"`)
-- **Limit**: `MEMORY_CHAR_LIMIT` (default 8000 chars), per-thread overridable
+- **Limit**: `THREAD_MEMORY_CHAR_LIMIT` (default 42000 chars), per-thread overridable
 - **Used by autonomous tasks**: Ticker reads notepad for context continuity
 
 ### Team Memory (Shared Across a Callable Team)
@@ -69,7 +69,7 @@ NymeriaOS threads don't just respond  -  they learn. Three interconnected system
 - **Purpose**: Shared operating facts (endpoints, conventions, division of labor) plus the team's identity: the full read renders the team name, description, and teammate roster
 - **Loaded at session start**: Teamed threads get a third `memory_read(scope="team")` in their memory seed and after every compaction
 - **Tools**: the same unified verbs with `scope="team"`; editable by the operator from the desktop team settings modal or the `/thread-teams/{id}/memories` REST routes
-- **Limits**: the global key-value caps, applied per team
+- **Limits**: its own aggregate budget, `TEAM_MEMORY_CHAR_LIMIT` (default 32000 chars), plus the global entry-count and per-value caps, all applied per team
 
 ### RAG (Nothing Gets Forgotten)
 - **Every conversation turn is indexed**  -  User message + AI response pairs embedded into per-user vector store after each turn
@@ -517,8 +517,9 @@ Framing: `=== START ===` / `=== END ===` / `=== ERROR ===` with thread ID, elaps
 
 | Feature | Limit | Configurable |
 |---------|-------|:---:|
-| User memories (profile) | 100 per user, 1000 chars each (8000-char aggregate budget) | Yes (`MEMORY_MAX_ENTRIES`, `MEMORY_VALUE_MAX_CHARS`, `MEMORY_CHAR_LIMIT`) |
-| Thread notepad | 8000 chars | Yes (`MEMORY_CHAR_LIMIT`, per-thread override) |
+| User memories (profile) | 22000-char aggregate budget; 1000 chars each, 1000 per user | Yes (`GLOBAL_MEMORY_CHAR_LIMIT`, `MEMORY_VALUE_MAX_CHARS`, `MEMORY_MAX_ENTRIES`) |
+| Thread notepad | 42000 chars | Yes (`THREAD_MEMORY_CHAR_LIMIT`, per-thread override) |
+| Team memory | 32000-char aggregate budget per team | Yes (`TEAM_MEMORY_CHAR_LIMIT`) |
 | Thread instructions | 5000 chars | No |
 | System prompt override | 50,000 chars | No |
 | Agent tool calls per turn | 500 (main), 300 (callable) | Yes (`AGENT_MAX_ITERATIONS`; callable override 1–1000) |

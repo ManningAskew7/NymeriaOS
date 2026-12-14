@@ -565,7 +565,8 @@ def create_thread_config_router(
         """Replace (default) or append to a thread's notepad; a blank replace
         clears it.
 
-        Enforces the per-thread/global memory char limit via write_notepad; a
+        Enforces the thread's notepad char limit (its override, else the
+        thread default) via write_notepad; a
         limit violation surfaces as HTTP 400.
         """
         require_thread_access_fn(user, thread_id)
@@ -759,16 +760,16 @@ def create_thread_config_router(
         request: ThreadTeamMemorySaveRequest,
         user_id: str = Depends(authed_user_id),
     ):
-        """Upsert one shared team memory key (global memory caps, per team)."""
+        """Upsert one shared team memory key (team budget and entry caps, per team)."""
         agent = get_agent_fn()
         team = resolve_team_ref(agent, user_id, team_id)
         if team is None:
             raise HTTPException(status_code=404, detail="Thread team not found")
 
         from ...core.memory_limits import (
-            get_global_memory_char_limit,
             get_memory_max_entries,
             get_memory_value_max_chars,
+            get_team_memory_char_limit,
             validate_team_memory_write,
         )
         from ...tools.memory import rag_index_team_memory
@@ -786,7 +787,7 @@ def create_thread_config_router(
                     target,
                     key=request.key,
                     value=stored_value,
-                    limit=get_global_memory_char_limit(),
+                    limit=get_team_memory_char_limit(),
                     max_entries=get_memory_max_entries(),
                     max_value_chars=value_cap,
                 )

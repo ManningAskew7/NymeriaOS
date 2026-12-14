@@ -270,7 +270,9 @@ class FakeCommandApi:
             "llm_reasoning_effort": None,
             "context_management": "auto_compact",
             "compact_threshold": 0.8,
-            "memory_char_limit": 8000,
+            "global_memory_char_limit": 8000,
+            "thread_memory_char_limit": 9000,
+            "team_memory_char_limit": 7000,
         }
 
     async def get_context_stats(self, thread_id: str) -> dict[str, Any]:
@@ -1438,8 +1440,14 @@ def test_memory_limit_command_shows_usage_and_updates_limits() -> None:
 
     assert shown.success is True
     assert "global: 8 / 8000 chars" in shown.markdown
+    # Team memory is budgeted per team, from its own setting.
+    assert "team: 7000 chars per team" in shown.markdown
     assert global_set.success is True
-    assert ("update_settings", (), {"user_id": "alice", "memory_char_limit": 12000}) in api.calls
+    assert (
+        "update_settings",
+        (),
+        {"user_id": "alice", "global_memory_char_limit": 12000},
+    ) in api.calls
     assert thread_set.success is True
     assert (
         "update_thread_config",
@@ -2177,6 +2185,13 @@ def test_settings_bare_and_view_delegate_to_config_show() -> None:
         assert result.success is True
         assert "provider: openai" in result.markdown
         assert "model: gpt-test" in result.markdown
+
+
+def test_settings_readout_names_each_memory_budget() -> None:
+    shown = _run_command(FakeCommandApi(), "/settings")
+
+    assert shown.success is True
+    assert "memory char limits: global 8000, thread 9000, team 7000" in shown.markdown
 
 
 def test_settings_get_and_set_delegate_to_config_handlers() -> None:
@@ -3809,6 +3824,35 @@ def test_env_set_unapplied_key_reports_error() -> None:
     assert result.success is False
     assert "was not applied" in result.markdown
     assert "does not support clearing" in result.markdown
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["/settings set memory_char_limit 30000", "/env set MEMORY_CHAR_LIMIT 30000"],
+)
+def test_setting_the_retired_shared_memory_limit_names_its_three_successors(command) -> None:
+    """The applier drops the retired key for old clients; a person typing it
+    is told what replaced it instead of a bare "was not applied"."""
+    result = run(CommandService().execute(_ctx(), command, api=_UnappliedCommandApi()))
+
+    assert result.success is False
+    assert "memory_char_limit was not applied: it was replaced by" in result.markdown
+    for successor in (
+        "global_memory_char_limit",
+        "thread_memory_char_limit",
+        "team_memory_char_limit",
+    ):
+        assert successor in result.markdown
+
+
+def test_an_unapplied_key_with_no_successor_keeps_the_plain_error() -> None:
+    result = run(
+        CommandService().execute(
+            _ctx(), "/settings set llm_fast_model x", api=_UnappliedCommandApi()
+        )
+    )
+    assert result.success is False
+    assert result.markdown.rstrip().endswith("llm_fast_model was not applied.")
 
 
 class _WarningCommandApi(FakeCommandApi):
@@ -7798,7 +7842,7 @@ def test_memory_limit_trailing_scope_never_steals_the_value() -> None:
     assert (
         "update_settings",
         (),
-        {"user_id": "alice", "memory_char_limit": 5000},
+        {"user_id": "alice", "global_memory_char_limit": 5000},
     ) in api.calls
     assert to_thread.success is True, to_thread.markdown
     assert (
@@ -7849,7 +7893,7 @@ def test_memory_limit_inherit_clears_the_thread_override_at_either_spelling() ->
         result = run(service.execute(_ctx(), command, api=api))
 
         assert result.success is True, (command, result.markdown)
-        assert "inherits the global memory character limit" in result.markdown
+        assert "follows the default thread memory character limit" in result.markdown
         assert api.thread_config["memory_char_limit"] is None
 
     # The retired synonym: `global` reaches the value position only in this

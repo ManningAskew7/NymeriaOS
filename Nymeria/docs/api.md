@@ -2702,9 +2702,13 @@ Authorization: Bearer <admin-token>
 
 An unknown field anywhere in the request returns `400` naming the field with
 near-match suggestions, and applies nothing (all-or-nothing; unknown keys are
-never silently dropped). The one exception is the retired `llm_fast_model` and
-`llm_smart_model`, which older desktop and mobile builds still send on every LLM
-save: those two are dropped with a log line and the rest of the update applies. `warnings` carries advisory notes about values that
+never silently dropped). The one exception is a short list of retired names
+that older desktop and mobile builds still send (`llm_fast_model`,
+`llm_smart_model`, the three `compact_proactive_*` keys, and
+`memory_char_limit`, which split into `global_memory_char_limit`,
+`thread_memory_char_limit` and `team_memory_char_limit`): those are dropped
+with a log line, never applied to a successor, and the rest of the update
+applies. `warnings` carries advisory notes about values that
 were applied but look wrong, currently a `nymeria_public_url` value that is
 not an http(s) URL or matches a known email-rewriter wrapper (Outlook Safe
 Links, Proofpoint urldefense).
@@ -4354,8 +4358,9 @@ the team entity and read/written by the team's threads through the standard
 memory tools with `scope="team"` (`memory_add`/`memory_edit`/`memory_read`;
 the full read renders the team's identity header: name, description, and the
 teammate roster). Teamed threads get a third `memory_read(scope="team")` in
-their session-start memory seed and in every post-compaction reseed; caps
-ride the global key-value memory limits, applied per team. Entries index into
+their session-start memory seed and in every post-compaction reseed; the
+aggregate budget is `TEAM_MEMORY_CHAR_LIMIT` (default 32000) and the entry
+and per-value caps are the global memory ones, all applied per team. Entries index into
 the owner's RAG store as `team_memory` chunks, excluded from `rag_search` by
 default alongside profile memories (the `include_memories` preference opts
 both back in). The RAG copy is written in the background after the save
@@ -4412,7 +4417,7 @@ Content-Type: application/json
 {"key": "api_endpoint", "value": "https://stage.example.com"}
 ```
 
-Upserts one shared entry. The value is truncated to the per-value cap and the per-team aggregate budget is enforced (the global memory caps, applied per team); a cap violation is HTTP 400. 404 for an unknown team.
+Upserts one shared entry. The value is truncated to the per-value cap and the per-team aggregate budget (`TEAM_MEMORY_CHAR_LIMIT`) and entry cap are enforced; a cap violation is HTTP 400. 404 for an unknown team.
 
 ```http
 DELETE /thread-teams/{team_id}/memories/{key}
@@ -4481,7 +4486,7 @@ not activity). Key fields for callable threads:
 | `in_app_notification_level` | `"notify_only" \| "all_autonomous" \| "off"` | Notification-center behavior. Default `notify_only`. |
 | `llm_temperature` | float | Override temperature |
 | `llm_config.openai_api_mode` | string | OpenAI-compatible API mode: `chat_completions` or `responses`. Use `responses` for CLIProxy Codex OAuth threads that need native Responses reasoning/tool blocks replayed from the checkpoint. |
-| `memory_char_limit` | int | Optional per-thread notepad character limit. Omit or clear to inherit the global `MEMORY_CHAR_LIMIT` default. |
+| `memory_char_limit` | int | Optional per-thread notepad character limit. Omit or clear to follow the `THREAD_MEMORY_CHAR_LIMIT` default. |
 | `dreaming.enabled` | bool | Opt in to background self-reflection for this thread. Default `false`. Not inherited: dreaming is always opt-in per thread. |
 | `dreaming.min_interval_hours` | int | Minimum hours between scheduled dream runs. Blank/omitted inherits the global default (`dream_default_min_interval_hours`, default `6`). |
 | `dreaming.min_idle_minutes` | int | Minimum idle time before a scheduled dream can start. Blank/omitted inherits the global default (`dream_default_min_idle_minutes`, default `30`). |
@@ -4565,7 +4570,7 @@ Content-Type: application/json
 The thread's persistent notepad (the agent's thread memory, re-read after
 every compaction). Both routes check thread ownership (a thread you do not
 own is 404). `GET` returns `content`, `char_count` and `char_limit`, the
-limit writes enforce (the thread's override, else `MEMORY_CHAR_LIMIT`). `PUT`
+limit writes enforce (the thread's override, else `THREAD_MEMORY_CHAR_LIMIT`). `PUT`
 takes `content` and `mode`: `replace` (the default; blank content clears
 the notepad) or `append`. A write whose result would exceed the limit is a
 400 whose `detail` is the refusal text (it names `/memory limit <chars>
@@ -4735,7 +4740,7 @@ Authorization: Bearer <token>
 
 Creates or updates the memory and syncs a memory chunk into the user's RAG
 index when RAG is available. The saved profile memory set must fit within
-`MEMORY_CHAR_LIMIT` characters when rendered as `key: value` rows; over-limit
+`GLOBAL_MEMORY_CHAR_LIMIT` characters when rendered as `key: value` rows; over-limit
 growth returns `400` with a memory-full error so the caller can consolidate or
 delete older memories.
 

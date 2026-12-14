@@ -20,7 +20,9 @@ export function createServerSettingsStore() {
   // The background model's base URL override, or null when it uses its
   // provider's normal endpoint. The quick-pick applies it with the model.
   let backgroundBaseUrl = $state<string | null>(null);
-  let memoryCharLimit = $state<number | null>(null);
+  // Default notepad budget a thread without its own override follows; the
+  // thread Memory tab shows it as the inherited value.
+  let threadMemoryCharLimit = $state<number | null>(null);
   let loading = $state(false);
   let loaded = $state(false);
   // Terminal states a failed load latches into, so the effects that keep
@@ -60,7 +62,7 @@ export function createServerSettingsStore() {
     model = null;
     backgroundModelResolved = null;
     backgroundBaseUrl = null;
-    memoryCharLimit = null;
+    threadMemoryCharLimit = null;
     loaded = false;
     loading = false;
     latched403 = false;
@@ -75,7 +77,7 @@ export function createServerSettingsStore() {
     get model() { return model; },
     get backgroundModelResolved() { return backgroundModelResolved; },
     get backgroundBaseUrl() { return backgroundBaseUrl; },
-    get memoryCharLimit() { return memoryCharLimit; },
+    get threadMemoryCharLimit() { return threadMemoryCharLimit; },
     get loading() { return loading; },
     get loaded() { return loaded; },
     get forbidden() { return latched403 || knownNonAdmin(); },
@@ -97,7 +99,7 @@ export function createServerSettingsStore() {
         model = settings.llm_model;
         backgroundModelResolved = settings.llm_background_model_resolved ?? null;
         backgroundBaseUrl = settings.llm_background_base_url || null;
-        memoryCharLimit = settings.memory_char_limit;
+        threadMemoryCharLimit = settings.thread_memory_char_limit ?? null;
         loaded = true;
         latched403 = false;
         error = null;

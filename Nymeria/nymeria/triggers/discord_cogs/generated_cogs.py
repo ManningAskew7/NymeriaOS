@@ -992,7 +992,7 @@ class GeneratedCommandsCog(commands.Cog):
         description="Show or change memory character limits",
     )
     @app_commands.describe(
-        value="Character limit, or `inherit` to drop a thread override",
+        value="Character limit, or `inherit` to drop a thread override and follow the thread default",
         scope="Which limit to change (omit both to show them)",
     )
     @app_commands.choices(

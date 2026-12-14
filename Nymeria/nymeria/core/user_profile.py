@@ -411,7 +411,7 @@ class UserProfile(BaseModel):
     # persisted them as fields load fine (extras are ignored) and drop the
     # keys on next save. Configurable via Settings memory_max_entries /
     # memory_value_max_chars.
-    MAX_MEMORIES: ClassVar[int] = 100
+    MAX_MEMORIES: ClassVar[int] = 1000
     MAX_VALUE_LENGTH: ClassVar[int] = 1000
 
     def get_memory(self, key: str) -> Optional[Memory]:

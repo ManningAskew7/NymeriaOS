@@ -194,6 +194,44 @@ def test_limit_fields_write_independently_of_context():
     }
 
 
+def test_the_three_memory_budgets_are_separate_fields_with_their_own_env_names():
+    budgets = {
+        field.key: (field.env_var, field.placeholder)
+        for field in tuning_catalog.LIMIT_FIELDS
+        if field.key.endswith("memory_char_limit")
+    }
+    # The placeholder is the only place the wizard shows the default.
+    assert budgets == {
+        "global_memory_char_limit": ("GLOBAL_MEMORY_CHAR_LIMIT", "22000 (default)"),
+        "thread_memory_char_limit": ("THREAD_MEMORY_CHAR_LIMIT", "42000 (default)"),
+        "team_memory_char_limit": ("TEAM_MEMORY_CHAR_LIMIT", "32000 (default)"),
+    }
+    entries = next(f for f in tuning_catalog.LIMIT_FIELDS if f.key == "memory_max_entries")
+    assert entries.placeholder == "1000 (default)"
+
+    # One filled field writes one line: the other two budgets stay unset.
+    state = WizardState(extras={"thread_memory_char_limit": "60000"})
+    assert tuning_env_for_state(state) == {"THREAD_MEMORY_CHAR_LIMIT": "60000"}
+    state = WizardState(extras={
+        "global_memory_char_limit": "1",
+        "team_memory_char_limit": "2",
+    })
+    assert tuning_env_for_state(state) == {
+        "GLOBAL_MEMORY_CHAR_LIMIT": "1",
+        "TEAM_MEMORY_CHAR_LIMIT": "2",
+    }
+
+
+def test_wizard_placeholders_match_the_settings_defaults():
+    from nymeria.config.settings import Settings
+
+    for field in tuning_catalog.LIMIT_FIELDS:
+        if not field.placeholder.endswith("(default)"):
+            continue
+        shown = field.placeholder.split()[0]
+        assert shown == str(Settings.model_fields[field.key].default), field.key
+
+
 def test_effort_gates_sampling_fields():
     """Sampling overrides ride the llm_tuning step; without an effort pick the
     step was never completed, so nothing from it is written."""

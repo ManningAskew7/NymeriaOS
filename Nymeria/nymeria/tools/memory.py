@@ -44,6 +44,7 @@ from ..core.memory_limits import (
     get_global_memory_char_limit,
     get_memory_max_entries,
     get_memory_value_max_chars,
+    get_team_memory_char_limit,
     memory_entries_full_error,
     validate_profile_memory_write,
     validate_team_memory_write,
@@ -365,8 +366,8 @@ def memory_add(
     scope="thread": append to the per-thread notepad (markdown that survives
         compaction). No `key`: there is one notepad per thread. Does NOT
         overwrite existing notes; use memory_edit to revise or clear them.
-        The notepad has a character cap: the deployment's memory limit
-        (8000 unless configured), which a thread can override. Each write
+        The notepad has a character cap: the deployment's notepad limit
+        (42000 unless configured), which a thread can override. Each write
         reports "N / L chars"; from 80% it says the notepad is nearly full.
         A write whose result would pass the cap fails and nothing is saved:
         consolidate with memory_edit, or, when the notes are worth keeping,
@@ -480,7 +481,7 @@ def memory_add(
                     team,
                     key=key,
                     value=stored_content,
-                    limit=get_global_memory_char_limit(),
+                    limit=get_team_memory_char_limit(),
                     max_entries=get_memory_max_entries(),
                     max_value_chars=value_cap,
                 )
@@ -660,7 +661,7 @@ def memory_edit(
                         team,
                         key=key,
                         value=stored_value,
-                        limit=get_global_memory_char_limit(),
+                        limit=get_team_memory_char_limit(),
                         max_value_chars=value_cap,
                     )
                     if limit_error:

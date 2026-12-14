@@ -161,7 +161,9 @@
   let idleCompactMinPct = $state(85);
   let idleCompactCacheAware = $state(false);
   let slidingWindowCycles = $state(5);
-  let memoryCharLimit = $state(8000);
+  let globalMemoryCharLimit = $state(22000);
+  let threadMemoryCharLimit = $state(42000);
+  let teamMemoryCharLimit = $state(32000);
   let logLevel = $state<LogLevel>('INFO');
   let watchdogEnabled = $state(true);
   let watchdogIntervalMinutes = $state(5);
@@ -746,9 +748,9 @@
     };
   }
 
-  // Server-wide limit shown on the Global Memory page (admins only).
+  // Server-wide limits shown on the Global Memory page (admins only).
   function memoryTabValues(): Record<string, unknown> {
-    return { memoryCharLimit };
+    return { globalMemoryCharLimit, threadMemoryCharLimit, teamMemoryCharLimit };
   }
 
   function dreamTabValues(): Record<string, unknown> {
@@ -995,7 +997,9 @@
       modelsStore.loadModels();
     }
     slidingWindowCycles = settings.sliding_window_cycles;
-    memoryCharLimit = settings.memory_char_limit ?? 8000;
+    globalMemoryCharLimit = settings.global_memory_char_limit ?? 22000;
+    threadMemoryCharLimit = settings.thread_memory_char_limit ?? 42000;
+    teamMemoryCharLimit = settings.team_memory_char_limit ?? 32000;
     logLevel = settings.log_level;
     watchdogEnabled = settings.watchdog_enabled;
     watchdogIntervalMinutes = settings.watchdog_interval_minutes;
@@ -1274,7 +1278,11 @@
           todo_staleness_minutes: todoStalenessMinutes,
         } satisfies Record<GlobalAgentWireKey, unknown>;
       case 'memory':
-        return { memory_char_limit: memoryCharLimit };
+        return {
+          global_memory_char_limit: globalMemoryCharLimit,
+          thread_memory_char_limit: threadMemoryCharLimit,
+          team_memory_char_limit: teamMemoryCharLimit,
+        };
       case 'dream':
         // Empty model string clears the override
         return {
@@ -2166,16 +2174,32 @@
         <!-- Server-wide, so admins only; it has its own Save in the footer. -->
         <div class="memory-limit">
         <SettingsSection
-          title="Limit"
-          description="Server-wide: applies to every account on this backend."
+          title="Limits"
+          description="Server-wide: these apply to every account on this backend. Each is the most characters that memory may hold before the agent must consolidate."
         >
           <SettingsField
-            label="Memory character limit"
-            for="memory-char-limit"
-            hint="Most characters a global memory or thread notepad may hold before the agent must consolidate. A thread can set its own on its Memory tab."
+            label="Global memory limit"
+            for="global-memory-char-limit"
+            hint="All of one account's global memories together. Global memory is loaded into every thread, so keep it the tightest."
             narrow
           >
-            <input id="memory-char-limit" type="number" min="1" max="2000000" step="500" bind:value={memoryCharLimit} disabled={loadingSettings} />
+            <input id="global-memory-char-limit" type="number" min="1" max="2000000" step="500" bind:value={globalMemoryCharLimit} disabled={loadingSettings} />
+          </SettingsField>
+          <SettingsField
+            label="Thread notepad limit"
+            for="thread-memory-char-limit"
+            hint="Default for each thread's notepad. A thread can set its own on its Memory tab."
+            narrow
+          >
+            <input id="thread-memory-char-limit" type="number" min="1" max="2000000" step="500" bind:value={threadMemoryCharLimit} disabled={loadingSettings} />
+          </SettingsField>
+          <SettingsField
+            label="Team memory limit"
+            for="team-memory-char-limit"
+            hint="All of one team's shared memories together, counted per team."
+            narrow
+          >
+            <input id="team-memory-char-limit" type="number" min="1" max="2000000" step="500" bind:value={teamMemoryCharLimit} disabled={loadingSettings} />
           </SettingsField>
         </SettingsSection>
         </div>
@@ -2457,7 +2481,7 @@
           </Button>
         {:else if activeTab === 'memory' && isAdmin}
           <Button variant="primary" onclick={() => saveServerGroup('memory')} disabled={savingSettings || loadingSettings || !(dirtyByTab.memory ?? 0)}>
-            {savingSettings ? 'Saving…' : 'Save Memory Limit'}
+            {savingSettings ? 'Saving…' : 'Save Memory Limits'}
           </Button>
         {:else if activeTab === 'agent' && isAdmin}
           <Button variant="primary" onclick={() => saveServerGroup('agent')} disabled={savingSettings || loadingSettings || !(dirtyByTab.agent ?? 0)}>

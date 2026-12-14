@@ -49,7 +49,7 @@ class _Accounts:
 
 @pytest.fixture
 def store(monkeypatch, tmp_path):
-    settings = SimpleNamespace(data_dir=tmp_path, memory_char_limit=100)
+    settings = SimpleNamespace(data_dir=tmp_path, thread_memory_char_limit=100)
     monkeypatch.setattr("nymeria.config.get_settings", lambda: settings)
     monkeypatch.setattr(thread_notes, "_notes_dir", None)
     assert thread_notes.write_notepad(THREAD, SECRET, mode="replace").startswith("[Saved]")
@@ -107,7 +107,7 @@ def test_status_shows_the_notepad_only_to_its_owner(store):
 
 def test_the_memory_limit_readout_shows_the_thread_line_only_to_its_owner(store):
     owner = _as("alice", "/memory limit")
-    assert f"thread: {len(SECRET)} / 100 chars (inherits global)" in owner.markdown
+    assert f"thread: {len(SECRET)} / 100 chars (thread default)" in owner.markdown
     foreign = _as("bob", "/memory limit")
     assert foreign.success is True and "global:" in foreign.markdown
     assert "thread:" not in foreign.markdown

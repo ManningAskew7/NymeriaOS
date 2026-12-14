@@ -6,26 +6,25 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 
-DEFAULT_MEMORY_CHAR_LIMIT = 8000
+# Three budgets, one per store, each its own setting (they shared one
+# MEMORY_CHAR_LIMIT until 2026-12-14). Global memory is reloaded into every
+# thread, so it is the tightest; a notepad is seen by one thread, so it is the
+# roomiest; team memory sits between.
+DEFAULT_GLOBAL_MEMORY_CHAR_LIMIT = 22_000
+DEFAULT_THREAD_MEMORY_CHAR_LIMIT = 42_000
+DEFAULT_TEAM_MEMORY_CHAR_LIMIT = 32_000
 MAX_MEMORY_CHAR_LIMIT = 2_000_000
-DEFAULT_MEMORY_MAX_ENTRIES = 100
+# The character budgets are the size control; the entry cap is only a guard
+# against a flood of tiny keys. 1000 keeps it clear of the default budgets
+# (it binds first only when rows average under 22 characters); whether it
+# should exist at all is backlog #709.
+DEFAULT_MEMORY_MAX_ENTRIES = 1000
 MAX_MEMORY_MAX_ENTRIES = 10_000
 DEFAULT_MEMORY_VALUE_MAX_CHARS = 1000
 MAX_MEMORY_VALUE_MAX_CHARS = 100_000
 
 
-def normalize_memory_char_limit(value: Any) -> int:
-    """Return a positive memory limit, falling back to the default."""
-    try:
-        limit = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_MEMORY_CHAR_LIMIT
-    if limit < 1:
-        return DEFAULT_MEMORY_CHAR_LIMIT
-    return min(limit, MAX_MEMORY_CHAR_LIMIT)
-
-
-def _normalize_positive_int(value: Any, default: int, ceiling: int) -> int:
+def _positive_int(value: Any, default: int, ceiling: int) -> int:
     try:
         normalized = int(value)
     except (TypeError, ValueError):
@@ -35,33 +34,37 @@ def _normalize_positive_int(value: Any, default: int, ceiling: int) -> int:
     return min(normalized, ceiling)
 
 
-def _resolve_settings(settings: Any | None) -> Any:
+def _limit_setting(settings: Any | None, name: str, default: int, ceiling: int) -> int:
+    """Read one limit from Settings, a settings dict, or the live settings.
+
+    A missing, unparsable or non-positive value is the default; anything above
+    the ceiling is the ceiling.
+    """
     if settings is None:
         from ..config import get_settings
 
-        return get_settings()
-    return settings
+        settings = get_settings()
+    if isinstance(settings, Mapping):
+        raw = settings.get(name, default)
+    else:
+        raw = getattr(settings, name, default)
+    return _positive_int(raw, default, ceiling)
 
 
 def get_memory_max_entries(settings: Any | None = None) -> int:
     """Resolve the global key-value memory entry cap."""
-    settings = _resolve_settings(settings)
-    if isinstance(settings, Mapping):
-        raw = settings.get("memory_max_entries", DEFAULT_MEMORY_MAX_ENTRIES)
-    else:
-        raw = getattr(settings, "memory_max_entries", DEFAULT_MEMORY_MAX_ENTRIES)
-    return _normalize_positive_int(raw, DEFAULT_MEMORY_MAX_ENTRIES, MAX_MEMORY_MAX_ENTRIES)
+    return _limit_setting(
+        settings, "memory_max_entries", DEFAULT_MEMORY_MAX_ENTRIES, MAX_MEMORY_MAX_ENTRIES
+    )
 
 
 def get_memory_value_max_chars(settings: Any | None = None) -> int:
     """Resolve the per-memory-value character cap."""
-    settings = _resolve_settings(settings)
-    if isinstance(settings, Mapping):
-        raw = settings.get("memory_value_max_chars", DEFAULT_MEMORY_VALUE_MAX_CHARS)
-    else:
-        raw = getattr(settings, "memory_value_max_chars", DEFAULT_MEMORY_VALUE_MAX_CHARS)
-    return _normalize_positive_int(
-        raw, DEFAULT_MEMORY_VALUE_MAX_CHARS, MAX_MEMORY_VALUE_MAX_CHARS
+    return _limit_setting(
+        settings,
+        "memory_value_max_chars",
+        DEFAULT_MEMORY_VALUE_MAX_CHARS,
+        MAX_MEMORY_VALUE_MAX_CHARS,
     )
 
 
@@ -74,17 +77,32 @@ def memory_entries_full_error(limit: int) -> str:
 
 
 def get_global_memory_char_limit(settings: Any | None = None) -> int:
-    """Resolve the deployment-wide memory character limit."""
-    if settings is None:
-        from ..config import get_settings
+    """Resolve the character budget for a user's global (profile) memory."""
+    return _limit_setting(
+        settings,
+        "global_memory_char_limit",
+        DEFAULT_GLOBAL_MEMORY_CHAR_LIMIT,
+        MAX_MEMORY_CHAR_LIMIT,
+    )
 
-        settings = get_settings()
-    if isinstance(settings, Mapping):
-        return normalize_memory_char_limit(
-            settings.get("memory_char_limit", DEFAULT_MEMORY_CHAR_LIMIT)
-        )
-    return normalize_memory_char_limit(
-        getattr(settings, "memory_char_limit", DEFAULT_MEMORY_CHAR_LIMIT)
+
+def get_team_memory_char_limit(settings: Any | None = None) -> int:
+    """Resolve the character budget for shared team memory, applied per team."""
+    return _limit_setting(
+        settings,
+        "team_memory_char_limit",
+        DEFAULT_TEAM_MEMORY_CHAR_LIMIT,
+        MAX_MEMORY_CHAR_LIMIT,
+    )
+
+
+def get_thread_memory_char_limit(settings: Any | None = None) -> int:
+    """Resolve the default notepad budget a thread without an override uses."""
+    return _limit_setting(
+        settings,
+        "thread_memory_char_limit",
+        DEFAULT_THREAD_MEMORY_CHAR_LIMIT,
+        MAX_MEMORY_CHAR_LIMIT,
     )
 
 
@@ -94,8 +112,8 @@ def get_effective_thread_memory_char_limit(
     settings: Any | None = None,
     thread_config_manager: Any | None = None,
 ) -> int:
-    """Resolve the per-thread notepad limit, falling back to global."""
-    global_limit = get_global_memory_char_limit(settings)
+    """Resolve one thread's notepad limit: its override, else the thread default."""
+    default_limit = get_thread_memory_char_limit(settings)
     manager = thread_config_manager
     if manager is None:
         try:
@@ -107,16 +125,16 @@ def get_effective_thread_memory_char_limit(
             manager = None
 
     if manager is None or not thread_id:
-        return global_limit
+        return default_limit
 
     try:
         tc = manager.get_config(thread_id)
     except Exception:  # noqa: BLE001
-        return global_limit
+        return default_limit
     override = getattr(tc, "memory_char_limit", None) if tc else None
     if override is None:
-        return global_limit
-    return normalize_memory_char_limit(override)
+        return default_limit
+    return _positive_int(override, default_limit, MAX_MEMORY_CHAR_LIMIT)
 
 
 def profile_memory_text_from_records(records: Iterable[Any]) -> str:
@@ -213,9 +231,10 @@ def validate_team_memory_write(
 ) -> str | None:
     """Return an error if a team memory upsert would exceed any cap.
 
-    Team memory rides the global key-value caps, applied PER TEAM (backlog
-    #100 phase 3, spec default): entry-count cap for new keys, per-value char
-    cap, and the aggregate char budget over the team's entries. ``team`` is a
+    Team memory has its own aggregate char budget (``team_memory_char_limit``)
+    and shares the entry-count and per-value caps with global memory, all
+    applied PER TEAM (backlog #100 phase 3): entry-count cap for new keys,
+    per-value char cap, and the aggregate budget over the team's entries. ``team`` is a
     ``core.team_manager.Team`` (duck-typed: ``get_memory`` + ``memories``,
     the same surface ``UserProfile`` exposes, so the counting helpers above
     are shared).

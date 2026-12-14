@@ -29,10 +29,6 @@ from ..core.memory_limits import (
 
 logger = logging.getLogger(__name__)
 
-# Legacy compatibility constant. Current writes use MEMORY_CHAR_LIMIT plus any
-# per-thread override, both measured in characters.
-MAX_NOTEPAD_SIZE = 50 * 1024
-
 # From this share of the cap a successful write says the notepad is nearly full
 # and names both ways forward, so the cap is plannable instead of discovered by
 # a failed write mid-task (backlog #101 entry 24).

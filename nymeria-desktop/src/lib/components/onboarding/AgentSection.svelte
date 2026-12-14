@@ -47,7 +47,9 @@
   let thresholdPercent = $state('');
   let windowCycles = $state('');
   let memoryMaxEntries = $state('');
-  let memoryCharLimit = $state('');
+  let globalMemoryCharLimit = $state('');
+  let threadMemoryCharLimit = $state('');
+  let teamMemoryCharLimit = $state('');
   let memoryValueMaxChars = $state('');
   let toolOutputMaxChars = $state('');
   let toolTimeout = $state('');
@@ -66,8 +68,10 @@
     thresholdTokens = String(settings.compact_threshold_tokens ?? 200000);
     thresholdPercent = String(Math.round((settings.compact_threshold ?? 0.8) * 100));
     windowCycles = String(settings.sliding_window_cycles ?? 5);
-    memoryMaxEntries = String(settings.memory_max_entries ?? 100);
-    memoryCharLimit = String(settings.memory_char_limit ?? 8000);
+    memoryMaxEntries = String(settings.memory_max_entries ?? 1000);
+    globalMemoryCharLimit = String(settings.global_memory_char_limit ?? 22000);
+    threadMemoryCharLimit = String(settings.thread_memory_char_limit ?? 42000);
+    teamMemoryCharLimit = String(settings.team_memory_char_limit ?? 32000);
     memoryValueMaxChars = String(settings.memory_value_max_chars ?? 1000);
     toolOutputMaxChars = String(settings.tool_output_max_chars ?? 100000);
     toolTimeout = String(settings.tool_timeout ?? 300);
@@ -92,8 +96,12 @@
       });
       const entries = numberOrUndefined(memoryMaxEntries);
       if (entries !== undefined) updates.memory_max_entries = entries;
-      const chars = numberOrUndefined(memoryCharLimit);
-      if (chars !== undefined) updates.memory_char_limit = chars;
+      const globalChars = numberOrUndefined(globalMemoryCharLimit);
+      if (globalChars !== undefined) updates.global_memory_char_limit = globalChars;
+      const threadChars = numberOrUndefined(threadMemoryCharLimit);
+      if (threadChars !== undefined) updates.thread_memory_char_limit = threadChars;
+      const teamChars = numberOrUndefined(teamMemoryCharLimit);
+      if (teamChars !== undefined) updates.team_memory_char_limit = teamChars;
       const valueChars = numberOrUndefined(memoryValueMaxChars);
       if (valueChars !== undefined) updates.memory_value_max_chars = valueChars;
       const toolChars = numberOrUndefined(toolOutputMaxChars);
@@ -161,11 +169,19 @@
   <div class="sf-grid">
     <label class="sf-sub">
       <span>Memory entries</span>
-      <input class="sf-input" type="text" inputmode="numeric" bind:value={memoryMaxEntries} placeholder="100" />
+      <input class="sf-input" type="text" inputmode="numeric" bind:value={memoryMaxEntries} placeholder="1000" />
     </label>
     <label class="sf-sub">
-      <span>Memory budget (chars)</span>
-      <input class="sf-input" type="text" inputmode="numeric" bind:value={memoryCharLimit} placeholder="8000" />
+      <span>Global memory budget (chars)</span>
+      <input class="sf-input" type="text" inputmode="numeric" bind:value={globalMemoryCharLimit} placeholder="22000" />
+    </label>
+    <label class="sf-sub">
+      <span>Thread notepad budget (chars)</span>
+      <input class="sf-input" type="text" inputmode="numeric" bind:value={threadMemoryCharLimit} placeholder="42000" />
+    </label>
+    <label class="sf-sub">
+      <span>Team memory budget (chars)</span>
+      <input class="sf-input" type="text" inputmode="numeric" bind:value={teamMemoryCharLimit} placeholder="32000" />
     </label>
     <label class="sf-sub">
       <span>Memory entry cap (chars)</span>

@@ -68,7 +68,7 @@ def agent(tmp_path: Path, monkeypatch):
         )
     )
     monkeypatch.setattr("nymeria.core.agent.get_current_agent", lambda: fake)
-    settings = SimpleNamespace(data_dir=tmp_path, memory_char_limit=8000)
+    settings = SimpleNamespace(data_dir=tmp_path, team_memory_char_limit=8000)
     monkeypatch.setattr("nymeria.config.get_settings", lambda: settings)
     memory_tools._profile_manager = None
     fake.settings = settings
@@ -165,7 +165,7 @@ def test_edit_find_replace_and_delete_on_empty(agent):
     assert "No team memory with key 'plan'" in _read(key="plan")
 
 
-def test_caps_ride_the_global_memory_settings(agent):
+def test_team_memory_has_its_own_budget_and_shares_the_entry_and_value_caps(agent):
     agent.settings.memory_max_entries = 1
     assert "[Saved]" in _add("v1", key="k1")
     over = _add("v2", key="k2")
@@ -179,9 +179,42 @@ def test_caps_ride_the_global_memory_settings(agent):
     assert _read(key="k3") == "k3: abcde"
 
     del agent.settings.memory_value_max_chars
-    agent.settings.memory_char_limit = 30
+    agent.settings.team_memory_char_limit = 30
     over = _add("x" * 100, key="k4")
-    assert over.startswith("[Error]: Team memory is full")
+    assert over.startswith("[Error]: Team memory is full: character limit 30 exceeded")
+
+
+def test_the_team_budget_is_not_the_global_or_thread_budget(agent):
+    # Tight global and thread budgets leave a team write alone: only the team
+    # setting governs it (the three shared one MEMORY_CHAR_LIMIT until the split).
+    agent.settings.global_memory_char_limit = 5
+    agent.settings.thread_memory_char_limit = 5
+    assert "[Saved]" in _add("x" * 200, key="roomy")
+    assert _read(key="roomy") == "roomy: " + "x" * 200
+
+
+def test_an_edit_of_team_memory_is_held_to_the_team_budget_too(agent):
+    agent.settings.global_memory_char_limit = 5
+    agent.settings.team_memory_char_limit = 300
+    assert "[Saved]" in _add("seed", key="plan")
+    # Growing by edit far past the global budget, inside the team one: saves.
+    assert _edit("", "y" * 200, key="plan") == "[Saved]: Updated team memory 'plan'."
+    assert _read(key="plan") == "plan: " + "y" * 200
+
+    # Past the team budget the edit is refused and the entry is untouched.
+    over = _edit("", "z" * 400, key="plan")
+    assert over.startswith("[Error]: Team memory is full: character limit 300 exceeded")
+    assert _read(key="plan") == "plan: " + "y" * 200
+
+
+def test_team_memory_defaults_to_its_own_32000_budget(agent):
+    del agent.settings.team_memory_char_limit
+    # 31 values of 1000 chars (the per-value cap) fit; the 32nd crosses 32000
+    # once keys and separators are counted.
+    for i in range(31):
+        assert "[Saved]" in _add("x" * 1000, key=f"k{i:02d}")
+    over = _add("x" * 1000, key="k31")
+    assert over.startswith("[Error]: Team memory is full: character limit 32000 exceeded")
 
 
 def test_memory_clear_all_leaves_team_memory_alone(agent):

@@ -39,7 +39,9 @@ const SETTINGS = {
   llm_model: 'claude-fable-5',
   llm_background_model_resolved: 'claude-haiku-4-5',
   llm_background_base_url: 'http://localhost:1234/v1',
-  memory_char_limit: 4000,
+  global_memory_char_limit: 9000,
+  thread_memory_char_limit: 4000,
+  team_memory_char_limit: 7000,
 };
 
 function statusError(status: number): Error {
@@ -117,7 +119,8 @@ describe('serverSettingsStore', () => {
     expect(store.forbidden).toBe(false);
     expect(store.loaded).toBe(true);
     expect(store.provider).toBe('anthropic');
-    expect(store.memoryCharLimit).toBe(4000);
+    // The thread default, not the global-memory or team budget.
+    expect(store.threadMemoryCharLimit).toBe(4000);
   });
 
   it('a role promotion on the same account un-settles the store without a reload hook', async () => {
@@ -177,7 +180,7 @@ describe('serverSettingsStore', () => {
     expect(store.model).toBeNull();
     expect(store.backgroundModelResolved).toBeNull();
     expect(store.backgroundBaseUrl).toBeNull();
-    expect(store.memoryCharLimit).toBeNull();
+    expect(store.threadMemoryCharLimit).toBeNull();
 
     (api.getServerSettings as Mock).mockResolvedValue({
       ...SETTINGS,

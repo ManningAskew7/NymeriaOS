@@ -2416,7 +2416,7 @@ def register_default_commands(service: "CommandService") -> None:
             CommandParam(
                 "value",
                 label="chars|inherit",
-                description="Character limit, or `inherit` to drop a thread override",
+                description="Character limit, or `inherit` to drop a thread override and follow the thread default",
             ),
             CommandParam(
                 "scope",

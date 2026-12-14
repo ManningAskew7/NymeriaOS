@@ -1285,7 +1285,7 @@
                 {notepadLoaded}
                 {notepadCharLimit}
                 bind:memoryCharLimit
-                globalMemoryLimit={serverSettingsStore.memoryCharLimit}
+                defaultThreadMemoryLimit={serverSettingsStore.threadMemoryCharLimit}
                 teamId={threadConfig?.callableTeamId ?? null}
                 teamName={threadConfig?.callableTeamName ?? null}
               />

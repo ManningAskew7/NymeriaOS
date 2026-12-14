@@ -95,9 +95,11 @@ describe('global field ownership', () => {
     expect(GLOBAL_MODEL_FIELDS.provider as readonly string[]).not.toContain('llmBackgroundModel');
   });
 
-  it('leaves the memory limit to the Global Memory page, not Agent', () => {
-    expect(GLOBAL_AGENT_FIELDS as readonly string[]).not.toContain('memoryCharLimit');
-    expect(allModelFields).not.toContain('memoryCharLimit');
+  it('leaves the memory limits to the Global Memory page, not Agent', () => {
+    for (const field of ['globalMemoryCharLimit', 'threadMemoryCharLimit', 'teamMemoryCharLimit']) {
+      expect(GLOBAL_AGENT_FIELDS as readonly string[]).not.toContain(field);
+      expect(allModelFields).not.toContain(field);
+    }
   });
 
   it('moves compaction to Context and tool execution to Agent', () => {

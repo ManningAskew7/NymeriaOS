@@ -120,7 +120,9 @@ function settings(model: string) {
     llm_model: model,
     llm_background_model_resolved: `${model}-background`,
     llm_background_base_url: `http://${model}.local:1234/v1`,
-    memory_char_limit: 4000,
+    global_memory_char_limit: 4000,
+    thread_memory_char_limit: 4000,
+    team_memory_char_limit: 4000,
   };
 }
 

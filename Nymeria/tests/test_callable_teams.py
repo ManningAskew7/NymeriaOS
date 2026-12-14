@@ -628,20 +628,23 @@ def test_team_memory_save_route_enforces_aggregate_cap(
         "/thread-teams", headers=headers, json={"name": "Ops"}
     ).json()["id"]
 
-    # Default caps: value cap 1000 chars, aggregate 8000. Seven full-size
-    # values fit; the eighth pushes the aggregate over and must 400.
-    for n in range(7):
+    # Default caps: value cap 1000 chars, team aggregate 32000 (its own
+    # setting, not the 22000 global budget: a 23rd value still saves).
+    # Thirty-one full-size values fit; the next pushes the aggregate over.
+    for n in range(31):
         ok = client.post(
             f"/thread-teams/{team_id}/memories",
             headers=headers,
-            json={"key": f"k{n}", "value": "x" * 1000},
+            json={"key": f"k{n:02d}", "value": "x" * 1000},
         )
-        assert ok.status_code == 200
+        assert ok.status_code == 200, (n, ok.text)
     over = client.post(
         f"/thread-teams/{team_id}/memories",
         headers=headers,
-        json={"key": "k7", "value": "x" * 1000},
+        json={"key": "k31", "value": "x" * 1000},
     )
     assert over.status_code == 400
-    assert over.json()["detail"].startswith("Team memory is full")
-    assert len(agent.team_manager.get_team("owner", team_id).memories) == 7
+    assert over.json()["detail"].startswith(
+        "Team memory is full: character limit 32000 exceeded"
+    )
+    assert len(agent.team_manager.get_team("owner", team_id).memories) == 31

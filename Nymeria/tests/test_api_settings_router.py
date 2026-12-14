@@ -96,8 +96,10 @@ class FakeSettings:
     tool_timeout: int = 300
     callable_wait_max_seconds: int = 600
     tool_timing_in_results: bool = False
-    memory_char_limit: int = 8000
-    memory_max_entries: int = 100
+    global_memory_char_limit: int = 22_000
+    thread_memory_char_limit: int = 42_000
+    team_memory_char_limit: int = 32_000
+    memory_max_entries: int = 1000
     memory_value_max_chars: int = 1000
     agent_max_iterations: int = 500
     user_timezone: str = "UTC"
@@ -376,9 +378,17 @@ class FakeSettingsProvider:
                 "PERPLEXITY_API_KEY",
                 self.settings.perplexity_api_key,
             ),
-            memory_char_limit=env_int(
-                "MEMORY_CHAR_LIMIT",
-                self.settings.memory_char_limit,
+            global_memory_char_limit=env_int(
+                "GLOBAL_MEMORY_CHAR_LIMIT",
+                self.settings.global_memory_char_limit,
+            ),
+            thread_memory_char_limit=env_int(
+                "THREAD_MEMORY_CHAR_LIMIT",
+                self.settings.thread_memory_char_limit,
+            ),
+            team_memory_char_limit=env_int(
+                "TEAM_MEMORY_CHAR_LIMIT",
+                self.settings.team_memory_char_limit,
             ),
             sequential_tool_execution=env_bool(
                 "SEQUENTIAL_TOOL_EXECUTION",
@@ -2397,27 +2407,77 @@ def test_real_settings_idle_compaction_defaults_bounds_and_env(monkeypatch):
         Settings()
 
 
-def test_patch_settings_hot_reloads_memory_char_limit(
+@pytest.mark.parametrize(
+    ("field", "env_name"),
+    [
+        ("global_memory_char_limit", "GLOBAL_MEMORY_CHAR_LIMIT"),
+        ("thread_memory_char_limit", "THREAD_MEMORY_CHAR_LIMIT"),
+        ("team_memory_char_limit", "TEAM_MEMORY_CHAR_LIMIT"),
+    ],
+)
+def test_patch_settings_hot_reloads_each_memory_budget_on_its_own(
     tmp_path: Path,
     monkeypatch,
+    field: str,
+    env_name: str,
 ):
-    (tmp_path / ".env").write_text("MEMORY_CHAR_LIMIT=8000\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"{env_name}=8000\n", encoding="utf-8")
     client, agent, token, provider = _client(monkeypatch, tmp_path)
+    budgets = ("global_memory_char_limit", "thread_memory_char_limit", "team_memory_char_limit")
+    served = client.get("/settings", headers=_auth(token)).json()
+    before = {name: served[name] for name in budgets}
+    assert before == {
+        "global_memory_char_limit": 22_000,
+        "thread_memory_char_limit": 42_000,
+        "team_memory_char_limit": 32_000,
+    }
 
     response = client.patch(
         "/settings",
         headers=_auth(token),
-        json={"memory_char_limit": 12000},
+        json={field: 12000},
     )
 
     assert response.status_code == 200
-    assert response.json()["updated"] == ["memory_char_limit"]
+    assert response.json()["updated"] == [field]
     env_text = (tmp_path / ".env").read_text(encoding="utf-8")
-    assert "MEMORY_CHAR_LIMIT=12000" in env_text
-    assert os.environ["MEMORY_CHAR_LIMIT"] == "12000"
+    assert f"{env_name}=12000" in env_text
+    assert os.environ[env_name] == "12000"
     assert provider.cache_clear_count == 1
-    assert agent.settings.memory_char_limit == 12000
     assert agent.graph_rebuilds == []
+    # Only the named budget moved; the other two keep their values.
+    assert getattr(agent.settings, field) == 12000
+    served = client.get("/settings", headers=_auth(token)).json()
+    assert {name: served[name] for name in budgets} == {**before, field: 12000}
+
+
+def test_patch_settings_from_an_older_client_drops_the_shared_memory_limit(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """Released clients send `memory_char_limit` with their memory and
+    onboarding saves. It split into three budgets (2026-12-14): the key is
+    dropped so the rest of that save applies, and its number reaches none of
+    the three."""
+    (tmp_path / ".env").write_text("MEMORY_MAX_ENTRIES=100\n", encoding="utf-8")
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path)
+
+    response = client.patch(
+        "/settings",
+        headers=_auth(token),
+        json={"memory_char_limit": 12000, "memory_max_entries": 250},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == ["memory_max_entries"]
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "MEMORY_MAX_ENTRIES=250" in env_text
+    assert "MEMORY_CHAR_LIMIT" not in env_text
+    served = client.get("/settings", headers=_auth(token)).json()
+    assert "memory_char_limit" not in served
+    assert served["global_memory_char_limit"] == 22_000
+    assert served["thread_memory_char_limit"] == 42_000
+    assert served["team_memory_char_limit"] == 32_000
 
 
 def test_patch_settings_hot_reloads_sequential_tool_execution(

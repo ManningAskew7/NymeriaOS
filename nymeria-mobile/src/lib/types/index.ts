@@ -1204,7 +1204,9 @@ export interface ServerSettings {
   compact_keep_messages: number;
   sliding_window_cycles: number;
   tool_output_max_chars: number;
-  memory_char_limit: number;
+  global_memory_char_limit: number;
+  thread_memory_char_limit: number;
+  team_memory_char_limit: number;
   log_level: LogLevel;
   watchdog_enabled: boolean;
   watchdog_interval_minutes: number;
@@ -1661,7 +1663,9 @@ export interface ServerSettingsUpdate {
   compact_keep_messages?: number;
   sliding_window_cycles?: number;
   tool_output_max_chars?: number;
-  memory_char_limit?: number;
+  global_memory_char_limit?: number;
+  thread_memory_char_limit?: number;
+  team_memory_char_limit?: number;
   log_level?: LogLevel;
   watchdog_enabled?: boolean;
   watchdog_interval_minutes?: number;

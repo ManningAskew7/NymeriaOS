@@ -3215,17 +3215,29 @@ class Settings(BaseSettings):
         description="Allowlist of models a per-thread override may request on the runner (os.pathsep or comma separated). None = accept any requested model (budget caps still apply).",
     )
 
-    memory_char_limit: int = Field(
-        default=8000,
+    global_memory_char_limit: int = Field(
+        default=22_000,
         ge=1,
         le=2000000,
-        description="Maximum persisted characters for global memories and per-thread notepads"
+        description="Maximum persisted characters across a user's global (profile) memories"
+    )
+    thread_memory_char_limit: int = Field(
+        default=42_000,
+        ge=1,
+        le=2000000,
+        description="Default maximum characters in a thread's notepad; a thread can override its own"
+    )
+    team_memory_char_limit: int = Field(
+        default=32_000,
+        ge=1,
+        le=2000000,
+        description="Maximum persisted characters across one team's shared memories"
     )
     memory_max_entries: int = Field(
-        default=100,
+        default=1000,
         ge=1,
         le=10000,
-        description="Maximum number of global key-value memories per user"
+        description="Maximum number of global key-value memories per user, and of shared memories per team"
     )
     memory_value_max_chars: int = Field(
         default=1000,
