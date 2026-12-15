@@ -1972,8 +1972,10 @@ class LLMCommandsMixin:
             suffix = await self._write_thread_route(
                 {"provider": provider}, self._hold_from_thread_config(tc)
             )
-            suffix += await self._switch_credential_suffix(spec)
             settings = await self.api.get_settings()
+            suffix += await self._switch_credential_suffix(
+                spec, thread_llm=llm_cfg, settings=settings
+            )
             model = str(
                 llm_cfg.get("model") or settings.get("llm_model") or ""
             ).strip()
@@ -2087,14 +2089,57 @@ class LLMCommandsMixin:
             return None
         return model_select_form(options, scope)
 
-    async def _switch_credential_suffix(self, spec: "LLMProviderSpec") -> str:
+    async def _switch_credential_suffix(
+        self,
+        spec: "LLMProviderSpec",
+        *,
+        thread_llm: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any] | None = None,
+    ) -> str:
         """Credential feedback for a switch, shared by both scopes.
 
         A switch to an unconfigured provider fails at turn time, so both
         scopes warn up front rather than letting the next message be the
         first evidence.
+
+        ``thread_llm`` and ``settings`` come with the THREAD scope only. A
+        thread switched to another provider on a deployment whose global route
+        is a CLIProxy stays on that proxy and is sent the global route's key
+        (``llm_provider_utils.global_cliproxy_key_for``), so the provider's own
+        slot is not the credential that will be used and warning about it
+        would send the user to set a key that changes nothing. A thread that
+        names its own address (``""`` is "go direct") or its own key has left
+        that route. The global scope never takes this arm: it changes which
+        provider the global route IS.
         """
         provider = spec.id
+        if thread_llm is not None and settings is not None:
+            from ..config.llm_providers import (
+                cliproxy_base_url_for_provider,
+                normalize_llm_provider,
+            )
+
+            global_provider = normalize_llm_provider(
+                str(settings.get("llm_provider") or "")
+            )
+            rides_global_proxy = (
+                bool(global_provider)
+                and provider != global_provider
+                and thread_llm.get("base_url") is None
+                and not thread_llm.get("api_key")
+                and bool(
+                    cliproxy_base_url_for_provider(
+                        provider, str(settings.get("llm_base_url") or "")
+                    )
+                )
+            )
+            if rides_global_proxy:
+                status = await self._provider_status_map()
+                if (status.get(global_provider) or {}).get("status") == "authenticated":
+                    return (
+                        " This thread stays on the CLIProxy the global route"
+                        " uses and is sent the global route's key."
+                    )
         if provider in PROVIDER_SECRET_SETTINGS:
             status = await self._provider_status_map()
             entry = status.get(provider) or {}

@@ -61,6 +61,7 @@ from ...core.llm_provider_utils import (
     configured_llm_destinations,
     destination_redirects_away_from_config,
     extract_model_metadata,
+    global_cliproxy_key_for,
     http_error_detail,
     provider_probe_headers,
     redact_secrets,
@@ -1489,7 +1490,12 @@ async def _test_llm_provider_config(
                 base_url = credential.base_url
 
     if not api_key:
-        api_key = resolve_provider_api_key(provider, settings=settings)
+        # A test that names the global CLIProxy for another provider takes the
+        # key a turn on that route takes (`global_cliproxy_key_for`), or the
+        # probe answers 401 for a route the runtime serves.
+        api_key = global_cliproxy_key_for(
+            provider, base_url, settings=settings
+        ) or resolve_provider_api_key(provider, settings=settings)
 
     if not api_key:
         resolved_base = base_url or resolve_provider_base_url(
@@ -1772,6 +1778,15 @@ async def _available_models(
     # Before the provider default is filled in below: None means "the
     # provider's own API", which is what the support check wants to see.
     thinking_route_base_url = effective_base_url
+
+    if use_stored_credentials and not api_key:
+        # A listing against the global CLIProxy for another provider takes the
+        # key a turn on that route takes, so the picker lists what the thread
+        # can run instead of an empty 401. Confined to the global host by the
+        # helper's own destination check; None everywhere else.
+        api_key = global_cliproxy_key_for(
+            effective_provider, effective_base_url, settings=settings
+        )
 
     if effective_provider == "anthropic":
         if use_stored_credentials:

@@ -1222,6 +1222,13 @@ def list_llm_provider_specs() -> list[LLMProviderSpec]:
 
 
 def _read_env_files(project_root: Path | None = None) -> dict[str, str]:
+    # Function-local: `settings` imports this module at module scope.
+    from .settings import env_file_reads_suppressed
+
+    if env_file_reads_suppressed(project_root):
+        # Test hermeticity: this direct read is the second door onto the
+        # checkout's real env files (see `env_file_reads_suppressed`).
+        return {}
     if project_root is None:
         try:
             from .settings import get_env_file_paths

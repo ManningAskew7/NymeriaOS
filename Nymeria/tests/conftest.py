@@ -39,9 +39,11 @@ from nymeria.triggers import api as api_module  # noqa: E402
 #
 # Since #302 those files reach Settings through ONE materializing call
 # (`load_env_files_into_environ`, made at boot by run.py and idempotently by
-# `get_settings()`), so suppressing that call is the whole defense: no
+# `get_settings()`), so suppressing that call is the defense: no
 # `Settings()` and no `cache_clear()` anywhere in the suite can pull the
-# checkout's files into `os.environ`. Real env vars keep their normal
+# checkout's files into `os.environ`. The one other reader, the provider-key
+# dotenv fallback in `config/llm_providers.py`, asks the same switch
+# (`env_file_reads_suppressed`). Real env vars keep their normal
 # precedence; a test that WANTS a file names its own project_root (tmp_path),
 # which stays served. Composes with the suite-wide `clear_settings_cache`
 # fixture below.

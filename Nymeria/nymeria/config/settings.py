@@ -1022,10 +1022,30 @@ def suppress_env_file_loading() -> None:
     ``Settings.project_root`` is a property returning the global, so every
     ``settings.project_root`` argument in the codebase resolves to the default
     chain by another name. There is no un-suppress.
+
+    Every reader of those files has to ask, not only the loader:
+    ``env_file_reads_suppressed`` is the question, and the provider-key dotenv
+    fallback asks it too.
     """
     global _env_file_loading_suppressed
     with _env_load_lock:
         _env_file_loading_suppressed = True
+
+
+def env_file_reads_suppressed(project_root: Path | None = None) -> bool:
+    """True when ``suppress_env_file_loading`` covers a read of this root's files.
+
+    The loader below is not the only reader: ``llm_providers.resolve_env_value``
+    falls back to parsing the env files itself, and until it asked this
+    question it read the checkout's real ``.env.docker`` under the suite
+    whenever a test's settings object left a provider key unset. The operator's
+    live key then stood in for the missing one, and a failing assertion printed
+    it. Same scope rule as the loader: the default root and this checkout's
+    root are suppressed, a root named elsewhere is still served.
+    """
+    return _env_file_loading_suppressed and (
+        project_root is None or Path(project_root) == PROJECT_ROOT
+    )
 
 
 @dataclass(frozen=True)
@@ -1101,9 +1121,7 @@ def load_env_files_into_environ(
     global _env_files_loaded, _loaded_env_files, _boot_environ, _root_env_values
     global _runtime_applied_keys
     with _env_load_lock:
-        if _env_file_loading_suppressed and (
-            project_root is None or Path(project_root) == PROJECT_ROOT
-        ):
+        if env_file_reads_suppressed(project_root):
             return []
         if _env_files_loaded and not force:
             return []

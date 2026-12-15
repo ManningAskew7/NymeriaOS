@@ -123,20 +123,82 @@ def test_cross_provider_derives_the_cliproxy_openai_path():
 
 def test_cross_provider_derives_the_cliproxy_anthropic_root_with_proxy_key():
     # main=openai via CLIProxy (/v1), background=anthropic: strip /v1 to reach
-    # the anthropic OAuth path at the proxy root, with the proxy key.
+    # the anthropic OAuth path at the proxy root, with the key the main route
+    # already sends that proxy (one gatekeeper list fronts every path).
     cfg = build_background_llm_config(
         _Settings(
             llm_provider="openai",
             llm_model="gpt-5.5",
             llm_base_url="http://cli-proxy-api:8317/v1",
             llm_background_model="anthropic:claude-haiku-4-5-20251001",
-            anthropic_api_key="cpx-anthropic",
+            openai_api_key="cpx-main",
+            anthropic_api_key="sk-ant-not-the-proxys",
             anthropic_direct_api_key="direct-key",
         ),
         max_tokens=100,
     )
     assert cfg.base_url == "http://cli-proxy-api:8317"
-    assert cfg.api_key == "cpx-anthropic"
+    assert cfg.api_key == "cpx-main"
+
+
+def test_cross_provider_on_the_proxy_never_sends_the_vendors_own_key():
+    # The deployment this was found on: Claude behind the proxy, and an
+    # OPENAI_API_KEY that is OpenAI's (embeddings, media tools). The proxy
+    # rejects that key, so an `openai:` background model failed with 401.
+    cfg = build_background_llm_config(
+        _Settings(
+            llm_background_model="openai:gpt-4o-mini",
+            llm_base_url="http://cli-proxy-api:8317",
+            anthropic_api_key="cpx-main",
+            openai_api_key="sk-real-openai",
+        ),
+        max_tokens=100,
+    )
+    assert cfg.base_url == "http://cli-proxy-api:8317/v1"
+    assert cfg.api_key == "cpx-main"
+
+
+def test_an_override_spelling_the_proxy_itself_gets_the_proxys_key():
+    cfg = build_background_llm_config(
+        _Settings(
+            llm_background_model="openai:gpt-4o-mini",
+            llm_background_base_url="http://cli-proxy-api:8317/v1",
+            llm_base_url="http://cli-proxy-api:8317",
+            anthropic_api_key="cpx-main",
+            openai_api_key="sk-real-openai",
+        ),
+        max_tokens=100,
+    )
+    assert cfg.base_url == "http://cli-proxy-api:8317/v1"
+    assert cfg.api_key == "cpx-main"
+
+
+def test_an_override_elsewhere_keeps_the_providers_own_key():
+    # A different server is not the proxy: the proxy's key stays home.
+    cfg = build_background_llm_config(
+        _Settings(
+            llm_background_model="openai:qwen2.5-7b",
+            llm_background_base_url="http://localhost:1234/v1",
+            llm_base_url="http://cli-proxy-api:8317",
+            anthropic_api_key="cpx-main",
+            openai_api_key="local-server-key",
+        ),
+        max_tokens=100,
+    )
+    assert cfg.api_key == "local-server-key"
+
+
+def test_cross_provider_without_a_main_key_falls_back_to_the_provider_slot():
+    cfg = build_background_llm_config(
+        _Settings(
+            llm_background_model="openai:gpt-4o-mini",
+            llm_base_url="http://cli-proxy-api:8317",
+            anthropic_api_key=None,
+            openai_api_key="cpx-codex-slot",
+        ),
+        max_tokens=100,
+    )
+    assert cfg.api_key == "cpx-codex-slot"
 
 
 def test_effort_is_pinned_to_the_lowest_level_the_model_accepts():

@@ -302,7 +302,9 @@ def test_anthropic_thread_provider_derives_cliproxy_subscription_base_url():
 
     assert config.provider == "anthropic"
     assert config.base_url == "http://cli-proxy-api:8317"
-    assert config.api_key == "anthropic-proxy-key"
+    # The proxy authenticates its own key list, so the key is the one the
+    # global (openai) route already sends there, not the Anthropic slot's.
+    assert config.api_key == "openai-key"
 
 
 def test_context_overrides_resolve_from_thread_before_global():
@@ -666,3 +668,235 @@ def test_activate_temporary_fallback_drives_typed_host_cache_invalidation():
     assert result["expires_at"] is not None
     host.thread_config_manager.save_config.assert_called_once()
     assert host.invalidated == ["thread-x"]
+
+
+# ---------------------------------------------------------------------------
+# A route onto the global CLIProxy from another provider ships the proxy's key
+# ---------------------------------------------------------------------------
+#
+# One CLIProxy container fronts every provider path behind ONE gatekeeper key
+# list. A thread (or a fallback candidate) on a provider other than the global
+# one is derived onto that same proxy, where the only key that authenticates is
+# a gatekeeper key, and the one known to work is the key the global route
+# already sends there. The provider's own slot is the wrong answer on exactly
+# the deployments that have one: a real OPENAI_API_KEY kept for embeddings and
+# media tools was mailed to the proxy and rejected with 401, so the per-thread
+# provider switch read as simply not working.
+
+PROXY_ROOT = "http://cli-proxy-api:8317"
+GATEKEEPER = "cpx-gatekeeper"
+
+
+def _proxy_agent(thread_llm: ThreadLLMConfig | object | None, **overrides):
+    settings = {
+        "llm_provider": "anthropic",
+        "llm_base_url": PROXY_ROOT,
+        "anthropic_api_key": GATEKEEPER,
+        "anthropic_direct_api_key": "sk-ant-direct",
+        "openai_api_key": "sk-real-openai",
+        "gemini_api_key": "AIza-real-google",
+        "llm_fallback_models": "",
+    }
+    settings.update(overrides)
+    return _make_agent(thread_llm, **settings)
+
+
+def test_a_thread_on_another_provider_rides_the_proxy_with_the_proxys_key():
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5"))
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.provider == "openai"
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == GATEKEEPER
+
+
+def test_a_google_thread_rides_the_proxy_with_the_proxys_key():
+    agent = _proxy_agent(ThreadLLMConfig(provider="google", model="gemini-3-pro"))
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == PROXY_ROOT
+    assert config.api_key == GATEKEEPER
+
+
+def test_an_anthropic_thread_rides_an_openai_global_proxy_with_its_key():
+    # The mirror image: the global route is Codex behind the proxy, and the
+    # Anthropic slot holds something that is not this proxy's key.
+    agent = _proxy_agent(
+        ThreadLLMConfig(provider="anthropic", model="claude-sonnet-4-6"),
+        llm_provider="openai",
+        llm_base_url=f"{PROXY_ROOT}/v1",
+        openai_api_key=GATEKEEPER,
+        anthropic_api_key="sk-ant-not-the-proxys",
+    )
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == PROXY_ROOT
+    assert config.api_key == GATEKEEPER
+
+
+def test_a_thread_naming_the_proxy_itself_still_gets_the_proxys_key():
+    # The desktop Model tab writes the proxy address onto the thread. Naming
+    # the address configuration already derives must not change the key.
+    agent = _proxy_agent(
+        ThreadLLMConfig(provider="openai", model="gpt-5.5", base_url=f"{PROXY_ROOT}/v1")
+    )
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == GATEKEEPER
+
+
+def test_a_threads_own_key_still_wins_on_the_proxy():
+    agent = _proxy_agent(
+        ThreadLLMConfig(provider="openai", model="gpt-5.5", api_key="cpx-thread-own")
+    )
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == "cpx-thread-own"
+
+
+def test_a_stored_credential_for_the_provider_still_wins_on_the_proxy():
+    from nymeria.core.llm_credentials import LLMProviderCredential
+
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5"))
+    stored = LLMProviderCredential(
+        api_key="vault-openai-key", base_url=None, credential_id="cred-1", owner_type="system"
+    )
+
+    def lookup(provider, **_kwargs):
+        return stored if provider == "openai" else None
+
+    with patch("nymeria.core.agent_llm_config.get_llm_provider_credential", side_effect=lookup):
+        config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.api_key == "vault-openai-key"
+
+
+def test_a_thread_going_direct_keeps_the_vendors_own_key():
+    # base_url "" is the explicit "no proxy" choice: the vendor's host, so the
+    # vendor's key, and never the proxy's gatekeeper mailed to OpenAI.
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5", base_url=""))
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url is None
+    assert config.api_key == "sk-real-openai"
+
+
+def test_a_gateway_that_is_not_cliproxy_keeps_the_providers_own_key():
+    # The thread names the global gateway itself, which the destination gate
+    # admits. It is not a CLIProxy, so nothing says its key list fronts
+    # another provider, and the provider's own key stays in charge.
+    agent = _proxy_agent(
+        ThreadLLMConfig(
+            provider="openai", model="gpt-5.5", base_url="https://litellm.example.com/v1"
+        ),
+        llm_base_url="https://litellm.example.com",
+    )
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == "https://litellm.example.com/v1"
+    assert config.api_key == "sk-real-openai"
+
+
+def test_a_stored_proxy_key_for_the_global_provider_outranks_the_settings_slot():
+    # The global route itself prefers a stored credential over the settings
+    # slot, so "the global route's key" has to mean the same record here: a
+    # deployment that keeps its gatekeeper only in the vault, or has a stale
+    # one left in settings, must not ship the wrong one across providers.
+    from nymeria.core.llm_credentials import LLMProviderCredential
+
+    stored = LLMProviderCredential(
+        api_key="cpx-vault-gatekeeper", base_url=None, credential_id="c1", owner_type="system"
+    )
+
+    def lookup(provider, **_kwargs):
+        return stored if provider == "anthropic" else None
+
+    for settings_slot in ("cpx-stale-settings-key", None):
+        agent = _proxy_agent(
+            ThreadLLMConfig(provider="openai", model="gpt-5.5"),
+            anthropic_api_key=settings_slot,
+            llm_fallback_models="google:gemini-3-pro",
+        )
+        with patch(
+            "nymeria.core.agent_llm_config.get_llm_provider_credential", side_effect=lookup
+        ):
+            config = agent._get_llm_config_for_thread("thread-1")
+
+        assert config.base_url == f"{PROXY_ROOT}/v1"
+        assert config.api_key == "cpx-vault-gatekeeper", settings_slot
+        (fallback,) = config.fallbacks
+        assert fallback.base_url == PROXY_ROOT
+        assert fallback.api_key == "cpx-vault-gatekeeper", settings_slot
+
+
+def test_no_global_key_leaves_the_providers_own_slot_in_charge():
+    agent = _proxy_agent(
+        ThreadLLMConfig(provider="openai", model="gpt-5.5"),
+        anthropic_api_key=None,
+        openai_api_key="cpx-codex-slot",
+    )
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == "cpx-codex-slot"
+
+
+def test_a_fallback_on_another_provider_rides_the_proxy_with_the_proxys_key():
+    agent = _proxy_agent(None, llm_fallback_models="openai:gpt-5.5")
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.api_key == GATEKEEPER
+    (fallback,) = config.fallbacks
+    assert fallback.provider == "openai"
+    assert fallback.base_url == f"{PROXY_ROOT}/v1"
+    assert fallback.api_key == GATEKEEPER
+
+
+def test_an_active_fallback_hold_on_another_provider_gets_the_proxys_key():
+    agent = _proxy_agent(None)
+    agent.thread_config_manager.get_config.return_value = ThreadConfig(
+        thread_id="thread-1",
+        active_llm_fallback=ActiveLLMFallback(
+            provider="openai",
+            model="gpt-5.5",
+            source_provider="anthropic",
+            source_model="claude-sonnet-4-6",
+            expires_at=utc_now() + timedelta(hours=1),
+        ),
+    )
+
+    config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.provider == "openai"
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == GATEKEEPER
+
+
+def test_a_fallbacks_stored_credential_still_wins_on_the_proxy():
+    from nymeria.core.llm_credentials import LLMProviderCredential
+
+    agent = _proxy_agent(None, llm_fallback_models="openai:gpt-5.5")
+    stored = LLMProviderCredential(
+        api_key="vault-openai-key", base_url=None, credential_id="cred-1", owner_type="system"
+    )
+
+    def lookup(provider, **_kwargs):
+        return stored if provider == "openai" else None
+
+    with patch("nymeria.core.agent_llm_config.get_llm_provider_credential", side_effect=lookup):
+        config = agent._get_llm_config_for_thread("thread-1")
+
+    (fallback,) = config.fallbacks
+    assert fallback.base_url == f"{PROXY_ROOT}/v1"
+    assert fallback.api_key == "vault-openai-key"

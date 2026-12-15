@@ -2975,6 +2975,69 @@ def test_provider_switch_accepts_any_registered_provider() -> None:
     assert "/provider list" in unknown.markdown
 
 
+def test_a_thread_switch_onto_the_global_proxy_says_whose_key_it_uses() -> None:
+    """Claude behind a CLIProxy, no OpenAI key at all: a thread switched to
+    openai stays on that proxy and is sent the global route's key, so the old
+    "no server credential, set an OpenAI key" warning is false and its advice
+    changes nothing."""
+    api = FakeCommandApi()
+    api.llm_provider = "anthropic"
+    api.llm_base_url = "http://cli-proxy-api:8317"
+    api.env_set_keys = {"anthropic_api_key"}
+
+    result = _run_command(api, "/provider switch openai thread")
+
+    assert result.success is True
+    assert "no server credential" not in result.markdown
+    assert "/provider set openai" not in result.markdown
+    assert "the global route's key" in result.markdown
+
+
+def test_a_thread_switch_onto_the_global_proxy_still_warns_when_it_has_no_key() -> None:
+    api = FakeCommandApi()
+    api.llm_provider = "anthropic"
+    api.llm_base_url = "http://cli-proxy-api:8317"
+
+    result = _run_command(api, "/provider switch openai thread")
+
+    assert "no server credential" in result.markdown
+    assert "the global route's key" not in result.markdown
+
+
+def test_a_thread_switch_that_leaves_the_proxy_keeps_the_providers_own_status() -> None:
+    """A thread pinned direct (base_url "") or to its own key is not riding
+    the global proxy, and neither is a provider the proxy does not front."""
+    for thread_llm, command in (
+        ({"base_url": ""}, "/provider switch openai thread"),
+        ({"api_key": "cpx-own"}, "/provider switch openai thread"),
+        ({}, "/provider switch openrouter thread"),
+    ):
+        api = FakeCommandApi()
+        api.llm_provider = "anthropic"
+        api.llm_base_url = "http://cli-proxy-api:8317"
+        api.env_set_keys = {"anthropic_api_key"}
+        api.thread_config = {**api.thread_config, "llm_config": thread_llm}
+
+        result = _run_command(api, command)
+
+        assert "the global route's key" not in result.markdown, (thread_llm, command)
+        assert "no server credential" in result.markdown, (thread_llm, command)
+
+
+def test_a_global_switch_never_claims_the_proxy_key() -> None:
+    # Global scope changes which provider IS the global route: its own slot is
+    # the one that matters, so the warning stands.
+    api = FakeCommandApi()
+    api.llm_provider = "anthropic"
+    api.llm_base_url = "http://cli-proxy-api:8317"
+    api.env_set_keys = {"anthropic_api_key"}
+
+    result = _run_command(api, "/provider switch openai")
+
+    assert "no server credential" in result.markdown
+    assert "the global route's key" not in result.markdown
+
+
 def test_provider_switch_thread_scope_writes_the_thread_override() -> None:
     api = FakeCommandApi()
 

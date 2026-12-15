@@ -37,6 +37,7 @@ from .llm_provider_utils import (
     cliproxy_probe_billing_system,
     extract_model_metadata,
     first_float,
+    global_cliproxy_key_for,
     http_error_detail,
     provider_probe_headers,
     redact_secrets,
@@ -627,7 +628,11 @@ def _resolve_credentials(
                 base_url = credential.base_url
 
     if not api_key:
-        api_key = resolve_provider_api_key(provider, settings=options.settings)
+        # The global CLIProxy named for another provider takes the global
+        # route's key, as a turn on that route does.
+        api_key = global_cliproxy_key_for(
+            provider, base_url, settings=options.settings
+        ) or resolve_provider_api_key(provider, settings=options.settings)
         if api_key:
             credential_source = "settings/env"
 

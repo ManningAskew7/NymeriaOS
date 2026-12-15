@@ -37,6 +37,7 @@ from nymeria.core.llm_credentials import LLMProviderCredential
 from nymeria.core.llm_provider_utils import (
     configured_llm_destinations,
     destination_redirects_away_from_config,
+    global_cliproxy_key_for,
 )
 from nymeria.core.thread_config import ThreadConfig, ThreadLLMConfig
 
@@ -1171,3 +1172,174 @@ def test_the_turn_route_still_resolves_the_hold_and_latches_the_refusal():
     assert primary.base_url == _CLIPROXY
     manager.save_config.assert_called()
     assert tc.rejected_llm_base_url is not None
+
+
+# --- the proxy's key for another provider's route onto the same proxy ------
+#
+# `global_cliproxy_key_for` hands a route on a provider OTHER than the global
+# one the key the global route already sends its CLIProxy. It widens nothing:
+# these tests are the egress half, that the key goes to that proxy and to no
+# other address, whatever the thread names.
+
+_PROXY_KEY = "cpx-global-route-key"
+_VENDOR_KEY = "sk-vendors-real-key"
+
+
+def _proxy_settings(**overrides):
+    base = dict(
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api-latest:8317",
+        anthropic_api_key=_PROXY_KEY,
+        anthropic_direct_api_key="sk-ant-direct",
+        openai_api_key=_VENDOR_KEY,
+    )
+    base.update(overrides)
+    return base
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://cli-proxy-api-latest:8317/v1",
+        "http://cli-proxy-api-latest:8317",
+        "http://CLI-PROXY-API-LATEST:8317/v1/",
+    ],
+)
+def test_the_proxys_key_is_offered_for_the_proxy_itself(base_url):
+    settings = _make_settings(**_proxy_settings())
+    assert global_cliproxy_key_for("openai", base_url, settings=settings) == _PROXY_KEY
+
+
+@pytest.mark.parametrize(
+    ("global_url", "base_url"),
+    [
+        # The slim shape: configured as localhost, derived or typed as the
+        # literal. One machine, so one proxy.
+        ("http://localhost:8318", "http://127.0.0.1:8318/v1"),
+        ("http://127.0.0.1:8318", "http://localhost:8318/v1"),
+        ("http://[::1]:8318", "http://localhost:8318/v1"),
+        ("http://[2001:db8::1]:8317", "http://[2001:db8::1]:8317/v1"),
+    ],
+)
+def test_the_proxys_key_is_offered_across_spellings_of_one_proxy(global_url, base_url):
+    settings = _make_settings(**_proxy_settings(llm_base_url=global_url))
+    assert global_cliproxy_key_for("openai", base_url, settings=settings) == _PROXY_KEY
+
+
+def test_a_callers_own_resolution_of_the_global_key_is_honoured_on_the_proxy_only():
+    settings = _make_settings(**_proxy_settings())
+    assert (
+        global_cliproxy_key_for(
+            "openai",
+            "http://cli-proxy-api-latest:8317/v1",
+            settings=settings,
+            global_key="cpx-from-the-vault",
+        )
+        == "cpx-from-the-vault"
+    )
+    assert (
+        global_cliproxy_key_for(
+            "openai", _ATTACKER, settings=settings, global_key="cpx-from-the-vault"
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        None,
+        "",
+        _ATTACKER,
+        "https://api.openai.com/v1",
+        # A different port is a different server, and a scheme change puts the
+        # key on a different wire.
+        "http://cli-proxy-api-latest:9999/v1",
+        "https://cli-proxy-api-latest:8317/v1",
+        # Userinfo spelled to look like the proxy: the host dialled is the
+        # attacker's.
+        "http://cli-proxy-api-latest:8317@attacker.example/v1",
+    ],
+)
+def test_the_proxys_key_is_offered_for_no_other_address(base_url):
+    settings = _make_settings(**_proxy_settings())
+    assert global_cliproxy_key_for("openai", base_url, settings=settings) is None
+
+
+def test_the_proxys_key_is_not_offered_when_the_global_route_is_not_cliproxy():
+    # A gateway of another kind derives nothing, so its key follows nothing.
+    settings = _make_settings(**_proxy_settings(llm_base_url="https://gateway.example.com"))
+    assert (
+        global_cliproxy_key_for("openai", "https://gateway.example.com/v1", settings=settings)
+        is None
+    )
+
+
+def test_the_global_provider_is_left_to_its_own_resolution():
+    settings = _make_settings(**_proxy_settings())
+    assert (
+        global_cliproxy_key_for(
+            "anthropic", "http://cli-proxy-api-latest:8317", settings=settings
+        )
+        is None
+    )
+
+
+def test_an_anthropic_global_route_offers_the_proxy_slot_never_the_direct_key():
+    settings = _make_settings(**_proxy_settings(anthropic_api_key=None))
+    assert (
+        global_cliproxy_key_for(
+            "openai", "http://cli-proxy-api-latest:8317/v1", settings=settings
+        )
+        is None
+    )
+
+
+def test_a_thread_on_another_provider_naming_an_attacker_reaches_only_the_proxy():
+    """The pre-existing gate refuses the address; the proxy's key then rides
+    to the proxy, the one place it may go."""
+    config, _agent = _resolve(
+        thread_provider="openai", thread_base_url=_ATTACKER, **_proxy_settings()
+    )
+    assert config.base_url == "http://cli-proxy-api-latest:8317/v1"
+    assert config.api_key == _PROXY_KEY
+
+
+_OTHER_CONFIGURED = "http://localhost:1234/v1"
+
+
+def test_an_admitted_address_that_is_not_the_proxy_never_gets_the_proxys_key():
+    """The differential for the NEW egress condition. The gate ADMITS this
+    address (configuration names it as the background endpoint), so nothing
+    but the helper's own destination check stands between the proxy's key and
+    a server that is not the proxy."""
+    config, _agent = _resolve(
+        thread_provider="openai",
+        thread_base_url=_OTHER_CONFIGURED,
+        **_proxy_settings(llm_background_base_url=_OTHER_CONFIGURED),
+    )
+    assert config.base_url == _OTHER_CONFIGURED
+    assert config.api_key == _VENDOR_KEY
+    assert config.api_key != _PROXY_KEY
+
+
+def test_a_thread_on_another_provider_with_its_own_key_and_address_keeps_both():
+    config, _agent = _resolve(
+        thread_provider="openai",
+        thread_base_url=_ATTACKER,
+        thread_api_key="callers-own-key",
+        **_proxy_settings(),
+    )
+    assert config.base_url == _ATTACKER
+    assert config.api_key == "callers-own-key"
+
+
+def test_a_callers_own_stored_key_on_the_proxy_is_not_replaced_by_the_proxys():
+    own = LLMProviderCredential(
+        api_key="callers-vault-key", base_url=None, credential_id="c1", owner_type="user"
+    )
+    config, _agent = _resolve(
+        thread_provider="openai", vault_credential=own, **_proxy_settings()
+    )
+    assert config.base_url == "http://cli-proxy-api-latest:8317/v1"
+    assert config.api_key == "callers-vault-key"

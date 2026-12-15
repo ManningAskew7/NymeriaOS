@@ -599,6 +599,45 @@ def test_llm_provider_test_normalizes_openai_cliproxy_base_url(
     assert FakeAsyncClient.calls[0]["json"]["max_output_tokens"] == 16
 
 
+def test_llm_provider_test_takes_the_proxys_key_for_another_provider_on_the_proxy(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # No key in the request: the probe resolves the one a turn on this route
+    # is sent. Before, it sent the OpenAI slot's vendor key to the proxy and
+    # reported 401 for a route the runtime serves.
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"ok": True}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    settings = FakeSettings(
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api:8317",
+        anthropic_api_key="cpx-gateway-key",
+        openai_api_key="sk-vendor-key",
+    )
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path, settings=settings)
+
+    response = client.post(
+        "/settings/llm/test",
+        headers=_auth(token),
+        json={
+            "llm_provider": "openai",
+            "llm_model": "gpt-test",
+            "llm_base_url": "http://cli-proxy-api:8317/v1",
+            "openai_api_mode": "responses",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    call = FakeAsyncClient.calls[0]
+    assert call["url"] == "http://cli-proxy-api:8317/v1/responses"
+    assert call["headers"]["Authorization"] == "Bearer cpx-gateway-key"
+
+
 def test_llm_provider_test_uses_anthropic_proxy_root_and_cloak_header(
     tmp_path: Path,
     monkeypatch,
@@ -978,6 +1017,68 @@ def test_available_models_sends_the_gateway_key_to_a_cliproxy_anthropic_destinat
     call = FakeAsyncClient.calls[0]
     assert call["url"] == "http://cli-proxy-api:8317/v1/models"
     assert call["headers"]["x-api-key"] == "cpx-gateway-key"
+
+
+def test_available_models_lists_another_provider_on_the_global_proxy_with_its_key(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # Claude behind the proxy, and an OPENAI_API_KEY that is OpenAI's own. The
+    # desktop Model tab fills in the proxy address for a thread switched to
+    # openai; the listing sent the vendor key there, the proxy answered 401,
+    # and the picker came back empty for a thread whose turns run.
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": [{"id": "gpt-5.5"}]}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    settings = FakeSettings(
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api:8317",
+        anthropic_api_key="cpx-gateway-key",
+        openai_api_key="sk-vendor-key",
+    )
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path, settings=settings)
+
+    response = client.get(
+        "/models/available?provider=openai&base_url=http://cli-proxy-api:8317/v1",
+        headers=_auth(token),
+    )
+
+    assert response.status_code == 200
+    assert [m["id"] for m in response.json()] == ["gpt-5.5"]
+    call = FakeAsyncClient.calls[0]
+    assert call["url"] == "http://cli-proxy-api:8317/v1/models"
+    assert call["headers"]["Authorization"] == "Bearer cpx-gateway-key"
+
+
+def test_available_models_keeps_the_vendor_key_for_the_vendors_own_host(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # The other half: with no address named, an openai listing on that same
+    # deployment goes to OpenAI, and the proxy's key must not go with it.
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": []}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    settings = FakeSettings(
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api:8317",
+        anthropic_api_key="cpx-gateway-key",
+        openai_api_key="sk-vendor-key",
+    )
+    client, _agent, token, _provider = _client(monkeypatch, tmp_path, settings=settings)
+
+    response = client.get("/models/available?provider=openai", headers=_auth(token))
+
+    assert response.status_code == 200
+    call = FakeAsyncClient.calls[0]
+    assert call["url"].startswith("https://api.openai.com/")
+    assert call["headers"]["Authorization"] == "Bearer sk-vendor-key"
 
 
 def test_available_models_sends_the_direct_key_to_anthropic_itself(

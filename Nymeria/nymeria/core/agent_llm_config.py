@@ -30,7 +30,6 @@ from ..config.llm_providers import (
     is_openai_compatible_provider,
     normalize_llm_provider,
     resolve_provider_route,
-    resolve_provider_api_key,
     resolve_provider_base_url,
 )
 from ..config.model_tiers import split_provider_model
@@ -55,6 +54,7 @@ from .llm_credentials import (
 from .llm_provider_utils import (
     base_url_destination_key,
     configured_llm_destinations,
+    deployment_llm_key_for,
     destination_redirects_away_from_config,
 )
 from .thread_config import ActiveLLMFallback, ThreadConfig
@@ -1245,29 +1245,33 @@ def get_llm_config_for_thread(
         # when there is nothing to forget.
         _clear_rejected_destination(host, thread_id, tc_obj)
 
+    def global_route_key(for_provider: str) -> str | None:
+        """A stored credential for the GLOBAL provider, for a cross-provider
+        route: it outranks the settings slot on the global route itself, so it
+        must here too (`global_cliproxy_key_for`). Asked only across providers,
+        so a same-provider thread costs no second vault read."""
+        if for_provider == global_provider:
+            return None
+        global_credential = vault_credential_for(global_provider)
+        return global_credential.api_key if global_credential else None
+
     # Resolve API key along the precedence `key_is_callers_own` mirrors above:
-    # per-thread override → vault record → per-provider env key → generic
-    # proxy-mode key. Lets a thread point at a different CLIProxy sidecar with
-    # its own auth without touching global settings.
+    # per-thread override → vault record → the deployment's key
+    # (`deployment_llm_key_for`: the global route's key for a route onto the
+    # global CLIProxy from another provider, else the per-provider env key,
+    # then the generic proxy-mode key). Lets a thread point at a different
+    # CLIProxy sidecar with its own auth without touching global settings.
     if thread_supplies_key:
         api_key = thread_api_key
     elif provider_credential and provider_credential.api_key:
         api_key = provider_credential.api_key
     else:
-        if provider == "anthropic":
-            # A configured Anthropic base_url means CLIProxy or another
-            # proxy; it expects ANTHROPIC_API_KEY (usually cpx-*). Only use
-            # ANTHROPIC_DIRECT_API_KEY for direct Anthropic calls.
-            api_key = (
-                host.settings.anthropic_api_key
-                if base_url
-                else (
-                    host.settings.anthropic_direct_api_key
-                    or host.settings.anthropic_api_key
-                )
-            )
-        else:
-            api_key = resolve_provider_api_key(provider, settings=host.settings)
+        api_key = deployment_llm_key_for(
+            provider,
+            base_url,
+            settings=host.settings,
+            global_key=global_route_key(provider),
+        )
 
     probe_base_url = base_url
     if not probe_base_url and provider in _LOCAL_PROVIDER_IDS:
@@ -1352,16 +1356,12 @@ def get_llm_config_for_thread(
         fallback_credential = vault_credential_for(fallback_provider)
         if fallback_credential and fallback_credential.api_key:
             return fallback_credential.api_key
-        if fallback_provider == "anthropic":
-            return (
-                host.settings.anthropic_api_key
-                if fallback_base_url
-                else (
-                    host.settings.anthropic_direct_api_key
-                    or host.settings.anthropic_api_key
-                )
-            )
-        return resolve_provider_api_key(fallback_provider, settings=host.settings)
+        return deployment_llm_key_for(
+            fallback_provider,
+            fallback_base_url,
+            settings=host.settings,
+            global_key=global_route_key(fallback_provider),
+        )
 
     fallbacks: list[LLMFallbackConfig] = []
     for fallback_ref in _parse_llm_fallback_models(

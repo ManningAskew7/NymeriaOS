@@ -399,6 +399,49 @@ def test_resolve_credentials_seeds_base_url_from_vault(monkeypatch):
     assert source == "vault:cred-123"
 
 
+def _proxy_suite_settings(**overrides):
+    values = dict(
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api:8317",
+        anthropic_api_key="cpx-gateway-key",
+        openai_api_key="sk-vendor-key",
+        project_root=None,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_resolve_credentials_takes_the_proxys_key_for_another_provider_on_the_proxy():
+    # "Mirroring runtime resolution": a turn on this route is sent the global
+    # route's key, so a test of it must be too, or it reports 401 for a route
+    # that works.
+    api_key, base_url, source = _resolve_credentials(
+        ProviderTestSuiteOptions(
+            provider="openai",
+            base_url="http://cli-proxy-api:8317/v1",
+            settings=_proxy_suite_settings(),
+        ),
+        "openai",
+    )
+
+    assert api_key == "cpx-gateway-key"
+    assert base_url == "http://cli-proxy-api:8317/v1"
+    assert source == "settings/env"
+
+
+def test_resolve_credentials_keeps_the_vendor_key_off_the_proxy():
+    api_key, _base_url, _source = _resolve_credentials(
+        ProviderTestSuiteOptions(
+            provider="openai",
+            base_url="https://api.openai.com/v1",
+            settings=_proxy_suite_settings(),
+        ),
+        "openai",
+    )
+
+    assert api_key == "sk-vendor-key"
+
+
 def test_resolve_credentials_keeps_request_base_url_over_vault(monkeypatch):
     # A request-supplied base URL is not overwritten by the vault credential.
     monkeypatch.setattr(

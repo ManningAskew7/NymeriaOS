@@ -66,3 +66,41 @@ def test_resolve_env_value_prefers_settings(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     settings = SimpleNamespace(openai_api_key="from-settings", project_root=None)
     assert resolve_env_value(["OPENAI_API_KEY"], settings=settings) == "from-settings"
+
+
+# The dotenv fallback is a second reader of the checkout's env files, beside
+# the Settings loader. Under the suite it must be as closed as the loader is.
+
+_PLANTED_VAR = "NYMERIA_TEST_PLANTED_KEY"
+
+
+def _plant(root, value):
+    (root / ".env.docker").write_text(f"{_PLANTED_VAR}={value}\n", encoding="utf-8")
+
+
+def test_the_dotenv_fallback_never_reads_this_checkouts_files_under_the_suite(
+    monkeypatch, tmp_path
+):
+    from nymeria.config import settings as settings_module
+
+    monkeypatch.delenv(_PLANTED_VAR, raising=False)
+    monkeypatch.setattr(settings_module, "PROJECT_ROOT", tmp_path)
+    _plant(tmp_path, "operators-live-key")
+
+    # The default root, and this root by name (`Settings.project_root` returns
+    # the global, so callers name it without knowing).
+    assert resolve_env_value([_PLANTED_VAR]) is None
+    assert resolve_env_value([_PLANTED_VAR], project_root=tmp_path) is None
+    assert (
+        resolve_env_value([_PLANTED_VAR], settings=SimpleNamespace(project_root=tmp_path))
+        is None
+    )
+
+
+def test_the_dotenv_fallback_still_serves_a_root_named_elsewhere(monkeypatch, tmp_path):
+    monkeypatch.delenv(_PLANTED_VAR, raising=False)
+    other = tmp_path / "another-install"
+    other.mkdir()
+    _plant(other, "that-installs-key")
+
+    assert resolve_env_value([_PLANTED_VAR], project_root=other) == "that-installs-key"

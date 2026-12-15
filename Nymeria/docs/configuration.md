@@ -1076,6 +1076,23 @@ in that order. `/provider switch <provider> [global|thread]` patches
 `llm_provider` (global scope, admin-only) or writes the per-thread
 `ThreadLLMConfig.provider` override (thread scope, any user's own thread),
 warning when no server credential exists for the target provider.
+
+On a deployment whose global route is a CLIProxy subscription, a thread
+switched to `anthropic`, `openai` or `google` stays on that proxy: its address
+is derived from `LLM_BASE_URL`, and it is sent the global route's key, since
+the proxy checks its own key list rather than the provider's (the switch says
+so instead of warning about that provider's key). Any other provider goes to
+its own host with its own key. The key for such a thread is chosen in this
+order: the thread's own `api_key`, a stored credential for the thread's
+provider, the global route's key (a stored credential for the global provider,
+then its settings slot), and last the provider's own slot (`OPENAI_API_KEY`,
+`GEMINI_API_KEY`), which is reached only when the global route has no key of
+its own. A thread that goes direct (an empty per-thread base URL) or names
+another address uses the provider's own key. A `provider:model` entry in
+`LLM_FALLBACK_MODELS` or `LLM_BACKGROUND_MODEL` follows the same rule (the
+background model reads the settings slot only), and so do the model listing
+and the provider test when they are pointed at the proxy.
+
 `/provider <name>` opens the per-provider action step (use globally, use for
 this thread, set up, test) that the bare `/provider` picker submits into.
 

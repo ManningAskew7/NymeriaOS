@@ -25,6 +25,7 @@ from ..config.llm_providers import (
     get_llm_provider_spec,
     is_google_native_provider,
     normalize_llm_provider,
+    resolve_provider_api_key,
     resolve_provider_base_url,
 )
 from ..config.local_llm import is_local_llm_base_url
@@ -151,6 +152,105 @@ def base_url_destination_key(value: str | None) -> str | None:
     if port is None or (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
         return f"{scheme}://{host}"
     return f"{scheme}://{host}:{port}"
+
+
+def global_cliproxy_key_for(
+    provider: str | None,
+    base_url: str | None,
+    *,
+    settings: Any,
+    global_key: str | None = None,
+) -> str | None:
+    """The global route's key, for another provider's route onto the same CLIProxy.
+
+    One CLIProxy container fronts every provider path behind ONE gatekeeper
+    key list, so what authenticates a request there is the proxy's own key and
+    never the provider's. A thread, fallback candidate or background model on a
+    provider other than the global one is derived onto that proxy
+    (:func:`cliproxy_base_url_for_provider`), and the one key known to be
+    accepted is the key the global route sends it.
+
+    The provider's own slot is the wrong answer on exactly the deployments
+    that fill it. ``OPENAI_API_KEY`` and ``GEMINI_API_KEY`` are shared with the
+    media and embedding clients (``config/vendor_keys.py``), so beside an
+    Anthropic global route they hold the VENDOR's key: it was mailed to the
+    proxy, rejected with 401, and the per-thread provider switch read as
+    simply not working.
+
+    Returns None, leaving the caller's own resolution in charge, unless ALL of:
+    the global base URL is a CLIProxy one, ``base_url`` is the same server
+    (``base_url_destination_key`` equality, so the ``/v1`` suffix the
+    derivation adds or strips does not matter), ``provider`` is not the global
+    provider (its key is already the global route's), and the global route has
+    a key. That equality is the whole egress guarantee and it does not lean on
+    the E10-01 gate: the key returned goes only to the host configuration
+    already sends it to, whatever the caller named.
+
+    ``global_key`` is for a caller that resolves the global route's key with
+    more than settings. The turn path does: a stored credential for the global
+    provider outranks the settings slot on the global route itself, so the
+    same record must outrank it here or "the global route's key" would name a
+    stale slot. Without it the settings slot is the answer.
+    """
+    global_url = getattr(settings, "llm_base_url", None)
+    if not isinstance(global_url, str) or not global_url.strip() or not base_url:
+        return None
+    # Function-local for the reason `cliproxy_base_url_for_provider` gives.
+    from ..vendor.react_agent.cliproxy import looks_like_cliproxy_url
+
+    if not looks_like_cliproxy_url(global_url):
+        return None
+    proxy = base_url_destination_key(global_url)
+    if proxy is None or base_url_destination_key(base_url) != proxy:
+        return None
+    global_provider = normalize_llm_provider(getattr(settings, "llm_provider", None))
+    if not global_provider or normalize_llm_provider(provider) == global_provider:
+        return None
+    if isinstance(global_key, str) and global_key:
+        return global_key
+    if global_provider == "anthropic":
+        # A configured base URL means the proxy slot, never the direct key
+        # (`Settings.get_api_key_for_provider`).
+        key = getattr(settings, "anthropic_api_key", None)
+    else:
+        key = resolve_provider_api_key(global_provider, settings=settings)
+    return key if isinstance(key, str) and key else None
+
+
+def deployment_llm_key_for(
+    provider: str | None,
+    base_url: str | None,
+    *,
+    settings: Any,
+    global_key: str | None = None,
+) -> str | None:
+    """The DEPLOYMENT's key for ``provider`` at ``base_url``.
+
+    The last rung of every LLM key ladder, below a caller's explicit key and a
+    stored credential, owned here once because the turn's primary route, its
+    fallback candidates, the background model and ``nym.llm`` all need the
+    same answer and a disagreement between them is silent (the precedent is
+    ``cliproxy_base_url_for_provider``). In order:
+
+    1. a route onto the global CLIProxy from another provider takes the global
+       route's key (:func:`global_cliproxy_key_for`);
+    2. Anthropic takes the proxy slot when it has an address and the direct
+       key when it does not: a configured Anthropic base URL means CLIProxy or
+       another proxy, which expects ``ANTHROPIC_API_KEY`` (usually ``cpx-*``),
+       and ``ANTHROPIC_DIRECT_API_KEY`` is for api.anthropic.com only;
+    3. every other provider takes its own env slot, then ``LLM_API_KEY``.
+    """
+    proxy_key = global_cliproxy_key_for(
+        provider, base_url, settings=settings, global_key=global_key
+    )
+    if proxy_key:
+        return proxy_key
+    if normalize_llm_provider(provider) == "anthropic":
+        proxy_slot = getattr(settings, "anthropic_api_key", None)
+        if base_url:
+            return proxy_slot
+        return getattr(settings, "anthropic_direct_api_key", None) or proxy_slot
+    return resolve_provider_api_key(provider, settings=settings)
 
 
 def configured_llm_destinations(
