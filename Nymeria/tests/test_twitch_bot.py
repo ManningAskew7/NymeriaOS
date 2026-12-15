@@ -3978,10 +3978,10 @@ def test_whisper_prompt_words_each_standing():
     from nymeria.triggers.twitch_bot import compose_whisper_prompt
 
     owner = compose_whisper_prompt([], [], "nova_owner", "broadcaster", "hi", channel="nova")
-    operator = compose_whisper_prompt([], [], "manning", "operator", "hi", channel="nova")
+    operator = compose_whisper_prompt([], [], "alex", "operator", "hi", channel="nova")
 
     assert "from nova_owner, the broadcaster of #nova" in owner
-    assert "from manning, an operator of this bot (watching #nova)" in operator
+    assert "from alex, an operator of this bot (watching #nova)" in operator
 
 
 @pytest.mark.asyncio
@@ -4089,7 +4089,7 @@ async def test_moderator_whisper_is_confirmed_with_helix_then_relayed(monkeypatc
 
 @pytest.mark.asyncio
 async def test_operator_login_whisper_needs_no_lookup(monkeypatch):
-    bot, roster = _whisper_bot(operator_logins=frozenset({"manning"}))
+    bot, roster = _whisper_bot(operator_logins=frozenset({"alex"}))
     turns = _capture_consume(monkeypatch)
 
     await bot.event_message_whisper(_whisper("status?", sender_id="42", login="Alex"))

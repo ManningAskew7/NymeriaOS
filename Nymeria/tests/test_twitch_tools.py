@@ -1717,7 +1717,7 @@ _WHISPER_LOGIN_IDS = {
     "nova": "999",
     "mod_ria": "500",
     "viewer_x": "666",
-    "manning": "42",
+    "alex": "42",
     "otherchan": "888",
 }
 
@@ -1898,12 +1898,12 @@ def test_whisper_send_failures_are_errors_with_a_usable_hint(monkeypatch, status
 def test_operator_login_can_be_whispered_without_the_moderator_lookup(monkeypatch):
     from nymeria.tools import twitch as tools
 
-    _whisper_env(monkeypatch, TWITCH_OPERATOR_LOGINS="Manning, other_op")
+    _whisper_env(monkeypatch, TWITCH_OPERATOR_LOGINS="Alex, other_op")
     calls = _fake_transport(monkeypatch, _whisper_handler(moderators=()))
 
-    result = tools.twitch_whisper.func(to="manning", message="done", config=None)
+    result = tools.twitch_whisper.func(to="alex", message="done", config=None)
 
-    assert result == "Whispered to manning: done"
+    assert result == "Whispered to alex: done"
     assert not [c for c in calls if c["url"] == f"{HELIX}/moderation/moderators"]
     assert _whisper_posts(calls)[0]["params"]["to_user_id"] == "42"
 
@@ -1911,7 +1911,7 @@ def test_operator_login_can_be_whispered_without_the_moderator_lookup(monkeypatc
 def test_operator_logins_do_not_reach_into_a_thread_bound_to_another_channel(monkeypatch):
     from nymeria.tools import twitch as tools
 
-    _configure_env(monkeypatch, TWITCH_OPERATOR_LOGINS="manning")
+    _configure_env(monkeypatch, TWITCH_OPERATOR_LOGINS="alex")
     # A user's own thread, bound to #otherchan and acting on their own vault
     # record: the deployment's operator list describes #nova only, so the
     # operator is just another non-moderator there.
@@ -1927,7 +1927,7 @@ def test_operator_logins_do_not_reach_into_a_thread_bound_to_another_channel(mon
     )
     calls = _fake_transport(monkeypatch, _whisper_handler(moderators=()))
 
-    result = tools.twitch_whisper.func(to="manning", message="psst", config=None)
+    result = tools.twitch_whisper.func(to="alex", message="psst", config=None)
 
     assert "not the broadcaster or a current moderator of #otherchan" in result
     assert _whisper_posts(calls) == []

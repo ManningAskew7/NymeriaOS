@@ -308,7 +308,7 @@ def _standard_cases() -> list[Any]:
             "alice", "telegram_-100777", "full", "", False, "other people can write", id="group"
         ),
         pytest.param(
-            "alice", "twitch_silk", "full", "", False, "other people can write", id="stream-chat"
+            "alice", "twitch_nova", "full", "", False, "other people can write", id="stream-chat"
         ),
         pytest.param("alice", "thread-1", "full", "", True, "other people can write", id="bound"),
         pytest.param(
@@ -378,7 +378,7 @@ def test_the_refusal_says_why_this_agent_has_standard_access(
 
 
 def test_an_admin_can_opt_a_shared_thread_in(host: _Agent, api: _Api, instance) -> None:
-    instance("full", "twitch_silk=standard, discord_111_222=full")
+    instance("full", "twitch_nova=standard, discord_111_222=full")
 
     assert _tool("/thread create X", user="alice", thread="discord_111_222").startswith("[ok]\n")
     assert api.created == ["X"]
@@ -424,7 +424,7 @@ def test_thread_entries_are_read_leniently_where_the_meaning_is_plain() -> None:
         ("discord_111_222", True),
         ("telegram_-100777", True),
         ("slack_T1_C1", True),
-        ("twitch_silk", True),
+        ("twitch_nova", True),
     ],
 )
 def test_which_threads_count_as_shared(host: _Agent, thread: str, shared: bool) -> None:
