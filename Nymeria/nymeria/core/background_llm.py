@@ -77,12 +77,12 @@ def cross_provider_endpoint(settings: Any, provider: str) -> dict:
         resolve_provider_route,
     )
 
-    from .llm_provider_utils import deployment_llm_key_for
+    from .llm_provider_utils import stored_llm_key_for
 
     base_url = cliproxy_base_url_for_provider(
         provider, settings.llm_base_url
     ) or resolve_provider_base_url(provider, settings=settings)
-    api_key = deployment_llm_key_for(provider, base_url, settings=settings)
+    api_key = stored_llm_key_for(provider, base_url, settings=settings)
     return {
         "base_url": base_url,
         "api_key": api_key,
@@ -137,11 +137,11 @@ def build_background_llm_config(
             provider_route=provider_route,
             settings=settings,
         )
-        from .llm_provider_utils import deployment_llm_key_for
+        from .llm_provider_utils import stored_llm_key_for
 
         # An override that spells the global CLIProxy itself is the same
         # proxy, so it takes the same key as the derived arm below.
-        api_key = deployment_llm_key_for(provider, base_url, settings=settings)
+        api_key = stored_llm_key_for(provider, base_url, settings=settings)
     elif provider == main_provider:
         # Same provider as main: inherit the main base_url and key verbatim.
         base_url = settings.llm_base_url

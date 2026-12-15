@@ -160,6 +160,7 @@ def global_cliproxy_key_for(
     *,
     settings: Any,
     global_key: str | None = None,
+    credential: Any | None = None,
 ) -> str | None:
     """The global route's key, for another provider's route onto the same CLIProxy.
 
@@ -170,21 +171,33 @@ def global_cliproxy_key_for(
     (:func:`cliproxy_base_url_for_provider`), and the one key known to be
     accepted is the key the global route sends it.
 
-    The provider's own slot is the wrong answer on exactly the deployments
-    that fill it. ``OPENAI_API_KEY`` and ``GEMINI_API_KEY`` are shared with the
-    media and embedding clients (``config/vendor_keys.py``), so beside an
-    Anthropic global route they hold the VENDOR's key: it was mailed to the
-    proxy, rejected with 401, and the per-thread provider switch read as
-    simply not working.
+    Every key that belongs to the PROVIDER is the wrong answer there, and two
+    of them were measured being mailed to the proxy and rejected with 401, so
+    that the per-thread provider switch read as simply not working:
+
+    - the provider's env slot. ``OPENAI_API_KEY`` and ``GEMINI_API_KEY`` are
+      shared with the media and embedding clients (``config/vendor_keys.py``),
+      so beside an Anthropic global route they hold the VENDOR's key;
+    - a stored credential for the provider. A user who saved their own OpenAI
+      key saved a key for OpenAI. The server, not the user, put this route on
+      the proxy, so that key was never meant for it. ``credential`` is that
+      record: it stays in charge only when it NAMES this proxy itself (its own
+      ``base_url`` is the same server), which is how a second gatekeeper is
+      stored on purpose. A thread that wants the stored key goes direct
+      (``base_url=""``) or names its own address, and then this returns None.
 
     Returns None, leaving the caller's own resolution in charge, unless ALL of:
     the global base URL is a CLIProxy one, ``base_url`` is the same server
     (``base_url_destination_key`` equality, so the ``/v1`` suffix the
     derivation adds or strips does not matter), ``provider`` is not the global
-    provider (its key is already the global route's), and the global route has
-    a key. That equality is the whole egress guarantee and it does not lean on
-    the E10-01 gate: the key returned goes only to the host configuration
-    already sends it to, whatever the caller named.
+    provider (its key is already the global route's), ``credential`` does not
+    name the proxy, and the global route has a key. The destination equality
+    is the whole egress guarantee and it does not lean on the E10-01 gate: the
+    key returned goes only to the host configuration already sends it to,
+    whatever the caller named. That is also why it may outrank a caller's own
+    stored key, which the gate's ``key_is_callers_own`` treats as licence to
+    name any address: at every address but the proxy this declines and the
+    caller's key ships as before.
 
     ``global_key`` is for a caller that resolves the global route's key with
     more than settings. The turn path does: a stored credential for the global
@@ -206,6 +219,13 @@ def global_cliproxy_key_for(
     global_provider = normalize_llm_provider(getattr(settings, "llm_provider", None))
     if not global_provider or normalize_llm_provider(provider) == global_provider:
         return None
+    named = getattr(credential, "base_url", None) if credential is not None else None
+    if (
+        isinstance(named, str)
+        and base_url_destination_key(named) == proxy
+        and getattr(credential, "api_key", None)
+    ):
+        return None
     if isinstance(global_key, str) and global_key:
         return global_key
     if global_provider == "anthropic":
@@ -217,34 +237,45 @@ def global_cliproxy_key_for(
     return key if isinstance(key, str) and key else None
 
 
-def deployment_llm_key_for(
+def stored_llm_key_for(
     provider: str | None,
     base_url: str | None,
     *,
     settings: Any,
+    credential: Any | None = None,
     global_key: str | None = None,
 ) -> str | None:
-    """The DEPLOYMENT's key for ``provider`` at ``base_url``.
+    """The key for ``provider`` at ``base_url`` when the caller named none.
 
-    The last rung of every LLM key ladder, below a caller's explicit key and a
-    stored credential, owned here once because the turn's primary route, its
-    fallback candidates, the background model and ``nym.llm`` all need the
-    same answer and a disagreement between them is silent (the precedent is
+    Every rung of the LLM key ladder below a caller's explicit key, owned here
+    once because the turn's primary route, its fallback candidates, the
+    background model and ``nym.llm`` all need the same answer and a
+    disagreement between them is silent (the precedent is
     ``cliproxy_base_url_for_provider``). In order:
 
     1. a route onto the global CLIProxy from another provider takes the global
-       route's key (:func:`global_cliproxy_key_for`);
-    2. Anthropic takes the proxy slot when it has an address and the direct
+       route's key (:func:`global_cliproxy_key_for`, which also says when a
+       stored credential keeps that route instead);
+    2. a stored credential for the provider (``credential``, None for callers
+       that read settings only);
+    3. Anthropic takes the proxy slot when it has an address and the direct
        key when it does not: a configured Anthropic base URL means CLIProxy or
        another proxy, which expects ``ANTHROPIC_API_KEY`` (usually ``cpx-*``),
        and ``ANTHROPIC_DIRECT_API_KEY`` is for api.anthropic.com only;
-    3. every other provider takes its own env slot, then ``LLM_API_KEY``.
+    4. every other provider takes its own env slot, then ``LLM_API_KEY``.
     """
     proxy_key = global_cliproxy_key_for(
-        provider, base_url, settings=settings, global_key=global_key
+        provider,
+        base_url,
+        settings=settings,
+        global_key=global_key,
+        credential=credential,
     )
     if proxy_key:
         return proxy_key
+    stored = getattr(credential, "api_key", None) if credential is not None else None
+    if stored:
+        return stored
     if normalize_llm_provider(provider) == "anthropic":
         proxy_slot = getattr(settings, "anthropic_api_key", None)
         if base_url:

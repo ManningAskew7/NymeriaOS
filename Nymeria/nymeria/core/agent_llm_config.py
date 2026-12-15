@@ -54,8 +54,8 @@ from .llm_credentials import (
 from .llm_provider_utils import (
     base_url_destination_key,
     configured_llm_destinations,
-    deployment_llm_key_for,
     destination_redirects_away_from_config,
+    stored_llm_key_for,
 )
 from .thread_config import ActiveLLMFallback, ThreadConfig
 from .time_utils import ensure_aware_utc, utc_now
@@ -1101,7 +1101,11 @@ def get_llm_config_for_thread(
     # caller who owns any user-owned record for this provider owns "a"
     # credential, but if their thread also names the operator's record as an
     # explicit override then the operator's key is what leaves. So this
-    # mirrors that precedence exactly, arm for arm.
+    # mirrors that precedence arm for arm, with one exception spelled out at
+    # the assignment far below: on the GLOBAL CLIProxy the deployment's key
+    # ships even past a caller-owned record. Answering "the caller's own"
+    # here is still the right input to the gate, since that one key is only
+    # ever handed out for the global host (`global_cliproxy_key_for`).
     thread_api_key_raw = resolve("api_key", None) if active_uses_configured_provider else None
     thread_api_key = (
         resolve_explicit_secret(thread_api_key_raw, provider)
@@ -1255,21 +1259,27 @@ def get_llm_config_for_thread(
         global_credential = vault_credential_for(global_provider)
         return global_credential.api_key if global_credential else None
 
-    # Resolve API key along the precedence `key_is_callers_own` mirrors above:
-    # per-thread override → vault record → the deployment's key
-    # (`deployment_llm_key_for`: the global route's key for a route onto the
-    # global CLIProxy from another provider, else the per-provider env key,
-    # then the generic proxy-mode key). Lets a thread point at a different
-    # CLIProxy sidecar with its own auth without touching global settings.
+    # Resolve the API key: the thread's own override, then `stored_llm_key_for`
+    # (the global route's key for a route onto the global CLIProxy from another
+    # provider, then the vault record, then the per-provider env key and the
+    # generic proxy-mode key). Lets a thread point at a different CLIProxy
+    # sidecar with its own auth without touching global settings.
+    #
+    # This is `key_is_callers_own`'s precedence with ONE difference, and the
+    # difference is safe by construction rather than by the gate: on the
+    # global proxy the deployment's key ships even where the caller owns a
+    # record, because that record is a key for the PROVIDER and the proxy
+    # rejects it. `global_cliproxy_key_for` hands that key out for the global
+    # host only, so a caller whose own key licensed an address of their
+    # choosing still gets their own key at that address and nothing else.
     if thread_supplies_key:
         api_key = thread_api_key
-    elif provider_credential and provider_credential.api_key:
-        api_key = provider_credential.api_key
     else:
-        api_key = deployment_llm_key_for(
+        api_key = stored_llm_key_for(
             provider,
             base_url,
             settings=host.settings,
+            credential=provider_credential,
             global_key=global_route_key(provider),
         )
 
@@ -1353,13 +1363,11 @@ def get_llm_config_for_thread(
             # exactly the key resolved above (see `thread_supplies_key`); it
             # used to re-resolve, decrypting the same secret a second time.
             return thread_api_key
-        fallback_credential = vault_credential_for(fallback_provider)
-        if fallback_credential and fallback_credential.api_key:
-            return fallback_credential.api_key
-        return deployment_llm_key_for(
+        return stored_llm_key_for(
             fallback_provider,
             fallback_base_url,
             settings=host.settings,
+            credential=vault_credential_for(fallback_provider),
             global_key=global_route_key(fallback_provider),
         )
 

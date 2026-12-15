@@ -1082,13 +1082,15 @@ switched to `anthropic`, `openai` or `google` stays on that proxy: its address
 is derived from `LLM_BASE_URL`, and it is sent the global route's key, since
 the proxy checks its own key list rather than the provider's (the switch says
 so instead of warning about that provider's key). Any other provider goes to
-its own host with its own key. The key for such a thread is chosen in this
-order: the thread's own `api_key`, a stored credential for the thread's
-provider, the global route's key (a stored credential for the global provider,
-then its settings slot), and last the provider's own slot (`OPENAI_API_KEY`,
-`GEMINI_API_KEY`), which is reached only when the global route has no key of
-its own. A thread that goes direct (an empty per-thread base URL) or names
-another address uses the provider's own key. A `provider:model` entry in
+its own host with its own key. The key for a thread on the proxy is chosen in
+this order: the thread's own `api_key`; the global route's key (a stored
+credential for the global provider, then its settings slot); a stored
+credential for the thread's provider; and last the provider's own slot
+(`OPENAI_API_KEY`, `GEMINI_API_KEY`). A key you stored for the provider is a
+key for the provider, so it is not sent to the proxy unless that credential
+names the proxy as its own base URL. To use a stored or environment provider
+key, send the thread direct (an empty per-thread base URL) or name the
+provider's address. A `provider:model` entry in
 `LLM_FALLBACK_MODELS` or `LLM_BACKGROUND_MODEL` follows the same rule (the
 background model reads the settings slot only), and so do the model listing
 and the provider test when they are pointed at the proxy.

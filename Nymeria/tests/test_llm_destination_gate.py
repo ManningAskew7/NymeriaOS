@@ -1334,12 +1334,65 @@ def test_a_thread_on_another_provider_with_its_own_key_and_address_keeps_both():
     assert config.api_key == "callers-own-key"
 
 
-def test_a_callers_own_stored_key_on_the_proxy_is_not_replaced_by_the_proxys():
+def _resolve_with_own_openai_record(record_base_url=None, **kwargs):
+    """A caller-owned record for openai ONLY (the shared harness answers every
+    provider with one record, which would also stand in for the global
+    route's key and hide which of the two shipped)."""
     own = LLMProviderCredential(
-        api_key="callers-vault-key", base_url=None, credential_id="c1", owner_type="user"
+        api_key="callers-vault-key",
+        base_url=record_base_url,
+        credential_id="c1",
+        owner_type="user",
     )
-    config, _agent = _resolve(
-        thread_provider="openai", vault_credential=own, **_proxy_settings()
-    )
+    agent, patcher = _make_agent(vault_credential=own, **kwargs)
+    patcher.stop()
+    with patch(
+        "nymeria.core.agent_llm_config.get_llm_provider_credential",
+        side_effect=lambda provider, **_k: own if provider == "openai" else None,
+    ):
+        return agent._get_llm_config_for_thread("thread-1")
+
+
+def test_a_callers_own_stored_key_does_not_ride_to_the_proxy():
+    """A key the caller saved for OpenAI is not a key for the proxy the SERVER
+    routed them to: the proxy's key ships there instead."""
+    config = _resolve_with_own_openai_record(thread_provider="openai", **_proxy_settings())
     assert config.base_url == "http://cli-proxy-api-latest:8317/v1"
+    assert config.api_key == _PROXY_KEY
+
+
+def test_a_callers_own_stored_key_still_goes_where_the_caller_points_it():
+    """The differential for that record. Owning a key licenses an address of
+    the caller's choosing (the gate's bring-your-own path), and there the
+    caller's key ships: the proxy's key is offered for the proxy and nowhere
+    the caller can name."""
+    config = _resolve_with_own_openai_record(
+        thread_provider="openai", thread_base_url=_ATTACKER, **_proxy_settings()
+    )
+    assert config.base_url == _ATTACKER
     assert config.api_key == "callers-vault-key"
+
+
+def test_a_stored_key_naming_the_proxy_declines_the_proxys_key():
+    settings = _make_settings(**_proxy_settings())
+    names_proxy = LLMProviderCredential(
+        api_key="cpx-second-gatekeeper",
+        base_url="http://cli-proxy-api-latest:8317/v1",
+        credential_id="c1",
+        owner_type="user",
+    )
+    names_elsewhere = LLMProviderCredential(
+        api_key="sk-vendor", base_url="https://api.openai.com/v1", credential_id="c2",
+        owner_type="user",
+    )
+    proxy_url = "http://cli-proxy-api-latest:8317/v1"
+    assert (
+        global_cliproxy_key_for("openai", proxy_url, settings=settings, credential=names_proxy)
+        is None
+    )
+    assert (
+        global_cliproxy_key_for(
+            "openai", proxy_url, settings=settings, credential=names_elsewhere
+        )
+        == _PROXY_KEY
+    )

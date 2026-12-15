@@ -626,13 +626,18 @@ def _resolve_credentials(
             credential_source = f"vault:{credential.credential_id}"
             if not base_url and credential.base_url:
                 base_url = credential.base_url
+        # The global CLIProxy named for another provider takes the global
+        # route's key, ahead of a stored key for the provider, as a turn on
+        # that route does (`global_cliproxy_key_for`).
+        proxy_key = global_cliproxy_key_for(
+            provider, base_url, settings=options.settings, credential=credential
+        )
+        if proxy_key:
+            api_key = proxy_key
+            credential_source = "settings/env"
 
     if not api_key:
-        # The global CLIProxy named for another provider takes the global
-        # route's key, as a turn on that route does.
-        api_key = global_cliproxy_key_for(
-            provider, base_url, settings=options.settings
-        ) or resolve_provider_api_key(provider, settings=options.settings)
+        api_key = resolve_provider_api_key(provider, settings=options.settings)
         if api_key:
             credential_source = "settings/env"
 

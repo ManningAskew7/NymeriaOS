@@ -761,21 +761,58 @@ def test_a_threads_own_key_still_wins_on_the_proxy():
     assert config.api_key == "cpx-thread-own"
 
 
-def test_a_stored_credential_for_the_provider_still_wins_on_the_proxy():
+def _stored_openai(base_url=None, owner_type="user"):
     from nymeria.core.llm_credentials import LLMProviderCredential
 
-    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5"))
     stored = LLMProviderCredential(
-        api_key="vault-openai-key", base_url=None, credential_id="cred-1", owner_type="system"
+        api_key="sk-stored-openai-key",
+        base_url=base_url,
+        credential_id="cred-1",
+        owner_type=owner_type,
     )
 
     def lookup(provider, **_kwargs):
         return stored if provider == "openai" else None
 
-    with patch("nymeria.core.agent_llm_config.get_llm_provider_credential", side_effect=lookup):
+    return patch(
+        "nymeria.core.agent_llm_config.get_llm_provider_credential", side_effect=lookup
+    )
+
+
+def test_a_stored_key_for_the_provider_does_not_ride_to_the_proxy():
+    # The deployment this was found on, second half: the account had saved its
+    # own OpenAI key. That is a key for OpenAI. The server put this thread on
+    # the proxy, the saved key went with it, and the proxy answered 401.
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5"))
+
+    with _stored_openai():
         config = agent._get_llm_config_for_thread("thread-1")
 
-    assert config.api_key == "vault-openai-key"
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == GATEKEEPER
+
+
+def test_a_stored_key_that_names_the_proxy_keeps_the_proxy_route():
+    # A second gatekeeper stored on purpose says so by naming the proxy.
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5"))
+
+    with _stored_openai(base_url=f"{PROXY_ROOT}/v1"):
+        config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == "sk-stored-openai-key"
+
+
+def test_a_thread_going_direct_uses_its_stored_key_at_the_vendor():
+    # The way to spend the saved key: leave the proxy. The proxy's key must
+    # not follow the thread to OpenAI.
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5", base_url=""))
+
+    with _stored_openai():
+        config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url is None
+    assert config.api_key == "sk-stored-openai-key"
 
 
 def test_a_thread_going_direct_keeps_the_vendors_own_key():
@@ -883,20 +920,16 @@ def test_an_active_fallback_hold_on_another_provider_gets_the_proxys_key():
     assert config.api_key == GATEKEEPER
 
 
-def test_a_fallbacks_stored_credential_still_wins_on_the_proxy():
-    from nymeria.core.llm_credentials import LLMProviderCredential
-
+def test_a_fallbacks_stored_key_does_not_ride_to_the_proxy_unless_it_names_it():
     agent = _proxy_agent(None, llm_fallback_models="openai:gpt-5.5")
-    stored = LLMProviderCredential(
-        api_key="vault-openai-key", base_url=None, credential_id="cred-1", owner_type="system"
-    )
 
-    def lookup(provider, **_kwargs):
-        return stored if provider == "openai" else None
-
-    with patch("nymeria.core.agent_llm_config.get_llm_provider_credential", side_effect=lookup):
+    with _stored_openai():
         config = agent._get_llm_config_for_thread("thread-1")
-
     (fallback,) = config.fallbacks
     assert fallback.base_url == f"{PROXY_ROOT}/v1"
-    assert fallback.api_key == "vault-openai-key"
+    assert fallback.api_key == GATEKEEPER
+
+    with _stored_openai(base_url=f"{PROXY_ROOT}/v1"):
+        config = agent._get_llm_config_for_thread("thread-1")
+    (fallback,) = config.fallbacks
+    assert fallback.api_key == "sk-stored-openai-key"

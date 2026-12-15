@@ -1053,6 +1053,110 @@ def test_available_models_lists_another_provider_on_the_global_proxy_with_its_ke
     assert call["headers"]["Authorization"] == "Bearer cpx-gateway-key"
 
 
+def _stored_openai_key(monkeypatch, base_url=None):
+    from types import SimpleNamespace
+
+    import nymeria.api.routers.settings as settings_router
+
+    monkeypatch.setattr(
+        settings_router,
+        "get_llm_provider_credential",
+        lambda provider, **_k: SimpleNamespace(
+            api_key="sk-stored-openai", base_url=base_url, credential_id="cred-1"
+        )
+        if provider == "openai"
+        else None,
+    )
+
+
+def _claude_behind_the_proxy(tmp_path: Path) -> "FakeSettings":
+    return FakeSettings(
+        project_root=tmp_path,
+        data_dir=tmp_path,
+        llm_provider="anthropic",
+        llm_base_url="http://cli-proxy-api:8317",
+        anthropic_api_key="cpx-gateway-key",
+        openai_api_key="sk-vendor-key",
+    )
+
+
+def test_available_models_on_the_proxy_puts_its_key_ahead_of_a_stored_provider_key(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # The account saved its own OpenAI key. The proxy rejects it, so the
+    # listing against the proxy takes the proxy's key, as the turn does; a
+    # record that names the proxy itself keeps the route.
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": [{"id": "gpt-5.5"}]}
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    client, _agent, token, _provider = _client(
+        monkeypatch, tmp_path, settings=_claude_behind_the_proxy(tmp_path)
+    )
+    url = "/models/available?provider=openai&base_url=http://cli-proxy-api:8317/v1"
+
+    FakeAsyncClient.calls = []
+    _stored_openai_key(monkeypatch)
+    assert client.get(url, headers=_auth(token)).status_code == 200
+    assert FakeAsyncClient.calls[0]["headers"]["Authorization"] == "Bearer cpx-gateway-key"
+
+    FakeAsyncClient.calls = []
+    _stored_openai_key(monkeypatch, base_url="http://cli-proxy-api:8317/v1")
+    assert client.get(url, headers=_auth(token)).status_code == 200
+    assert FakeAsyncClient.calls[0]["headers"]["Authorization"] == "Bearer sk-stored-openai"
+
+
+def test_available_models_sends_a_stored_provider_key_to_the_vendor_not_the_proxys(
+    tmp_path: Path,
+    monkeypatch,
+):
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": []}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    _stored_openai_key(monkeypatch)
+    client, _agent, token, _provider = _client(
+        monkeypatch, tmp_path, settings=_claude_behind_the_proxy(tmp_path)
+    )
+
+    response = client.get("/models/available?provider=openai", headers=_auth(token))
+
+    assert response.status_code == 200
+    call = FakeAsyncClient.calls[0]
+    assert call["url"].startswith("https://api.openai.com/")
+    assert call["headers"]["Authorization"] == "Bearer sk-stored-openai"
+
+
+def test_llm_provider_test_on_the_proxy_puts_its_key_ahead_of_a_stored_provider_key(
+    tmp_path: Path,
+    monkeypatch,
+):
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"ok": True}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    _stored_openai_key(monkeypatch)
+    client, _agent, token, _provider = _client(
+        monkeypatch, tmp_path, settings=_claude_behind_the_proxy(tmp_path)
+    )
+
+    response = client.post(
+        "/settings/llm/test",
+        headers=_auth(token),
+        json={
+            "llm_provider": "openai",
+            "llm_model": "gpt-test",
+            "llm_base_url": "http://cli-proxy-api:8317/v1",
+            "openai_api_mode": "responses",
+        },
+    )
+
+    assert response.status_code == 200
+    call = FakeAsyncClient.calls[0]
+    assert call["url"] == "http://cli-proxy-api:8317/v1/responses"
+    assert call["headers"]["Authorization"] == "Bearer cpx-gateway-key"
+
+
 def test_available_models_keeps_the_vendor_key_for_the_vendors_own_host(
     tmp_path: Path,
     monkeypatch,

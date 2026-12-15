@@ -1488,14 +1488,17 @@ async def _test_llm_provider_config(
             api_key = credential.api_key
             if not base_url and credential.base_url:
                 base_url = credential.base_url
-
-    if not api_key:
         # A test that names the global CLIProxy for another provider takes the
-        # key a turn on that route takes (`global_cliproxy_key_for`), or the
-        # probe answers 401 for a route the runtime serves.
-        api_key = global_cliproxy_key_for(
-            provider, base_url, settings=settings
-        ) or resolve_provider_api_key(provider, settings=settings)
+        # key a turn on that route takes, ahead of a stored key for the
+        # provider (`global_cliproxy_key_for`), or the probe answers 401 for a
+        # route the runtime serves.
+        api_key = (
+            global_cliproxy_key_for(
+                provider, base_url, settings=settings, credential=credential
+            )
+            or api_key
+            or resolve_provider_api_key(provider, settings=settings)
+        )
 
     if not api_key:
         resolved_base = base_url or resolve_provider_base_url(
@@ -1758,9 +1761,8 @@ async def _available_models(
     )
 
     effective_base_url = base_url
-    api_key = (api_key or "").strip() or (
-        credential.api_key if credential else None
-    )
+    ephemeral_key = (api_key or "").strip()
+    api_key = ephemeral_key or (credential.api_key if credential else None)
     if effective_base_url:
         effective_base_url = effective_base_url.strip().rstrip("/")
     if (
@@ -1779,13 +1781,20 @@ async def _available_models(
     # provider's own API", which is what the support check wants to see.
     thinking_route_base_url = effective_base_url
 
-    if use_stored_credentials and not api_key:
+    if use_stored_credentials and not ephemeral_key:
         # A listing against the global CLIProxy for another provider takes the
-        # key a turn on that route takes, so the picker lists what the thread
-        # can run instead of an empty 401. Confined to the global host by the
-        # helper's own destination check; None everywhere else.
-        api_key = global_cliproxy_key_for(
-            effective_provider, effective_base_url, settings=settings
+        # key a turn on that route takes, ahead of a stored key for the
+        # provider, so the picker lists what the thread can run instead of an
+        # empty 401. Confined to the global host by the helper's own
+        # destination check; None everywhere else.
+        api_key = (
+            global_cliproxy_key_for(
+                effective_provider,
+                effective_base_url,
+                settings=settings,
+                credential=credential,
+            )
+            or api_key
         )
 
     if effective_provider == "anthropic":
