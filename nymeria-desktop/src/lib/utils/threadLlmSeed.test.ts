@@ -160,4 +160,23 @@ describe('llmRouteConfigFrom round trip after a route apply', () => {
     expect(direct.base_url).toBe('');
     expect(direct.openai_api_mode).toBeNull();
   });
+
+  it('starts the custom endpoint at the server\'s own proxy, spelled as the server spells it', () => {
+    // The backend sends a thread on another provider the global route's key
+    // only at the global route's HOST. A fixed `cli-proxy-api-latest` default
+    // on a server configured as `cli-proxy-api` is another host to it.
+    const fields = { ...INHERITED_LLM_ROUTE_FIELDS, threadDisplayProvider: 'openai_custom' as const };
+    const onProxy = llmRouteConfigFrom(fields, {
+      savedBaseUrl: null,
+      globalProvider: 'anthropic',
+      globalBaseUrl: 'http://cli-proxy-api:8317',
+    });
+    expect(onProxy.base_url).toBe('http://cli-proxy-api:8317/v1');
+    // A URL the user typed is theirs, whatever the server's is.
+    const typed = llmRouteConfigFrom(
+      { ...fields, llmBaseUrl: 'http://other-proxy:8317/v1' },
+      { savedBaseUrl: null, globalProvider: 'anthropic', globalBaseUrl: 'http://cli-proxy-api:8317' }
+    );
+    expect(typed.base_url).toBe('http://other-proxy:8317/v1');
+  });
 });

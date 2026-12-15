@@ -1253,11 +1253,23 @@ def get_llm_config_for_thread(
         """A stored credential for the GLOBAL provider, for a cross-provider
         route: it outranks the settings slot on the global route itself, so it
         must here too (`global_cliproxy_key_for`). Asked only across providers,
-        so a same-provider thread costs no second vault read."""
+        so a same-provider thread costs no second vault read.
+
+        A record that names an address other than the global one is a key for
+        THAT address (a direct `sk-ant` key naming api.anthropic.com), not the
+        proxy's: the same reading the thread provider's own record gets, so
+        the settings slot answers instead."""
         if for_provider == global_provider:
             return None
         global_credential = vault_credential_for(global_provider)
-        return global_credential.api_key if global_credential else None
+        if not global_credential or not global_credential.api_key:
+            return None
+        named = global_credential.base_url
+        if named and base_url_destination_key(named) != base_url_destination_key(
+            getattr(host.settings, "llm_base_url", None)
+        ):
+            return None
+        return global_credential.api_key
 
     # Resolve the API key: the thread's own override, then `stored_llm_key_for`
     # (the global route's key for a route onto the global CLIProxy from another

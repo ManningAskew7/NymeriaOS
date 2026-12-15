@@ -26,8 +26,8 @@
   import { threadShowsOllamaNumCtx, type ModelSection } from '$lib/utils/settingsLayout';
   import { fallbackHoldChip, fallbackHoldExpiresIn, fallbackRevertLabel } from '$lib/utils/fallbackHold';
   import { IDLE_COMPACT_CACHE_AWARE_HELP } from '$lib/utils/idleCompaction';
+  import { defaultCustomOpenAiBaseUrl } from '$lib/utils/providerConnect';
   import {
-    DEFAULT_CUSTOM_OPENAI_BASE_URL,
     buildProviderGroups,
     fromThreadDisplayProvider,
     toThreadDisplayProvider,
@@ -337,7 +337,9 @@
 
   $effect(() => {
     if (threadDisplayProvider === 'openai_custom' && !llmBaseUrl) {
-      llmBaseUrl = DEFAULT_CUSTOM_OPENAI_BASE_URL;
+      // The server's own proxy address when it has one: the backend keys the
+      // global route's credential on the host, spelled as configured.
+      llmBaseUrl = defaultCustomOpenAiBaseUrl(serverSettingsStore.baseUrl);
     }
   });
 </script>
@@ -572,7 +574,7 @@
               id="llm-base-url"
               type="text"
               bind:value={llmBaseUrl}
-              placeholder={threadDisplayProvider === 'openai_custom' ? 'http://cli-proxy-api-latest:8317/v1' : 'Provider default'}
+              placeholder={threadDisplayProvider === 'openai_custom' ? defaultCustomOpenAiBaseUrl(serverSettingsStore.baseUrl) : 'Provider default'}
             />
           </SettingsField>
 

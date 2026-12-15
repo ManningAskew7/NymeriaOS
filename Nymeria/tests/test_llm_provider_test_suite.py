@@ -458,6 +458,26 @@ def test_resolve_credentials_puts_the_proxys_key_ahead_of_a_stored_provider_key(
     assert at_vendor == ("sk-stored-openai", "https://api.openai.com/v1", "vault:cred-9")
 
 
+def test_resolve_credentials_keeps_a_stored_key_that_names_the_proxy(monkeypatch):
+    # No address in the request: the record supplies it, and a record that
+    # names the proxy is a second gatekeeper stored on purpose.
+    monkeypatch.setattr(
+        "nymeria.core.llm_provider_test_suite.get_llm_provider_credential",
+        lambda *a, **k: SimpleNamespace(
+            api_key="cpx-second",
+            credential_id="cred-9",
+            base_url="http://cli-proxy-api:8317/v1",
+        ),
+    )
+
+    resolved = _resolve_credentials(
+        ProviderTestSuiteOptions(provider="openai", settings=_proxy_suite_settings()),
+        "openai",
+    )
+
+    assert resolved == ("cpx-second", "http://cli-proxy-api:8317/v1", "vault:cred-9")
+
+
 def test_resolve_credentials_keeps_the_vendor_key_off_the_proxy():
     api_key, _base_url, _source = _resolve_credentials(
         ProviderTestSuiteOptions(

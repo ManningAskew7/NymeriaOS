@@ -436,7 +436,12 @@ whose key really is that vendor's.
 Any other address is refused unless the credential that would ride to it is
 the caller's own rather than the deployment's, in which case there is nothing
 to protect. Whose it is follows the key precedence exactly (per-thread
-override, then a vault record, then the environment), and is judged by
+override, then a vault record, then the environment), with one exception on
+the deployment's own CLIProxy host only: there the global route's key ships
+even past a caller-owned record for another provider, because that record is
+a key for the provider and the proxy rejects it. The key is offered for that
+one host, so it reaches nowhere configuration does not already send it. Whose
+key it is is judged by
 provenance rather than presence: a literal counts, a `${credential:...}`
 reference counts only when it names a record the caller owns, and an
 environment key never counts. That distinction is load-bearing, because the

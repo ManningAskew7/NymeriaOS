@@ -933,3 +933,40 @@ def test_a_fallbacks_stored_key_does_not_ride_to_the_proxy_unless_it_names_it():
         config = agent._get_llm_config_for_thread("thread-1")
     (fallback,) = config.fallbacks
     assert fallback.api_key == "sk-stored-openai-key"
+
+
+def test_a_global_provider_record_that_names_another_address_is_not_the_proxys_key():
+    # A direct Anthropic key stored with api.anthropic.com as its address is
+    # a key for that address. The settings slot is the proxy's key.
+    from nymeria.core.llm_credentials import LLMProviderCredential
+
+    direct = LLMProviderCredential(
+        api_key="sk-ant-direct-record",
+        base_url="https://api.anthropic.com",
+        credential_id="c1",
+        owner_type="user",
+    )
+    agent = _proxy_agent(ThreadLLMConfig(provider="openai", model="gpt-5.5"))
+    with patch(
+        "nymeria.core.agent_llm_config.get_llm_provider_credential",
+        side_effect=lambda provider, **_k: direct if provider == "anthropic" else None,
+    ):
+        config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == GATEKEEPER
+
+
+def test_a_thread_naming_the_proxy_with_its_own_stored_key_gets_the_proxys_key():
+    # The one place the key that ships departs from "the caller's own": the
+    # caller's record licenses the address they named, the address is the
+    # proxy, and the proxy takes the proxy's key.
+    agent = _proxy_agent(
+        ThreadLLMConfig(provider="openai", model="gpt-5.5", base_url=f"{PROXY_ROOT}/v1")
+    )
+
+    with _stored_openai():
+        config = agent._get_llm_config_for_thread("thread-1")
+
+    assert config.base_url == f"{PROXY_ROOT}/v1"
+    assert config.api_key == GATEKEEPER

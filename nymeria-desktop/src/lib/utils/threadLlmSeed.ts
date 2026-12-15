@@ -17,8 +17,8 @@
  */
 
 import type { ProviderRoute, ThreadConfig } from '$lib/types';
+import { defaultCustomOpenAiBaseUrl } from './providerConnect';
 import {
-  DEFAULT_CUSTOM_OPENAI_BASE_URL,
   fromThreadDisplayProvider,
   supportsOpenAiApiMode,
   toThreadDisplayProvider,
@@ -87,13 +87,18 @@ export function llmRouteFieldsFrom(
  */
 export function llmRouteConfigFrom(
   fields: ThreadLlmRouteFields,
-  options: { savedBaseUrl: string | null | undefined; globalProvider: string }
+  options: {
+    savedBaseUrl: string | null | undefined;
+    globalProvider: string;
+    /** The server's global base URL: where the custom-endpoint default comes from. */
+    globalBaseUrl?: string | null;
+  }
 ): ThreadLlmRouteConfig {
   const mapped = fromThreadDisplayProvider(fields.threadDisplayProvider);
   const effectiveProvider = mapped.provider || options.globalProvider || '';
   let baseUrl: string | null;
   if (fields.threadDisplayProvider === 'openai_custom') {
-    baseUrl = fields.llmBaseUrl || DEFAULT_CUSTOM_OPENAI_BASE_URL;
+    baseUrl = fields.llmBaseUrl || defaultCustomOpenAiBaseUrl(options.globalBaseUrl);
   } else if (supportsOpenAiApiMode(effectiveProvider)) {
     baseUrl = fields.llmBaseUrl || mapped.baseUrl;
   } else if (

@@ -1462,7 +1462,7 @@
               type="text"
               class="setting-input"
               bind:value={llmBaseUrl}
-              placeholder="http://cli-proxy-api-latest:8317/v1"
+              placeholder="The proxy address your server uses, ending in /v1"
             />
             <p class="hint">OpenAI-compatible endpoint reachable by the Nymeria backend. Leave empty to inherit global settings.</p>
           </div>

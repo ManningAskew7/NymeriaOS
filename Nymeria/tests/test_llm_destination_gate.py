@@ -1396,3 +1396,19 @@ def test_a_stored_key_naming_the_proxy_declines_the_proxys_key():
         )
         == _PROXY_KEY
     )
+
+
+def test_a_stored_key_naming_the_proxy_by_another_loopback_spelling_still_declines():
+    settings = _make_settings(**_proxy_settings(llm_base_url="http://localhost:8318"))
+    names_proxy = LLMProviderCredential(
+        api_key="cpx-second-gatekeeper",
+        base_url="http://127.0.0.1:8318/v1",
+        credential_id="c1",
+        owner_type="user",
+    )
+    assert (
+        global_cliproxy_key_for(
+            "openai", "http://localhost:8318/v1", settings=settings, credential=names_proxy
+        )
+        is None
+    )

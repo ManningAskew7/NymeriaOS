@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CLIProxyProviderInfo, LLMProviderSpec } from '$lib/types';
 import {
   CUSTOM_ENDPOINT_ID,
+  defaultCustomOpenAiBaseUrl,
   describeActiveRoute,
   directDefaultApiMode,
   directPrefill,
@@ -127,6 +128,23 @@ describe('looksLikeCliproxyUrl', () => {
     expect(looksLikeCliproxyUrl('https://api.example.com/v1')).toBe(false);
     expect(looksLikeCliproxyUrl('')).toBe(false);
     expect(looksLikeCliproxyUrl(null)).toBe(false);
+  });
+});
+
+describe('defaultCustomOpenAiBaseUrl', () => {
+  it('follows the server\'s proxy address, adding the /v1 path once', () => {
+    expect(defaultCustomOpenAiBaseUrl('http://cli-proxy-api:8317')).toBe('http://cli-proxy-api:8317/v1');
+    expect(defaultCustomOpenAiBaseUrl('http://cli-proxy-api:8317/')).toBe('http://cli-proxy-api:8317/v1');
+    expect(defaultCustomOpenAiBaseUrl('http://localhost:8318/v1')).toBe('http://localhost:8318/v1');
+    expect(defaultCustomOpenAiBaseUrl('  http://127.0.0.1:8318/v1/ ')).toBe('http://127.0.0.1:8318/v1');
+  });
+
+  it('keeps the historical default when the server names no proxy', () => {
+    const fallback = 'http://cli-proxy-api-latest:8317/v1';
+    expect(defaultCustomOpenAiBaseUrl(null)).toBe(fallback);
+    expect(defaultCustomOpenAiBaseUrl('')).toBe(fallback);
+    // Another gateway's address is not a CLIProxy OpenAI path to offer.
+    expect(defaultCustomOpenAiBaseUrl('https://litellm.example.com')).toBe(fallback);
   });
 });
 

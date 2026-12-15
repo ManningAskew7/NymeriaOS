@@ -1114,7 +1114,10 @@ def test_available_models_sends_a_stored_provider_key_to_the_vendor_not_the_prox
     FakeAsyncClient.response_body = {"data": []}
     FakeAsyncClient.calls = []
     monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
-    _stored_openai_key(monkeypatch)
+    # The record names its own address, which is what reaches the helper on
+    # this any-user route: its host check is all that keeps the proxy's key
+    # off an address a caller can write.
+    _stored_openai_key(monkeypatch, base_url="https://api.openai.com/v1")
     client, _agent, token, _provider = _client(
         monkeypatch, tmp_path, settings=_claude_behind_the_proxy(tmp_path)
     )
@@ -1155,6 +1158,35 @@ def test_llm_provider_test_on_the_proxy_puts_its_key_ahead_of_a_stored_provider_
     call = FakeAsyncClient.calls[0]
     assert call["url"] == "http://cli-proxy-api:8317/v1/responses"
     assert call["headers"]["Authorization"] == "Bearer cpx-gateway-key"
+
+
+def test_llm_provider_test_keeps_a_stored_key_that_names_the_proxy(
+    tmp_path: Path,
+    monkeypatch,
+):
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"ok": True}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    _stored_openai_key(monkeypatch, base_url="http://cli-proxy-api:8317/v1")
+    client, _agent, token, _provider = _client(
+        monkeypatch, tmp_path, settings=_claude_behind_the_proxy(tmp_path)
+    )
+
+    response = client.post(
+        "/settings/llm/test",
+        headers=_auth(token),
+        json={
+            "llm_provider": "openai",
+            "llm_model": "gpt-test",
+            "llm_base_url": "http://cli-proxy-api:8317/v1",
+            "openai_api_mode": "responses",
+        },
+    )
+
+    assert response.status_code == 200
+    call = FakeAsyncClient.calls[0]
+    assert call["headers"]["Authorization"] == "Bearer sk-stored-openai"
 
 
 def test_available_models_keeps_the_vendor_key_for_the_vendors_own_host(

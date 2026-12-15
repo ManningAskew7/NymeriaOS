@@ -1089,11 +1089,16 @@ credential for the thread's provider; and last the provider's own slot
 (`OPENAI_API_KEY`, `GEMINI_API_KEY`). A key you stored for the provider is a
 key for the provider, so it is not sent to the proxy unless that credential
 names the proxy as its own base URL. To use a stored or environment provider
-key, send the thread direct (an empty per-thread base URL) or name the
-provider's address. A `provider:model` entry in
+key, send the thread direct (an empty per-thread base URL). Naming the
+provider's own address works only with a key you own (a stored credential of
+yours, or a key on the thread); with the deployment's key it is refused and
+the thread stays on the proxy. Spell a proxy address on a thread with the
+same host name as `LLM_BASE_URL`: two names for one server are two servers to
+this check. A `provider:model` entry in
 `LLM_FALLBACK_MODELS` or `LLM_BACKGROUND_MODEL` follows the same rule (the
-background model reads the settings slot only), and so do the model listing
-and the provider test when they are pointed at the proxy.
+background model reads the settings slot only). The model listing and the
+provider test, pointed at the proxy, take the global route's settings key the
+same way.
 
 `/provider <name>` opens the per-provider action step (use globally, use for
 this thread, set up, test) that the bare `/provider` picker submits into.

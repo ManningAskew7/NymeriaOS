@@ -25,6 +25,7 @@ import {
   type SetupAuthPath,
 } from './onboardingSetup';
 import {
+  DEFAULT_CUSTOM_OPENAI_BASE_URL,
   LOCAL_OPENAI_COMPATIBLE_PROVIDER_OPTIONS,
   isLocalBaseUrl,
   normalizeBaseUrl,
@@ -56,6 +57,25 @@ export function looksLikeCliproxyUrl(baseUrl: string | null | undefined): boolea
   if (!host) return false;
   if (host.includes('cli-proxy') || host.includes('cliproxy')) return true;
   return parsed.port !== '' && CLIPROXY_PORTS.has(Number(parsed.port));
+}
+
+/**
+ * The address the "OpenAI (Custom base URL)" pick starts from.
+ *
+ * On a deployment whose global route is a CLIProxy it is THAT proxy's `/v1`
+ * path, spelled exactly as the server spells it. The spelling is the point:
+ * the backend sends a thread on another provider the global route's key only
+ * when the thread's address is the same HOST as the global one, and it
+ * compares host names without resolving them. A fixed default of
+ * `cli-proxy-api-latest` on a server configured as `cli-proxy-api` is a
+ * different server to that check, so the thread was sent the account's own
+ * stored OpenAI key instead and the proxy answered 401. Anywhere else the
+ * historical default stands.
+ */
+export function defaultCustomOpenAiBaseUrl(globalBaseUrl: string | null | undefined): string {
+  const raw = (globalBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!raw || !looksLikeCliproxyUrl(raw)) return DEFAULT_CUSTOM_OPENAI_BASE_URL;
+  return raw.endsWith('/v1') ? raw : `${raw}/v1`;
 }
 
 export type RouteKind = 'subscription' | 'api_key' | 'local' | 'custom';

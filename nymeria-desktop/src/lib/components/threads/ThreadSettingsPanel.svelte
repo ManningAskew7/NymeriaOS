@@ -873,6 +873,7 @@
             {
               savedBaseUrl: threadConfig?.llmConfig?.base_url,
               globalProvider: serverSettingsStore.provider || '',
+              globalBaseUrl: serverSettingsStore.baseUrl,
             }
           ),
         };
