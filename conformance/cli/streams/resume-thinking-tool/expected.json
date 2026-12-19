@@ -1,0 +1,184 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95639,
+      "input_tokens": 95421,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 218,
+      "thread_id": "thread-1",
+      "tokens_per_second": 61.0,
+      "total_tokens": 47818,
+      "turn_llm_seconds": 3.576,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 95421,
+      "output": 218,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          95421,
+          218
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reason carefully first: how many times does the letter r appear in the words strawberry raspberry blueberry? Then use the bash tool to run exactly `echo conformance`. Then reply with exactly a two-item markdown bullet list and nothing else: the first item is the count as a number, the second item is the word the command printed in backticks."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "I'm counting the r's in each fruit name: strawberry has three, raspberry has three, and blueberry has two, so that makes eight in total. Next I'll run the command.\n\n\n\n"
+          },
+          {
+            "args": {
+              "command": "echo conformance"
+            },
+            "artifacts": [],
+            "duration_ms": 117,
+            "kind": "tool",
+            "name": "bash_execute",
+            "ref": 1,
+            "result": "conformance",
+            "status": "success"
+          },
+          {
+            "kind": "response",
+            "text": "- 8\n- `conformance`",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "e0a20a32f27be83c",
+  "history_digest": "cafae79535c0f780",
+  "history_final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reason carefully first: how many times does the letter r appear in the words strawberry raspberry blueberry? Then use the bash tool to run exactly `echo conformance`. Then reply with exactly a two-item markdown bullet list and nothing else: the first item is the count as a number, the second item is the word the command printed in backticks."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "I'm counting the r's in each fruit name: strawberry has three, raspberry has three, and blueberry has two, so that makes eight in total. Next I'll run the command.\n\n\n\n"
+          },
+          {
+            "args": {
+              "command": "echo conformance"
+            },
+            "artifacts": [],
+            "duration_ms": 119,
+            "kind": "tool",
+            "name": "bash_execute",
+            "ref": 1,
+            "result": "conformance",
+            "status": "success"
+          },
+          {
+            "kind": "response",
+            "text": "- 8\n- `conformance`",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "idle",
+      "tool_call_count": null
+    }
+  },
+  "line_digests": [
+    "0b36efdf03570fdb",
+    "bad526d69d793921",
+    "f998d1599c96352b",
+    "a8e8ef2b12fa2c54",
+    "694a5de44be5b178",
+    "7bfacc9204539ded",
+    "c5b7c0c52b33336f",
+    "48f76148400d7bc7",
+    "fee7f2a8762e4549",
+    "6987e6157fd40754",
+    "d8d39f34c1e5c416",
+    "fa1aaddf1545bf2e",
+    "a962ae3c6acac329",
+    "a9bc6845eccd8a9f",
+    "c55c9bb62dadff29",
+    "9cb22113cc8f127e",
+    "6e06ea6960606f93",
+    "b65e03b55b02396c",
+    "fe9d20fb8be5196f",
+    "0a7f6ca048c53f1b",
+    "e1ebf3ca80b5bcb6",
+    "f2a909ad99e1a270",
+    "29c9a543d4cdfac0",
+    "07bbde19dde9250b",
+    "d6fee84e71e3af9b",
+    "e0a20a32f27be83c"
+  ],
+  "projection": 1,
+  "start_digest": "0b36efdf03570fdb"
+}

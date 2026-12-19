@@ -45,6 +45,7 @@ FIXTURE_BASE_URL = "http://conformance.invalid"
 META_FILE = "meta.json"
 STREAM_FILE = "stream.jsonl"
 EXPECTED_FILE = "expected.json"
+HISTORY_FILE = "history.json"
 _DATA_KEY = '"data":'
 
 # Wire types that end a turn's stream. A fixture whose last payload is not one
@@ -69,6 +70,9 @@ class Fixture:
     path: Path
     meta: dict[str, Any]
     lines: tuple[StreamLine, ...]
+    # The thread's history as the server returned it right after the stream
+    # ended (``history.json``), when the fixture carries one.
+    history: Any | None = None
 
     @property
     def id(self) -> str:
@@ -80,15 +84,22 @@ class Export:
     final: dict[str, Any]
     start_digest: str
     line_digests: list[str] = field(default_factory=list)
+    # The projection a client reaches by LOADING the fixture's history, for
+    # fixtures that carry one.
+    history_final: dict[str, Any] | None = None
 
     def expected(self) -> dict[str, Any]:
-        return {
+        expected = {
             "projection": PROJECTION_VERSION,
             "start_digest": self.start_digest,
             "line_digests": self.line_digests,
             "final_digest": digest(self.final),
             "final": self.final,
         }
+        if self.history_final is not None:
+            expected["history_digest"] = digest(self.history_final)
+            expected["history_final"] = self.history_final
+        return expected
 
 
 def parse_stream_line(text: str) -> StreamLine:
@@ -123,7 +134,31 @@ def load_fixture(path: Path) -> Fixture:
     meta = json.loads((path / META_FILE).read_text(encoding="utf-8"))
     text = (path / STREAM_FILE).read_text(encoding="utf-8")
     lines = tuple(parse_stream_line(line) for line in text.split("\n") if line)
-    return Fixture(path=path, meta=meta, lines=lines)
+    history_path = path / HISTORY_FILE
+    history = (
+        json.loads(history_path.read_text(encoding="utf-8")) if history_path.is_file() else None
+    )
+    return Fixture(path=path, meta=meta, lines=lines, history=history)
+
+
+def project_history(fixture: Fixture) -> dict[str, Any] | None:
+    """Project the state the client builds when it RESUMES the fixture's thread.
+
+    This is the path ``nymeria cli -r`` takes: the history response goes
+    through ``cli_state_from_history`` and nothing else.
+    """
+
+    if fixture.history is None:
+        return None
+    from nymeria.triggers.cli.history import cli_state_from_history
+
+    body = fixture.meta["request"]["body"]
+    state = cli_state_from_history(
+        fixture.history,
+        thread_id=str(body["thread_id"]),
+        user_id=str(body.get("user_id") or "default"),
+    )
+    return project(state)
 
 
 def fixture_dirs(names: list[str] | None = None) -> list[Path]:
@@ -202,6 +237,7 @@ async def export_async(fixture: Fixture) -> Export:
         result.line_digests.append(digest(project(state)))
         settled += 1
     result.final = project(state)
+    result.history_final = project_history(fixture)
     return result
 
 
@@ -257,9 +293,11 @@ def check(fixture: Fixture) -> list[str]:
     problems = []
     if actual["final"] != expected.get("final"):
         problems.append("final projection differs")
-    for key in ("projection", "start_digest", "final_digest"):
-        if actual[key] != expected.get(key):
-            problems.append(f"{key}: expected {expected.get(key)!r}, got {actual[key]!r}")
+    for key in ("projection", "start_digest", "final_digest", "history_digest"):
+        if actual.get(key) != expected.get(key):
+            problems.append(f"{key}: expected {expected.get(key)!r}, got {actual.get(key)!r}")
+    if actual.get("history_final") != expected.get("history_final"):
+        problems.append("history projection differs")
     want, got = expected.get("line_digests", []), actual["line_digests"]
     if want != got:
         first = next(

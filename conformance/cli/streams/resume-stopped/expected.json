@@ -1,0 +1,189 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 0,
+      "input_tokens": 0,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 0,
+      "thread_id": "thread-1",
+      "tokens_per_second": null,
+      "total_tokens": 0,
+      "turn_llm_seconds": null,
+      "turn_recorded": false,
+      "usage_percentage": 0.0
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Count from one to three hundred in words, one number per line, with no other text. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "The user wants one through three hundred spelled out in words, one per line, and no tools are needed. I'm weighing whether to include \"and\" in the numbers, and I'm leaning toward leaving it out for simplicity.\n\nI'm settling the formatting question for the number list, and I'll leave out \"and\" so it stays simple. Next I'm writing out the 1 through 19 words and the tens, then I need to get all 300 lines down.\n\n"
+          },
+          {
+            "kind": "response",
+            "text": "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnineteen\ntwenty\ntwenty-one\ntwenty-two\ntwenty-three\ntwenty-four\ntwenty-five\ntwenty-six\ntwenty-seven\ntwenty-eight\ntwenty-nine\nthirty\nthirty-one\nthirty-two\nthirty-three\nthirty-four\nthirty-five\nthirty-six\nthirty-seven\nthirty-eight\nthirty-nine\nforty\nforty-one\nforty-two\nforty-three\nforty-four\nforty-five\nforty-six\nforty-",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      },
+      {
+        "dedupe_key": null,
+        "details": {},
+        "kind": "system",
+        "notice": "turn_stopped",
+        "text": "Stopped."
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "cancelled",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "6031b0d6ed10edf6",
+  "history_digest": "376b7fe0c2edf2aa",
+  "history_final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Count from one to three hundred in words, one number per line, with no other text. Do not use any tools."
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "idle",
+      "tool_call_count": null
+    }
+  },
+  "line_digests": [
+    "a55a2679655a19fa",
+    "279d17bdad56cd36",
+    "424214bb90901bf2",
+    "46b21eb09d9c2110",
+    "725558f1bac9b539",
+    "d3cc6b99b29d69f1",
+    "d0a5f1b372179054",
+    "13bf8161a56b662e",
+    "23d64c975087a19d",
+    "4d0a5ebc425c726b",
+    "ca1b87a869fe5a57",
+    "65f7e89e9e6b6d6a",
+    "a890ef20adae97e2",
+    "a0a007e2961a57a6",
+    "d763a6eded1c0b7c",
+    "ec8e9966c0def352",
+    "ca1744bb5d4f1f99",
+    "ed99bd9fb8381a11",
+    "6a7aec9689ede96c",
+    "e32a573478476f55",
+    "035c5b240cabe072",
+    "a7a6687d0ca94eb9",
+    "abb10d48320609a4",
+    "300161f79d90dfdb",
+    "bb21cffb76e79f51",
+    "0851e8e236a450ca",
+    "41f1a6b5840a62d0",
+    "b2ba5bdc86bf04ad",
+    "f7545558f1ef710d",
+    "0edc654100c7cf3d",
+    "8002110f3d0c54c2",
+    "c2801fdbc14812b8",
+    "0fe8aa3a0f3e564b",
+    "5f739ebb6b8f2fb9",
+    "f312c186b5a628b7",
+    "2b5654c65568c865",
+    "2786bc99ed16f2c7",
+    "cf868e98a4bdf230",
+    "21808f634e84ed42",
+    "2edf17b7807f1e7b",
+    "6557c02ac4d94963",
+    "9fb2ef3298a36459",
+    "5ee2e48732e85af3",
+    "28a370aeb05e03e5",
+    "23b9eb2746b423d1",
+    "523aca3c406f98cf",
+    "35a5bbf6be2ece14",
+    "6aa5c794dc21d125",
+    "86685c478c4d52a3",
+    "3f5c8a96121f70d3",
+    "10b6ea05efe0269a",
+    "9d5495cbd1c4cae7",
+    "845b44fbc243c3c5",
+    "15b89d84a82df8ef",
+    "b47010c978e50a9e",
+    "ac003ffd0cb344c5",
+    "0c47bce749097ca0",
+    "47c9b676b45b769f",
+    "137da0a9a6ee6a9b",
+    "252c225664d089b5",
+    "74b134a5e8a183ed",
+    "f41f004756276314",
+    "8cd1da0e213c9227",
+    "b20970ef08474f15",
+    "9acb6bfc40b1b405",
+    "d49afcf5ecfbc2e1",
+    "d5a7bd9da47b9d41",
+    "d85fc834ea1168f9",
+    "f89b872907118e83",
+    "fab94b2affc01719",
+    "6031b0d6ed10edf6"
+  ],
+  "projection": 1,
+  "start_digest": "a55a2679655a19fa"
+}

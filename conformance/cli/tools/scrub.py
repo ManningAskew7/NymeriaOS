@@ -18,6 +18,7 @@ The placeholder scheme (also in the README):
 | thread | a known thread id, or any value of a ``*thread_id`` key | ``thread-N`` |
 | uuid | 8-4-4-4-12 hex | ``00000000-0000-0000-0000-NNNNNNNNNNNN`` |
 | hex32 | 32 hex digits (uuid4 hex: turn, prompt, batch ids) | 24 zeros + 8 digits |
+| call | a provider's tool-call id (``toolu_...``, ``call_...``), which thread history carries where the stream carries a UUID | ``call-N`` |
 | user | value of a ``user_id``/``owner``/``resolved_by`` key | ``user-N`` |
 | email | an email address | ``user-N@example.invalid`` |
 | path | an absolute path under ``/home``, ``/opt``, ``/root`` | ``/scrubbed/path-N`` |
@@ -54,6 +55,7 @@ _UUID_RE = re.compile(
     r"(?<![0-9A-Fa-f-])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f-])"
 )
 _HEX32_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{32}(?![0-9A-Fa-f])")
+_CALL_ID_RE = re.compile(r"\b(?:toolu|call|srvtoolu)_[A-Za-z0-9]{12,}\b")
 # One pass over both timestamp shapes, so the clock origin is the first
 # timestamp in text order: an ISO-8601 string, or an epoch number under a
 # ``*_at`` key.
@@ -116,6 +118,9 @@ class Scrubber:
         )
         text = _UUID_RE.sub(self._uuid, text)
         text = _HEX32_RE.sub(self._hex32, text)
+        text = _CALL_ID_RE.sub(
+            lambda m: self._count("call", self._placeholder("call", m.group(0))), text
+        )
         text = _ZONE_RE.sub(lambda m: self._count("zone", "Etc/UTC"), text)
         return _TIME_RE.sub(self._time, text)
 

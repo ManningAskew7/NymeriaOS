@@ -19,6 +19,7 @@ conformance/cli/
     meta.json              what was sent, where it came from
     stream.jsonl           the payloads, one per line, as the server sent them
     expected.json          the projection after every line, and at the end
+    history.json           optional: the thread's history after the turn
   tools/
     projection.py          the projection and its digest (Python reference)
     exporter.py            replays fixtures through the Python client
@@ -52,6 +53,33 @@ One line per SSE payload, in arrival order:
 
 To replay a line, serve it as the SSE frame `data: <payload bytes>\n\n`.
 
+## history.json (optional)
+
+The body of `GET /threads/<id>/history?include_internal=false`, the request a
+client makes when it resumes a thread, read once the turn was over and
+scrubbed with the same scrubber as the stream (so ids and times line up with
+`stream.jsonl`). A fixture that carries one also pins, in `expected.json`,
+what LOADING that history gives. Together the two halves say what a resumed
+thread shows against what the live session showed.
+
+Three things history does not give back, each pinned by a fixture:
+
+- **A stopped turn's partial reply.** The server stores nothing of it: the
+  history holds the user's message and no assistant message
+  (`resume-stopped`). The live session showed the partial reply and a
+  stopped notice.
+- **The streamed tool duration.** A stored tool call carries a duration the
+  server computed from its own start and end stamps, a few milliseconds off
+  the `duration_ms` it streamed (`resume-thinking-tool`: 117 streamed, 119
+  stored).
+- **Everything outside the transcript.** The model name, context statistics
+  and usage come from stream payloads; a loaded history leaves them empty
+  and the turn `idle`. A client fills them from other requests.
+
+Tool calls are identified differently in the two places: the stream uses a
+UUID, the history the provider's own call id. The projection's `ref` (the
+ordinal) hides that; do not match a live tool row to a stored one by id.
+
 ## meta.json
 
 | Field | Meaning |
@@ -77,6 +105,8 @@ To replay a line, serve it as the SSE frame `data: <payload bytes>\n\n`.
 | `line_digests` | One digest per stream line: the projection after that line and everything before it has been reduced, before the next line arrives. |
 | `final_digest` | Digest of `final`. |
 | `final` | The projection when the client is done with the stream. |
+| `history_final` | Only with a `history.json`: the projection of the state a client builds by loading that history and nothing else (the Python reference is `cli_state_from_history`). Compare its `transcript` and `artifacts`; the other fields are the idle defaults. |
+| `history_digest` | Only with a `history.json`: digest of `history_final`. |
 
 Events the client creates AFTER the body ends (the Python client's local
 `done` for a dispatched stream that lacks one, re-attach recovery's
@@ -223,6 +253,7 @@ placeholder, numbered in first-seen order, so ids still match across events.
 | thread | a known thread id, or any value of a `*thread_id` key | `thread-N` |
 | uuid | 8-4-4-4-12 hex (tool call ids) | `00000000-0000-0000-0000-NNNNNNNNNNNN` |
 | hex32 | 32 hex digits (turn, prompt and batch ids) | 24 zeros then 8 digits |
+| call | a provider's tool-call id (`toolu_...`, `call_...`; found in history, where the stream has a UUID) | `call-N` |
 | user | value of a `user_id`, `owner` or `resolved_by` key | `user-N` |
 | email | an email address | `user-N@example.invalid` |
 | path | an absolute path under `/home`, `/opt`, `/root` | `/scrubbed/path-N` |
@@ -236,8 +267,8 @@ and the backend version. The client reads them, and none identifies anyone.
 
 `test_fixture_carries_no_real_identifiers` scans every fixture file with its
 own patterns (not the scrubber's): no bearer tokens, API-key shapes, host
-paths, non-placeholder emails, UUIDs, 32-hex ids, zone names or
-un-rebased timestamps.
+paths, non-placeholder emails, UUIDs, 32-hex ids, provider call ids, zone
+names or un-rebased timestamps.
 
 ## Recording a fixture
 
@@ -258,6 +289,10 @@ NYMERIA_CONFORMANCE_TOKEN=... python3 conformance/cli/tools/record.py \
   `NYMERIA_CONFORMANCE_TOKEN`); it is never an argument and never written.
 - Each run creates a fresh thread `<prefix>-<scenario>-<random>` (prefix
   `bugtest-conformance` by default) and never touches an existing one.
+- `--with-history` also writes `history.json`: the thread history, read
+  until two reads a second apart agree. A history cannot be added to an
+  existing fixture afterwards (the placeholder numbering belongs to the
+  recording), so record a new scenario instead.
 - `--stop-on TYPE[:N]` stops the turn once N payloads of TYPE arrived;
   `--queue-on TYPE[:N] --queue-prompt ... --queue-fixture <id>` sends a second
   message into the running turn and writes its stream as a companion fixture;

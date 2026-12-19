@@ -19,6 +19,10 @@ Examples, from the repository root::
     # Stop the turn once the 20th response chunk has arrived.
     ... --scenario stop-mid-turn --stop-on response:20 --prompt "Count to 300."
 
+    # Also keep the thread's history as the server returns it once the turn
+    # is over, so a client's resume path can be checked against the same turn.
+    ... --scenario resume-plain-reply --with-history --prompt "Say hello."
+
     # Send a second message into the running turn once its tool call starts;
     # the second request's own stream is written as a companion fixture.
     ... --scenario queued-absorbed --queue-on tool_call --queue-fixture \\
@@ -229,6 +233,9 @@ async def record(args: argparse.Namespace) -> int:
         seen = await asyncio.wait_for(holder(), timeout=args.max_seconds)
         for task in background:
             await asyncio.wait_for(task, timeout=args.max_seconds)
+        history = None
+        if args.with_history:
+            history = await _settled_history(client, thread_id, args.user_id)
     except asyncio.TimeoutError:
         print(
             f"error: the turn ran past {args.max_seconds}s; stopping it, nothing written",
@@ -272,6 +279,14 @@ async def record(args: argparse.Namespace) -> int:
         }
         written.append(_write_fixture(out_dirs[1], queue_meta, queue_capture, scrubber, False))
 
+    if history is not None:
+        # After the stream on purpose: placeholders are numbered in first-seen
+        # order, and the stream is what every other fixture numbers from.
+        exporter.write_json(
+            out_dirs[0] / exporter.HISTORY_FILE,
+            json.loads(scrubber.scrub(json.dumps(history, ensure_ascii=False))),
+        )
+
     print(f"client events on the holder stream: {dict(Counter(seen))}")
     print(f"scrubbed: {dict(sorted(scrubber.counts.items()))}")
     for path, capture in written:
@@ -284,6 +299,24 @@ async def record(args: argparse.Namespace) -> int:
             f"turn {result.final['turn']['status']}/{result.final['turn']['outcome']}"
         )
     return 0
+
+
+async def _settled_history(client: Any, thread_id: str, user_id: str) -> Any:
+    """The thread's history once the server has finished writing the turn.
+
+    The request is the one the client makes on resume. The turn's last write
+    can land a moment after its stream ends (a stopped turn above all), so
+    the history is read until two reads a second apart agree.
+    """
+
+    previous = await client.get_history(thread_id, user_id)
+    for _ in range(10):
+        await asyncio.sleep(1.0)
+        current = await client.get_history(thread_id, user_id)
+        if current == previous:
+            return current
+        previous = current
+    raise RuntimeError("the thread history kept changing for 10 seconds after the turn")
 
 
 def _write_fixture(
@@ -356,6 +389,11 @@ def main(argv: list[str] | None = None) -> int:
         "--scrub-literal", action="append", default=[], help="text to scrub (a host or person name)"
     )
     parser.add_argument("--truncated", action="store_true", help="mark the stream as cut short")
+    parser.add_argument(
+        "--with-history",
+        action="store_true",
+        help="also write history.json: the thread history once the turn is over",
+    )
     parser.add_argument("--max-seconds", type=float, default=240.0)
     parser.add_argument("--force", action="store_true", help="overwrite an existing fixture")
     args = parser.parse_args(argv)

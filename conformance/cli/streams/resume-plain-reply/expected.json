@@ -1,0 +1,132 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 47547,
+      "input_tokens": 47534,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 13,
+      "thread_id": "thread-1",
+      "tokens_per_second": 9.1,
+      "total_tokens": 47534,
+      "turn_llm_seconds": 1.432,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 47534,
+      "output": 13,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          47534,
+          13
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reply with exactly this sentence and nothing else: Hello from the resume fixture. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "Hello from the resume fixture.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "4012ad5cab7a36b3",
+  "history_digest": "9218b865ef318574",
+  "history_final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reply with exactly this sentence and nothing else: Hello from the resume fixture. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "Hello from the resume fixture.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "idle",
+      "tool_call_count": null
+    }
+  },
+  "line_digests": [
+    "f0d6be5e9887e82c",
+    "b2d88aa20073a0ff",
+    "56ff61e1a25c557b",
+    "4ddffd2169d2d65e",
+    "de5d4da1dc12060f",
+    "4012ad5cab7a36b3"
+  ],
+  "projection": 1,
+  "start_digest": "f0d6be5e9887e82c"
+}

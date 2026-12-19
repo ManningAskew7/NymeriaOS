@@ -66,6 +66,14 @@ def test_fixture_replays_to_its_expected_projection(path: Path) -> None:
     # digest (or the reverse) is caught here, not by the Rust side.
     assert expected["final_digest"] == digest(expected["final"]) == actual["final_digest"]
     assert expected["projection"] == actual["projection"]
+    # A fixture with a history file pins what loading that history gives;
+    # one without carries neither key.
+    has_history = (path / exporter.HISTORY_FILE).is_file()
+    assert ("history_final" in expected) is has_history is ("history_digest" in expected)
+    assert actual.get("history_final") == expected.get("history_final")
+    if has_history:
+        assert expected["history_digest"] == digest(expected["history_final"])
+        assert actual["history_digest"] == expected["history_digest"]
 
 
 @pytest.mark.parametrize("path", FIXTURES, ids=FIXTURE_IDS)
@@ -140,8 +148,96 @@ def test_a_dispatched_done_leaves_context_model_and_usage_alone() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Resume: what loading a thread's history gives, against the live turn
+# ---------------------------------------------------------------------------
+
+
+def _resume_pair(name: str) -> tuple[list[dict], list[dict]]:
+    expected = _expected(CORPUS / "streams" / name)
+    return expected["final"]["transcript"], expected["history_final"]["transcript"]
+
+
+def test_the_corpus_holds_resume_fixtures() -> None:
+    with_history = [path.name for path in FIXTURES if (path / exporter.HISTORY_FILE).is_file()]
+    assert len(with_history) >= 3, with_history
+
+
+def test_a_resumed_reply_shows_what_the_live_turn_showed() -> None:
+    live, resumed = _resume_pair("resume-plain-reply")
+
+    assert resumed == live
+    assert [entry["kind"] for entry in resumed] == ["user", "assistant"]
+    assert resumed[1]["steps"] == [
+        {"kind": "response", "text": "Hello from the resume fixture.", "update": False}
+    ]
+
+
+def test_a_resumed_tool_turn_keeps_its_steps_in_order() -> None:
+    live, resumed = _resume_pair("resume-thinking-tool")
+
+    assert [step["kind"] for step in resumed[1]["steps"]] == ["thinking", "tool", "response"]
+    tool = resumed[1]["steps"][1]
+    assert (tool["name"], tool["status"], tool["result"]) == (
+        "bash_execute",
+        "success",
+        "conformance",
+    )
+    assert tool["args"] == {"command": "echo conformance"}
+
+    # The one difference: the server stores the tool's duration from its own
+    # start and end stamps, a few milliseconds off the one it streamed.
+    def without_duration(transcript: list[dict]) -> list[dict]:
+        return [
+            {
+                **entry,
+                "steps": [
+                    {key: value for key, value in step.items() if key != "duration_ms"}
+                    for step in entry.get("steps", [])
+                ],
+            }
+            for entry in transcript
+        ]
+
+    assert without_duration(resumed) == without_duration(live)
+    live_ms, stored_ms = live[1]["steps"][1]["duration_ms"], tool["duration_ms"]
+    assert isinstance(stored_ms, int) and abs(stored_ms - live_ms) < 50
+
+
+def test_a_stopped_turn_leaves_only_the_question_in_history() -> None:
+    # The server does not store a stopped turn's partial reply, so a resume
+    # shows the user's message and nothing after it. The live session showed
+    # the partial reply and a stopped notice.
+    live, resumed = _resume_pair("resume-stopped")
+
+    assert [(entry["kind"], entry.get("notice")) for entry in live] == [
+        ("user", None),
+        ("assistant", None),
+        ("system", "turn_stopped"),
+    ]
+    assert resumed == live[:1]
+
+
+# ---------------------------------------------------------------------------
 # The harness has teeth: a broken reducer or transport changes the export
 # ---------------------------------------------------------------------------
+
+
+def test_the_corpus_sees_a_history_loader_that_drops_thinking(monkeypatch) -> None:
+    from nymeria.triggers.cli import history
+
+    real = history._step_from_history
+
+    def no_thinking(step, *, timestamp, index):
+        return (
+            None if step.get("type") == "thinking" else real(step, timestamp=timestamp, index=index)
+        )
+
+    monkeypatch.setattr(history, "_step_from_history", no_thinking)
+    problems = exporter.check(exporter.load_fixture(CORPUS / "streams" / "resume-thinking-tool"))
+
+    assert "history projection differs" in problems
+    assert any(problem.startswith("history_digest") for problem in problems)
+    assert "final projection differs" not in problems
 
 
 def test_the_corpus_sees_a_reducer_that_treats_a_stop_as_an_error(monkeypatch) -> None:
@@ -216,6 +312,7 @@ _FORBIDDEN = {
         r"\b(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_]+"
     ),
     "test thread id": re.compile(r"\bbugtest-"),
+    "provider call id": re.compile(r"\b(?:toolu|call|srvtoolu)_[A-Za-z0-9]{12,}"),
 }
 _EPOCH_2000 = 946_684_800
 
@@ -242,7 +339,10 @@ def leaks(text: str) -> list[str]:
 
 @pytest.mark.parametrize("path", FIXTURES, ids=FIXTURE_IDS)
 def test_fixture_carries_no_real_identifiers(path: Path) -> None:
-    for name in (exporter.META_FILE, exporter.STREAM_FILE, exporter.EXPECTED_FILE):
+    names = [exporter.META_FILE, exporter.STREAM_FILE, exporter.EXPECTED_FILE]
+    if (path / exporter.HISTORY_FILE).is_file():
+        names.append(exporter.HISTORY_FILE)
+    for name in names:
         assert leaks((path / name).read_text(encoding="utf-8")) == [], name
 
 
@@ -259,6 +359,7 @@ def test_fixture_carries_no_real_identifiers(path: Path) -> None:
         ('"enqueued_at": 1797650456.70', "epoch"),
         ('"model_content": "[Time: now (Australia/Sydney)]"', "time zone"),
         ('"thread_id": "bugtest-conformance-plain-1a2b3c"', "test thread id"),
+        ('"id": "toolu_013ABJkcsZkiHzX2Mo2yhH1X"', "provider call id"),
     ],
 )
 def test_the_hygiene_scan_catches_an_unscrubbed_value(
@@ -305,7 +406,11 @@ def test_fixture_follows_the_corpus_format(path: Path) -> None:
     ends_on_terminal = fixture.lines[-1].payload["type"] in exporter.TERMINAL_TYPES
     assert meta["truncated"] is (not ends_on_terminal)
     # Generated files keep a stable key order, so regeneration diffs cleanly.
-    for name in (exporter.META_FILE, exporter.EXPECTED_FILE):
+    generated = [exporter.META_FILE, exporter.EXPECTED_FILE]
+    if (path / exporter.HISTORY_FILE).is_file():
+        generated.append(exporter.HISTORY_FILE)
+        assert isinstance(fixture.history.get("messages"), list)
+    for name in generated:
         written = (path / name).read_text(encoding="utf-8")
         assert (
             written

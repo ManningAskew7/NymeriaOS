@@ -1,0 +1,22 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "d700272a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "Thinking, one bash tool call and its result, then a short markdown reply, with the thread history as read after the turn.",
+  "id": "resume-thinking-tool",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "Reason carefully first: how many times does the letter r appear in the words strawberry raspberry blueberry? Then use the bash tool to run exactly `echo conformance`. Then reply with exactly a two-item markdown bullet list and nothing else: the first item is the count as a number, the second item is the word the command printed in backticks.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

@@ -1,0 +1,26 @@
+{"delay_ms":223,"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"delay_ms":183,"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"delay_ms":2525,"data":{"type": "thinking", "content": "I'm counting the r's", "thread_id": "thread-1", "seq": 3}}
+{"delay_ms":0,"data":{"type": "thinking", "content": " in each f", "thread_id": "thread-1", "seq": 4}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ruit name", "thread_id": "thread-1", "seq": 5}}
+{"delay_ms":1,"data":{"type": "thinking", "content": ": strawberry has three,", "thread_id": "thread-1", "seq": 6}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " raspberry has", "thread_id": "thread-1", "seq": 7}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " three, and blueberry has", "thread_id": "thread-1", "seq": 8}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " two, so", "thread_id": "thread-1", "seq": 9}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " that", "thread_id": "thread-1", "seq": 10}}
+{"delay_ms":0,"data":{"type": "thinking", "content": " mak", "thread_id": "thread-1", "seq": 11}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "es e", "thread_id": "thread-1", "seq": 12}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ight in total.", "thread_id": "thread-1", "seq": 13}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " Next I'll run the command", "thread_id": "thread-1", "seq": 14}}
+{"delay_ms":1,"data":{"type": "thinking", "content": ".", "thread_id": "thread-1", "seq": 15}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "\n\n", "thread_id": "thread-1", "seq": 16}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "\n\n", "thread_id": "thread-1", "seq": 17}}
+{"delay_ms":1,"data":{"type": "tool_call_delta", "thread_id": "thread-1", "seq": 18}}
+{"delay_ms":4,"data":{"total_tokens": 47603, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "type": "context_usage", "thread_id": "thread-1", "seq": 19}}
+{"delay_ms":47,"data":{"type": "tool_call", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "args": {"command": "echo conformance"}, "started_at": "2000-01-01T00:00:00.000000+00:00", "timeout_seconds": 300, "thread_id": "thread-1", "seq": 20}}
+{"delay_ms":120,"data":{"type": "tool_result", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "result": "conformance", "started_at": "2000-01-01T00:00:00.000000+00:00", "duration_ms": 117, "thread_id": "thread-1", "seq": 21}}
+{"delay_ms":62,"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 22}}
+{"delay_ms":1009,"data":{"type": "response", "content": "- 8\n- `conform", "thread_id": "thread-1", "seq": 23}}
+{"delay_ms":1,"data":{"type": "response", "content": "ance`", "thread_id": "thread-1", "seq": 24}}
+{"delay_ms":4,"data":{"total_tokens": 47818, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "type": "context_usage", "thread_id": "thread-1", "seq": 25}}
+{"delay_ms":29,"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-sonnet-5-5", "total_tokens": 47818, "input_tokens": 95421, "output_tokens": 218, "turn_recorded": true, "turn_llm_seconds": 3.576, "tokens_per_second": 61.0, "cumulative_tokens": 95639, "context_limit": 1000000, "usage_percentage": 4.8, "compaction_count": 0, "compact_trigger_tokens": 300000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": true}, "model": "claude-sonnet-5-5", "thread_id": "thread-1", "seq": 26}}

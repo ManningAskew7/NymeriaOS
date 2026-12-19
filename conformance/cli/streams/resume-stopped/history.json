@@ -1,0 +1,12 @@
+{
+  "messages": [
+    {
+      "content": "Count from one to three hundred in words, one number per line, with no other text. Do not use any tools.",
+      "id": "thread-1-1",
+      "message_id": "00000000-0000-0000-0000-000000000001",
+      "role": "user",
+      "timestamp": "2000-01-01T00:00:00.000000+00:00"
+    }
+  ],
+  "thread_id": "thread-1"
+}

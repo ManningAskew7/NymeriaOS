@@ -1,0 +1,22 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "d700272a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "A one-sentence reply, with the thread history as read after the turn.",
+  "id": "resume-plain-reply",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "Reply with exactly this sentence and nothing else: Hello from the resume fixture. Do not use any tools.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}
