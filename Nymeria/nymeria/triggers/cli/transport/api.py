@@ -33,7 +33,7 @@ from .base import AgentClient, Attachment, queue_observer_events
 from .disconnected import DisconnectedAgentClient
 
 if TYPE_CHECKING:
-    from .local_login import LocalInstall
+    from .local_login import LocalAccountStore, LocalInstall
 
 TransportMode = Literal["api", "local", "auto"]
 
@@ -1460,6 +1460,98 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
+@dataclass(frozen=True, slots=True)
+class LocalRoundTrip:
+    """How one ``local_token_round_trip`` ended.
+
+    ``kept``: ``client`` is connected with ``token``, a live token of this
+    install's store. Every other outcome leaves no new live token behind:
+    ``issue_failed`` (``message`` is why the store could not mint one),
+    ``down`` (the backend stopped answering), ``not_this_install`` (whatever
+    answered did not check the token against this store), ``refused``
+    (``message`` is the backend's own).
+    """
+
+    outcome: Literal["kept", "issue_failed", "down", "not_this_install", "refused"]
+    client: APIAgentClient | None = None
+    token: str = field(default="", repr=False)
+    message: str = ""
+
+
+async def local_token_round_trip(
+    config: APIConnectionConfig,
+    accounts: LocalAccountStore,
+    *,
+    api_client_factory: Callable[..., Any] = NymeriaAPIClient,
+    on_minted: Callable[[str], None] | None = None,
+) -> LocalRoundTrip:
+    """Mint a token, present it to ``config.api_url``, keep it only if this
+    store saw it checked.
+
+    The one sequence both the CLI's own sign-in and the ``nymeria cli-token``
+    helper run. Accepted is not enough: whatever answered must have checked
+    the token against THIS store (``checked_here``), or it is not this
+    install's backend and the token is revoked. The revoke also runs when
+    the caller is cancelled or times out partway, so an interrupted round
+    trip leaves no live token with whoever was listening. A kept token
+    replaces the profile file's earlier local tokens.
+
+    ``on_minted`` is told the raw token the moment it exists, for a caller
+    that must account for it even if this coroutine never returns (the
+    helper command, which revokes whatever it could not hand over).
+    """
+
+    user_id = config.user_id
+    try:
+        raw_token = await asyncio.to_thread(accounts.issue_token, user_id)
+    except Exception as exc:  # noqa: BLE001 - a locked store, the token cap, an unknown user.
+        return LocalRoundTrip("issue_failed", message=_describe(exc))
+    if on_minted is not None:
+        on_minted(raw_token)
+
+    client: APIAgentClient | None = None
+    kept = False
+    try:
+        try:
+            client = await validate_api_agent_client(
+                replace(config, api_key=raw_token, explicit_api_key=True, api_key_source="local"),
+                api_client_factory=api_client_factory,
+            )
+        except APITransportStartupError as exc:
+            if exc.code in RECONNECTABLE_STARTUP_CODES:
+                return LocalRoundTrip("down")
+            if exc.status_code == 401:
+                return LocalRoundTrip("not_this_install")
+            return LocalRoundTrip("refused", message=exc.message)
+        try:
+            checked = await asyncio.to_thread(accounts.checked_here, raw_token)
+        except Exception:  # noqa: BLE001 - an unreadable store cannot vouch for the backend.
+            checked = False
+        if not checked:
+            return LocalRoundTrip("not_this_install")
+        kept = True
+    finally:
+        if not kept:
+            # The revoke first, and not awaited: one small write that a
+            # second cancellation (the deadline, another signal) cannot
+            # skip. Closing the connection can wait, and can be cut short.
+            try:
+                accounts.revoke_token(raw_token, user_id)
+            except Exception:  # noqa: BLE001 - best effort; the token was never saved anywhere.
+                pass
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:  # noqa: BLE001 - only a socket is left to the GC.
+                    pass
+
+    try:
+        await asyncio.to_thread(accounts.keep_only, raw_token, user_id)
+    except Exception:  # noqa: BLE001 - an extra live token is harmless; the sign-in stands.
+        pass
+    return LocalRoundTrip("kept", client=client, token=raw_token)
+
+
 async def _sign_in_locally(
     config: APIConnectionConfig,
     local_install: LocalInstall,
@@ -1476,7 +1568,8 @@ async def _sign_in_locally(
        two terminals waiting on one backend end up sharing one token.
     3. A minted token is kept only if the backend accepted it AND this store
        shows the backend checked it here; otherwise it is revoked (the URL
-       serves something else), so no live token is left with a stranger.
+       serves something else), so no live token is left with a stranger
+       (``local_token_round_trip``).
     4. Only then is it saved, exactly as /login saves one.
 
     The token is the profile's own user's (``default`` on a fresh launch),
@@ -1553,51 +1646,24 @@ async def _sign_in_locally(
             client.signed_in_locally = True
             return client
 
-    try:
-        raw_token = await asyncio.to_thread(accounts.issue_token, user_id)
-    except Exception as exc:  # noqa: BLE001 - a locked store, the token cap, an unknown user.
-        return needs_login(local_backend_needs_login_message(api_url, reason=_describe(exc)))
-
-    async def discard() -> None:
-        try:
-            await asyncio.to_thread(accounts.revoke_token, raw_token, user_id)
-        except Exception:  # noqa: BLE001 - best effort; the token was never saved anywhere.
-            pass
-
-    try:
-        client = await validate_api_agent_client(
-            replace(config, api_key=raw_token, explicit_api_key=True, api_key_source="local"),
-            api_client_factory=api_client_factory,
+    trip = await local_token_round_trip(config, accounts, api_client_factory=api_client_factory)
+    if trip.outcome == "issue_failed":
+        return needs_login(local_backend_needs_login_message(api_url, reason=trip.message))
+    if trip.outcome == "down":
+        # It went down between the probe and the check: wait for it again.
+        return DisconnectedAgentClient(
+            default_user_id=user_id,
+            startup_error=local_backend_down_message(api_url),
+            local_login_url=api_url,
+            local_login=retry,
         )
-    except APITransportStartupError as exc:
-        await discard()
-        if exc.code in RECONNECTABLE_STARTUP_CODES:
-            # It went down between the probe and the check: wait for it again.
-            return DisconnectedAgentClient(
-                default_user_id=user_id,
-                startup_error=local_backend_down_message(api_url),
-                local_login_url=api_url,
-                local_login=retry,
-            )
-        if exc.status_code == 401:
-            return needs_login(local_not_this_install_message(api_url))
-        return needs_login(f"{exc.message} Run /login to connect.")
-
-    # 3. Accepted is not enough: whatever answered must have checked the
-    # token against THIS store, or it is not this install's backend.
-    try:
-        checked = await asyncio.to_thread(accounts.checked_here, raw_token)
-    except Exception:  # noqa: BLE001 - an unreadable store cannot vouch for the backend.
-        checked = False
-    if not checked:
-        await client.close()
-        await discard()
+    if trip.outcome == "not_this_install":
         return needs_login(local_not_this_install_message(api_url))
+    if trip.outcome == "refused" or trip.client is None:
+        return needs_login(f"{trip.message} Run /login to connect.")
+    client = trip.client
+    raw_token = trip.token
 
-    try:
-        await asyncio.to_thread(accounts.keep_only, raw_token, user_id)
-    except Exception:  # noqa: BLE001 - an extra live token is harmless; the sign-in stands.
-        pass
     save_error = ""
     try:
         save_active_profile(api_url=api_url, api_key=raw_token, user_id=user_id)

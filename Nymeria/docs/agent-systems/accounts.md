@@ -173,14 +173,28 @@ step would add friction without protection. The rules:
   saved profile.
 - **Old local tokens are cleaned up.** Each sign-in revokes the earlier local
   tokens of the same profile file (label `nymeria-cli local <host> <id>`), so
-  they never pile up against the per-user cap. Another `cli.json` (another
+  they never pile up against the per-user cap. A token minted within the last
+  minute is spared: it may belong to another terminal that signed in at the
+  same moment, and the next sign-in cleans it up. Another `cli.json` (another
   `NYMERIA_CLI_CONFIG` or account) keeps its own token.
+- **The token never crosses a proxy.** A backend on this machine is reached
+  directly, whatever proxy the environment or the system names.
 - **You can turn it off.** `/logout` turns it off for later launches until a
   `/login` succeeds, and `NYMERIA_CLI_LOCAL_LOGIN=0` turns it off entirely.
 - **Docker installs use `/login`.** A Docker install keeps its accounts in a
   named volume, so the host CLI says a backend is running and points at
   `/login`, with `nymeria info` for the token. With no store and no backend,
   the CLI keeps the plain "Not connected" copy.
+- **Other local clients go through one command.** `nymeria cli-token
+  --api-url URL --cli-config PATH [--user-id ID]` runs the same sign-in for a
+  client that cannot open the account store itself (the Rust terminal
+  client). It prints the token alone on standard output and exits 0, leaving
+  the caller to save it; exit 3 means no backend is answering yet, exit 4
+  means this install cannot sign in (the reason is on standard error:
+  not a loopback address, turned off, no store here, or the token was not
+  checked by this install). The same rules apply, and a token it minted is
+  either printed whole or revoked: also when the command is interrupted
+  (terminate, hangup, Ctrl+C), hits its 20 second deadline, or cannot print.
 
 ### Slim-launcher service token (`data/SLIM_SERVICE_TOKEN.txt`)
 

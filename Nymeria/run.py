@@ -1619,6 +1619,18 @@ def run_completion(args: argparse.Namespace) -> None:
     print(generate(args.shell, parser))
 
 
+def run_cli_token(args: argparse.Namespace) -> int:
+    """Sign another terminal client in to this machine's backend (plumbing).
+
+    Prints a token on stdout only once this install's account store confirmed
+    the backend verified it; the contract is the module docstring of
+    ``nymeria/triggers/cli/token_helper.py``.
+    """
+    from nymeria.triggers.cli import token_helper
+
+    return token_helper.run(args.api_url, args.cli_config, args.user_id)
+
+
 def run_upgrade(args: argparse.Namespace) -> int:
     """Upgrade the installed package, then restart what runs it (#353)."""
     from nymeria.upgrade import upgrade_cli
@@ -2270,6 +2282,25 @@ Examples:
         help="Target shell (bash, zsh, or fish)",
     )
 
+    # Plumbing for the Rust terminal client (`nym`): the tokenless local
+    # sign-in as one command. Not something a person runs.
+    cli_token_parser = subparsers.add_parser(
+        "cli-token",
+        help="Plumbing: sign another terminal client in to this machine's backend",
+    )
+    cli_token_parser.add_argument(
+        "--api-url", required=True, metavar="URL", help="The local backend to sign in to"
+    )
+    cli_token_parser.add_argument(
+        "--cli-config",
+        required=True,
+        metavar="PATH",
+        help="The cli.json of the client being signed in (scopes the token's label)",
+    )
+    cli_token_parser.add_argument(
+        "--user-id", default="default", metavar="ID", help="The account the token is for"
+    )
+
     # Upgrade subcommand (#353): stop, upgrade, restart, Windows-safe.
     upgrade_parser = subparsers.add_parser(
         "upgrade",
@@ -2361,6 +2392,7 @@ COMMANDS: dict[str, _Command] = {
     "users": _Command(run_users, exits=True),
     "snapshot": _Command(run_snapshot, exits=True),
     "completion": _Command(run_completion),
+    "cli-token": _Command(run_cli_token, exits=True),
     "upgrade": _Command(run_upgrade, exits=True),
 }
 
@@ -2427,9 +2459,11 @@ def main() -> None:
     # logging internally so client transports are not corrupted. doctor, info
     # and snapshot are skipped too: they print operator-facing reports and
     # must not interleave them with log lines; completion prints a script the
-    # shell evals, where even the unwritable-log warning would be text.
+    # shell evals, where even the unwritable-log warning would be text;
+    # cli-token's stdout is read by a program and carries a token or nothing.
     if args.command not in (
-        "service", "browser", "mcp", "init", "doctor", "info", "snapshot", "completion"
+        "service", "browser", "mcp", "init", "doctor", "info", "snapshot", "completion",
+        "cli-token",
     ):
         setup_logging(args.log_level, command=args.command)
     if args.command in _BOOT_LOGGED_COMMANDS:

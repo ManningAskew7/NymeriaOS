@@ -60,8 +60,9 @@ class FakeStreamContext:
 class FakeAsyncClient:
     instances: list["FakeAsyncClient"] = []
 
-    def __init__(self, *, timeout) -> None:
+    def __init__(self, *, timeout, trust_env: bool = True) -> None:
         self.timeout = timeout
+        self.trust_env = trust_env
         self.requests: list[dict[str, Any]] = []
         self.closed = False
         self.close_count = 0
@@ -551,7 +552,7 @@ class ScriptedAsyncClient:
     script: list[FakeResponse] = []
     auth_headers: list[str | None] = []
 
-    def __init__(self, *, timeout) -> None:
+    def __init__(self, *, timeout, trust_env: bool = True) -> None:
         self.timeout = timeout
         self.__class__.instances.append(self)
 
@@ -808,7 +809,7 @@ def _patch_get_client(monkeypatch, *, get_result=None, get_raises=None):
     """Patch httpx.AsyncClient with one whose .get returns/raises as configured."""
 
     class _GetClient:
-        def __init__(self, *, timeout) -> None:
+        def __init__(self, *, timeout, trust_env: bool = True) -> None:
             self.timeout = timeout
 
         async def get(self, url: str, **kwargs):
@@ -954,3 +955,89 @@ def test_execute_command_tells_the_backend_whether_the_chat_is_private(monkeypat
 
     body = FakeAsyncClient.instances[0].requests[0]["json"]
     assert body.get("chat_private", "absent") == sent
+
+
+# --- A backend on this machine is never reached through a proxy --------------
+
+
+class _Recorder:
+    """A tiny HTTP server that answers every GET with ``{"status": "ok"}``
+    and records the request line and bearer it was sent."""
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+
+        seen = self.seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - the base class's name
+                seen.append((self.path, self.headers.get("Authorization")))
+                body = b'{"status": "ok"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: Any) -> None:
+                return None
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_a_loopback_backend_is_reached_directly_whatever_proxy_the_environment_names(
+    monkeypatch, host
+):
+    backend, proxy = _Recorder(), _Recorder()
+    try:
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.port}")
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+
+        async def run() -> bool:
+            client = NymeriaAPIClient(
+                base_url=f"http://{host}:{backend.port}", api_key="nym_secret"
+            )
+            try:
+                return await client.health()
+            finally:
+                await client.close()
+
+        assert asyncio.run(run()) is True
+        assert [path for path, _ in backend.seen] == ["/health"]
+        # The proxy never saw the request, and so never the bearer token.
+        assert proxy.seen == []
+    finally:
+        backend.close()
+        proxy.close()
+
+
+def test_a_backend_elsewhere_still_follows_the_environments_proxy(monkeypatch):
+    proxy = _Recorder()
+    try:
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.port}")
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.port}")
+        for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+
+        async def run() -> bool:
+            client = NymeriaAPIClient(base_url="http://backend.invalid:8000", api_key="k")
+            try:
+                return await client.health()
+            finally:
+                await client.close()
+
+        assert asyncio.run(run()) is True
+        # A proxied request names the full address.
+        assert [path for path, _ in proxy.seen] == ["http://backend.invalid:8000/health"]
+    finally:
+        proxy.close()

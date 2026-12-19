@@ -158,7 +158,8 @@ def test_exit_returning_commands():
     """Only the commands that return an exit code are marked exits=True."""
     exits = {name for name, command in run.COMMANDS.items() if command.exits}
     assert exits == {
-        "init", "doctor", "info", "reembed", "users", "snapshot", "browser", "upgrade"
+        "init", "doctor", "info", "reembed", "users", "snapshot", "browser", "upgrade",
+        "cli-token",
     }
 
 

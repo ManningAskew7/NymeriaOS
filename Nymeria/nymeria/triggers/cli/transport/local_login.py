@@ -25,10 +25,27 @@ import hashlib
 import os
 import socket
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ACCOUNTS_DB_FILENAME = "accounts.db"
 LOCAL_TOKEN_LABEL_PREFIX = "nymeria-cli local"
+# How long a local token is safe from another sign-in's cleanup (see
+# ``LocalAccountStore.keep_only``). Longer than one sign-in can take.
+RECENT_TOKEN_SECONDS = 60.0
+
+
+def _minted_since(created_at: str, moment: datetime) -> bool:
+    """Whether a token's ``created_at`` is at or after ``moment``. A stamp
+    that cannot be read counts as old: cleanup is the safe side for one."""
+
+    try:
+        created = datetime.fromisoformat(created_at)
+    except (TypeError, ValueError):
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return created >= moment
 
 
 def _hash(raw: str) -> str:
@@ -60,9 +77,16 @@ def local_token_label(cli_config_path: Path | None = None) -> str:
 class LocalAccountStore:
     """This install's account store, opened only to mint, check, or revoke
     CLI tokens. Every call is synchronous SQLite work; async callers run it in
-    a thread."""
+    a thread.
+
+    ``cli_config_path`` is the profile file the tokens are for (their label
+    is scoped to it, see ``local_token_label``); None is this process's own
+    ``cli.json``. The helper that signs another client in names that
+    client's file.
+    """
 
     db_path: Path
+    cli_config_path: Path | None = None
 
     def _repo(self):  # noqa: ANN202 - AccountsRepo stays a lazy import.
         # Lazy: the thin CLI's launch path must stay light, and only a
@@ -75,7 +99,7 @@ class LocalAccountStore:
     def issue_token(self, user_id: str) -> str:
         """Mint a token for ``user_id`` (raises on any failure)."""
 
-        return self._repo().issue_token(user_id, label=local_token_label())
+        return self._repo().issue_token(user_id, label=local_token_label(self.cli_config_path))
 
     def checked_here(self, raw: str) -> bool:
         """Whether a backend verified ``raw`` against THIS store (read-only)."""
@@ -89,15 +113,24 @@ class LocalAccountStore:
         """Revoke this profile file's earlier local tokens, keeping ``raw``.
 
         Runs after ``raw`` is accepted, so repeat sign-ins (a deleted cli.json,
-        a re-init) never pile up against the per-user token cap.
+        a re-init) never pile up against the per-user token cap. A token
+        minted within the last ``RECENT_TOKEN_SECONDS`` is spared: it may be
+        another terminal's sign-in that finished at the same moment (two
+        clients waiting on one backend), and revoking it would leave that
+        terminal holding a dead token it was just told is good. The next
+        sign-in cleans it up.
         """
 
         repo = self._repo()
-        label = local_token_label()
+        label = local_token_label(self.cli_config_path)
         keep = _hash(raw)
+        recent = datetime.now(timezone.utc) - timedelta(seconds=RECENT_TOKEN_SECONDS)
         for record in repo.list_tokens_for_user(user_id):
-            if record.label == label and record.revoked_at is None and record.token_hash != keep:
-                repo.revoke_token(user_id, record.token_hash)
+            if record.label != label or record.revoked_at is not None:
+                continue
+            if record.token_hash == keep or _minted_since(record.created_at, recent):
+                continue
+            repo.revoke_token(user_id, record.token_hash)
 
     def revoke_token(self, raw: str, user_id: str) -> None:
         """Revoke a token this module minted (it is not being kept)."""
@@ -116,17 +149,21 @@ class LocalInstall:
     """
 
     db_path: Path
+    cli_config_path: Path | None = None
 
     @property
     def accounts(self) -> LocalAccountStore | None:
-        return LocalAccountStore(self.db_path) if self.db_path.is_file() else None
+        if not self.db_path.is_file():
+            return None
+        return LocalAccountStore(self.db_path, self.cli_config_path)
 
 
-def find_local_install() -> LocalInstall | None:
+def find_local_install(cli_config_path: Path | None = None) -> LocalInstall | None:
     """This install's store location, or None when local sign-in is off.
 
     ``NYMERIA_CLI_LOCAL_LOGIN=0`` opts out (the test suite sets it). The store
-    is never created here, only looked for.
+    is never created here, only looked for. ``cli_config_path`` names the
+    profile file the tokens are for when it is not this process's own.
     """
 
     if os.environ.get("NYMERIA_CLI_LOCAL_LOGIN", "").strip().lower() in {"0", "false", "no", "off"}:
@@ -137,7 +174,7 @@ def find_local_install() -> LocalInstall | None:
         data_dir = Path(get_settings().data_dir)
     except Exception:  # noqa: BLE001 - an unreadable config just means no local store.
         return None
-    return LocalInstall(db_path=data_dir / ACCOUNTS_DB_FILENAME)
+    return LocalInstall(db_path=data_dir / ACCOUNTS_DB_FILENAME, cli_config_path=cli_config_path)
 
 
 __all__ = [

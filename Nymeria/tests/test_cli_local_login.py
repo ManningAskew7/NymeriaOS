@@ -14,6 +14,7 @@ launch's lookup off; these tests pass ``local_install=`` explicitly.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,7 @@ from nymeria.triggers.cli.transport.api import (
 )
 from nymeria.triggers.cli.transport.disconnected import DisconnectedAgentClient
 from nymeria.triggers.cli.transport.local_login import LocalInstall, local_token_label
+from nymeria.triggers.cli.transport.api import APIConnectionConfig as _Config, local_token_round_trip as _round_trip
 
 LOCAL_URL = "http://localhost:8000"
 
@@ -510,16 +512,55 @@ def test_a_replacement_is_the_profiles_own_users_token(tmp_path, cli_json) -> No
 # --- repeat sign-ins never pile up --------------------------------------
 
 
+def _age_tokens(install: LocalInstall, seconds: int) -> None:
+    """Move every token's mint time ``seconds`` into the past."""
+
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+
+    stamp = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat(timespec="seconds")
+    with sqlite3.connect(install.db_path) as conn:
+        conn.execute("UPDATE user_tokens SET created_at = ?", (stamp,))
+
+
 def test_repeat_sign_ins_keep_one_local_token(tmp_path, cli_json) -> None:
     repo, install = _store(tmp_path)
     backend = Backend(repo)
     for _ in range(3):
+        _age_tokens(install, 120)
         cli_json.unlink(missing_ok=True)
         assert isinstance(_select(backend, install), APIAgentClient)
 
     assert len(_live_local_tokens(repo)) == 1
     saved = load_cli_config(cli_json).active
     assert saved is not None and repo.verify_token(saved.api_key) is not None
+
+
+def test_a_sign_in_spares_a_token_minted_moments_ago(tmp_path, cli_json) -> None:
+    # Two clients waiting on one backend can sign in at the same moment, each
+    # with its own token. Neither may revoke the other's: its holder was just
+    # told the token is good. The next sign-in, later, cleans up.
+    repo, install = _store(tmp_path)
+    backend = Backend(repo)
+    accounts = install.accounts
+    assert accounts is not None
+
+    async def sign_in() -> str:
+        trip = await _round_trip(
+            _Config(api_url=LOCAL_URL), accounts, api_client_factory=backend.factory
+        )
+        assert trip.outcome == "kept"
+        return trip.token
+
+    first = asyncio.run(sign_in())
+    second = asyncio.run(sign_in())
+    assert repo.verify_token(first) is not None, "a token seconds old is left alone"
+    assert repo.verify_token(second) is not None
+
+    _age_tokens(install, 61)
+    third = asyncio.run(sign_in())
+    assert repo.verify_token(first) is None and repo.verify_token(second) is None
+    assert repo.verify_token(third) is not None
 
 
 def test_a_second_profile_file_keeps_its_own_token(tmp_path, monkeypatch) -> None:

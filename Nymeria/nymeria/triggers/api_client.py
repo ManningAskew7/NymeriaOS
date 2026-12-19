@@ -8,9 +8,10 @@ around ``httpx.AsyncClient``.
 """
 
 import asyncio
+import ipaddress
 import logging
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -26,6 +27,22 @@ _YOUTUBE_POLL_TIMEOUT = httpx.Timeout(connect=10, read=90, write=10, pool=10)
 # A relayed workflow run blocks until the engine finishes; its wall clock is
 # clamped to 3600s per definition, so read must outlast that.
 _WORKFLOW_TIMEOUT = httpx.Timeout(connect=10, read=3700, write=10, pool=10)
+
+
+def _is_loopback(base_url: str) -> bool:
+    """Whether ``base_url`` names this machine (``localhost`` or a loopback
+    address)."""
+
+    try:
+        host = (urlsplit(base_url).hostname or "").casefold()
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _path_param(value: Any) -> str:
@@ -112,7 +129,13 @@ class NymeriaAPIClient:
             self._clients.pop(dead, None)
         client = self._clients.get(loop)
         if client is None:
-            client = httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT)
+            # A backend on this machine is reached directly, whatever proxy
+            # the environment or the system names: the bearer token would
+            # cross that proxy in clear text, and a proxy that cannot reach
+            # loopback would make a running backend look down.
+            client = httpx.AsyncClient(
+                timeout=_DEFAULT_TIMEOUT, trust_env=not _is_loopback(self.base_url)
+            )
             self._clients[loop] = client
         return client
 
