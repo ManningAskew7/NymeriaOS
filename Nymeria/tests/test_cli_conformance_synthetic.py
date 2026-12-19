@@ -178,9 +178,7 @@ def _settle(
         exporter.write_stream(
             path / exporter.STREAM_FILE, [exporter.StreamLine(raw=line) for line in lines]
         )
-        exporter.write_json(
-            path / exporter.EXPECTED_FILE, exporter.export(exporter.load_fixture(path)).expected()
-        )
+        exporter.write_outputs(path, exporter.export(exporter.load_fixture(path)))
     committed = [line.raw for line in exporter.load_fixture(path).lines]
     assert committed == lines, (
         f"{fixture_id}: the backend now emits a different stream; regenerate with "

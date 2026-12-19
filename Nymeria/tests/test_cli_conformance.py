@@ -100,6 +100,24 @@ def test_each_line_digest_belongs_to_its_own_line(path: Path) -> None:
         assert export.line_digests[-1] == digest(export.final)
 
 
+@pytest.mark.parametrize("path", FIXTURES, ids=FIXTURE_IDS)
+def test_fixture_prints_its_committed_one_shot_output(path: Path) -> None:
+    printed = (path / exporter.ONESHOT_JSON_FILE).read_text(encoding="utf-8")
+    plain = json.loads((path / exporter.ONESHOT_PLAIN_FILE).read_text(encoding="utf-8"))
+    # The two committed formats tell one story: the plain stdout is the reply
+    # text the JSON lines carry (plus the line feed that ends the run), and
+    # every error object is an ``Error:`` line on stderr.
+    objects = [json.loads(text) for text in printed.splitlines()]
+    reply = "".join(obj["content"] for obj in objects if obj["type"] == "response")
+    assert plain["stdout"] in (reply, reply + "\n")
+    assert sum(obj["type"] == "error" for obj in objects) == plain["stderr"].count("Error: ")
+
+    actual = exporter.export(exporter.load_fixture(path))
+
+    assert printed == actual.oneshot_json
+    assert plain == actual.oneshot_plain
+
+
 def test_a_stop_reduces_to_a_cancelled_turn_with_its_partial_reply() -> None:
     # The behaviors the stop fixture exists for, stated outright so a
     # regenerated expectation cannot quietly drop them.
@@ -271,6 +289,45 @@ def test_the_corpus_sees_tool_results_matched_by_position(monkeypatch) -> None:
     assert exporter.check(exporter.load_fixture(CORPUS / "streams" / "parallel-tools"))
 
 
+def test_the_corpus_sees_a_one_shot_json_renderer_that_drops_tool_results(monkeypatch) -> None:
+    from nymeria.triggers.cli.events import ToolResultEvent
+    from nymeria.triggers.cli.rendering.oneshot import OneshotRenderer
+
+    real = OneshotRenderer._event_to_json
+
+    def no_results(self, event):
+        return None if isinstance(event, ToolResultEvent) else real(self, event)
+
+    monkeypatch.setattr(OneshotRenderer, "_event_to_json", no_results)
+    problems = exporter.check(exporter.load_fixture(CORPUS / "streams" / "tool-call"))
+
+    assert problems == [f"{exporter.ONESHOT_JSON_FILE} differs"]
+
+
+def test_the_corpus_sees_a_plain_one_shot_renderer_that_hides_reasoning(monkeypatch) -> None:
+    from nymeria.triggers.cli.events import ThinkingEvent
+    from nymeria.triggers.cli.rendering.oneshot import OneshotRenderer
+
+    real = OneshotRenderer._handle_plain
+
+    def no_thinking(self, event):
+        if not (isinstance(event, ThinkingEvent) and not event.update):
+            real(self, event)
+
+    monkeypatch.setattr(OneshotRenderer, "_handle_plain", no_thinking)
+    problems = exporter.check(exporter.load_fixture(CORPUS / "streams" / "thinking-reply"))
+
+    assert problems == [f"{exporter.ONESHOT_PLAIN_FILE} differs"]
+
+
+def test_the_corpus_sees_a_missing_one_shot_file(tmp_path: Path) -> None:
+    copy = tmp_path / "plain-reply"
+    shutil.copytree(CORPUS / "streams" / "plain-reply", copy)
+    (copy / exporter.ONESHOT_PLAIN_FILE).rename(tmp_path / "moved-away.json")
+
+    assert exporter.check(exporter.load_fixture(copy)) == [f"{exporter.ONESHOT_PLAIN_FILE} missing"]
+
+
 def test_a_stream_cut_before_its_terminal_event_ends_in_turn_lost(tmp_path: Path) -> None:
     # A holder stream that ends without done/error goes through the live
     # client's re-attach recovery; the fixture server says the turn is gone.
@@ -339,7 +396,13 @@ def leaks(text: str) -> list[str]:
 
 @pytest.mark.parametrize("path", FIXTURES, ids=FIXTURE_IDS)
 def test_fixture_carries_no_real_identifiers(path: Path) -> None:
-    names = [exporter.META_FILE, exporter.STREAM_FILE, exporter.EXPECTED_FILE]
+    names = [
+        exporter.META_FILE,
+        exporter.STREAM_FILE,
+        exporter.EXPECTED_FILE,
+        exporter.ONESHOT_JSON_FILE,
+        exporter.ONESHOT_PLAIN_FILE,
+    ]
     if (path / exporter.HISTORY_FILE).is_file():
         names.append(exporter.HISTORY_FILE)
     for name in names:
@@ -405,8 +468,12 @@ def test_fixture_follows_the_corpus_format(path: Path) -> None:
     # A stream ends on a terminal event, or says it was cut short.
     ends_on_terminal = fixture.lines[-1].payload["type"] in exporter.TERMINAL_TYPES
     assert meta["truncated"] is (not ends_on_terminal)
+    # One-shot JSON output: one object per line, as printed.
+    printed = (path / exporter.ONESHOT_JSON_FILE).read_text(encoding="utf-8")
+    assert (printed == "" or printed.endswith("\n")) and "\r" not in printed
+    assert all(isinstance(json.loads(text), dict) for text in printed.splitlines())
     # Generated files keep a stable key order, so regeneration diffs cleanly.
-    generated = [exporter.META_FILE, exporter.EXPECTED_FILE]
+    generated = [exporter.META_FILE, exporter.EXPECTED_FILE, exporter.ONESHOT_PLAIN_FILE]
     if (path / exporter.HISTORY_FILE).is_file():
         generated.append(exporter.HISTORY_FILE)
         assert isinstance(fixture.history.get("messages"), list)

@@ -1,0 +1,2 @@
+{"type": "response", "content": "Hello from the conformance"}
+{"type": "error", "content": "Connection to the model provider was reset", "code": ""}

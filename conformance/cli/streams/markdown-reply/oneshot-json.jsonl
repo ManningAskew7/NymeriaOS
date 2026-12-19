@@ -1,0 +1,9 @@
+{"type": "response", "content": "## Sample\n\n- first item"}
+{"type": "response", "content": "\n- second item\n\n| Name"}
+{"type": "response", "content": " | Value |\n| ---"}
+{"type": "response", "content": " | --- |\n| alp"}
+{"type": "response", "content": "ha | 1 |\n|"}
+{"type": "response", "content": " beta | 2 |"}
+{"type": "response", "content": "\n\n```python\nprint(\"hello\")"}
+{"type": "response", "content": "\n```\n\nDone."}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {}}

@@ -1,0 +1,4 @@
+{
+  "stderr": "> bash_execute\n> bash_execute\n< bash_execute beta\n< bash_execute alpha\n",
+  "stdout": "Both commands ran.\n"
+}

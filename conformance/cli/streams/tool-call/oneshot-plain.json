@@ -1,0 +1,4 @@
+{
+  "stderr": "> bash_execute\n< bash_execute conformance\n",
+  "stdout": "The command printed conformance.\n"
+}

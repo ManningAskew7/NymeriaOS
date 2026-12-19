@@ -7,12 +7,13 @@ applies the SSE grammar, ``APIAgentClient.stream_chat`` applies the turn
 protocol (``turn_started`` handling, terminal tracking, the dispatched local
 ``done``, re-attach recovery for a stream that ends without a terminal event)
 and normalizes each payload, and the reducer folds the result into state, as
-the REPL does after ``start_turn`` echoes the user's message.
+the REPL does after ``start_turn`` echoes the user's message. The same path
+also feeds the one-shot renderer (``nymeria cli -m``) in both its formats.
 
 Usage, from the repository root::
 
     python3 conformance/cli/tools/exporter.py            # check every fixture
-    python3 conformance/cli/tools/exporter.py --write    # regenerate expected.json
+    python3 conformance/cli/tools/exporter.py --write    # regenerate expected.json and one-shot output
     python3 conformance/cli/tools/exporter.py --write tool-call stop-mid-turn
 """
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import sys
 from dataclasses import dataclass, field
@@ -46,6 +48,10 @@ META_FILE = "meta.json"
 STREAM_FILE = "stream.jsonl"
 EXPECTED_FILE = "expected.json"
 HISTORY_FILE = "history.json"
+# What ``nymeria cli -m`` prints for the stream, written by the exporter: the
+# ``--format json`` lines exactly as printed, and the plain format's output.
+ONESHOT_JSON_FILE = "oneshot-json.jsonl"
+ONESHOT_PLAIN_FILE = "oneshot-plain.json"
 _DATA_KEY = '"data":'
 
 # Wire types that end a turn's stream. A fixture whose last payload is not one
@@ -87,6 +93,10 @@ class Export:
     # The projection a client reaches by LOADING the fixture's history, for
     # fixtures that carry one.
     history_final: dict[str, Any] | None = None
+    # One-shot output: the ``--format json`` lines, and ``{stdout, stderr}``
+    # of the plain format.
+    oneshot_json: str = ""
+    oneshot_plain: dict[str, str] = field(default_factory=dict)
 
     def expected(self) -> dict[str, Any]:
         expected = {
@@ -187,30 +197,18 @@ def export(fixture: Fixture) -> Export:
 async def export_async(fixture: Fixture) -> Export:
     """``export`` for a caller already inside an event loop."""
 
-    from nymeria.triggers.api_client import NymeriaAPIClient
-    from nymeria.triggers.cli.state import create_initial_state, reduce_stream_event, start_turn
-    from nymeria.triggers.cli.transport.api import APIAgentClient
-
-    if not callable(getattr(NymeriaAPIClient, "_client_for_loop", None)):
-        raise RuntimeError(
-            "NymeriaAPIClient._client_for_loop is gone: the exporter's transport seam needs updating"
-        )
+    from nymeria.triggers.cli.state import (
+        create_initial_state,
+        reduce_stream_event,
+        start_turn,
+    )
 
     body = fixture.meta["request"]["body"]
     message = str(body["message"])
     thread_id = str(body["thread_id"])
     user_id = str(body.get("user_id") or "default")
     cursor = _Cursor()
-    http = httpx.AsyncClient(transport=httpx.MockTransport(_FixtureServer(fixture, cursor).handle))
-
-    class FixtureAPIClient(NymeriaAPIClient):
-        # The one seam: the client builds its own pooled httpx client per
-        # event loop; this hands it one whose transport serves the fixture.
-        def _client_for_loop(self) -> httpx.AsyncClient:
-            return http
-
-    api = FixtureAPIClient(base_url=FIXTURE_BASE_URL, api_key="conformance")
-    client = APIAgentClient(api, base_url=FIXTURE_BASE_URL, default_user_id=user_id)
+    http, client = _fixture_client(fixture, cursor, user_id)
 
     clock = _line_clock(fixture.lines)
     state = create_initial_state(thread_id=thread_id, user_id=user_id, now=0.0)
@@ -238,7 +236,66 @@ async def export_async(fixture: Fixture) -> Export:
         settled += 1
     result.final = project(state)
     result.history_final = project_history(fixture)
+    result.oneshot_json = (await _oneshot(fixture, "json"))["stdout"]
+    result.oneshot_plain = await _oneshot(fixture, "plain")
     return result
+
+
+def _fixture_client(
+    fixture: Fixture, cursor: _Cursor, user_id: str
+) -> tuple[httpx.AsyncClient, Any]:
+    """The live client path (``APIAgentClient``) with the fixture as its server."""
+
+    from nymeria.triggers.api_client import NymeriaAPIClient
+    from nymeria.triggers.cli.transport.api import APIAgentClient
+
+    if not callable(getattr(NymeriaAPIClient, "_client_for_loop", None)):
+        raise RuntimeError(
+            "NymeriaAPIClient._client_for_loop is gone: the exporter's transport seam needs updating"
+        )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(_FixtureServer(fixture, cursor).handle))
+
+    class FixtureAPIClient(NymeriaAPIClient):
+        # The one seam: the client builds its own pooled httpx client per
+        # event loop; this hands it one whose transport serves the fixture.
+        def _client_for_loop(self) -> httpx.AsyncClient:
+            return http
+
+    api = FixtureAPIClient(base_url=FIXTURE_BASE_URL, api_key="conformance")
+    return http, APIAgentClient(api, base_url=FIXTURE_BASE_URL, default_user_id=user_id)
+
+
+async def _oneshot(fixture: Fixture, output_format: str) -> dict[str, str]:
+    """What ``nymeria cli -m`` writes for the stream in one format.
+
+    ``run_oneshot``'s renderer (verbose, as it always is there) fed by the
+    same live client path.
+    """
+
+    from nymeria.triggers.cli.rendering.oneshot import OneshotRenderer
+
+    body = fixture.meta["request"]["body"]
+    user_id = str(body.get("user_id") or "default")
+    http, client = _fixture_client(fixture, _Cursor(), user_id)
+    stdout, stderr = io.StringIO(), io.StringIO()
+    renderer = OneshotRenderer(
+        output_format=output_format, verbose=True, stdout=stdout, stderr=stderr
+    )
+    try:
+        await renderer.consume(
+            client.stream_chat(str(body["message"]).strip(), str(body["thread_id"]), user_id)
+        )
+    finally:
+        await http.aclose()
+    return {"stdout": stdout.getvalue(), "stderr": stderr.getvalue()}
+
+
+def write_outputs(path: Path, result: Export) -> None:
+    """Write every file the exporter generates for a fixture."""
+
+    write_json(path / EXPECTED_FILE, result.expected())
+    (path / ONESHOT_JSON_FILE).write_text(result.oneshot_json, encoding="utf-8")
+    write_json(path / ONESHOT_PLAIN_FILE, result.oneshot_plain)
 
 
 class _Cursor:
@@ -289,8 +346,22 @@ def check(fixture: Fixture) -> list[str]:
     """Return human-readable differences between export and expected.json."""
 
     expected = json.loads((fixture.path / EXPECTED_FILE).read_text(encoding="utf-8"))
-    actual = export(fixture).expected()
+    result = export(fixture)
+    actual = result.expected()
     problems = []
+    for name, want in (
+        (ONESHOT_JSON_FILE, result.oneshot_json),
+        (ONESHOT_PLAIN_FILE, result.oneshot_plain),
+    ):
+        written = fixture.path / name
+        if not written.is_file():
+            problems.append(f"{name} missing")
+        elif (
+            written.read_text(encoding="utf-8")
+            if isinstance(want, str)
+            else json.loads(written.read_text(encoding="utf-8"))
+        ) != want:
+            problems.append(f"{name} differs")
     if actual["final"] != expected.get("final"):
         problems.append("final projection differs")
     for key in ("projection", "start_digest", "final_digest", "history_digest"):
@@ -317,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in fixture_dirs(args.fixtures):
         fixture = load_fixture(path)
         if args.write:
-            write_json(path / EXPECTED_FILE, export(fixture).expected())
+            write_outputs(path, export(fixture))
             print(f"wrote {fixture.id}")
             continue
         problems = check(fixture)

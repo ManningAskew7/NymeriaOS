@@ -292,7 +292,7 @@ async def record(args: argparse.Namespace) -> int:
     for path, capture in written:
         fixture = exporter.load_fixture(path)
         result = await exporter.export_async(fixture)
-        exporter.write_json(path / exporter.EXPECTED_FILE, result.expected())
+        exporter.write_outputs(path, result)
         print(
             f"wrote {path.relative_to(exporter.REPO_ROOT)}: {len(fixture.lines)} lines "
             f"{dict(capture.types())}, keepalives {capture.keepalives}, ignored {capture.ignored}, "

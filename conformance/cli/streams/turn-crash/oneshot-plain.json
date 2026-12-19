@@ -1,0 +1,4 @@
+{
+  "stderr": "Error: Connection to the model provider was reset\n",
+  "stdout": "Hello from the conformance\n"
+}

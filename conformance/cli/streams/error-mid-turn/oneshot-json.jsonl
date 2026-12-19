@@ -1,0 +1,4 @@
+{"type": "tool_call", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "args": {"command": "echo conformance"}}
+{"type": "tool_result", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "result": "conformance", "status": "success"}
+{"type": "error", "content": "An error occurred: Error code: 529 - {'type': 'error', 'error': {'type': 'overloaded_error', 'message': 'Overloaded'}}", "code": "agent_runtime_error"}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {}}

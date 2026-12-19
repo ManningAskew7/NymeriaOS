@@ -1,0 +1,2 @@
+{"type": "response", "content": "Orchestrate mode is not active. Use `/orchestrate <objective>` to start."}
+{"type": "done", "model": "", "status": "", "dispatched_to": {}}

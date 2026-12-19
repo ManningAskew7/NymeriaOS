@@ -1,0 +1,52 @@
+{"type": "thinking", "content": "I"}
+{"type": "thinking", "content": "'m listing the numbers"}
+{"type": "thinking", "content": " from one to n"}
+{"type": "thinking", "content": "ineteen in words, one per"}
+{"type": "thinking", "content": " line, and have"}
+{"type": "thinking", "content": " just started on twenty."}
+{"type": "thinking", "content": "\n\n"}
+{"type": "thinking", "content": "I"}
+{"type": "thinking", "content": "'m sett"}
+{"type": "thinking", "content": "ling on"}
+{"type": "thinking", "content": " the"}
+{"type": "thinking", "content": " format for the numbers above one"}
+{"type": "thinking", "content": " hundred and"}
+{"type": "thinking", "content": " deciding whether to include"}
+{"type": "thinking", "content": " \"and\" in \"one hund"}
+{"type": "thinking", "content": "red one,\" going"}
+{"type": "thinking", "content": " with no \"and.\""}
+{"type": "thinking", "content": " Then I need to produ"}
+{"type": "thinking", "content": "ce all"}
+{"type": "thinking", "content": " three hundred lines."}
+{"type": "thinking", "content": "\n\n"}
+{"type": "response", "content": "one"}
+{"type": "response", "content": "\ntwo\nthree\nfour\nfive"}
+{"type": "response", "content": "\nsix\nseven\neight"}
+{"type": "response", "content": "\nnine\nten\ne"}
+{"type": "response", "content": "leven\ntwelve\nth"}
+{"type": "response", "content": "irteen\nfourteen"}
+{"type": "response", "content": "\nfifteen\nsix"}
+{"type": "response", "content": "teen\nseventeen"}
+{"type": "response", "content": "\neighteen\nninete"}
+{"type": "response", "content": "en\ntwenty\ntwen"}
+{"type": "response", "content": "ty-one\ntwenty-"}
+{"type": "response", "content": "two\ntwenty-three"}
+{"type": "response", "content": "\ntwenty-four\ntwen"}
+{"type": "response", "content": "ty-five\ntwenty-"}
+{"type": "response", "content": "six\ntwenty-seven"}
+{"type": "response", "content": "\ntwenty-eight"}
+{"type": "response", "content": "\ntwenty-nine\nth"}
+{"type": "response", "content": "irty\nthirty-one"}
+{"type": "response", "content": "\nthirty-two\nth"}
+{"type": "response", "content": "irty-three\nthirty"}
+{"type": "response", "content": "-four\nthirty-five"}
+{"type": "response", "content": "\nthirty-six\nth"}
+{"type": "response", "content": "irty-seven\nthir"}
+{"type": "response", "content": "ty-eight\nthirty"}
+{"type": "response", "content": "-nine\nforty\nfor"}
+{"type": "response", "content": "ty-one\nforty-two"}
+{"type": "response", "content": "\nforty-three\nforty"}
+{"type": "response", "content": "-four\nforty-five"}
+{"type": "response", "content": "\nforty-six\nforty-"}
+{"type": "error", "content": "Operation was cancelled.", "code": "cancelled"}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {}}

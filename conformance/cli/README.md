@@ -19,6 +19,8 @@ conformance/cli/
     meta.json              what was sent, where it came from
     stream.jsonl           the payloads, one per line, as the server sent them
     expected.json          the projection after every line, and at the end
+    oneshot-json.jsonl     what `nymeria cli -m ... --format json` prints for the stream
+    oneshot-plain.json     what plain `nymeria cli -m ...` writes: {stdout, stderr}
     history.json           optional: the thread's history after the turn
   tools/
     projection.py          the projection and its digest (Python reference)
@@ -79,6 +81,33 @@ Three things history does not give back, each pinned by a fixture:
 Tool calls are identified differently in the two places: the stream uses a
 UUID, the history the provider's own call id. The projection's `ref` (the
 ordinal) hides that; do not match a live tool row to a stored one by id.
+
+## oneshot-json.jsonl and oneshot-plain.json
+
+What the Python client's one-shot mode (`nymeria cli -m`, the renderer in
+`rendering/oneshot.py`, verbose as `run_oneshot` always sets it) writes when
+the stream is the answer to its request. The exporter writes both, driving the
+same live client path as the replay (turn protocol and re-attach recovery
+included), so a cut stream ends the way a real run would.
+
+- `oneshot-json.jsonl` is stdout of `--format json` exactly as printed: one
+  object per line, Python `json.dumps` spacing, non-ASCII unescaped. A
+  stream with nothing printable gives an empty file.
+- `oneshot-plain.json` is `{"stderr": ..., "stdout": ...}` of the plain
+  format: the reply text (progress notes as labelled paragraphs) on stdout;
+  `[thinking]`, `> tool`, `< tool (status) preview`, `[dispatched]` and
+  `Error:` lines on stderr.
+
+A second client compares its own output for the same stream:
+
+- JSON: every Python line must appear, in order and byte for byte, as the
+  client's first lines. The Rust client then prints one more line when
+  Python's last line is not a `done` object (deviation D49: a `done` is
+  always last, `"status": "error"` after an error, `"cancelled"` after a
+  stop); no other extra line is allowed.
+- Plain: stdout and stderr equal byte for byte. A client that cleans what it
+  writes (the Rust one does, deviation D53) differs only on text that
+  cleaning changes, and no fixture holds any.
 
 ## meta.json
 
@@ -162,6 +191,14 @@ the turn ended, and the state later behavior reads. Anything that is a
 client implementation detail (internal ids, timestamps, caches, derived
 copies) is left out, so a second client is not forced to mimic Python's
 internals. The Python reference is `tools/projection.py`.
+
+Server text is projected as the Python client holds it: raw. A client may
+clean server text (control characters, bidirectional overrides) before it
+enters its state, as the Rust client does, and then projects the cleaned
+text. No fixture today contains a character that cleaning changes, so both
+agree on every digest. The first fixture that does must decide between a
+projection version that cleans display text on both sides and a registered
+deviation.
 
 ### Top level
 
@@ -320,9 +357,12 @@ exception classifier) write the frame under test. Such a fixture has
 
   ```bash
   python3 conformance/cli/tools/exporter.py            # check, exit 1 on a difference
-  python3 conformance/cli/tools/exporter.py --write    # rewrite every expected.json
+  python3 conformance/cli/tools/exporter.py --write    # rewrite every expected.json and one-shot file
   python3 conformance/cli/tools/exporter.py --write tool-call stop-mid-turn
   ```
+
+  `record.py` and the synthetic capture below write `expected.json` and the
+  one-shot files themselves.
 
 - Synthetic fixtures (rewrites their meta, stream and expected), from
   `Nymeria/`:
@@ -363,6 +403,9 @@ the new behavior is right. stream.jsonl is never edited by hand.
 | `turn-crash` | synthetic | 4 | Exception after the first chunk: runner `error`, no `done`. |
 | `replay-gap` | synthetic | 1 | `turn_replay_gap` alone. |
 | `compaction-auto-resume` | synthetic | 12 | `compacting`, `compacted` with auto-resume, resumed reply, `done`. |
+| `resume-plain-reply` | recorded | 6 | One-sentence reply, with `history.json`: resumes to what the live turn showed. |
+| `resume-thinking-tool` | recorded | 26 | Thinking, one bash call, a markdown list, with `history.json`: the stored tool duration differs. |
+| `resume-stopped` | recorded | 71 | Stop mid-reply, with `history.json`: the history holds only the user's message. |
 
 Not yet covered: provider fallback, a refused turn rewound
 (`turn_rewound`), thinking progress updates, a queued prompt promoted to its

@@ -1,0 +1,69 @@
+{"type": "thinking", "content": "The user w"}
+{"type": "thinking", "content": "ants one"}
+{"type": "thinking", "content": " through"}
+{"type": "thinking", "content": " three hundred sp"}
+{"type": "thinking", "content": "elled out in"}
+{"type": "thinking", "content": " words, one per line, and"}
+{"type": "thinking", "content": " no tools are"}
+{"type": "thinking", "content": " needed. I'm we"}
+{"type": "thinking", "content": "ighing whether to include"}
+{"type": "thinking", "content": " \"and\" in"}
+{"type": "thinking", "content": " the"}
+{"type": "thinking", "content": " numbers, and"}
+{"type": "thinking", "content": " I'm leaning toward"}
+{"type": "thinking", "content": " le"}
+{"type": "thinking", "content": "aving it out for simplic"}
+{"type": "thinking", "content": "ity."}
+{"type": "thinking", "content": "\n\n"}
+{"type": "thinking", "content": "I'm sett"}
+{"type": "thinking", "content": "ling the"}
+{"type": "thinking", "content": " form"}
+{"type": "thinking", "content": "atting question for the number"}
+{"type": "thinking", "content": " list,"}
+{"type": "thinking", "content": " and"}
+{"type": "thinking", "content": " I'll"}
+{"type": "thinking", "content": " le"}
+{"type": "thinking", "content": "ave out \"and\" so"}
+{"type": "thinking", "content": " it st"}
+{"type": "thinking", "content": "ays simple. Next"}
+{"type": "thinking", "content": " I'm writing out"}
+{"type": "thinking", "content": " the 1 through 19"}
+{"type": "thinking", "content": " words and the tens, then"}
+{"type": "thinking", "content": " I"}
+{"type": "thinking", "content": " need"}
+{"type": "thinking", "content": " to get"}
+{"type": "thinking", "content": " all"}
+{"type": "thinking", "content": " 300 lines down"}
+{"type": "thinking", "content": "."}
+{"type": "thinking", "content": "\n\n"}
+{"type": "response", "content": "one"}
+{"type": "response", "content": "\ntwo\nthree\nfour\nfive"}
+{"type": "response", "content": "\nsix\nseven\neight"}
+{"type": "response", "content": "\nnine\nten\ne"}
+{"type": "response", "content": "leven\ntwelve\nth"}
+{"type": "response", "content": "irteen\nfourteen"}
+{"type": "response", "content": "\nfifteen\nsix"}
+{"type": "response", "content": "teen\nseventeen"}
+{"type": "response", "content": "\neighteen\nninete"}
+{"type": "response", "content": "en\ntwenty\ntwen"}
+{"type": "response", "content": "ty-one\ntwenty-"}
+{"type": "response", "content": "two\ntwenty-three"}
+{"type": "response", "content": "\ntwenty-four\ntwen"}
+{"type": "response", "content": "ty-five\ntwenty-"}
+{"type": "response", "content": "six\ntwenty-seven"}
+{"type": "response", "content": "\ntwenty-eight"}
+{"type": "response", "content": "\ntwenty-nine\nth"}
+{"type": "response", "content": "irty\nthirty-one"}
+{"type": "response", "content": "\nthirty-two\nth"}
+{"type": "response", "content": "irty-three\nthirty"}
+{"type": "response", "content": "-four\nthirty-five"}
+{"type": "response", "content": "\nthirty-six\nth"}
+{"type": "response", "content": "irty-seven\nthir"}
+{"type": "response", "content": "ty-eight\nthirty"}
+{"type": "response", "content": "-nine\nforty\nfor"}
+{"type": "response", "content": "ty-one\nforty-two"}
+{"type": "response", "content": "\nforty-three\nforty"}
+{"type": "response", "content": "-four\nforty-five"}
+{"type": "response", "content": "\nforty-six\nforty-"}
+{"type": "error", "content": "Operation was cancelled.", "code": "cancelled"}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {}}

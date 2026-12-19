@@ -1,0 +1,6 @@
+{"type": "tool_call", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "args": {"command": "echo alpha"}}
+{"type": "tool_call", "id": "00000000-0000-0000-0000-000000000002", "name": "bash_execute", "args": {"command": "echo beta"}}
+{"type": "tool_result", "id": "00000000-0000-0000-0000-000000000002", "name": "bash_execute", "result": "beta", "status": "success"}
+{"type": "tool_result", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "result": "alpha", "status": "success"}
+{"type": "response", "content": "Both commands ran."}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {}}

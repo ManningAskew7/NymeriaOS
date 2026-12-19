@@ -1,0 +1,4 @@
+{
+  "stderr": "[dispatched] thread-2\n",
+  "stdout": "Hello from the target thread.\n"
+}

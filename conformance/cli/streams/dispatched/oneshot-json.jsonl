@@ -1,0 +1,4 @@
+{"type": "dispatched", "thread_id": "thread-1", "target_thread_id": "thread-2", "title": "thread-2", "original_thread_id": "thread-1", "matched_ref": "thread-2", "dispatched_to": {"thread_id": "thread-2", "title": "thread-2", "original_thread_id": "thread-1"}}
+{"type": "response", "content": "Hello from the target thread"}
+{"type": "response", "content": "."}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {"thread_id": "thread-2", "title": "thread-2", "original_thread_id": "thread-1"}}

@@ -1,0 +1,4 @@
+{
+  "stderr": "",
+  "stdout": "## Sample\n\n- first item\n- second item\n\n| Name | Value |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |\n\n```python\nprint(\"hello\")\n```\n\nDone.\n"
+}

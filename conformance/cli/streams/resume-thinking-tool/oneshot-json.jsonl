@@ -1,0 +1,20 @@
+{"type": "thinking", "content": "I'm counting the r's"}
+{"type": "thinking", "content": " in each f"}
+{"type": "thinking", "content": "ruit name"}
+{"type": "thinking", "content": ": strawberry has three,"}
+{"type": "thinking", "content": " raspberry has"}
+{"type": "thinking", "content": " three, and blueberry has"}
+{"type": "thinking", "content": " two, so"}
+{"type": "thinking", "content": " that"}
+{"type": "thinking", "content": " mak"}
+{"type": "thinking", "content": "es e"}
+{"type": "thinking", "content": "ight in total."}
+{"type": "thinking", "content": " Next I'll run the command"}
+{"type": "thinking", "content": "."}
+{"type": "thinking", "content": "\n\n"}
+{"type": "thinking", "content": "\n\n"}
+{"type": "tool_call", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "args": {"command": "echo conformance"}}
+{"type": "tool_result", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "result": "conformance", "status": "success"}
+{"type": "response", "content": "- 8\n- `conform"}
+{"type": "response", "content": "ance`"}
+{"type": "done", "model": "claude-sonnet-5-5", "status": "", "dispatched_to": {}}
