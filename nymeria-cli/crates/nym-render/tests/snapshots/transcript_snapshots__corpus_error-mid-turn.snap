@@ -1,0 +1,15 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Use the bash tool to run exactly `echo conformance`, then reply with exactly]
+|  [user:this sentence and nothing else: The command printed conformance.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [icon:❖][tool,b: bash_execute][diag:(command="echo conformance")][diag: 94ms][diag: -> conformance]
+|
+|  [error:Error: An error occurred: Error code: 529 - {'type': 'error', 'error':]
+|  [error:{'type': 'overloaded_error', 'message': 'Overloaded'}}]
+|
+|[diag:❋ failed after 0.0s]

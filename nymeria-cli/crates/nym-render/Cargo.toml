@@ -19,6 +19,7 @@ syntect = ["dep:syntect", "dep:two-face"]
 [dependencies]
 nym-core.workspace = true
 pulldown-cmark.workspace = true
+serde_json.workspace = true
 syntect = { workspace = true, optional = true }
 two-face = { workspace = true, optional = true }
 

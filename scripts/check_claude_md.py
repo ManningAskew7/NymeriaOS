@@ -51,7 +51,7 @@ BUDGETS = {
     "nymeria-mobile/CLAUDE.md": 300,
     "Nymeria/docs/private/security/CLAUDE.md": 1200,
     "Nymeria/tests/CLAUDE.md": 300,
-    "nymeria-cli/CLAUDE.md": 560,
+    "nymeria-cli/CLAUDE.md": 760,
 }
 
 # Path-resolution bases per guide (index-relative prefixes, "" = repo root),

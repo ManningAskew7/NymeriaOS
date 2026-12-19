@@ -31,6 +31,12 @@ unicode-width = "=0.2.3"
 # is chosen over Oniguruma; spike S-C report has the size and load numbers.
 syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "=0.5.3", default-features = false, features = ["syntect-fancy"] }
+serde = { version = "=1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std", "raw_value", "preserve_order", "float_roundtrip"] }
+clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] } # HTTP/1.1 only; the crypto provider is the rustls line below
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] } # ring, not aws-lc-rs (PLAN 4.8)
+sha2 = { version = "=0.11.3", default-features = false }
 
 # Test only.
 alacritty_terminal = "=0.26.0"

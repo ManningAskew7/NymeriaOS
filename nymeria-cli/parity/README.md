@@ -38,9 +38,9 @@ is judged.
 | [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms, configurable; instant with unambiguous key reporting |
 | [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once |
 | [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero |
-| [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send |
+| [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send; a refused claim sends nothing |
 | [D19](deviations/D19-api-only.md) | Transport | API only |
-| [D20](deviations/D20-local-sign-in-helper.md) | Auth | Helper subcommand or `/login` |
+| [D20](deviations/D20-local-sign-in-helper.md) | Auth | Runs `nymeria cli-token`; never opens the account store |
 | [D21](deviations/D21-history-file-location.md) | Files | Client-owned path |
 | [D22](deviations/D22-rejected-stream-error-shown.md) | Transport | Read and shown |
 | [D23](deviations/D23-feed-reconnect-backoff.md) | Feed | Real backoff with a cap |
@@ -64,3 +64,26 @@ is judged.
 | [D41](deviations/D41-secret-fields-leave-no-trace.md) | Input | No kill ring, undo or suggestion |
 | [D42](deviations/D42-draft-swaps-not-undoable.md) | Input | Undo history starts fresh |
 | [D43](deviations/D43-table-header-needs-leading-pipe.md) | Rendering | Recognized only with a leading pipe |
+| [D44](deviations/D44-shell-beats-install-env-file.md) | Files | The shell wins; the file is read for five keys only |
+| [D45](deviations/D45-identifies-itself-on-every-request.md) | Transport | Every request carries a client id and a `nym` user agent |
+| [D46](deviations/D46-streams-have-an-idle-bound.md) | Transport | Streams, requests and answer sizes are bounded |
+| [D47](deviations/D47-thread-ids-are-always-encoded.md) | Transport | Always one encoded path segment; `.`, `..` and empty refused |
+| [D48](deviations/D48-backend-version-is-checked.md) | Transport | Warns once when the backend is older than the client supports |
+| [D49](deviations/D49-one-shot-json-ends-on-done.md) | One-shot | A `done` object is always last |
+| [D50](deviations/D50-resumed-history-reads-as-streamed.md) | State | A resumed history has the entries the live stream built |
+| [D51](deviations/D51-usage-from-each-dones-own-figures.md) | State | A `done` without figures adds no usage |
+| [D52](deviations/D52-retry-notice-without-budget.md) | State | `(2)` instead of `(2/None)` |
+| [D53](deviations/D53-plain-one-shot-output-is-cleaned.md) | One-shot | Plain output is cleaned; JSON stays raw |
+| [D54](deviations/D54-server-text-cleaned-into-state.md) | State | Server text is cleaned on its way into the state, control sequences whole |
+| [D55](deviations/D55-malformed-and-out-of-range-frames.md) | State | Non-object and too-deep frames are diagnostics; containers as JSON; figures saturate |
+| [D56](deviations/D56-settled-entries-never-change.md) | State | Settled entries never change; output after a finished turn opens a new reply |
+| [D57](deviations/D57-notices-carry-no-clock-time.md) | Rendering | `System` rules and autonomous headers show no time |
+| [D58](deviations/D58-stream-error-is-one-block.md) | Rendering | One indented `Error:` block in the reply, plain text, nothing on standard error |
+| [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row |
+| [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
+| [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
+| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn; shell exit statuses; a lost stream is said |
+| [D63](deviations/D63-list-prints-the-servers-listing.md) | Commands | `nym list` prints the server's `/thread list` text line for line; a failed listing exits 1 |
+| [D64](deviations/D64-transport-refuses-unsafe-addresses.md) | Transport | No user information in the address; loopback never proxied; certificate failures named |
+| [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand |
+| [D66](deviations/D66-mid-reply-notice-follows-the-reply.md) | Rendering | A notice that arrives mid-reply is printed after the reply, live and replayed |

@@ -6,5 +6,6 @@
 //! [`pty::PtySession`] runs the real binary on a pseudo terminal and mirrors
 //! its output into such an emulator.
 
+pub mod backend;
 pub mod emu;
 pub mod pty;

@@ -3,7 +3,20 @@
 //! Nothing in this crate performs I/O. `text` owns the one width function the
 //! whole client uses, `row` owns the styled row type that `nym-render`
 //! produces and `nym-term` writes.
+//!
+//! The state core: `event` parses one stream payload, `turn` applies the
+//! turn protocol to a request's stream, `state` reduces events into a
+//! session and its transcript, `history` builds the same transcript from a
+//! thread's stored history, `oneshot` maps events to `--format json` lines,
+//! and `projection` is the conformance corpus contract.
 
 pub mod composer;
+pub mod event;
+pub mod history;
+pub mod oneshot;
+pub mod projection;
+pub mod pyjson;
 pub mod row;
+pub mod state;
 pub mod text;
+pub mod turn;

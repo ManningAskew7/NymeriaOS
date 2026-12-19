@@ -285,6 +285,12 @@ fn inside(spans: &[Range<usize>], at: usize) -> bool {
 /// Whether the delimiter run containing `at` can open emphasis (CommonMark's
 /// left-flanking rule, plus the stricter rule for `_`). Line ends count as
 /// whitespace.
+///
+/// The rule turns on whether the neighbors are punctuation, and for
+/// characters outside ASCII that is the parser's table, not something to
+/// guess here (a variation selector is not, a dash is). Next to such a
+/// character the answer is yes: holding a run that could never open only
+/// delays rows, calling an opener dead prints rows it later restyles.
 fn can_open(source: &str, at: usize) -> bool {
     let bytes = source.as_bytes();
     let delimiter = bytes[at];
@@ -299,24 +305,34 @@ fn can_open(source: &str, at: usize) -> bool {
     let before = source[..start].chars().next_back();
     let after = source[end..].chars().next();
     let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let punct =
-        |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation() || is_unicode_punct(c));
-    let left_flanking = !space(after) && (!punct(after) || space(before) || punct(before));
+    if space(after) {
+        return false;
+    }
+    let unsure = |c: Option<char>| {
+        c.is_some_and(|c| !c.is_ascii() && !c.is_alphanumeric() && !c.is_whitespace())
+    };
+    if unsure(before) || unsure(after) {
+        return true;
+    }
+    let punct = |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation());
+    let left_flanking = !punct(after) || space(before) || punct(before);
     if delimiter != b'_' {
         return left_flanking;
     }
-    let right_flanking = !space(before) && (!punct(before) || space(after) || punct(after));
+    let right_flanking = !space(before) && (!punct(before) || punct(after));
     left_flanking && (!right_flanking || punct(before))
-}
-
-fn is_unicode_punct(c: char) -> bool {
-    !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control() && !c.is_ascii()
 }
 
 /// A literal `[` stays a possible link opener unless its matching `]` is
 /// already followed by something other than `(` (reference links never
 /// resolve here, see `parse`). Code spans, inline HTML and links after it
 /// are skipped whole: their brackets are not link brackets.
+///
+/// The match is only trusted when nothing before it can still become one of
+/// those: an unclosed backtick run, a `<` that can still become inline HTML,
+/// or a nested `](` whose destination has not resolved. Any of them, once
+/// closed, takes the brackets after it out of the count, so the `]` found
+/// here may not be this bracket's after all.
 fn bracket_alive(source: &str, at: usize, inlines: &Inlines) -> bool {
     let bytes = source.as_bytes();
     let mut depth = 0usize;
@@ -331,11 +347,18 @@ fn bracket_alive(source: &str, at: usize, inlines: &Inlines) -> bool {
             continue;
         }
         match bytes[index] {
-            b'[' if !escaped(bytes, index) => depth += 1,
-            b']' if !escaped(bytes, index) => {
+            _ if escaped(bytes, index) => {}
+            b'`' => return true,
+            b'<' if html_alive(source, index) => return true,
+            b'[' => depth += 1,
+            b']' => {
                 depth -= 1;
+                let next = bytes.get(index + 1);
                 if depth == 0 {
-                    return bytes.get(index + 1).is_none_or(|next| *next == b'(');
+                    return next.is_none_or(|next| *next == b'(');
+                }
+                if next == Some(&b'(') {
+                    return true;
                 }
             }
             _ => {}

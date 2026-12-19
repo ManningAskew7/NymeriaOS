@@ -1,0 +1,689 @@
+//! A scripted Nymeria backend for end-to-end tests: plain HTTP/1.1 on a
+//! loopback port, on its own threads, so an async test in the same process
+//! and a test that spawns the real binary use it the same way.
+//!
+//! ```no_run
+//! use nym_testkit::backend::{EventScript, MockBackend, Reply, corpus_stream};
+//!
+//! let backend = MockBackend::start();
+//! backend.respond("GET", "/health", Reply::json(200, r#"{"status": "ok"}"#));
+//! let script = EventScript::from_fixture(corpus_stream("plain-reply")).unwrap();
+//! backend.respond("POST", "/chat", Reply::events(script));
+//! // ... point the client at backend.base_url(), then:
+//! let sent = backend.requests();
+//! ```
+//!
+//! Routes match the method and the raw path exactly as the client sent it
+//! (still percent-encoded); an unknown route answers 404 like the server.
+//! Plain replies keep the connection open for the next request. An event
+//! stream is sent chunked, as the server sends it, so a clean end (the last
+//! chunk) and a dropped connection are different things on the wire.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde_json::value::RawValue;
+
+/// How often a waiting connection thread checks for shutdown and for the
+/// client hanging up.
+const POLL: Duration = Duration::from_millis(10);
+/// A request head larger than this is not a request this backend serves.
+const MAX_HEAD: usize = 1 << 20;
+/// What the server writes after a silent interval (`api/sse.py`).
+const KEEPALIVE: &[u8] = b": keepalive\n\n";
+
+/// The scenario directory of a fixture in the shared conformance corpus.
+#[must_use]
+pub fn corpus_stream(id: &str) -> PathBuf {
+    corpus_streams_dir().join(id)
+}
+
+/// `conformance/cli/streams/` at the repository root.
+#[must_use]
+pub fn corpus_streams_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/streams")
+}
+
+/// A running mock backend. Dropping it stops it.
+pub struct MockBackend {
+    address: SocketAddr,
+    shared: Arc<Shared>,
+    acceptor: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    routes: Mutex<HashMap<(String, String), Reply>>,
+    requests: Mutex<Vec<RecordedRequest>>,
+    stopping: AtomicBool,
+}
+
+impl Shared {
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+}
+
+/// One request as it arrived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedRequest {
+    pub method: String,
+    /// The path as sent, percent-encoding intact.
+    pub path: String,
+    /// The text after `?`, as sent.
+    pub query: Option<String>,
+    /// In arrival order, names lowercased.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    /// The first value of a header, by case-insensitive name.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(found, _)| *found == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// What a route answers.
+#[derive(Clone, Debug)]
+pub struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Body,
+    /// Silence between reading the request and writing the status line.
+    delay: Duration,
+    /// Send a plain body chunked: this many bytes per chunk, this far apart.
+    chunks: Option<(usize, Duration)>,
+}
+
+#[derive(Clone, Debug)]
+enum Body {
+    Bytes(Vec<u8>),
+    Events(EventScript),
+    /// Read the request, then close the connection without a byte of answer.
+    HangUp,
+}
+
+impl Reply {
+    /// A JSON answer; `body` is sent exactly as given.
+    #[must_use]
+    pub fn json(status: u16, body: impl Into<String>) -> Self {
+        Self::raw(status, "application/json", body.into().into_bytes())
+    }
+
+    /// Any answer with a body of the given content type.
+    #[must_use]
+    pub fn raw(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".to_owned(), content_type.to_owned())],
+            body: Body::Bytes(body.into()),
+            delay: Duration::ZERO,
+            chunks: None,
+        }
+    }
+
+    /// No answer at all: the request is read (and recorded), then the
+    /// connection is closed, as when a server or proxy dies mid-request.
+    #[must_use]
+    pub fn hang_up() -> Self {
+        Self {
+            status: 0,
+            headers: Vec::new(),
+            body: Body::HangUp,
+            delay: Duration::ZERO,
+            chunks: None,
+        }
+    }
+
+    /// A corpus scenario's `history.json`, byte for byte, as the 200 answer
+    /// to `GET /threads/<id>/history?include_internal=false` (register it on
+    /// that path; the thread is the fixture's `request.body.thread_id`).
+    ///
+    /// # Errors
+    ///
+    /// When the scenario has no readable `history.json`.
+    pub fn history_fixture(dir: impl AsRef<Path>) -> io::Result<Self> {
+        let body = std::fs::read(dir.as_ref().join("history.json"))?;
+        Ok(Self::raw(200, "application/json", body))
+    }
+
+    /// A 200 event stream played from a script.
+    #[must_use]
+    pub fn events(script: EventScript) -> Self {
+        Self {
+            status: 200,
+            headers: vec![
+                (
+                    "content-type".to_owned(),
+                    "text/event-stream; charset=utf-8".to_owned(),
+                ),
+                ("cache-control".to_owned(), "no-cache".to_owned()),
+                ("x-accel-buffering".to_owned(), "no".to_owned()),
+            ],
+            body: Body::Events(script),
+            delay: Duration::ZERO,
+            chunks: None,
+        }
+    }
+
+    /// Sets a response header (`Retry-After`, ...), replacing any header of
+    /// the same name, whatever its case.
+    #[must_use]
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers
+            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Waits this long (real time, not scaled) after reading the request
+    /// before writing anything, as the server's admission wait does.
+    #[must_use]
+    pub fn delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Sends a plain body chunked, `size` bytes per chunk and `every` apart,
+    /// instead of with a length: `chunked(1, gap)` drips it.
+    ///
+    /// # Panics
+    ///
+    /// When `size` is zero.
+    #[must_use]
+    pub fn chunked(mut self, size: usize, every: Duration) -> Self {
+        assert!(size > 0, "a chunk holds at least one byte");
+        self.chunks = Some((size, every));
+        self
+    }
+}
+
+/// An event stream to play: payload lines with the gap before each, and how
+/// the stream ends.
+#[derive(Clone, Debug, Default)]
+pub struct EventScript {
+    lines: Vec<(Duration, String)>,
+    delay_scale: f64,
+    keepalive_every: Option<Duration>,
+    end: End,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum End {
+    /// The last chunk: a clean end, and the connection stays usable.
+    #[default]
+    Clean,
+    /// Close the connection after `lines` lines, having written the first
+    /// `partial` bytes of the next frame.
+    Drop { lines: usize, partial: usize },
+    /// Stay open and silent (but for keepalives) until the client hangs up
+    /// or the backend stops.
+    Hold,
+}
+
+impl EventScript {
+    /// An empty script: a stream that ends at once.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Loads `stream.jsonl` from a corpus scenario directory. Each payload is
+    /// taken byte for byte (the `data` value is never re-serialized) with
+    /// its recorded `delay_ms`, or no delay when it has none.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or a line is not a corpus line.
+    pub fn from_fixture(dir: impl AsRef<Path>) -> io::Result<Self> {
+        let invalid = |line: usize, why: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("stream.jsonl line {}: {why}", line + 1),
+            )
+        };
+        let text = std::fs::read_to_string(dir.as_ref().join("stream.jsonl"))?;
+        let mut script = Self::new();
+        for (index, line) in text.lines().enumerate() {
+            let fields: HashMap<String, Box<RawValue>> =
+                serde_json::from_str(line).map_err(|error| invalid(index, &error.to_string()))?;
+            if fields.keys().any(|key| key != "data" && key != "delay_ms") {
+                return Err(invalid(index, "a key other than delay_ms and data"));
+            }
+            let data = fields
+                .get("data")
+                .ok_or_else(|| invalid(index, "no data"))?;
+            let delay = match fields.get("delay_ms") {
+                Some(raw) => raw
+                    .get()
+                    .parse()
+                    .map_err(|_| invalid(index, "delay_ms is not a whole number"))?,
+                None => 0,
+            };
+            script
+                .lines
+                .push((Duration::from_millis(delay), data.get().to_owned()));
+        }
+        Ok(script)
+    }
+
+    /// Appends a payload sent `delay` (scaled) after the previous one.
+    #[must_use]
+    pub fn payload(mut self, delay: Duration, payload: impl Into<String>) -> Self {
+        self.lines.push((delay, payload.into()));
+        self
+    }
+
+    /// Multiplies every gap: 0 (the default) plays instantly, 1 in real time.
+    ///
+    /// # Panics
+    ///
+    /// When `scale` is negative or not finite.
+    #[must_use]
+    pub fn delay_scale(mut self, scale: f64) -> Self {
+        assert!(scale >= 0.0 && scale.is_finite(), "delay scale {scale}");
+        self.delay_scale = scale;
+        self
+    }
+
+    /// Writes `: keepalive` whenever the stream has been silent this long,
+    /// as the server does.
+    #[must_use]
+    pub fn keepalive_every(mut self, every: Duration) -> Self {
+        self.keepalive_every = Some(every);
+        self
+    }
+
+    /// Closes the connection, without the last chunk, once `lines` lines
+    /// were sent.
+    #[must_use]
+    pub fn drop_after(self, lines: usize) -> Self {
+        self.cut_after(lines, 0)
+    }
+
+    /// As [`EventScript::drop_after`], but first writes the first `bytes`
+    /// bytes of the next frame (`data: ...`), so the cut falls mid-payload.
+    /// Add the payloads first.
+    ///
+    /// # Panics
+    ///
+    /// When `bytes` is not zero and there is no line after `lines`.
+    #[must_use]
+    pub fn cut_after(mut self, lines: usize, bytes: usize) -> Self {
+        assert!(
+            bytes == 0 || lines < self.lines.len(),
+            "cut_after({lines}, {bytes}): the script has {} lines, so there is no next frame to cut",
+            self.lines.len()
+        );
+        self.end = End::Drop {
+            lines,
+            partial: bytes,
+        };
+        self
+    }
+
+    /// After the last line, keeps the stream open until the client hangs up
+    /// or the backend stops.
+    #[must_use]
+    pub fn hold_open(mut self) -> Self {
+        self.end = End::Hold;
+        self
+    }
+}
+
+impl MockBackend {
+    /// Starts on a free loopback port.
+    ///
+    /// # Panics
+    ///
+    /// When no loopback port can be bound.
+    #[must_use]
+    pub fn start() -> Self {
+        Self::start_on(0)
+    }
+
+    /// Starts on a given loopback port: a backend that appears, later, at
+    /// an address a client is already trying.
+    ///
+    /// # Panics
+    ///
+    /// When the port cannot be bound.
+    #[must_use]
+    pub fn start_on(port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind a loopback port");
+        let address = listener.local_addr().expect("read the bound address");
+        let shared = Arc::new(Shared::default());
+        let acceptor = {
+            let shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("mock-backend".to_owned())
+                .spawn(move || accept(&listener, &shared))
+                .expect("start the mock backend")
+        };
+        Self {
+            address,
+            shared,
+            acceptor: Some(acceptor),
+        }
+    }
+
+    /// `http://127.0.0.1:<port>`.
+    #[must_use]
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Answers `method` on `path` (raw, as the client sends it) with
+    /// `reply` from now on, replacing what the route answered before.
+    ///
+    /// A `*` segment in `path` stands for any one segment
+    /// (`/threads/*/claim`), for ids the client makes up. A path with no
+    /// `*` that matches exactly is preferred.
+    pub fn respond(&self, method: &str, path: &str, reply: Reply) {
+        lock(&self.shared.routes).insert((method.to_owned(), path.to_owned()), reply);
+    }
+
+    /// Every request received so far, in arrival order.
+    #[must_use]
+    pub fn requests(&self) -> Vec<RecordedRequest> {
+        lock(&self.shared.requests).clone()
+    }
+}
+
+impl Drop for MockBackend {
+    fn drop(&mut self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        // Wakes the blocking accept; connection threads notice within POLL.
+        let _ = TcpStream::connect(self.address);
+        if let Some(acceptor) = self.acceptor.take() {
+            let _ = acceptor.join();
+        }
+    }
+}
+
+/// A poisoned lock only means another test thread panicked; the data is
+/// still the log or route table it was.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
+    for stream in listener.incoming() {
+        if shared.stopping() {
+            return;
+        }
+        let Ok(stream) = stream else { continue };
+        let shared = Arc::clone(shared);
+        let _ = thread::Builder::new()
+            .name("mock-backend-connection".to_owned())
+            .spawn(move || serve(stream, &shared));
+    }
+}
+
+/// Whether `path` matches a route pattern whose `*` segments stand for any
+/// one non-empty segment.
+fn matches_pattern(pattern: &str, path: &str) -> bool {
+    pattern.contains('*')
+        && pattern.split('/').count() == path.split('/').count()
+        && pattern.split('/').zip(path.split('/')).all(|(want, got)| {
+            if want == "*" {
+                !got.is_empty()
+            } else {
+                want == got
+            }
+        })
+}
+
+fn serve(mut stream: TcpStream, shared: &Shared) {
+    let _ = stream.set_nodelay(true);
+    let mut buffer = Vec::new();
+    while let Some(request) = read_request(&mut stream, &mut buffer, shared) {
+        let route = (request.method.clone(), request.path.clone());
+        lock(&shared.requests).push(request);
+        let reply = {
+            let routes = lock(&shared.routes);
+            routes
+                .get(&route)
+                .or_else(|| {
+                    routes.iter().find_map(|((method, pattern), reply)| {
+                        (*method == route.0 && matches_pattern(pattern, &route.1)).then_some(reply)
+                    })
+                })
+                .cloned()
+                .unwrap_or_else(|| Reply::json(404, r#"{"detail":"Not Found"}"#))
+        };
+        let mut last_write = Instant::now();
+        if !wait(
+            &mut stream,
+            Some(Instant::now() + reply.delay),
+            None,
+            &mut last_write,
+            shared,
+        ) {
+            return;
+        }
+        let keep_open = match (&reply.body, reply.chunks) {
+            (Body::Bytes(body), None) => write_head(&mut stream, &reply, Some(body.len()))
+                .and_then(|()| stream.write_all(body))
+                .is_ok(),
+            (Body::Bytes(body), Some((size, every))) => {
+                write_head(&mut stream, &reply, None).is_ok()
+                    && body.chunks(size).all(|chunk| {
+                        wait(
+                            &mut stream,
+                            Some(Instant::now() + every),
+                            None,
+                            &mut last_write,
+                            shared,
+                        ) && write_chunk(&mut stream, chunk).is_ok()
+                    })
+                    && write_chunk(&mut stream, b"").is_ok()
+            }
+            (Body::Events(script), _) => {
+                write_head(&mut stream, &reply, None).is_ok() && play(&mut stream, script, shared)
+            }
+            (Body::HangUp, _) => {
+                let _ = stream.shutdown(Shutdown::Both);
+                false
+            }
+        };
+        if !keep_open {
+            return;
+        }
+    }
+}
+
+/// Reads one request; `None` when the client hung up, the backend is
+/// stopping, or the bytes are not a request this backend understands.
+fn read_request(
+    stream: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+    shared: &Shared,
+) -> Option<RecordedRequest> {
+    let head_end = loop {
+        if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end;
+        }
+        if buffer.len() > MAX_HEAD || !fill(stream, buffer, shared) {
+            return None;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next()?.split(' ');
+    let (method, target) = (request_line.next()?, request_line.next()?);
+    let (path, query) = match target.split_once('?') {
+        Some((path, query)) => (path, Some(query.to_owned())),
+        None => (target, None),
+    };
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .map_or(Some(0), |(_, value)| value.parse().ok())?;
+    let body_start = head_end + 4;
+    while buffer.len() < body_start + length {
+        if !fill(stream, buffer, shared) {
+            return None;
+        }
+    }
+    let body = buffer[body_start..body_start + length].to_vec();
+    buffer.drain(..body_start + length);
+    Some(RecordedRequest {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        query,
+        headers,
+        body,
+    })
+}
+
+/// Reads what is available, waiting up to [`POLL`]. False when the client
+/// hung up or the backend is stopping.
+fn fill(stream: &mut TcpStream, buffer: &mut Vec<u8>, shared: &Shared) -> bool {
+    let mut chunk = [0; 8192];
+    loop {
+        if shared.stopping() {
+            return false;
+        }
+        let _ = stream.set_read_timeout(Some(POLL));
+        match stream.read(&mut chunk) {
+            Ok(0) => return false,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                return true;
+            }
+            Err(error) if is_wait(&error) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+fn is_wait(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
+fn write_head(stream: &mut TcpStream, reply: &Reply, length: Option<usize>) -> io::Result<()> {
+    let mut head = format!("HTTP/1.1 {} \r\n", reply.status);
+    for (name, value) in &reply.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    match length {
+        Some(length) => head.push_str(&format!("content-length: {length}\r\n")),
+        None => head.push_str("transfer-encoding: chunked\r\n"),
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())
+}
+
+fn write_chunk(stream: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+    let mut chunk = format!("{:X}\r\n", data.len()).into_bytes();
+    chunk.extend_from_slice(data);
+    chunk.extend_from_slice(b"\r\n");
+    stream.write_all(&chunk)
+}
+
+/// Plays a script after its head was written. True when the stream ended
+/// cleanly and the connection can serve another request.
+fn play(stream: &mut TcpStream, script: &EventScript, shared: &Shared) -> bool {
+    let mut last_write = Instant::now();
+    for (index, (delay, payload)) in script.lines.iter().enumerate() {
+        let frame = format!("data: {payload}\n\n").into_bytes();
+        if let End::Drop { lines, partial } = script.end
+            && index == lines
+        {
+            if partial > 0 {
+                let _ = write_chunk(stream, &frame[..partial.min(frame.len())]);
+            }
+            let _ = stream.shutdown(Shutdown::Both);
+            return false;
+        }
+        let until = Instant::now() + delay.mul_f64(script.delay_scale);
+        if !wait(
+            stream,
+            Some(until),
+            script.keepalive_every,
+            &mut last_write,
+            shared,
+        ) || write_chunk(stream, &frame).is_err()
+        {
+            return false;
+        }
+        last_write = Instant::now();
+    }
+    match script.end {
+        End::Clean => write_chunk(stream, b"").is_ok(),
+        End::Drop { .. } => {
+            let _ = stream.shutdown(Shutdown::Both);
+            false
+        }
+        End::Hold => {
+            wait(
+                stream,
+                None,
+                script.keepalive_every,
+                &mut last_write,
+                shared,
+            );
+            false
+        }
+    }
+}
+
+/// Waits until `until` (forever when `None`), writing keepalives as due.
+/// False when the client hung up or the backend is stopping.
+fn wait(
+    stream: &mut TcpStream,
+    until: Option<Instant>,
+    keepalive_every: Option<Duration>,
+    last_write: &mut Instant,
+    shared: &Shared,
+) -> bool {
+    let mut probe = [0; 1024];
+    loop {
+        let now = Instant::now();
+        if until.is_some_and(|until| now >= until) {
+            return true;
+        }
+        if shared.stopping() {
+            return false;
+        }
+        if let Some(every) = keepalive_every
+            && now >= *last_write + every
+        {
+            if write_chunk(stream, KEEPALIVE).is_err() {
+                return false;
+            }
+            *last_write = now;
+        }
+        // Reading doubles as the sleep and notices a client that hung up.
+        // Anything the client sends meanwhile is discarded: fine while no
+        // client pipelines a second request behind an unfinished answer.
+        let step = until.map_or(POLL, |until| (until - now).min(POLL));
+        let _ = stream.set_read_timeout(Some(step.max(Duration::from_millis(1))));
+        match stream.read(&mut probe) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(error) if is_wait(&error) => {}
+            Err(_) => return false,
+        }
+    }
+}

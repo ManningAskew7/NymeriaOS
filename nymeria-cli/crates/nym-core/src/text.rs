@@ -70,16 +70,135 @@ pub fn is_unsafe_char(c: char) -> bool {
     }
 }
 
-/// Removes every character [`is_unsafe_char`] rejects.
+/// Server or model text made safe to show:
+/// - terminal control sequences are removed whole, the way a terminal would
+///   consume them: CSI (`ESC [`, parameters, intermediates, final byte), OSC
+///   (`ESC ]` to BEL or ST), DCS, SOS, PM and APC strings (to ST),
+///   two-byte escapes (`ESC 7`, `ESC ( B`), and the C1 spellings of each;
+/// - a character that cannot belong to a sequence ends it and is read as
+///   text, so a broken sequence never eats what follows it; a sequence the
+///   text ends inside is removed to the end;
+/// - CRLF, a lone CR, and the line and paragraph separators become a line
+///   feed (a CR and a LF with only removed characters between them make one);
+/// - every remaining character [`is_unsafe_char`] rejects is dropped. Line
+///   feed and tab stay.
 ///
-/// A carriage return followed by a line feed becomes a line feed, because the
-/// carriage return is a control character and is dropped.
+/// Text that needs none of this (no character [`is_unsafe_char`] rejects:
+/// ESC, CR, the C1 range and the separators all are) is returned as it is.
 #[must_use]
 pub fn sanitize(text: &str) -> Cow<'_, str> {
     if text.chars().any(is_unsafe_char) {
-        Cow::Owned(text.chars().filter(|c| !is_unsafe_char(*c)).collect())
+        Cow::Owned(Sanitizer::default().push(text))
     } else {
         Cow::Borrowed(text)
+    }
+}
+
+/// [`sanitize`] for text that arrives in pieces: the pieces pushed one by one
+/// give exactly what sanitizing their concatenation gives, wherever the cuts
+/// fall. A sequence cut by a piece boundary is carried as parser state, never
+/// as held-back text, so nothing waits to be shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sanitizer {
+    state: Scan,
+    /// The last line break written was a CR: a LF before any other text
+    /// belongs to it.
+    after_cr: bool,
+}
+
+/// Where the parser stands: in text, or inside a sequence being removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Scan {
+    #[default]
+    Text,
+    /// After ESC.
+    Escape,
+    /// After ESC and intermediate bytes.
+    EscapeIntermediate,
+    /// Inside CSI parameters and intermediates.
+    Csi,
+    /// Inside a control string; `bel_ends` for an OSC.
+    String { bel_ends: bool },
+}
+
+const ESC: char = '\u{1b}';
+
+impl Sanitizer {
+    /// Sanitizes the next piece.
+    pub fn push(&mut self, piece: &str) -> String {
+        let mut out = String::with_capacity(piece.len());
+        for c in piece.chars() {
+            self.feed(c, &mut out);
+        }
+        out
+    }
+
+    fn feed(&mut self, c: char, out: &mut String) {
+        let in_range =
+            |low: u8, high: u8| (u32::from(low)..=u32::from(high)).contains(&u32::from(c));
+        self.state = match self.state {
+            Scan::Text => return self.text(c, out),
+            Scan::Escape => match c {
+                '[' => Scan::Csi,
+                ']' => Scan::String { bel_ends: true },
+                'P' | 'X' | '^' | '_' => Scan::String { bel_ends: false },
+                _ if in_range(0x20, 0x2F) => Scan::EscapeIntermediate,
+                _ if in_range(0x30, 0x7E) => Scan::Text,
+                _ => return self.cut(c, out),
+            },
+            Scan::EscapeIntermediate => match c {
+                _ if in_range(0x20, 0x2F) => Scan::EscapeIntermediate,
+                _ if in_range(0x30, 0x7E) => Scan::Text,
+                _ => return self.cut(c, out),
+            },
+            Scan::Csi => match c {
+                _ if in_range(0x20, 0x3F) => Scan::Csi,
+                _ if in_range(0x40, 0x7E) => Scan::Text,
+                _ => return self.cut(c, out),
+            },
+            Scan::String { bel_ends } => match c {
+                '\u{7}' if bel_ends => Scan::Text,
+                // ESC ends the string and opens a sequence, so ST (`ESC \`)
+                // is removed whole as a two-byte escape.
+                ESC => Scan::Escape,
+                // ST (U+009C), CAN, SUB and every other C1 control end the
+                // string too, and are read afresh: a C1 control may open a
+                // sequence of its own.
+                '\u{18}' | '\u{1a}' | '\u{80}'..='\u{9f}' => return self.cut(c, out),
+                _ => Scan::String { bel_ends },
+            },
+        };
+    }
+
+    /// The sequence being removed ends before `c`, which is read afresh.
+    fn cut(&mut self, c: char, out: &mut String) {
+        self.state = Scan::Text;
+        self.text(c, out);
+    }
+
+    fn text(&mut self, c: char, out: &mut String) {
+        match c {
+            ESC => self.state = Scan::Escape,
+            '\u{9b}' => self.state = Scan::Csi,
+            '\u{9d}' => self.state = Scan::String { bel_ends: true },
+            '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => {
+                self.state = Scan::String { bel_ends: false };
+            }
+            '\n' if self.after_cr => self.after_cr = false,
+            '\r' => {
+                out.push('\n');
+                self.after_cr = true;
+            }
+            '\u{2028}' | '\u{2029}' => {
+                out.push('\n');
+                self.after_cr = false;
+            }
+            c if is_unsafe_char(c) => {}
+            c => {
+                out.push(c);
+                self.after_cr = false;
+            }
+        }
     }
 }
 
@@ -128,20 +247,124 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_strips_escape_sequences_and_bidi_overrides() {
-        assert_eq!(sanitize("a\u{1b}[31mb"), "a[31mb");
+    fn sanitize_strips_bidi_overrides_and_controls() {
         assert_eq!(sanitize("x\u{202E}evil\u{202C}y"), "xevily");
         assert_eq!(sanitize("line\r\nnext\tcol"), "line\nnext\tcol");
-        assert_eq!(
-            sanitize("\u{9b}31m\u{7}\u{0}ok"),
-            "31mok",
-            "C1 CSI, bell and NUL go"
-        );
+        assert_eq!(sanitize("\u{7}\u{0}o\u{7f}k"), "ok", "bell, NUL and DEL go");
         assert_eq!(sanitize("tag\u{E0041}s"), "tags");
         // Persian and several Indic scripts spell with the non-joiner, and
         // mixed-direction text needs the two direction marks.
         let orthographic = "\u{645}\u{6CC}\u{200C}\u{62E} a\u{200E}b\u{200F}c";
         assert_eq!(sanitize(orthographic), orthographic);
+    }
+
+    #[test]
+    fn sanitize_removes_whole_control_sequences() {
+        assert_eq!(sanitize("\u{1b}[34mdir\u{1b}[0m\r\nfile"), "dir\nfile");
+        assert_eq!(sanitize("a\u{1b}[1;38;2;255;0;0mb"), "ab", "a long SGR");
+        assert_eq!(
+            sanitize("a\u{1b}[?25lb\u{1b}[2 qc"),
+            "abc",
+            "private and intermediate"
+        );
+        assert_eq!(sanitize("x\u{1b}]0;title\u{7}y"), "xy", "OSC ended by BEL");
+        assert_eq!(
+            sanitize("x\u{1b}]8;;https://a\u{1b}\\link\u{1b}]8;;\u{1b}\\y"),
+            "xlinky",
+            "an OSC 8 hyperlink keeps its text"
+        );
+        assert_eq!(sanitize("x\u{1b}Pq#0;2;0\u{1b}\\y"), "xy", "DCS (sixel)");
+        assert_eq!(
+            sanitize("x\u{1b}_Gf=100;AAAA\u{1b}\\y"),
+            "xy",
+            "APC (kitty)"
+        );
+        assert_eq!(
+            sanitize("x\u{1b}Xsos\u{1b}\\y\u{1b}^pm\u{1b}\\z"),
+            "xyz",
+            "SOS, PM"
+        );
+        assert_eq!(
+            sanitize("x\u{1b}Pa\u{7}b\u{1b}\\y"),
+            "xy",
+            "BEL ends an OSC only"
+        );
+        assert_eq!(
+            sanitize("a\u{1b}7b\u{1b}(Bc\u{1b}#8d\u{1b}=e"),
+            "abcde",
+            "two-byte escapes, with intermediates"
+        );
+        assert_eq!(
+            sanitize("a\u{1b}OAb"),
+            "aAb",
+            "a single shift is complete: what follows is text"
+        );
+        assert_eq!(sanitize("a\u{9b}31mb"), "ab", "C1 CSI");
+        assert_eq!(sanitize("a\u{9d}0;t\u{9c}b"), "ab", "C1 OSC and ST");
+        assert_eq!(
+            sanitize("a\u{90}d\u{9c}b\u{98}s\u{9c}c\u{9e}p\u{9c}d\u{9f}a\u{9c}e"),
+            "abcde"
+        );
+        assert_eq!(sanitize("a\u{85}b"), "ab", "other C1 controls go");
+    }
+
+    #[test]
+    fn sanitize_cuts_a_broken_sequence_without_eating_text() {
+        // A character outside the grammar ends the sequence and is read as
+        // text (or dropped, if it is a control itself).
+        assert_eq!(sanitize("a\u{1b}[31\nnext"), "a\nnext");
+        assert_eq!(sanitize("a\u{1b}\u{1b}[0mb"), "ab");
+        assert_eq!(sanitize("a\u{1b}日b"), "a日b");
+        assert_eq!(sanitize("a\u{1b}(\u{1}b"), "ab");
+        // ESC inside a string ends it and starts a sequence of its own; CAN,
+        // SUB and other C1 controls abort it.
+        assert_eq!(sanitize("\u{1b}]0;t\u{1b}[1mX"), "X");
+        assert_eq!(sanitize("\u{1b}]0;t\u{18}X\u{1b}Pq\u{1a}Y"), "XY");
+        assert_eq!(sanitize("\u{1b}]0;t\u{9b}1mX"), "X");
+        // Unterminated at the end: removed to the end.
+        assert_eq!(sanitize("a\u{1b}[31"), "a");
+        assert_eq!(sanitize("tail\u{1b}"), "tail");
+        assert_eq!(sanitize("a\u{1b}("), "a");
+        assert_eq!(sanitize("a\u{1b}]0;never ends\nat all"), "a");
+        assert_eq!(sanitize("a\u{1b}]0;t\u{1b}"), "a");
+    }
+
+    #[test]
+    fn sanitize_turns_every_line_break_into_a_line_feed() {
+        assert_eq!(
+            sanitize("a\r\nb\rc\nd\u{2028}e\u{2029}f\tg"),
+            "a\nb\nc\nd\ne\nf\tg"
+        );
+        assert_eq!(sanitize("10%\r20%\r"), "10%\n20%\n", "a progress bar");
+        assert_eq!(sanitize("a\r\r\nb"), "a\n\nb");
+        assert_eq!(
+            sanitize("a\r\u{1b}[K\nb"),
+            "a\nb",
+            "an invisible sequence between CR and LF still makes one break"
+        );
+        assert_eq!(sanitize("a\rb\nc"), "a\nb\nc");
+    }
+
+    #[test]
+    fn sanitizing_in_pieces_equals_sanitizing_the_whole() {
+        let samples = [
+            "a\u{1b}[1;38;2;255;0;0mb\u{1b}[0m",
+            "x\u{1b}]8;;https://a\u{1b}\\link\u{1b}]8;;\u{1b}\\y",
+            "x\u{1b}Pq#0\u{7}b\u{1b}\\y\u{9d}t\u{9c}z",
+            "10%\r\n20%\r30%\u{2028}\u{1b}\u{1b}(B\u{1b}OAq",
+            "a\u{1b}]0;never ends",
+        ];
+        for text in samples {
+            let whole = sanitize(text).into_owned();
+            let chars: Vec<char> = text.chars().collect();
+            for cut in 0..=chars.len() {
+                let (head, tail): (String, String) =
+                    (chars[..cut].iter().collect(), chars[cut..].iter().collect());
+                let mut sanitizer = Sanitizer::default();
+                let pieces = sanitizer.push(&head) + &sanitizer.push(&tail);
+                assert_eq!(pieces, whole, "{text:?} cut at {cut}");
+            }
+        }
     }
 
     #[test]

@@ -1,26 +1,38 @@
 //! The Nymeria terminal client.
 //!
-//! Milestone 0: the binary only carries the engine demo, a scripted session
-//! that exercises the real event loop, writer and terminal engine without a
-//! backend. The real client starts in milestone 1.
+//! Milestone 1: `nym list`, the one-shot `nym -m`, and the read-only view
+//! of a thread. `nym demo` is still the scripted engine session of
+//! milestone 0.
 
-use std::io::Write as _;
 use std::process::ExitCode;
 
+mod app;
+mod args;
+mod config;
+mod connect;
 mod demo;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+mod list;
+mod local_signin;
+mod look;
+mod oneshot;
+mod pump;
+mod signals;
+mod stdio;
+mod threads;
+mod viewer;
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (text, code) = match arguments.first().map(String::as_str) {
-        Some("--version" | "-V") => (format!("nym {VERSION}\n"), ExitCode::SUCCESS),
-        Some("demo") => return demo::run(),
-        _ => (
-            "usage: nym --version | nym demo\n".to_string(),
-            ExitCode::from(2),
-        ),
+    let arguments = match args::Args::from_command_line() {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            // Help and version go to stdout and succeed; a usage error goes
+            // to stderr with exit code 2. The parser renders both.
+            let _ = error.print();
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+        }
     };
-    let _ = std::io::stdout().write_all(text.as_bytes());
-    code
+    match arguments.command {
+        Some(args::Command::Demo) => demo::run(),
+        _ => app::run(&arguments),
+    }
 }

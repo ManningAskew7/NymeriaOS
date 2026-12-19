@@ -1,0 +1,14 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:@thread-2 Reply with exactly this sentence and nothing else: Hello from the]
+|  [user:target thread. Do not use any tools.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [header,b:Response from thread-2]
+|
+|  Hello from the target thread.
+|
+|[diag:❋ 1.6s]

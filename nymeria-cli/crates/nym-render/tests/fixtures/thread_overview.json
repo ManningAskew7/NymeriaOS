@@ -1,0 +1,232 @@
+{
+  "thread": {
+    "thread_id": "c0ffee12-3456-4789-abcd-ef0123456789",
+    "title": "Analyst",
+    "pinned": true,
+    "platform": "cli",
+    "platform_meta": null,
+    "created_at": "2026-12-01T09:30:00Z",
+    "updated_at": "2026-12-18T22:14:05Z",
+    "title_source": "callable",
+    "total_cost_usd_micros": 0,
+    "id": "c0ffee12-3456-4789-abcd-ef0123456789",
+    "callable": true,
+    "recovered": false,
+    "recovery_sources": []
+  },
+  "status": {
+    "thread_id": "c0ffee12-3456-4789-abcd-ef0123456789",
+    "revision": "1f0c2a9e-7d41-6b3a-8002-5c1e9d7a3b10",
+    "processing": false
+  },
+  "context": {
+    "thread_id": "c0ffee12-3456-4789-abcd-ef0123456789",
+    "model": "claude-opus-5-5",
+    "total_tokens": 181234,
+    "input_tokens": 179020,
+    "output_tokens": 2214,
+    "turn_recorded": true,
+    "turn_llm_seconds": 46.9,
+    "tokens_per_second": 47.2,
+    "cumulative_tokens": 2489310,
+    "context_limit": 400000,
+    "usage_percentage": 45.3,
+    "compaction_count": 2,
+    "compact_trigger_tokens": 360000,
+    "last_compaction": "2026-12-17T03:12:44+00:00",
+    "context_management": "auto_compact",
+    "cost_usd_last": null,
+    "cost_usd_cumulative": 0.0,
+    "cost_unavailable": true
+  },
+  "config_summary": {
+    "has_customizations": true,
+    "instructions_present": true,
+    "instructions_char_count": 412,
+    "system_prompt_override_present": false,
+    "system_prompt_override_char_count": 0,
+    "created_at": "2026-12-01T09:30:00+00:00",
+    "updated_at": "2026-12-18T22:10:00+00:00",
+    "disabled_tool_count": 1,
+    "enabled_tool_count": 3,
+    "temporary_tool_count": 0,
+    "enabled_skill_count": 1,
+    "disabled_skill_count": 0,
+    "callable": true,
+    "inject_profile_in_prompt": false,
+    "inject_todos_in_prompt": true,
+    "show_autonomous_prompts": false,
+    "show_prompt_metadata": true,
+    "telegram_autonomous_delivery": "full",
+    "in_app_notification_level": "all_autonomous"
+  },
+  "llm": {
+    "provider": "anthropic",
+    "provider_label": "cliproxy Claude",
+    "model": "claude-opus-5-5",
+    "api_mode": null,
+    "api_mode_label": "messages/v1",
+    "thinking_label": "adaptive (high)",
+    "extended_thinking": true,
+    "reasoning_effort": "high",
+    "reasoning_effort_effective": "high",
+    "thinking_display": "summarized",
+    "thinking_display_supported": true,
+    "thinking_display_effective": "summarized",
+    "temperature": null,
+    "max_tokens": null,
+    "use_model_defaults": true,
+    "base_url_configured": true,
+    "api_key_configured": true,
+    "reasoning_passback": {
+      "mechanism": "anthropic_thinking_blocks",
+      "mechanism_label": "Anthropic thinking blocks",
+      "fidelity": "full",
+      "scope": "turn",
+      "reasoning_enabled": true,
+      "status": "confirmed",
+      "verified": true,
+      "caveats": [],
+      "last_confirmed_at": "2026-12-18T22:13:58+00:00"
+    },
+    "overrides": {
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "reasoning_effort": "high",
+      "api_key_override_configured": false,
+      "base_url_override_configured": false
+    }
+  },
+  "callable": {
+    "enabled": true,
+    "name": "Analyst",
+    "description_present": true,
+    "description_char_count": 188,
+    "max_iterations": null,
+    "effective_max_iterations": 40,
+    "team_id": "team-ops-1",
+    "team_name": "Ops",
+    "visible_thread_count": 2,
+    "visible_threads": [
+      {
+        "thread_id": "5a5a5a5a-0000-4000-8000-000000000001",
+        "name": "Researcher",
+        "description_present": true,
+        "description_char_count": 96,
+        "team_id": "team-ops-1",
+        "team_name": "Ops"
+      },
+      {
+        "thread_id": "5a5a5a5a-0000-4000-8000-000000000002",
+        "name": "Scheduler",
+        "description_present": false,
+        "description_char_count": 0,
+        "team_id": "team-ops-1",
+        "team_name": "Ops"
+      }
+    ]
+  },
+  "tools": {
+    "default_tool_names": ["bash_execute", "file_read", "file_write", "web_search"],
+    "core_tool_names": ["tool_search", "tool_manage"],
+    "disabled_names": ["image_generate"],
+    "enabled_optional_names": ["outlook_get_email", "outlook_send_email", "rag_search"],
+    "live_temporary_tools": [],
+    "mcp_override_count": 0,
+    "effective_builtin_count": 23,
+    "effective_mcp_count": 4,
+    "effective_callable_count": 2,
+    "total_effective_count": 29,
+    "high_count_warning": false,
+    "role": "admin"
+  },
+  "mcp": {
+    "server_count": 0,
+    "enabled_server_count": 0,
+    "discovered_tool_count": 0,
+    "active_mcp_tool_count": 0,
+    "servers": []
+  },
+  "skills": {
+    "installed_count": 12,
+    "globally_enabled_names": ["memory-care"],
+    "thread_enabled_names": ["supplier-review"],
+    "thread_disabled_names": [],
+    "active_names": ["memory-care", "supplier-review", "browser-control", "outlook-mail"],
+    "active_skill_count": 3,
+    "active_skill_kit_count": 1,
+    "required_tools": ["chrome_navigate", "chrome_read_page"],
+    "skill_kits": [
+      {
+        "name": "browser-control",
+        "required_tools": ["chrome_navigate", "chrome_read_page"],
+        "tool_ttl": 3600
+      }
+    ]
+  },
+  "todos": {
+    "total_count": 6,
+    "active_count": 4,
+    "pending_count": 3,
+    "in_progress_count": 1,
+    "done_count": 2,
+    "scheduled_count": 1,
+    "recurring_count": 1,
+    "next_scheduled_item": {
+      "id": "todo-7",
+      "task": "Book the review call",
+      "status": "pending",
+      "scheduled_for": "2026-12-20T23:00:00+00:00",
+      "recurrence": null
+    },
+    "first_labels": ["Chase the Q3 invoices", "Draft supplier scorecard", "Book the review call"]
+  },
+  "triggers": {
+    "total_count": 2,
+    "enabled_count": 1,
+    "degraded_count": 0,
+    "failing_count": 0,
+    "triggers": [
+      {
+        "id": "trg-1",
+        "name": "Morning brief",
+        "source_type": "schedule",
+        "enabled": true,
+        "health_status": "healthy",
+        "last_fired": "2026-12-18T21:00:00+00:00",
+        "fire_count": 48,
+        "consecutive_errors": 0,
+        "last_error": null
+      },
+      {
+        "id": "trg-2",
+        "name": "Invoice inbox",
+        "source_type": "email",
+        "enabled": false,
+        "health_status": "healthy",
+        "last_fired": null,
+        "fire_count": 0,
+        "consecutive_errors": 0,
+        "last_error": null
+      }
+    ],
+    "first_labels": ["Morning brief"]
+  },
+  "chat_apps": {
+    "binding_count": 0,
+    "providers": [],
+    "shared_bot_count": 0,
+    "byo_bot_count": 0,
+    "telegram_delivery_mode": "full",
+    "in_app_notification_level": "all_autonomous",
+    "bindings": []
+  },
+  "user": {
+    "id": "default",
+    "display_name": "Ada",
+    "role": "admin"
+  },
+  "section_errors": {
+    "mcp": "mcp_servers: permission denied"
+  }
+}

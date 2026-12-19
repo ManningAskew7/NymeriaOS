@@ -1,0 +1,20 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Use the bash tool to run exactly `sleep 8 && echo first`, then reply with]
+|  [user:exactly this sentence and nothing else: The command printed first.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [icon:❖][tool,b: bash_execute][diag:(command="sleep 8 && echo first")][diag: 8.1s][diag: -> first]
+|
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Also end your reply with the single word second.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [thinking,i:│ I'm weighing the instruction to reply with just the sentence against the...]
+|
+|  The command printed first. second
+|
+|[diag:❋ 12s]

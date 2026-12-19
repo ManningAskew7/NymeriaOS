@@ -1,0 +1,538 @@
+//! T1: the mock backend serves corpus fixtures byte-exactly as SSE, honors
+//! scaled delays, records every request, can drop the connection after N
+//! lines, and answers any route with a scripted status and body. Checked
+//! with a raw HTTP/1.1 client, so what is asserted is the bytes on the wire.
+
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use nym_testkit::backend::{EventScript, MockBackend, Reply, corpus_stream, corpus_streams_dir};
+
+struct Connection {
+    reader: BufReader<TcpStream>,
+}
+
+#[derive(Debug)]
+struct Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    /// A chunked body ended with its last chunk (or a sized body arrived
+    /// whole); false when the connection closed first.
+    complete: bool,
+    /// The size of each chunk of a chunked body, the last one left out.
+    chunks: Vec<usize>,
+}
+
+impl Response {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+impl Connection {
+    fn open(backend: &MockBackend) -> Self {
+        let address = backend.base_url().trim_start_matches("http://").to_owned();
+        let stream = TcpStream::connect(address).expect("connect to the mock backend");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set a read timeout");
+        Self {
+            reader: BufReader::new(stream),
+        }
+    }
+
+    fn send(&mut self, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8]) {
+        let mut request = format!("{method} {target} HTTP/1.1\r\nhost: mock\r\n");
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str(&format!("content-length: {}\r\n\r\n", body.len()));
+        let stream = self.reader.get_mut();
+        stream
+            .write_all(request.as_bytes())
+            .expect("write the head");
+        stream.write_all(body).expect("write the body");
+    }
+
+    fn line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line.trim_end_matches("\r\n").to_owned()),
+        }
+    }
+
+    fn response(&mut self) -> Response {
+        let status_line = self.line().expect("a status line");
+        let status = status_line
+            .split(' ')
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status code");
+        let mut headers = Vec::new();
+        while let Some(line) = self.line() {
+            if line.is_empty() {
+                break;
+            }
+            let (name, value) = line.split_once(':').expect("a header line");
+            headers.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+        let mut response = Response {
+            status,
+            headers,
+            body: Vec::new(),
+            complete: false,
+            chunks: Vec::new(),
+        };
+        if let Some(length) = response.header("content-length") {
+            let mut body = vec![0; length.parse().expect("a length")];
+            self.reader.read_exact(&mut body).expect("the whole body");
+            response.body = body;
+            response.complete = true;
+            return response;
+        }
+        assert_eq!(response.header("transfer-encoding"), Some("chunked"));
+        while let Some(size) = self.line() {
+            let size = usize::from_str_radix(&size, 16).expect("a chunk size");
+            let mut data = vec![0; size + 2];
+            if self.reader.read_exact(&mut data).is_err() {
+                // The connection closed inside a chunk.
+                return response;
+            }
+            if size == 0 {
+                response.complete = true;
+                return response;
+            }
+            response.body.extend_from_slice(&data[..size]);
+            response.chunks.push(size);
+        }
+        response
+    }
+}
+
+/// The frames a fixture must produce, taken from the file the way the corpus
+/// README defines it: the bytes after `"data":` up to the line's final `}`.
+fn expected_frames(id: &str) -> Vec<u8> {
+    let text = std::fs::read_to_string(corpus_stream(id).join("stream.jsonl")).unwrap();
+    let mut body = Vec::new();
+    for line in text.lines() {
+        let start = line.find("\"data\":").expect("a data key") + "\"data\":".len();
+        let payload = line[start..].strip_suffix('}').expect("a closing brace");
+        body.extend_from_slice(format!("data: {payload}\n\n").as_bytes());
+    }
+    body
+}
+
+fn fixture_ids() -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(corpus_streams_dir())
+        .expect("the corpus directory")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn chat(backend: &MockBackend) -> (Response, Duration) {
+    let started = Instant::now();
+    let mut connection = Connection::open(backend);
+    connection.send("POST", "/chat", &[], b"{}");
+    let response = connection.response();
+    (response, started.elapsed())
+}
+
+#[test]
+fn every_corpus_fixture_is_served_byte_exactly_as_sse_frames() {
+    let ids = fixture_ids();
+    assert!(ids.len() >= 14, "the corpus has its fixtures: {ids:?}");
+    let backend = MockBackend::start();
+    for id in ids {
+        let script = EventScript::from_fixture(corpus_stream(&id)).unwrap();
+        backend.respond("POST", "/chat", Reply::events(script));
+        let (response, _) = chat(&backend);
+        assert_eq!(response.status, 200, "{id}");
+        assert_eq!(
+            response.header("content-type"),
+            Some("text/event-stream; charset=utf-8"),
+            "{id}"
+        );
+        assert!(response.complete, "{id} ends with the last chunk");
+        assert!(
+            response.body == expected_frames(&id),
+            "{id}: served bytes differ from the fixture"
+        );
+    }
+}
+
+#[test]
+fn recorded_delays_are_multiplied_by_the_scale() {
+    let script = || {
+        EventScript::new()
+            .payload(Duration::from_millis(200), "{}")
+            .payload(Duration::from_millis(200), "{}")
+            .payload(Duration::from_millis(200), "{}")
+    };
+    let backend = MockBackend::start();
+
+    backend.respond("POST", "/chat", Reply::events(script()));
+    let (_, instant) = chat(&backend);
+    assert!(
+        instant < Duration::from_millis(300),
+        "scale 0 is instant, not 600 ms: {instant:?}"
+    );
+
+    backend.respond("POST", "/chat", Reply::events(script().delay_scale(0.5)));
+    let (response, halved) = chat(&backend);
+    assert!(response.complete);
+    assert!(
+        halved >= Duration::from_millis(300) && halved < Duration::from_millis(550),
+        "three 200 ms gaps at scale 0.5: {halved:?}"
+    );
+
+    let fixture = EventScript::from_fixture(corpus_stream("plain-reply")).unwrap();
+    backend.respond("POST", "/chat", Reply::events(fixture.delay_scale(0.1)));
+    let (_, scaled) = chat(&backend);
+    // plain-reply records 1445 ms of gaps.
+    assert!(
+        scaled >= Duration::from_millis(144) && scaled < Duration::from_millis(700),
+        "the fixture's own delays, scaled: {scaled:?}"
+    );
+}
+
+#[test]
+fn every_request_is_recorded_with_method_path_query_headers_and_body() {
+    let backend = MockBackend::start();
+    let mut connection = Connection::open(&backend);
+    connection.send(
+        "POST",
+        "/threads/a%2Fb/history?include_internal=false&x=%20",
+        &[("Authorization", "Bearer t"), ("X-Custom", " spaced ")],
+        b"{\"k\": 1}",
+    );
+    assert_eq!(connection.response().status, 404);
+    connection.send("GET", "/health", &[], b"");
+    connection.response();
+
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 2);
+    let first = &requests[0];
+    assert_eq!(first.method, "POST");
+    assert_eq!(first.path, "/threads/a%2Fb/history");
+    assert_eq!(first.query.as_deref(), Some("include_internal=false&x=%20"));
+    assert_eq!(first.header("authorization"), Some("Bearer t"));
+    assert_eq!(first.header("x-custom"), Some("spaced"));
+    assert!(first.headers.iter().any(|(name, _)| name == "x-custom"));
+    assert_eq!(first.body, b"{\"k\": 1}");
+    assert_eq!(
+        (requests[1].method.as_str(), requests[1].path.as_str()),
+        ("GET", "/health")
+    );
+    assert_eq!(requests[1].query, None);
+}
+
+#[test]
+fn any_route_answers_its_scripted_status_headers_and_body() {
+    let backend = MockBackend::start();
+    let body = r#"{"detail": {"code": "x", "message": "y"}}"#;
+    backend.respond(
+        "DELETE",
+        "/threads/a%2Fb",
+        Reply::json(418, body).with_header("Retry-After", "7"),
+    );
+    backend.respond("GET", "/page", Reply::raw(502, "text/html", "<p>bad</p>"));
+
+    let mut connection = Connection::open(&backend);
+    connection.send("DELETE", "/threads/a%2Fb", &[], b"");
+    let scripted = connection.response();
+    assert_eq!(scripted.status, 418);
+    assert_eq!(scripted.header("retry-after"), Some("7"));
+    assert_eq!(scripted.header("content-type"), Some("application/json"));
+    assert_eq!(scripted.body, body.as_bytes());
+
+    // The same route under another method, or another spelling of the path,
+    // is a different route.
+    connection.send("GET", "/threads/a%2Fb", &[], b"");
+    let other_method = connection.response();
+    assert_eq!(
+        (other_method.status, other_method.body.as_slice()),
+        (404, &br#"{"detail":"Not Found"}"#[..])
+    );
+    connection.send("DELETE", "/threads/a/b", &[], b"");
+    assert_eq!(connection.response().status, 404);
+
+    connection.send("GET", "/page", &[], b"");
+    let html = connection.response();
+    assert_eq!(
+        (html.status, html.body.as_slice()),
+        (502, &b"<p>bad</p>"[..])
+    );
+}
+
+#[test]
+fn a_star_segment_matches_any_one_segment_and_an_exact_route_wins() {
+    let backend = MockBackend::start();
+    backend.respond("POST", "/threads/*/claim", Reply::json(200, "{}"));
+    backend.respond("POST", "/threads/taken/claim", Reply::json(409, "{}"));
+
+    let mut connection = Connection::open(&backend);
+    for (method, path, status) in [
+        ("POST", "/threads/1a2b3c4d/claim", 200),
+        ("POST", "/threads/a%2Fb/claim", 200),
+        ("POST", "/threads/taken/claim", 409),
+        // Another method, a missing segment, an extra segment, another tail.
+        ("GET", "/threads/1a2b3c4d/claim", 404),
+        ("POST", "/threads//claim", 404),
+        ("POST", "/threads/a/b/claim", 404),
+        ("POST", "/threads/1a2b3c4d/stop", 404),
+    ] {
+        connection.send(method, path, &[], b"");
+        assert_eq!(connection.response().status, status, "{method} {path}");
+    }
+}
+
+#[test]
+fn plain_replies_and_clean_streams_keep_the_connection_for_the_next_request() {
+    let backend = MockBackend::start();
+    backend.respond("GET", "/health", Reply::json(200, "{}"));
+    let script = EventScript::new().payload(Duration::ZERO, r#"{"type":"done"}"#);
+    backend.respond("POST", "/chat", Reply::events(script));
+
+    let mut connection = Connection::open(&backend);
+    connection.send("GET", "/health", &[], b"");
+    assert_eq!(connection.response().status, 200);
+    connection.send("POST", "/chat", &[], b"{}");
+    assert!(connection.response().complete);
+    connection.send("GET", "/health", &[], b"");
+    assert_eq!(connection.response().status, 200);
+    assert_eq!(backend.requests().len(), 3);
+}
+
+#[test]
+fn drop_after_n_lines_closes_the_connection_without_the_last_chunk() {
+    let backend = MockBackend::start();
+    let script = EventScript::from_fixture(corpus_stream("tool-call"))
+        .unwrap()
+        .drop_after(2);
+    backend.respond("POST", "/chat", Reply::events(script));
+    let (response, _) = chat(&backend);
+
+    let expected = expected_frames("tool-call");
+    let two_frames: Vec<u8> = split_frames(&expected)
+        .into_iter()
+        .take(2)
+        .flatten()
+        .collect();
+    assert!(!response.complete, "no last chunk");
+    assert_eq!(response.body, two_frames);
+}
+
+#[test]
+fn cut_after_ends_the_connection_inside_the_next_payload() {
+    let backend = MockBackend::start();
+    let script = EventScript::new()
+        .payload(Duration::ZERO, r#"{"seq":1}"#)
+        .payload(Duration::ZERO, r#"{"seq":2,"type":"response"}"#)
+        .cut_after(1, 12);
+    backend.respond("POST", "/chat", Reply::events(script));
+    let (response, _) = chat(&backend);
+    assert!(!response.complete);
+    assert_eq!(response.body, b"data: {\"seq\":1}\n\ndata: {\"seq\"");
+}
+
+#[test]
+fn keepalive_comments_fill_a_silence_and_only_when_asked() {
+    let backend = MockBackend::start();
+    let script = || {
+        EventScript::new()
+            .payload(Duration::from_millis(260), r#"{"seq":1}"#)
+            .delay_scale(1.0)
+    };
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(script().keepalive_every(Duration::from_millis(50))),
+    );
+    let (with, _) = chat(&backend);
+    let text = String::from_utf8(with.body).unwrap();
+    let keepalives = text.matches(": keepalive\n\n").count();
+    assert!(
+        (2..=6).contains(&keepalives),
+        "about one per 50 ms of 260, a stall may skip some: {text:?}"
+    );
+    assert!(text.ends_with("data: {\"seq\":1}\n\n"));
+    assert_eq!(text.replace(": keepalive\n\n", ""), "data: {\"seq\":1}\n\n");
+
+    backend.respond("POST", "/chat", Reply::events(script()));
+    let (without, _) = chat(&backend);
+    assert_eq!(without.body, b"data: {\"seq\":1}\n\n");
+}
+
+#[test]
+fn a_held_stream_stays_open_until_the_backend_stops() {
+    let backend = MockBackend::start();
+    let script = EventScript::new()
+        .payload(Duration::ZERO, r#"{"seq":1}"#)
+        .keepalive_every(Duration::from_millis(40))
+        .hold_open();
+    backend.respond("POST", "/chat", Reply::events(script));
+
+    let mut connection = Connection::open(&backend);
+    connection.send("POST", "/chat", &[], b"{}");
+    assert_eq!(connection.line().as_deref(), Some("HTTP/1.1 200 "));
+    let mut received = Vec::new();
+    connection
+        .reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut buffer = [0; 4096];
+    while Instant::now() < deadline {
+        // Through the reader: it holds what arrived with the status line.
+        match connection.reader.read(&mut buffer) {
+            Ok(0) => panic!("the held stream closed"),
+            Ok(read) => received.extend_from_slice(&buffer[..read]),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let text = String::from_utf8_lossy(&received);
+    assert!(text.contains("data: {\"seq\":1}\n\n"));
+    assert!(text.matches(": keepalive").count() >= 4, "{text:?}");
+    assert!(!text.contains("\r\n0\r\n\r\n"), "no last chunk while held");
+
+    let stopping = Instant::now();
+    drop(backend);
+    assert!(stopping.elapsed() < Duration::from_secs(1));
+    connection
+        .reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut rest = Vec::new();
+    let _ = connection.reader.read_to_end(&mut rest);
+    assert!(
+        !String::from_utf8_lossy(&rest).contains("\r\n0\r\n\r\n"),
+        "stopping drops the held stream rather than ending it cleanly"
+    );
+}
+
+#[test]
+fn a_fixture_history_is_served_byte_exactly() {
+    let backend = MockBackend::start();
+    let dir = corpus_stream("resume-plain-reply");
+    backend.respond(
+        "GET",
+        "/threads/thread-1/history",
+        Reply::history_fixture(&dir).unwrap(),
+    );
+    let mut connection = Connection::open(&backend);
+    connection.send(
+        "GET",
+        "/threads/thread-1/history?include_internal=false",
+        &[],
+        b"",
+    );
+    let response = connection.response();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(
+        response.body,
+        std::fs::read(dir.join("history.json")).unwrap()
+    );
+    assert!(Reply::history_fixture(corpus_stream("plain-reply")).is_err());
+}
+
+fn split_frames(body: &[u8]) -> Vec<Vec<u8>> {
+    let text = std::str::from_utf8(body).unwrap();
+    text.split_inclusive("\n\n")
+        .map(|frame| frame.as_bytes().to_vec())
+        .collect()
+}
+
+/// A cut "inside the next payload" needs a next payload: asking for one
+/// past the last line is a test bug, reported at once.
+#[test]
+#[should_panic(expected = "no next frame")]
+fn cutting_inside_a_frame_that_does_not_exist_is_refused() {
+    let _ = EventScript::new()
+        .payload(Duration::ZERO, r#"{"seq":1}"#)
+        .cut_after(1, 5);
+}
+
+#[test]
+fn a_header_set_twice_keeps_the_last_value_only() {
+    let backend = MockBackend::start();
+    let reply = Reply::events(EventScript::new())
+        .with_header("Content-Type", "Text/Event-Stream")
+        .with_header("retry-after", "1")
+        .with_header("Retry-After", "2");
+    backend.respond("POST", "/chat", reply);
+    let (response, _) = chat(&backend);
+    let named = |name: &str| {
+        response
+            .headers
+            .iter()
+            .filter(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named("content-type"), ["Text/Event-Stream"]);
+    assert_eq!(named("retry-after"), ["2"]);
+}
+
+#[test]
+fn a_delay_holds_the_whole_answer_back() {
+    let backend = MockBackend::start();
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(EventScript::new()).delay(Duration::from_millis(300)),
+    );
+    let (response, waited) = chat(&backend);
+    assert!(response.complete);
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_millis(900),
+        "{waited:?}"
+    );
+}
+
+#[test]
+fn a_chunked_reply_sends_its_body_in_spaced_chunks_of_the_given_size() {
+    let backend = MockBackend::start();
+    backend.respond(
+        "GET",
+        "/health",
+        Reply::raw(200, "text/plain", "abcdefg").chunked(3, Duration::from_millis(100)),
+    );
+    let started = Instant::now();
+    let mut connection = Connection::open(&backend);
+    connection.send("GET", "/health", &[], b"");
+    let response = connection.response();
+    let took = started.elapsed();
+    assert!(response.complete);
+    assert_eq!(
+        (response.body.as_slice(), response.chunks),
+        (&b"abcdefg"[..], vec![3, 3, 1])
+    );
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_millis(900),
+        "three chunks 100 ms apart: {took:?}"
+    );
+}
+
+#[test]
+fn a_hang_up_reads_and_records_the_request_then_answers_nothing() {
+    let backend = MockBackend::start();
+    backend.respond("POST", "/chat", Reply::hang_up());
+    let mut connection = Connection::open(&backend);
+    connection.send("POST", "/chat", &[], b"{\"message\": \"hi\"}");
+    assert_eq!(connection.line(), None, "closed without a status line");
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, b"{\"message\": \"hi\"}");
+}

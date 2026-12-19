@@ -1,0 +1,28 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|[border:----------------------------------------]
+|[prompt:> ][user:Run the tests]
+|[border:----------------------------------------]
+|
+|  [icon:-][tool,b: bash][diag:(command...)][diag: 2.2s][diag: -> Finished...]
+|  [icon:-][tool,b: bash][diag:(command="cargo...)][diag: running][diag: 3.3s]
+|  [icon:-][tool,b: read_file][diag:(path=Cargo.toml)][diag: pending]
+== width 80 ==
+|[border:--------------------------------------------------------------------------------]
+|[prompt:> ][user:Run the tests]
+|[border:--------------------------------------------------------------------------------]
+|
+|  [icon:-][tool,b: bash][diag:(command="cargo build")][diag: 2.2s][diag: -> Finished dev profile]
+|  [icon:-][tool,b: bash][diag:(command="cargo test")][diag: running][diag: 3.3s]
+|  [icon:-][tool,b: read_file][diag:(path=Cargo.toml)][diag: pending]
+== width 120 ==
+|[border:------------------------------------------------------------------------------------------------------------------------]
+|[prompt:> ][user:Run the tests]
+|[border:------------------------------------------------------------------------------------------------------------------------]
+|
+|  [icon:-][tool,b: bash][diag:(command="cargo build")][diag: 2.2s][diag: -> Finished dev profile]
+|  [icon:-][tool,b: bash][diag:(command="cargo test")][diag: running][diag: 3.3s]
+|  [icon:-][tool,b: read_file][diag:(path=Cargo.toml)][diag: pending]

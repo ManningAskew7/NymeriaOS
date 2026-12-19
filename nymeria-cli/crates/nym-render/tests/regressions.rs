@@ -238,3 +238,94 @@ fn cjk_continued_at_another_width_loses_nothing() {
     };
     assert_eq!(visible(&rows), visible(&render_all(source, &narrow)));
 }
+
+/// Found by the replay property (about one case in 20,000): a `[` was judged
+/// dead because a `]` followed by something other than `(` closed it, but
+/// that `]` sat inside the unfinished destination of a link nested in the
+/// bracket. The destination's `)` arrived, the inner link took the `]`, the
+/// outer bracket closed further on as an image, and rows already printed as
+/// literal `![` text were wrong.
+#[test]
+fn a_bracket_is_not_closed_by_what_an_unfinished_inner_link_may_still_take() {
+    at_every_width(
+        &[
+            "![ one\ntwo three[t](https://a.example/x]8",
+            ";;e) four](https://x.io/p)five six\n",
+        ],
+        1,
+    );
+    at_every_width(
+        &[
+            "see [the long words here and [t](https://a.example/x] more words after it",
+            ") end](https://x.io/p) tail\n",
+        ],
+        12,
+    );
+}
+
+/// The same trap with a code span: the `]` that seemed to close the bracket
+/// ends up inside code once the backtick run closes.
+#[test]
+fn a_bracket_is_not_closed_by_what_an_unfinished_code_span_may_still_take() {
+    at_every_width(
+        &[
+            "see [the long words here `and] more words after it",
+            " code` end](https://x.io/p) tail\n",
+        ],
+        12,
+    );
+}
+
+/// And with inline HTML: the `]` ends up inside a tag's attribute once the
+/// tag closes.
+#[test]
+fn a_bracket_is_not_closed_by_what_an_unfinished_tag_may_still_take() {
+    at_every_width(
+        &[
+            "see [the long words here <a title=\"and] more words after it",
+            " x\"> end](https://x.io/p) tail\n",
+        ],
+        12,
+    );
+}
+
+/// Found by the replay property (about one case in 80,000): a `***` run
+/// followed by a variation selector was judged unable to open emphasis
+/// (the selector was taken for punctuation, which it is not), so the rows
+/// after it were printed, and a later `*` then closed it and restyled them.
+/// Next to a character whose class is not certain, a run is held.
+#[test]
+fn a_run_before_a_mark_character_can_still_open_emphasis() {
+    let source = "- -     alphaalpha\n- - alpha***\u{fe0f}\n    alphaalphawwwwwwwwwwwwwwwww a*b";
+    let pieces: Vec<String> = source.chars().map(String::from).collect();
+    let chunks: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    at_every_width(&chunks, 1);
+    at_every_width(
+        &[
+            "one two **\u{fe0f}three four five six seven",
+            " eight** nine\n",
+        ],
+        8,
+    );
+    at_every_width(
+        &[
+            "one two *\u{2014}three four five six seven",
+            " eight* nine\n",
+        ],
+        8,
+    );
+}
+
+/// The character before the run decides here: after a dash (punctuation
+/// outside ASCII), a run that is followed by punctuation can open; after a
+/// letter it could not. A run next to such a character is held either way.
+#[test]
+fn a_run_after_a_dash_and_before_punctuation_can_still_open_emphasis() {
+    at_every_width(
+        &[
+            "one two\u{2014}**.three four five six seven",
+            " eight** nine\n",
+        ],
+        8,
+    );
+}

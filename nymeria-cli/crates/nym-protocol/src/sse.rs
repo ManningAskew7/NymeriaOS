@@ -205,6 +205,11 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
         /// However the body is cut into chunks, the frames are the same.
         #[test]
         fn chunking_never_changes_the_frames(

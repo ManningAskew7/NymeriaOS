@@ -1,0 +1,770 @@
+//! The typed API client: one pooled HTTP/1.1 connection set per session,
+//! the identity headers on every request, and the endpoints the terminal
+//! client reads.
+//!
+//! Read-only calls never claim a thread. No endpoint takes a `claim`
+//! parameter: the backend's read GETs (history, overview, status, re-attach)
+//! check access with `claim=False` on their own. The one call that claims is
+//! [`Client::claim`], which the app makes right before the first message to
+//! a thread it just named, so a launch that sends nothing creates nothing.
+
+use std::fmt::{self, Write as _};
+use std::hash::{BuildHasher, RandomState};
+use std::net::IpAddr;
+use std::sync::{Once, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::Url;
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
+};
+use serde::de::DeserializeOwned;
+use tokio::time::{Instant, timeout_at};
+
+use crate::error::{Error, Rejection};
+use crate::sse::DEFAULT_MAX_LINE;
+use crate::stream::EventStream;
+use crate::wire::{
+    ChatRequest, CommandOutcome, CommandRequest, Health, History, Identity, StopOutcome,
+    ThreadList, ThreadOverview, ThreadStatus, ThreadSummary, ThreadTeam, ThreadTeams,
+};
+
+/// Python's client allows 10 s to connect.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a plain request waits for its answer to begin, and then for each
+/// further part of it (Python's read timeout).
+pub const DEFAULT_REQUEST_IDLE: Duration = Duration::from_secs(30);
+/// The most a plain request may take in all, however steadily its answer
+/// arrives.
+pub const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(120);
+/// How long `POST /chat` waits for its answer to begin. At capacity the
+/// server holds the answer while it waits for a turn slot
+/// (`interactive_admission_wait_seconds`, at most 120 s), then admits or
+/// sheds the message; this covers that ceiling with slack.
+pub const DEFAULT_CHAT_RESPONSE_WAIT: Duration = Duration::from_secs(150);
+/// Once a stream has begun, the server writes a keepalive comment after 25 s
+/// of silence (`api/sse.py`), so a minute without a byte means the connection
+/// is gone.
+pub const DEFAULT_STREAM_IDLE: Duration = Duration::from_secs(60);
+
+/// `POST /commands/execute` runs any slash command, some of them long:
+/// Python gives it 300 s, to begin and in all.
+const COMMAND_WAIT: Duration = Duration::from_secs(300);
+/// Any longer bound (`Duration::MAX` for "no bound") is taken as this, so
+/// deadline arithmetic cannot overflow.
+const LONGEST_BOUND: Duration = Duration::from_secs(365 * 24 * 3600);
+/// The largest plain answer read: the limit of one stream line.
+const MAX_BODY: usize = DEFAULT_MAX_LINE;
+/// How much of a refusal's body is read for its message.
+const MAX_REJECTION_BODY: usize = 64 * 1024;
+
+const USER_AGENT: &str = concat!("nym/", env!("CARGO_PKG_VERSION"));
+const CLIENT_ID_HEADER: &str = "x-nymeria-client-id";
+const ACT_AS_HEADER: &str = "x-nymeria-act-as";
+
+/// Where to connect, as whom, and how long to wait. A bound longer than a
+/// year is taken as a year.
+#[derive(Clone)]
+pub struct ClientConfig {
+    /// `http(s)://host[:port][/prefix]`; a trailing `/` is ignored. No user
+    /// name or password: the token authenticates. A loopback host
+    /// (`localhost`, `127.0.0.0/8`, `::1`) is reached without the proxy the
+    /// environment names; any other host goes through it.
+    pub base_url: String,
+    /// Sent as `Authorization: Bearer`. `None` or empty sends no header.
+    pub token: Option<String>,
+    /// Sent as `X-Nymeria-Act-As`. `None` or empty sends no header.
+    pub act_as: Option<String>,
+    /// Keep it below every wait below: a connect that outlasts a wait reads
+    /// as a request that may have been sent.
+    pub connect_timeout: Duration,
+    /// A plain request's wait for its answer to begin, and for each further
+    /// part of it.
+    pub request_idle: Duration,
+    /// A plain request's whole time, connect to last byte.
+    pub request_deadline: Duration,
+    /// `POST /chat`'s wait for its answer to begin.
+    pub chat_response_wait: Duration,
+    /// A stream's bound on silence once it has begun; keepalives count.
+    pub stream_idle: Duration,
+}
+
+impl ClientConfig {
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            token: None,
+            act_as: None,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            request_idle: DEFAULT_REQUEST_IDLE,
+            request_deadline: DEFAULT_REQUEST_DEADLINE,
+            chat_response_wait: DEFAULT_CHAT_RESPONSE_WAIT,
+            stream_idle: DEFAULT_STREAM_IDLE,
+        }
+    }
+}
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let base_url = if self.base_url.contains('@') {
+            "<hidden: it holds user info>"
+        } else {
+            self.base_url.as_str()
+        };
+        f.debug_struct("ClientConfig")
+            .field("base_url", &base_url)
+            .field("token", &self.token.as_ref().map(|_| "<set>"))
+            .field("act_as", &self.act_as)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("request_idle", &self.request_idle)
+            .field("request_deadline", &self.request_deadline)
+            .field("chat_response_wait", &self.chat_response_wait)
+            .field("stream_idle", &self.stream_idle)
+            .finish()
+    }
+}
+
+/// The client id this process sends as `X-Nymeria-Client-Id`: one value for
+/// the life of the process, shared by every [`Client`]. The account feed
+/// subscribes with the same id, and the backend drops the events whose
+/// origin is this id, so the client is not told about its own actions.
+#[must_use]
+pub fn client_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        // Unique, not secret: the standard library's per-process random
+        // hash keys, over the process id and the clock.
+        let seed = (
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default(),
+        );
+        let high = RandomState::new().hash_one(seed);
+        let low = RandomState::new().hash_one(seed);
+        format!("nym-{high:016x}{low:016x}")
+    })
+}
+
+/// A connection to one backend. Cheap to clone; clones share the pool.
+#[derive(Clone, Debug)]
+pub struct Client {
+    http: reqwest::Client,
+    base: Url,
+    plain: Bounds,
+    chat_response_wait: Duration,
+    stream_idle: Duration,
+}
+
+/// The bounds of one exchange.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    /// For the answer to begin, then for each further part of it.
+    wait: Duration,
+    /// For the whole exchange.
+    total: Duration,
+}
+
+/// [`Bounds`] started: the deadline is fixed when the exchange begins.
+struct Clock {
+    bounds: Bounds,
+    deadline: Instant,
+}
+
+impl Clock {
+    fn start(bounds: Bounds) -> Self {
+        Self {
+            bounds,
+            deadline: Instant::now() + bounds.total,
+        }
+    }
+
+    /// When the current wait ends, and the bound that ends it.
+    fn next(&self) -> (Instant, Duration) {
+        let wait_end = Instant::now() + self.bounds.wait;
+        if wait_end < self.deadline {
+            (wait_end, self.bounds.wait)
+        } else {
+            (self.deadline, self.bounds.total)
+        }
+    }
+}
+
+impl Client {
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the URL is not an `http(s)` base URL or holds
+    /// a user name or password, or the token or user id cannot be carried in
+    /// a header.
+    pub fn new(config: ClientConfig) -> Result<Self, Error> {
+        let base = base_url(&config.base_url)?;
+        let mut headers = HeaderMap::new();
+        if let Some(token) = config.token.as_deref().filter(|token| !token.is_empty()) {
+            let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+                Error::Invalid("the token holds characters a header cannot carry".to_owned())
+            })?;
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        if let Some(user) = config.act_as.as_deref().filter(|user| !user.is_empty()) {
+            let value = HeaderValue::from_str(user).map_err(|_| {
+                Error::Invalid(format!(
+                    "the user id {user:?} holds characters a header cannot carry"
+                ))
+            })?;
+            headers.insert(HeaderName::from_static(ACT_AS_HEADER), value);
+        }
+        headers.insert(
+            HeaderName::from_static(CLIENT_ID_HEADER),
+            HeaderValue::from_static(client_id()),
+        );
+        install_crypto_provider();
+        let mut builder = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .default_headers(headers)
+            .connect_timeout(bounded(config.connect_timeout))
+            // Python's client follows no redirects either: a 3xx is an answer.
+            .redirect(reqwest::redirect::Policy::none());
+        if is_loopback(&base) {
+            // A proxy cannot reach this machine's loopback, and the token
+            // would cross it in clear text.
+            builder = builder.no_proxy();
+        }
+        let http = builder
+            .build()
+            .map_err(|error| Error::Invalid(root_cause(error)))?;
+        Ok(Self {
+            http,
+            base,
+            plain: Bounds {
+                wait: bounded(config.request_idle),
+                total: bounded(config.request_deadline),
+            },
+            chat_response_wait: bounded(config.chat_response_wait),
+            stream_idle: bounded(config.stream_idle),
+        })
+    }
+
+    /// The normalized base URL requests go to.
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        self.base.as_str().trim_end_matches('/')
+    }
+
+    /// Whether the backend is on this machine (a loopback address).
+    #[must_use]
+    pub fn is_local(&self) -> bool {
+        is_loopback(&self.base)
+    }
+
+    /// `GET /health`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`]; a server that answers but is not Nymeria usually gives
+    /// [`Error::Protocol`] or [`Error::Rejected`].
+    pub async fn health(&self) -> Result<Health, Error> {
+        self.get_json("/health", &[]).await
+    }
+
+    /// `GET /me`: who the token is, or the user it acts as. A non-admin token
+    /// acting as someone else is refused (403).
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn me(&self) -> Result<Identity, Error> {
+        self.get_json("/me", &[]).await
+    }
+
+    /// `GET /threads`: the threads of the account (or of the act-as user),
+    /// with recovered ones, as the Python client lists them. Rows without a
+    /// thread id are left out.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn threads(&self) -> Result<Vec<ThreadSummary>, Error> {
+        let list: ThreadList = self.get_json("/threads", &[]).await?;
+        Ok(list
+            .threads
+            .into_iter()
+            .filter(|thread| !thread.thread_id.is_empty())
+            .collect())
+    }
+
+    /// `GET /thread-teams`: the callable teams the thread list groups by.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn thread_teams(&self) -> Result<Vec<ThreadTeam>, Error> {
+        let teams: ThreadTeams = self.get_json("/thread-teams", &[]).await?;
+        Ok(teams.teams)
+    }
+
+    /// `GET /threads/{id}/history?include_internal=...`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a thread id the server could not address
+    /// (empty, `.`, `..`); otherwise any [`Error`].
+    pub async fn history(&self, thread_id: &str, include_internal: bool) -> Result<History, Error> {
+        let include_internal = if include_internal { "true" } else { "false" };
+        self.get_json(
+            &format!("{}/history", thread_path(thread_id)?),
+            &[("include_internal", include_internal)],
+        )
+        .await
+    }
+
+    /// `GET /threads/{id}/overview`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::history`].
+    pub async fn overview(&self, thread_id: &str) -> Result<ThreadOverview, Error> {
+        self.get_json(&format!("{}/overview", thread_path(thread_id)?), &[])
+            .await
+    }
+
+    /// `GET /threads/{id}/status`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::history`].
+    pub async fn status(&self, thread_id: &str) -> Result<ThreadStatus, Error> {
+        self.get_json(&format!("{}/status", thread_path(thread_id)?), &[])
+            .await
+    }
+
+    /// `POST /threads/{id}/stop`: stop the thread's running turn. Queued
+    /// messages come back in the answer instead of being discarded.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::history`].
+    pub async fn stop(&self, thread_id: &str) -> Result<StopOutcome, Error> {
+        let url = self.url(&format!("{}/stop", thread_path(thread_id)?), &[]);
+        let body = exchange(self.http.post(url), self.plain).await?;
+        decode("POST stop", &body)
+    }
+
+    /// `POST /threads/{id}/claim`: make a thread this client just named the
+    /// caller's own, marked as a terminal thread, before its first message.
+    /// Without it the first caller to send to the id would own it. The
+    /// server answers "not found" when the id already belongs to someone
+    /// else.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::history`].
+    pub async fn claim(&self, thread_id: &str) -> Result<(), Error> {
+        let url = self.url(&format!("{}/claim", thread_path(thread_id)?), &[]);
+        let request = self
+            .http
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"platform":"cli"}"#);
+        exchange(request, self.plain).await.map(drop)
+    }
+
+    /// `POST /commands/execute`: run a slash command as the Python terminal
+    /// client does (`source`, `actor` and `surface` as it sends them).
+    /// `supports_forms` says this caller renders `data.form`; without it the
+    /// server leaves forms out. Waits up to 300 s, to begin and in all.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a thread id the server could not address;
+    /// otherwise any [`Error`]. A command can run and still fail: that is
+    /// `success` false in the outcome, not an error. Check
+    /// [`Error::delivery`] before running a command again.
+    pub async fn execute_command(
+        &self,
+        command: &str,
+        thread_id: Option<&str>,
+        supports_forms: bool,
+    ) -> Result<CommandOutcome, Error> {
+        if let Some(thread_id) = thread_id {
+            check_thread_id(thread_id)?;
+        }
+        let body = serde_json::to_vec(&CommandRequest {
+            command,
+            thread_id,
+            source: "cli",
+            actor: "user",
+            surface: "cli",
+            supports_forms,
+        })
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+        let request = self
+            .http
+            .post(self.url("/commands/execute", &[]))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        let bounds = Bounds {
+            wait: COMMAND_WAIT,
+            total: COMMAND_WAIT,
+        };
+        decode("POST /commands/execute", &exchange(request, bounds).await?)
+    }
+
+    /// `POST /chat`: send `message` to `thread_id` and read the turn as it
+    /// streams. A refusal before the stream starts (401, 403, 404, 409, 413,
+    /// 422, 429) is [`Error::Rejected`] with the server's message and, for
+    /// 429, its retry delay.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a thread id the server could not address;
+    /// [`Error::Protocol`] when a success is not an event stream; otherwise
+    /// any [`Error`]. Check [`Error::delivery`] before sending the message
+    /// again.
+    pub async fn chat(&self, thread_id: &str, message: &str) -> Result<EventStream, Error> {
+        check_thread_id(thread_id)?;
+        let body = serde_json::to_vec(&ChatRequest {
+            message,
+            thread_id,
+            supports_reclaim_offers: true,
+        })
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+        let request = self
+            .http
+            .post(self.url("/chat", &[]))
+            .header(ACCEPT, "text/event-stream")
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        let wait = self.chat_response_wait;
+        let response = begin(request, (Instant::now() + wait, wait)).await?;
+        if !response.status().is_success() {
+            return Err(reject(response, &Clock::start(self.plain)).await);
+        }
+        EventStream::open(response, self.stream_idle)
+    }
+
+    /// The URL of `path` (already escaped) under the base URL, with `query`
+    /// form-encoded: any value is safe there, a server-supplied id included.
+    fn url(&self, path: &str, query: &[(&str, &str)]) -> Url {
+        let mut url = self.base.clone();
+        let joined = format!("{}{path}", url.path().trim_end_matches('/'));
+        url.set_path(&joined);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        url
+    }
+
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, Error> {
+        let request = self.http.get(self.url(path, query));
+        let body = exchange(request, self.plain).await?;
+        decode(&format!("GET {path}"), &body)
+    }
+}
+
+/// Sends a request and reads its whole answer within `bounds`. A non-success
+/// status becomes [`Error::Rejected`].
+async fn exchange(request: reqwest::RequestBuilder, bounds: Bounds) -> Result<Vec<u8>, Error> {
+    let clock = Clock::start(bounds);
+    let mut response = begin(request, clock.next()).await?;
+    if !response.status().is_success() {
+        return Err(reject(response, &clock).await);
+    }
+    let too_large = || Error::Protocol(format!("the answer is larger than {} MiB", MAX_BODY >> 20));
+    let mut body = Vec::new();
+    while let Some(chunk) = next_chunk(&mut response, &clock).await? {
+        if body.len() + chunk.as_ref().len() > MAX_BODY {
+            return Err(too_large());
+        }
+        body.extend_from_slice(chunk.as_ref());
+    }
+    Ok(body)
+}
+
+/// Sends a request and waits, until `until`, for its answer to begin.
+async fn begin(
+    request: reqwest::RequestBuilder,
+    (until, bound): (Instant, Duration),
+) -> Result<reqwest::Response, Error> {
+    match timeout_at(until, request.send()).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) if error.is_builder() => Err(Error::Invalid(root_cause(error))),
+        Ok(Err(error)) if error.is_connect() && is_tls(&error) => {
+            Err(Error::Tls(root_cause(error)))
+        }
+        Ok(Err(error)) if error.is_connect() => Err(Error::Unreachable(root_cause(error))),
+        Ok(Err(error)) => Err(Error::Transport {
+            reason: root_cause(error),
+            answer_began: false,
+        }),
+        Err(_) => Err(Error::TimedOut {
+            after: bound,
+            answer_began: false,
+        }),
+    }
+}
+
+/// The next part of an answer that has begun; `None` at its end.
+async fn next_chunk(
+    response: &mut reqwest::Response,
+    clock: &Clock,
+) -> Result<Option<impl AsRef<[u8]> + use<>>, Error> {
+    let (until, bound) = clock.next();
+    match timeout_at(until, response.chunk()).await {
+        Ok(Ok(chunk)) => Ok(chunk),
+        Ok(Err(error)) => Err(Error::Transport {
+            reason: root_cause(error),
+            answer_began: true,
+        }),
+        Err(_) => Err(Error::TimedOut {
+            after: bound,
+            answer_began: true,
+        }),
+    }
+}
+
+/// A non-success answer: its status, `Retry-After`, and as much of the body
+/// as can be read within the bounds and the cap. The status alone is still
+/// an answer when the body cannot be read.
+async fn reject(mut response: reqwest::Response, clock: &Clock) -> Error {
+    let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut body = Vec::new();
+    let whole = loop {
+        match next_chunk(&mut response, clock).await {
+            Ok(Some(chunk)) => body.extend_from_slice(chunk.as_ref()),
+            Ok(None) => break true,
+            Err(_) => break false,
+        }
+        if body.len() > MAX_REJECTION_BODY {
+            body.truncate(MAX_REJECTION_BODY);
+            break false;
+        }
+    };
+    Error::Rejected(Rejection::new(status, retry_after.as_deref(), &body, whole))
+}
+
+fn decode<T: DeserializeOwned>(request: &str, body: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(body).map_err(|error| Error::Protocol(format!("{request}: {error}")))
+}
+
+fn bounded(bound: Duration) -> Duration {
+    bound.min(LONGEST_BOUND)
+}
+
+/// The base URL, checked. Its text is never echoed: it could hold a
+/// password.
+fn base_url(text: &str) -> Result<Url, Error> {
+    let invalid = || {
+        Error::Invalid(
+            "the base URL must be an http or https URL without a query or fragment".to_owned(),
+        )
+    };
+    let url = Url::parse(text.trim()).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        // reqwest would send them as `Authorization: Basic` in place of the
+        // token.
+        return Err(Error::Invalid(
+            "the base URL must not hold a user name or password; the token authenticates"
+                .to_owned(),
+        ));
+    }
+    Ok(url)
+}
+
+fn is_loopback(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// Thread ids the server could not address by path are refused everywhere,
+/// so no call creates a thread the others cannot reach. URL parsing resolves
+/// `.` and `..` (escaped or not) as dot segments, so they could only reach
+/// another path; an empty id would make the server pick one.
+fn check_thread_id(thread_id: &str) -> Result<(), Error> {
+    if matches!(thread_id, "" | "." | "..") {
+        return Err(Error::Invalid(format!(
+            "{thread_id:?} cannot be a thread id: the server could not address it"
+        )));
+    }
+    Ok(())
+}
+
+/// `/threads/<id>` with the id as one percent-encoded segment: everything
+/// but unreserved characters is escaped, so `a/b c?d` stays one segment and
+/// cannot start a query.
+fn thread_path(thread_id: &str) -> Result<String, Error> {
+    check_thread_id(thread_id)?;
+    let mut path = String::from("/threads/");
+    for byte in thread_id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            path.push(char::from(byte));
+        } else {
+            // Writing to a String cannot fail.
+            let _ = write!(path, "%{byte:02X}");
+        }
+    }
+    Ok(path)
+}
+
+/// A TLS failure anywhere in the cause chain. The handshake error arrives
+/// inside `io::Error`s, whose `source` skips the error they wrap, so those
+/// are opened by hand.
+fn is_tls(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if current.is::<rustls::Error>() {
+            return true;
+        }
+        if let Some(inner) = current
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            && is_tls(inner)
+        {
+            return true;
+        }
+        cause = current.source();
+    }
+    false
+}
+
+/// The innermost cause of a transport error ("Connection refused"), without
+/// the URL, which reqwest would otherwise print.
+pub(crate) fn root_cause(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut cause: &dyn std::error::Error = &error;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    cause.to_string()
+}
+
+/// TLS uses rustls on the ring provider. Installed once for the process;
+/// when something else installed a provider first, reqwest uses that one.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecated ring for lacking post-quantum key exchange; \
+              ring is kept until the cross build can test aws-lc-rs (PLAN 4.8, milestone 6)"
+)]
+fn install_crypto_provider() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_id_is_one_escaped_segment() {
+        assert_eq!(thread_path("a/b c?d").unwrap(), "/threads/a%2Fb%20c%3Fd");
+        assert_eq!(thread_path("50%#é").unwrap(), "/threads/50%25%23%C3%A9");
+        assert_eq!(thread_path("Az09-._~").unwrap(), "/threads/Az09-._~");
+        assert_eq!(thread_path("...").unwrap(), "/threads/...");
+    }
+
+    #[test]
+    fn dot_segments_and_the_empty_id_are_refused() {
+        for id in ["", ".", ".."] {
+            assert!(matches!(thread_path(id), Err(Error::Invalid(_))), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_base_url_keeps_its_prefix_and_loses_its_trailing_slash() {
+        let normalized = |text| {
+            Client::new(ClientConfig::new(text))
+                .unwrap()
+                .base_url()
+                .to_owned()
+        };
+        assert_eq!(
+            normalized("http://localhost:8000/"),
+            "http://localhost:8000"
+        );
+        assert_eq!(
+            normalized(" https://example.invalid/nymeria/ "),
+            "https://example.invalid/nymeria"
+        );
+        for bad in [
+            "localhost:8000",
+            "ftp://host",
+            "http://host/?a=1",
+            "http://host/#x",
+            "",
+        ] {
+            assert!(matches!(base_url(bad), Err(Error::Invalid(_))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_query_value_is_escaped_whole_and_the_prefix_is_kept() {
+        let client = Client::new(ClientConfig::new("http://127.0.0.1:1/prefix/")).unwrap();
+        let url = client.url(
+            "/threads/t/turn/stream",
+            &[("turn_id", "a&b=c d#e/?é+"), ("from_seq", "3")],
+        );
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:1/prefix/threads/t/turn/stream\
+             ?turn_id=a%26b%3Dc+d%23e%2F%3F%C3%A9%2B&from_seq=3"
+        );
+        assert_eq!(
+            client.url("/health", &[]).as_str(),
+            "http://127.0.0.1:1/prefix/health"
+        );
+    }
+
+    #[test]
+    fn only_localhost_and_loopback_addresses_are_loopback() {
+        let loopback = |text| is_loopback(&Url::parse(text).unwrap());
+        for host in [
+            "http://localhost:8000",
+            "http://LocalHost",
+            "http://127.0.0.1:8000",
+            "http://127.200.3.4",
+            "http://[::1]:8000",
+        ] {
+            assert!(loopback(host), "{host}");
+        }
+        for host in [
+            "http://example.com",
+            "http://localhost.example.com",
+            "http://10.0.0.1",
+            "http://[::2]",
+            "http://128.0.0.1",
+        ] {
+            assert!(!loopback(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_client_id_is_fixed_for_the_process() {
+        assert_eq!(client_id(), client_id());
+        assert!(client_id().starts_with("nym-"));
+        assert_eq!(client_id().len(), 36);
+    }
+}

@@ -1,0 +1,18 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Use the bash tool to run exactly `echo conformance`, then reply with exactly]
+|  [user:this sentence and nothing else: The command printed conformance.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [icon:❖][tool,b: bash_execute][diag:(command="echo conformance")][diag: 94ms][diag: -> conformance]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:Context compacted. The user asked to run echo conformance; it printed]
+|  [diag:conformance. Removed 6 messages.]
+|
+|  The command printed conformance.
+|
+|[diag:❋ 0.0s · 35 t/s]

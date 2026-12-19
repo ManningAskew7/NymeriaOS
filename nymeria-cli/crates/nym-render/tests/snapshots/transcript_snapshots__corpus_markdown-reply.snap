@@ -1,0 +1,41 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Reply with exactly the following markdown and nothing else, and do not use any]
+|  [user:tools:]
+|
+|  [user:## Sample]
+|
+|  [user:- first item]
+|  [user:- second item]
+|
+|  [user:| Name | Value |]
+|  [user:| --- | --- |]
+|  [user:| alpha | 1 |]
+|  [user:| beta | 2 |]
+|
+|  [user:```python]
+|  [user:print("hello")]
+|  [user:```]
+|
+|  [user:Done.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [heading,b:Sample]
+|
+|  [sep: • ]first item
+|  [sep: • ]second item
+|
+|  [heading,b:Name]   [heading,b:Value]
+|  [sep:────────────]
+|  alpha  1
+|  beta   2
+|
+|[sep:python]
+|[diag:print("hello")]
+|
+|  Done.
+|
+|[diag:❋ 1.5s · 60 t/s]

@@ -193,12 +193,14 @@ copies) is left out, so a second client is not forced to mimic Python's
 internals. The Python reference is `tools/projection.py`.
 
 Server text is projected as the Python client holds it: raw. A client may
-clean server text (control characters, bidirectional overrides) before it
-enters its state, as the Rust client does, and then projects the cleaned
-text. No fixture today contains a character that cleaning changes, so both
-agree on every digest. The first fixture that does must decide between a
-projection version that cleans display text on both sides and a registered
-deviation.
+clean server text before it enters its state, as the Rust client does
+(deviation D54: control sequences removed whole, every line break a line
+feed, other controls and bidirectional controls removed), and then projects
+the cleaned text. No fixture today contains a character that cleaning
+changes, so both agree on every digest. D54 says how to compare a stream
+that does: clean the Python side's display strings first (not `thread_id`,
+`turn.queued_request_ids` or `dedupe_key`), and where that recipe stops
+being exact.
 
 ### Top level
 

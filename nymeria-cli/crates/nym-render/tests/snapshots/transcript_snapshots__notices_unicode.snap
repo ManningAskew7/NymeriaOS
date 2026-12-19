@@ -1,0 +1,91 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|[artifact,b:❖ Nymeria · autonomous · todo]
+|  [diag:Daily digest: three new issues were]
+|  [diag:filed overnight.]
+|
+|[diag:──── System ────────────────────────────]
+|  [diag:Context compacted. Kept the plan and]
+|  [diag:the open questions. Removed 42]
+|  [diag:messages.]
+|
+|[diag:──── System ────────────────────────────]
+|  [diag:Reached the turn safety limit (25]
+|  [diag:iterations). Send /continue to keep]
+|  [diag:going.]
+|
+|[diag:──── System ────────────────────────────]
+|  [diag:Turn rewound: the model refused.]
+|
+|[diag:──── System ────────────────────────────]
+|  [diag:Tools reloaded: web_search, read_file]
+|
+|[diag:──── System ────────────────────────────]
+|  [diag:Switched to claude-opus-4-8 after]
+|  [diag:claude-opus-5 returned 529.]
+|
+|[artifact,b:❖ Picked up mid-turn]
+|
+|[artifact,b:❖ Stopped.]
+|
+|[diag:──── System ────────────────────────────]
+|  [diag:A stored system note]
+|
+|  [diag:with two paragraphs.]
+== width 80 ==
+|[artifact,b:❖ Nymeria · autonomous · todo]
+|  [diag:Daily digest: three new issues were filed overnight.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:Context compacted. Kept the plan and the open questions. Removed 42 messages.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:Reached the turn safety limit (25 iterations). Send /continue to keep going.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:Turn rewound: the model refused.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:Tools reloaded: web_search, read_file]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:Switched to claude-opus-4-8 after claude-opus-5 returned 529.]
+|
+|[artifact,b:❖ Picked up mid-turn]
+|
+|[artifact,b:❖ Stopped.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────]
+|  [diag:A stored system note]
+|
+|  [diag:with two paragraphs.]
+== width 120 ==
+|[artifact,b:❖ Nymeria · autonomous · todo]
+|  [diag:Daily digest: three new issues were filed overnight.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|  [diag:Context compacted. Kept the plan and the open questions. Removed 42 messages.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|  [diag:Reached the turn safety limit (25 iterations). Send /continue to keep going.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|  [diag:Turn rewound: the model refused.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|  [diag:Tools reloaded: web_search, read_file]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|  [diag:Switched to claude-opus-4-8 after claude-opus-5 returned 529.]
+|
+|[artifact,b:❖ Picked up mid-turn]
+|
+|[artifact,b:❖ Stopped.]
+|
+|[diag:──── System ────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|  [diag:A stored system note]
+|
+|  [diag:with two paragraphs.]

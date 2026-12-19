@@ -14,20 +14,15 @@ use nym_core::composer::{Key, KeyCode};
 use nym_core::row::{Attrs, Color, Row, Span, Style, soft_wrap_line};
 use nym_core::text;
 use nym_term::caps::TerminalInfo;
-use nym_term::engine::{
-    Caret, Engine, Frame, ResizeAction, ResizePolicy, Size, fresh_line, resize_action,
-};
+use nym_term::engine::{Caret, Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
 use nym_term::modes::Modes;
 use tokio::sync::mpsc;
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
-/// How long the window must hold still before a resize is acted on.
-const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
-/// A resize that arrives at least this long after the last frame was written
-/// finds a terminal that has certainly drawn that frame. Sooner than that
-/// (while a reply streams, say) the frame may still have been on its way.
-const SETTLE: Duration = Duration::from_millis(200);
+use crate::pump::{Paint, Pump};
+use crate::signals::Signals;
+
 /// Rows a replay prints at most.
 const REPLAY_ROW_CAP: usize = 3000;
 
@@ -358,71 +353,12 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// The signals that ask the process to end.
-#[cfg(unix)]
-struct Signals {
-    terminate: tokio::signal::unix::Signal,
-    hangup: tokio::signal::unix::Signal,
-    interrupt: tokio::signal::unix::Signal,
-    quit: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
-impl Signals {
-    fn install() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            terminate: signal(SignalKind::terminate())?,
-            hangup: signal(SignalKind::hangup())?,
-            interrupt: signal(SignalKind::interrupt())?,
-            quit: signal(SignalKind::quit())?,
-        })
-    }
-
-    /// Resolves with the number of the signal that arrived.
-    async fn next(&mut self) -> u8 {
-        tokio::select! {
-            _ = self.terminate.recv() => 15,
-            _ = self.hangup.recv() => 1,
-            _ = self.interrupt.recv() => 2,
-            _ = self.quit.recv() => 3,
-        }
-    }
-}
-
-#[cfg(not(unix))]
-struct Signals;
-
-#[cfg(not(unix))]
-impl Signals {
-    #[allow(clippy::unnecessary_wraps)]
-    fn install() -> std::io::Result<Self> {
-        Ok(Self)
-    }
-
-    async fn next(&mut self) -> u8 {
-        // In raw mode Ctrl+C is a key; this is the console being closed.
-        let _ = tokio::signal::ctrl_c().await;
-        2
-    }
-}
-
 /// Why the session ended.
 enum Ending {
     /// The user left.
     Quit,
     /// A signal asked the process to end.
     Signal(u8),
-}
-
-/// A window size change that is waiting for the window to hold still.
-struct PendingResize {
-    size: Size,
-    at: TokioInstant,
-    /// The smallest width seen since the last frame.
-    narrowest: u16,
-    /// The terminal had certainly drawn the last frame before it resized.
-    settled: bool,
 }
 
 async fn session() -> Result<Ending, String> {
@@ -463,12 +399,6 @@ async fn session() -> Result<Ending, String> {
 
     let mut inputs = InputStream::new();
 
-    // One frame in flight: the next is built only after the writer reports
-    // the previous one, so a stalled terminal delays frames, never queues them.
-    let mut in_flight = true;
-    let mut dirty = false;
-    let mut redraw = false;
-    let mut last_written = TokioInstant::now();
     let mut first = demo.frame();
     let mut bytes = fresh_line(size.columns);
     bytes.append(&mut first.bytes);
@@ -477,7 +407,7 @@ async fn session() -> Result<Ending, String> {
         cursor_row: first.cursor_row,
     });
 
-    let mut resizing: Option<PendingResize> = None;
+    let mut pump = Pump::after_first_frame(demo.policy);
     let mut next_tick = TokioInstant::now() + tick;
     let mut next_spin = TokioInstant::now() + Duration::from_millis(100);
     let far = || TokioInstant::now() + Duration::from_secs(86_400);
@@ -486,7 +416,7 @@ async fn session() -> Result<Ending, String> {
 
     loop {
         let streaming = demo.stream.is_some();
-        let resize_at = resizing.as_ref().map_or_else(far, |pending| pending.at);
+        let resize_due = pump.resize_due();
         tokio::select! {
             number = signals.next() => {
                 ending = Ending::Signal(number);
@@ -497,88 +427,45 @@ async fn session() -> Result<Ending, String> {
                     failure = Some("the terminal went away".to_string());
                     break;
                 }
-                in_flight = false;
-                last_written = TokioInstant::now();
+                pump.written();
             },
             input = inputs.next() => match input {
                 None => break,
-                Some(Input::Resize(new)) => {
-                    // Painting stops until the window holds still.
-                    let at = TokioInstant::now() + RESIZE_DEBOUNCE;
-                    resizing = Some(match resizing.take() {
-                        Some(pending) => PendingResize {
-                            size: new,
-                            at,
-                            narrowest: pending.narrowest.min(new.columns),
-                            settled: pending.settled,
-                        },
-                        None => PendingResize {
-                            size: new,
-                            at,
-                            narrowest: new.columns,
-                            settled: !in_flight && last_written.elapsed() >= SETTLE,
-                        },
-                    });
-                },
+                Some(Input::Resize(new)) => pump.resized(new),
                 Some(Input::Key(key)) => match handle_key(&mut demo, key) {
                     KeyOutcome::Exit => break,
-                    KeyOutcome::Redraw => redraw = true,
+                    KeyOutcome::Redraw => pump.redraw(),
                     KeyOutcome::Changed => {
                         if demo.stream == Some(0) {
                             next_tick = TokioInstant::now() + tick;
                         }
-                        dirty = true;
+                        pump.changed();
                     },
                 },
             },
             () = sleep_until(next_tick), if streaming => {
                 demo.advance();
                 next_tick += tick;
-                dirty = true;
+                pump.changed();
             },
             () = sleep_until(next_spin), if streaming => {
                 demo.spinner += 1;
                 next_spin = TokioInstant::now() + Duration::from_millis(100);
-                dirty = true;
+                pump.changed();
             },
-            () = sleep_until(resize_at), if resizing.is_some() && !in_flight => {
-                let pending = resizing.take().expect("guarded by the branch condition");
-                let action = resize_action(
-                    demo.policy,
-                    demo.engine.size(),
-                    pending.size,
-                    pending.narrowest,
-                    demo.engine.live_height(),
-                    demo.engine.info().clears_scrollback,
-                );
-                demo.engine.resize(pending.size, pending.settled);
-                redraw |= action == ResizeAction::Replay;
-                dirty = true;
+            () = sleep_until(resize_due.unwrap_or_else(far)), if resize_due.is_some() => {
+                pump.settle_resize(&mut demo.engine);
             },
         }
-        // Nothing is painted while a frame is in flight or the window is
-        // still changing size. A redraw asked for meanwhile is served after.
-        if in_flight || resizing.is_some() {
-            continue;
-        }
-        if redraw {
-            terminal.write(demo.replay());
-            in_flight = true;
-            redraw = false;
-            dirty = false;
-        } else if dirty {
-            terminal.write(demo.frame());
-            in_flight = true;
-            dirty = false;
+        match pump.next() {
+            Paint::Replay => terminal.write(demo.replay()),
+            Paint::Frame => terminal.write(demo.frame()),
+            Paint::Nothing => {}
         }
     }
 
-    // Leave nothing of the footer behind. If the window changed size and the
-    // engine has not heard yet, tell it now, so the erase starts from the
-    // cautious estimate and not from a stale one.
-    if let Some(pending) = resizing {
-        demo.engine.resize(pending.size, false);
-    }
+    // Leave nothing of the footer behind.
+    pump.leave(&mut demo.engine);
     drop(inputs);
     terminal.leave(demo.engine.erase_live());
     failure.map_or(Ok(ending), Err)

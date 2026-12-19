@@ -1,0 +1,60 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|  [header,b:Response from Build doctor (a1b2c3d4)]
+|
+|  [thinking,i:│ The user wants the failures. Let...]
+|
+|  [i:Update (summary):] Reading the log now.
+|
+|  [icon:❖][tool,b: read_file][diag:(path=...)][diag: 840ms][diag: -> error..]
+|  [error:❖][error,b: bash][diag:(comma...)][error: error][diag: 12s][diag: -> {"exi...]
+|  [diag:!][tool,b: web_se...][diag:(query="rust...)][diag: cancelled]
+|
+|  The build fails in [b:two] places:
+|
+|  [sep: • ][code:nym-core]: a missing import
+|  [sep: • ][code:nym-render]: a row wider than the
+|     terminal
+|
+|  [error:Error: upstream provider returned 529]
+|  [error:(overloaded)]
+|  [diag:Tools reloaded: web_search, read_file]
+== width 80 ==
+|  [header,b:Response from Build doctor (a1b2c3d4)]
+|
+|  [thinking,i:│ The user wants the failures. Let me read the build log first, then group...]
+|
+|  [i:Update (summary):] Reading the log now.
+|
+|  [icon:❖][tool,b: read_file][diag:(path=logs/buil...)][diag: 840ms][diag: -> error[E0425]: c...][artifact: [artifact: summa...]
+|  [error:❖][error,b: bash][diag:(command="cargo test --wor...)][error: error][diag: 12s][diag: -> {"exit_code": 101, "stder...]
+|  [diag:!][tool,b: web_search][diag:(query="rust 1.100 release notes")][diag: cancelled]
+|
+|  The build fails in [b:two] places:
+|
+|  [sep: • ][code:nym-core]: a missing import
+|  [sep: • ][code:nym-render]: a row wider than the terminal
+|
+|  [error:Error: upstream provider returned 529 (overloaded)]
+|  [diag:Tools reloaded: web_search, read_file]
+== width 120 ==
+|  [header,b:Response from Build doctor (a1b2c3d4)]
+|
+|  [thinking,i:│ The user wants the failures. Let me read the build log first, then group the errors by crate....]
+|
+|  [i:Update (summary):] Reading the log now.
+|
+|  [icon:❖][tool,b: read_file][diag:(path=logs/build.log, limit=200)][diag: 840ms][diag: -> error[E0425]: cannot find value `width`...][artifact: [artifact: summary.md]]
+|  [error:❖][error,b: bash][diag:(command="cargo test --workspace", env={"CI": tr...)][error: error][diag: 12s][diag: -> {"exit_code": 101, "stderr": "2 tests failed"}]
+|  [diag:!][tool,b: web_search][diag:(query="rust 1.100 release notes")][diag: cancelled]
+|
+|  The build fails in [b:two] places:
+|
+|  [sep: • ][code:nym-core]: a missing import
+|  [sep: • ][code:nym-render]: a row wider than the terminal
+|
+|  [error:Error: upstream provider returned 529 (overloaded)]
+|  [diag:Tools reloaded: web_search, read_file]

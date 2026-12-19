@@ -1,0 +1,16 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:In one single step, make two bash tool calls in parallel: one runs exactly]
+|  [user:`echo alpha` and the other runs exactly `echo beta`. After both finish, reply]
+|  [user:with exactly this sentence and nothing else: Both commands ran.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [icon:❖][tool,b: bash_execute][diag:(command="echo alpha")][diag: 111ms][diag: -> alpha]
+|  [icon:❖][tool,b: bash_execute][diag:(command="echo beta")][diag: 94ms][diag: -> beta]
+|
+|  Both commands ran.
+|
+|[diag:❋ 2.8s · 62 t/s]

@@ -1,0 +1,1234 @@
+//! Where the client connects and as whom: flags, the environment, the
+//! install's env files, and the saved profile in `cli.json`.
+//!
+//! Everything here is a pure function of an [`Ambient`] (environment
+//! variables and the home directory) and of files read from paths that the
+//! caller passes in, so tests never touch the real home directory.
+//!
+//! The Python client shares `cli.json` with this one. Three rules follow
+//! from how it treats the file and are kept here: the `version` field is
+//! never changed, keys this client does not know are kept, and every write
+//! reads the file again first.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value};
+
+/// Token variables, in the order they are tried.
+pub const TOKEN_VARS: [&str; 3] = [
+    "NYMERIA_CLI_API_KEY",
+    "NYMERIA_SERVICE_TOKEN",
+    "NYMERIA_API_KEY",
+];
+const URL_VAR: &str = "NYMERIA_API_URL";
+const PORT_VAR: &str = "API_PORT";
+
+/// The only keys read from an install's env files. Nothing else in those
+/// files is looked at, and nothing is put into the process environment.
+const CONNECTION_KEYS: [&str; 5] = [
+    URL_VAR,
+    PORT_VAR,
+    TOKEN_VARS[0],
+    TOKEN_VARS[1],
+    TOKEN_VARS[2],
+];
+
+/// Env files of an install root, in load order: a later file wins.
+pub const ENV_FILENAMES: [&str; 3] = [".env", "config.env", ".env.docker"];
+
+const DEFAULT_PORT: &str = "8000";
+const CONFIG_VERSION: u64 = 1;
+const DEFAULT_PROFILE: &str = "default";
+const DEFAULT_USER: &str = "default";
+
+/// The process surroundings the resolution depends on.
+#[derive(Clone, Debug, Default)]
+pub struct Ambient {
+    pub env: BTreeMap<String, String>,
+    pub home: Option<PathBuf>,
+}
+
+impl Ambient {
+    /// The real environment. Variables that are not valid Unicode are
+    /// skipped: none of the ones read here can usefully hold such a value.
+    pub fn from_process() -> Self {
+        Self {
+            env: std::env::vars_os()
+                .filter_map(|(key, value)| {
+                    Some((key.into_string().ok()?, value.into_string().ok()?))
+                })
+                .collect(),
+            home: std::env::home_dir(),
+        }
+    }
+
+    /// A variable's value, trimmed; blank counts as unset.
+    pub fn var(&self, name: &str) -> Option<&str> {
+        non_blank(self.env.get(name)?)
+    }
+}
+
+fn non_blank(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+/// What the command line supplied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    pub api_url: Option<String>,
+    pub api_key: Option<String>,
+    pub user_id: Option<String>,
+    pub root: Option<PathBuf>,
+}
+
+/// Where a resolved value came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Flag(&'static str),
+    Env(&'static str),
+    EnvFile { var: &'static str, path: PathBuf },
+    Saved,
+    Default,
+}
+
+impl Source {
+    /// A flag or the environment (shell or env file) chose this value, as
+    /// opposed to a saved login or the built-in default.
+    pub fn is_explicit(&self) -> bool {
+        matches!(self, Self::Flag(_) | Self::Env(_) | Self::EnvFile { .. })
+    }
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flag(flag) => write!(f, "{flag}"),
+            Self::Env(var) => write!(f, "{var} from the environment"),
+            Self::EnvFile { var, path } => write!(f, "{var} in {}", path.display()),
+            Self::Saved => f.write_str("the saved login"),
+            Self::Default => f.write_str("the default"),
+        }
+    }
+}
+
+/// A value and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sourced<T> {
+    pub value: T,
+    pub source: Source,
+}
+
+impl<T> Sourced<T> {
+    pub const fn new(value: T, source: Source) -> Self {
+        Self { value, source }
+    }
+}
+
+/// The resolved connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    /// Base URL without a trailing slash.
+    pub api_url: Sourced<String>,
+    pub token: Option<Sourced<String>>,
+    pub user_id: Sourced<String>,
+}
+
+impl Connection {
+    /// A flag or the environment supplied the URL or the token. Such a
+    /// launch is taken at its word: no silent reconnect of a saved login
+    /// and no local sign-in in its place.
+    pub fn explicit(&self) -> bool {
+        self.api_url.source.is_explicit()
+            || self
+                .token
+                .as_ref()
+                .is_some_and(|token| token.source.is_explicit())
+    }
+}
+
+/// The install root: `--root`, else `NYMERIA_PROJECT_ROOT`, else
+/// `~/.nymeria`, where a default install keeps its `config.env`. `None`
+/// when none of them is known (no home directory).
+pub fn install_root(flags: &Flags, ambient: &Ambient) -> Option<PathBuf> {
+    if let Some(root) = &flags.root {
+        return Some(root.clone());
+    }
+    if let Some(root) = ambient.var("NYMERIA_PROJECT_ROOT") {
+        return Some(expand_tilde(root, ambient));
+    }
+    Some(ambient.home.as_ref()?.join(".nymeria"))
+}
+
+/// The path of `cli.json`: `NYMERIA_CLI_CONFIG`, else `~/.nymeria/cli.json`.
+pub fn cli_config_path(ambient: &Ambient) -> Option<PathBuf> {
+    if let Some(path) = ambient.var("NYMERIA_CLI_CONFIG") {
+        return Some(expand_tilde(path, ambient));
+    }
+    Some(ambient.home.as_ref()?.join(".nymeria").join("cli.json"))
+}
+
+fn expand_tilde(path: &str, ambient: &Ambient) -> PathBuf {
+    match (path.strip_prefix('~'), &ambient.home) {
+        (Some(""), Some(home)) => home.clone(),
+        (Some(rest), Some(home)) if rest.starts_with(['/', '\\']) => home.join(&rest[1..]),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// Connection keys found in an install's env files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvFiles {
+    values: BTreeMap<&'static str, (String, PathBuf)>,
+}
+
+impl EnvFiles {
+    /// Reads the connection keys from the root's env files. A missing or
+    /// unreadable file is skipped. A later file wins; a blank value never
+    /// replaces a set one.
+    pub fn read(root: &Path) -> Self {
+        let mut found = Self::default();
+        for name in ENV_FILENAMES {
+            let path = root.join(name);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            found.absorb(&text, &path);
+        }
+        found
+    }
+
+    fn absorb(&mut self, text: &str, path: &Path) {
+        for (key, value) in parse_dotenv(text) {
+            let Some(known) = CONNECTION_KEYS.iter().find(|known| **known == key) else {
+                continue;
+            };
+            if let Some(value) = non_blank(&value) {
+                self.values
+                    .insert(known, (value.to_owned(), path.to_path_buf()));
+            }
+        }
+    }
+
+    fn get(&self, var: &'static str) -> Option<Sourced<String>> {
+        let (value, path) = self.values.get(var)?;
+        Some(Sourced::new(
+            value.clone(),
+            Source::EnvFile {
+                var,
+                path: path.clone(),
+            },
+        ))
+    }
+}
+
+/// Parses dotenv text into its assignments, in order. Supported: comments,
+/// an `export ` prefix, single-quoted values (literal), double-quoted
+/// values (with `\n`, `\t`, `\r`, `\"`, `\\` escapes), and bare values (cut
+/// at a ` #` comment, trimmed). A quoted value ends at its closing quote on
+/// the same line. No `${VAR}` expansion: a connection key never needs it,
+/// and expanding would mean reading the rest of the file as trusted input.
+pub fn parse_dotenv(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            continue;
+        }
+        out.push((key.to_owned(), dotenv_value(rest.trim_start())));
+    }
+    out
+}
+
+fn dotenv_value(rest: &str) -> String {
+    if let Some(body) = rest.strip_prefix('\'') {
+        return body.split('\'').next().unwrap_or_default().to_owned();
+    }
+    if let Some(body) = rest.strip_prefix('"') {
+        let mut value = String::new();
+        let mut chars = body.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some('n') => value.push('\n'),
+                    Some('t') => value.push('\t'),
+                    Some('r') => value.push('\r'),
+                    Some(other) => value.push(other),
+                    None => value.push('\\'),
+                },
+                other => value.push(other),
+            }
+        }
+        return value;
+    }
+    let bare = match rest.find(" #") {
+        Some(at) => &rest[..at],
+        None => rest,
+    };
+    bare.trim().to_owned()
+}
+
+/// One saved connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub api_url: String,
+    pub api_key: String,
+    pub user_id: String,
+}
+
+/// What this client reads from `cli.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CliConfig {
+    pub active_profile: Option<String>,
+    pub profiles: BTreeMap<String, Profile>,
+    /// `false` after a logout: do not sign in locally on launch.
+    pub local_auto_login: bool,
+}
+
+impl CliConfig {
+    /// The active profile, when the file names one that exists.
+    pub fn active(&self) -> Option<&Profile> {
+        self.profiles.get(self.active_profile.as_deref()?)
+    }
+
+    /// Loads the file. Unreadable, not JSON, not an object, or a version
+    /// this client does not know: an empty config, exactly as the Python
+    /// client reads it. The file is never modified by a load.
+    pub fn load(path: &Path) -> Self {
+        let empty = Self {
+            local_auto_login: true,
+            ..Self::default()
+        };
+        match read_document(path) {
+            Ok(Some(document)) => Self::from_document(&document),
+            Ok(None) | Err(_) => empty,
+        }
+    }
+
+    fn from_document(document: &Map<String, Value>) -> Self {
+        let mut profiles = BTreeMap::new();
+        if let Some(Value::Object(raw)) = document.get("profiles") {
+            for (name, item) in raw {
+                let Some(api_url) = clean(item.get("api_url")) else {
+                    continue;
+                };
+                profiles.insert(
+                    name.clone(),
+                    Profile {
+                        api_url: api_url.trim_end_matches('/').to_owned(),
+                        api_key: clean(item.get("api_key")).unwrap_or_default().to_owned(),
+                        user_id: clean(item.get("user_id"))
+                            .unwrap_or(DEFAULT_USER)
+                            .to_owned(),
+                    },
+                );
+            }
+        }
+        let active_profile = clean(document.get("active_profile"))
+            .filter(|name| profiles.contains_key(*name))
+            .map(str::to_owned);
+        Self {
+            active_profile,
+            profiles,
+            local_auto_login: document.get("local_auto_login") != Some(&Value::Bool(false)),
+        }
+    }
+}
+
+fn clean(value: Option<&Value>) -> Option<&str> {
+    non_blank(value?.as_str()?)
+}
+
+/// Why `cli.json` could not be written.
+#[derive(Debug)]
+pub enum SaveError {
+    /// The file exists but is not a version 1 config. It is left alone:
+    /// overwriting it could destroy another client's logins.
+    UnknownFormat(PathBuf),
+    Io(PathBuf, io::Error),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownFormat(path) => write!(
+                f,
+                "{} is not in a format this client knows, so it was left unchanged",
+                path.display()
+            ),
+            Self::Io(path, error) => write!(f, "could not write {}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// The file as a JSON object: `Ok(None)` when it does not exist, an error
+/// when it exists but is not a version 1 config.
+fn read_document(path: &Path) -> Result<Option<Map<String, Value>>, SaveError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(SaveError::Io(path.to_path_buf(), error)),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(document))
+            if document.get("version").and_then(Value::as_u64) == Some(CONFIG_VERSION) =>
+        {
+            Ok(Some(document))
+        }
+        _ => Err(SaveError::UnknownFormat(path.to_path_buf())),
+    }
+}
+
+/// Saves `profile` as the active login and turns local sign-in back on.
+///
+/// The file is read again first, so a login the other client saved in the
+/// meantime survives, as does every key this client does not know (inside
+/// the profile too). The write is atomic and the file is owner-only from
+/// the moment it exists.
+pub fn save_active_profile(path: &Path, profile: &Profile) -> Result<(), SaveError> {
+    save_active_profile_at(path, profile, SystemTime::now())
+}
+
+fn save_active_profile_at(
+    path: &Path,
+    profile: &Profile,
+    now: SystemTime,
+) -> Result<(), SaveError> {
+    let mut document = read_document(path)?.unwrap_or_default();
+    document
+        .entry("version")
+        .or_insert_with(|| Value::from(CONFIG_VERSION));
+    let stamp = Value::from(iso_utc_seconds(now));
+
+    let profiles = document
+        .entry("profiles")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !profiles.is_object() {
+        *profiles = Value::Object(Map::new());
+    }
+    let Some(profiles) = profiles.as_object_mut() else {
+        unreachable!("set to an object just above");
+    };
+    let entry = profiles
+        .entry(DEFAULT_PROFILE)
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(Map::new());
+    }
+    let Some(entry) = entry.as_object_mut() else {
+        unreachable!("set to an object just above");
+    };
+    entry.insert(
+        "api_url".into(),
+        Value::from(profile.api_url.trim().trim_end_matches('/')),
+    );
+    entry.insert("api_key".into(), Value::from(profile.api_key.trim()));
+    entry.insert(
+        "user_id".into(),
+        Value::from(non_blank(&profile.user_id).unwrap_or(DEFAULT_USER)),
+    );
+    if clean(entry.get("created_at")).is_none() {
+        entry.insert("created_at".into(), stamp.clone());
+    }
+    entry.insert("updated_at".into(), stamp);
+
+    document.insert("active_profile".into(), Value::from(DEFAULT_PROFILE));
+    // Present only as `false`, after a logout. A fresh login clears it.
+    document.remove("local_auto_login");
+
+    let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
+        .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
+    text.push('\n');
+    write_private(path, text.as_bytes()).map_err(|error| SaveError::Io(path.to_path_buf(), error))
+}
+
+/// The value with every object's keys in sorted order, which is how the
+/// Python client writes the file. Stated here, not left to the JSON
+/// library: its map keeps insertion order when another crate turns that
+/// feature on.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
+/// Writes `bytes` to `path` through a temporary file in the same
+/// directory, then renames it into place. The temporary file is created
+/// owner-only, so the token is never readable by others, not even briefly.
+/// A directory this call creates is owner-only too; an existing one keeps
+/// its permissions.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !parent.exists() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent)?;
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(name);
+    temp_name.push(format!(".{}.tmp", std::process::id()));
+    let temp = parent.join(temp_name);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // A crashed earlier run of this same process id may have left one.
+    let _ = std::fs::remove_file(&temp);
+    let result = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// `2026-12-19T07:20:00+00:00`, the form the Python client writes.
+fn iso_utc_seconds(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// Resolves the connection. First non-blank wins, per value:
+///
+/// - URL: `--api-url`, `NYMERIA_API_URL`, the saved login, then
+///   `http://localhost:<API_PORT>` (8000 when `API_PORT` is not a number).
+/// - Token: `--api-key`, the first set of [`TOKEN_VARS`], the saved login.
+/// - User: `--user-id`, the saved login, `default`.
+///
+/// A variable set in the shell wins over the same variable in an install
+/// env file (deviation D44: the Python client lets the file win).
+pub fn resolve(
+    flags: &Flags,
+    ambient: &Ambient,
+    env_files: &EnvFiles,
+    saved: Option<&Profile>,
+) -> Connection {
+    let from_env = |var: &'static str| {
+        ambient
+            .var(var)
+            .map(|value| Sourced::new(value.to_owned(), Source::Env(var)))
+            .or_else(|| env_files.get(var))
+    };
+    let flag = |value: &Option<String>, name: &'static str| {
+        non_blank(value.as_deref()?).map(|value| Sourced::new(value.to_owned(), Source::Flag(name)))
+    };
+
+    let mut api_url = flag(&flags.api_url, "--api-url")
+        .or_else(|| from_env(URL_VAR))
+        .or_else(|| saved.map(|profile| Sourced::new(profile.api_url.clone(), Source::Saved)))
+        .unwrap_or_else(|| {
+            let port = from_env(PORT_VAR)
+                .map(|port| port.value)
+                .filter(|port| port.bytes().all(|b| b.is_ascii_digit()))
+                .unwrap_or_else(|| DEFAULT_PORT.to_owned());
+            Sourced::new(format!("http://localhost:{port}"), Source::Default)
+        });
+    api_url.value = api_url.value.trim_end_matches('/').to_owned();
+
+    let token = flag(&flags.api_key, "--api-key")
+        .or_else(|| TOKEN_VARS.into_iter().find_map(from_env))
+        .or_else(|| {
+            let key = non_blank(&saved?.api_key)?;
+            Some(Sourced::new(key.to_owned(), Source::Saved))
+        });
+
+    let user_id = flag(&flags.user_id, "--user-id")
+        .or_else(|| saved.map(|profile| Sourced::new(profile.user_id.clone(), Source::Saved)))
+        .unwrap_or_else(|| Sourced::new(DEFAULT_USER.to_owned(), Source::Default));
+
+    Connection {
+        api_url,
+        token,
+        user_id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A fresh directory under the system temp dir, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "nym-config-{label}-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ambient(pairs: &[(&str, &str)]) -> Ambient {
+        Ambient {
+            env: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            home: Some(PathBuf::from("/home/someone")),
+        }
+    }
+
+    fn saved() -> Profile {
+        Profile {
+            api_url: "https://saved.example".into(),
+            api_key: "nym_saved".into(),
+            user_id: "sam".into(),
+        }
+    }
+
+    fn files(dir: &TempDir, name: &str, text: &str) -> EnvFiles {
+        std::fs::write(dir.path().join(name), text).expect("write env file");
+        EnvFiles::read(dir.path())
+    }
+
+    // K1: precedence, one rung at a time, each value naming its source.
+
+    #[test]
+    fn nothing_set_gives_the_local_default_and_no_token() {
+        let got = resolve(&Flags::default(), &ambient(&[]), &EnvFiles::default(), None);
+        assert_eq!(got.api_url.value, "http://localhost:8000");
+        assert_eq!(got.api_url.source, Source::Default);
+        assert_eq!(got.token, None);
+        assert_eq!(got.user_id.value, "default");
+        assert!(!got.explicit());
+    }
+
+    #[test]
+    fn the_default_url_uses_the_installs_port() {
+        let dir = TempDir::new("port");
+        let env_files = files(&dir, "config.env", "API_PORT=8010\n");
+        let got = resolve(&Flags::default(), &ambient(&[]), &env_files, None);
+        assert_eq!(got.api_url.value, "http://localhost:8010");
+        assert_eq!(got.api_url.source, Source::Default);
+        assert!(!got.explicit(), "a port is not an explicit URL");
+    }
+
+    #[test]
+    fn a_port_that_is_not_a_number_is_ignored() {
+        let got = resolve(
+            &Flags::default(),
+            &ambient(&[("API_PORT", "80a0")]),
+            &EnvFiles::default(),
+            None,
+        );
+        assert_eq!(got.api_url.value, "http://localhost:8000");
+    }
+
+    #[test]
+    fn a_saved_login_beats_the_default_and_is_not_explicit() {
+        let dir = TempDir::new("saved");
+        let env_files = files(&dir, "config.env", "API_PORT=8010\n");
+        let profile = saved();
+        let got = resolve(&Flags::default(), &ambient(&[]), &env_files, Some(&profile));
+        assert_eq!(
+            got.api_url,
+            Sourced::new("https://saved.example".into(), Source::Saved)
+        );
+        assert_eq!(
+            got.token,
+            Some(Sourced::new("nym_saved".into(), Source::Saved))
+        );
+        assert_eq!(got.user_id, Sourced::new("sam".into(), Source::Saved));
+        assert!(!got.explicit());
+    }
+
+    #[test]
+    fn an_env_file_beats_the_saved_login_and_names_its_file() {
+        let dir = TempDir::new("envfile");
+        let env_files = files(
+            &dir,
+            ".env.docker",
+            "NYMERIA_API_URL=http://stack:8000/\nNYMERIA_SERVICE_TOKEN=nym_service\n",
+        );
+        let profile = saved();
+        let got = resolve(&Flags::default(), &ambient(&[]), &env_files, Some(&profile));
+        assert_eq!(got.api_url.value, "http://stack:8000");
+        let path = dir.path().join(".env.docker");
+        assert_eq!(
+            got.api_url.source,
+            Source::EnvFile {
+                var: "NYMERIA_API_URL",
+                path: path.clone()
+            }
+        );
+        let token = got.token.clone().expect("token");
+        assert_eq!(token.value, "nym_service");
+        assert_eq!(
+            token.source.to_string(),
+            format!("NYMERIA_SERVICE_TOKEN in {}", path.display())
+        );
+        assert!(got.explicit());
+        assert_eq!(got.user_id.value, "sam", "the saved user still applies");
+    }
+
+    #[test]
+    fn the_shell_beats_an_env_file() {
+        let dir = TempDir::new("shell");
+        let env_files = files(
+            &dir,
+            "config.env",
+            "NYMERIA_API_URL=http://file:1\nNYMERIA_API_KEY=nym_file\n",
+        );
+        let got = resolve(
+            &Flags::default(),
+            &ambient(&[
+                ("NYMERIA_API_URL", "http://shell:2"),
+                ("NYMERIA_API_KEY", "nym_shell"),
+            ]),
+            &env_files,
+            None,
+        );
+        assert_eq!(
+            got.api_url,
+            Sourced::new("http://shell:2".into(), Source::Env("NYMERIA_API_URL"))
+        );
+        assert_eq!(
+            got.token,
+            Some(Sourced::new(
+                "nym_shell".into(),
+                Source::Env("NYMERIA_API_KEY")
+            ))
+        );
+    }
+
+    #[test]
+    fn token_variables_are_tried_in_order_across_shell_and_files() {
+        let dir = TempDir::new("order");
+        // The file holds the first-priority variable, the shell the last.
+        let env_files = files(&dir, ".env", "NYMERIA_CLI_API_KEY=nym_cli\n");
+        let got = resolve(
+            &Flags::default(),
+            &ambient(&[
+                ("NYMERIA_API_KEY", "nym_api"),
+                ("NYMERIA_SERVICE_TOKEN", "nym_service"),
+            ]),
+            &env_files,
+            None,
+        );
+        assert_eq!(got.token.expect("token").value, "nym_cli");
+
+        let got = resolve(
+            &Flags::default(),
+            &ambient(&[
+                ("NYMERIA_API_KEY", "nym_api"),
+                ("NYMERIA_SERVICE_TOKEN", "nym_service"),
+            ]),
+            &EnvFiles::default(),
+            None,
+        );
+        assert_eq!(got.token.expect("token").value, "nym_service");
+    }
+
+    #[test]
+    fn flags_beat_everything() {
+        let flags = Flags {
+            api_url: Some(" https://flag.example/// ".into()),
+            api_key: Some("nym_flag".into()),
+            user_id: Some("default".into()),
+            root: None,
+        };
+        let profile = saved();
+        let got = resolve(
+            &flags,
+            &ambient(&[
+                ("NYMERIA_API_URL", "http://shell:2"),
+                ("NYMERIA_CLI_API_KEY", "nym_shell"),
+            ]),
+            &EnvFiles::default(),
+            Some(&profile),
+        );
+        assert_eq!(
+            got.api_url,
+            Sourced::new("https://flag.example".into(), Source::Flag("--api-url"))
+        );
+        assert_eq!(got.token.expect("token").source, Source::Flag("--api-key"));
+        assert_eq!(
+            got.user_id,
+            Sourced::new("default".into(), Source::Flag("--user-id")),
+            "an explicit default user is still the user's choice"
+        );
+    }
+
+    #[test]
+    fn blank_values_count_as_unset() {
+        let flags = Flags {
+            api_url: Some("  ".into()),
+            api_key: Some(String::new()),
+            ..Flags::default()
+        };
+        let profile = Profile {
+            api_key: "  ".into(),
+            ..saved()
+        };
+        let got = resolve(
+            &flags,
+            &ambient(&[("NYMERIA_API_URL", " "), ("NYMERIA_CLI_API_KEY", "")]),
+            &EnvFiles::default(),
+            Some(&profile),
+        );
+        assert_eq!(got.api_url.source, Source::Saved);
+        assert_eq!(got.token, None, "a saved login without a token gives none");
+    }
+
+    // K3: env files.
+
+    #[test]
+    fn only_connection_keys_are_taken_from_env_files() {
+        let dir = TempDir::new("keys");
+        let env_files = files(
+            &dir,
+            "config.env",
+            "OPENAI_API_KEY=sk-secret\nPOSTGRES_PASSWORD=hunter2\nAPI_PORT=8010\n",
+        );
+        let kept: Vec<_> = env_files.values.keys().copied().collect();
+        assert_eq!(kept, ["API_PORT"]);
+        assert!(!format!("{env_files:?}").contains("sk-secret"));
+        assert!(!format!("{env_files:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_later_env_file_wins_and_a_blank_never_replaces_a_value() {
+        let dir = TempDir::new("later");
+        std::fs::write(
+            dir.path().join(".env"),
+            "API_PORT=1111\nNYMERIA_API_KEY=nym_a\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("config.env"),
+            "API_PORT=2222\nNYMERIA_API_KEY=\n",
+        )
+        .unwrap();
+        let env_files = EnvFiles::read(dir.path());
+        assert_eq!(env_files.get("API_PORT").unwrap().value, "2222");
+        assert_eq!(env_files.get("NYMERIA_API_KEY").unwrap().value, "nym_a");
+    }
+
+    #[test]
+    fn a_root_without_env_files_reads_nothing() {
+        let dir = TempDir::new("empty");
+        assert_eq!(EnvFiles::read(dir.path()), EnvFiles::default());
+        assert_eq!(
+            EnvFiles::read(&dir.path().join("missing")),
+            EnvFiles::default()
+        );
+    }
+
+    #[test]
+    fn dotenv_grammar() {
+        let text = concat!(
+            "# a comment\n",
+            "\n",
+            "PLAIN=value\n",
+            "  SPACED = padded value  \n",
+            "export EXPORTED=yes\n",
+            "COMMENTED=keep # drop\n",
+            "HASH=a#b\n",
+            "SINGLE='lit # $X \\n'\n",
+            "DOUBLE=\"a \\\"b\\\" \\n c\" # tail\n",
+            "EMPTY=\n",
+            "no equals sign\n",
+            "=novalue\n",
+            "BAD KEY=x\n",
+            "URL=http://host:1/path?a=b\n",
+        );
+        let got = parse_dotenv(text);
+        let want = [
+            ("PLAIN", "value"),
+            ("SPACED", "padded value"),
+            ("EXPORTED", "yes"),
+            ("COMMENTED", "keep"),
+            ("HASH", "a#b"),
+            ("SINGLE", "lit # $X \\n"),
+            ("DOUBLE", "a \"b\" \n c"),
+            ("EMPTY", ""),
+            ("URL", "http://host:1/path?a=b"),
+        ];
+        let got: Vec<(&str, &str)> = got.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn crlf_env_files_parse_the_same() {
+        assert_eq!(
+            parse_dotenv("API_PORT=8010\r\nNYMERIA_API_KEY=\"k\"\r\n"),
+            [
+                ("API_PORT".to_owned(), "8010".to_owned()),
+                ("NYMERIA_API_KEY".to_owned(), "k".to_owned())
+            ]
+        );
+    }
+
+    // Roots and paths.
+
+    #[test]
+    fn install_root_order() {
+        let flags = Flags {
+            root: Some("/flag/root".into()),
+            ..Flags::default()
+        };
+        let env = ambient(&[("NYMERIA_PROJECT_ROOT", "~/install")]);
+        assert_eq!(install_root(&flags, &env), Some("/flag/root".into()));
+        assert_eq!(
+            install_root(&Flags::default(), &env),
+            Some("/home/someone/install".into())
+        );
+        assert_eq!(
+            install_root(&Flags::default(), &ambient(&[])),
+            Some("/home/someone/.nymeria".into())
+        );
+        let homeless = Ambient::default();
+        assert_eq!(install_root(&Flags::default(), &homeless), None);
+    }
+
+    #[test]
+    fn cli_config_path_order() {
+        assert_eq!(
+            cli_config_path(&ambient(&[("NYMERIA_CLI_CONFIG", "~/x/cli.json")])),
+            Some("/home/someone/x/cli.json".into())
+        );
+        assert_eq!(
+            cli_config_path(&ambient(&[("NYMERIA_CLI_CONFIG", "/abs/cli.json")])),
+            Some("/abs/cli.json".into())
+        );
+        assert_eq!(
+            cli_config_path(&ambient(&[])),
+            Some("/home/someone/.nymeria/cli.json".into())
+        );
+        assert_eq!(
+            cli_config_path(&ambient(&[("NYMERIA_CLI_CONFIG", "~other/cli.json")])),
+            Some("~other/cli.json".into()),
+            "another user's home is not expanded"
+        );
+        assert_eq!(cli_config_path(&Ambient::default()), None);
+    }
+
+    // K2: cli.json.
+
+    const PYTHON_WRITTEN: &str = r##"{
+  "active_profile": "default",
+  "profiles": {
+    "default": {
+      "api_key": "nym_old",
+      "api_url": "http://localhost:8010/",
+      "created_at": "2026-07-24T01:02:03+00:00",
+      "updated_at": "2026-07-24T01:02:03+00:00",
+      "user_id": "default",
+      "written_by_a_newer_client": {"keep": true}
+    },
+    "work": {
+      "api_key": "",
+      "api_url": "https://work.example",
+      "future_field": [1, 2]
+    },
+    "broken": {"api_key": "nym_x"}
+  },
+  "status_bar": {"top": ["model", "context"]},
+  "theme": {"accent": "#88c0d0"},
+  "version": 1
+}
+"##;
+
+    #[test]
+    fn load_reads_what_the_python_client_wrote() {
+        let dir = TempDir::new("load");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_WRITTEN).unwrap();
+        let config = CliConfig::load(&path);
+        assert_eq!(config.active_profile.as_deref(), Some("default"));
+        assert_eq!(
+            config.active(),
+            Some(&Profile {
+                api_url: "http://localhost:8010".into(),
+                api_key: "nym_old".into(),
+                user_id: "default".into(),
+            })
+        );
+        assert_eq!(config.profiles["work"].user_id, "default");
+        assert!(
+            !config.profiles.contains_key("broken"),
+            "no URL, no profile"
+        );
+        assert!(config.local_auto_login);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            PYTHON_WRITTEN,
+            "a load never writes"
+        );
+    }
+
+    #[test]
+    fn load_recovers_to_empty() {
+        let dir = TempDir::new("recover");
+        let path = dir.path().join("cli.json");
+        for text in [
+            "not json",
+            "[1]",
+            r#"{"version": 2, "active_profile": "default", "profiles": {"default": {"api_url": "http://x"}}}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let config = CliConfig::load(&path);
+            assert_eq!(config.active(), None, "{text}");
+            assert!(config.profiles.is_empty(), "{text}");
+            assert!(config.local_auto_login, "{text}");
+        }
+        assert_eq!(
+            CliConfig::load(&dir.path().join("missing.json")).active(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_active_profile_that_does_not_exist_is_none() {
+        let dir = TempDir::new("dangling");
+        let path = dir.path().join("cli.json");
+        std::fs::write(
+            &path,
+            r#"{"version": 1, "active_profile": "gone", "profiles": {}, "local_auto_login": false}"#,
+        )
+        .unwrap();
+        let config = CliConfig::load(&path);
+        assert_eq!(config.active_profile, None);
+        assert!(!config.local_auto_login);
+    }
+
+    fn new_profile() -> Profile {
+        Profile {
+            api_url: " http://localhost:8010/ ".into(),
+            api_key: " nym_new ".into(),
+            user_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn save_keeps_everything_it_does_not_own() {
+        let dir = TempDir::new("save");
+        let path = dir.path().join("cli.json");
+        std::fs::write(
+            &path,
+            PYTHON_WRITTEN.replace(
+                "\"version\": 1",
+                "\"local_auto_login\": false, \"version\": 1",
+            ),
+        )
+        .unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_797_664_800); // 2026-12-19T07:20:00Z
+        save_active_profile_at(&path, &new_profile(), now).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["version"], 1);
+        assert_eq!(written["theme"]["accent"], "#88c0d0");
+        assert_eq!(written["status_bar"]["top"][1], "context");
+        assert_eq!(written["profiles"]["work"]["future_field"][1], 2);
+        assert_eq!(written["profiles"]["broken"]["api_key"], "nym_x");
+        assert_eq!(written["active_profile"], "default");
+        assert!(
+            written.get("local_auto_login").is_none(),
+            "a login re-enables it"
+        );
+        let default = &written["profiles"]["default"];
+        assert_eq!(default["api_url"], "http://localhost:8010");
+        assert_eq!(default["api_key"], "nym_new");
+        assert_eq!(default["user_id"], "default");
+        assert_eq!(default["created_at"], "2026-07-24T01:02:03+00:00", "kept");
+        assert_eq!(default["written_by_a_newer_client"]["keep"], true);
+        assert_eq!(default["updated_at"], "2026-12-19T07:20:00+00:00");
+
+        // The Python client reads the result as the same login.
+        let config = CliConfig::load(&path);
+        assert_eq!(config.active().unwrap().api_key, "nym_new");
+        assert!(config.local_auto_login);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with("}\n"));
+        assert!(
+            text.starts_with("{\n  \"active_profile\""),
+            "sorted keys, two-space indent"
+        );
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle} missing"))
+        };
+        assert!(at("\"profiles\"") < at("\"status_bar\""));
+        assert!(at("\"theme\"") < at("\"version\""));
+        assert!(
+            at("\"api_key\": \"nym_new\"") < at("\"api_url\": \"http://localhost:8010\""),
+            "keys inside a profile are sorted too"
+        );
+    }
+
+    #[test]
+    fn save_creates_a_private_file_and_directory() {
+        let dir = TempDir::new("create");
+        let path = dir.path().join("nested").join("cli.json");
+        save_active_profile(&path, &new_profile()).unwrap();
+        let config = CliConfig::load(&path);
+        assert_eq!(config.active().unwrap().api_url, "http://localhost:8010");
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["version"], 1);
+        assert_eq!(
+            written["profiles"]["default"]["created_at"],
+            written["profiles"]["default"]["updated_at"]
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+        }
+        // A fresh file is written with sorted keys, whatever order the
+        // writer filled them in.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let keys: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix('"')?.split('"').next())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "active_profile",
+                "profiles",
+                "default",
+                "api_key",
+                "api_url",
+                "created_at",
+                "updated_at",
+                "user_id",
+                "version"
+            ]
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, ["cli.json"], "no temporary file is left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_replaces_a_wider_file_with_a_private_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("mode");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_WRITTEN).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_active_profile(&path, &new_profile()).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn save_refuses_a_file_it_does_not_understand() {
+        let dir = TempDir::new("refuse");
+        let path = dir.path().join("cli.json");
+        for text in ["not json", r#"{"version": 2, "profiles": {"x": 1}}"#, "[]"] {
+            std::fs::write(&path, text).unwrap();
+            let error = save_active_profile(&path, &new_profile()).unwrap_err();
+            assert!(matches!(error, SaveError::UnknownFormat(_)), "{text}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                text,
+                "left unchanged"
+            );
+            assert!(!error.to_string().contains("nym_new"));
+        }
+    }
+
+    #[test]
+    fn iso_timestamps() {
+        let at = |seconds| iso_utc_seconds(UNIX_EPOCH + Duration::from_secs(seconds));
+        assert_eq!(at(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(at(951_782_399), "2000-02-28T23:59:59+00:00");
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00+00:00");
+        assert_eq!(at(951_868_800), "2000-03-01T00:00:00+00:00");
+        assert_eq!(at(1_797_664_800), "2026-12-19T07:20:00+00:00");
+        assert_eq!(at(4_102_444_799), "2099-12-31T23:59:59+00:00");
+    }
+}

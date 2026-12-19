@@ -1,0 +1,21 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Count from one to three hundred in words, one number per line, with no other]
+|  [user:text. Do not use any tools.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [thinking,i:│ I'm listing the numbers from one to nineteen in words, one per line, and...]
+|
+|  one two three four five six seven eight nine ten eleven twelve thirteen
+|  fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one
+|  twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven
+|  twenty-eight twenty-nine thirty thirty-one thirty-two thirty-three thirty-four
+|  thirty-five thirty-six thirty-seven thirty-eight thirty-nine forty forty-one
+|  forty-two forty-three forty-four forty-five forty-six forty-
+|
+|[artifact,b:❖ Stopped.]
+|
+|[diag:❋ stopped after 3.9s]

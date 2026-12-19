@@ -1,0 +1,52 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|  [thinking,i:| ][thinking,b,i:Plan]
+|
+|  [thinking,i:| ][thinking,i:First ][thinking,b,i:read][thinking,i: the log, then:]
+|
+|  [thinking,i:| ][thinking,i: 1. ][thinking,i:find the failing test]
+|  [thinking,i:| ][thinking,i: 2. ][thinking,i:fix it]
+|
+|  [thinking,i:| ][thinking,i:code]
+|  [thinking,i:| ][thinking,i:cargo test -p nym-render]
+|
+|  Done: both tests pass now.
+|
+|  [thinking,i:| ...]
+|
+|  Nothing to think about.
+== width 80 ==
+|  [thinking,i:| ][thinking,b,i:Plan]
+|
+|  [thinking,i:| ][thinking,i:First ][thinking,b,i:read][thinking,i: the log, then:]
+|
+|  [thinking,i:| ][thinking,i: 1. ][thinking,i:find the failing test]
+|  [thinking,i:| ][thinking,i: 2. ][thinking,i:fix it]
+|
+|  [thinking,i:| ][thinking,i:code]
+|  [thinking,i:| ][thinking,i:cargo test -p nym-render]
+|
+|  Done: both tests pass now.
+|
+|  [thinking,i:| ...]
+|
+|  Nothing to think about.
+== width 120 ==
+|  [thinking,i:| ][thinking,b,i:Plan]
+|
+|  [thinking,i:| ][thinking,i:First ][thinking,b,i:read][thinking,i: the log, then:]
+|
+|  [thinking,i:| ][thinking,i: 1. ][thinking,i:find the failing test]
+|  [thinking,i:| ][thinking,i: 2. ][thinking,i:fix it]
+|
+|  [thinking,i:| ][thinking,i:code]
+|  [thinking,i:| ][thinking,i:cargo test -p nym-render]
+|
+|  Done: both tests pass now.
+|
+|  [thinking,i:| ...]
+|
+|  Nothing to think about.

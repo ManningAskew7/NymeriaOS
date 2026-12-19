@@ -2,6 +2,7 @@
 
 - **Area:** Status bar
 - **Status:** planned
+- **State:** The mapping is built in `nym-render` (`overview.rs`: `WelcomeInfo::from_overview`, `StatusInput::from_overview`, tests `overview_inputs.rs`); the app slice wires it, with no fallback.
 
 ## Python client
 

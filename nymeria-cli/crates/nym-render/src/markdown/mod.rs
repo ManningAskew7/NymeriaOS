@@ -56,6 +56,9 @@ pub struct MarkdownStream {
     /// What the last commit saw, to skip re-rendering when only the
     /// incomplete last line changed.
     last_commit: Option<CommitKey>,
+    /// Cleans pushed chunks as one text: an escape sequence or a CRLF cut
+    /// between two chunks is read whole.
+    sanitizer: text::Sanitizer,
 }
 
 /// A width of 0 (a terminal that was never sized) renders as 1.
@@ -190,10 +193,11 @@ impl MarkdownStream {
         Self::default()
     }
 
-    /// Appends a chunk. Control characters and bidi overrides are removed
-    /// here, so nothing downstream ever sees them.
+    /// Appends a chunk. Escape sequences, control characters and bidi
+    /// overrides are removed here, the chunks read as one text, so nothing
+    /// downstream ever sees them.
     pub fn push(&mut self, chunk: &str) {
-        let clean = text::sanitize(chunk);
+        let clean = self.sanitizer.push(chunk);
         if clean.is_empty() {
             return;
         }
@@ -201,7 +205,7 @@ impl MarkdownStream {
         match self.segments.last_mut() {
             Some(segment) if !segment.flushed => segment.source.push_str(&clean),
             _ => self.segments.push(Segment {
-                source: clean.into_owned(),
+                source: clean,
                 ..Segment::default()
             }),
         }
@@ -211,12 +215,14 @@ impl MarkdownStream {
     /// end): the incomplete last line counts as complete and nothing waits
     /// for a later line. Code that names a language still waits for the
     /// highlighter. Text pushed afterwards starts a new document, separated
-    /// by a blank row.
+    /// by a blank row, and a new text for cleaning: a sequence the flushed
+    /// text ended inside is dropped with it, never carried into the next.
     pub fn flush(&mut self) {
         if let Some(segment) = self.segments.last_mut() {
             segment.flushed = true;
         }
         self.closed = true;
+        self.sanitizer = text::Sanitizer::default();
     }
 
     /// One frame's rows: those that became final since the last frame, in

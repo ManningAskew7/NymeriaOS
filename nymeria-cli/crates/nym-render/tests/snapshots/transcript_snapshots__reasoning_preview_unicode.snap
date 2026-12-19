@@ -1,0 +1,28 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|  [thinking,i:│ ## Plan First **read** the log, t...]
+|
+|  Done: both tests pass now.
+|
+|  [thinking,i:│ ...]
+|
+|  Nothing to think about.
+== width 80 ==
+|  [thinking,i:│ ## Plan First **read** the log, then: 1. find the failing test 2. fix it...]
+|
+|  Done: both tests pass now.
+|
+|  [thinking,i:│ ...]
+|
+|  Nothing to think about.
+== width 120 ==
+|  [thinking,i:│ ## Plan First **read** the log, then: 1. find the failing test 2. fix it ``` cargo test -p nym-render ```...]
+|
+|  Done: both tests pass now.
+|
+|  [thinking,i:│ ...]
+|
+|  Nothing to think about.

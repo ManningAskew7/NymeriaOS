@@ -1,0 +1,15 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: annotate(&rows)
+---
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Reason carefully before answering: how many times does the letter r appear in]
+|  [user:the words strawberry raspberry blueberry? Reply with only the number and]
+|  [user:nothing else. Do not use any tools.]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|  [thinking,i:│ I'm counting the r's in each fruit name: strawberry has three, raspberry...]
+|
+|  8
+|
+|[diag:❋ 2.3s · 63 t/s]

@@ -1,0 +1,45 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|[border:────────────────────────────────────────]
+|[prompt:› ][user:Summarize the build log]
+|
+|  [user:        then list   the failing tests:]
+|  [user:日本語のテスト and 🎉 with a long tail]
+|  [user:of words that has to wrap onto the]
+|  [user:next row]
+|  [artifact:2 attachments]
+|[border:────────────────────────────────────────]
+|
+|[border:────────────────────────────────────────]
+|[prompt:›]
+|[border:────────────────────────────────────────]
+|
+== width 80 ==
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Summarize the build log]
+|
+|  [user:        then list   the failing tests: 日本語のテスト and 🎉 with a long tail]
+|  [user:of words that has to wrap onto the next row]
+|  [artifact:2 attachments]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|[prompt:›]
+|[border:────────────────────────────────────────────────────────────────────────────────]
+|
+== width 120 ==
+|[border:────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|[prompt:› ][user:Summarize the build log]
+|
+|  [user:        then list   the failing tests: 日本語のテスト and 🎉 with a long tail of words that has to wrap onto the next]
+|  [user:row]
+|  [artifact:2 attachments]
+|[border:────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|
+|[border:────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|[prompt:›]
+|[border:────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────]
+|

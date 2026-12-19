@@ -1,0 +1,28 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, caps, options)"
+---
+== width 40 ==
+|
+|[diag:* 12s | 45 t/s]
+|
+|[diag:* stopped after 3.2s | 9.9 t/s]
+|
+|[diag:* failed after 1.0s]
+|
+== width 80 ==
+|
+|[diag:* 12s | 45 t/s]
+|
+|[diag:* stopped after 3.2s | 9.9 t/s]
+|
+|[diag:* failed after 1.0s]
+|
+== width 120 ==
+|
+|[diag:* 12s | 45 t/s]
+|
+|[diag:* stopped after 3.2s | 9.9 t/s]
+|
+|[diag:* failed after 1.0s]
+|
