@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 # Anthropic Messages API version header value. Shared by the provider-test probe
 # and the live model-listing probe so they advertise the same wire version.
 ANTHROPIC_API_VERSION = "2023-06-01"
+# Google's own host for the native wire, the google-genai client's built-in.
+GOOGLE_NATIVE_BASE_URL = "https://generativelanguage.googleapis.com"
 
 # OpenRouter courtesy attribution headers (their dashboard ranks apps by these).
 # Canonical copy; reused by core/llm_provider_test_suite.py.
@@ -282,6 +284,79 @@ def stored_llm_key_for(
             return proxy_slot
         return getattr(settings, "anthropic_direct_api_key", None) or proxy_slot
     return resolve_provider_api_key(provider, settings=settings)
+
+
+def proxy_address_for(provider: str | None, settings: Any) -> str | None:
+    """This deployment's CLIProxy address for ``provider``, or None.
+
+    From the global base URL when that is a CLIProxy, else from
+    ``CLIPROXY_MANAGEMENT_URL`` (one port serves the data and control planes,
+    the reading ``/cliproxy/apply-route`` takes), which is what still names the
+    proxy once the global route has moved off it. None for a provider the proxy
+    does not front.
+    """
+    for url in (
+        getattr(settings, "llm_base_url", None),
+        getattr(settings, "cliproxy_management_url", None),
+    ):
+        derived = cliproxy_base_url_for_provider(provider, url if isinstance(url, str) else None)
+        if derived:
+            return derived
+    return None
+
+
+def gatekeeper_base_url(
+    provider: str | None, base_url: str | None, api_key: str | None, *, settings: Any
+) -> str | None:
+    """``base_url``, or the CLIProxy's when the key about to ship is the proxy's.
+
+    A ``cpx-`` gatekeeper key opens this deployment's proxy and nothing else.
+    When the global route leaves the proxy (``/provider switch openrouter``),
+    a thread still on ``anthropic`` derives no proxy address from it, so that
+    key used to be mailed to api.anthropic.com: a guaranteed 401, and a
+    deployment secret handed to a vendor (2026-12-17). The key itself says
+    where the route belongs, so the address follows it.
+
+    Applies only where the route has no address or the vendor's own; an address
+    somebody configured is never replaced. Returns it unchanged for any other
+    key, and when no proxy address is known.
+    """
+    # Function-local for the reason `cliproxy_base_url_for_provider` gives.
+    from ..vendor.react_agent.cliproxy import looks_like_cliproxy_gatekeeper_key
+
+    if not isinstance(api_key, str) or not looks_like_cliproxy_gatekeeper_key(api_key):
+        return base_url
+    if not is_vendor_address(provider, base_url):
+        return base_url
+    return proxy_address_for(provider, settings) or base_url
+
+
+def is_vendor_address(provider: str | None, base_url: str | None) -> bool:
+    """Whether a route at ``base_url`` reaches the provider's own API: no
+    address means exactly that, and so does its public host spelled out."""
+    if not base_url:
+        return True
+    spec = get_llm_provider_spec(provider)
+    own = spec.default_base_url if spec else None
+    if not own and is_google_native_provider(provider):
+        # The registry names none for Google; the client's built-in one.
+        own = GOOGLE_NATIVE_BASE_URL
+    vendor = base_url_destination_key(own)
+    return vendor is not None and base_url_destination_key(base_url) == vendor
+
+
+def gatekeeper_key_astray(
+    provider: str | None, base_url: str | None, api_key: str | None
+) -> bool:
+    """Whether the CLIProxy's key would be sent to a vendor: what is left when
+    :func:`gatekeeper_base_url` knew no proxy address to send it to instead."""
+    from ..vendor.react_agent.cliproxy import looks_like_cliproxy_gatekeeper_key
+
+    return (
+        isinstance(api_key, str)
+        and looks_like_cliproxy_gatekeeper_key(api_key)
+        and is_vendor_address(provider, base_url)
+    )
 
 
 def configured_llm_destinations(
@@ -580,11 +655,7 @@ def cliproxy_failure_hint(
             " proxy config against the configured key."
         )
     lowered = message.casefold()
-    is_cooldown = (
-        status_code == 429
-        and "all credentials for model" in lowered
-        and "last error:" in lowered
-    )
+    is_cooldown = status_code == 429 and "all credentials for model" in lowered
     is_auth_unavailable = (
         "auth_unavailable" in lowered or "no auth available" in lowered
     )
@@ -607,7 +678,8 @@ def cliproxy_failure_hint(
             " Waiting will not clear this; a model on a different"
             " subscription or route works meanwhile."
         )
-    if is_cooldown:
+    tail = _proxy_error_tail(lowered)
+    if is_cooldown and tail and not tail.startswith("rate_limit_error"):
         # Proxy-generated cooldown (v7.2+) whose tail names the upstream
         # error that caused it, possibly an auth failure rather than a
         # usage window: the text is the signal here, so say what it means.
@@ -619,6 +691,27 @@ def cliproxy_failure_hint(
             " cliproxy <target>. Otherwise the pause clears on its own,"
             " and a fallback model or a different route works immediately."
         )
+    if is_cooldown:
+        # The same refusal with a rate-limit tail, or none, is a QUOTA pause
+        # (both seen in one log), and it says nothing about THIS model: v8.0.29 without `claude.model-level-cooling`
+        # pauses the whole login when one model family (Fable) runs out of
+        # its own weekly allowance (proved 2026-12-17, upstream #7197).
+        # "Your window is exhausted" sent a user hunting for hours.
+        hint = (
+            "This is the CLIProxy's own pause: nothing was sent to the"
+            " provider, so it does not prove this model is out of usage."
+            " The proxy pauses a login after a rate limit, and one model's"
+            " limit can pause every model on the same login. To keep"
+            " working now: /provider switch <other provider>. Restarting"
+            " the proxy clears the pause"
+        )
+        if _proxy_provider_from_message(lowered) == "claude":
+            return hint + (
+                "; if it returns, add `claude:` with `model-level-cooling:"
+                " true` under it to the proxy config, so only the limited"
+                " model is paused."
+            )
+        return hint + "."
     if status_code == 429:
         # Requests through Nymeria carry the OAuth billing fingerprint, so
         # a 429 on this route is not the missing-block artifact.
@@ -681,12 +774,17 @@ _PROXY_PROVIDER_PATTERNS = (
 def _tail_names_refresh_failure(lowered: str) -> bool:
     """Whether a casefolded proxy message's error TAIL names a refresh-token
     failure (the head is the proxy's own wording and never counts)."""
+    tail = _proxy_error_tail(lowered)
+    return any(marker in tail for marker in _REFRESH_FAILURE_MARKERS)
+
+
+def _proxy_error_tail(lowered: str) -> str:
+    """What a casefolded proxy refusal says the last upstream error was, or ""."""
     for prefix in _TAIL_PREFIXES:
         index = lowered.find(prefix)
         if index != -1:
-            tail = lowered[index + len(prefix):]
-            return any(marker in tail for marker in _REFRESH_FAILURE_MARKERS)
-    return False
+            return lowered[index + len(prefix):].strip()
+    return ""
 
 
 def _proxy_provider_from_message(lowered: str) -> str:

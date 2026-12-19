@@ -81,6 +81,27 @@ def filter_command_options(
     return options
 
 
+async def _thread_llm(executor: "_CommandExecutor") -> Mapping[str, Any]:
+    """The calling thread's own model settings, empty when it has none."""
+    if not executor.thread_id:
+        return {}
+    try:
+        tc = await executor.api.get_thread_config(executor.thread_id)
+        return (tc or {}).get("llm_config") or {}
+    except Exception:  # noqa: BLE001 - pin and current marking degrade.
+        logger.debug("options: thread config lookup failed", exc_info=True)
+        return {}
+
+
+async def resolve_thread_models(executor: "_CommandExecutor") -> list[dict[str, Any]]:
+    """What ``/model`` offers: the ids THIS conversation can run, which are
+    another provider's when it is pinned to one. A separate set from "models"
+    because the fallback chain and the background model are server-wide, and
+    read an id as the default provider's whichever thread it is typed in."""
+    provider = str((await _thread_llm(executor)).get("provider") or "") or None
+    return await resolve_models(executor, provider=provider)
+
+
 async def resolve_models(
     executor: "_CommandExecutor",
     *,
@@ -92,17 +113,13 @@ async def resolve_models(
 
     ``current`` marks the calling thread's effective model; when not
     supplied it is resolved the way bare ``/model`` reports it (thread
-    override, else the global default). ``provider`` lists for a NAMED
-    provider instead of the settings default (the switch handoff: after a
-    thread-scope /provider switch, the settings default would list the
-    wrong provider's models).
+    override, else the global default). ``provider`` lists for a
+    conversation's own provider instead of the default one.
     """
     from .command_service import fmt_tokens
 
     try:
-        # Provider always passed (None = the settings default): every real
-        # facade takes it as the first optional positional.
-        models = await executor.api.list_available_models(provider)
+        models = await executor._list_models(provider)
     except Exception:  # noqa: BLE001 - option sets degrade, never block.
         logger.debug("options: list_available_models failed", exc_info=True)
         return []
@@ -124,19 +141,11 @@ async def resolve_models(
             base_url
         )
     if current is None:
-        current = ""
-        try:
-            thread_model = ""
-            if executor.thread_id:
-                tc = await executor.api.get_thread_config(executor.thread_id)
-                thread_model = ((tc or {}).get("llm_config") or {}).get(
-                    "model"
-                ) or ""
-            current = str(
-                thread_model or (settings or {}).get("llm_model", "") or ""
-            )
-        except Exception:  # noqa: BLE001 - current marking is cosmetic.
-            logger.debug("options: current-model lookup failed", exc_info=True)
+        current = str(
+            (await _thread_llm(executor)).get("model")
+            or (settings or {}).get("llm_model", "")
+            or ""
+        )
     options: list[dict[str, Any]] = []
     for entry in models or []:
         model_id = str(entry.get("id") or entry.get("name") or "")
@@ -627,6 +636,7 @@ async def resolve_mcp_servers(executor: "_CommandExecutor") -> list[dict[str, An
 # ``tests/test_command_option_resolvers.py`` pins the mapping both ways.
 OPTION_RESOLVERS: dict[str, OptionResolver] = {
     "models": resolve_models,
+    "thread_models": resolve_thread_models,
     "providers": resolve_providers,
     "fallback_models": resolve_fallback_models,
     "tools": resolve_tools,

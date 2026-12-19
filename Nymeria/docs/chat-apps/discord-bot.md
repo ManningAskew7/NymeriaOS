@@ -216,7 +216,7 @@ family's bare root action does not exist on Discord (`/background` offers `set`,
 `set-url` and `clear` but not the bare readout; same for the other dropped roots pinned in the generator's
 `EXPECTED_DROPPED_ROOTS`). Where that cost a real capability rather than a
 shortcut, a hand command gives it back: `/set-model` and `/show-settings`.
-`/provider set` is deliberately never generated: its `key=value` pairs carry
+`/provider set` is deliberately never generated: its values are
 credentials, which must not be typed into a chat platform's transport (backlog
 #130 owns the backend-side sweep).
 
@@ -284,7 +284,7 @@ During streamed replies, Discord now surfaces compaction events instead of hidin
 | Command | Description |
 |---------|-------------|
 | `/set-model <name> [scope] [force]` | Switch the LLM model. `scope` is `thread` (channel override, default) or `global` (server default); `force` accepts a model the provider does not list. A `thread` switch also ends an active fallback hold on this channel. Hand-written: `/model` is a group on Discord, so the bare switch needs its own name. |
-| `/model list` | List all available models from the current provider with context window sizes. |
+| `/model list` | List all available models from this channel's provider with context window sizes. |
 | `/think [mode]` | Set extended thinking mode: `off`, `on`, `low`, `medium`, `high`. Without argument, shows current state. |
 | `/status` | Comprehensive dashboard: model, provider, context bar, tools count, uptime, watchdog, task counts, Discord respond mode and channel context state. |
 | `/usage session` | Token and cost usage for the current session. |
@@ -292,8 +292,8 @@ During streamed replies, Discord now surfaces compaction events instead of hidin
 | `/background set-url <url>` | Set a base URL override for the background model. |
 | `/background clear` | Clear the background model (background features turn off; nothing falls back to the main model). |
 | `/provider list [all] [tier]` | List LLM providers grouped by support tier. Defaults to the curated tiers plus the active provider; `all` adds the unverified tier, `tier` shows one tier only. The `cliproxy` tier is absent on Discord: `/provider cliproxy` is blocked here, so the section that advertises it is not rendered. |
-| `/provider switch <provider> [scope]` | Switch the active provider globally or for this channel. |
-| `/provider test [provider]` | Probe a provider's credentials and reachability. |
+| `/provider switch <provider> [model] [force] [scope]` | Switch provider: model, address and key together, for the server default and this channel (`scope` narrows it to one of them; the default is admin-only). Changes nothing unless the new route answers. |
+| `/provider test [provider]` | Ask this channel's provider, or another one, for a one-word answer. |
 | `/provider reasoning-passback [mode] [value]` | Control whether reasoning blocks are passed back to the model. |
 | `/doctor auth` | Diagnose account and token problems. |
 | `/doctor model` | Diagnose model and provider resolution. |

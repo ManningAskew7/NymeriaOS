@@ -1716,7 +1716,7 @@ _V8_PIN = (
 # outside this set needs re-checking against that table before it ships.
 _V8_MAPPED_LEGACY_KEYS = {
     "host", "port", "auth-dir", "api-keys", "request-retry",
-    "remote-management", "disable-claude-cloak-mode", "claude-code",
+    "remote-management", "disable-claude-cloak-mode", "claude-code", "claude",
 }
 
 _GROK_DEVICE_START = {
@@ -1759,6 +1759,8 @@ def test_generated_deployment_pins_v8_and_stays_uncloaked(tmp_path):
     # to upstream.claude.*; the booleans must be real YAML true.
     assert config["disable-claude-cloak-mode"] is True
     assert config["claude-code"] == {"disable-cloaking-model-list": True}
+    # One model's weekly limit pauses that model, not the whole login.
+    assert config["claude"] == {"model-level-cooling": True}
     assert set(config) <= _V8_MAPPED_LEGACY_KEYS, set(config) - _V8_MAPPED_LEGACY_KEYS
     # Never the v8 layout: it is what v7.1 cannot read on a rollback.
     assert "config-version" not in config and "upstream" not in config

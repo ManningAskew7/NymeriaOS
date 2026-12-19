@@ -144,6 +144,54 @@ def test_cooldown_with_tail_hint_names_the_cause_not_a_usage_window():
     assert "usage window" not in hint
 
 
+# Verbatim shape from the user's laptop, 2026-12-17: Fable's own weekly
+# allowance ran out and v8.0.29 paused the whole login, so Opus and Haiku
+# answered this without a request leaving the proxy.
+_QUOTA_PAUSE = (
+    "Error code: 429 - {'type': 'error', 'error': {'type': 'rate_limit_error', "
+    "'message': 'All credentials for model claude-opus-5-5 are cooling down "
+    "via provider claude%s'}}"
+)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "",
+        " (last error: rate_limit_error)",
+        " (last error: rate_limit_error: This request would exceed your account's"
+        " rate limit. Please try again later.)",
+    ],
+)
+def test_a_quota_pause_never_claims_this_model_is_exhausted(tail):
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    hint = cliproxy_failure_hint(_PROXY, _QUOTA_PAUSE % tail, status_code=429)
+
+    assert "usage window" not in hint
+    assert "nothing was sent" in hint
+    assert "every model on the same login" in hint
+    # Both ways out: keep working now, and stop it recurring.
+    assert "/provider switch" in hint
+    assert "model-level-cooling: true" in hint
+    # Nothing here is evidence of a login problem: do not send them there.
+    assert "re-login" not in hint
+
+
+def test_quota_pause_on_another_login_does_not_name_the_claude_setting():
+    from nymeria.core.llm_provider_utils import cliproxy_failure_hint
+
+    hint = cliproxy_failure_hint(
+        _PROXY,
+        "All credentials for model gpt-6-luna are cooling down via provider codex",
+        status_code=429,
+    )
+
+    assert "/provider switch" in hint
+    assert "usage window" not in hint
+    assert "model-level-cooling" not in hint
+
+
 def test_plain_429_keeps_the_usage_window_hint():
     from nymeria.core.llm_provider_utils import cliproxy_failure_hint
 

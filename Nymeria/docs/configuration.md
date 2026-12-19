@@ -1066,22 +1066,52 @@ keys with `PATCH /settings` using explicit write-only fields such as
 environment listing masks secret values.
 
 The `/provider` slash command (central command registry, so it works from the
-CLI, desktop, and bots) exposes the LLM provider flow. `/provider set
-<provider> api_key=<key>` applies the mapped write-only backend settings
-(admin only; no client-side copy is kept since the 2026-07 config-group
-migration retired the CLI-local `~/.nymeria/credentials.json` store).
-`/provider test [provider]` calls the same probe as `POST /settings/llm/test`,
-resolving the credential server-side from the vault, settings, and environment
-in that order. `/provider switch <provider> [global|thread]` patches
-`llm_provider` (global scope, admin-only) or writes the per-thread
-`ThreadLLMConfig.provider` override (thread scope, any user's own thread),
-warning when no server credential exists for the target provider.
+CLI, desktop, and bots) exposes the LLM provider flow.
+
+- `/provider set <provider> <key>` stores a key for any registered provider,
+  active or not (admin only, never echoed). `anthropic` has two slots and the
+  key's shape picks one: a `cpx-` key is the CLIProxy's, anything else is for
+  Anthropic itself. `api_key=<key>` and `direct_api_key=<key>` name the slot,
+  and a line copied from an env file (`GROQ_API_KEY=<key>`) works as it is.
+- `/provider switch <provider> [model] [--force] [global|thread]` moves the
+  whole route in one command: provider, address, and the model under that
+  provider's own id (`claude-opus-5-5` becomes `anthropic/claude-opus-5.5` on
+  OpenRouter, and back). With no scope it moves the server default and this
+  conversation together; `thread` moves only this conversation (any user's
+  own), `global` only the default (admin only). A conversation that moves
+  drops the old route's own base URL, API mode and key. Unprefixed
+  `LLM_FALLBACK_MODELS` entries keep the provider they meant (written as
+  `anthropic:<model>`), and an unprefixed background model moves along when
+  the new provider has it. Leaving a CLIProxy that only `LLM_BASE_URL` named
+  records its address in `CLIPROXY_MANAGEMENT_URL`. Other
+  conversations that picked a model of their own follow the default too, but
+  keep the old provider's name for it: the reply counts them and says what to
+  type in each.
+- The new route is tested first, with the model this conversation will run,
+  and **nothing is written unless it answers**. `--force` writes it untested.
+  A few providers speak a protocol the test does not (AWS Bedrock, Ollama's
+  own API): those need the model named and `--force`. A model the provider
+  does not offer is asked about, never guessed; through a CLIProxy, which
+  lists every login's models to everyone, only the provider's own count.
+- `/provider switch cliproxy` returns to the subscription proxy. Its address
+  comes from `LLM_BASE_URL`, or from `CLIPROXY_MANAGEMENT_URL` once the server
+  default has moved elsewhere.
+- `/provider test` asks this conversation's own route; `/provider test
+  <provider>` is a dry run of the plain `/provider switch <provider>`.
+
+A switch that moves the server default tries the proxy before a provider's own
+address, and moves on only when the proxy refuses the key itself: a proxy that
+is down, rate limited or logged out never turns a subscription into
+pay-per-token. Each key goes only to the address it is for.
+With `thread`, the conversation's address is worked out beside the default
+that stays. While the default is off the proxy and both Anthropic keys are
+stored, that is Anthropic's own API on the pay-per-token key, and the reply
+says so.
 
 On a deployment whose global route is a CLIProxy subscription, a thread
 switched to `anthropic`, `openai` or `google` stays on that proxy: its address
 is derived from `LLM_BASE_URL`, and it is sent the global route's key, since
-the proxy checks its own key list rather than the provider's (the switch says
-so instead of warning about that provider's key). Any other provider goes to
+the proxy checks its own key list rather than the provider's. Any other provider goes to
 its own host with its own key. The key for a thread on the proxy is chosen in
 this order: the thread's own `api_key`; the global route's key (a stored
 credential for the global provider, then its settings slot); a stored
@@ -1092,7 +1122,10 @@ names the proxy as its own base URL. To use a stored or environment provider
 key, send the thread direct (an empty per-thread base URL). Naming the
 provider's own address works only with a key you own (a stored credential of
 yours, or a key on the thread); with the deployment's key it is refused and
-the thread stays on the proxy. Spell a proxy address on a thread with the
+the thread stays on the proxy. When the server default moves off the proxy, a
+conversation still on a provider whose only stored key is a `cpx-` one keeps
+going to the proxy named by `CLIPROXY_MANAGEMENT_URL`; that key is never sent
+to the provider itself. Spell a proxy address on a thread with the
 same host name as `LLM_BASE_URL`: two names for one server are two servers to
 this check. A `provider:model` entry in
 `LLM_FALLBACK_MODELS` or `LLM_BACKGROUND_MODEL` follows the same rule (the
@@ -1100,8 +1133,8 @@ background model reads the settings slot only). The model listing and the
 provider test, pointed at the proxy, take the global route's settings key the
 same way.
 
-`/provider <name>` opens the per-provider action step (use globally, use for
-this thread, set up, test) that the bare `/provider` picker submits into.
+`/provider <name>` opens the per-provider action step (switch, switch one
+scope only, set up, test) that the bare `/provider` picker submits into.
 
 The desktop app exposes this flow in Settings > Provider > Open Wizard for admin
 accounts. The wizard can save direct provider keys or configure the backend to

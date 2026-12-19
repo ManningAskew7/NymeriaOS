@@ -24,6 +24,7 @@ not the reverse).
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
@@ -125,6 +126,25 @@ THINK_DISPLAY_INHERIT = "inherit"
 THINK_DISPLAY_CHOICES = (*THINK_DISPLAY_VALUES, THINK_DISPLAY_INHERIT)
 
 
+def _sentence(message: Any) -> str:
+    """A provider's error text, closed off so the advice after it reads apart."""
+    text = str(message or "").strip() or "unknown error"
+    return text if text[-1] in ".!?" else f"{text}."
+
+
+def _looks_like_field_pair(arg: str, allowed: Mapping[str, str]) -> bool:
+    """Whether one ``/provider set`` token is ``field=value`` or a bare key.
+
+    A key may itself hold ``=`` (base64 padding), so only a short word before
+    the sign reads as a field name.
+    """
+    name, sign, _value = arg.partition("=")
+    if not sign:
+        return False
+    folded = name.strip().casefold().replace("-", "_")
+    return folded in allowed or bool(re.fullmatch(r"[a-z][a-z_]{0,23}", folded))
+
+
 def custom_model_tab(placeholder: str, submit_command: str) -> dict[str, Any]:
     """The custom-model escape hatch tab shared by the chained model steps
     (LLM-domain copy over the pure ``command_forms`` contract builders)."""
@@ -213,6 +233,10 @@ class LLMCommandsMixin:
         def _command_offerable(self, name: str) -> bool: ...
         def _agent(self) -> Any: ...
         async def _list_threads(self) -> list[Any]: ...
+        def _current_setting_value(self, key: str) -> Any: ...
+        def _alert_applied_agent_settings(
+            self, result: dict, new_values: dict, old_values: dict | None = None
+        ) -> None: ...
 
     # ── Fallback chain + consent prompts ──────────────────────────────────
 
@@ -362,10 +386,12 @@ class LLMCommandsMixin:
         the route plus the actor's hold flag, under the one hold-release
         rule (#236). Returns the reply suffix naming what happened to a
         live hold ("" without one, so the reply is unchanged)."""
+        # An empty route is sent as no route: an empty ``llm_config`` would
+        # create one on a thread that has none.
         written = await self.api.update_thread_config(
             self.thread_id,
             user_id=self.user_id,
-            llm_config=llm_config,
+            **({"llm_config": llm_config} if llm_config else {}),
             **self._hold_release_kwargs(hold),
         )
         return self._hold_outcome_note(hold, written)
@@ -1373,7 +1399,7 @@ class LLMCommandsMixin:
             self._status_text(active)
             if active
             else (
-                "not managed by /provider"
+                "not shown here (/provider test checks it)"
                 if active_provider and active_provider not in PROVIDER_SECRET_SETTINGS
                 else "missing key"
             )
@@ -1540,7 +1566,7 @@ class LLMCommandsMixin:
         else:
             # The status map is an admin-gated env listing that only knows
             # the managed trio; skip the fetch when its answer is unused.
-            credential = "not managed by /provider"
+            credential = "not shown here"
         rows = [
             ("Id", provider),
             ("Tier", f"{spec.tier} {_TIER_BADGES[spec.tier]}"),
@@ -1564,15 +1590,9 @@ class LLMCommandsMixin:
         offer_test = self._command_offerable("provider test")
         base_url = str(settings.get("llm_base_url", "") or "").strip()
         if base_url:
-            # Scope-honest: only the GLOBAL switch keeps this URL as-is; a
-            # thread override resolves an appropriate URL per provider
-            # (agent_llm_config derives the CLIProxy sibling or falls back
-            # to the provider default).
-            caveat = " (global; kept by a global switch"
-            if offer_setup:
-                caveat += ", revisit via /provider setup if it belongs to another provider"
-            caveat += "; a thread override resolves its own)"
-            rows.append(("Base URL", base_url + caveat))
+            rows.append(
+                ("Base URL", f"{base_url} (server default; a switch works out its own)")
+            )
         lines = [f"Provider: {self._provider_label(provider)}"]
         lines.extend(self._kv_lines(rows))
         scopes = []
@@ -1582,14 +1602,16 @@ class LLMCommandsMixin:
             scopes.append("global")
         acts = []
         if scopes:
-            token = "[global|thread]" if len(scopes) == 2 else scopes[0]
-            acts.append(f"/provider switch {provider} {token}")
+            token = " [global|thread]" if len(scopes) == 2 else f" {scopes[0]}"
+            acts.append(f"/provider switch {provider}{token}")
         if offer_setup:
             acts.append(f"/provider setup {provider}")
         if offer_cliproxy:
             acts.extend(f"/provider cliproxy {proxy.id}" for proxy in targets)
         if offer_test:
             acts.append(f"/provider test {provider}")
+        if spec.requires_api_key and self._command_offerable("provider set"):
+            acts.append(f"`/provider set {provider} <key>`")
         if acts:
             lines.append("Act: " + " · ".join(acts))
         text = "\n".join(lines)
@@ -1623,12 +1645,23 @@ class LLMCommandsMixin:
         provider = spec.id
         tabs: list[dict[str, Any]] = []
 
+        if self.thread_id and self.is_admin is not False:
+            # The bare switch, which is what "use this provider" usually means.
+            tabs.append(
+                form_tab(
+                    "Switch",
+                    [],
+                    submit_command=f"provider switch {provider}",
+                    description="Move this conversation and the server default (tested first)",
+                )
+            )
+
         scope_options: list[dict[str, Any]] = []
         if self.thread_id:
             scope_options.append(
                 form_option(
                     "thread",
-                    label="Use for this thread",
+                    label="Only this conversation",
                     meta="per-thread override",
                     current=provider == thread_provider,
                 )
@@ -1640,8 +1673,8 @@ class LLMCommandsMixin:
             scope_options.append(
                 form_option(
                     "global",
-                    label="Make the global default",
-                    meta="admin · writes llm_provider only",
+                    label="Only the server default",
+                    meta="admin",
                     current=provider == active_provider,
                 )
             )
@@ -1908,290 +1941,538 @@ class LLMCommandsMixin:
         return bool(base_url) and looks_like_cliproxy_url(base_url)
 
     async def _cmd_provider_set(self, bound: BoundArgs) -> str | CommandOutput:
-        raw_provider = str(bound.get("provider") or "")
-        provider = self._normalize_provider(raw_provider)
-        if provider not in PROVIDER_SECRET_SETTINGS:
-            return command_error(
-                f"Unknown provider for /provider set: {raw_provider}. "
-                f"Credential fields exist for: {', '.join(PROVIDERS)}. "
-                "For any other registered provider: /provider switch "
-                "<provider>, then /env set llm_api_key <key> (the virtual "
-                "slot routes to the active provider's declared key env var)."
-            )
-        values, error = self._parse_provider_values(provider, bound.get("values") or [])
-        if error:
-            return command_error(error)
-
-        patch = {
-            PROVIDER_SECRET_SETTINGS[provider][key]: value
-            for key, value in values.items()
-        }
-        result = await self.api.update_settings(user_id=self.user_id, **patch)
-        updated = result.get("updated", sorted(patch))
-        fields = ", ".join(sorted(values))
-        message = (
-            f"Applied {self._provider_label(provider)} credentials ({fields}) "
-            f"to backend settings: {', '.join(str(item) for item in updated)}."
-        )
-        if result.get("restart_required"):
-            message += " Restart required."
-        return command_success(message)
-
-    async def _cmd_provider_switch(self, bound: BoundArgs) -> str | CommandOutput:
-        """Switch the active provider globally or for this thread.
-
-        Scope is a single trailing token (the /model grammar), default
-        global. Global keeps its original semantics: it writes ONLY
-        llm_provider, and it is admin-gated HERE rather than via registry
-        requires_admin so the thread scope (a per-thread override on the
-        caller's own thread, the /model precedent) stays open to every
-        user; backlog #138 tracks the real per-user provider story.
-        Credential feedback is rich only for the /provider-managed trio
-        (their keys live in settings fields the status map can see);
-        other providers get a generic env-var hint.
-        """
+        """Store a provider's key. Any registered provider takes a bare value;
+        the managed trio also takes ``field=value`` pairs."""
         from ..config.llm_providers import get_llm_provider_spec
 
         raw_provider = str(bound.get("provider") or "")
-        # Registry lookup, not a declared choice set: it resolves aliases
-        # (claude -> anthropic) over 130+ live provider specs.
         spec = get_llm_provider_spec(raw_provider)
         if spec is None:
             return self._unknown_provider_error(raw_provider)
         provider = spec.id
-        scope = str(bound.get("scope") or "global")
+        if provider in PROVIDER_SECRET_SETTINGS:
+            values, error = self._parse_provider_values(
+                provider, bound.get("values") or []
+            )
+            if error:
+                return command_error(error)
+            patch = {
+                PROVIDER_SECRET_SETTINGS[provider][key]: value
+                for key, value in values.items()
+            }
+            fields = ", ".join(sorted(values))
+        else:
+            args = [str(arg) for arg in bound.get("values") or []]
+            value = args[0].strip() if len(args) == 1 else ""
+            names = {"api_key", "key", *(n.casefold() for n in spec.api_key_env_vars)}
+            if _looks_like_field_pair(value, {}):
+                # `GROQ_API_KEY=gsk_...` copied out of an env file. The name is
+                # ours to read; stored with the key, it IS the key, and a
+                # success reply would say it was saved.
+                name, _sign, rest = value.partition("=")
+                known = name.strip().casefold().replace("-", "_") in names
+                value = rest.strip() if known else ""
+            if not value:
+                return command_error(
+                    f"Expected one key: `/provider set {provider} <key>` "
+                    "(what you typed is not repeated in case it is a secret)."
+                )
+            # The generic slot, addressed to THIS provider: its key can be
+            # stored before anything switches to it.
+            patch = {"llm_api_key": value, "llm_api_key_provider": provider}
+            fields = "api_key"
+        result = await self.api.update_settings(user_id=self.user_id, **patch)
+        message = f"Saved the {spec.label} key ({fields})."
+        settings = await self.api.get_settings()
+        if self._canonical_provider(settings.get("llm_provider")) != provider:
+            message += f" Next: /provider switch {provider}"
+        elif "direct_api_key" in fields and settings.get("llm_base_url"):
+            message += (
+                f" It is for {spec.label}'s own API; the current route goes to"
+                f" {settings['llm_base_url']} and does not use it."
+            )
+        else:
+            message += " Check it with /provider test"
+        if result.get("restart_required"):
+            message += " (restart required first)"
+        return command_success(message)
+
+    async def _cmd_provider_switch(self, bound: BoundArgs) -> str | CommandOutput:
+        """Move to another provider in one command.
+
+        A provider is a whole route: address, key, and the model under that
+        provider's own id. The server plans and TESTS the new route first
+        (``core/provider_switch.py``), and only an answering route is written,
+        so a switch never leaves a conversation on something broken.
+
+        Bare, it moves the server default and this conversation together: what
+        someone typing "switch to X" in a chat means. ``global`` moves only the
+        default, ``thread`` only this conversation. The default is admin-only;
+        the gate lives HERE rather than in the registry so anyone can still
+        move their own conversation (the ``/model`` precedent; backlog #138
+        tracks the per-user provider story).
+        """
+        from ..config.llm_providers import get_llm_provider_spec
+        from .provider_switch import CLIPROXY_PSEUDO_PROVIDER, looks_like_api_key
+
+        raw_provider = str(bound.get("provider") or "")
+        if self._normalize_provider(raw_provider) == CLIPROXY_PSEUDO_PROVIDER:
+            provider = CLIPROXY_PSEUDO_PROVIDER
+        else:
+            # Registry lookup, not a declared choice set: it resolves aliases
+            # (claude -> anthropic) over 130+ live provider specs.
+            spec = get_llm_provider_spec(raw_provider)
+            if spec is None:
+                return self._unknown_provider_error(raw_provider)
+            provider = spec.id
+        model = str(bound.get("model") or "").strip()
+        scope = str(bound.get("scope") or "both")
+        force = bool(bound.get("force"))
+        if looks_like_api_key(model):
+            # Never repeated, never sent anywhere. The dispatcher reads the
+            # same shape, so the bots delete the message that carried it.
+            return command_error(
+                "That looks like an API key, not a model (not repeated here)."
+                f" Nothing was changed. To store it: `/provider set {provider} <key>`"
+            )
 
         if scope == "thread":
             thread_error = self._require_thread()
             if thread_error:
                 return thread_error
-            tc = await self.api.get_thread_config(self.thread_id)
-            llm_cfg = (tc or {}).get("llm_config") or {}
+        elif self.is_admin is False:
+            # Blocks only on a definite False, mirroring the dispatch gate, so
+            # a context whose role nobody resolved keeps its access.
+            if scope == "global" or not self.thread_id:
+                return command_error(
+                    "/provider switch <provider> global requires an"
+                    " admin user. You can still switch this conversation:"
+                    f" /provider switch {provider} thread."
+                )
+            scope = "thread"
+        if scope == "both" and not self.thread_id:
+            scope = "global"
+
+        plan = await self.api.plan_llm_route(
+            {
+                "provider": provider,
+                "model": model or None,
+                "scope": scope,
+                "thread_id": self.thread_id or None,
+                "force": force,
+            },
+            user_id=self.user_id,
+        )
+        retype = " ".join(
+            ["/provider switch", provider, *([model] if model else [])]
+        )
+        suffix = f" {scope}" if scope != "both" else ""
+        if plan.get("status") != "ready":
+            return self._switch_refusal(
+                plan, provider=provider, model=model, scope=scope,
+                retype=retype, suffix=suffix, force=force,
+            )
+
+        settings_patch = dict(plan.get("settings") or {})
+        restart = False
+        if settings_patch:
+            before = {
+                key: self._current_setting_value(key) for key in settings_patch
+            }
+            result = await self.api.update_settings(
+                user_id=self.user_id, **settings_patch
+            )
+            self._alert_applied_agent_settings(result, settings_patch, before)
+            restart = bool(result.get("restart_required"))
+        hold_note = ""
+        if scope == "global" and self.thread_id:
+            hold = await self._active_hold_for_display()
+            if hold:
+                hold_note = (
+                    "This conversation stays on its fallback hold:"
+                    f" {self._hold_summary(hold)}"
+                )
+        elif self.thread_id:
+            thread_patch = dict(plan.get("thread") or {})
             # A user's switch is an explicit route choice and ends a live
             # fallback hold; any other actor's keeps it (#236, F1/F3).
-            suffix = await self._write_thread_route(
-                {"provider": provider}, self._hold_from_thread_config(tc)
-            )
-            settings = await self.api.get_settings()
-            suffix += await self._switch_credential_suffix(
-                spec, thread_llm=llm_cfg, settings=settings
-            )
-            model = str(
-                llm_cfg.get("model") or settings.get("llm_model") or ""
-            ).strip()
-            if model:
-                suffix += (
-                    f" The thread's effective model ({model}) stays"
-                    " unchanged."
-                )
-            # B15/B16: the switch is half a route; hand off to the model
-            # pick instead of a hedged "update it if" aside.
-            suffix += (
-                " Next: pick this thread's model: /model <name> thread"
-                " (/model to browse)."
-            )
-            # #376: a switch is half a route on a CLIProxy subscription
-            # target (base URL, API mode and key stay global); name the
-            # walkthrough that pins all of it on this thread.
-            from ..cliproxy.catalog import list_cliproxy_providers
-
-            targets = [
-                s.id for s in list_cliproxy_providers() if s.nymeria_provider == provider
-            ]
-            # Gated on offerability so a caller the command would refuse
-            # (non-admin, agent actor, chat platform) is not sent at it.
-            if targets and self._command_offerable("provider cliproxy"):
-                spelled = targets[0] if len(targets) == 1 else "<" + "|".join(targets) + ">"
-                suffix += (
-                    f" On a CLIProxy subscription route, /provider cliproxy {spelled}"
-                    " then apply thread pins the base URL, API mode and key"
-                    " for this thread as well."
-                )
-            form = await self._switch_model_handoff_form(
-                spec, scope="thread", current=model
-            )
-            return command_success(
-                "Provider for this thread set to "
-                f"{self._provider_label(provider)}.{suffix}",
-                data=command_data(form=form) if form else None,
-            )
-
-        # Global scope: the settings write is the admin-only surface. The
-        # gate blocks only on a definite False, mirroring the dispatch
-        # gate, so the agent context (is_admin=None) keeps the access it
-        # has always had here.
-        if self.is_admin is False:
-            return command_error(
-                "/provider switch <provider> global requires an"
-                " admin user. You can still switch this thread:"
-                f" /provider switch {provider} thread."
-            )
-        settings = await self.api.get_settings()
-        result = await self.api.update_settings(
-            user_id=self.user_id, llm_provider=provider
-        )
-        suffix = await self._switch_credential_suffix(spec)
-        # Honest scope note: switch changes ONLY llm_provider. The model and
-        # base URL usually belong to the previous provider, so name them
-        # instead of implying a complete switch (deliberately not rewritten
-        # automatically: on gateway installs, e.g. CLIProxy, the base URL is
-        # provider-independent and clearing it would break routing).
-        model = str(settings.get("llm_model", "") or "").strip()
-        base_url = str(settings.get("llm_base_url", "") or "").strip()
-        if model or base_url:
-            kept = " and ".join(
-                part
-                for part in (
-                    f"model ({model})" if model else "",
-                    f"base URL ({base_url})" if base_url else "",
-                )
-                if part
-            )
-            suffix += f" The configured {kept} stays unchanged."
-        # B15/B16: the switch is half a route; hand off to the model pick
-        # instead of a hedged "update it if" aside.
-        suffix += (
-            " Next: pick the model: /model <name> global (/model to"
-            " browse)."
-        )
-        if base_url:
-            suffix += (
-                " If the base URL belongs to the previous provider:"
-                " /env set llm_base_url <url>."
-            )
-        if result.get("restart_required"):
-            suffix += " Restart required."
-        form = await self._switch_model_handoff_form(
-            spec, scope="global", current=model
-        )
+            hold = await self._active_hold_for_display()
+            if thread_patch or hold:
+                try:
+                    hold_note = await self._write_thread_route(thread_patch, hold)
+                except Exception as exc:  # noqa: BLE001 - say how far it got.
+                    if not settings_patch:
+                        raise
+                    logger.warning("provider switch: thread write failed", exc_info=True)
+                    route = plan.get("route") or {}
+                    return command_error(
+                        "Half done. The server default is now"
+                        f" {self._provider_label(str(route.get('provider') or provider))},"
+                        " but this conversation could not be updated"
+                        f" ({_sentence(exc)[:-1]}). To finish:"
+                        f" /provider switch {provider} thread"
+                    )
         return command_success(
-            f"Switched provider to {self._provider_label(provider)}."
-            f"{suffix}",
-            data=command_data(form=form) if form else None,
+            await self._switch_reply(
+                plan, scope=scope, settings_patch=settings_patch,
+                hold_note=hold_note, restart=restart,
+            )
         )
 
-    async def _switch_model_handoff_form(
-        self, spec: "LLMProviderSpec", *, scope: str, current: str
-    ) -> dict[str, Any] | None:
-        """The B16 handoff picker attached to a switch success, or None.
-
-        Options are resolved for the provider JUST SWITCHED TO, passed
-        explicitly: after a thread-scope switch the settings default would
-        list the previous provider's models. Best effort like every model
-        picker: no listing, no form.
-        """
-        from .command_option_resolvers import resolve_models
-
-        options = await resolve_models(
-            cast("_CommandExecutor", self), current=current, provider=spec.id
-        )
-        if not options:
-            return None
-        return model_select_form(options, scope)
-
-    async def _switch_credential_suffix(
+    async def _switch_reply(
         self,
-        spec: "LLMProviderSpec",
+        plan: Mapping[str, Any],
         *,
-        thread_llm: Mapping[str, Any] | None = None,
-        settings: Mapping[str, Any] | None = None,
+        scope: str,
+        settings_patch: Mapping[str, Any],
+        hold_note: str,
+        restart: bool,
     ) -> str:
-        """Credential feedback for a switch, shared by both scopes.
-
-        A switch to an unconfigured provider fails at turn time, so both
-        scopes warn up front rather than letting the next message be the
-        first evidence.
-
-        ``thread_llm`` and ``settings`` come with the THREAD scope only. A
-        thread switched to another provider on a deployment whose global route
-        is a CLIProxy stays on that proxy and is sent the global route's key
-        (``llm_provider_utils.global_cliproxy_key_for``), so the provider's own
-        slot is not the credential that will be used and warning about it
-        would send the user to set a key that changes nothing. A thread that
-        names its own address (``""`` is "go direct") or its own key has left
-        that route. The global scope never takes this arm: it changes which
-        provider the global route IS.
-        """
-        provider = spec.id
-        if thread_llm is not None and settings is not None:
-            from ..config.llm_providers import (
-                cliproxy_base_url_for_provider,
-                normalize_llm_provider,
+        """What a completed switch did, one fact per line (it is read on a
+        phone): who moved, the model each now runs, where it goes, and the
+        way back."""
+        route = plan.get("route") or {}
+        label = self._provider_label(str(route.get("provider") or ""))
+        if route.get("via_cliproxy"):
+            label += " through the CLIProxy"
+        model = str(route.get("model") or "?")
+        address = str(route.get("base_url") or "")
+        lines: list[str] = []
+        if scope == "thread":
+            lines.append(f"This conversation now uses {label}.")
+            lines.append(f"- Model: {model}")
+            lines.append("- The server default is unchanged.")
+        elif scope == "global":
+            lines.append(f"The server default is now {label}.")
+            lines.append(f"- Model: {model}")
+        else:
+            default_model = str(settings_patch.get("llm_model") or "")
+            if not default_model:
+                settings = await self.api.get_settings()
+                default_model = str(settings.get("llm_model") or model)
+            moved = settings_patch or plan.get("thread") or hold_note
+            lines.append(f"{'Switched to' if moved else 'Already on'} {label}.")
+            lines.append(f"- This conversation: {model}")
+            lines.append(f"- Server default: {default_model}")
+        if plan.get("tested"):
+            lines.append(
+                f"- Tested: it answers{f' at {address}' if address else ''}."
             )
-
-            global_provider = normalize_llm_provider(
-                str(settings.get("llm_provider") or "")
-            )
-            rides_global_proxy = (
-                bool(global_provider)
-                and provider != global_provider
-                and thread_llm.get("base_url") is None
-                and not thread_llm.get("api_key")
-                and bool(
-                    cliproxy_base_url_for_provider(
-                        provider, str(settings.get("llm_base_url") or "")
-                    )
+        else:
+            lines.append(
+                "- Not tested"
+                + (f" (address: {address})." if address else ".")
+                + (
+                    " Check it with /provider test."
+                    if plan.get("testable", True)
+                    and self._command_offerable("provider test")
+                    else " Send a message to try it."
                 )
             )
-            if rides_global_proxy:
-                status = await self._provider_status_map()
-                if (status.get(global_provider) or {}).get("status") == "authenticated":
-                    return (
-                        " This thread stays on the CLIProxy the global route"
-                        " uses and is sent the global route's key."
+        lines += [f"- {note}" for note in plan.get("notes") or []]
+        if "api_key" in (plan.get("thread") or {}):
+            lines.append("- This conversation's own API key was removed with its old route.")
+        if scope == "global":
+            own = await self._own_route_note(str(route.get("provider") or ""))
+            if own:
+                lines.append(f"- {own}")
+        if hold_note:
+            lines.append(f"- {hold_note.strip()}")
+        lines += self._way_back(plan, scope=scope, settings_patch=settings_patch)
+        if restart:
+            lines.append("Restart required.")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _way_back(
+        plan: Mapping[str, Any], *, scope: str, settings_patch: Mapping[str, Any]
+    ) -> list[str]:
+        """The commands that undo this switch, or none when nothing moved
+        provider. A model is named only when the bare command would not find it
+        again: it was replaced rather than translated."""
+        from .provider_switch import model_key
+
+        route = plan.get("route") or {}
+        was = plan.get("previous") or {}
+        now, now_model = str(route.get("provider") or ""), str(route.get("model") or "")
+        provider, model = str(was.get("provider") or ""), str(was.get("model") or "")
+        own, own_model = str(was.get("own_provider") or ""), str(was.get("own_model") or "")
+
+        def command(to: str, named: str, at: str, *, always: bool = False) -> str:
+            kept = model_key(named) == model_key(at)
+            return f"/provider switch {to}" + ("" if kept and not always else f" {named}")
+
+        new_default = str(settings_patch.get("llm_model") or model)
+        if scope == "thread":
+            back = [f"{command(own, own_model, now_model)} thread"] if own != now else []
+        elif provider == now:
+            back = []
+        elif scope == "global":
+            back = [f"{command(provider, model, new_default)} global"]
+        elif own == provider and own_model == model:
+            # It followed the default, or agreed with it: one command again.
+            back = [command(provider, model, new_default)]
+        elif own == provider and command(provider, model, new_default) == command(
+            own, own_model, now_model
+        ):
+            # Both were only translated, so the bare command translates back.
+            back = [command(provider, model, new_default)]
+        else:
+            back = [
+                f"{command(provider, model, new_default)} global",
+                f"{command(own, own_model, now_model, always=True)} thread",
+            ]
+        if not back:
+            return []
+        lines = [f"To go back: {' and then '.join(back)}"]
+        if plan.get("previous_base_url"):
+            lines.append(
+                "The old address was set by hand, so also: /env set"
+                f" llm_base_url {plan['previous_base_url']}"
+            )
+        return lines
+
+    async def _own_route_note(self, provider: str) -> str:
+        """Says that this conversation did NOT move with a default-only write,
+        when a provider or address of its own is what keeps it where it is. One
+        with only a model of its own does follow the default: the plan's notes
+        cover it."""
+        config = await self._thread_config_for_display()
+        own = (config or {}).get("llm_config") or {}
+        if own.get("provider") is None and own.get("base_url") is None:
+            return ""
+        named = " ".join(str(own[name]) for name in ("provider", "model") if own.get(name))
+        return (
+            "This conversation keeps its own route"
+            + (f" ({named})" if named else "")
+            + f". To move it too: /provider switch {provider}"
+        )
+
+    def _switch_refusal(
+        self,
+        plan: Mapping[str, Any],
+        *,
+        provider: str,
+        model: str,
+        scope: str,
+        retype: str,
+        suffix: str,
+        force: bool = False,
+    ) -> CommandOutput:
+        """Why nothing was switched, and the one thing to type next."""
+        status = str(plan.get("status") or "failed")
+        route = plan.get("route") or {}
+        target = str(route.get("provider") or provider)
+        label = self._provider_label(target)
+        address = str(route.get("base_url") or "")
+
+        if status == "choose_model":
+            models = [str(item) for item in plan.get("models") or []]
+            wanted = str(plan.get("wanted") or "")
+            if not models and int(plan.get("model_count") or 0) == 0:
+                via = " through the CLIProxy" if route.get("via_cliproxy") else ""
+                unchecked = not plan.get("testable", True)
+                text = (
+                    f"{label}{via} gave no list of models to pick from"
+                    + (
+                        ", and it cannot be tested from here"
+                        if unchecked
+                        else ""
                     )
-        if provider in PROVIDER_SECRET_SETTINGS:
-            status = await self._provider_status_map()
-            entry = status.get(provider) or {}
-            if entry.get("status") == "authenticated":
-                return " A server credential is configured."
-            return (
-                " Warning: no server credential found for this provider;"
-                f" set one with /provider set {provider} api_key=<key>."
+                    + ". Nothing was changed. Name the model:"
+                    f" `/provider switch {provider} <model>"
+                    + (" --force" if unchecked or force else "")
+                    + f"{suffix}`"
+                )
+                return command_error(text)
+            head = (
+                f"{label} does not list {wanted}."
+                if wanted
+                else f"Which {label} model?"
             )
-        if spec.requires_api_key:
-            env_name = spec.api_key_env_vars[0] if spec.api_key_env_vars else ""
-            hint = f" ({env_name})" if env_name else ""
-            return (
-                " Credential status is not tracked for this provider;"
-                f" make sure its API key env var{hint} is set."
+            count = int(plan.get("model_count") or len(models))
+            text = (
+                f"{head}\nNothing was changed. Pick one"
+                + (f" (the closest {len(models)} of {count} are shown)" if count > len(models) else "")
+                + f": `/provider switch {provider} <model>{suffix}`"
             )
-        return ""
+            form = form_payload(
+                f"{label}: pick a model",
+                [
+                    form_tab(
+                        "Model",
+                        [radio_field("model", [form_option(item) for item in models])],
+                    )
+                ],
+                submit_command=f"provider switch {provider} {{model}}{suffix}",
+                footer_hint="Enter switch · Esc cancel",
+            )
+            return command_info(text, data=command_data(form=form))
+        if status == "untestable":
+            return command_error(
+                f"{label} cannot be checked from here, so nothing was changed."
+                f" To switch without a test: {retype} --force{suffix}"
+            )
+        if status == "no_proxy":
+            return command_error(
+                "There is no CLIProxy route to switch to: this server has no"
+                " proxy address on record"
+                + (
+                    ", or a key of the provider's own takes its place for a"
+                    " single conversation (try without thread)"
+                    if scope == "thread"
+                    else ""
+                )
+                + ". Nothing was changed. To record the address:"
+                " `/env set cliproxy_management_url <http://host:8318>`"
+            )
+        if status == "no_key":
+            can_store = self._command_offerable("provider set")
+            if plan.get("problem") == "gatekeeper_key":
+                text = (
+                    f"The only {label} key stored here is the CLIProxy's own,"
+                    " and there is no CLIProxy address to use it with. Nothing"
+                    " was changed."
+                )
+                if can_store:
+                    text += (
+                        " Either give the proxy's address (`/env set"
+                        " cliproxy_management_url <http://host:8318>`) or store"
+                        f" a real key (`/provider set {target} <key>`), then"
+                        f" {retype}{suffix}"
+                    )
+                return command_error(text)
+            if plan.get("problem") == "vendor_key":
+                text = (
+                    f"The {label} key stored here is for {label} itself, and the"
+                    " CLIProxy does not take it. Nothing was changed."
+                )
+                if scope != "thread" and self.thread_id and plan.get("thread_rides_proxy"):
+                    text += (
+                        " One conversation can use the CLIProxy's own login:"
+                        f" {retype} thread"
+                    )
+                return command_error(text)
+            text = f"No API key is stored for {label}. Nothing was changed."
+            if can_store:
+                text += f" Store one: `/provider set {target} <key>`, then {retype}{suffix}"
+            elif self.is_admin is False:
+                text += " An admin has to store one first."
+            else:
+                # The command itself is blocked here (a public Discord channel,
+                # an agent), not the person.
+                text += (
+                    f" Store one with /provider set {target} from a private chat,"
+                    f" the CLI or the app, then {retype}{suffix}"
+                )
+            if scope != "thread" and self.thread_id and plan.get("thread_rides_proxy"):
+                text += (
+                    ". Or use the CLIProxy's own login for this conversation"
+                    f" only: {retype} thread"
+                )
+            return command_error(text)
+        message = _sentence(plan.get("message"))
+        tested = str(route.get("model") or "")
+        where = f" at {address}" if address else ""
+        asked = f" Asked {tested}{where}:" if tested else ""
+        hint = str(plan.get("hint") or "")
+        return command_error(
+            f"{label} did not answer, so nothing was changed.{asked} {message}"
+            + (f" {hint}" if hint else "")
+            + (
+                "\nThe CLIProxy's own login can serve this conversation:"
+                f" {retype} thread"
+                if scope != "thread" and self.thread_id and plan.get("thread_rides_proxy")
+                else ""
+            )
+            + f"\nTo switch anyway: {retype} --force{suffix}"
+        )
 
     async def _cmd_provider_test(self, bound: BoundArgs) -> str | CommandOutput:
+        """Ask a provider for one word, with the model that matters.
+
+        For the provider this conversation is on, that is this conversation's
+        own model and address. Testing the server default instead told a user
+        about a route they were not using, and on a CLIProxy that pauses a
+        login after one model's limit it broke the one they were (2026-12-17).
+        """
         from ..config.llm_providers import get_llm_provider_spec
 
         settings = await self.api.get_settings()
-        raw = str(bound.get("provider") or settings.get("llm_provider", "") or "")
+        config = await self._thread_config_for_display()
+        own = (config or {}).get("llm_config") or {}
+        active = self._canonical_provider(
+            own.get("provider") or settings.get("llm_provider")
+        )
+        raw = str(bound.get("provider") or active)
         spec = get_llm_provider_spec(raw)
         if spec is None:
             return self._unknown_provider_error(raw or "<active>")
-
-        # No api_key is sent: the backend test resolves the credential from
-        # the vault, settings, and environment in that order.
-        request, error = self._provider_test_request(spec, settings)
-        if error:
-            return command_error(error)
-        result = await self.api.test_llm_provider_config(
-            request, user_id=self.user_id
-        )
         label = self._provider_label(spec.id)
-        if bool(result.get("ok", False)):
-            return command_success(f"{label} provider test succeeded.")
-        message = str(result.get("message", "") or "").strip() or "unknown error"
-        # ONE shared helper with the live-turn error path (#148): the two
-        # surfaces must not drift. Function-local import per module pattern.
-        from .llm_provider_utils import cliproxy_failure_hint
 
-        status = result.get("status_code")
-        hint = cliproxy_failure_hint(
-            str(request.get("llm_base_url") or ""),
-            message,
-            status_code=status if isinstance(status, int) else None,
+        # The provider this conversation is on: its own route as it stands.
+        # Any other: a dry run of switching to it, so "test" and "switch"
+        # cannot disagree. That is the BARE switch, the one the reply names:
+        # one conversation alone can resolve to another address and key.
+        request: dict[str, Any] = {
+            "scope": "thread" if self.thread_id else "global",
+            "thread_id": self.thread_id or None,
+        }
+        if spec.id != active:
+            request["provider"] = spec.id
+            request["scope"] = "both" if self.thread_id else "global"
+        plan = await self.api.plan_llm_route(request, user_id=self.user_id)
+        if plan.get("status") == "choose_model":
+            # It does not offer this conversation's model. Any model proves the
+            # provider answers; the switch is where the choice gets asked.
+            offered = [plan.get("default_model"), *(plan.get("models") or [])]
+            stand_in = next((str(item) for item in offered if item), "")
+            if not stand_in and plan.get("testable", True):
+                return command_error(
+                    f"{label} lists no model to test with."
+                    f" Name one: `/provider switch {spec.id} <model>`"
+                )
+            if stand_in:
+                plan = await self.api.plan_llm_route(
+                    {**request, "model": stand_in}, user_id=self.user_id
+                )
+            else:
+                plan = {**plan, "status": "untestable"}
+        if plan.get("status") == "untestable":
+            return command_info(
+                f"{label} cannot be tested from here. Nothing was sent."
+            )
+        if plan.get("status") == "no_key":
+            return self._switch_refusal(
+                plan, provider=spec.id, model="", scope=str(request["scope"]),
+                retype=f"/provider test {spec.id}", suffix="",
+            )
+        route = plan.get("route") or {}
+        model = str(route.get("model") or "?")
+        address = str(route.get("base_url") or "")
+        where = f" at {address}" if address else ""
+        hold = self._hold_from_thread_config(config) if spec.id == active else None
+        held = (
+            " This conversation is on its fallback for now, so its messages go"
+            f" there instead: {self._hold_summary(hold)}"
+            if hold
+            else ""
         )
-        if hint:
-            message += f" {hint}"
-        return command_error(f"{label} provider test failed: {message}")
+        if plan.get("status") == "ready":
+            return command_success(
+                f"{label} provider test succeeded: {model} answered{where}."
+                + (
+                    f" To use it: /provider switch {spec.id}"
+                    if spec.id != active
+                    else ""
+                )
+                + held
+            )
+        hint = str(plan.get("hint") or "")
+        return command_error(
+            f"{label} provider test failed (asked {model}{where}):"
+            f" {_sentence(plan.get('message'))}" + (f" {hint}" if hint else "") + held
+        )
 
     async def _claude_on_openai_cliproxy_note(self, scope: str) -> str:
         """The B14 drift note for /model, or "" when not applicable.
@@ -2420,64 +2701,46 @@ class LLMCommandsMixin:
     ) -> tuple[dict[str, str], str]:
         allowed = PROVIDER_SECRET_SETTINGS[provider]
         values: dict[str, str] = {}
+        if len(args) == 1 and not _looks_like_field_pair(args[0], allowed):
+            # One bare value is the key itself. Anthropic has two slots, and
+            # the key's own shape says which: a CLIProxy gatekeeper, or a real
+            # key for api.anthropic.com.
+            from ..vendor.react_agent.cliproxy import (
+                looks_like_cliproxy_gatekeeper_key,
+            )
+
+            value = args[0].strip()
+            field = (
+                "direct_api_key"
+                if "direct_api_key" in allowed
+                and not looks_like_cliproxy_gatekeeper_key(value)
+                else "api_key"
+            )
+            return {field: value}, ""
         for arg in args:
             if "=" not in arg:
                 # Deliberately do not echo the raw token: a mis-typed
                 # invocation may paste a bare secret as the value.
                 return {}, (
-                    "Expected key=value credential fields "
+                    "Expected one key, or key=value credential fields "
                     "(bare value not echoed in case it is a secret). "
                     f"Allowed fields: {', '.join(sorted(allowed))}."
                 )
             key, value = arg.split("=", 1)
             key = str(key or "").strip().casefold().replace("-", "_")
             value = value.strip()
+            # The name as an env file spells it: OPENROUTER_API_KEY=...
+            key = {setting: field for field, setting in allowed.items()}.get(key, key)
             if key not in allowed:
                 return {}, (
                     f"Unsupported {LLMCommandsMixin._provider_label(provider)} "
-                    f"credential field: {key}. "
+                    "credential field. "
                     f"Allowed fields: {', '.join(sorted(allowed))}"
                 )
             if not value:
                 return {}, f"Credential field {key} cannot be blank."
             values[key] = value
         return values, ""
-
-    @staticmethod
-    def _provider_test_request(
-        spec: "LLMProviderSpec",
-        settings: Mapping[str, Any],
-    ) -> tuple[dict[str, Any], str]:
-        """Build the connectivity-test request for a provider spec.
-
-        Returns ``(request, error)``; ``error`` is non-empty when no model
-        can be resolved (a registered spec with no default model that is not
-        the active provider).
-        """
-        from ..config.llm_providers import get_llm_provider_spec
-
-        active_spec = get_llm_provider_spec(
-            str(settings.get("llm_provider", "") or "")
-        )
-        active = active_spec is not None and active_spec.id == spec.id
-        model = (
-            str(settings.get("llm_model", "") or "").strip() if active else ""
-        )
-        if not model:
-            model = str(spec.default_model or "").strip()
-        if not model:
-            return {}, (
-                f"No model could be resolved for {spec.label} (no configured "
-                "model, no spec default). Set one with /model, then retest."
-            )
-        request: dict[str, Any] = {"llm_provider": spec.id, "llm_model": model}
-        base_url = str(settings.get("llm_base_url", "") or "").strip()
-        if active and base_url:
-            request["llm_base_url"] = base_url
-        if spec.id in {"openai", "openrouter"}:
-            mode = str(settings.get("openai_api_mode", "") or "responses").strip()
-            request["openai_api_mode"] = mode if mode in OPENAI_API_MODES else "responses"
-        return request, ""
 
     @staticmethod
     def _provider_label(provider: str) -> str:
@@ -2515,6 +2778,14 @@ class LLMCommandsMixin:
         the catalog needs the pointer. Gated on offerability so a caller
         the command would refuse is not sent at it.
         """
+        from .provider_switch import looks_like_api_key
+
+        if looks_like_api_key(provider):
+            return command_error(
+                "That looks like an API key where the provider's name goes (not"
+                " repeated here). Nothing was changed. To store one:"
+                " `/provider set <provider> <key>`"
+            )
         hint = "Run /provider list to see the registered providers."
         if self._command_offerable("provider cliproxy"):
             hint += (

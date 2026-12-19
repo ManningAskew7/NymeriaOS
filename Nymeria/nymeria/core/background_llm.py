@@ -77,12 +77,13 @@ def cross_provider_endpoint(settings: Any, provider: str) -> dict:
         resolve_provider_route,
     )
 
-    from .llm_provider_utils import stored_llm_key_for
+    from .llm_provider_utils import gatekeeper_base_url, stored_llm_key_for
 
     base_url = cliproxy_base_url_for_provider(
         provider, settings.llm_base_url
     ) or resolve_provider_base_url(provider, settings=settings)
     api_key = stored_llm_key_for(provider, base_url, settings=settings)
+    base_url = gatekeeper_base_url(provider, base_url, api_key, settings=settings)
     return {
         "base_url": base_url,
         "api_key": api_key,
@@ -116,6 +117,7 @@ def build_background_llm_config(
     )
     from ..config.model_capabilities import clamp_reasoning_effort
     from ..vendor.react_agent.config import LLMConfig
+    from .llm_provider_utils import gatekeeper_base_url
 
     ref = resolve_role(BACKGROUND, settings)
     if ref is None:  # pragma: no cover - BACKGROUND is always a role name
@@ -156,6 +158,7 @@ def build_background_llm_config(
                 "openai": settings.openai_api_key,
                 "openrouter": settings.openrouter_api_key,
             }.get(provider) or settings.get_api_key_for_provider()
+        base_url = gatekeeper_base_url(provider, base_url, api_key, settings=settings)
     else:
         endpoint = cross_provider_endpoint(settings, provider)
         base_url = endpoint["base_url"]

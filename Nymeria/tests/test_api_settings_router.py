@@ -1217,6 +1217,34 @@ def test_available_models_keeps_the_vendor_key_for_the_vendors_own_host(
     assert call["headers"]["Authorization"] == "Bearer sk-vendor-key"
 
 
+def test_available_models_for_a_thread_lists_the_proxy_its_turns_ride(
+    tmp_path: Path,
+    monkeypatch,
+):
+    # Same request, asked on behalf of a conversation pinned to openai beside
+    # that default: its turns go to the proxy, so the proxy is what is listed,
+    # for any user, ahead of the address of a key the account stored.
+    FakeAsyncClient.response_status = 200
+    FakeAsyncClient.response_body = {"data": []}
+    FakeAsyncClient.calls = []
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    _stored_openai_key(monkeypatch, base_url="https://api.openai.com/v1")
+    client, agent, _token, _provider = _client(
+        monkeypatch, tmp_path, settings=_claude_behind_the_proxy(tmp_path)
+    )
+    agent.accounts_repo.create_user("mate", "mate@example.com", "Mate")
+    token = agent.accounts_repo.issue_token("mate")
+
+    response = client.get(
+        "/models/available?provider=openai&for_thread=true", headers=_auth(token)
+    )
+
+    assert response.status_code == 200
+    call = FakeAsyncClient.calls[0]
+    assert call["url"] == "http://cli-proxy-api:8317/v1/models"
+    assert call["headers"]["Authorization"] == "Bearer cpx-gateway-key"
+
+
 def test_available_models_sends_the_direct_key_to_anthropic_itself(
     tmp_path: Path,
     monkeypatch,

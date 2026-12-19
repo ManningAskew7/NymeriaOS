@@ -72,7 +72,11 @@ SEARCH_THRESHOLD = 10
 # re-switching to it is a no-op. Everything else is stripped.
 KEEP_CURRENT_REFS: frozenset[str] = frozenset({"threads"})
 
-_SCOPE_TAB_LABELS = {"thread": "This thread", "global": "Global"}
+_SCOPE_TAB_LABELS = {
+    "both": "This thread and default",
+    "thread": "This thread",
+    "global": "Global",
+}
 
 
 def _primary_param(params: tuple[CommandParam, ...]) -> CommandParam | None:
@@ -133,7 +137,16 @@ def _offerable_scopes(scope_param: CommandParam, executor: Any) -> list[str]:
         scopes = [scope for scope in scopes if scope != "global"]
     # Thread first when present: the /think tab order, and the scope a
     # bare invocation would target.
-    return sorted(scopes, key=lambda scope: 0 if scope == "thread" else 1)
+    scopes.sort(key=lambda scope: 0 if scope == "thread" else 1)
+    if scope_param.default == "both" and len(scopes) == 2:
+        # A command whose bare spelling means both: the usual move, so the
+        # first tab, submitted without a scope word.
+        scopes.insert(0, "both")
+    return scopes
+
+
+def _scoped(command: str, scope: str) -> str:
+    return command if scope == "both" else f"{command} {scope}"
 
 
 def can_generate_param_form(definition: Any) -> bool:
@@ -222,7 +235,7 @@ async def generate_param_form(
             form_tab(
                 _SCOPE_TAB_LABELS.get(scope, scope.capitalize()),
                 [*fields, radio_field(key, options)],
-                submit_command=f"{command_tokens} {{{key}}} {scope}",
+                submit_command=_scoped(f"{command_tokens} {{{key}}}", scope),
             )
         )
     first_key = f"{primary.name}_{scopes[0]}"
@@ -234,7 +247,7 @@ async def generate_param_form(
     return form_payload(
         f"/{command_tokens}",
         tabs,
-        submit_command=f"{command_tokens} {{{first_key}}} {scopes[0]}",
+        submit_command=_scoped(f"{command_tokens} {{{first_key}}}", scopes[0]),
         footer_hint=footer,
     )
 

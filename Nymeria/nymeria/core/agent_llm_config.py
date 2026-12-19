@@ -55,6 +55,8 @@ from .llm_provider_utils import (
     base_url_destination_key,
     configured_llm_destinations,
     destination_redirects_away_from_config,
+    gatekeeper_base_url,
+    gatekeeper_key_astray,
     stored_llm_key_for,
 )
 from .thread_config import ActiveLLMFallback, ThreadConfig
@@ -1294,6 +1296,9 @@ def get_llm_config_for_thread(
             credential=provider_credential,
             global_key=global_route_key(provider),
         )
+    # A proxy key with no address goes to the proxy, not to the vendor: the
+    # global route may have moved off the CLIProxy this thread still uses.
+    base_url = gatekeeper_base_url(provider, base_url, api_key, settings=host.settings)
 
     probe_base_url = base_url
     if not probe_base_url and provider in _LOCAL_PROVIDER_IDS:
@@ -1396,6 +1401,20 @@ def get_llm_config_for_thread(
         ):
             continue
         fallback_base_url = base_url_for_provider(fallback_provider)
+        fallback_api_key = api_key_for_provider(fallback_provider, fallback_base_url)
+        fallback_base_url = gatekeeper_base_url(
+            fallback_provider, fallback_base_url, fallback_api_key, settings=host.settings
+        )
+        if gatekeeper_key_astray(fallback_provider, fallback_base_url, fallback_api_key):
+            # A fallback that can only fail, after handing the proxy's key to
+            # the vendor: no proxy address is known for it.
+            logger.debug(
+                "Skipping fallback %s/%s: only a CLIProxy key is stored for it and"
+                " no proxy address is known",
+                fallback_provider,
+                fallback_model,
+            )
+            continue
         fallback_route = (
             provider_route
             if fallback_provider == provider
@@ -1409,10 +1428,7 @@ def get_llm_config_for_thread(
                 provider=fallback_provider,
                 provider_route=fallback_route,
                 model=fallback_model,
-                api_key=api_key_for_provider(
-                    fallback_provider,
-                    fallback_base_url,
-                ),
+                api_key=fallback_api_key,
                 base_url=fallback_base_url,
                 openai_api_mode=(
                     resolve("openai_api_mode", host.settings.openai_api_mode)

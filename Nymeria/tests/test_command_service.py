@@ -62,6 +62,18 @@ class FakeCommandApi:
         self.llm_base_url: str | None = None
         self.llm_provider = "openai"
         self.provider_test_result: dict[str, Any] = {"ok": True, "message": ""}
+        self.route_plan: dict[str, Any] = {
+            "status": "ready",
+            "ok": True,
+            "tested": True,
+            "route": {
+                "provider": "anthropic",
+                "model": "claude-test",
+                "base_url": "https://api.anthropic.com",
+            },
+            "settings": {"llm_provider": "anthropic", "llm_model": "claude-test"},
+            "thread": {"model": "claude-test"},
+        }
         self.thread_config = {"enabled_tools": [], "disabled_tools": [], "memory_char_limit": None}
         # The account-wide default tool set behind `/tools enable ... global`.
         # `default_tools_error` models the client's refusal (the admin-only and
@@ -431,6 +443,15 @@ class FakeCommandApi:
             ("test_llm_provider_config", (request,), {"user_id": user_id})
         )
         return dict(self.provider_test_result)
+
+    async def plan_llm_route(
+        self, request: dict[str, Any], *, user_id: str | None = None
+    ) -> dict[str, Any]:
+        """A canned answer. The planner itself runs for real in
+        tests/test_provider_switch.py; here only the command layer is under
+        test, so ``route_plan`` is whatever a test needs it to say."""
+        self.calls.append(("plan_llm_route", (request,), {"user_id": user_id}))
+        return dict(self.route_plan)
 
     async def list_memories(self, user_id: str) -> list[dict[str, Any]]:
         self.calls.append(("list_memories", (user_id,), {}))
@@ -2386,10 +2407,11 @@ def test_provider_action_step_offers_use_setup_cliproxy_and_test() -> None:
     assert form is not None
     assert form["title"] == "Provider: Anthropic"
     labels = [tab["label"] for tab in form["tabs"]]
-    # anthropic has a CLIProxy OAuth target (claude), so all four tabs.
-    assert labels == ["Use", "Set up", "CLIProxy", "Test"]
+    # anthropic has a CLIProxy OAuth target (claude), so every tab.
+    assert labels == ["Switch", "Use", "Set up", "CLIProxy", "Test"]
     submits = {tab["label"]: tab["submit"]["command"] for tab in form["tabs"]}
     assert submits == {
+        "Switch": "provider switch anthropic",
         "Use": "provider switch anthropic {scope}",
         "Set up": "provider setup anthropic",
         "CLIProxy": "provider cliproxy {target}",
@@ -2403,6 +2425,7 @@ def test_provider_action_step_offers_use_setup_cliproxy_and_test() -> None:
     # Set up and Test are fieldless ACTION tabs (#139): their placeholder-
     # free templates dispatch as-is on Enter, and the description explains
     # the action (this retired the live-token one-option-radio workaround).
+    assert by_label["Switch"]["fields"] == []
     assert by_label["Set up"]["fields"] == []
     assert "Chained setup" in by_label["Set up"]["description"]
     assert by_label["Test"]["fields"] == []
@@ -2459,7 +2482,7 @@ def test_provider_action_step_marks_current_scopes() -> None:
     form = (result.data or {}).get("form")
     scope = {
         option["id"]: option
-        for option in form["tabs"][0]["fields"][0]["options"]
+        for option in form["tabs"][1]["fields"][0]["options"]
     }
     assert scope["thread"]["current"] is True
     assert scope["global"]["current"] is False
@@ -2469,7 +2492,7 @@ def test_provider_action_step_marks_current_scopes() -> None:
     active_form = (active.data or {}).get("form")
     active_scope = {
         option["id"]: option
-        for option in active_form["tabs"][0]["fields"][0]["options"]
+        for option in active_form["tabs"][1]["fields"][0]["options"]
     }
     assert active_scope["global"]["current"] is True
 
@@ -2523,7 +2546,7 @@ def test_provider_action_step_agent_actor_omits_the_secret_flows() -> None:
     form = (result.data or {}).get("form")
     assert form is not None
     labels = [tab["label"] for tab in form["tabs"]]
-    assert labels == ["Use", "Test"]
+    assert labels == ["Switch", "Use", "Test"]
 
 
 def test_provider_action_step_unknown_provider() -> None:
@@ -2568,7 +2591,7 @@ def test_provider_action_step_resolves_stored_aliases() -> None:
     form = (result.data or {}).get("form")
     scope = {
         option["id"]: option
-        for option in form["tabs"][0]["fields"][0]["options"]
+        for option in form["tabs"][1]["fields"][0]["options"]
     }
     assert scope["global"]["current"] is True
 
@@ -2579,7 +2602,7 @@ def test_provider_action_step_resolves_stored_aliases() -> None:
     assert "this thread's override" in threaded.markdown
     thread_scope = {
         option["id"]: option
-        for option in (threaded.data or {})["form"]["tabs"][0]["fields"][0]["options"]
+        for option in (threaded.data or {})["form"]["tabs"][1]["fields"][0]["options"]
     }
     assert thread_scope["thread"]["current"] is True
 
@@ -2618,7 +2641,7 @@ def test_provider_action_step_blocked_surface_drops_secret_flows() -> None:
     assert "/provider cliproxy" not in result.markdown
     assert "/provider test anthropic" in result.markdown
     form = (result.data or {}).get("form")
-    assert [tab["label"] for tab in form["tabs"]] == ["Use", "Test"]
+    assert [tab["label"] for tab in form["tabs"]] == ["Switch", "Use", "Test"]
 
 
 def test_provider_action_step_act_line_matches_available_scopes() -> None:
@@ -2909,21 +2932,24 @@ def test_provider_set_maps_credential_fields_to_settings() -> None:
 
     unknown = _run_command(api, "/provider set bogus api_key=x")
     assert unknown.success is False
-    assert "Unknown provider for /provider set" in unknown.markdown
+    assert "Unknown provider" in unknown.markdown
 
-    # A registered provider without credential settings fields is refused by
-    # set (which stays trio-only), pointing at the virtual llm_api_key slot,
-    # which routes the key to the provider's declared env var (a bare
-    # /env set GROQ_API_KEY writes the var but configures no provider trio).
-    unmanaged = _run_command(api, "/provider set groq api_key=x")
-    assert unmanaged.success is False
-    assert "/env set llm_api_key" in unmanaged.markdown
+    # Any other registered provider's key goes to ITS slot, whichever
+    # provider is active, so it can be stored before switching.
+    for typed in ("gsk-1", "api_key=gsk-1"):
+        other = _run_command(api, f"/provider set groq {typed}")
+        assert other.success is True
+        assert "gsk-1" not in other.markdown
+        assert "/provider switch groq" in other.markdown
+    assert [call[2] for call in api.calls if call[0] == "update_settings"][1:] == [
+        {"user_id": "alice", "llm_api_key": "gsk-1", "llm_api_key_provider": "groq"}
+    ] * 2
 
     bad_field = _run_command(api, "/provider set openai token=x")
     assert bad_field.success is False
     assert "Allowed fields" in bad_field.markdown
-    # Only the first, valid call reached update_settings.
-    assert len([call for call in api.calls if call[0] == "update_settings"]) == 1
+    # Only the valid calls reached update_settings.
+    assert len([call for call in api.calls if call[0] == "update_settings"]) == 3
 
 
 def test_provider_set_requires_admin() -> None:
@@ -2936,231 +2962,132 @@ def test_provider_set_requires_admin() -> None:
     assert not [call for call in api.calls if call[0] == "update_settings"]
 
 
-def test_provider_switch_warns_without_server_credential() -> None:
+# The planner itself (routes, models, keys, the probe) runs for real in
+# tests/test_provider_switch.py. These cover the command layer around it: what
+# it asks for, that it writes exactly what it was handed, and what it says.
+
+
+def _planned(api: FakeCommandApi) -> list[dict[str, Any]]:
+    return [call[1][0] for call in api.calls if call[0] == "plan_llm_route"]
+
+
+def _wrote(api: FakeCommandApi) -> list[str]:
+    return [
+        call[0]
+        for call in api.calls
+        if call[0] in ("update_settings", "update_thread_config")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("typed", "asked"),
+    [
+        ("anthropic", {"scope": "both", "model": None, "force": False}),
+        ("claude", {"scope": "both", "model": None, "force": False}),
+        ("anthropic global", {"scope": "global", "model": None, "force": False}),
+        ("anthropic m-1 thread", {"scope": "thread", "model": "m-1", "force": False}),
+        ("anthropic m-1 --force", {"scope": "both", "model": "m-1", "force": True}),
+        ("--force anthropic thread", {"scope": "thread", "model": None, "force": True}),
+    ],
+)
+def test_provider_switch_asks_for_what_was_typed(typed, asked) -> None:
+    api = FakeCommandApi()
+
+    _run_command(api, f"/provider switch {typed}")
+
+    assert _planned(api) == [
+        {"provider": "anthropic", "thread_id": "thread-1", **asked}
+    ]
+
+
+def test_provider_switch_writes_the_plan_server_first_then_thread() -> None:
+    """Server first: a refused settings write must not leave the conversation
+    already renamed for a provider nothing switched to."""
     api = FakeCommandApi()
 
     result = _run_command(api, "/provider switch anthropic")
 
     assert result.success is True
-    assert "Switched provider to Anthropic" in result.markdown
-    assert "no server credential" in result.markdown
-    # Honest scope note: switch changes only llm_provider, and says so.
-    assert "model (gpt-test) stays unchanged" in result.markdown
     assert (
         "update_settings",
         (),
-        {"user_id": "alice", "llm_provider": "anthropic"},
+        {"user_id": "alice", "llm_provider": "anthropic", "llm_model": "claude-test"},
     ) in api.calls
+    assert (
+        "update_thread_config",
+        ("thread-1",),
+        {"user_id": "alice", "llm_config": {"model": "claude-test"}},
+    ) in api.calls
+    assert _wrote(api) == ["update_settings", "update_thread_config"]
+
+
+def test_provider_switch_with_nothing_to_move_writes_nothing() -> None:
+    api = FakeCommandApi()
+    api.route_plan = {**api.route_plan, "settings": {}, "thread": {}}
+
+    result = _run_command(api, "/provider switch anthropic")
+
+    assert result.success is True
+    assert "Already on Anthropic" in result.markdown
+    assert _wrote(api) == []
+
+
+@pytest.mark.parametrize("status", ["failed", "no_key", "no_proxy", "choose_model"])
+def test_provider_switch_writes_nothing_on_any_other_answer(status) -> None:
+    api = FakeCommandApi()
+    # Patches present on purpose: the status is what forbids the write.
+    api.route_plan = {**api.route_plan, "status": status, "message": "boom", "models": ["m"]}
+
+    result = _run_command(api, "/provider switch anthropic")
+
+    assert _wrote(api) == []
+    assert "othing was changed" in result.markdown
+
+
+def test_provider_switch_without_a_conversation_moves_the_server_default() -> None:
+    api = FakeCommandApi()
+
+    def _threadless(command: str):
+        return run(
+            CommandService().execute(
+                CommandContext(
+                    user_id="alice",
+                    thread_id=None,
+                    actor="user",
+                    surface="cli",
+                    is_admin=True,
+                ),
+                command,
+                api=api,
+            )
+        )
+
+    assert _threadless("/provider switch anthropic").success is True
+    assert _planned(api)[0]["scope"] == "global"
+    assert _wrote(api) == ["update_settings"]
+
+    refused = _threadless("/provider switch anthropic thread")
+    assert refused.success is False
+    assert "requires an active thread" in refused.markdown
+    assert len(_planned(api)) == 1
 
 
 def test_provider_switch_accepts_any_registered_provider() -> None:
-    """switch is registry-wide (not the /provider set trio); unmanaged
-    providers get a generic env-var hint instead of credential status."""
+    """switch is registry-wide, not the managed trio."""
     api = FakeCommandApi()
 
-    result = _run_command(api, "/provider switch groq")
-
-    assert result.success is True
-    assert "Switched provider to Groq" in result.markdown
-    assert "GROQ_API_KEY" in result.markdown
-    assert (
-        "update_settings",
-        (),
-        {"user_id": "alice", "llm_provider": "groq"},
-    ) in api.calls
+    assert _run_command(api, "/provider switch groq").success is True
+    assert _planned(api)[0]["provider"] == "groq"
 
     unknown = _run_command(api, "/provider switch bogus")
     assert unknown.success is False
     assert "Unknown provider" in unknown.markdown
     assert "/provider list" in unknown.markdown
-
-
-def test_a_thread_switch_onto_the_global_proxy_says_whose_key_it_uses() -> None:
-    """Claude behind a CLIProxy, no OpenAI key at all: a thread switched to
-    openai stays on that proxy and is sent the global route's key, so the old
-    "no server credential, set an OpenAI key" warning is false and its advice
-    changes nothing."""
-    api = FakeCommandApi()
-    api.llm_provider = "anthropic"
-    api.llm_base_url = "http://cli-proxy-api:8317"
-    api.env_set_keys = {"anthropic_api_key"}
-
-    result = _run_command(api, "/provider switch openai thread")
-
-    assert result.success is True
-    assert "no server credential" not in result.markdown
-    assert "/provider set openai" not in result.markdown
-    assert "the global route's key" in result.markdown
-
-
-def test_a_thread_switch_onto_the_global_proxy_still_warns_when_it_has_no_key() -> None:
-    api = FakeCommandApi()
-    api.llm_provider = "anthropic"
-    api.llm_base_url = "http://cli-proxy-api:8317"
-
-    result = _run_command(api, "/provider switch openai thread")
-
-    assert "no server credential" in result.markdown
-    assert "the global route's key" not in result.markdown
-
-
-def test_a_thread_switch_that_leaves_the_proxy_keeps_the_providers_own_status() -> None:
-    """A thread pinned direct (base_url "") or to its own key is not riding
-    the global proxy, and neither is a provider the proxy does not front."""
-    for thread_llm, command in (
-        ({"base_url": ""}, "/provider switch openai thread"),
-        ({"api_key": "cpx-own"}, "/provider switch openai thread"),
-        ({}, "/provider switch openrouter thread"),
-    ):
-        api = FakeCommandApi()
-        api.llm_provider = "anthropic"
-        api.llm_base_url = "http://cli-proxy-api:8317"
-        api.env_set_keys = {"anthropic_api_key"}
-        api.thread_config = {**api.thread_config, "llm_config": thread_llm}
-
-        result = _run_command(api, command)
-
-        assert "the global route's key" not in result.markdown, (thread_llm, command)
-        assert "no server credential" in result.markdown, (thread_llm, command)
-
-
-def test_a_global_switch_never_claims_the_proxy_key() -> None:
-    # Global scope changes which provider IS the global route: its own slot is
-    # the one that matters, so the warning stands.
-    api = FakeCommandApi()
-    api.llm_provider = "anthropic"
-    api.llm_base_url = "http://cli-proxy-api:8317"
-    api.env_set_keys = {"anthropic_api_key"}
-
-    result = _run_command(api, "/provider switch openai")
-
-    assert "no server credential" in result.markdown
-    assert "the global route's key" not in result.markdown
-
-
-def test_provider_switch_thread_scope_writes_the_thread_override() -> None:
-    api = FakeCommandApi()
-
-    result = _run_command(api, "/provider switch anthropic thread")
-
-    assert result.success is True
-    assert "Provider for this thread set to Anthropic" in result.markdown
-    # Same up-front credential honesty as the global scope: a thread
-    # switched to an unconfigured provider fails at turn time.
-    assert "no server credential" in result.markdown
-    # The thread inherits the global model; say it stays put.
-    assert "effective model (gpt-test) stays" in result.markdown
-    assert (
-        "update_thread_config",
-        ("thread-1",),
-        {"user_id": "alice", "llm_config": {"provider": "anthropic"}},
-    ) in api.calls
-    # The global provider is untouched.
-    assert not [
-        call
-        for call in api.calls
-        if call[0] == "update_settings" and "llm_provider" in call[2]
-    ]
-    # #376: anthropic is also served by a CLIProxy target (claude), so the
-    # thread switch names the walkthrough that pins the whole route.
-    assert "/provider cliproxy claude" in result.markdown
-    assert "apply thread" in result.markdown
-    # The hint is gated on offerability: /provider cliproxy is admin-only,
-    # so a non-admin's thread switch is not pointed at a command that
-    # would refuse them.
-    demoted = _run_command(api, "/provider switch anthropic thread", is_admin=False)
-    assert demoted.success is True
-    assert "/provider cliproxy" not in demoted.markdown
-
-
-def test_provider_switch_hands_off_to_model_pick() -> None:
-    """The switch is half a route: both scopes end with an explicit model
-    next step (B15), and a form-capable caller gets the picker resolved
-    for the provider JUST switched to, not the settings default (B16)."""
-
-    class _SwitchModelsApi(FakeCommandApi):
-        def __init__(self) -> None:
-            super().__init__()
-            self.model_list_providers: list[str | None] = []
-
-        async def list_available_models(
-            self,
-            provider: str | None = None,
-            user_id: str | None = None,
-            *,
-            api_key: str | None = None,
-            base_url: str | None = None,
-        ) -> list[dict[str, Any]]:
-            self.model_list_providers.append(provider)
-            return [
-                {"id": "claude-opus-4-7", "owned_by": "anthropic"},
-                {"id": "claude-haiku-4-5", "owned_by": "anthropic"},
-            ]
-
-    api = _SwitchModelsApi()
-    # A CLIProxy-shaped base URL so the picker metas carry attribution
-    # (the gate suppresses owned_by on direct providers).
-    api.llm_base_url = "http://localhost:8318/v1"
-    result = _run_command(api, "/provider switch anthropic thread")
-
-    assert result.success is True
-    assert (
-        "Next: pick this thread's model: /model <name> thread"
-        in result.markdown
-    )
-    assert api.model_list_providers == ["anthropic"]
-    form = (result.data or {}).get("form")
-    assert form is not None
-    assert form["submit"]["command"] == "model {model} thread"
-    options = form["tabs"][0]["fields"][1]["options"]
-    assert [o["id"] for o in options] == [
-        "claude-opus-4-7",
-        "claude-haiku-4-5",
-    ]
-    assert options[0]["meta"] == "anthropic"
-
-    api2 = _SwitchModelsApi()
-    result2 = _run_command(api2, "/provider switch anthropic")
-    assert "Next: pick the model: /model <name> global" in result2.markdown
-    form2 = (result2.data or {}).get("form")
-    assert form2 is not None
-    assert form2["submit"]["command"] == "model {model} global"
-
-
-def test_provider_switch_without_listing_keeps_text_next_step() -> None:
-    """No listing endpoint: the explicit next step still lands, form-free
-    (the base FakeCommandApi has no list_available_models at all)."""
-    api = FakeCommandApi()
-
-    result = _run_command(api, "/provider switch anthropic")
-
-    assert result.success is True
-    assert "Next: pick the model: /model <name> global" in result.markdown
-    assert result.data is None
-
-
-def test_provider_switch_thread_scope_requires_an_active_thread() -> None:
-    api = FakeCommandApi()
-    result = run(
-        CommandService().execute(
-            CommandContext(
-                user_id="alice",
-                thread_id=None,
-                actor="user",
-                surface="cli",
-                is_admin=True,
-            ),
-            "/provider switch anthropic thread",
-            api=api,
-        )
-    )
-    assert result.success is False
-    assert "requires an active thread" in result.markdown
-    assert not [call for call in api.calls if call[0] == "update_thread_config"]
+    assert len(_planned(api)) == 1
 
 
 def test_provider_switch_scopes_gate_admin_per_scope() -> None:
-    # Global is the admin surface; thread scope is any user's own override
+    # The server default is the admin surface; a conversation is its user's
     # (the /model precedent). The registry deliberately carries no
     # requires_admin so the split lives in the handler.
     api = FakeCommandApi()
@@ -3170,203 +3097,91 @@ def test_provider_switch_scopes_gate_admin_per_scope() -> None:
     assert "requires an admin user" in denied.markdown
     # The refusal offers the scope the caller CAN use.
     assert "/provider switch groq thread" in denied.markdown
-    assert not [
-        call
-        for call in api.calls
-        if call[0] == "update_settings" and "llm_provider" in call[2]
-    ]
+    assert _planned(api) == []
 
-    allowed = _run_command(api, "/provider switch groq thread", is_admin=False)
-    assert allowed.success is True
-    assert (
-        "update_thread_config",
-        ("thread-1",),
-        {"user_id": "alice", "llm_config": {"provider": "groq"}},
-    ) in api.calls
+    for typed in ("/provider switch groq", "/provider switch groq thread"):
+        assert _run_command(api, typed, is_admin=False).success is True
+    assert [item["scope"] for item in _planned(api)] == ["thread", "thread"]
 
 
 def test_provider_switch_agent_context_keeps_both_scopes() -> None:
     # A context whose role nobody resolved: this handler gate blocks only on
-    # a definite False, so the global switch stays offered and the backend
+    # a definite False, so the server default stays offered and the backend
     # client's own role check has the last word. (The slash_command tool
     # resolves the role now; tests/test_agent_command_access.py covers it.)
     api = FakeCommandApi()
-    service = CommandService()
-
-    def _agent_run(command: str):
-        return run(
-            service.execute(
-                CommandContext(
-                    user_id="alice",
-                    thread_id="thread-1",
-                    actor="agent",
-                    surface="agent",
-                    is_admin=None,
-                ),
-                command,
-                api=api,
-            )
+    result = run(
+        CommandService().execute(
+            CommandContext(
+                user_id="alice",
+                thread_id="thread-1",
+                actor="agent",
+                surface="agent",
+                is_admin=None,
+            ),
+            "/provider switch anthropic",
+            api=api,
         )
+    )
 
-    global_result = _agent_run("/provider switch anthropic")
-    assert global_result.success is True
-    assert (
-        "update_settings",
-        (),
-        {"user_id": "alice", "llm_provider": "anthropic"},
-    ) in api.calls
-
-    thread_result = _agent_run("/provider switch anthropic thread")
-    assert thread_result.success is True
-    assert (
-        "update_thread_config",
-        ("thread-1",),
-        {"user_id": "alice", "llm_config": {"provider": "anthropic"}},
-    ) in api.calls
+    assert result.success is True
+    assert _planned(api)[0]["scope"] == "both"
+    assert _wrote(api) == ["update_settings", "update_thread_config"]
 
 
-def test_provider_switch_rejects_bad_scope_and_extra_args() -> None:
+def test_provider_switch_rejects_extra_args() -> None:
     api = FakeCommandApi()
 
-    # A word in the scope slot is not a scope: it is an argument the command
-    # has no room for, and the dispatcher says so before the handler runs.
-    bad_scope = _run_command(api, "/provider switch anthropic sideways")
-    assert bad_scope.success is False
-    assert "do not fit this command" in bad_scope.markdown
-    assert "sideways" not in bad_scope.markdown
+    extra = _run_command(api, "/provider switch anthropic m-1 thread now")
 
-    extra = _run_command(api, "/provider switch anthropic thread now")
     assert extra.success is False
-    assert "Usage: `/provider switch <provider> [global|thread]`" in extra.markdown
+    assert "Usage: `/provider switch <provider>" in extra.markdown
+    assert _planned(api) == []
 
-    assert not [
-        call
-        for call in api.calls
-        if call[0] in ("update_thread_config",)
-        or (call[0] == "update_settings" and "llm_provider" in call[2])
+
+def test_provider_test_checks_the_current_route_as_it_stands() -> None:
+    """No provider in the request means "what this conversation runs"; the
+    credential is resolved server-side and never sent by the command."""
+    api = FakeCommandApi()
+    api.route_plan = {**api.route_plan, "route": {"provider": "openai", "model": "gpt-test"}}
+
+    for typed in ("/provider test", "/provider test openai"):
+        result = _run_command(api, typed)
+        assert result.success is True
+        assert "gpt-test answered" in result.markdown
+
+    assert _planned(api) == [{"scope": "thread", "thread_id": "thread-1"}] * 2
+    assert _wrote(api) == []
+
+
+def test_provider_test_of_another_provider_is_a_dry_run_of_the_switch() -> None:
+    api = FakeCommandApi()
+
+    result = _run_command(api, "/provider test anthropic")
+
+    assert result.success is True
+    assert "To use it: /provider switch anthropic" in result.markdown
+    assert _planned(api) == [
+        {"scope": "both", "thread_id": "thread-1", "provider": "anthropic"}
     ]
+    assert _wrote(api) == []
 
 
-def test_provider_test_uses_spec_default_model_for_inactive_provider() -> None:
+def test_provider_test_failure_renders_the_message_and_the_hint() -> None:
     api = FakeCommandApi()
-
-    result = _run_command(api, "/provider test groq")
-
-    assert result.success is True
-    test_calls = [call for call in api.calls if call[0] == "test_llm_provider_config"]
-    assert len(test_calls) == 1
-    request = test_calls[0][1][0]
-    # Not the active provider: the spec's default model is used, and the
-    # active provider's base_url/api_mode are NOT leaked into the request.
-    assert request == {
-        "llm_provider": "groq",
-        "llm_model": "llama-3.3-70b-versatile",
-    }
-
-
-def test_provider_test_builds_request_without_client_secret() -> None:
-    api = FakeCommandApi()
-
-    result = _run_command(api, "/provider test")
-
-    assert result.success is True
-    assert "provider test succeeded" in result.markdown
-    test_calls = [call for call in api.calls if call[0] == "test_llm_provider_config"]
-    assert len(test_calls) == 1
-    request = test_calls[0][1][0]
-    # The active provider keeps its configured model; the credential is
-    # resolved server-side (vault -> settings -> env), never sent by the
-    # command handler.
-    assert request == {
-        "llm_provider": "openai",
-        "llm_model": "gpt-test",
-        "openai_api_mode": "responses",
-    }
-    assert "api_key" not in request
-
-
-def test_provider_test_failure_renders_backend_message() -> None:
-    api = FakeCommandApi()
-    api.provider_test_result = {"ok": False, "message": "401 unauthorized"}
-
-    result = _run_command(api, "/provider test openai")
-
-    assert result.success is False
-    assert "401 unauthorized" in result.markdown
-
-
-def test_provider_test_translates_cliproxy_unknown_model() -> None:
-    """The proxy's raw 502 reads as a Nymeria bug; through a CLIProxy base
-    URL the failure gains the what-it-means line (dogfood 2026-08-05)."""
-    api = FakeCommandApi()
-    api.llm_base_url = "http://localhost:8318/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": (
-            "Provider returned HTTP 502: unknown provider for model"
-            " gemini-3.5-flash"
-        ),
+    api.route_plan = {
+        "status": "failed",
+        "route": {"provider": "openai", "model": "gpt-test"},
+        "message": "Provider returned HTTP 401: unauthorized",
+        "hint": "Log in again.",
     }
 
     result = _run_command(api, "/provider test openai")
 
     assert result.success is False
-    assert "unknown provider for model gemini-3.5-flash" in result.markdown
-    assert "no logged-in subscription" in result.markdown
-    assert "/provider cliproxy" in result.markdown
-
-
-def test_provider_test_translates_cliproxy_upstream_not_found() -> None:
-    api = FakeCommandApi()
-    api.llm_base_url = "http://localhost:8318/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": (
-            "Provider returned HTTP 404: Requested entity was not found."
-        ),
-    }
-
-    result = _run_command(api, "/provider test openai")
-
-    assert result.success is False
-    assert "does not serve this model id" in result.markdown
-
-
-def test_provider_test_translates_cliproxy_auth_unavailable() -> None:
-    """The proxy-local 503 backoff shape gains the honest self-clearing
-    copy (#148 shared helper; the shape reads as logged-out otherwise)."""
-    api = FakeCommandApi()
-    api.llm_base_url = "http://localhost:8318/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": (
-            "Provider returned HTTP 503: auth_unavailable: no auth available"
-            " (providers=claude, model=claude-fable-5)"
-        ),
-    }
-
-    result = _run_command(api, "/provider test openai")
-
-    assert result.success is False
-    assert "error backoff" in result.markdown
-    assert "re-login does not help" in result.markdown
-
-
-def test_provider_test_failure_untouched_off_cliproxy() -> None:
-    """A direct-API failure carrying the same phrase gains no CLIProxy
-    editorial (the hint keys on the runtime's own URL predicate)."""
-    api = FakeCommandApi()
-    api.llm_base_url = "https://api.example.com/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": "unknown provider for model gpt-x",
-    }
-
-    result = _run_command(api, "/provider test openai")
-
-    assert result.success is False
-    assert "unknown provider for model gpt-x" in result.markdown
-    assert "no logged-in subscription" not in result.markdown
+    assert "asked gpt-test" in result.markdown
+    # Closed off, so the advice does not read as part of the provider's text.
+    assert "unauthorized. Log in again." in result.markdown
 
 
 def test_default_execution_uses_current_agent_backend_without_http(
@@ -6273,16 +6088,29 @@ def test_provider_set_takes_repeated_pairs_and_never_echoes_a_bare_secret() -> N
         },
     ) in api.calls
 
-    # A pasted bare secret is a usage error whose copy must not repeat it.
-    leaked = _run_command(api, "/provider set anthropic sk-super-secret")
-    assert leaked.success is False
-    assert "sk-super-secret" not in leaked.markdown
-    assert "not echoed in case it is a secret" in leaked.markdown
+    # A bare value IS the key, filed by its own shape: a gatekeeper opens the
+    # proxy, anything else is for api.anthropic.com. Never repeated.
+    for key, field in (
+        ("sk-super-secret", "anthropic_direct_api_key"),
+        ("cpx-super-secret", "anthropic_api_key"),
+    ):
+        bare = _run_command(api, f"/provider set anthropic {key}")
+        assert bare.success is True
+        assert key not in bare.markdown
+        assert ("update_settings", (), {"user_id": "alice", field: key}) in api.calls
+    written = len([call for call in api.calls if call[0] == "update_settings"])
+
+    # Two bare values, or a mistyped field, cannot be filed: an error whose
+    # copy must not repeat what may be a secret.
+    for typed in ("sk-one-secret sk-two-secret", "sk_one_secret=sk-two-secret"):
+        leaked = _run_command(api, f"/provider set anthropic {typed}")
+        assert leaked.success is False
+        assert "secret" not in leaked.markdown.replace("in case it is a secret", "")
 
     missing = _run_command(api, "/provider set anthropic")
     assert missing.success is False
-    assert "Missing required argument: key=value" in missing.markdown
-    assert len([call for call in api.calls if call[0] == "update_settings"]) == 1
+    assert "Missing required argument: key" in missing.markdown
+    assert len([call for call in api.calls if call[0] == "update_settings"]) == written
 
 
 def test_provider_test_rejects_a_second_provider_token() -> None:
@@ -9772,56 +9600,6 @@ def test_background_url_commands_alert_like_env_set(
     assert result.success is True
     assert len(alerts) == 1
     assert "llm_background_base_url" in alerts[0]
-
-
-def test_provider_test_translates_cliproxy_401_by_status_field() -> None:
-    """Auth failures classify on the response's status_code FIELD, never on
-    message text (the taxonomy trap: a request id embedding '401' inside a
-    transient 500 must not read as a rejected credential)."""
-    api = FakeCommandApi()
-    api.llm_base_url = "http://localhost:8318/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": "Provider returned HTTP 401: Unauthorized",
-        "status_code": 401,
-    }
-
-    result = _run_command(api, "/provider test openai")
-
-    assert result.success is False
-    assert "subscription login" in result.markdown
-    assert "/provider cliproxy" in result.markdown
-
-
-def test_provider_test_429_names_quota_window_not_bare_failure() -> None:
-    api = FakeCommandApi()
-    api.llm_provider = "anthropic"
-    api.llm_base_url = "http://localhost:8318/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": "Provider returned HTTP 429: Error",
-        "status_code": 429,
-    }
-
-    result = _run_command(api, "/provider test anthropic")
-
-    assert result.success is False
-    assert "usage window" in result.markdown
-
-
-def test_provider_test_ignores_status_shaped_message_without_field() -> None:
-    """No status_code field -> no auth editorializing off the message."""
-    api = FakeCommandApi()
-    api.llm_base_url = "http://localhost:8318/v1"
-    api.provider_test_result = {
-        "ok": False,
-        "message": "Provider returned HTTP 500: request-id-401-abc failed",
-    }
-
-    result = _run_command(api, "/provider test openai")
-
-    assert result.success is False
-    assert "subscription login" not in result.markdown
 
 
 def test_model_set_refuses_a_non_admin_by_naming_the_thread_scope() -> None:

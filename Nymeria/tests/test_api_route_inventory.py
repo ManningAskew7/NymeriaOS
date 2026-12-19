@@ -187,6 +187,7 @@ EXPECTED_ROUTES = [
     ('/settings/global-skills', ('GET',)),
     ('/settings/global-skills', ('PUT',)),
     ('/settings/llm/providers', ('GET',)),
+    ('/settings/llm/route-plan', ('POST',)),
     ('/settings/llm/runtime', ('GET',)),
     ('/settings/llm/test', ('POST',)),
     ('/settings/llm/test-suite', ('POST',)),

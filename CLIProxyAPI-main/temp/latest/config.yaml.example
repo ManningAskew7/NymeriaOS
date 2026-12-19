@@ -21,3 +21,10 @@ request-retry: 1
 # *client's* incoming User-Agent (set by Nymeria's `_create_anthropic_llm()`),
 # not this config value. Setting it here only changes the outbound UA to
 # Anthropic, which we leave to the binary's default (`claude-cli/2.1.44 (...)`).
+
+# Pause only the model a rate limit names. Without this, v8.0.29 reads one
+# model family running out of its own weekly allowance as the whole login being
+# out, and refuses every Claude model until that resets (upstream #7197, fixed
+# in v8.0.53; backlog #725).
+claude:
+  model-level-cooling: true

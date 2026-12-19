@@ -1246,6 +1246,7 @@ def create_api_app(
             require_admin_user,
             get_agent,
             get_settings,
+            _require_thread_access,
         )
     )
     app.include_router(

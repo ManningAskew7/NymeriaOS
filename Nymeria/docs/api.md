@@ -2169,9 +2169,11 @@ Hand-authored forms: bare
 the per-provider action step `/provider <name>`, plus a CLIProxy tab over
 the subscription catalog behind `/provider cliproxy`; every caller gets the
 picker, with the CLIProxy tab dropped for callers its submit target
-refuses), `/provider <name>` itself (the action step: Use tab submitting
+refuses), `/provider <name>` itself (the action step: an admin's Switch
+action tab submitting `/provider switch <name>`, a Use tab submitting
 `/provider switch <name> global|thread`, plus admin-visible Set up /
-CLIProxy / Test action tabs), the
+CLIProxy / Test action tabs), the model pick a `/provider switch` asks for
+when the provider lacks the current model, the
 `/provider setup` chain (masked key entry or Keep/Replace/Clear, API mode,
 base URL, live model list fetched with the pending credentials, review,
 then a test-first atomic apply in one settings patch), the `/provider
@@ -2502,6 +2504,54 @@ itself as broken.
 
 ---
 
+### Plan an LLM Route
+
+```http
+POST /settings/llm/route-plan
+Content-Type: application/json
+Authorization: Bearer <token>
+```
+
+Works out a provider switch, tests it, and writes nothing. Backs `/provider
+switch` and `/provider test`.
+
+```json
+{
+  "provider": "openrouter",
+  "model": null,
+  "scope": "both",
+  "thread_id": "abc123",
+  "force": false
+}
+```
+
+`scope` is `thread` (the caller's own thread), or `global` / `both` (admin
+only). Without `provider` it checks the current route. `provider` also accepts
+`cliproxy`. The route is resolved exactly as the thread's next turn would
+resolve it, and tested with the model that turn would run.
+
+Always `200`. `status` is one of:
+
+| `status` | Meaning |
+|---|---|
+| `ready` | The route answered (`tested: true`), or `force` skipped asking. `settings` is the `PATCH /settings` body and `thread` the `llm_config` patch that make the switch; either may be empty |
+| `choose_model` | The provider does not offer the model: `wanted`, `models` (up to 12 suggestions), `model_count`, `default_model`. Through a CLIProxy only the provider's own models count. With no list at all and no test either, the model has to be named |
+| `untestable` | Nothing here can check this provider (`testable: false`: Bedrock, Ollama's own API); only `force` switches to it |
+| `no_key` | `problem` is `missing_api_key`; `gatekeeper_key` when the only stored key is the CLIProxy's and no proxy address is known; or `vendor_key` when the route is the CLIProxy and the stored key is the provider's own. Nothing was sent |
+| `no_proxy` | `cliproxy` was asked for and no proxy address is known |
+| `failed` | `message`, `status_code`, `error_type`, and `hint` on a CLIProxy route. `error_type` is `no_address` for a provider that needs one configured first |
+
+`no_key` and `failed` carry `thread_rides_proxy` when thread scope would work
+on the CLIProxy's own login.
+
+`route` (`provider`, `model`, `base_url`, `via_cliproxy`) is where it goes
+(`base_url` is empty for a non-admin unless it is the provider's public one),
+`notes` are sentences for the user, `previous` is where the default
+(`provider`, `model`) and the thread (`own_provider`, `own_model`) were, and
+`previous_base_url` is set when the old address cannot be worked out again.
+
+---
+
 ### LLM Provider Test Suite
 
 ```http
@@ -2575,14 +2625,19 @@ defaults to the server's `LLM_PROVIDER`; `base_url` is optional and lets the UI
 test unsaved OpenAI-compatible endpoint overrides. The endpoint resolves auth
 from the credential vault first, then settings/env vars.
 
-**Stored credentials do not follow a caller-supplied `base_url`.** When a
-non-admin passes `base_url`, the vault and settings key resolution is skipped
-for that request, so the named endpoint receives an unauthenticated probe. A
-keyless endpoint (Ollama, LM Studio, a local gateway) still lists normally; a
-provider that requires a key returns `[]` rather than sending the server's key
-to an address chosen by the request. Admins are exempt, since they already
-reach the same combination through the POST variant below. This is why
-listing models against an unsaved *authenticated* endpoint belongs on POST.
+`for_thread=true` says the provider is one conversation's own choice beside the
+server default. With no `base_url`, the list then comes from the route that
+conversation's turns take: the CLIProxy, when the server default runs through
+one that also serves this provider, instead of the provider's own API.
+
+**Stored credentials do not follow a caller-supplied `base_url`.** When the
+request names an address the deployment is not configured for, the vault and
+settings key resolution is skipped, so the named endpoint receives an
+unauthenticated probe. A keyless endpoint (Ollama, LM Studio, a local gateway)
+still lists normally; a provider that requires a key returns `[]` rather than
+sending the server's key to an address chosen by the request. No role is
+exempt: listing an unsaved *authenticated* endpoint belongs on the admin-only
+POST variant below, which carries its own key.
 
 Returned model objects
 include `id`, `name`, `owned_by`, `created`, and any normalized metadata the
@@ -2672,6 +2727,8 @@ Authorization: Bearer <admin-token>
 | Field | Type | Range | Description |
 |-------|------|-------|-------------|
 | `llm_provider` | string | - | Provider ID. `anthropic` uses Anthropic Messages; OpenAI-compatible IDs are listed by `GET /settings/llm/providers`. |
+| `llm_api_key` | string | - | Write-only generic key slot: stored in the key env var of `llm_api_key_provider`, else of `llm_provider` in this request, else of the active provider. |
+| `llm_api_key_provider` | string | - | Whose key `llm_api_key` is, so one can be stored before switching to its provider. Never stored itself. |
 | `llm_model` | string | - | Model identifier (the `main` model role) |
 | `llm_background_model` | string | - | Optional background model (the `background` model role, also set by `/background set`). Powers `extraction_prompt` (`fetch_url_nymeria`, `file_read`, `chrome_read_text`), `chrome_find` by meaning, `nym.llm`'s default model, `nym.thread(schema=...)` and sub-agents spawned on the `background` role. A `model-id` or `provider:model-id`. Unset (or blank) turns those features off with an error naming how to set one (`chrome_find` alone keeps working, matching words instead of meaning); nothing falls back to `llm_model`. |
 | `llm_background_base_url` | string | - | Optional base URL override for the background model (e.g. a local model server or CLIProxy). Blank inherits the resolved provider's base URL. |

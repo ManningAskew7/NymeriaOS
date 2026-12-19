@@ -219,7 +219,10 @@ During streamed replies, Telegram surfaces compaction events instead of hiding t
 | Command | Description |
 |---------|-------------|
 | `/model [name] [scope]` | Show or change the LLM model. Scope: global (default) or thread. The bare form names an active fallback hold; a thread switch ends it |
-| `/models` | List all available models from the current provider (relays `/model list`) |
+| `/models` | List all available models from this chat's provider (relays `/model list`) |
+| `/provider switch <provider> [model] [scope]` | Switch provider: model, address and key together, for the server default and this chat. Add `thread` for this chat only. Changes nothing unless the new route answers a test first. `/provider switch cliproxy` goes back to the subscription proxy |
+| `/provider set <provider> <key>` | Store a provider's API key. Admin only; the bot deletes your message |
+| `/provider test [provider]` | Ask this chat's provider, or another one, for a one-word answer |
 | `/think [mode]` | Set thinking mode: off, on, low, medium, high. Admin only on Telegram |
 | `/status` | System dashboard: model, context, tools, tasks, and the backend's running code and uptime |
 

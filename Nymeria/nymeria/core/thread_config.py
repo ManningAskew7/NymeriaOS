@@ -636,11 +636,26 @@ class ThreadConfigManager:
                     result.append(path.stem)
         return sorted(result)
 
+    def list_model_only_overrides(self) -> Dict[str, str]:
+        """``{thread_id: model}`` for threads that name a model and nothing
+        else about their route, so the server default decides which provider
+        reads that name."""
+        found: Dict[str, str] = {}
+        for stem in self.list_configured_threads():
+            data = self._load_scan_config_data(stem) or {}
+            llm = data.get("llm_config")
+            if not isinstance(llm, dict) or not llm.get("model"):
+                continue
+            if any(llm.get(name) is not None for name in ("provider", "base_url", "api_key")):
+                continue
+            found[str(data.get("thread_id") or stem)] = str(llm["model"])
+        return found
+
     def _load_scan_config_data(self, stem: str) -> Optional[dict]:
         """Locked, mtime-memoized read of a config file's parsed JSON dict.
 
-        Used ONLY by the callable-thread scan paths below, not by
-        ``get_config``. Returns the cached dict for the current on-disk version
+        Used ONLY by the scan paths (callable threads, model-only overrides),
+        not by ``get_config``. Returns the cached dict for the current on-disk version
         of the file; the dict is treated as immutable and callers must validate
         a fresh ``ThreadConfig`` from a COPY of it (the model's
         ``_migrate_legacy_fields`` before-validator mutates its input). Returns

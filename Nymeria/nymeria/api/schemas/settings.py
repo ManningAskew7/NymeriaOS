@@ -419,6 +419,10 @@ class ServerSettingsUpdate(BaseModel):
     # whose keys have no dedicated field here. Declared in
     # VIRTUAL_UPDATE_FIELDS because it has no fixed env mapping of its own.
     llm_api_key: Optional[str] = None
+    # Whose key `llm_api_key` is, when that is not the provider being
+    # configured: lets a key be stored BEFORE switching to its provider
+    # (`/provider set groq <key>`). Never written itself.
+    llm_api_key_provider: Optional[str] = None
     embedding_api_key: Optional[str] = None
     embedding_provider: Optional[str] = None
     embedding_model: Optional[str] = None
@@ -1059,11 +1063,12 @@ class ServerSettingsUpdate(BaseModel):
 _ENV_VAR_OVERRIDES = FIELD_ENV_OVERRIDES
 
 # Patchable fields with NO fixed env var of their own: the applier routes each
-# one dynamically instead of writing `field.upper()`. Currently only the generic
-# `llm_api_key` slot, which lands in the selected provider's declared key var
-# (`spec.api_key_env_vars[0]`). Excluded from `server_settings_env_mapping()`
+# one dynamically instead of writing `field.upper()`. The generic `llm_api_key`
+# slot lands in the selected provider's declared key var
+# (`spec.api_key_env_vars[0]`), and `llm_api_key_provider` names that provider
+# when it is not the active one. Excluded from `server_settings_env_mapping()`
 # and carved out of the drift guards in `tests/test_settings_env_mapping.py`.
-VIRTUAL_UPDATE_FIELDS = frozenset({"llm_api_key"})
+VIRTUAL_UPDATE_FIELDS = frozenset({"llm_api_key", "llm_api_key_provider"})
 
 
 def server_settings_env_mapping() -> dict[str, str]:
@@ -1176,6 +1181,22 @@ class LLMProviderTestRequest(BaseModel):
             return None
         value = value.strip().rstrip("/")
         return value or None
+
+
+class LLMRoutePlanRequest(BaseModel):
+    """What to plan: a provider switch, or (no ``provider``) the current route.
+
+    Backs ``/provider switch`` and ``/provider test``; the contract is
+    ``core/provider_switch.py::plan_llm_route``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    scope: Literal["both", "global", "thread"] = "both"
+    thread_id: Optional[str] = None
+    force: bool = False
 
 
 class AvailableModelsRequest(BaseModel):

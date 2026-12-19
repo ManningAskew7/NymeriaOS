@@ -200,6 +200,12 @@ _LEGACY_DOCKER_CONFIG = "\n".join([
     "claude-code:",
     "  disable-cloaking-model-list: true",
     "",
+    "# Pause only the model a rate limit names. Without this, v8.0.29 reads",
+    "# one model family running out of its own weekly allowance as the whole",
+    "# login being out, and refuses every Claude model until that resets.",
+    "claude:",
+    "  model-level-cooling: true",
+    "",
     "# Management API (/v0/management). The proxy bcrypt-hashes secret-key",
     "# on first start; the plaintext lives in MANAGEMENT_SECRET.txt (0600).",
     "remote-management:",
@@ -238,8 +244,11 @@ def test_native_config_is_loopback_only_with_the_same_cloak_keys(tmp_path):
     }
     docker = yaml.safe_load(_LEGACY_DOCKER_CONFIG)
     assert set(config) == set(docker)
-    for key in ("disable-claude-cloak-mode", "claude-code", "request-retry"):
+    for key in ("disable-claude-cloak-mode", "claude-code", "claude", "request-retry"):
         assert config[key] == docker[key]
+    # A real YAML true at the path v8.0.29 reads: one model's weekly limit
+    # must not pause every model on the login.
+    assert config["claude"] == {"model-level-cooling": True}
     assert config["api-keys"] == ["cpx-native"]
     assert (layout.directory / "MANAGEMENT_SECRET.txt").read_text().strip().endswith("cpm-native")
 

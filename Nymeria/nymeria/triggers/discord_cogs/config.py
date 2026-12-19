@@ -132,7 +132,7 @@ class ConfigCog(commands.Cog):
     async def _set_model_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> List[app_commands.Choice[str]]:
-        return await AUTOCOMPLETE_RESOLVERS["models"](self.bot, interaction, current)
+        return await AUTOCOMPLETE_RESOLVERS["thread_models"](self.bot, interaction, current)
 
     @app_commands.command(
         name="show-settings",

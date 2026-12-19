@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from ...config import Settings
 from ...config.llm_providers import (
+    cliproxy_base_url_for_provider,
     get_llm_provider_spec,
     is_google_native_provider,
     is_openai_compatible_provider,
@@ -55,16 +56,20 @@ from ...core.llm_provider_test_suite import (
     run_provider_test_suite,
 )
 from ...core.llm_provider_utils import (
+    GOOGLE_NATIVE_BASE_URL,
     base_url_allows_no_api_key,
     cliproxy_base_url_with_v1,
     cliproxy_probe_billing_system,
     configured_llm_destinations,
     destination_redirects_away_from_config,
     extract_model_metadata,
+    gatekeeper_base_url,
+    is_vendor_address,
     global_cliproxy_key_for,
     http_error_detail,
     provider_probe_headers,
     redact_secrets,
+    stored_llm_key_for,
 )
 from ..schemas.settings import (
     AGENT_WRITE_BLOCKED_SETTINGS,
@@ -78,6 +83,7 @@ from ..schemas.settings import (
     DreamPromptsUpdate,
     LLMProviderSpecResponse,
     LLMProviderTestRequest,
+    LLMRoutePlanRequest,
     LLMProviderTestResponse,
     LLMProviderTestSuiteRequest,
     LLMProviderTestSuiteResponse,
@@ -895,13 +901,18 @@ def apply_server_settings_update(
     # route it to the declared key var of the provider being configured, the same
     # var the CLI wizard finalize writes. Resolved against the update's provider
     # when the caller switches provider and key together (the normal GUI flow),
-    # falling back to the currently configured provider for a key-only rotation.
+    # falling back to the currently configured provider for a key-only rotation;
+    # `llm_api_key_provider` names another one outright, so its key can be saved
+    # before anything switches to it.
     extra_env_pairs: list[tuple[str, str, Any]] = []
+    key_provider = str(updates_dict.pop("llm_api_key_provider", None) or "").strip()
     llm_api_key = (updates_dict.get("llm_api_key") or "").strip()
     if "llm_api_key" in updates_dict and not llm_api_key:
         updates_dict.pop("llm_api_key")
     elif llm_api_key:
-        target_provider = updates_dict.get("llm_provider") or settings.llm_provider
+        target_provider = (
+            key_provider or updates_dict.get("llm_provider") or settings.llm_provider
+        )
         key_env_var = _llm_api_key_env_var(target_provider)
         if not key_env_var:
             raise HTTPException(
@@ -1488,17 +1499,25 @@ async def _test_llm_provider_config(
             api_key = credential.api_key
             if not base_url and credential.base_url:
                 base_url = credential.base_url
-        # A test that names the global CLIProxy for another provider takes the
-        # key a turn on that route takes, ahead of a stored key for the
-        # provider (`global_cliproxy_key_for`), or the probe answers 401 for a
-        # route the runtime serves.
+        # The key a turn on this route takes (`stored_llm_key_for`): a second
+        # ladder here answered 401 for routes the runtime serves, by sending
+        # the direct Anthropic key to a CLIProxy when both were configured.
+        # Anthropic's own endpoint spelled out is not a gateway, so it keeps
+        # the direct key (`_anthropic_destination_is_gateway`).
+        spelled_vendor = (
+            provider == "anthropic" and not _anthropic_destination_is_gateway(base_url)
+        )
         api_key = (
-            global_cliproxy_key_for(
-                provider, base_url, settings=settings, credential=credential
+            stored_llm_key_for(
+                provider,
+                None if spelled_vendor else base_url,
+                settings=settings,
+                credential=credential,
             )
             or api_key
             or resolve_provider_api_key(provider, settings=settings)
         )
+        base_url = gatekeeper_base_url(provider, base_url, api_key, settings=settings)
 
     if not api_key:
         resolved_base = base_url or resolve_provider_base_url(
@@ -1525,15 +1544,23 @@ async def _test_llm_provider_config(
         is_google_native_provider(provider) and provider_route != "openai_compat"
     )
 
-    if provider == "anthropic":
-        clean_base = base_url or "https://api.anthropic.com"
+    if provider == "anthropic" or provider_route == "anthropic_messages":
+        # The second arm is a gateway's own Anthropic endpoint (the route a
+        # turn takes there, `_create_llm`), at the gateway's address for it.
+        clean_base = (
+            base_url
+            or resolve_provider_base_url(
+                provider, provider_route=provider_route, settings=settings
+            )
+            or "https://api.anthropic.com"
+        ).rstrip("/").removesuffix("/v1")
         url = f"{clean_base}/v1/messages"
         # base_url adds the safe Anthropic-Beta override on CLIProxy-shaped
         # routes inside the helper (single owner of probe header identity).
         headers = provider_probe_headers(
-            provider,
+            "anthropic",
             api_key,
-            has_custom_base_url=bool(base_url),
+            has_custom_base_url=_anthropic_destination_is_gateway(clean_base),
             base_url=base_url,
         )
         payload = {
@@ -1557,9 +1584,7 @@ async def _test_llm_provider_config(
         # probes Google directly. Bearer/chat-completions here would 404 the
         # proxy root, which silently broke antigravity credential verify and
         # gated the desktop wizard's Save behind a test that could not pass.
-        clean_base = (base_url or "https://generativelanguage.googleapis.com").rstrip(
-            "/"
-        )
+        clean_base = (base_url or GOOGLE_NATIVE_BASE_URL).rstrip("/")
         url = f"{clean_base}/v1beta/models/{model}:generateContent"
         # Shared with the models listing so the two google probes cannot
         # drift; Content-Type comes from the json= post.
@@ -1653,7 +1678,7 @@ async def _test_llm_provider_config(
             status_code=status_code,
             error_type="http_error",
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         logger.info(
             "LLM provider test transport error: provider=%s error=%s",
             provider,
@@ -1700,8 +1725,13 @@ async def _available_models(
     vault: Any,
     owner_user_id: Optional[str],
     settings: Any,
+    for_thread: bool = False,
 ) -> list[dict]:
     """Fetch available models from the configured LLM provider or CLIProxy.
+
+    ``for_thread`` says ``provider`` is one conversation's own choice beside
+    the server default: with no address named, the list is of the route that
+    conversation's turns take.
 
     Module-scope on purpose (mirroring ``_test_llm_provider_config``): the
     single implementation behind GET/POST /models/available AND
@@ -1770,6 +1800,15 @@ async def _available_models(
         and effective_provider == normalize_llm_provider(settings.llm_provider)
     ):
         effective_base_url = settings.llm_base_url
+    elif not effective_base_url and for_thread:
+        # A conversation on another provider rides the global CLIProxy when it
+        # fronts that provider, so list what the proxy serves, in the order
+        # the turn resolver reads (ahead of a stored record's address). Asked
+        # for explicitly, because the same request from a settings page means
+        # the vendor: there the provider is to BE the default.
+        effective_base_url = cliproxy_base_url_for_provider(
+            effective_provider, settings.llm_base_url
+        )
     if not effective_base_url and credential and credential.base_url:
         effective_base_url = credential.base_url
 
@@ -1810,6 +1849,12 @@ async def _available_models(
                 if _anthropic_destination_is_gateway(effective_base_url)
                 else (settings.anthropic_direct_api_key or settings.anthropic_api_key)
             )
+            effective_base_url = gatekeeper_base_url(
+                effective_provider, effective_base_url, api_key, settings=settings
+            )
+            thinking_route_base_url = effective_base_url
+        # Anthropic's own address spelled out is not a gateway.
+        had_custom_base = _anthropic_destination_is_gateway(effective_base_url)
         effective_base_url = effective_base_url or "https://api.anthropic.com"
         clean_base = effective_base_url.rstrip("/")
         models_url = (
@@ -1833,24 +1878,30 @@ async def _available_models(
         # (.../v1beta/openai) still gets the native URL appended and 404s
         # into the same empty list the old code returned (route-awareness
         # needs the parameter plumbed through), and only the FIRST page is
-        # read (real Google paginates via nextPageToken, default page size
-        # 50, so a direct-Google listing can miss tail models; CLIProxy
-        # returns one page).
+        # read, which the page size below makes the whole list.
         if use_stored_credentials:
             api_key = api_key or resolve_provider_api_key(
                 effective_provider,
                 settings=settings,
             )
-        effective_base_url = (
-            effective_base_url or "https://generativelanguage.googleapis.com"
-        )
+            effective_base_url = gatekeeper_base_url(
+                effective_provider, effective_base_url, api_key, settings=settings
+            )
+        effective_base_url = effective_base_url or GOOGLE_NATIVE_BASE_URL
         clean_base = effective_base_url.rstrip("/")
         models_url = f"{clean_base}/v1beta/models"
+        if is_vendor_address(effective_provider, clean_base):
+            # Google pages at 50 by default; 1000 is its maximum, and more than
+            # it offers. A proxy returns everything at once.
+            models_url += "?pageSize=1000"
     elif is_openai_compatible_provider(effective_provider):
         if use_stored_credentials:
             api_key = api_key or resolve_provider_api_key(
                 effective_provider,
                 settings=settings,
+            )
+            effective_base_url = gatekeeper_base_url(
+                effective_provider, effective_base_url, api_key, settings=settings
             )
         effective_base_url = effective_base_url or resolve_provider_base_url(
             effective_provider,
@@ -1989,6 +2040,7 @@ def create_settings_router(
     require_admin_user: Callable[..., Any],
     get_agent_fn: Callable[[], Any],
     get_settings_fn: Callable[[], Any],
+    require_thread_access_fn: Callable[..., Any],
 ) -> APIRouter:
     """Create the settings/model-catalog router with app dependencies injected."""
     router = APIRouter(tags=["Settings"])
@@ -2139,6 +2191,39 @@ def create_settings_router(
             settings=settings,
             vault=getattr(agent, "credential_vault", None),
             owner_user_id=user.id,
+        )
+
+    @router.post("/settings/llm/route-plan")
+    async def plan_llm_route_endpoint(
+        request: LLMRoutePlanRequest,
+        user: AuthenticatedUser = Depends(verify_api_key),
+        settings: Settings = Depends(get_settings_fn),
+    ) -> dict:
+        """Resolve and test a provider switch, or the current route; write nothing.
+
+        Thread scope is open to whoever may configure that thread: the plan
+        sends only what the thread's next turn would, to an address the server
+        derives. Anything touching the server default is admin-only, like the
+        settings write it prepares.
+        """
+        if request.scope != "thread" and user.role != "admin":
+            raise HTTPException(status_code=403, detail="Admin access required")
+        if request.scope == "thread" and not request.thread_id:
+            raise HTTPException(
+                status_code=400, detail="thread_id is required when scope is 'thread'"
+            )
+        if request.thread_id:
+            require_thread_access_fn(user, request.thread_id, claim=False)
+        from ...core.provider_switch import plan_llm_route
+
+        return await plan_llm_route(
+            get_agent_fn(),
+            settings,
+            user_id=user.id,
+            # GET /settings is admin-only partly because it names the server's
+            # own addresses; this must not be the way around it.
+            show_address=user.role == "admin",
+            **request.model_dump(),
         )
 
     @router.post(
@@ -2524,6 +2609,13 @@ def create_settings_router(
             default=None,
             description="Optional OpenAI-compatible base URL override for unsaved provider settings.",
         ),
+        for_thread: bool = Query(
+            default=False,
+            description=(
+                "The provider is one thread's own choice beside the server default:"
+                " list what that thread's turns can reach."
+            ),
+        ),
         user: AuthenticatedUser = Depends(verify_api_key),
         settings: Settings = Depends(get_settings_fn),
     ):
@@ -2563,6 +2655,7 @@ def create_settings_router(
             vault=getattr(get_agent_fn(), "credential_vault", None),
             owner_user_id=user.id,
             settings=settings,
+            for_thread=for_thread,
         )
 
     @router.post("/models/available")

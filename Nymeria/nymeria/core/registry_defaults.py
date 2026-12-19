@@ -591,6 +591,9 @@ def register_default_commands(service: "CommandService") -> None:
         mutates_state=True,
         danger_level="normal",
         examples=("/model claude-fable-5", "/model gpt-5.5 thread"),
+        # `/model set X` is how people type it; "set" used to be read as a
+        # model id.
+        aliases=("model set",),
         # ``--force`` is advertised BEFORE the scope because the trailing
         # scope token is popped from the end of the argument list: a flag
         # typed after "global" would strand the scope word as an extra
@@ -599,7 +602,7 @@ def register_default_commands(service: "CommandService") -> None:
         params=(
             CommandParam(
                 "name",
-                choices_ref="models",
+                choices_ref="thread_models",
                 description="Model id to switch to",
             ),
             CommandParam(
@@ -1023,8 +1026,8 @@ def register_default_commands(service: "CommandService") -> None:
                 required=True,
                 repeatable=True,
                 no_echo=True,
-                label="key=value",
-                description="Credential fields, e.g. api_key=<key>",
+                label="key",
+                description="The API key (or field=value pairs)",
             ),
         ),
     )
@@ -1038,13 +1041,13 @@ def register_default_commands(service: "CommandService") -> None:
             CommandParam(
                 "provider",
                 choices_ref="providers",
-                description="Provider to test (default: the active one)",
+                description="Provider to test (default: this conversation's)",
             ),
         ),
     )
     service.register(
         "provider switch",
-        description="Switch the active LLM provider globally or for this thread",
+        description="Switch LLM provider: model, address and key together, tested first",
         category="LLM",
         aliases=("provider_switch",),
         # No requires_admin: the gate is per-scope in the handler (global
@@ -1052,10 +1055,17 @@ def register_default_commands(service: "CommandService") -> None:
         # shape). Backlog #138 tracks per-user provider config.
         mutates_state=True,
         danger_level="normal",
-        note="Global scope is admin-only; thread scope is any user's own override.",
+        note=(
+            "Moves the server default and this conversation together. Add thread "
+            "for this conversation only, or global for the default only (the "
+            "default is admin-only). Changes nothing unless the new route answers "
+            "(--force skips that test)."
+        ),
         examples=(
             "/provider switch openrouter",
-            "/provider switch anthropic thread",
+            "/provider switch anthropic claude-opus-5-5",
+            "/provider switch openrouter thread",
+            "/provider switch cliproxy",
         ),
         # The provider set is dynamic (the llm_providers registry, aliases
         # included), so the spec lookup stays in the handler and the
@@ -1065,13 +1075,23 @@ def register_default_commands(service: "CommandService") -> None:
                 "provider",
                 required=True,
                 choices_ref="providers",
-                description="Provider id to switch to",
+                description="Provider id to switch to, or cliproxy for the subscription proxy",
+            ),
+            CommandParam(
+                "model",
+                description="Model to use (default: the same model there)",
+            ),
+            CommandParam(
+                "force",
+                kind="flag",
+                type="bool",
+                description="Switch without testing the new route",
             ),
             CommandParam(
                 "scope",
                 kind="scope",
-                default="global",
-                description="Switch globally (default) or for this thread",
+                default="both",
+                description="Only the server default, or only this thread (default: both)",
             ),
         ),
     )

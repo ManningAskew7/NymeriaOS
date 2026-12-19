@@ -1140,11 +1140,13 @@ class GeneratedCommandsCog(commands.Cog):
 
     @provider_group.command(
         name="switch",
-        description="Switch the active LLM provider globally or for this thread",
+        description="Switch LLM provider: model, address and key together, tested first",
     )
     @app_commands.describe(
-        provider="Provider id to switch to",
-        scope="Switch globally (default) or for this thread",
+        provider="Provider id to switch to, or cliproxy for the subscription proxy",
+        model="Model to use (default: the same model there)",
+        force="Switch without testing the new route",
+        scope="Only the server default, or only this thread (default: both)",
     )
     @app_commands.choices(
         scope=[
@@ -1156,11 +1158,17 @@ class GeneratedCommandsCog(commands.Cog):
         self,
         interaction: discord.Interaction,
         provider: str,
+        model: Optional[str] = None,
+        force: Optional[bool] = None,
         scope: Optional[str] = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         parts: list[str] = []
+        if force is True:
+            parts.append("--force")
         parts.append(shlex.quote(provider))
+        if model is not None:
+            parts.append(shlex.quote(model))
         if scope is not None:
             parts.append(shlex.quote(scope))
         await self.bot._send_backend_command(
@@ -1185,7 +1193,7 @@ class GeneratedCommandsCog(commands.Cog):
         description="Test provider connectivity without saving anything",
     )
     @app_commands.describe(
-        provider="Provider to test (default: the active one)",
+        provider="Provider to test (default: this conversation's)",
     )
     async def cmd_provider_test(
         self,

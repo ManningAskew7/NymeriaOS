@@ -1337,6 +1337,12 @@ class CommandHttpClient:
         """Test an LLM provider configuration without saving it (admin)."""
         return await self._post("/settings/llm/test", json=request, act_as=user_id)
 
+    async def plan_llm_route(
+        self, request: dict, *, user_id: Optional[str] = None
+    ) -> dict:
+        """Plan a provider switch, or check the current route; writes nothing."""
+        return await self._post("/settings/llm/route-plan", json=request, act_as=user_id)
+
     async def update_thread_config(
         self,
         thread_id: str,
@@ -1373,6 +1379,7 @@ class CommandHttpClient:
         *,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
+        for_thread: bool = False,
     ) -> list[dict]:
         if api_key or base_url:
             # Ephemeral credential override: POST so the key rides the request
@@ -1385,8 +1392,10 @@ class CommandHttpClient:
             if base_url:
                 body["base_url"] = base_url
             return await self._post("/models/available", json=body, act_as=user_id)
-        params = {"provider": provider} if provider else None
-        return await self._get("/models/available", params=params, act_as=user_id)
+        params = {"provider": provider} if provider else {}
+        if for_thread:
+            params["for_thread"] = "true"
+        return await self._get("/models/available", params=params or None, act_as=user_id)
 
     # --- CLIProxy subscription OAuth (admin-only routes) ------------------
     # All six pass act_as so the route-level admin check evaluates the
@@ -2574,6 +2583,26 @@ class CommandBackendClient:
         )
         return response.model_dump(mode="json")
 
+    async def plan_llm_route(
+        self, request: dict, *, user_id: Optional[str] = None
+    ) -> dict:
+        # The gates of POST /settings/llm/route-plan, then the same planner.
+        from ..api.schemas.settings import LLMRoutePlanRequest
+        from .provider_switch import plan_llm_route
+
+        parsed = LLMRoutePlanRequest(**request)
+        if parsed.scope != "thread":
+            self._require_admin()
+        if parsed.thread_id:
+            self._require_thread_access(parsed.thread_id, claim=False)
+        return await plan_llm_route(
+            self.agent,
+            self._settings(),
+            user_id=self.user.id,
+            show_address=self.user.role == "admin",
+            **parsed.model_dump(),
+        )
+
     # --- CLIProxy subscription OAuth (in-process twins) -------------------
     # Same module-scope bodies as the /cliproxy routes (the
     # `_available_models` precedent), so the two TurnExecutor shapes cannot
@@ -2964,6 +2993,7 @@ class CommandBackendClient:
         *,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
+        for_thread: bool = False,
     ) -> list[dict]:
         # Delegates to the SAME module-scope implementation as GET/POST
         # /models/available (the two-TurnExecutor-shape invariant, mirroring
@@ -2980,6 +3010,7 @@ class CommandBackendClient:
             vault=getattr(self.agent, "credential_vault", None),
             owner_user_id=self.user.id,
             settings=self._settings(),
+            for_thread=for_thread,
         )
 
 
@@ -4407,6 +4438,13 @@ class CommandService:
 
         if command_carries_secret(definition) or not self._in_secret_family(definition):
             return False
+        if definition.path[0] == "provider":
+            # `/provider switch groq gsk_...` binds: the key is a fine model
+            # name as far as the declaration goes. Its shape says otherwise.
+            from .provider_switch import looks_like_api_key
+
+            if any(looks_like_api_key(token) for token in parsed.args):
+                return True
         if definition.params is None:
             return bool(parsed.rest.strip())
         _, bind_error = bind_args(definition.params, parsed.args, parsed.rest)
@@ -7305,15 +7343,25 @@ class _CommandExecutor(
             # written verbatim and only surfaced as a provider error on the
             # next turn. The list is best effort, so an unlistable provider
             # (custom base URL, bare-id proxy) still writes as before, and
-            # --force is the documented escape.
-            known = await self._available_model_ids()
-            if known and name not in known:
-                close = difflib.get_close_matches(name, known, n=3, cutoff=0.6)
-                suggestion = f" Did you mean: {', '.join(close)}?" if close else ""
-                return command_error(
-                    f"Unknown model: {name}.{suggestion}"
-                    " Use --force to set it anyway."
-                )
+            # --force is the documented escape. It is the list of the provider
+            # this write LANDS on: a conversation on its own provider used to
+            # be judged by the server default's, which refused every right id.
+            from .provider_switch import match_model, suggest_models
+
+            provider, listable = await self._model_route_for(scope)
+            known = await self._available_model_ids(provider) if listable else []
+            if known:
+                match = match_model(name, known)
+                if match is None:
+                    close = suggest_models(name, known, related_only=True)[:3]
+                    suggestion = f" Did you mean: {', '.join(close)}?" if close else ""
+                    return command_error(
+                        f"Unknown model: {name}.{suggestion}"
+                        " Use --force to set it anyway."
+                    )
+                # The same model under this provider's own spelling: phone
+                # capitals, or another provider's id for it.
+                name = match
 
         # B14: a claude-* id on an openai-routed CLIProxy base URL serves
         # but silently loses the Claude OAuth treatment; say so with the
@@ -7358,24 +7406,60 @@ class _CommandExecutor(
             msg += " (restart required to take effect)"
         # A global write never touches a thread's hold (no cross-thread
         # mutation from a settings write), so a held thread is told the
-        # global model is not what it runs yet.
-        hold = await self._active_hold_for_display() if self.thread_id else None
-        hold_note = (
-            f" This thread stays on its fallback hold: {self._hold_summary(hold)}"
-            if hold is not None
-            else ""
-        )
+        # global model is not what it runs yet. Same for one with a model of
+        # its own: "set" must not read as "this conversation changed".
+        config = await self._thread_config_for_display()
+        hold = self._hold_from_thread_config(config)
+        own_model = str(((config or {}).get("llm_config") or {}).get("model") or "")
+        if hold is not None:
+            hold_note = f" This thread stays on its fallback hold: {self._hold_summary(hold)}"
+        elif own_model and own_model != name:
+            hold_note = (
+                f" This conversation keeps its own model ({own_model});"
+                f" to change it: /model {name} thread"
+            )
+        else:
+            hold_note = ""
         return command_success(msg + drift_note + hold_note)
 
-    async def _available_model_ids(self) -> list[str]:
-        """Model ids the active provider currently lists, or [] when unknown.
+    async def _model_route_for(self, scope: str) -> tuple[str | None, bool]:
+        """``(provider, listable)`` for a model written at ``scope``.
+
+        ``provider`` is None for the server default (what the listing door
+        assumes). ``listable`` is False for a conversation pinned to an address
+        of its own: the listing door answers for the provider's usual address,
+        and judging one server's models by another's list refuses valid ids.
+        """
+        if scope != "thread":
+            return None, True
+        own = (await self._thread_config_for_display() or {}).get("llm_config") or {}
+        if own.get("base_url") is not None:
+            from .llm_provider_utils import base_url_destination_key
+
+            settings = await self.api.get_settings()
+            pinned = base_url_destination_key(str(own["base_url"] or ""))
+            usual = base_url_destination_key(str(settings.get("llm_base_url") or ""))
+            if pinned != usual:
+                return None, False
+        return str(own.get("provider") or "") or None, True
+
+    async def _list_models(self, provider: str | None) -> list[dict[str, Any]]:
+        """The default provider's models, or with ``provider`` (a
+        conversation's own) the ones that conversation's route serves."""
+        if not provider:
+            return await self.api.list_available_models()
+        return await self.api.list_available_models(provider, for_thread=True)
+
+    async def _available_model_ids(self, provider: str | None = None) -> list[str]:
+        """Model ids ``provider`` (default: the active one) currently lists, or
+        [] when unknown.
 
         Best effort by design, like the picker: a provider with no listing
         endpoint must not be able to block a legitimate model change.
         """
 
         try:
-            models = await self.api.list_available_models()
+            models = await self._list_models(provider)
             ids = [
                 str(entry.get("id") or entry.get("name") or "")
                 for entry in models or []
@@ -7400,22 +7484,43 @@ class _CommandExecutor(
         ``/model global`` submits into the scope the user named.
         """
 
-        current = str(thread_model or settings.get("llm_model", "") or "")
-        options = await resolve_models(self, current=current)
+        scope = scope or ("thread" if self.thread_id else "global")
+        current = str(
+            (thread_model if scope == "thread" else "")
+            or settings.get("llm_model", "")
+            or ""
+        )
+        provider, listable = await self._model_route_for(scope)
+        options = (
+            await resolve_models(self, current=current, provider=provider)
+            if listable
+            else []
+        )
         if not options:
             return None
-        scope = scope or ("thread" if self.thread_id else "global")
-        # One payload builder shared with the /provider switch handoff.
         return model_select_form(options, scope)
 
     async def _cmd_model_list(self, bound: BoundArgs) -> str:
-        models = await self.api.list_available_models()
+        # What THIS conversation can run, which is another provider's list
+        # when it is pinned to one.
         settings = await self.api.get_settings()
-        current = settings.get("llm_model", "")
+        scope = "thread" if self.thread_id else "global"
+        provider, listable = await self._model_route_for(scope)
+        own = (await self._thread_config_for_display() or {}).get("llm_config") or {}
+        current = own.get("model") or settings.get("llm_model", "")
+        if not listable:
+            return (
+                "This conversation runs on an address of its own"
+                f" ({own.get('base_url') or 'the provider default'}), which is not"
+                f" listed from here. Its model: {current}. `/model <id> thread`"
+                " takes any id."
+            )
+        models = await self._list_models(provider)
         if not models:
             return "No models returned from provider."
         lines = [
-            f"Available Models: {len(models)} from {settings.get('llm_provider', '?')}"
+            f"Available Models: {len(models)} from "
+            f"{provider or settings.get('llm_provider', '?')}"
         ]
 
         def _row(m: dict) -> str:

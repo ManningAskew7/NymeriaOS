@@ -111,6 +111,23 @@ class _DoorApi(FakeCommandApi):
         self.calls.append(("update_thread_config", (thread_id,), {"user_id": user_id, **kwargs}))
         return await self.door.update_thread_config(thread_id, user_id=user_id, **kwargs)
 
+    async def plan_llm_route(
+        self, request: dict[str, Any], *, user_id: str | None = None
+    ) -> dict[str, Any]:
+        # A plan that keeps the model: this file is about the hold, and the
+        # planner has its own (test_provider_switch.py). Like the real one, it
+        # leaves out what the thread already has.
+        self.calls.append(("plan_llm_route", (request,), {"user_id": user_id}))
+        own = (await self.door.get_thread_config(THREAD, user_id=user_id)).get("llm_config") or {}
+        provider = request["provider"]
+        return {
+            "status": "ready",
+            "tested": True,
+            "route": {"provider": provider, "model": GLOBAL_MODEL},
+            "settings": {},
+            "thread": {} if own.get("provider") == provider else {"provider": provider},
+        }
+
 
 class _Harness:
     """One data dir, one owner, both doors onto it."""
