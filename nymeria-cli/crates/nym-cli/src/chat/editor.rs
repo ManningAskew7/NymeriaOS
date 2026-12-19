@@ -226,6 +226,32 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_text_too_large_for_a_message_is_refused() {
+        let at_limit = edit("draft", Some("sh -c 'yes x | head -c 1048576 > \"$0\"'"));
+        assert_eq!(at_limit.map(|text| text.len()), Ok(1_048_576));
+        let over =
+            edit("draft", Some("sh -c 'yes x | head -c 1048577 > \"$0\"'")).expect_err("too large");
+        assert!(over.contains("too large"), "{over}");
+    }
+
+    #[test]
+    fn a_file_whose_path_has_spaces_reaches_the_editor_whole() {
+        // The system's temporary directory may have spaces in its path.
+        let directory = std::env::temp_dir().join(format!("nym edit test {}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("the draft.md");
+        fs::write(&path, "before").expect("write");
+        let ran = run(
+            &path,
+            Some("sh -c 'test -f \"$0\" && printf after > \"$0\"'"),
+        );
+        assert_eq!(ran, Ok(()));
+        assert_eq!(fs::read_to_string(&path).expect("the file"), "after");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn a_failing_or_missing_editor_is_reported_and_leaves_nothing_behind() {
         let failed = edit("draft", Some("false")).expect_err("the editor failed");
         assert!(failed.contains("`false` ended with"), "{failed}");

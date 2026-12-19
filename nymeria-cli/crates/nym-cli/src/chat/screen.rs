@@ -376,14 +376,25 @@ fn sections(overview: &ThreadOverview) -> OverviewSections<'_> {
 
 #[cfg(test)]
 mod tests {
-    use nym_core::composer::History;
-    use nym_render::status::StatusBarLayout;
+    use nym_core::composer::{History, Key, KeyCode};
+    use nym_core::row::Color;
+    use nym_protocol::{Delivery, Identity};
+    use nym_render::Theme;
+    use nym_render::status::{StatusBarLayout, cli_config_command};
     use nym_term::caps::TerminalInfo;
     use nym_term::engine::Size;
+    use nym_testkit::emu::Emu;
+    use serde_json::json;
 
+    use super::super::model::Connected;
     use super::*;
+    use crate::turn_io::{TurnEnd, TurnUpdate};
 
     fn screen_and_chat() -> (Screen, Chat) {
+        screen_and_chat_animated(false)
+    }
+
+    fn screen_and_chat_animated(animation: bool) -> (Screen, Chat) {
         let info = TerminalInfo::modern();
         let look = Look {
             caps: nym_render::RenderCaps {
@@ -402,11 +413,234 @@ mod tests {
             "http://backend.test".to_owned(),
             History::default(),
             StatusBarLayout::default(),
-            false,
+            animation,
             || "id".to_owned(),
         );
         chat.phase = Phase::Ready;
         (screen, chat)
+    }
+
+    const fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    /// Connected with no thread open, with these warnings as launch notes.
+    fn connect(chat: &mut Chat, warnings: &[&str]) {
+        chat.phase = Phase::Connecting;
+        let effects = chat.connected(
+            Connected {
+                identity: Identity::default(),
+                latency_ms: 1,
+                warnings: warnings.iter().map(|text| (*text).to_owned()).collect(),
+                opened: None,
+            },
+            Duration::ZERO,
+        );
+        assert_eq!(effects, vec![]);
+    }
+
+    /// Types `text` and presses Enter: a turn starts.
+    fn send(chat: &mut Chat, text: &str, now: Duration) {
+        for character in text.chars() {
+            chat.key(Key::char(character), now);
+        }
+        chat.key(Key::plain(KeyCode::Enter), now);
+        assert!(chat.busy.is_some(), "a turn runs");
+    }
+
+    fn event(payload: &serde_json::Value) -> TurnUpdate {
+        TurnUpdate::Event(
+            nym_core::event::parse(&payload.to_string(), Some("id")).expect("an event"),
+        )
+    }
+
+    fn set_bar(chat: &mut Chat, bar: &str, segments: &[&str]) {
+        let args = json!({"bar": bar, "segments": segments});
+        let (body, change) = cli_config_command(
+            "statusbar_set",
+            args.as_object().expect("an object"),
+            &chat.layout,
+        );
+        let change = change.unwrap_or_else(|| panic!("refused: {body}"));
+        chat.layout_changed(change, Duration::ZERO);
+    }
+
+    /// The first row, from the top of the scrollback, that holds `needle`.
+    fn row_of(emu: &Emu, needle: &str) -> usize {
+        let rows = emu.all_text();
+        rows.iter()
+            .position(|row| row.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle:?} in {rows:#?}"))
+    }
+
+    /// The screen row of the composer's prompt: the last one that starts
+    /// with it.
+    fn prompt_row(emu: &Emu) -> usize {
+        let rows = emu.screen_text();
+        rows.iter()
+            .rposition(|row| row.starts_with('›'))
+            .unwrap_or_else(|| panic!("no prompt in {rows:#?}"))
+    }
+
+    /// A color as the emulator reports a cell's.
+    fn rgb(color: Color) -> String {
+        let Color::Rgb(red, green, blue) = color else {
+            panic!("not a 24-bit color: {color:?}");
+        };
+        format!("Spec(Rgb {{ r: {red}, g: {green}, b: {blue} }})")
+    }
+
+    #[test]
+    fn the_launch_notes_are_printed_above_the_welcome_and_again_by_a_replay() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &["The backend is older than this client."]);
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert!(row_of(&emu, "older than this client") < row_of(&emu, "N Y M E R I A"));
+        // A replay (a resize, `/redraw`) prints everything again from the top.
+        emu.feed(&screen.replay(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(emu.count("older than this client"), 1);
+        assert!(row_of(&emu, "older than this client") < row_of(&emu, "N Y M E R I A"));
+    }
+
+    #[test]
+    fn clear_hides_what_came_before_it_from_replays_and_from_the_last_frame() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &["A note of the launch."]);
+        chat.session.note("Said before the clear.");
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(emu.count("Said before the clear."), 1);
+
+        screen.clear(&mut chat);
+        emu.feed(&screen.replay(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(
+            emu.count("Said before the clear."),
+            0,
+            "the transcript before it"
+        );
+        assert_eq!(
+            emu.count("A note of the launch."),
+            0,
+            "and the launch's notes"
+        );
+        assert_eq!(emu.count("N Y M E R I A"), 1, "from the welcome on");
+
+        chat.session.note("Said after the clear.");
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        emu.feed(&screen.leave(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(
+            emu.count("Said before the clear."),
+            0,
+            "leaving brings nothing back"
+        );
+        assert_eq!(emu.count("Said after the clear."), 1);
+    }
+
+    #[test]
+    fn the_prompt_shows_whether_a_turn_is_running() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        let theme = Theme::default();
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(emu.cell_colors(prompt_row(&emu), 0).0, rgb(theme.prompt));
+        send(&mut chat, "hello", ms(10));
+        emu.feed(&screen.frame(&mut chat, ms(20)).bytes);
+        assert_eq!(
+            emu.cell_colors(prompt_row(&emu), 0).0,
+            rgb(theme.prompt_busy)
+        );
+    }
+
+    #[test]
+    fn a_bar_set_under_the_composer_is_drawn_under_it() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        set_bar(&mut chat, "under", &["text:beneath the prompt"]);
+        let mut emu = Emu::new(80, 30);
+        // Late enough that the notice of the change is gone.
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        let rows = emu.screen_text();
+        let under = rows
+            .iter()
+            .position(|row| row.contains("beneath the prompt"))
+            .unwrap_or_else(|| panic!("no bar under the composer in {rows:#?}"));
+        assert!(under > prompt_row(&emu), "{rows:#?}");
+    }
+
+    #[test]
+    fn moving_up_inside_a_long_draft_scrolls_it_only_when_the_caret_leaves_the_view() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.composer_width = screen.composer_width();
+        let draft: Vec<String> = (1..=20)
+            .map(|line| format!("draft line {line:02}"))
+            .collect();
+        chat.key(Key::Paste(draft.join("\n")), Duration::ZERO);
+        let shown = |emu: &Emu, line: &str| emu.screen_text().iter().any(|row| row.contains(line));
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert!(shown(&emu, "draft line 20"), "the caret's line is in view");
+        assert!(
+            !shown(&emu, "draft line 01"),
+            "the draft is taller than the view"
+        );
+        // Two rows up: the caret is still in view, so the view stays put.
+        chat.key(Key::plain(KeyCode::Up), Duration::ZERO);
+        chat.key(Key::plain(KeyCode::Up), Duration::ZERO);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert!(shown(&emu, "draft line 20"), "{:#?}", emu.screen_text());
+    }
+
+    #[test]
+    fn the_spinner_moves_while_a_turn_runs() {
+        let (mut screen, mut chat) = screen_and_chat_animated(true);
+        connect(&mut chat, &[]);
+        send(&mut chat, "hello", Duration::ZERO);
+        // The glyph just before the activity's label.
+        let spinner = |emu: &Emu| {
+            let rows = emu.screen_text();
+            rows.iter()
+                .find_map(|row| row.split_once(" Processing"))
+                .and_then(|(before, _)| before.chars().last())
+                .unwrap_or_else(|| panic!("no busy bar in {rows:#?}"))
+        };
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let first = spinner(&emu);
+        emu.feed(&screen.frame(&mut chat, SPINNER_TICK).bytes);
+        assert_ne!(spinner(&emu), first, "one tick later it has moved on");
+    }
+
+    #[test]
+    fn a_bar_that_shows_the_last_turns_time_says_how_it_ended() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        set_bar(&mut chat, "top", &["turn_time"]);
+        send(&mut chat, "hello", Duration::ZERO);
+        chat.turn(
+            event(&json!({"type": "error", "content": "Stopped.", "code": "cancelled"})),
+            ms(1000),
+        );
+        chat.turn(
+            event(&json!({"type": "done", "model": "model-x"})),
+            ms(3000),
+        );
+        chat.turn(
+            TurnUpdate::Ended(TurnEnd {
+                delivery: Delivery::Answered,
+            }),
+            ms(3001),
+        );
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        assert_eq!(
+            emu.count("stopped after 3.0s"),
+            1,
+            "{:#?}",
+            emu.screen_text()
+        );
     }
 
     #[test]

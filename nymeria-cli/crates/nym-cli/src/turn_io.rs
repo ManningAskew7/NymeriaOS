@@ -514,11 +514,7 @@ mod tests {
         );
 
         // Nothing listens: the message never left.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let unreachable = run(format!("http://{port}"), request(false)).await;
+        let unreachable = run("http://127.0.0.1:1".to_owned(), request(false)).await;
         assert_eq!(
             outline(&unreachable),
             ["api_transport_error", "ended NotSent"]

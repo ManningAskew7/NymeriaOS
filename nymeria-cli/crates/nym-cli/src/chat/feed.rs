@@ -216,6 +216,54 @@ mod tests {
             assert!(!item(unmarked).1, "{unmarked}");
         }
         assert!(item(r#"{"type":"response","content":"x","fanout":1}"#).1);
+        // A string marks a copy when it has text, as Python's truth has it.
+        assert!(item(r#"{"type":"response","content":"x","fanout":"yes"}"#).1);
+        assert!(!item(r#"{"type":"response","content":"x","fanout":""}"#).1);
+    }
+
+    #[tokio::test]
+    async fn a_payload_too_large_to_read_is_skipped_and_the_feed_goes_on() {
+        use nym_protocol::ClientConfig;
+        use nym_protocol::sse::DEFAULT_MAX_LINE;
+        use nym_testkit::backend::{LiveStream, MockBackend, Reply};
+
+        const FEED: &str = "/autonomous/stream";
+        let backend = MockBackend::start();
+        let feed = LiveStream::new();
+        backend.respond("GET", FEED, Reply::live(&feed));
+        let client = Client::new(ClientConfig {
+            token: Some("token-1".to_owned()),
+            ..ClientConfig::new(backend.base_url())
+        })
+        .unwrap();
+        let (sender, mut items) = mpsc::unbounded_channel();
+        let listener = tokio::spawn(listen(client, sender));
+        let soon = Duration::from_secs(5);
+        assert_eq!(next(&mut items, soon).await, FeedItem::Up);
+
+        // One line longer than the reader takes, then an ordinary event.
+        let huge = "x".repeat(DEFAULT_MAX_LINE);
+        feed.send(format!(
+            r#"{{"type":"response","content":"{huge}","thread_id":"t1"}}"#
+        ));
+        feed.send(r#"{"type":"thread_updated","thread_id":"t1","title":"After"}"#);
+        assert!(matches!(
+            next(&mut items, soon).await,
+            FeedItem::Event { fanout: false, .. }
+        ));
+        let connections = backend
+            .requests()
+            .iter()
+            .filter(|request| request.path == FEED)
+            .count();
+        assert_eq!(connections, 1, "the same connection");
+
+        drop(items);
+        feed.cut();
+        tokio::time::timeout(soon, listener)
+            .await
+            .expect("the listener ended")
+            .unwrap();
     }
 
     #[test]

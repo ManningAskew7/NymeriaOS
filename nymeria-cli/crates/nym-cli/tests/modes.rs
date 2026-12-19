@@ -281,10 +281,8 @@ fn list_with_a_rejected_token_exits_one_with_the_servers_reason() {
 #[test]
 fn list_says_so_when_nothing_answers_and_when_the_command_fails() {
     // A port nothing listens on.
-    let free = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.local_addr().expect("address").port()
-    };
+    // Port 1: no test that binds port 0 is ever handed it.
+    let free = 1;
     let run = start_with(
         "list-down",
         &[

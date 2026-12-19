@@ -612,6 +612,9 @@ impl Chat {
                         }
                     }
                     StopStatus::Stopping | StopStatus::Other(_) => {
+                        // The backend has the turn now: an earlier answer
+                        // of "nothing is running" needs no second try.
+                        self.stop.late = false;
                         ("Stop requested.", NoticeLevel::Info)
                     }
                 }

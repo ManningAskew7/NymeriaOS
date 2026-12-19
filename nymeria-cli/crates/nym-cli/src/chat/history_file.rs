@@ -246,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_over_the_line_limit_is_neither_written_nor_read() {
+        let directory = scratch("limit");
+        let file = history_in(&directory);
+        // As JSON lines: exactly the limit, and one byte over it.
+        let at_limit = "x".repeat(MAX_LINE_BYTES - 2);
+        let over = "y".repeat(MAX_LINE_BYTES - 1);
+        file.append(&over);
+        assert!(!file.path.exists(), "nothing was written");
+        file.append(&at_limit);
+        assert_eq!(file.load(), vec![at_limit.clone()]);
+        // Nor is one read that another program wrote.
+        let mut raw = std::fs::read(&file.path).expect("the file");
+        raw.extend_from_slice(format!("\"{over}\"\n\"after\"\n").as_bytes());
+        std::fs::write(&file.path, raw).expect("write");
+        assert_eq!(file.load(), vec![at_limit, "after".to_owned()]);
+    }
+
+    #[test]
     fn a_tidy_keeps_the_newest_entries_whatever_came_before_them() {
         let directory = scratch("tidy-bad");
         let file = history_in(&directory);

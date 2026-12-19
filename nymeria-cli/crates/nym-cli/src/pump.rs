@@ -236,6 +236,17 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_asked_for_before_the_caller_sent_a_frame_itself_is_still_served() {
+        // `/redraw`, then the editor: the frame written after the editor is
+        // not the replay that was asked for.
+        let mut pump = idle(ResizePolicy::Keep);
+        pump.redraw();
+        pump.sent();
+        pump.written();
+        assert_eq!(pump.next(), Paint::Replay);
+    }
+
+    #[test]
     fn a_redraw_wins_over_a_frame_and_is_served_once() {
         let mut pump = idle(ResizePolicy::Keep);
         pump.changed();

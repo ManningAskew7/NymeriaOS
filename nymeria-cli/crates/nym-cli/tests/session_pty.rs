@@ -87,6 +87,20 @@ fn a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is() {
     let mut session = start_connected("bare", &backend, "", 80, 24);
     session.wait_for_text(READY, WAIT);
     assert!(session.emu().screen_text().join("\n").contains("Owner"));
+    // The feed is opened beside the launch: let it reach the backend before
+    // leaving, or the list below is one short.
+    let deadline = std::time::Instant::now() + WAIT;
+    while !backend
+        .requests()
+        .iter()
+        .any(|request| request.path == "/autonomous/stream")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the feed was never asked for"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
     assert_restored(&session);

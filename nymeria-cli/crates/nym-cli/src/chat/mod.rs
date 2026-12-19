@@ -514,7 +514,55 @@ fn shell_word(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use nym_render::status::StatusBarLayout;
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn an_agents_bar_command_is_decided_against_the_layout_as_saved_now() {
+        let directory =
+            std::env::temp_dir().join(format!("nym-chat-test-{}-saved", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("scratch directory");
+        let path = directory.join("cli.json");
+        // Launched with the default layout. Since then another client of the
+        // account pinned the top bar.
+        let mut chat = Chat::new(
+            String::new(),
+            History::default(),
+            StatusBarLayout::default(),
+            false,
+            || "id".to_owned(),
+        );
+        let pin = json!({"bar": "top", "segments": ["model"]});
+        let (_, pinned) = cli_config_command(
+            "statusbar_set",
+            pin.as_object().expect("an object"),
+            &chat.layout,
+        );
+        let pinned = pinned.expect("a change").layout;
+        config::save_status_bar(&path, &pinned).expect("saved");
+
+        // The agent sets the bar under the composer only.
+        let under = json!({"bar": "under", "segments": ["text:below"]});
+        cli_config(
+            &mut chat,
+            Some(&path),
+            None,
+            CliConfigRequest {
+                command_id: "cmd-1".to_owned(),
+                command_type: "statusbar_set".to_owned(),
+                args: under.as_object().expect("an object").clone(),
+            },
+            Duration::ZERO,
+        );
+        let saved = config::load_status_bar(&path);
+        assert_eq!(saved.top, pinned.top, "the other client's top bar is kept");
+        assert!(!saved.under.is_empty(), "the agent's bar is saved");
+        assert_eq!(chat.layout, saved, "and the session shows what was saved");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn the_resume_hint_is_one_shell_word() {

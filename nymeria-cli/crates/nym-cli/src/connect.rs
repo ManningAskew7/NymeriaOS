@@ -388,9 +388,11 @@ mod tests {
     }
 
     /// An address nothing listens on.
+    /// An address nothing listens on. Port 1 is never handed out to a test
+    /// that binds port 0, and binding it needs privileges, so no mock
+    /// backend started by a parallel test can take it.
     fn dead_url() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        format!("http://{}", listener.local_addr().expect("address"))
+        "http://127.0.0.1:1".to_owned()
     }
 
     async fn problem(connection: &Connection) -> Problem {
@@ -1189,33 +1191,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_login_that_another_terminal_already_replaced_is_reused() {
-        let backend = std::sync::Arc::new(backend());
-        backend.respond(
+        let backend = backend();
+        // The mock cannot tell bearers apart: it refuses the first request
+        // (the old token) and accepts every one after it.
+        backend.respond_in_order(
             "GET",
             "/me",
-            Reply::json(401, r#"{"detail": "Invalid API key"}"#),
+            vec![
+                Reply::json(401, r#"{"detail": "Invalid API key"}"#),
+                Reply::json(200, ME),
+            ],
         );
         let helper = Helper::new("replaced-elsewhere", PRINT_TOKEN);
         // The file already holds the other terminal's new token; this launch
-        // read the old one. Once the old one is refused the backend accepts
-        // (the mock cannot tell bearers apart).
+        // read the old one.
         save_login(&helper, &backend.base_url(), "nym_the_new_one");
-        let flip = {
-            let backend = std::sync::Arc::clone(&backend);
-            std::thread::spawn(move || {
-                while !backend.requests().iter().any(|r| r.path == "/me") {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                backend.respond("GET", "/me", Reply::json(200, ME));
-            })
-        };
         let live = connect(
             &connection(&backend.base_url(), Source::Saved, Some(Source::Saved)),
             Some(&helper.sign_in),
         )
         .await
         .expect("connected");
-        flip.join().expect("the watcher");
 
         assert_eq!(helper.arguments(), None, "the command never ran");
         let bearers: Vec<Option<String>> = backend

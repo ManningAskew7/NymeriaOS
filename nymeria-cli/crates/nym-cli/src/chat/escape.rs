@@ -243,6 +243,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sequence_that_arrives_slowly_byte_by_byte_is_still_dropped_whole() {
+        // Each byte comes within the wait of the one before it; the whole
+        // sequence takes longer than one wait.
+        let keys = [
+            (0, escape()),
+            (5, Key::char('[')),
+            (40, Key::char('1')),
+            (80, Key::char(';')),
+            (120, Key::char('5')),
+            (160, Key::char('C')),
+            (170, Key::char('y')),
+        ];
+        assert_eq!(run(&keys, 1000), vec![Key::char('y')]);
+    }
+
+    #[test]
+    fn a_sequence_ends_at_an_at_sign_as_at_any_final_byte() {
+        // `ESC [ 2 @`: final bytes run from `@` to `~`.
+        let keys = [
+            (0, escape()),
+            (1, Key::char('[')),
+            (2, Key::char('2')),
+            (3, Key::char('@')),
+            (4, Key::char('x')),
+        ];
+        assert_eq!(run(&keys, 1000), vec![Key::char('x')]);
+    }
+
+    #[test]
     fn an_opener_after_the_wait_is_typed() {
         let keys = [(0, escape()), (60, Key::char('['))];
         assert_eq!(run(&keys, 1000), vec![escape(), Key::char('[')]);

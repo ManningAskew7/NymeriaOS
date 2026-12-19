@@ -411,6 +411,49 @@ fn a_stop_that_came_before_the_turn_began_is_sent_again_when_it_begins() {
     // Once only, and not while that second request is in flight.
     assert_eq!(stops(&chat.turn(reply(" more"), at(41))), 0);
     assert_eq!(chat.key(Key::ctrl('c'), at(42)), vec![]);
+    // Nor once it has been answered.
+    let stopping = StopOutcome {
+        status: StopStatus::Stopping,
+        ..StopOutcome::default()
+    };
+    chat.stopped(Ok(stopping), at(45));
+    assert_eq!(stops(&chat.turn(reply(" still"), at(46))), 0);
+}
+
+#[test]
+fn a_late_stop_is_not_sent_again_while_another_stop_is_on_its_way() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
+    let idle = StopOutcome {
+        status: StopStatus::Idle,
+        ..StopOutcome::default()
+    };
+    chat.stopped(Ok(idle), at(30));
+    // Pressed again before the turn showed itself: a second request is out.
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(35))), 1);
+    // The turn shows itself: the request already out covers it.
+    assert_eq!(stops(&chat.turn(reply("started"), at(40))), 0);
+}
+
+#[test]
+fn a_message_submitted_while_a_stop_is_still_being_asked_waits_for_its_answer() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
+    // The turn ends by itself before the stop's answer comes.
+    complete_turn(&mut chat, at(30));
+    let effects = submit(&mut chat, "two", at(40));
+    assert_eq!(sends(&effects).len(), 0, "the stop on its way could hit it");
+    assert_eq!(chat.queue, ["two"]);
+    // The answer hands it back, as it does every waiting message.
+    let idle = StopOutcome {
+        status: StopStatus::Idle,
+        ..StopOutcome::default()
+    };
+    assert_eq!(chat.stopped(Ok(idle), at(50)), vec![]);
+    assert_eq!(chat.composer.text(), "two");
+    assert!(chat.queue.is_empty());
 }
 
 #[test]
@@ -496,6 +539,42 @@ fn a_message_the_backend_never_took_returns_to_the_composer_ahead_of_what_waited
 }
 
 #[test]
+fn a_message_the_backend_may_have_taken_is_not_handed_back() {
+    // No answer began, so the server may be running it: Enter must not be
+    // one key away from sending it twice.
+    let mut chat = ready();
+    submit(&mut chat, "maybe sent", at(10));
+    chat.turn(
+        wire(
+            json!({"type": "error", "content": "connection reset", "code": "api_transport_error"}),
+        ),
+        at(20),
+    );
+    assert_eq!(chat.turn(ended(Delivery::Unanswered), at(21)), vec![]);
+    assert_eq!(chat.composer.text(), "");
+    assert!(chat.busy.is_none());
+}
+
+#[test]
+fn a_turn_stopped_from_elsewhere_hands_waiting_messages_back() {
+    // Another client stopped it: this one asked for no stop, so nothing
+    // handed the queue back before the turn ended.
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    submit(&mut chat, "two", at(20));
+    chat.turn(cancelled(), at(30));
+    chat.turn(done(), at(31));
+    let effects = chat.turn(ended(Delivery::Answered), at(32));
+    assert_eq!(sends(&effects).len(), 0);
+    assert_eq!(chat.composer.text(), "two");
+    assert_eq!(
+        notice_text(&chat, at(33)),
+        "1 queued message returned to the composer."
+    );
+    assert_eq!(user_messages(&chat), ["one"]);
+}
+
+#[test]
 fn a_turn_the_wire_never_ended_is_ended_here() {
     // An error with no `done` after it: the reply must not stay open, or
     // everything after it would wait behind it on screen.
@@ -536,6 +615,27 @@ fn a_wire_done_is_not_doubled() {
         .count();
     assert_eq!(summaries, 1);
     assert_eq!(chat.session.model, "model-x", "the wire's figures stand");
+}
+
+#[test]
+fn a_turn_the_wire_ended_is_not_ended_again_when_its_driver_finishes() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    chat.turn(reply("ok"), at(20));
+    chat.turn(
+        wire(
+            json!({"type": "done", "thread_id": THREAD, "model": "model-x",
+                    "tool_call_count": 3, "seq": 9}),
+        ),
+        at(30),
+    );
+    let after_done = chat.session.clone();
+    assert_eq!(after_done.turn.tool_call_count, Some(3));
+    chat.turn(ended(Delivery::Answered), at(40));
+    assert_eq!(
+        chat.session, after_done,
+        "the wire's ending stands as it was"
+    );
 }
 
 #[test]
@@ -596,6 +696,20 @@ fn the_first_title_a_turn_reports_names_an_untitled_thread() {
         at(20),
     );
     assert_eq!(chat.title, None);
+}
+
+#[test]
+fn a_title_this_session_heard_is_not_replaced_by_a_turns_title() {
+    let mut chat = chat();
+    chat.connected(connection(Some(opened(""))), at(0));
+    let renamed = json!({"type": "thread_updated", "thread_id": THREAD, "title": "Renamed"});
+    assert_eq!(chat.feed(feed_event(renamed)), Some(vec![]));
+    submit(&mut chat, "one", at(10));
+    chat.turn(
+        wire(json!({"type": "done", "title": "From the turn", "thread_id": THREAD})),
+        at(20),
+    );
+    assert_eq!(chat.title.as_deref(), Some("Renamed"));
 }
 
 #[test]
@@ -858,6 +972,48 @@ fn the_editor_key_asks_for_the_editor_and_its_text_becomes_the_draft() {
     assert!(notice_text(&chat, at(6)).starts_with("Editor: "));
 }
 
+#[test]
+fn an_editor_that_ends_its_file_with_crlf_leaves_no_carriage_return() {
+    let mut chat = ready();
+    chat.edited(Ok("draft from notepad\r\n".to_owned()), at(1));
+    assert_eq!(chat.composer.text(), "draft from notepad");
+}
+
+#[test]
+fn a_key_that_comes_after_a_held_escapes_wait_releases_the_escape_first() {
+    // Nothing woke the loop at the end of the wait: the next key is the
+    // first news, and the Escape before it still counts, alone.
+    let mut chat = ready();
+    submit(&mut chat, "long task", at(10));
+    assert_eq!(chat.key(Key::plain(KeyCode::Escape), at(100)), vec![]);
+    let effects = chat.key(Key::char('x'), at(200));
+    assert_eq!(stops(&effects), 1, "the Escape stopped the turn");
+    assert_eq!(chat.composer.text(), "x", "and the key was typed as itself");
+}
+
+#[test]
+fn a_verbose_choice_with_more_words_after_it_is_a_usage_error() {
+    let mut chat = ready();
+    submit(&mut chat, "/verbose on please", at(1));
+    assert!(!chat.options.verbose, "unchanged");
+    assert_eq!(notice_text(&chat, at(2)), "Usage: /verbose [on|off|status]");
+    assert_eq!(
+        chat.composer.text(),
+        "/verbose on please",
+        "kept for correcting"
+    );
+}
+
+#[test]
+fn a_leaving_command_with_words_after_it_does_not_leave() {
+    for line in ["/exit now", "/quit please", "/q x"] {
+        let mut chat = ready();
+        let effects = submit(&mut chat, line, at(1));
+        assert!(!effects.contains(&Effect::Quit), "{line}: {effects:?}");
+        assert_eq!(chat.composer.text(), line, "kept in the composer");
+    }
+}
+
 // ----- the feed --------------------------------------------------------------
 
 fn feed_event(payload: serde_json::Value) -> FeedItem {
@@ -1023,6 +1179,59 @@ fn an_agents_status_bar_command_is_handed_to_the_loop_whatever_thread_is_open() 
 }
 
 #[test]
+fn a_status_bar_command_without_a_type_is_still_answered() {
+    // The agent's tool waits for an answer: one it cannot use is better
+    // than none.
+    let mut chat = ready();
+    let untyped = json!({"type": "cli_config", "command_id": "cmd-9"});
+    let effects = chat.feed(feed_event(untyped)).expect("something to do");
+    let [
+        Effect::CliConfig {
+            command_id,
+            command_type,
+            args,
+        },
+    ] = &effects[..]
+    else {
+        panic!("not a command: {effects:?}");
+    };
+    assert_eq!(command_id, "cmd-9");
+    let (body, change) = nym_render::status::cli_config_command(command_type, args, &chat.layout);
+    assert_eq!(body["ok"], json!(false), "{body}");
+    assert!(body.to_string().contains("(missing)"), "{body}");
+    assert!(change.is_none());
+}
+
+#[test]
+fn with_no_thread_open_feed_events_about_no_thread_are_not_this_sessions() {
+    let mut chat = chat();
+    chat.connected(connection(None), at(0));
+    let renamed = json!({"type": "thread_updated", "title": "Not mine"});
+    assert_eq!(chat.feed(feed_event(renamed)), None);
+    assert_eq!(chat.title, None);
+    let asked = json!({"type": "hook_approval", "record_id": "rec-1", "tool_name": "t"});
+    assert_eq!(chat.feed(feed_event(asked)), None);
+    assert_eq!(notices(&chat), Vec::<String>::new());
+}
+
+#[test]
+fn an_approval_answered_elsewhere_says_how_it_ended() {
+    for (outcome, line) in [
+        ("denied", "Denied bash_execute (desktop)"),
+        ("timeout", "Approval timed out; bash_execute was denied."),
+        ("aborted", "Turn cancelled; bash_execute was denied."),
+    ] {
+        let mut chat = ready();
+        let answered = json!({
+            "type": "hook_approval_resolved", "thread_id": THREAD, "record_id": "rec-7",
+            "tool_name": "bash_execute", "outcome": outcome, "resolved_by": "desktop",
+        });
+        assert_eq!(chat.feed(feed_event(answered)), Some(vec![]), "{outcome}");
+        assert_eq!(notices(&chat), [line], "{outcome}");
+    }
+}
+
+#[test]
 fn a_saved_layout_change_is_applied_and_announced() {
     let mut chat = ready();
     let args = json!({"bar": "turn", "segments": ["turn_time"]});
@@ -1124,6 +1333,88 @@ fn help_before_the_connection_is_a_launch_note_and_leaves_the_transcript_alone()
 }
 
 #[test]
+fn notes_forgotten_by_clear_are_not_printed_again_and_later_ones_are() {
+    let mut chat = chat();
+    assert!(chat.stuck("The token was refused."));
+    assert_eq!(chat.take_notes(), ["The token was refused."]);
+    chat.forget_notes();
+    assert!(chat.notes().is_empty(), "a replay prints none of them");
+    assert_eq!(chat.take_notes(), Vec::<String>::new());
+    assert!(chat.stuck("The backend went away."));
+    assert_eq!(chat.take_notes(), ["The backend went away."]);
+}
+
+#[test]
+fn a_turn_waiting_for_a_lock_nobody_is_named_for_says_only_that_it_waits() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    chat.turn(
+        wire(json!({"type": "queued", "message": "busy", "holder": ""})),
+        at(20),
+    );
+    assert_eq!(
+        chat.activity(at(1010)),
+        Activity::Working {
+            phase: ActivityPhase::Waiting,
+            elapsed: at(1000),
+            detail: String::new(),
+        }
+    );
+}
+
+#[test]
+fn a_compaction_shows_as_compacting_until_it_is_over() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(0));
+    let phase = |chat: &Chat, now: u64| match chat.activity(at(now)) {
+        Activity::Working { phase, .. } => phase,
+        other => panic!("not working: {other:?}"),
+    };
+    chat.turn(
+        wire(json!({"type": "compacting", "message": "Compacting the context"})),
+        at(100),
+    );
+    assert_eq!(phase(&chat, 200), ActivityPhase::Compacting);
+    chat.turn(
+        wire(
+            json!({"type": "compacted", "summary": "shorter", "messages_removed": 4,
+                    "auto_resumed": true}),
+        ),
+        at(300),
+    );
+    assert_ne!(phase(&chat, 400), ActivityPhase::Compacting);
+}
+
+#[test]
+fn the_activity_changes_phase_the_moment_a_quiet_time_is_up() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(1000));
+    let phase = |chat: &Chat, now: u64| match chat.activity(at(now)) {
+        Activity::Working { phase, .. } => phase,
+        other => panic!("not working: {other:?}"),
+    };
+    // Waiting for output on a call that does not reason.
+    assert_eq!(phase(&chat, 1999), ActivityPhase::Processing);
+    assert_eq!(phase(&chat, 2000), ActivityPhase::Formulating);
+    // Text that has stopped coming.
+    chat.turn(reply("text"), at(3000));
+    assert_eq!(phase(&chat, 4499), ActivityPhase::Typing);
+    assert_eq!(phase(&chat, 4500), ActivityPhase::Finalizing);
+}
+
+#[test]
+fn a_turn_whose_reply_is_over_reads_as_busy_until_it_ends() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(0));
+    chat.turn(reply("all said"), at(10));
+    chat.turn(done(), at(20));
+    // Its driver has not reported the end yet: no typing, no finishing up.
+    assert_eq!(chat.activity(at(5000)), Activity::Busy);
+    chat.turn(ended(Delivery::Answered), at(5001));
+    assert_eq!(chat.activity(at(5002)), Activity::Ready);
+}
+
+#[test]
 fn the_activity_follows_the_reply() {
     let mut chat = ready();
     assert_eq!(chat.activity(at(0)), Activity::Ready);
@@ -1197,4 +1488,29 @@ fn an_oversized_event_is_reported() {
     submit(&mut chat, "one", at(0));
     chat.turn(TurnUpdate::Oversized, at(1));
     assert!(notice_text(&chat, at(2)).contains("too large to read"));
+}
+
+#[test]
+fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
+    // The first stop found nothing: the turn had not begun.
+    let idle = StopOutcome {
+        status: StopStatus::Idle,
+        ..StopOutcome::default()
+    };
+    chat.stopped(Ok(idle), at(30));
+    // A second press reaches the turn.
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(35))), 1);
+    let stopping = StopOutcome {
+        status: StopStatus::Stopping,
+        ..StopOutcome::default()
+    };
+    chat.stopped(Ok(stopping), at(38));
+    assert_eq!(
+        stops(&chat.turn(reply("started"), at(40))),
+        0,
+        "the backend is stopping it already"
+    );
 }

@@ -947,10 +947,8 @@ fn an_idle_session_writes_nothing_after_a_turn_either() {
 #[test]
 fn a_session_waiting_for_its_backend_writes_nothing_between_retries() {
     // A saved login whose backend is not there: the launch waits for it.
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.local_addr().expect("an address").port()
-    };
+    // Port 1: nothing listens there and no parallel test can be handed it.
+    let port = 1;
     let test = "waiting-quiet";
     std::fs::write(
         fresh_home(test).join("cli.json"),
@@ -1087,4 +1085,52 @@ fn a_pushed_layout_that_cannot_be_saved_is_not_applied_and_the_agent_is_told() {
         r#"{"version": 2, "something": "else"}"#
     );
     leave(session);
+}
+
+#[test]
+fn with_the_keep_policy_a_narrower_window_replays_nothing_and_up_follows_the_new_width() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let home = fresh_home("narrow-keep");
+    std::fs::write(home.join("nym_history"), "\"an older message\"\n").expect("write the history");
+    let backend_url = backend.base_url();
+    let mut session = support::start(
+        "narrow-keep",
+        "-r thread-1",
+        &[
+            ("NYMERIA_API_URL", &backend_url),
+            ("NYMERIA_CLI_API_KEY", support::TOKEN),
+            ("NYM_RESIZE", "keep"),
+        ],
+        100,
+        30,
+    );
+    session.wait_for_text(READY, WAIT);
+    // One row at 100 columns, two at 48.
+    let draft = "a draft of about seventy characters, one row wide in the wider window";
+    session.send(draft.as_bytes());
+    session.wait_for_text(draft, WAIT);
+
+    let before = session.emu().raw().len();
+    session.resize(48, 30);
+    session.wait_for("the frame after the resize", WAIT, |emu| {
+        emu.raw().len() > before
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        session.emu().count("before the client"),
+        1,
+        "the keep policy printed nothing again"
+    );
+
+    // The draft wraps now: Up moves into its first row and does not recall
+    // the history.
+    session.send(b"\x1b[A");
+    session.send(b"MARK");
+    session.wait_for_text("MARK", WAIT);
+    assert_eq!(session.emu().count("an older message"), 0);
+    // Not `leave`: without a replay, the rows the narrowing left above stay
+    // (narrowing is one-sided by design).
+    session.send(b"\x03\x04");
+    session.wait_for_text("exit=0", WAIT);
 }
