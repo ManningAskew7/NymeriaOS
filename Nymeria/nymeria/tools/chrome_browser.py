@@ -3030,6 +3030,7 @@ async def chrome_read_page(
     max_chars: int = MAX_PAGE_CHARS,
     grep: Optional[str] = None,
     context: int = 0,
+    frame: Optional[str] = None,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """Read a Chrome tab's accessibility tree: the map you act on.
@@ -3085,11 +3086,24 @@ async def chrome_read_page(
         means the same thing and works too; pass one or the other, not both.
         A selector is a RULE, not an element: when it matches several, the read
         is rooted at the FIRST and a note says how many matched, so a sparse
-        answer is a narrowing problem rather than an empty page. The scope
-        resolves in the TOP document and does not walk shadow roots, so an
-        element inside an iframe or a web component is not reachable this way
-        (scope to the frame with its "@e" ref, or read unscoped: the full tree
-        renders both).
+        answer is a narrowing problem rather than an empty page. Without
+        frame the scope resolves in the TOP document, and it never walks
+        shadow roots, so an element inside an iframe needs frame as well and
+        one inside a web component is not reachable this way (read unscoped:
+        the full tree renders both).
+    frame: read ONE frame's own document, named by text its URL contains:
+        any distinctive piece of the URL on that frame's ``- iframe "<url>"``
+        line, case-sensitive. It needs no earlier read and no ref, so it
+        keeps working across the route changes that invalidate refs, and it
+        reaches a cross-origin frame as readily as a same-origin one. The
+        text must pick out exactly one frame: none, or several, is refused
+        with the frame URLs listed so you can choose a longer piece (a whole
+        URL always beats a partial match). Add selector to root the read at
+        an element INSIDE that frame; do not combine it with an "@" ref,
+        which already names its own frame. Frames nested inside the one you
+        named are left out: name one by its own URL. Needs extension 0.39 or
+        later (an older build ignores it, and the read is then refused
+        rather than returned unscoped).
     max_chars: model-facing cap. Oversized trees are truncated with a pointer
         to the full copy on disk.
     grep: show only the lines containing this text, instead of the whole
@@ -3112,8 +3126,8 @@ async def chrome_read_page(
         so pass that with grep when you need to know WHICH row or dialog a
         match sits in: the filter is what makes that detail level
         affordable. A filtered read mints and keeps refs exactly like an
-        unfiltered one. Scope (ref, selector) is applied first, then the
-        filter.
+        unfiltered one. Scope (ref, selector, frame) is applied first, then
+        the filter.
     context: with grep, also keep this many lines before and after each
         match (0 to 10, default 0; ignored without grep). An element's own
         text and the controls beside it FOLLOW it in the tree, so a small
@@ -3126,12 +3140,14 @@ async def chrome_read_page(
     (a frame-farm page reads the first 8 per document and says how many were
     skipped). A scoped read stays in its scope, so an iframe element's own
     subtree is empty there; read the full page for the frame's section. To
-    read ONE frame, scope by the ref on that frame's own RootWebArea line
-    (the first line under its "- iframe" header), not by the iframe element:
-    that reads the frame's whole document, a cross-origin one included
-    (frames nested inside it are left out: each has a root ref of its own),
-    and the ref lasts as long as any other, until the frame or the page
-    around it navigates.
+    read ONE frame, pass frame with a piece of its URL, or scope by the ref
+    on that frame's own RootWebArea line (the first line under its
+    "- iframe" header), not by the iframe element: either reads the frame's
+    whole document, a cross-origin one included (frames nested inside it are
+    left out: each has a URL and a root ref of its own). The ref lasts as
+    long as any other, until the frame or the page around it navigates;
+    frame needs no ref, so it is the one to use on an app that changes
+    route under you.
 
     Two honesty notes can follow the tree, both read through the browser's
     isolated inspection context, so a page cannot suppress them or write
@@ -3165,6 +3181,14 @@ async def chrome_read_page(
     """
     scope_ref = (ref or "").strip()
     scope_selector = (selector or "").strip()
+    scope_frame = _frame_text(frame)
+    if scope_frame and scope_ref.startswith("@"):
+        return (
+            "[Error]: A ref already names the frame it lives in, so frame and ref "
+            f"cannot be combined (got frame={frame!r} and ref={ref!r}). Drop frame to "
+            "scope by the ref, or drop the ref to read the frame's whole document "
+            "(add selector to narrow it)."
+        )
     if scope_ref and scope_selector:
         return (
             "[Error]: Scope the read by ref OR by selector, not both "
@@ -3208,12 +3232,14 @@ async def chrome_read_page(
                 "line you want."
             )
     keep_around = max(0, min(context, _GREP_MAX_CONTEXT))
-    scoped = bool(scope_selector or scope_ref)
+    scoped = bool(scope_selector or scope_ref or scope_frame)
     args: dict[str, Any] = {"tab_id": tab_id, "detail": detail}
     if scope_ref:
         args["scope_ref"] = scope_ref
     if scope_selector:
         args["scope_selector"] = scope_selector
+    if scope_frame:
+        args["frame"] = scope_frame
     payload, error = await _run(command_type="snapshot", args=args, config=config)
     if payload is None:
         return error or "[Error]: The browser command failed."
@@ -3225,13 +3251,33 @@ async def chrome_read_page(
         # instruction that could not fix them. The extension knows WHICH
         # failure it had, so it carries that copy on the one error it explains
         # (review round).
+        if scope_frame:
+            # A frame-scope refusal LISTS the page's frame URLs, which the
+            # page chooses (an ad frame's `data:` URL can carry any text), so
+            # this one goes inside the fence with our own failure line after
+            # it, the way a failed act does. The unscoped errors above name
+            # only the caller's own selector and stay as they were.
+            return _render_payload(payload, command_type="snapshot", config=config)
         return failure
     data = _data(payload)
+    if scope_frame and _frame_scope_ignored(data):
+        # Refused, not annotated: the tree in hand is the whole page, and a
+        # note under it would still leave the whole page in context looking
+        # like the answer to a question about one frame.
+        return _frame_ignored_read_error(scope_frame)
+    frame_line = (
+        _frame_scope_sentence(scope_frame, narrowed=bool(scope_selector)) if scope_frame else ""
+    )
     tree = str(data.get("tree") or "")
     if not tree.strip():
         # Same rule as the text read's empty branch: an empty answer is exactly
         # when the status explains itself, so the notes come with it.
         empty = "[Note]: The page has no readable accessibility tree yet. It may still be loading."
+        if scope_frame:
+            empty = (
+                "[Note]: That frame has no readable accessibility tree yet. It may "
+                "still be loading."
+            )
         notes = _read_honesty_lines(data, scoped=scoped)
         return f"{empty}\n{notes}" if notes else empty
     # #622: the filter runs on the whole tree the extension sent, BEFORE the
@@ -3241,7 +3287,9 @@ async def chrome_read_page(
         # Nothing to fence: no page text is shown. The read's own notes still
         # ride, because they are often WHY (an error page, a modal), and the
         # loading fact is said here since no header is built to carry it.
-        notes = _read_honesty_lines(data, scoped=scoped)
+        notes = "\n".join(
+            line for line in (frame_line, _read_honesty_lines(data, scoped=scoped)) if line
+        )
         miss = _filter_note(
             filtered, keep_around, scoped=scoped, loading=bool(_loading_sentence(data))
         )
@@ -3274,6 +3322,7 @@ async def chrome_read_page(
             _filter_note(filtered, keep_around, scoped=scoped, capped=bool(note))
             if filtered is not None
             else "",
+            frame_line,
             honesty,
             _state_markers_sentence(data),
         )
@@ -3772,6 +3821,192 @@ def _held(data: dict[str, Any]) -> bool:
     return isinstance(held, (int, float)) and not isinstance(held, bool) and held > 0
 
 
+# ---------- Frame scope (#623) ----------
+#
+# `frame` names ONE frame by text its URL contains, on a read and on a
+# selector act, so a frame can be addressed with no prior read and no ref.
+# The extension resolves it; this side owns three things: refusing the
+# shapes that cannot mean anything before a round trip, saying which
+# document a scoped read is, and noticing a build that ignored the argument.
+#
+# That last one matters more than it looks. Nothing validates argument names
+# on either side of the wire, so an extension older than 0.39 drops `frame`
+# without a word: a read returns the WHOLE page as if it were the frame, and
+# an act resolves its selector in the top document and may click a
+# same-looking element there. A build that understood the argument stamps
+# `frame_scope` on every result of such a call (the matched frame's URL, or
+# null), so the KEY's absence is the one honest signal, and it is read as
+# presence only: its value is page-chosen text and stays inside the fence.
+
+_FRAME_MIN_EXTENSION = "0.39"
+
+
+def _frame_text(value: Any) -> str:
+    """The frame argument as sent: stripped text, or "" when not given."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _is_selector_target(value: Any) -> bool:
+    # No strip: the extension reads the prefix off the raw text too, and the
+    # two checks must agree about what counts.
+    return isinstance(value, str) and value.startswith(("css=", "xpath="))
+
+
+def _frame_act_refusal(action: Any, ref: Any, to_ref: Any, wait_for_ref: Any) -> str:
+    """Why an act's frame scope has nothing to scope, or "" when it does.
+
+    One rule for the single call and for a batch step. Ignoring the argument
+    would leave the agent believing a ref or a coordinate had been confined
+    to that frame. ``to_ref`` counts on a drag only: no other action reads it.
+    """
+    scoped = [ref, wait_for_ref] + ([to_ref] if action == "drag" else [])
+    if any(_is_selector_target(value) for value in scoped):
+        return ""
+    return (
+        "frame scopes css= and xpath= targets, and this call has none. An \"@\" ref "
+        "already names the frame it was read from, so drop frame to use one; to act "
+        "inside the frame without a ref, pass the target as css=... (a coordinate "
+        "cannot be scoped to a frame)."
+    )
+
+
+def _frame_scope_ignored(data: dict[str, Any]) -> bool:
+    """True when a call that carried `frame` came back from a build that ignored it."""
+    return "frame_scope" not in data
+
+
+def _frame_echo(frame: str) -> str:
+    """The caller's own frame text, bounded, for a line outside the fence."""
+    return repr(frame if len(frame) <= 80 else frame[:80] + "...")
+
+
+def _frame_scope_sentence(frame: str, *, narrowed: bool = False) -> str:
+    """Say which document a frame-scoped read is.
+
+    Echoes the CALLER'S text, never the matched URL: the URL is page-chosen
+    and stays inside the fence, exactly as `_selector_identity_sentence`
+    echoes the caller's selector and nothing the page wrote. ``narrowed``
+    is a read that a selector rooted at one element inside the frame, which
+    is not "the document".
+    """
+    what = (
+        "this read is rooted at your selector INSIDE the one frame whose URL contains"
+        if narrowed
+        else "this is the document of the one frame whose URL contains"
+    )
+    return (
+        f"[Frame scope: {what} {_frame_echo(frame)}, and nothing else: the page "
+        "around it and any frames nested inside it are not in this read. Its refs "
+        "act inside the frame like any others.]"
+    )
+
+
+def _frame_ignored_read_error(frame: str) -> str:
+    return (
+        f"[Error]: This browser's extension ignored frame={_frame_echo(frame)}: frame "
+        f"scoping needs extension {_FRAME_MIN_EXTENSION} or later, and this build read "
+        "the WHOLE page instead, so nothing is shown rather than pass that off as the "
+        "frame. Read without frame and scope by the ref on the frame's own RootWebArea "
+        "line (the first line under its \"- iframe\" header). Updating the extension "
+        "is the user's step (chrome_health names the build)."
+    )
+
+
+def _frame_ignored_act_sentence(ok: Any, *, target_scoped: bool = True) -> str:
+    """The older-build caution for a single act.
+
+    ``target_scoped`` is whether the ACTION's own target was a selector. When
+    only the wait condition was one, the action went to an "@" ref exactly as
+    asked and the wrong-element warning would be false: what went astray is
+    where the condition was looked for.
+    """
+    if not target_scoped:
+        done = (
+            "The action itself went to its own target as asked; it is the wait "
+            "condition that was looked for in the top document, so its "
+            '"found" says nothing about the frame.'
+        )
+    elif ok is True:
+        done = (
+            "If it reports success, it acted on a top-document element that matched "
+            "the selector, NOT on the one inside the frame: check the page before "
+            "continuing."
+        )
+    else:
+        done = "Its failure is about the top document, not about the frame."
+    return (
+        f"[Frame scope NOT applied]: this browser's extension is older than "
+        f"{_FRAME_MIN_EXTENSION} and ignored frame, so the selector was resolved in the "
+        f"TOP document. {done} Until the extension is updated (the user's step; "
+        "chrome_health names the build), read the page and act on the frame "
+        "section's \"@\" refs instead."
+    )
+
+
+def _frame_miss_sentence(data: dict[str, Any]) -> str:
+    """Say when a wait condition's FRAME never settled (#623).
+
+    A condition scoped to a frame is polled, frame and all, because a frame
+    the action opens is the common thing to wait on. So a frame text that
+    matched nothing, or several frames, shows up only as an unmet condition
+    after the action has already gone in. The payload's "frame_miss" holds
+    the extension's reason (page-chosen frame URLs, so it stays fenced); this
+    line only says that the frame, not the element, is what was missing. Read
+    as presence of a non-empty string, nothing of it echoed.
+    """
+    miss = data.get("frame_miss")
+    if not isinstance(miss, str) or not miss:
+        return ""
+    return (
+        '[Frame not found]: the wait condition was never looked for, because its '
+        'frame text did not settle on one frame while the wait ran ("frame_miss" in '
+        "the payload says whether none matched or several did, and lists the frame "
+        "URLs). The action itself was still sent. Fix the frame text before waiting "
+        "again; do not repeat the action."
+    )
+
+
+def _batch_frame_steps(payload: dict[str, Any], actions: list[Any]) -> list[int]:
+    """The batch steps that asked for a frame scope and came back without its echo."""
+    results = _data(payload).get("results")
+    if not isinstance(results, list):
+        return []
+    ignored: list[int] = []
+    for index, entry in enumerate(results, 1):
+        asked = actions[index - 1] if index - 1 < len(actions) else None
+        if not isinstance(asked, dict) or asked.get("type") not in ("act", "snapshot"):
+            continue
+        asked_args = asked.get("args")
+        if not isinstance(asked_args, dict) or not _frame_text(asked_args.get("frame")):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        step = entry.get("data")
+        if _frame_scope_ignored(step if isinstance(step, dict) else {}):
+            ignored.append(index)
+    return ignored
+
+
+def _batch_frame_note(payload: dict[str, Any], actions: list[Any]) -> str:
+    """The frame-scope caution for BATCH steps, once per batch.
+
+    Step numbers are ours (positions in the list the agent sent); nothing
+    from the payload is echoed.
+    """
+    ignored = _batch_frame_steps(payload, actions)
+    if not ignored:
+        return ""
+    return (
+        f"[Frame scope NOT applied]: this browser's extension is older than "
+        f"{_FRAME_MIN_EXTENSION} and ignored frame in {_step_list(ignored)}: a read "
+        "there is the WHOLE page, and an act there resolved its selector in the TOP "
+        "document, so a success may be a click on a same-looking element outside the "
+        "frame. Check the page before trusting what followed. Until the extension is "
+        "updated (the user's step; chrome_health names the build), use the frame "
+        "section's \"@\" refs from a page read instead."
+    )
+
+
 def _hold_unsupported_sentence(ok: Any, data: dict[str, Any]) -> str:
     """Say when a pause that was asked for did not happen (#620)."""
     if not _hold_ignored(ok, data):
@@ -4173,6 +4408,7 @@ def _act_honesty_lines(data: dict[str, Any]) -> str:
             _act_invisible_sentence(data),
             _act_fill_sentence(data),
             _act_wait_miss_sentence(data),
+            _frame_miss_sentence(data),
             _check_state_unverified_sentence(data),
             _check_dropped_input_sentence(data),
             _download_sentence(data),
@@ -4211,6 +4447,7 @@ async def chrome_act(
     timeout_ms: Optional[int] = None,
     path: Optional[str] = None,
     hold_ms: Optional[int] = None,
+    frame: Optional[str] = None,
     config: Annotated[RunnableConfig, InjectedToolArg] = None,
 ) -> str:
     """Do one thing to a Chrome page: click, type, choose, scroll, drag, wait.
@@ -4239,7 +4476,26 @@ async def chrome_act(
         "xpath=" never crosses a shadow boundary (XPath cannot express one),
         so prefer "css=". A selector matching several elements acts on ONE
         of them and reports "selector_matches": N, so narrow it if the count
-        surprises you.
+        surprises you. A selector searches the TOP document unless you pass
+        frame.
+    frame: resolve this call's "css=" / "xpath=" targets (ref, to_ref and
+        wait_for_ref) INSIDE one frame, named by text its URL contains: any
+        distinctive piece of the URL on that frame's ``- iframe "<url>"``
+        line in a page read, case-sensitive. This is how a selector reaches
+        into an iframe, cross-origin included, with no page read to mint a
+        ref first: chrome_act(action="click", ref="css=#save",
+        frame="checkout.example"). The text must pick out exactly one
+        frame: for ref and to_ref, none or several is refused before
+        anything is dispatched, with the frame URLs listed. "@" refs are
+        untouched (a ref already names its frame), so frame on a call with
+        no selector is refused. A wait_for_ref selector is different,
+        because the frame may only appear once the action has run: the
+        action is sent first, the frame is looked for on every poll, and a
+        frame text that never settled on one frame (none matched, or several
+        did) ends as an unmet condition with "frame_miss" saying which.
+        The result carries "frame_scope", the URL of the frame the selector
+        resolved in. Needs extension 0.39 or later: an older build ignores
+        frame and searches the top document, which a note then says.
     value: the text for fill/type, the option label or value for select, the
         key name for key (e.g. "Enter", "Tab", "Escape").
     coordinate: [x, y] viewport pixels, as an alternative target for click,
@@ -4277,9 +4533,9 @@ async def chrome_act(
         result by scroll_moved rather than assuming it landed. An unknown or stale ref refuses rather than wheeling
         the page blind. A pane made of plain text mints no ref of its
         own: target it as ref="css=..." (same selector syntax as every
-        other verb, root document only), which wheels at that element
-        exactly as an @e ref does. INSIDE a frame, where selectors do
-        not reach, use the frame's own document ref (the
+        other verb), which wheels at that element exactly as an @e ref
+        does. For a pane INSIDE a frame add frame to that selector, or
+        use the frame's own document ref (the
         "RootWebArea [ref=@eN]" line of its section in the page read):
         that wheels at the middle of that frame and measures what moves
         there. That works for CROSS-ORIGIN frames, which dispatch in
@@ -4515,8 +4771,9 @@ async def chrome_act(
     cannot reach into another origin's frame; act on that frame's own refs
     from the page read instead; same-origin frames accept coordinates
     normally), and so is a drag whose two ends do not sit in the same frame,
-    root to frame included. One limit: css=/xpath= targets resolve in the
-    ROOT document only; inside any frame, use the frame section's @refs.
+    root to frame included. css=/xpath= targets resolve in the ROOT
+    document unless the call passes frame, which moves them into the one
+    frame it names; an @ref needs no frame, it carries its own.
     "resolved_frame" in the payload is the frame ATTRIBUTION: the URL of
     the subframe the target resolved into, read at dispatch time. It is
     not "focused", which reports where the caret sits and does not move on
@@ -4744,6 +5001,14 @@ async def chrome_act(
     can actually see there.
     """
     args: dict[str, Any] = {"tab_id": tab_id, "action": action}
+    scope_frame = _frame_text(frame)
+    if scope_frame:
+        # Before dispatch (#623): the extension refuses the same shape, but a
+        # refusal here costs no round trip and reads the same.
+        refusal = _frame_act_refusal(action, ref, to_ref, wait_for_ref)
+        if refusal:
+            return f"[Error]: {refusal} Nothing was dispatched."
+        args["frame"] = scope_frame
     if ref:
         args["ref"] = ref
     if value is not None:
@@ -4797,7 +5062,7 @@ async def chrome_act(
             return refusal
         override = max(_TIMEOUTS["act"], int(timeout_ms / 1000) + 15)
     toggling = action in ("check", "uncheck")
-    if not holding and not toggling:
+    if not holding and not toggling and not scope_frame:
         return await _dispatch(
             command_type="act",
             args=args,
@@ -4805,8 +5070,9 @@ async def chrome_act(
             timeout_override=override,
             notes=_act_honesty_lines,
         )
-    # A pause and a check/uncheck need the payload's own verdict, which a
-    # `notes` callback never sees (`_hold_ignored`, `_check_unverified_sentence`).
+    # A pause, a check/uncheck and a frame scope need the payload's own
+    # verdict, which a `notes` callback never sees (`_hold_ignored`,
+    # `_check_unverified_sentence`, `_frame_ignored_act_sentence`).
     payload, error = await _run(
         command_type="act", args=args, config=config, timeout_override=override
     )
@@ -4814,6 +5080,16 @@ async def chrome_act(
         return error or "[Error]: The browser command failed."
     data = _data(payload)
     lines = [_act_honesty_lines(data)]
+    if scope_frame and _frame_scope_ignored(data):
+        # First: it changes what every line under it is about.
+        lines.insert(
+            0,
+            _frame_ignored_act_sentence(
+                payload.get("ok"),
+                target_scoped=_is_selector_target(ref)
+                or (action == "drag" and _is_selector_target(to_ref)),
+            ),
+        )
     if holding:
         lines.append(_hold_unsupported_sentence(payload.get("ok"), data))
     if toggling:
@@ -5328,7 +5604,10 @@ async def chrome_batch(
         takes no wait_for and no timeout_ms, and hold_ms belongs on a wait
         step only: a batch that breaks either rule is refused before any step
         runs. Prefer a condition on the step before it whenever the outcome
-        has a name.
+        has a name. An act step with a css= or xpath= target, and a snapshot
+        step, may carry "frame" (text the frame's URL contains) exactly as
+        chrome_act and chrome_read_page do, which is how a batch fills a form
+        inside an iframe without a read first.
 
     Use it for a known sequence, e.g. fill the name, street and city fields
     of an address form, then pick the country. On a remote connection this
@@ -5430,6 +5709,47 @@ async def chrome_batch(
         )
         if refusal:
             return f"[Error]: action {index}: {refusal} No step of this batch ran.", {}
+    # A frame scope with nothing to scope (#623) is refused up front for the
+    # same reason: the extension refuses it at that step, after the steps
+    # before it have already run.
+    for index, entry in enumerate(actions, 1):
+        step_args = entry.get("args") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or not isinstance(step_args, dict):
+            continue
+        if "frame" not in step_args or step_args["frame"] is None:
+            continue
+        refusal = ""
+        if not _frame_text(step_args["frame"]):
+            # A step is a free-form dict, so nothing has typed this value.
+            # Both sides read anything but non-blank text as "not given", and
+            # the step would then act on the top document without a word.
+            refusal = (
+                "frame must be text that the frame's URL contains (got "
+                f"{type(step_args['frame']).__name__}). Drop it to act on the top document."
+            )
+        elif entry.get("type") == "act":
+            waiting = step_args.get("wait_for")
+            refusal = _frame_act_refusal(
+                step_args.get("action"),
+                step_args.get("ref"),
+                step_args.get("to_ref"),
+                waiting.get("ref") if isinstance(waiting, dict) else None,
+            )
+        elif entry.get("type") != "snapshot":
+            # extract_text, screenshot and the rest ignore the key on both
+            # sides: a framed text read would quietly return the top
+            # document's text.
+            refusal = (
+                f'frame is not supported on a "{entry.get("type")}" step: only "act" '
+                '(css= and xpath= targets) and "snapshot" steps can be scoped to a frame.'
+            )
+        elif step_args.get("scope_ref"):
+            refusal = (
+                "a ref already names the frame it lives in, so frame and scope_ref "
+                "cannot be combined. Drop one of them."
+            )
+        if refusal:
+            return f"[Error]: action {index}: {refusal} No step of this batch ran.", {}
     allowance_total = 0
     declared_total = 0
     declared_parts: list[str] = []
@@ -5480,6 +5800,7 @@ async def chrome_batch(
         for line in (
             shots,
             _batch_state_markers_note(payload),
+            _batch_frame_note(payload, actions),
             _batch_hold_note(payload, actions),
             _batch_check_note(payload, actions),
             _batch_download_note(payload),

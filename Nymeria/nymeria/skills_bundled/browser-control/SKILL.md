@@ -254,6 +254,11 @@ session. That is how the server browser gets signed in, one site at a time.
     so trust the delivery report, not how the page looks.
 - Content missing from a read: it may be blocked by a modal, inside a frame,
   or still loading, rather than absent. The read's own notes say which.
+- Working inside an iframe (a portal blade, an embedded form, a payment
+  frame): name the frame by a piece of its URL instead of reading the whole
+  page for a ref. `chrome_read_page(frame="...")` reads just that frame, and
+  `frame` on `chrome_act` makes a `css=` target resolve inside it. It keeps
+  working when the app changes route and your refs go stale.
 - The page looks right and nothing works, or the target is drawn rather than
   marked up (canvas, custom widgets): `chrome_screenshot` to see it as the
   user does, a region capture for detail, then act by coordinate.
