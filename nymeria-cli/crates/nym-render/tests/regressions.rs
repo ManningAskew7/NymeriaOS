@@ -329,3 +329,35 @@ fn a_run_after_a_dash_and_before_punctuation_can_still_open_emphasis() {
         8,
     );
 }
+
+/// Found by the replay property (about one case in 12,000 at high counts):
+/// inline HTML (here a processing instruction) that closes on a last line
+/// holding `|`. That line can still leave the paragraph as a table header,
+/// which reopens the HTML, so the rows inside it (shown raw, quote markers
+/// included) were printed and then no longer existed. A code span or inline
+/// HTML across the limit is held from its start, like any resolved span.
+#[test]
+fn inline_html_closing_on_a_possible_table_header_is_held() {
+    let source = "> - alpha<?\n>   alpha\n>   alpha\n>   alpha\n>   | ?>\n>   |---|";
+    at_every_width(&[source], 1);
+    let pieces: Vec<String> = source.chars().map(String::from).collect();
+    let chunks: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    at_every_width(&chunks, 1);
+    at_every_width(&["one <!-- two three\n| four -->\n", "|-|\n"], 12);
+}
+
+/// The same with a code span: its closing backtick sits on the line that
+/// becomes a header, and the code styling of the lines above dissolves.
+#[test]
+fn a_code_span_closing_on_a_possible_table_header_is_held() {
+    at_every_width(&["`aaa bbb ccc\n| ddd`\n", "|-|\n"], 12);
+    at_every_width(&["see `aaa bbb ccc\n| ddd` eee\n", "|-|\n"], 6);
+}
+
+/// And at the other cap: the closing backtick ends an incomplete last word,
+/// and one more backtick makes a longer run that closes nothing.
+#[test]
+fn a_code_span_closed_by_a_run_that_can_still_grow_is_held() {
+    at_every_width(&["one two `three four five six`", "` seven\n"], 8);
+    at_every_width(&["one two ``three four five six``", "` seven\n"], 8);
+}

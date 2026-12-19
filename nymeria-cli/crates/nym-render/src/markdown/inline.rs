@@ -248,16 +248,18 @@ pub(crate) fn first_opener(source: &str, inlines: &Inlines) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// Moves `limit` back to the start of any resolved span (emphasis, link)
-/// that straddles it, repeatedly. Whatever happens at the limit (a closer
-/// arriving, the last word changing, a line becoming a table) can re-pair
-/// the delimiters of such a span and dissolve its styling, so the span is no
-/// safer than the limit. Applied once, after every cap.
+/// Moves `limit` back to the start of any closed span (emphasis, link, code
+/// span, inline HTML) that straddles it, repeatedly. Whatever happens at the
+/// limit (a closer arriving, the last word changing, a line becoming a
+/// table) can re-pair the delimiters of such a span or take its closer
+/// away, and the span dissolves into other text, so it is no safer than the
+/// limit. Applied once, after every cap.
 pub(crate) fn pull_back(inlines: &Inlines, mut limit: usize) -> usize {
     loop {
         let straddling = inlines
             .resolved
             .iter()
+            .chain(&inlines.atomic)
             .filter(|span| span.start < limit && span.end > limit)
             .map(|span| span.start)
             .min();
