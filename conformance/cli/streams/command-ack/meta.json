@@ -1,0 +1,22 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "9496231f",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "A read-only chat-stream command answered by the route without a turn: one response frame carrying a level, then done, no turn_started and no seq.",
+  "id": "command-ack",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "/orchestrate status",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

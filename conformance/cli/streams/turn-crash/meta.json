@@ -1,0 +1,19 @@
+{
+  "backend": {
+    "version": "0.2.0-beta.8"
+  },
+  "code_path": "api/routers/chat.py chat_streaming via core/turn_runner.run_turn (except branch); agent chunks replayed from plain-reply",
+  "derived_from": "plain-reply",
+  "description": "An exception escapes the agent after the first reply chunk: the runner's error frame ends the stream, no done.",
+  "id": "turn-crash",
+  "request": {
+    "body": {
+      "message": "Reply with exactly this sentence and nothing else: Hello from the conformance corpus. Do not use any tools.",
+      "thread_id": "thread-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "synthetic",
+  "truncated": false
+}

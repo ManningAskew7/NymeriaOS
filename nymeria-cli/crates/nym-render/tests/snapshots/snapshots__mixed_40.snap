@@ -1,0 +1,32 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  [heading,b:Release notes]
+|  [heading,b:What changed]
+|  The setext underline below is a rule,
+|  not a heading:
+|
+|  [sep:──────────────────────────────────────]
+|
+|  And this one stays as text: ===
+|
+|  [quote:▌ ][quote,b,i:Note:][quote,i: quotes can nest lists]
+|  [quote:▌]
+|  [quote:▌ ][sep: • ][quote,i:one]
+|  [quote:▌ ][sep: • ][quote,i:two]
+|  [quote:▌]
+|  [quote:▌ ][quote,i:and paragraphs.]
+|
+|  [heading,b:Next steps]
+|  [heading:Smaller heading]
+|
+|  <details>
+|  <summary>Raw HTML is shown as
+|  text</summary>
+|  </details>
+|
+|  [sep:──────────────────────────────────────]
+|
+|  Final line with a line break
+|  after an HTML break tag.

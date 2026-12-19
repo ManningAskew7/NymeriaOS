@@ -1,0 +1,22 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "9496231f",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "One bash tool call and its result between two model calls, then a short reply.",
+  "id": "tool-call",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "Use the bash tool to run exactly `echo conformance`, then reply with exactly this sentence and nothing else: The command printed conformance.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

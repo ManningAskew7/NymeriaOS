@@ -1,0 +1,67 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "@thread-2 Reply with exactly this sentence and nothing else: Hello from the target thread. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": {
+          "content": "Response from thread-2",
+          "matched_ref": "thread-2",
+          "original_thread_id": "thread-1",
+          "thread_id": "thread-2",
+          "title": "thread-2"
+        },
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "Hello from the target thread.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "0ea38e4ca9645200",
+  "line_digests": [
+    "a750a4b56f98d0b1",
+    "a750a4b56f98d0b1",
+    "74c83dd06bad311d",
+    "32d0b784ec81ceff",
+    "a8ebb1f82b4d2f83",
+    "a8ebb1f82b4d2f83",
+    "0ea38e4ca9645200"
+  ],
+  "projection": 1,
+  "start_digest": "3f900155d44e8750"
+}

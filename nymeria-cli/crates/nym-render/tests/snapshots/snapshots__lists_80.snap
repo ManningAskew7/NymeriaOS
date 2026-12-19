@@ -1,0 +1,22 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  Here are the options:
+|
+|  [sep: • ]Keep the current behaviour, which is safe but slow.
+|  [sep: • ]Switch to the cached path:
+|     [sep: • ]it needs a warm cache
+|     [sep: • ]and a second, nested level with enough words to wrap at forty columns
+|  [sep: • ]Drop the feature entirely.
+|
+|  The steps, in order:
+|
+|  [sep: 8. ]Stop the timer.
+|
+|      Wait for the current run to finish first; it can take a minute.
+|  [sep: 9. ]Edit the config.
+|  [sep: 10. ]Start it again; a tenth item keeps its own marker width.
+|
+|  [sep: • ]A loose list item
+|  [sep: • ]followed by another, separated by a blank line

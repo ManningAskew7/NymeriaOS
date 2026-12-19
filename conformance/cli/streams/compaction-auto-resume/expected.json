@@ -1,0 +1,99 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95211,
+      "input_tokens": 95148,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 63,
+      "thread_id": "thread-1",
+      "tokens_per_second": 35.4,
+      "total_tokens": 47605,
+      "turn_llm_seconds": 1.781,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": {
+      "auto_resumed": true,
+      "messages_removed": 6,
+      "summary": "The user asked to run echo conformance; it printed conformance."
+    },
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 95148,
+      "output": 63,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          95148,
+          63
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "dedupe_key": null,
+        "details": {
+          "auto_resumed": true,
+          "messages_removed": 6,
+          "summary": "The user asked to run echo conformance; it printed conformance."
+        },
+        "kind": "system",
+        "notice": "compaction_notice",
+        "text": "Context compacted"
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "The command printed conformance.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "d965f97399043aec",
+  "line_digests": [
+    "4ed451214c13c093",
+    "298181af271f6090",
+    "818335503e74fdfd",
+    "ac38030692469b45",
+    "c54c9983ab9baf6f",
+    "5a3698380b6cc4fd",
+    "9fb2524c2ed40b1a",
+    "af97057d093e6f90",
+    "4288185b43828572",
+    "c746b7caaba1d1b0",
+    "f8c98ca60467e8b0",
+    "d965f97399043aec"
+  ],
+  "projection": 1,
+  "start_digest": "4ed451214c13c093"
+}

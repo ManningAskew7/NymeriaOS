@@ -1,0 +1,336 @@
+# Terminal client conformance corpus
+
+Recorded `POST /chat` event streams and the state a terminal client must reach
+after reading them. The corpus is language-neutral: plain JSON and JSONL files
+that the Python CLI (`Nymeria/nymeria/triggers/cli/`) is tested against today
+and that any other terminal client reads the same way. When two clients reduce
+the same stream to the same projection, they agree on what the user saw.
+
+The Python suite is `Nymeria/tests/test_cli_conformance.py` (replay, hygiene,
+format) and `Nymeria/tests/test_cli_conformance_synthetic.py` (captures the
+synthetic fixtures from server code).
+
+## Layout
+
+```
+conformance/cli/
+  README.md                this contract
+  streams/<id>/            one scenario per directory, <id> == meta.json "id"
+    meta.json              what was sent, where it came from
+    stream.jsonl           the payloads, one per line, as the server sent them
+    expected.json          the projection after every line, and at the end
+  tools/
+    projection.py          the projection and its digest (Python reference)
+    exporter.py            replays fixtures through the Python client
+    record.py              records a live fixture
+    scrub.py               the placeholder scheme
+```
+
+Every file is UTF-8 with LF line endings and a trailing newline. JSON files
+are written with sorted keys and two-space indent, so a regenerated file
+diffs cleanly.
+
+## stream.jsonl
+
+One line per SSE payload, in arrival order:
+
+```
+{"delay_ms":211,"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+```
+
+- `data` is the payload EXACTLY as the server wrote it after `data: `
+  (Python `json.dumps` spacing, `\uXXXX` escapes and key order included),
+  apart from scrubbed values. It is always the LAST key, so a reader takes
+  the bytes from just after `"data":` to the line's final `}`. A reader must
+  not re-serialize the payload: byte fidelity is the point. (In Rust,
+  `serde_json::value::RawValue` keeps the bytes.)
+- `delay_ms` is the gap in milliseconds since the previous line (since the
+  request for the first line). It lives outside the payload so the payload
+  stays byte-exact. Recorded fixtures carry it; synthetic ones omit it.
+- No other keys. Comments, keepalive frames (`: keepalive`) and blank SSE
+  lines are not stored: they carry no payload and the SSE grammar drops them.
+
+To replay a line, serve it as the SSE frame `data: <payload bytes>\n\n`.
+
+## meta.json
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Scenario id, equal to the directory name. |
+| `description` | One sentence: what happens on the wire. |
+| `source` | `recorded` (a live backend) or `synthetic` (captured from server code, see below). |
+| `request` | `{method, path, body}`: the request as the Python client sent it, scrubbed. A replay starts its turn from `body.message` on thread `body.thread_id` as user `body.user_id` (default `default`). |
+| `truncated` | `true` when the stream ends without a terminal payload (`done`, `error`, `turn_replay_gap`). The suite fails a fixture whose ending and flag disagree. |
+| `backend` | `version` from `GET /health`; recorded fixtures add `checkout_commit`, the short commit the recorder ran from. |
+| `recorded` | Recorded fixtures only: the recording date. |
+| `code_path` | Synthetic fixtures only: the server code path that produced the payloads. |
+| `derived_from` | Synthetic fixtures only, optional: the recorded fixture whose agent chunks were replayed into that code path. |
+| `companion_of` | Optional: the fixture this one was recorded alongside (the second request of a concurrent pair). |
+| `actions` | Optional: what the recorder did mid-stream, as `{after_line, method, path, fixture?}` where `after_line` counts the lines received by then. Informational only: the stream already holds the server's answer to the action, and a replay does not perform it. |
+
+## expected.json
+
+| Field | Meaning |
+| --- | --- |
+| `projection` | Version of the projection shape below. It changes only with the shape. |
+| `start_digest` | Digest of the projection right after the client starts the turn, before any line. |
+| `line_digests` | One digest per stream line: the projection after that line and everything before it has been reduced, before the next line arrives. |
+| `final_digest` | Digest of `final`. |
+| `final` | The projection when the client is done with the stream. |
+
+Events the client creates AFTER the body ends (the Python client's local
+`done` for a dispatched stream that lacks one, re-attach recovery's
+`turn_lost` for a truncated stream) are in `final` only. So for a stream that
+ends on a terminal payload, the last line digest equals `final_digest`.
+
+Compare `final` structurally first: a mismatch there names the field. The
+digests then locate the first line where two clients diverge.
+
+### Digests
+
+`digest = sha256(canonical_bytes(projection))`, lowercase hex, first 16
+characters. Canonical bytes are JSON with:
+
+- object keys sorted by code point, at every depth;
+- no whitespace (`,` and `:` separators);
+- UTF-8 output, non-ASCII characters unescaped; only `"`, `\` and the
+  control characters below U+0020 are escaped (`\b \f \n \r \t` short form,
+  others `\u00xx` lowercase);
+- integers as integers and floats as floats: a value that arrived as `0.0`
+  stays `0.0`. Floats use the shortest round-trip digits in Python `repr`
+  form: `4.8`, `1.0`, `1e-05`, `1e+16` (exponent form below 1e-4 and from
+  1e16 up, two-digit minimum exponent with a sign). Most JSON libraries pick
+  a different exponent spelling, so render floats yourself if you digest;
+- no NaN or infinity (the projection never holds one).
+
+## Replay contract
+
+What a client harness does with one fixture, mirroring
+`tools/exporter.py`:
+
+1. Create the initial state for `request.body.thread_id`, then start a turn
+   with `request.body.message` exactly as the client does when the user
+   presses Enter (the user's message is echoed and an empty streaming
+   assistant message opens). Project it: that is `start_digest`.
+2. Answer `POST /chat` with the stream lines as SSE frames, through the
+   client's real HTTP and SSE code. Answer `GET .../status` with
+   `{"revision": 0, "processing": false, "turn": null}`: a fixture is a closed
+   recording, so a client that re-attaches after a cut stream learns the
+   turn is gone.
+3. Run the client's real turn protocol and reducer over the events. Attribute
+   each event to the line it came from, and project after the last event of
+   each line.
+4. Project the state once the client has finished with the stream: `final`.
+
+Clock values do not matter: the projection holds no timestamps. The Python
+exporter feeds each line's cumulative delay as its reduce time anyway.
+
+## The projection
+
+A deliberately small view of client state: what the transcript shows, how
+the turn ended, and the state later behavior reads. Anything that is a
+client implementation detail (internal ids, timestamps, caches, derived
+copies) is left out, so a second client is not forced to mimic Python's
+internals. The Python reference is `tools/projection.py`.
+
+### Top level
+
+| Field | What it is | Left out, and why |
+| --- | --- | --- |
+| `thread_id` | Thread the state follows. | `user_id`: request input, not reduced. |
+| `turn` | Turn lifecycle, table below. | Turn start time and last turn duration: wall clock. |
+| `transcript` | Message list, in order, tables below. | Message ids and timestamps: client-generated. |
+| `errors` | `[{code, text}]` per error notice, in order. `code` is the wire code (`""` when the wire had none). | `details`: for a local failure it holds the API URL and the client's own exception text, which no second client reproduces. Timestamps. |
+| `diagnostics` | `[{source_type, message}]` per diagnostic notice. | Raw `payload` (wire echo); timestamps. |
+| `context_stats` | Context statistics as received: a `context_usage` payload's fields merge in, a `done` payload's `context_stats` replaces them (not a dispatched `done`). `{}` until one arrives. | Nothing: wire data, passed through. |
+| `model` | Active model name, `""` until a payload names one. | |
+| `session_usage` | `{input, output, turns, per_model: {model: [input, output]}}`: token totals the client accumulates from recorded turns. | |
+| `last_compaction` | `{summary, messages_removed, auto_resumed}` of the last `compacted`, else null. | Timestamp. |
+| `context_attached` | The context-attached notice text, else null. | |
+| `artifacts` | `[{path, name, mime_type, size_bytes}]` workspace artifacts announced in the turn. | Raw `payload` (wire echo). |
+
+Left out of the top level entirely: the pending tool-call map and the
+tool-call delta buffer (in-flight bookkeeping; their visible effect is the
+tool steps), the current assistant message id, and the state's own update
+time.
+
+### `turn`
+
+| Field | What it is |
+| --- | --- |
+| `status` | `idle`, `submitting`, `queued`, `streaming`, `cancelling`, `complete` or `error`. |
+| `outcome` | How the last turn ended: `complete`, `cancelled`, `error`, or `""` while none has. |
+| `tool_call_count` | The `done` payload's tool-call count, else null. |
+| `queued` | True while this client's message waits behind another turn. |
+| `queue` | `{message, holder, held_seconds}` while queued, else null. |
+| `queued_request_ids` | Ids of this client's prompts the server accepted into the queue, in order. |
+| `compacting` | The compaction progress message while a compaction runs, else null. |
+
+### Transcript entries
+
+User message:
+
+| Field | What it is | Left out, and why |
+| --- | --- | --- |
+| `kind` | `user` | |
+| `text` | The message text. | |
+| `attachments` | Attachment count. | Attachment payloads: request input. |
+| `context_summary` | The `context_attached` summary, set on the latest user message, `""` when none. | Status: always complete. |
+
+Assistant message:
+
+| Field | What it is | Left out, and why |
+| --- | --- | --- |
+| `kind` | `assistant` | |
+| `status` | `pending`, `streaming`, `complete` or `error`. A stopped turn's message is `complete`; the stop shows in `turn.outcome` and a `turn_stopped` notice. | |
+| `activity` | While `streaming` only: `{phase, reasoning_call}`, the spinner's phase and whether the current model call reasons. Null once the message settles. | On a settled message the activity is stale bookkeeping no client shows. |
+| `steps` | Thinking, response and tool steps in display order, table below. | The message's flat `content`, `intermediate_content` and tool-call list: derived copies of `steps`. |
+| `dispatch` | The `dispatched` payload's routing facts when the turn ran on another thread, else null. | |
+| `tool_reload` | `{tools, ttl, ttl_seconds, source, skill_name, reason}` when tools were reloaded mid-turn, else null. | |
+
+System notice:
+
+| Field | What it is | Left out, and why |
+| --- | --- | --- |
+| `kind` | `system` | |
+| `notice` | Notice kind, for example `turn_stopped`, `compaction_notice`. | |
+| `text` | Notice text. | |
+| `dedupe_key` | The wire `dedupe_key` of a notice that can arrive twice (shown once: a repeat is dropped), else null. | Generated ids of notices without one. |
+| `details` | For `compaction_notice`: `{summary, messages_removed, auto_resumed}`. Otherwise the notice's wire details. | |
+
+On `compacted` the transcript is RESET to the compaction notice (plus a fresh
+streaming assistant message when `auto_resumed`). A client that keeps the
+earlier output in terminal scrollback still projects the reset list: the
+projection is client state, not screen content.
+
+### Steps
+
+| Kind | Fields | Left out, and why |
+| --- | --- | --- |
+| `thinking` | `text`: the accumulated reasoning text. | Start and update times. |
+| `response` | `text`: accumulated reply text; `update`: true for a progress-update note rather than the reply. | Start and update times. |
+| `tool` | `ref`, `name`, `status` (`pending`, `running`, `success`, `error`, `cancelled`), `args`, `result`, `duration_ms` (the server-reported duration, null if none), `artifacts` (paths). | The wire call id: replaced by `ref`, the call's ordinal by first appearance in the transcript (from 1), which proves results matched the right call without pinning an id format. Start, update and end times. |
+
+## Placeholder scheme
+
+Recordings are scrubbed before they are written (`tools/scrub.py`). The
+scrubber edits payload TEXT, so every unreplaced byte is what the server sent.
+One recording shares one scrubber: the same real value always maps to the same
+placeholder, numbered in first-seen order, so ids still match across events.
+
+| Category | Real value | Placeholder |
+| --- | --- | --- |
+| thread | a known thread id, or any value of a `*thread_id` key | `thread-N` |
+| uuid | 8-4-4-4-12 hex (tool call ids) | `00000000-0000-0000-0000-NNNNNNNNNNNN` |
+| hex32 | 32 hex digits (turn, prompt and batch ids) | 24 zeros then 8 digits |
+| user | value of a `user_id`, `owner` or `resolved_by` key | `user-N` |
+| email | an email address | `user-N@example.invalid` |
+| path | an absolute path under `/home`, `/opt`, `/root` | `/scrubbed/path-N` |
+| secret | a bearer header or an API-key shaped string | `redacted-N` |
+| literal | text the recorder was told to scrub (`--scrub-literal`) | `scrubbed-N` |
+| time | an ISO-8601 timestamp, or an epoch number under a `*_at` key | rebased: the first one in the stream becomes 2000-01-01T00:00:00 UTC; gaps, precision and offset format are kept |
+| zone | an IANA zone name (`Area/City`) | `Etc/UTC` |
+
+Kept real on purpose: durations, token counts, sequence numbers, model names
+and the backend version. The client reads them, and none identifies anyone.
+
+`test_fixture_carries_no_real_identifiers` scans every fixture file with its
+own patterns (not the scrubber's): no bearer tokens, API-key shapes, host
+paths, non-placeholder emails, UUIDs, 32-hex ids, zone names or
+un-rebased timestamps.
+
+## Recording a fixture
+
+`tools/record.py` sends the request through the Python client's own
+`APIAgentClient`, tees the raw SSE lines with their arrival gaps, scrubs them,
+and writes all three files (expected.json via the exporter). From the
+repository root:
+
+```bash
+NYMERIA_CONFORMANCE_TOKEN=... python3 conformance/cli/tools/record.py \
+    --api-url http://localhost:8000 --scenario tool-call \
+    --description "One bash tool call and its result, then a short reply." \
+    --prompt "Use the bash tool to run exactly \`echo conformance\`, then reply with exactly this sentence and nothing else: The command printed conformance." \
+    --scrub-literal "<the account owner's name>"
+```
+
+- The token is read only from the variable named by `--token-env` (default
+  `NYMERIA_CONFORMANCE_TOKEN`); it is never an argument and never written.
+- Each run creates a fresh thread `<prefix>-<scenario>-<random>` (prefix
+  `bugtest-conformance` by default) and never touches an existing one.
+- `--stop-on TYPE[:N]` stops the turn once N payloads of TYPE arrived;
+  `--queue-on TYPE[:N] --queue-prompt ... --queue-fixture <id>` sends a second
+  message into the running turn and writes its stream as a companion fixture;
+  `--dispatch-target` creates a second thread for `{target}` in the prompt;
+  `--truncated` marks a deliberately cut stream; `--force` overwrites.
+- Pin the model's wording ("reply with exactly ...") so the fixture says
+  nothing about the account, and keep prompts cheap and read-only.
+- Read the written stream before committing it. Model text (thinking above
+  all) can mention a name or place the patterns cannot know about: re-record
+  with `--scrub-literal`.
+
+### Synthetic fixtures
+
+A scenario a live backend cannot produce on demand (a provider failure, a
+crashed turn, a replay gap, a compaction) is captured from the real server
+code with a fake model: `test_cli_conformance_synthetic.py` drives the real
+`/chat` route and turn runner, replays agent chunks from a recorded fixture
+(`derived_from`), and lets the real producer (for example the stream
+exception classifier) write the frame under test. Such a fixture has
+`source: synthetic` and names its `code_path`. Never hand-write payloads.
+
+## Regenerating expectations
+
+- Recorded fixtures, after a deliberate client or projection change:
+
+  ```bash
+  python3 conformance/cli/tools/exporter.py            # check, exit 1 on a difference
+  python3 conformance/cli/tools/exporter.py --write    # rewrite every expected.json
+  python3 conformance/cli/tools/exporter.py --write tool-call stop-mid-turn
+  ```
+
+- Synthetic fixtures (rewrites their meta, stream and expected), from
+  `Nymeria/`:
+
+  ```bash
+  NYMERIA_CONFORMANCE_WRITE=1 python3 -m pytest tests/test_cli_conformance_synthetic.py
+  ```
+
+Review the diff before committing: a regenerated expectation is a claim that
+the new behavior is right. stream.jsonl is never edited by hand.
+
+## Rules
+
+- A change to the wire contract (a new event type, a new field a client
+  reads, a changed order or ending) lands in the same commit as a new or
+  updated fixture that exercises it.
+- A change to the projection's shape bumps `PROJECTION_VERSION` in
+  `tools/projection.py`, updates this README, and regenerates every
+  expected.json in the same commit.
+- A client behavior change that moves an expectation regenerates it in the
+  same commit and says why in the message.
+
+## Fixtures
+
+| Id | Source | Lines | Scenario |
+| --- | --- | --- | --- |
+| `plain-reply` | recorded | 6 | One-sentence reply, no tools. |
+| `thinking-reply` | recorded | 15 | Thinking chunks, then a short reply. |
+| `markdown-reply` | recorded | 12 | Heading, list, table and code block over several chunks. |
+| `tool-call` | recorded | 10 | One bash call and its result between two model calls. |
+| `parallel-tools` | recorded | 12 | Two calls in one step, results arriving out of call order. |
+| `stop-mid-turn` | recorded | 54 | Stop mid-reply: `error` code `cancelled`, then `done`. |
+| `queued-absorbed` | recorded | 27 | Holder absorbs a mid-turn message (`turn_halted`, `prompt_injected`). |
+| `queued-absorbed-queuer` | recorded | 23 | That message's own stream: `prompt_queued`, mirrored holder output, `prompt_absorbed`. |
+| `command-ack` | recorded | 2 | A chat-stream command answered without a turn. |
+| `dispatched` | recorded | 7 | `@thread` dispatch: `dispatched` leads, then the target's turn. |
+| `error-mid-turn` | synthetic | 9 | Provider 529 after a tool step: `error` then `done`. |
+| `turn-crash` | synthetic | 4 | Exception after the first chunk: runner `error`, no `done`. |
+| `replay-gap` | synthetic | 1 | `turn_replay_gap` alone. |
+| `compaction-auto-resume` | synthetic | 12 | `compacting`, `compacted` with auto-resume, resumed reply, `done`. |
+
+Not yet covered: provider fallback, a refused turn rewound
+(`turn_rewound`), thinking progress updates, a queued prompt promoted to its
+own turn, autonomous and background turns, hook approvals, and the
+re-attach stream (`GET /threads/{id}/turn/stream`). The queuer fixture is
+reduced as a plain chat stream from a fresh state.

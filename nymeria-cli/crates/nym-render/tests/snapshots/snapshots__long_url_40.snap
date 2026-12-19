@@ -1,0 +1,23 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  The build log is at
+~  https://example.com/builds/2026/12/19/
+~nymeria-cli/very/long/path/that/does/not
+~/fit/on/one/row/at/all?with=query&and=mo
+|re#fragment and it is worth a look.
+|
+|  [sep: • ]In a list:
+~     https://example.com/another/extreme
+~ly/long/address/that/keeps/going/and/goi
+|ng/past/the/margin
+|  [sep: • ]A [link:link]
+~     [link:(https://example.com/a/link/target/]
+~[link:that/is/far/too/long/to/fit/in/the/forty]
+|[link:/column/terminal)] with its target shown.
+|
+|[sep:code]
+~[diag:curl -sSL https://example.com/install.sh]
+~[diag: | sh -s -- --with-a-very-long-flag --an]
+|[diag:d-another-one --and-a-third]

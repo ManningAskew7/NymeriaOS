@@ -1,0 +1,19 @@
+{
+  "backend": {
+    "version": "0.2.0-beta.8"
+  },
+  "code_path": "api/routers/chat.py event_generator except TurnReplayGapError, with core/turn_stream_buffer.MAX_EVENTS_PER_TURN lowered to 2; agent chunks replayed from plain-reply",
+  "derived_from": "plain-reply",
+  "description": "The POST stream fell behind its turn buffer's bound: one turn_replay_gap frame and the stream ends.",
+  "id": "replay-gap",
+  "request": {
+    "body": {
+      "message": "Reply with exactly this sentence and nothing else: Hello from the conformance corpus. Do not use any tools.",
+      "thread_id": "thread-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "synthetic",
+  "truncated": false
+}

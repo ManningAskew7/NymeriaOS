@@ -1,0 +1,28 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  A fence of four backticks can show a
+|  fence of three:
+|
+|[sep:markdown]
+|[diag:Here is some code:]
+|[diag:```python]
+|[diag:print("hi")]
+|[diag:```]
+|
+|  Tildes work as well:
+|
+|[sep:demo]
+|[i16:first line]
+|[i17:    indented with a tab]
+|[i18:third line]
+|
+|[sep:code]
+|[diag:indented code]
+|[diag:keeps its lines]
+|
+|  An unknown language is shown plain:
+|
+|[sep:nosuchlang]
+|[diag:just text]

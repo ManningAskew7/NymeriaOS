@@ -1,0 +1,19 @@
+{
+  "backend": {
+    "version": "0.2.0-beta.8"
+  },
+  "code_path": "api/routers/chat.py chat_streaming via core/turn_runner.run_turn; error frame from core/agent_results.classify_stream_exception; agent chunks replayed from tool-call",
+  "derived_from": "tool-call",
+  "description": "A provider failure after a tool step: error (agent_runtime_error, HTTP 529) then done.",
+  "id": "error-mid-turn",
+  "request": {
+    "body": {
+      "message": "Use the bash tool to run exactly `echo conformance`, then reply with exactly this sentence and nothing else: The command printed conformance.",
+      "thread_id": "thread-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "synthetic",
+  "truncated": false
+}

@@ -1,0 +1,15 @@
+{"delay_ms":252,"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"delay_ms":195,"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"delay_ms":1830,"data":{"type": "thinking", "content": "I'm counting the r's", "thread_id": "thread-1", "seq": 3}}
+{"delay_ms":0,"data":{"type": "thinking", "content": " in each f", "thread_id": "thread-1", "seq": 4}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ruit name", "thread_id": "thread-1", "seq": 5}}
+{"delay_ms":1,"data":{"type": "thinking", "content": ": strawberry has three,", "thread_id": "thread-1", "seq": 6}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " raspberry has three, and", "thread_id": "thread-1", "seq": 7}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " blueberry has two, which", "thread_id": "thread-1", "seq": 8}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " mak", "thread_id": "thread-1", "seq": 9}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "es e", "thread_id": "thread-1", "seq": 10}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ight in total.", "thread_id": "thread-1", "seq": 11}}
+{"delay_ms":3,"data":{"type": "thinking", "content": "\n\n", "thread_id": "thread-1", "seq": 12}}
+{"delay_ms":1,"data":{"type": "response", "content": "8", "thread_id": "thread-1", "seq": 13}}
+{"delay_ms":0,"data":{"total_tokens": 47555, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "type": "context_usage", "thread_id": "thread-1", "seq": 14}}
+{"delay_ms":27,"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-sonnet-5-5", "total_tokens": 47555, "input_tokens": 47555, "output_tokens": 117, "turn_recorded": true, "turn_llm_seconds": 1.85, "tokens_per_second": 63.3, "cumulative_tokens": 47672, "context_limit": 1000000, "usage_percentage": 4.8, "compaction_count": 0, "compact_trigger_tokens": 300000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": true}, "model": "claude-sonnet-5-5", "thread_id": "thread-1", "seq": 15}}

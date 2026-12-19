@@ -1,0 +1,16 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&render_all(source, &ascii), &theme)"
+---
+|  [sep: - ]item
+|
+|  [quote:| ][quote,i:quoted]
+|
+|  [sep:--------------------------------------]
+|
+|  [heading,b:a]  [heading,b:b]
+|  [sep:----]
+|  1  2
+|
+|  A [link,->https://example.com:safe link] and an [link:unsafe one]
+|  [link:(file:///etc/passwd)].

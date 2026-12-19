@@ -1,0 +1,435 @@
+//! The parts of the engine that touch the real terminal: raw mode, the
+//! writer thread, the input stream, and the one way back to a usable shell.
+//!
+//! Everything here goes through `crossterm`, and nothing outside this module
+//! names a `crossterm` type, so the backend can be replaced in one place.
+//!
+//! # Ownership of the terminal
+//!
+//! One lock ([`SHARED`]) guards everything that decides what reaches the
+//! terminal: whether a session is active, the output handle, and how far the
+//! cursor is below the top of the live region. The writer thread holds it
+//! for the whole of a write, and the restore path takes it before it does
+//! anything, so the two cannot interleave: a frame is either fully written
+//! before the terminal is restored, or dropped.
+//!
+//! Output goes through a private duplicate of the standard output handle,
+//! not through `std::io::stdout`: that one is line buffered and would cut
+//! each frame into two writes at its last line break.
+
+use std::fs::File;
+use std::future::poll_fn;
+use std::io::{self, Write as _};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, TryLockError, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, EventStream, KeyCode as BackendKey, KeyEventKind, KeyModifiers};
+use futures_core::Stream;
+use nym_core::composer::{Key, KeyCode, Modifiers};
+
+use crate::engine::{Frame, Size};
+use crate::modes::{self, ERASE_DOWN, Modes};
+
+/// How long the exit paths wait for a write that is stuck on a terminal
+/// that stopped reading, before giving up on the escape sequences and only
+/// leaving raw mode.
+const STUCK_WRITE_PATIENCE: Duration = Duration::from_secs(1);
+
+struct Shared {
+    /// The modes to undo while a session is active. `None` means the
+    /// terminal is in its normal state.
+    active: Option<Modes>,
+    /// Rows between the cursor and the top of the live region, as of the
+    /// last frame written.
+    cursor_row: usize,
+    /// The private output handle, opened on first use.
+    out: Option<File>,
+    /// The console output mode to put back (Windows only).
+    #[cfg(windows)]
+    saved_console_mode: Option<u32>,
+}
+
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    active: None,
+    cursor_row: 0,
+    out: None,
+    #[cfg(windows)]
+    saved_console_mode: None,
+});
+
+/// Set as soon as a restore begins, before the lock is taken, so that a
+/// writer which gets the lock first after a timed-out restore still stops.
+static RESTORING: AtomicBool = AtomicBool::new(false);
+
+fn shared() -> MutexGuard<'static, Shared> {
+    // A panic while the lock was held does not make the state unusable:
+    // every field is valid at every point.
+    SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The lock, or `None` if it stays taken for [`STUCK_WRITE_PATIENCE`].
+fn shared_with_patience() -> Option<MutexGuard<'static, Shared>> {
+    let deadline = Instant::now() + STUCK_WRITE_PATIENCE;
+    loop {
+        match SHARED.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// A duplicate of the standard output handle, without std's line buffering.
+fn open_output() -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        Ok(File::from(io::stdout().as_fd().try_clone_to_owned()?))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle as _;
+        Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?))
+    }
+}
+
+/// Windows consoles interpret escape sequences only when asked to, and wrap
+/// at the last column immediately unless told to wait for the next
+/// character like every other terminal. Both are per-console modes that the
+/// parent shell may or may not have left on.
+#[cfg(windows)]
+mod console {
+    use crossterm_winapi::{ConsoleMode, Handle};
+
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    const DISABLE_NEWLINE_AUTO_RETURN: u32 = 0x0008;
+
+    /// Switches both modes on and returns the mode to put back.
+    pub fn enable() -> std::io::Result<u32> {
+        let mode = ConsoleMode::from(Handle::current_out_handle()?);
+        let saved = mode.mode()?;
+        mode.set_mode(saved | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN)?;
+        Ok(saved)
+    }
+
+    pub fn restore(saved: u32) {
+        if let Ok(handle) = Handle::current_out_handle() {
+            let _ = ConsoleMode::from(handle).set_mode(saved);
+        }
+    }
+}
+
+/// The terminal's size, or 80 by 24 when it cannot be read.
+#[must_use]
+pub fn size() -> Size {
+    let (columns, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    Size {
+        columns: columns.max(1),
+        rows: rows.max(2),
+    }
+}
+
+/// Puts the terminal back: erases the live region, restores every mode and
+/// leaves raw mode. Safe to call from any exit path, any number of times.
+///
+/// If a write is stuck (the terminal stopped reading), the escape sequences
+/// are skipped after a short wait; raw mode is left regardless, because that
+/// is what the user's shell needs most and it does not depend on the
+/// terminal reading anything.
+pub fn restore() {
+    RESTORING.store(true, Ordering::SeqCst);
+    if let Some(mut state) = shared_with_patience()
+        && let Some(modes) = state.active.take()
+    {
+        let mut out = String::from(modes::SYNC_END);
+        out.push_str("\x1b[0m\r");
+        let above = std::mem::take(&mut state.cursor_row);
+        if above > 0 {
+            out.push_str(&format!("\x1b[{above}A"));
+        }
+        out.push_str(ERASE_DOWN);
+        out.push_str(&modes::restore(modes));
+        if let Some(file) = state.out.as_mut() {
+            // Nothing useful can be done if the terminal is gone.
+            let _ = file.write_all(out.as_bytes());
+        }
+        #[cfg(windows)]
+        if let Some(saved) = state.saved_console_mode.take() {
+            console::restore(saved);
+        }
+    }
+    let _ = crossterm::terminal::disable_raw_mode();
+}
+
+/// Makes every panic fatal, after restoring the terminal.
+///
+/// The restore has to happen before the report is printed, so the message
+/// lands on a usable terminal and not inside the live region. And the
+/// process has to end even when the panic was on a thread whose death the
+/// program would otherwise survive (a worker, a spawned task): once the
+/// terminal has been handed back, a client that keeps running would be
+/// typing into a cooked-mode terminal over its own footer.
+fn install_panic_hook() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            previous(info);
+            std::process::exit(101);
+        }));
+    });
+}
+
+enum Message {
+    /// Write, then tell the owner how it went.
+    Frame(Frame),
+    /// Write without a report (the erase before a handoff or at exit).
+    Quiet(Frame),
+    /// Everything queued before this has been dealt with.
+    Sync(mpsc::Sender<()>),
+}
+
+/// The terminal while the client owns it: raw mode and the optional modes
+/// are on, and a dedicated thread writes frames so that a terminal which
+/// stops reading (flow control, a stalled link) can never stall the event
+/// loop. The terminal is restored when this value is dropped, on panic, and
+/// through [`restore`].
+pub struct Terminal {
+    modes: Modes,
+    sender: Option<mpsc::Sender<Message>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Terminal {
+    /// Enters raw mode, switches the requested modes on and starts the
+    /// writer. `on_written` runs on the writer thread after each frame given
+    /// to [`Self::write`], with `false` when the terminal could not be
+    /// written to.
+    ///
+    /// # Errors
+    ///
+    /// Fails when standard input is not a terminal or raw mode is refused.
+    pub fn enter(modes: Modes, on_written: impl Fn(bool) + Send + 'static) -> io::Result<Self> {
+        install_panic_hook();
+        let (sender, receiver) = mpsc::channel::<Message>();
+        let thread = std::thread::Builder::new()
+            .name("terminal-writer".to_string())
+            .spawn(move || write_loop(&receiver, &on_written))?;
+        let terminal = Self {
+            modes,
+            sender: Some(sender),
+            thread: Some(thread),
+        };
+        terminal.activate()?;
+        Ok(terminal)
+    }
+
+    /// Queues a frame. The caller keeps at most one frame in flight: it
+    /// builds the next one only after `on_written` reported this one, so a
+    /// stalled terminal delays frames instead of queueing stale ones.
+    pub fn write(&self, frame: Frame) {
+        self.send(Message::Frame(frame));
+    }
+
+    /// Hands the terminal back completely, for an external program (the
+    /// editor, the pager). `erase` is [`crate::engine::Engine::erase_live`].
+    /// Stop reading input first (drop the [`InputStream`]), or keystrokes
+    /// meant for the program are stolen.
+    pub fn suspend(&self, erase: Frame) {
+        self.send(Message::Quiet(erase));
+        self.drain();
+        restore();
+    }
+
+    /// Takes the terminal again after [`Self::suspend`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when raw mode is refused.
+    pub fn resume(&self) -> io::Result<()> {
+        self.activate()
+    }
+
+    /// Leaves for good: writes `erase`, restores the terminal and stops the
+    /// writer. Whatever the caller prints next lands where the live region
+    /// was.
+    pub fn leave(mut self, erase: Frame) {
+        self.send(Message::Quiet(erase));
+        let responsive = self.drain();
+        restore();
+        self.sender.take();
+        if let Some(thread) = self.thread.take() {
+            // With its channel closed the writer ends. One that is stuck in a
+            // write is left behind; the process is about to exit.
+            if responsive {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn activate(&self) -> io::Result<()> {
+        crossterm::terminal::enable_raw_mode()?;
+        let mut state = shared();
+        if state.out.is_none() {
+            state.out = Some(open_output()?);
+        }
+        #[cfg(windows)]
+        if state.saved_console_mode.is_none() {
+            state.saved_console_mode = console::enable().ok();
+        }
+        state.active = Some(self.modes);
+        state.cursor_row = 0;
+        RESTORING.store(false, Ordering::SeqCst);
+        let enter = modes::enter(self.modes);
+        match state.out.as_mut() {
+            Some(file) => file.write_all(enter.as_bytes()),
+            None => Ok(()),
+        }
+    }
+
+    fn send(&self, message: Message) {
+        if let Some(sender) = &self.sender {
+            // A send only fails when the writer has stopped after a write
+            // error, which `on_written(false)` has already reported.
+            let _ = sender.send(message);
+        }
+    }
+
+    /// Waits, within reason, until the writer has dealt with everything
+    /// queued so far. False when it did not get there in time.
+    fn drain(&self) -> bool {
+        let (done, wait) = mpsc::channel();
+        self.send(Message::Sync(done));
+        wait.recv_timeout(STUCK_WRITE_PATIENCE).is_ok()
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        restore();
+    }
+}
+
+fn write_loop(receiver: &mpsc::Receiver<Message>, on_written: &dyn Fn(bool)) {
+    for message in receiver {
+        let (frame, report) = match message {
+            Message::Frame(frame) => (frame, true),
+            Message::Quiet(frame) => (frame, false),
+            Message::Sync(done) => {
+                let _ = done.send(());
+                continue;
+            }
+        };
+        let written = {
+            let mut state = shared();
+            // After a restore the terminal is not ours: writing a frame now
+            // would climb into whatever was printed since.
+            if state.active.is_none() || RESTORING.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                let result = match state.out.as_mut() {
+                    Some(file) => file.write_all(&frame.bytes),
+                    None => Ok(()),
+                };
+                if result.is_ok() {
+                    state.cursor_row = frame.cursor_row;
+                }
+                result
+            }
+        };
+        if report {
+            on_written(written.is_ok());
+        }
+        if written.is_err() {
+            break;
+        }
+    }
+}
+
+/// Something the terminal sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// A key press, or a bracketed paste delivered whole.
+    Key(Key),
+    Resize(Size),
+}
+
+/// The terminal's input events. Dropping it stops reading, which is what the
+/// handoff to an external program needs: nothing may steal that program's
+/// keystrokes. It idles without periodic wakeups.
+#[derive(Debug, Default)]
+pub struct InputStream {
+    events: EventStream,
+}
+
+impl InputStream {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next input, or `None` when the terminal is gone.
+    pub async fn next(&mut self) -> Option<Input> {
+        loop {
+            let event = poll_fn(|context| Pin::new(&mut self.events).poll_next(context)).await;
+            match event {
+                Some(Ok(event)) => {
+                    if let Some(input) = convert(event) {
+                        return Some(input);
+                    }
+                }
+                Some(Err(_)) | None => return None,
+            }
+        }
+    }
+}
+
+fn convert(event: Event) -> Option<Input> {
+    match event {
+        Event::Key(key) => {
+            // Key releases are reported on Windows and under the enhanced
+            // keyboard protocol; only presses and repeats are input.
+            if key.kind == KeyEventKind::Release {
+                return None;
+            }
+            let code = match key.code {
+                BackendKey::Char(c) => KeyCode::Char(c),
+                BackendKey::Enter => KeyCode::Enter,
+                BackendKey::Esc => KeyCode::Escape,
+                BackendKey::Backspace => KeyCode::Backspace,
+                BackendKey::Delete => KeyCode::Delete,
+                BackendKey::Tab => KeyCode::Tab,
+                BackendKey::BackTab => KeyCode::BackTab,
+                BackendKey::Left => KeyCode::Left,
+                BackendKey::Right => KeyCode::Right,
+                BackendKey::Up => KeyCode::Up,
+                BackendKey::Down => KeyCode::Down,
+                BackendKey::Home => KeyCode::Home,
+                BackendKey::End => KeyCode::End,
+                BackendKey::PageUp => KeyCode::PageUp,
+                BackendKey::PageDown => KeyCode::PageDown,
+                BackendKey::F(number) => KeyCode::Function(number),
+                _ => return None,
+            };
+            let mods = Modifiers {
+                shift: key.modifiers.contains(KeyModifiers::SHIFT),
+                ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+                alt: key.modifiers.contains(KeyModifiers::ALT),
+            };
+            Some(Input::Key(Key::new(code, mods)))
+        }
+        Event::Paste(text) => Some(Input::Key(Key::Paste(text))),
+        Event::Resize(columns, rows) => Some(Input::Resize(Size {
+            columns: columns.max(1),
+            rows: rows.max(2),
+        })),
+        _ => None,
+    }
+}

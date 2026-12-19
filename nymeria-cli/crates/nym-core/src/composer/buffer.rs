@@ -1,0 +1,606 @@
+//! The edit buffer: UTF-8 text, a caret, grapheme-aware motions and grouped
+//! undo, plus the kill ring that outlives any one buffer.
+//!
+//! Invariants, held by every public method:
+//! - the caret is on a grapheme cluster boundary, so no motion or deletion
+//!   ever splits a cluster (a combining accent from its letter, a ZWJ family
+//!   emoji into its members);
+//! - every change is recorded in exactly one undo group, and undoing every
+//!   group restores the text the buffer was created with.
+//!
+//! The buffer does not sanitize. The composer filters what reaches it
+//! (typed characters, pastes, history entries) so that it never holds a
+//! control character other than line feed and tab.
+
+use std::collections::VecDeque;
+use std::ops::Range;
+
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+/// Text with a caret and an undo history.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Buffer {
+    text: String,
+    caret: usize,
+    undo: Vec<Group>,
+    redo: Vec<Group>,
+    /// What the newest undo group may still absorb. Cleared by every motion,
+    /// undo and redo, so an edit after moving the caret starts a new group.
+    open: Option<Merge>,
+}
+
+/// One user-visible step of undo: the edits it made, in order, and where
+/// the caret was on either side of it.
+#[derive(Clone, Debug)]
+struct Group {
+    edits: Vec<Edit>,
+    caret_before: usize,
+    caret_after: usize,
+}
+
+/// One replacement: at byte `at`, `removed` was replaced by `inserted`.
+#[derive(Clone, Debug)]
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+/// Which run of edits the newest undo group belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Merge {
+    /// Typed characters. `after_space` is true when the last one was
+    /// whitespace: the next non-space then starts a new word and a new group,
+    /// so undo removes one word (with the spaces after it) at a time.
+    Typing {
+        after_space: bool,
+    },
+    Backspace,
+    DeleteForward,
+    /// A yank, which a following yank-pop rewrites in place.
+    Yank,
+}
+
+impl Buffer {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A buffer holding `text` with the caret at its end and nothing to undo.
+    #[must_use]
+    pub fn from_text(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            caret: text.len(),
+            text,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The caret, as a byte offset into [`Self::text`].
+    #[must_use]
+    pub const fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// Moves the caret, snapping a position inside a cluster to the cluster's
+    /// end. Ends the open undo group.
+    pub fn set_caret(&mut self, pos: usize) {
+        self.caret = ceil_boundary(&self.text, pos);
+        self.open = None;
+    }
+
+    // Motions.
+
+    pub fn left(&mut self) {
+        self.set_caret(prev_boundary(&self.text, self.caret));
+    }
+
+    pub fn right(&mut self) {
+        self.set_caret(next_boundary(&self.text, self.caret));
+    }
+
+    pub fn word_left(&mut self) {
+        self.set_caret(word_start_before(&self.text, self.caret, WordKind::Small));
+    }
+
+    pub fn word_right(&mut self) {
+        self.set_caret(word_end_after(&self.text, self.caret));
+    }
+
+    pub fn line_start(&mut self) {
+        self.set_caret(line_start(&self.text, self.caret));
+    }
+
+    pub fn line_end(&mut self) {
+        self.set_caret(line_end(&self.text, self.caret));
+    }
+
+    // Edits.
+
+    /// Inserts a typed character, merging runs of typing into one undo step
+    /// per word.
+    pub fn type_char(&mut self, c: char) {
+        let after_space = c.is_whitespace();
+        // A letter after whitespace starts a word, and with it a new group,
+        // so undo takes back one word at a time.
+        let joins = matches!(
+            self.open,
+            Some(Merge::Typing { after_space: prev }) if after_space || !prev
+        );
+        let at = self.caret;
+        self.replace(
+            at..at,
+            c.encode_utf8(&mut [0; 4]),
+            if joins { self.open } else { None },
+        );
+        self.open = Some(Merge::Typing { after_space });
+    }
+
+    /// Inserts text at the caret as one undo step of its own.
+    pub fn insert(&mut self, text: &str) {
+        let at = self.caret;
+        self.replace(at..at, text, None);
+    }
+
+    /// Inserts yanked text as an undo step that a yank-pop may extend.
+    /// Returns the byte range it now occupies.
+    pub(crate) fn insert_yank(&mut self, text: &str) -> Range<usize> {
+        let at = self.caret;
+        self.replace(at..at, text, None);
+        self.open = Some(Merge::Yank);
+        at..at + text.len()
+    }
+
+    /// Replaces the text of the last yank, inside the same undo step, so one
+    /// undo removes the yank however many times it was cycled. Does nothing
+    /// unless the newest undo group is a yank that nothing has followed.
+    pub(crate) fn replace_yank(&mut self, range: Range<usize>, text: &str) -> Option<Range<usize>> {
+        if self.open != Some(Merge::Yank) {
+            return None;
+        }
+        let at = range.start;
+        self.replace(range, text, Some(Merge::Yank));
+        Some(at..at + text.len())
+    }
+
+    /// Deletes the grapheme before the caret. Consecutive backspaces are one
+    /// undo step.
+    pub fn backspace(&mut self) {
+        let start = prev_boundary(&self.text, self.caret);
+        if start < self.caret {
+            self.replace(start..self.caret, "", Some(Merge::Backspace));
+        }
+    }
+
+    /// Deletes the grapheme after the caret. Consecutive deletes are one undo
+    /// step.
+    pub fn delete(&mut self) {
+        let end = next_boundary(&self.text, self.caret);
+        if end > self.caret {
+            self.replace(self.caret..end, "", Some(Merge::DeleteForward));
+        }
+    }
+
+    /// Replaces a range (on grapheme boundaries) as one undo step, caret
+    /// after the new text, and returns what the range held.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> String {
+        self.replace(range, text, None)
+    }
+
+    /// Replaces the whole text as one undo step and puts the caret at `caret`.
+    pub fn replace_all(&mut self, text: &str, caret: usize) {
+        let len = self.text.len();
+        self.replace(0..len, text, None);
+        self.set_caret(caret);
+    }
+
+    /// The one primitive every edit goes through. Records the edit, joining
+    /// it to the newest undo group when `merge` matches what that group may
+    /// absorb, and leaves the caret after the inserted text.
+    fn replace(&mut self, range: Range<usize>, inserted: &str, merge: Option<Merge>) -> String {
+        if range.is_empty() && inserted.is_empty() {
+            return String::new();
+        }
+        let removed = self.text[range.clone()].to_owned();
+        let edit = Edit {
+            at: range.start,
+            removed: removed.clone(),
+            inserted: inserted.to_owned(),
+        };
+        let caret_before = self.caret;
+        self.text.replace_range(range.clone(), inserted);
+        // Inserting next to a combining mark, or deleting the line feed that
+        // kept a lone accent apart from its letter, can merge the text on
+        // either side into one cluster. Snap so the caret is never inside it.
+        self.caret = ceil_boundary(&self.text, range.start + inserted.len());
+        self.redo.clear();
+        match self.undo.last_mut() {
+            Some(group) if merge.is_some() && self.open == merge => {
+                group.edits.push(edit);
+                group.caret_after = self.caret;
+            }
+            _ => self.undo.push(Group {
+                edits: vec![edit],
+                caret_before,
+                caret_after: self.caret,
+            }),
+        }
+        self.open = merge;
+        removed
+    }
+
+    /// Undoes the newest group. Returns false when there is nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        let Some(mut group) = self.undo.pop() else {
+            return false;
+        };
+        for edit in group.edits.iter().rev() {
+            let range = edit.at..edit.at + edit.inserted.len();
+            self.text.replace_range(range, &edit.removed);
+        }
+        // Redo returns the caret to where it was when undo was pressed, so
+        // undo followed by redo leaves the buffer exactly as it was.
+        group.caret_after = self.caret;
+        self.caret = group.caret_before;
+        self.redo.push(group);
+        self.open = None;
+        true
+    }
+
+    /// Redoes the newest undone group. Returns false when there is nothing
+    /// to redo.
+    pub fn redo(&mut self) -> bool {
+        let Some(group) = self.redo.pop() else {
+            return false;
+        };
+        for edit in &group.edits {
+            let range = edit.at..edit.at + edit.removed.len();
+            self.text.replace_range(range, &edit.inserted);
+        }
+        self.caret = group.caret_after;
+        self.undo.push(group);
+        self.open = None;
+        true
+    }
+}
+
+/// How many kills the ring keeps. Emacs keeps 120; a prompt needs far fewer.
+const KILL_RING_SIZE: usize = 32;
+
+/// Killed text, newest first. Lives in the composer, not in a buffer, so a
+/// cut survives a submit and a walk through history.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KillRing {
+    ring: VecDeque<String>,
+}
+
+impl KillRing {
+    /// Records killed text. When `extend` is true (the previous action was
+    /// also a kill), the text joins the newest entry instead, on the side it
+    /// was killed from, as in emacs: Ctrl+K Ctrl+K yanks back both lines.
+    pub fn push(&mut self, text: String, extend: bool, backward: bool) {
+        if text.is_empty() {
+            return;
+        }
+        match self.ring.front_mut() {
+            Some(newest) if extend => {
+                if backward {
+                    newest.insert_str(0, &text);
+                } else {
+                    newest.push_str(&text);
+                }
+            }
+            _ => {
+                self.ring.push_front(text);
+                self.ring.truncate(KILL_RING_SIZE);
+            }
+        }
+    }
+
+    /// The entry `index` places back from the newest, wrapping around.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&str> {
+        let len = self.ring.len();
+        (len > 0).then(|| self.ring[index % len].as_str())
+    }
+}
+
+// Grapheme boundaries. Every offset handed in is a char boundary of `text`.
+
+pub(crate) fn is_boundary(text: &str, pos: usize) -> bool {
+    GraphemeCursor::new(pos, text.len(), true)
+        .is_boundary(text, 0)
+        .unwrap_or(true)
+}
+
+pub(crate) fn prev_boundary(text: &str, pos: usize) -> usize {
+    GraphemeCursor::new(pos, text.len(), true)
+        .prev_boundary(text, 0)
+        .ok()
+        .flatten()
+        .unwrap_or(0)
+}
+
+pub(crate) fn next_boundary(text: &str, pos: usize) -> usize {
+    GraphemeCursor::new(pos, text.len(), true)
+        .next_boundary(text, 0)
+        .ok()
+        .flatten()
+        .unwrap_or(text.len())
+}
+
+/// The nearest grapheme boundary at or after `pos`, a char boundary.
+pub(crate) fn ceil_boundary(text: &str, pos: usize) -> usize {
+    if is_boundary(text, pos) {
+        pos
+    } else {
+        next_boundary(text, pos)
+    }
+}
+
+// Lines.
+
+pub(crate) fn line_start(text: &str, pos: usize) -> usize {
+    text[..pos].rfind('\n').map_or(0, |i| i + 1)
+}
+
+pub(crate) fn line_end(text: &str, pos: usize) -> usize {
+    text[pos..].find('\n').map_or(text.len(), |i| pos + i)
+}
+
+// Words.
+
+/// How a word is delimited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WordKind {
+    /// A run of letters, digits and underscores, or a run of other
+    /// non-space characters: `foo.bar` is three words (emacs and Alt+B).
+    Small,
+    /// A run of non-space characters: `foo.bar` is one word (Ctrl+W).
+    Big,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Space,
+    Word,
+    Punct,
+}
+
+fn class(grapheme: &str, kind: WordKind) -> Class {
+    let c = grapheme.chars().next().unwrap_or(' ');
+    if c.is_whitespace() {
+        Class::Space
+    } else if kind == WordKind::Big || c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Punct
+    }
+}
+
+/// The start of the word before `pos`: skip whitespace backwards, then one
+/// run of the same class.
+pub(crate) fn word_start_before(text: &str, pos: usize, kind: WordKind) -> usize {
+    let mut graphemes = text[..pos].grapheme_indices(true).rev().peekable();
+    let mut start = pos;
+    while let Some((i, _)) = graphemes.next_if(|(_, g)| class(g, kind) == Class::Space) {
+        start = i;
+    }
+    if let Some(run) = graphemes.peek().map(|(_, g)| class(g, kind)) {
+        while let Some((i, _)) = graphemes.next_if(|(_, g)| class(g, kind) == run) {
+            start = i;
+        }
+    }
+    start
+}
+
+/// The end of the word after `pos`: skip whitespace forwards, then one run of
+/// the same class.
+pub(crate) fn word_end_after(text: &str, pos: usize) -> usize {
+    let mut graphemes = text[pos..].grapheme_indices(true).peekable();
+    let mut end = pos;
+    while let Some((i, g)) = graphemes.next_if(|(_, g)| class(g, WordKind::Small) == Class::Space) {
+        end = pos + i + g.len();
+    }
+    if let Some(run) = graphemes.peek().map(|(_, g)| class(g, WordKind::Small)) {
+        while let Some((i, g)) = graphemes.next_if(|(_, g)| class(g, WordKind::Small) == run) {
+            end = pos + i + g.len();
+        }
+    }
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buffer(text: &str, caret: usize) -> Buffer {
+        let mut buffer = Buffer::from_text(text);
+        buffer.set_caret(caret);
+        buffer
+    }
+
+    #[test]
+    fn left_and_right_step_over_whole_clusters() {
+        // e + combining acute, a ZWJ family, a CJK character.
+        let text = "e\u{301}👨\u{200D}👩\u{200D}👧日";
+        let mut b = buffer(text, 0);
+        let mut stops = vec![b.caret()];
+        for _ in 0..4 {
+            b.right();
+            stops.push(b.caret());
+        }
+        assert_eq!(stops, [0, 3, 21, 24, 24]);
+        b.left();
+        b.left();
+        assert_eq!(b.caret(), 3);
+    }
+
+    #[test]
+    fn backspace_and_delete_remove_one_whole_cluster() {
+        let mut b = buffer("ae\u{301}b", 4);
+        b.backspace();
+        assert_eq!((b.text(), b.caret()), ("ab", 1));
+        let mut b = buffer("a👨\u{200D}👩b", 1);
+        b.delete();
+        assert_eq!((b.text(), b.caret()), ("ab", 1));
+    }
+
+    #[test]
+    fn a_caret_inside_a_cluster_snaps_to_its_end() {
+        let mut b = buffer("e\u{301}x", 0);
+        b.set_caret(1);
+        assert_eq!(b.caret(), 3);
+    }
+
+    #[test]
+    fn typing_a_letter_before_a_lone_accent_keeps_the_caret_on_a_boundary() {
+        // After a line feed an accent is a cluster of its own; typing a
+        // letter in front of it joins the two.
+        let mut b = buffer("\u{301}", 0);
+        b.type_char('e');
+        assert_eq!(b.text(), "e\u{301}");
+        assert_eq!(b.caret(), 3);
+    }
+
+    #[test]
+    fn typing_is_undone_one_word_at_a_time() {
+        let mut b = Buffer::new();
+        for c in "hello big world".chars() {
+            b.type_char(c);
+        }
+        b.undo();
+        assert_eq!(b.text(), "hello big ");
+        b.undo();
+        assert_eq!(b.text(), "hello ");
+        b.undo();
+        assert_eq!(b.text(), "");
+        assert!(!b.undo());
+    }
+
+    #[test]
+    fn moving_the_caret_splits_typing_into_two_undo_steps() {
+        let mut b = Buffer::new();
+        b.type_char('a');
+        b.type_char('b');
+        b.left();
+        b.type_char('x');
+        assert_eq!(b.text(), "axb");
+        b.undo();
+        assert_eq!((b.text(), b.caret()), ("ab", 1));
+        b.undo();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn a_run_of_backspaces_is_one_undo_step() {
+        let mut b = Buffer::from_text("abcd");
+        b.backspace();
+        b.backspace();
+        b.backspace();
+        assert_eq!(b.text(), "a");
+        b.undo();
+        assert_eq!((b.text(), b.caret()), ("abcd", 4));
+    }
+
+    #[test]
+    fn redo_restores_text_and_the_caret_from_before_undo() {
+        let mut b = Buffer::new();
+        b.insert("one two");
+        b.line_start();
+        b.undo();
+        assert_eq!(b.text(), "");
+        assert!(b.redo());
+        assert_eq!((b.text(), b.caret()), ("one two", 0));
+        assert!(!b.redo());
+    }
+
+    #[test]
+    fn an_edit_after_undo_drops_the_redo_branch() {
+        let mut b = Buffer::new();
+        b.insert("a");
+        b.undo();
+        b.insert("b");
+        assert!(!b.redo());
+        assert_eq!(b.text(), "b");
+    }
+
+    #[test]
+    fn yank_pop_rewrites_the_yank_inside_one_undo_step() {
+        let mut b = Buffer::from_text("x");
+        let range = b.insert_yank("first");
+        let range = b.replace_yank(range, "second").unwrap();
+        assert_eq!(b.text(), "xsecond");
+        assert_eq!(range, 1..7);
+        b.undo();
+        assert_eq!(b.text(), "x");
+
+        let mut b = Buffer::new();
+        let range = b.insert_yank("first");
+        b.left();
+        assert_eq!(
+            b.replace_yank(range, "second"),
+            None,
+            "a motion ends the yank"
+        );
+    }
+
+    #[test]
+    fn small_words_split_at_punctuation_and_big_words_only_at_spaces() {
+        let text = "say foo.bar  baz";
+        assert_eq!(word_start_before(text, 11, WordKind::Small), 8);
+        assert_eq!(word_start_before(text, 11, WordKind::Big), 4);
+        assert_eq!(
+            word_start_before(text, 13, WordKind::Small),
+            8,
+            "spaces are skipped first"
+        );
+        assert_eq!(word_end_after(text, 3), 7);
+        assert_eq!(word_end_after(text, 7), 8, "a punctuation run is a word");
+        assert_eq!(word_end_after(text, 11), 16);
+        assert_eq!(word_start_before(text, 0, WordKind::Small), 0);
+        assert_eq!(word_end_after(text, 16), 16);
+    }
+
+    #[test]
+    fn word_motions_cross_lines_and_treat_cjk_as_letters() {
+        let text = "ab\n日本 cd";
+        assert_eq!(word_end_after(text, 2), 9);
+        assert_eq!(word_start_before(text, 3, WordKind::Small), 0);
+    }
+
+    #[test]
+    fn kill_ring_extends_a_streak_on_the_side_it_was_killed_from() {
+        let mut ring = KillRing::default();
+        ring.push("one".into(), false, false);
+        ring.push(" two".into(), true, false);
+        ring.push("zero ".into(), true, true);
+        assert_eq!(ring.get(0), Some("zero one two"));
+        ring.push("new".into(), false, false);
+        assert_eq!(ring.get(0), Some("new"));
+        assert_eq!(ring.get(1), Some("zero one two"));
+        assert_eq!(ring.get(2), Some("new"), "the ring wraps");
+        ring.push(String::new(), false, false);
+        assert_eq!(ring.get(0), Some("new"), "an empty kill is not recorded");
+    }
+
+    #[test]
+    fn kill_ring_forgets_the_oldest_beyond_its_size() {
+        let mut ring = KillRing::default();
+        for i in 0..=KILL_RING_SIZE {
+            ring.push(i.to_string(), false, false);
+        }
+        assert_eq!(ring.get(KILL_RING_SIZE - 1), Some("1"));
+        assert_eq!(
+            ring.get(KILL_RING_SIZE),
+            Some(KILL_RING_SIZE.to_string().as_str())
+        );
+    }
+}

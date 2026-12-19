@@ -1,0 +1,131 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95398,
+      "input_tokens": 0,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 0,
+      "thread_id": "thread-1",
+      "tokens_per_second": null,
+      "total_tokens": 47688,
+      "turn_llm_seconds": null,
+      "turn_recorded": false,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Use the bash tool to run exactly `sleep 8 && echo first`, then reply with exactly this sentence and nothing else: The command printed first."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "args": {
+              "command": "sleep 8 && echo first"
+            },
+            "artifacts": [],
+            "duration_ms": 8138,
+            "kind": "tool",
+            "name": "bash_execute",
+            "ref": 1,
+            "result": "first",
+            "status": "success"
+          }
+        ],
+        "tool_reload": null
+      },
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Also end your reply with the single word second."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "I'm weighing the instruction to reply with just the sentence against the later request to end the reply with \"second\", and I'm leaning toward writing \"The command printed first. second\" as a single combined reply.\n\n"
+          },
+          {
+            "kind": "response",
+            "text": "The command printed first. second",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "fa5e1eaf0d37db57",
+  "line_digests": [
+    "6e0c1b8477d4de6d",
+    "ba308982b2154b54",
+    "3879d98eb783da3a",
+    "5e62acef27f33956",
+    "cbe35df7a15102f3",
+    "442ca12451069f18",
+    "442ca12451069f18",
+    "667c65da6f02387f",
+    "76412643051231e3",
+    "2f9bd2e768cd7f48",
+    "6504ae658575deae",
+    "e0de526d54656f46",
+    "0ed9521189d17b60",
+    "e779b5b71701ae15",
+    "c3a3d77fb2fc4f8e",
+    "6498e32d10e70f1f",
+    "60ef0e8f689b84c1",
+    "dc3e24a433f3d407",
+    "d73f204c3e4db04f",
+    "87f0c438d7dbfaa5",
+    "c29caef1dbefcd33",
+    "5eadb68da3fdc735",
+    "02dea77f7c9058f3",
+    "5df9da3c5665e736",
+    "57e39d719ff23509",
+    "cceb67db2adb7a5e",
+    "fa5e1eaf0d37db57"
+  ],
+  "projection": 1,
+  "start_digest": "6e0c1b8477d4de6d"
+}

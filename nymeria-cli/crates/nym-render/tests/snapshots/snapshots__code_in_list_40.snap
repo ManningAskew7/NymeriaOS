@@ -1,0 +1,27 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  To install it:
+|
+|  [sep: 1. ]Create the virtual environment:
+|
+|[sep:bash]
+|[diag:python3 -m venv .venv]
+|[diag:source .venv/bin/activate]
+|
+|  [sep: 2. ]Install the package in editable
+|      mode:
+|
+|[sep:demo]
+|[i16:pip install -e .]
+|[i17:pip install -r requirements-dev.txt]
+|
+|  [sep: 3. ]Run the tests.
+|
+|  [quote:▌ ][quote,i:A quote can hold code too:]
+|  [quote:▌]
+|[sep:code]
+|[diag:echo "inside a quote"]
+|  [quote:▌]
+|  [quote:▌ ][quote,i:and text after it.]

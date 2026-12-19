@@ -1,0 +1,2 @@
+{"delay_ms":6,"data":{"type": "response", "content": "Orchestrate mode is not active. Use `/orchestrate <objective>` to start.", "level": "info", "thread_id": "thread-1"}}
+{"delay_ms":0,"data":{"type": "done", "thread_id": "thread-1"}}

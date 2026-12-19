@@ -1,0 +1,37 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  The three runtime shapes compare like
+|  this:
+|
+|  [heading,b:Shape]     [heading,b:Database]     [heading,b:Event]  [heading,b:Notes]
+|                           [heading,b:bus]
+|  [sep:──────────────────────────────────────]
+|  Slim       SQLite   in-memor  one
+|                             y  process,
+|                                [b:no]
+|                                [b:Docker]
+|  Docker    PostgreS     Redis  containe
+|               QL               rs for
+|                                api,
+|                                worker,
+|                                mcp
+|  Single     SQLite   in-memor  slim
+|  containe                   y  inside
+|  r                             one
+|                                image;
+|                                see
+|                                [code:docker-c]
+|                                [code:ompose.s]
+|                                [code:ingle.ym]
+|                                [code:l]
+|
+|  A line straight after the table ends
+|  it.
+|
+|  [heading,b:a]  [heading,b:b]
+|  [sep:────]
+|  1  2
+|
+|  Done.

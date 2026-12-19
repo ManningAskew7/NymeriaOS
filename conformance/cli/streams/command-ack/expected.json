@@ -1,0 +1,56 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "/orchestrate status"
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "Orchestrate mode is not active. Use `/orchestrate <objective>` to start.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "16acb7625e9d41ad",
+  "line_digests": [
+    "b6bd48edba83d3c0",
+    "16acb7625e9d41ad"
+  ],
+  "projection": 1,
+  "start_digest": "eb2562a75ece1df7"
+}

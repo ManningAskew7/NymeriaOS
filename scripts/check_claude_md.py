@@ -44,13 +44,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Word budgets per guide (whitespace-delimited words; only the CLAUDE.md
 # side is budgeted, twins are byte-identical).
 BUDGETS = {
-    "CLAUDE.md": 2200,
+    "CLAUDE.md": 2250,
     "Nymeria/CLAUDE.md": 5000,
     "Nymeria/nymeria/CLAUDE.md": 450,
     "nymeria-desktop/CLAUDE.md": 600,
     "nymeria-mobile/CLAUDE.md": 300,
     "Nymeria/docs/private/security/CLAUDE.md": 1200,
     "Nymeria/tests/CLAUDE.md": 300,
+    "nymeria-cli/CLAUDE.md": 560,
 }
 
 # Path-resolution bases per guide (index-relative prefixes, "" = repo root),
@@ -66,6 +67,7 @@ GUIDE_BASES = {
         "Nymeria/docs/private/security",  # its refs are dir-relative
     ],
     "Nymeria/tests/CLAUDE.md": ["", "Nymeria", "Nymeria/tests", "Nymeria/docs"],
+    "nymeria-cli/CLAUDE.md": ["", "nymeria-cli", "nymeria-cli/crates"],
 }
 
 # Intentionally untracked or host-local paths that guides legitimately name.

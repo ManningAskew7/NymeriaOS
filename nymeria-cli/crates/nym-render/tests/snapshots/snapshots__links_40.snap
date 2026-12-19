@@ -1,0 +1,20 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  See the [link:deployment guide]
+|  [link:(https://example.com/docs/deployment)]
+|  or [link:https://example.com/raw] for
+|  details, and mail [link:ops@example.com] if
+|  stuck.
+|
+|  A [link:dangerous link] [link:(javascript:alert(1))]
+|  shows its target as text. An image:
+|  [link:diagram] [link:(https://example.com/d.png)].
+|
+|  Reference style [like this][ref] never
+|  resolves, and the definitions stay
+|  visible:
+|
+|  [ref]: https://example.com/ref
+|  [1]: https://example.com/one

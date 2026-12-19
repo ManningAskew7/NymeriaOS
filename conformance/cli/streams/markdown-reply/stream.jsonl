@@ -1,0 +1,12 @@
+{"delay_ms":245,"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"delay_ms":203,"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"delay_ms":669,"data":{"type": "response", "content": "## Sample\n\n- first item", "thread_id": "thread-1", "seq": 3}}
+{"delay_ms":385,"data":{"type": "response", "content": "\n- second item\n\n| Name", "thread_id": "thread-1", "seq": 4}}
+{"delay_ms":0,"data":{"type": "response", "content": " | Value |\n| ---", "thread_id": "thread-1", "seq": 5}}
+{"delay_ms":1,"data":{"type": "response", "content": " | --- |\n| alp", "thread_id": "thread-1", "seq": 6}}
+{"delay_ms":1,"data":{"type": "response", "content": "ha | 1 |\n|", "thread_id": "thread-1", "seq": 7}}
+{"delay_ms":1,"data":{"type": "response", "content": " beta | 2 |", "thread_id": "thread-1", "seq": 8}}
+{"delay_ms":0,"data":{"type": "response", "content": "\n\n```python\nprint(\"hello\")", "thread_id": "thread-1", "seq": 9}}
+{"delay_ms":0,"data":{"type": "response", "content": "\n```\n\nDone.", "thread_id": "thread-1", "seq": 10}}
+{"delay_ms":5,"data":{"total_tokens": 47587, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "type": "context_usage", "thread_id": "thread-1", "seq": 11}}
+{"delay_ms":23,"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-sonnet-5-5", "total_tokens": 47587, "input_tokens": 47587, "output_tokens": 64, "turn_recorded": true, "turn_llm_seconds": 1.075, "tokens_per_second": 59.6, "cumulative_tokens": 47651, "context_limit": 1000000, "usage_percentage": 4.8, "compaction_count": 0, "compact_trigger_tokens": 300000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": true}, "model": "claude-sonnet-5-5", "thread_id": "thread-1", "seq": 12}}

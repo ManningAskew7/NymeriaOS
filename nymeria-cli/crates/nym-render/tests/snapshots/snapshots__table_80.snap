@@ -1,0 +1,20 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  The three runtime shapes compare like this:
+|
+|  [heading,b:Shape]              [heading,b:Database]   [heading,b:Event bus]  [heading,b:Notes]
+|  [sep:──────────────────────────────────────────────────────────────────────────────]
+|  Slim                SQLite    in-memory  one process, [b:no Docker]
+|  Docker            PostgreSQL      Redis  containers for api, worker, mcp
+|  Single container    SQLite    in-memory  slim inside one image; see
+|                                           [code:docker-compose.single.yml]
+|
+|  A line straight after the table ends it.
+|
+|  [heading,b:a]  [heading,b:b]
+|  [sep:────]
+|  1  2
+|
+|  Done.

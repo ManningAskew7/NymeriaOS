@@ -1,0 +1,4 @@
+{"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"data":{"type": "response", "content": "Hello from the conformance", "thread_id": "thread-1", "seq": 3}}
+{"data":{"type": "error", "content": "Connection to the model provider was reset", "thread_id": "thread-1", "seq": 4}}

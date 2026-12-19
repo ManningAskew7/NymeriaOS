@@ -1,0 +1,25 @@
+[package]
+name = "nym-cli"
+description = "The Nymeria terminal client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nym-core.workspace = true
+nym-render.workspace = true
+nym-term.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+nym-testkit.workspace = true
+
+
+[[bin]]
+name = "nym"
+path = "src/main.rs"

@@ -1,0 +1,138 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 0,
+      "input_tokens": 0,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 0,
+      "thread_id": "thread-1",
+      "tokens_per_second": null,
+      "total_tokens": 0,
+      "turn_llm_seconds": null,
+      "turn_recorded": false,
+      "usage_percentage": 0.0
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Count from one to three hundred in words, one number per line, with no other text. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "I'm listing the numbers from one to nineteen in words, one per line, and have just started on twenty.\n\nI'm settling on the format for the numbers above one hundred and deciding whether to include \"and\" in \"one hundred one,\" going with no \"and.\" Then I need to produce all three hundred lines.\n\n"
+          },
+          {
+            "kind": "response",
+            "text": "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnineteen\ntwenty\ntwenty-one\ntwenty-two\ntwenty-three\ntwenty-four\ntwenty-five\ntwenty-six\ntwenty-seven\ntwenty-eight\ntwenty-nine\nthirty\nthirty-one\nthirty-two\nthirty-three\nthirty-four\nthirty-five\nthirty-six\nthirty-seven\nthirty-eight\nthirty-nine\nforty\nforty-one\nforty-two\nforty-three\nforty-four\nforty-five\nforty-six\nforty-",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      },
+      {
+        "dedupe_key": null,
+        "details": {},
+        "kind": "system",
+        "notice": "turn_stopped",
+        "text": "Stopped."
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "cancelled",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "200e3b1ff5f97638",
+  "line_digests": [
+    "a55a2679655a19fa",
+    "279d17bdad56cd36",
+    "5330fee09331584b",
+    "6dc47640c6ab5da1",
+    "9da2a032630cd454",
+    "8e06e884e8a96073",
+    "83af631a0ca72d92",
+    "ecf22e2a9e986bd3",
+    "2423f432bea75035",
+    "710d11ff238d59ee",
+    "e17d647d27a7020d",
+    "5546036ac6ff9ef1",
+    "f7a6874b99d37da3",
+    "7ef37a382e287fc7",
+    "9d3d838aa34f1cfb",
+    "b55593456cd790f3",
+    "5b75f5f004204fa2",
+    "d75d5a5a30c484b5",
+    "f864a9a948e15e87",
+    "a657c6417d982121",
+    "1f5cee53d41d612f",
+    "81f24cbdb02b31b4",
+    "e5debaf9cefd1289",
+    "c848d7fe10563cf7",
+    "fa5ba83e1ac05145",
+    "5f81958e93cc34dc",
+    "3a2c01759862a3b0",
+    "2ef63290a2a910c8",
+    "a701359b7d61023d",
+    "6ac1a1d327e8ce50",
+    "cc0eec53c3b9dc3b",
+    "36fb8a1a9b4149c7",
+    "c041a1a3a7819603",
+    "58f7981c3dbb9feb",
+    "4cfbff3ec1e6aa9f",
+    "705a5293ad6c9b83",
+    "b0abfc25f9c01928",
+    "6b1b04512bf5512a",
+    "caaee1a9ad018284",
+    "961c7e0e318c2e1f",
+    "5c6c4cf6d0d9287c",
+    "2468a6c73990006a",
+    "74c92bd8dbc5c05d",
+    "7cb8548a6e565862",
+    "1ae53aa20c7e6e4a",
+    "bce77a9717205656",
+    "9d8bf26b25c791bd",
+    "a73a5679568f74a8",
+    "bf41ec8c8ecf805d",
+    "4742905d1d70fc10",
+    "f923938842838dc0",
+    "61d4c45e6aabfad4",
+    "4acd07487a441f58",
+    "200e3b1ff5f97638"
+  ],
+  "projection": 1,
+  "start_digest": "a55a2679655a19fa"
+}

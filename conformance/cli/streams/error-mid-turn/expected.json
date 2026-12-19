@@ -1,0 +1,104 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95211,
+      "input_tokens": 95148,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 63,
+      "thread_id": "thread-1",
+      "tokens_per_second": 35.4,
+      "total_tokens": 47605,
+      "turn_llm_seconds": 1.781,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [
+      {
+        "code": "agent_runtime_error",
+        "text": "An error occurred: Error code: 529 - {'type': 'error', 'error': {'type': 'overloaded_error', 'message': 'Overloaded'}}"
+      }
+    ],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 95148,
+      "output": 63,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          95148,
+          63
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Use the bash tool to run exactly `echo conformance`, then reply with exactly this sentence and nothing else: The command printed conformance."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "error",
+        "steps": [
+          {
+            "args": {
+              "command": "echo conformance"
+            },
+            "artifacts": [],
+            "duration_ms": 94,
+            "kind": "tool",
+            "name": "bash_execute",
+            "ref": 1,
+            "result": "conformance",
+            "status": "success"
+          },
+          {
+            "kind": "response",
+            "text": "\n\n---\nError: An error occurred: Error code: 529 - {'type': 'error', 'error': {'type': 'overloaded_error', 'message': 'Overloaded'}}",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "error",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "error",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "538ee3bcd484eee8",
+  "line_digests": [
+    "4ed451214c13c093",
+    "298181af271f6090",
+    "818335503e74fdfd",
+    "ac38030692469b45",
+    "c54c9983ab9baf6f",
+    "5a3698380b6cc4fd",
+    "22205b235e6f016f",
+    "1b9dd3af9ef13b84",
+    "538ee3bcd484eee8"
+  ],
+  "projection": 1,
+  "start_digest": "4ed451214c13c093"
+}

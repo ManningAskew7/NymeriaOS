@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[workspace.dependencies]
+nym-core = { path = "crates/nym-core" }
+nym-protocol = { path = "crates/nym-protocol" }
+nym-render = { path = "crates/nym-render" }
+nym-term = { path = "crates/nym-term" }
+nym-testkit = { path = "crates/nym-testkit" }
+
+crossterm = { version = "=0.29.0", default-features = false, features = [
+    "events",
+    "event-stream",
+    "bracketed-paste",
+    "windows",
+] }
+futures-core = { version = "=0.3.34", default-features = false }
+tokio = { version = "=1.54.2", default-features = false, features = ["rt", "macros", "time", "sync", "signal"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+unicode-segmentation = "=1.14.0"
+unicode-width = "=0.2.3"
+# Code highlighting in nym-render. The pure-Rust regex backend (`regex-fancy`)
+# is chosen over Oniguruma; spike S-C report has the size and load numbers.
+syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "=0.5.3", default-features = false, features = ["syntect-fancy"] }
+
+# Test only.
+alacritty_terminal = "=0.26.0"
+insta = "=1.49.0"
+portable-pty = "=0.9.0"
+proptest = "=1.12.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Fast test builds of the heavy test-only dependencies.
+[profile.dev.package."*"]
+opt-level = 1

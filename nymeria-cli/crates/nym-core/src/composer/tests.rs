@@ -1,0 +1,1186 @@
+//! Behavior tests through [`Composer::handle`]: every binding of the
+//! inventory's key table (section 4.3) that the composer owns, the inherited
+//! emacs set, and expected behaviors 23 and 25. Each asserts the text, the
+//! caret and the outcome.
+
+use super::*;
+
+fn idle() -> Context {
+    Context::default()
+}
+
+fn busy() -> Context {
+    Context {
+        busy: true,
+        ..Context::default()
+    }
+}
+
+/// A composer holding `text` with the caret at byte `caret`.
+fn at(text: &str, caret: usize) -> Composer {
+    let mut buffer = Buffer::from_text(text);
+    buffer.set_caret(caret);
+    Composer {
+        buffer,
+        ..Composer::default()
+    }
+}
+
+fn with_history(lines: &[&str]) -> Composer {
+    Composer::new(History::new(lines))
+}
+
+fn key(code: KeyCode) -> Key {
+    Key::plain(code)
+}
+
+fn press(composer: &mut Composer, key: Key) -> Outcome {
+    composer.handle(key, &idle())
+}
+
+fn type_str(composer: &mut Composer, text: &str) {
+    for c in text.chars() {
+        assert_eq!(press(composer, Key::char(c)), Outcome::None);
+    }
+}
+
+fn state(composer: &Composer) -> (&str, usize) {
+    (composer.text(), composer.caret())
+}
+
+// Row 1: Enter.
+
+#[test]
+fn enter_submits_and_the_text_stays_until_the_app_finishes_the_submit() {
+    let mut c = at("hello", 2);
+    assert_eq!(
+        press(&mut c, key(KeyCode::Enter)),
+        Outcome::Submit("hello".into())
+    );
+    assert_eq!(state(&c), ("hello", 2), "a rejected submit keeps the draft");
+    assert!(c.finish_submit("hello", true));
+    assert_eq!(state(&c), ("", 0));
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "hello", "the line was recorded");
+}
+
+#[test]
+fn finish_submit_records_only_when_the_app_allows_it() {
+    let mut c = at("/auth set key sk-123", 0);
+    press(&mut c, key(KeyCode::Enter));
+    assert!(!c.finish_submit("/auth set key sk-123", false));
+    assert_eq!(c.text(), "");
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "", "a secret line never enters history");
+}
+
+#[test]
+fn enter_on_blank_text_submits_nothing_and_clears_it() {
+    let mut c = at(" \n ", 3);
+    assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::None);
+    assert_eq!(state(&c), ("", 0));
+}
+
+#[test]
+fn enter_after_an_unescaped_backslash_inserts_a_newline_instead() {
+    let mut c = at("line one\\", 9);
+    assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::None);
+    assert_eq!(state(&c), ("line one\n", 9));
+
+    let mut c = at("a\\  b", 4);
+    press(&mut c, key(KeyCode::Enter));
+    assert_eq!(
+        state(&c),
+        ("a\nb", 2),
+        "spaces between the backslash and the caret go too"
+    );
+
+    let mut c = at("a\\\\", 3);
+    assert_eq!(
+        press(&mut c, key(KeyCode::Enter)),
+        Outcome::Submit("a\\\\".into()),
+        "an escaped backslash submits"
+    );
+}
+
+// Rows 2 and 3, and the kitty Shift+Enter mapping.
+
+#[test]
+fn ctrl_j_inserts_a_newline() {
+    let mut c = at("ab", 1);
+    assert_eq!(press(&mut c, Key::ctrl('j')), Outcome::None);
+    assert_eq!(state(&c), ("a\nb", 2));
+}
+
+#[test]
+fn alt_enter_inserts_a_newline() {
+    let mut c = at("ab", 2);
+    assert_eq!(
+        press(&mut c, Key::new(KeyCode::Enter, Modifiers::ALT)),
+        Outcome::None
+    );
+    assert_eq!(state(&c), ("ab\n", 3));
+}
+
+#[test]
+fn shift_enter_inserts_a_newline() {
+    let mut c = at("ab", 0);
+    assert_eq!(
+        press(&mut c, Key::new(KeyCode::Enter, Modifiers::SHIFT)),
+        Outcome::None
+    );
+    assert_eq!(state(&c), ("\nab", 1));
+}
+
+// Rows 9, 10 and 11, and the inherited Up and Down history walk.
+
+#[test]
+fn up_and_down_in_a_form_text_step_move_the_caret_and_never_touch_history() {
+    let form = Context {
+        history: false,
+        ..Context::default()
+    };
+    let mut c = with_history(&["old prompt"]);
+    c.set_text("pasted\nvalue");
+    assert_eq!(c.handle(key(KeyCode::Up), &form), Outcome::None);
+    assert_eq!(state(&c), ("pasted\nvalue", 5));
+    assert_eq!(c.handle(key(KeyCode::Up), &form), Outcome::None);
+    assert_eq!(state(&c), ("pasted\nvalue", 5), "the first row stops here");
+    assert_eq!(c.handle(key(KeyCode::Down), &form), Outcome::None);
+    assert_eq!(c.handle(key(KeyCode::Down), &form), Outcome::None);
+    assert_eq!(
+        state(&c),
+        ("pasted\nvalue", 12),
+        "no queued recall in a form either"
+    );
+    assert_eq!(c.handle(Key::ctrl('r'), &form), Outcome::None);
+    assert_eq!(c.search_status(), None, "no history search in a form");
+}
+
+#[test]
+fn down_on_the_last_row_with_no_newer_history_recalls_queued_messages() {
+    let mut c = at("a\nb", 0);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::None);
+    assert_eq!(state(&c), ("a\nb", 2));
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
+    assert_eq!(state(&c), ("a\nb", 2));
+}
+
+#[test]
+fn up_walks_history_from_the_first_row_and_down_brings_the_draft_back() {
+    let mut c = with_history(&["older", "newer"]);
+    type_str(&mut c, "dra");
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(press(&mut c, key(KeyCode::Up)), Outcome::None);
+    assert_eq!(state(&c), ("newer", 5));
+    assert!(c.browsing_history());
+    press(&mut c, Key::ctrl('p'));
+    assert_eq!(state(&c), ("older", 5), "Ctrl+P is Up");
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "older", "nothing older");
+    press(&mut c, Key::ctrl('n'));
+    assert_eq!(c.text(), "newer", "Ctrl+N is Down");
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::None);
+    assert_eq!(state(&c), ("dra", 2), "the draft and its caret are back");
+    assert!(!c.browsing_history());
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
+}
+
+#[test]
+fn the_draft_keeps_its_undo_history_across_a_walk() {
+    let mut c = with_history(&["entry"]);
+    type_str(&mut c, "one two");
+    press(&mut c, key(KeyCode::Up));
+    press(&mut c, key(KeyCode::Down));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "one ");
+}
+
+#[test]
+fn up_and_down_move_through_wrapped_rows_before_history() {
+    let narrow = Context {
+        width: 5,
+        ..Context::default()
+    };
+    let mut c = with_history(&["old"]);
+    c.set_text("abcdefgh");
+    c.buffer.set_caret(6);
+    assert_eq!(c.handle(key(KeyCode::Up), &narrow), Outcome::None);
+    assert_eq!(state(&c), ("abcdefgh", 2), "same column, row above");
+    assert_eq!(c.handle(key(KeyCode::Up), &narrow), Outcome::None);
+    assert_eq!(c.text(), "old", "the first row walks history");
+
+    let mut c = at("abcdefgh", 2);
+    assert_eq!(c.handle(key(KeyCode::Down), &narrow), Outcome::None);
+    assert_eq!(state(&c), ("abcdefgh", 6));
+    assert_eq!(
+        c.handle(key(KeyCode::Down), &idle()),
+        Outcome::RecallQueued,
+        "without a width the line is one row"
+    );
+}
+
+#[test]
+fn the_goal_column_survives_a_short_row() {
+    let mut c = at("abcdef\nx\nabcdef", 5);
+    press(&mut c, key(KeyCode::Down));
+    assert_eq!(c.caret(), 8, "clamped to the short row's end");
+    press(&mut c, key(KeyCode::Down));
+    assert_eq!(c.caret(), 14, "back at column five");
+}
+
+// Rows 17 to 19: Escape and Ctrl+G.
+
+#[test]
+fn escape_is_handed_to_the_app() {
+    let mut c = at("text", 4);
+    assert_eq!(press(&mut c, key(KeyCode::Escape)), Outcome::Escape);
+    assert_eq!(state(&c), ("text", 4));
+}
+
+#[test]
+fn ctrl_g_is_handed_to_the_app_as_abort() {
+    let mut c = at("text", 1);
+    assert_eq!(press(&mut c, Key::ctrl('g')), Outcome::Abort);
+    assert_eq!(state(&c), ("text", 1));
+}
+
+// Row 20 and expected behavior 23: Ctrl+C.
+
+#[test]
+fn ctrl_c_on_an_idle_buffer_clears_it_and_never_exits() {
+    let mut c = at("half typed", 4);
+    assert_eq!(press(&mut c, Key::ctrl('c')), Outcome::None);
+    assert_eq!(state(&c), ("", 0));
+    assert_eq!(
+        press(&mut c, Key::ctrl('c')),
+        Outcome::Interrupt,
+        "an empty idle buffer only reports the press"
+    );
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "half typed", "the clear is undoable");
+}
+
+#[test]
+fn ctrl_c_during_a_turn_interrupts_and_keeps_the_text() {
+    let mut c = at("next question", 4);
+    assert_eq!(c.handle(Key::ctrl('c'), &busy()), Outcome::Interrupt);
+    assert_eq!(state(&c), ("next question", 4));
+}
+
+#[test]
+fn ctrl_c_while_browsing_history_clears_and_ends_the_walk() {
+    let mut c = with_history(&["old"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Up));
+    press(&mut c, Key::ctrl('c'));
+    assert_eq!(c.text(), "");
+    assert!(!c.browsing_history());
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
+}
+
+// Row 21: Ctrl+R.
+
+#[test]
+fn ctrl_r_finds_older_matches_on_each_press_and_cancel_restores_the_draft() {
+    let mut c = with_history(&["deploy prod", "ls", "deploy staging", "echo"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(press(&mut c, Key::ctrl('r')), Outcome::None);
+    assert_eq!(
+        c.search_status(),
+        Some(SearchStatus {
+            query: "",
+            failing: false
+        })
+    );
+    type_str(&mut c, "dep");
+    assert_eq!(state(&c), ("deploy staging", 0));
+    press(&mut c, Key::ctrl('r'));
+    assert_eq!(state(&c), ("deploy prod", 0));
+    press(&mut c, Key::ctrl('r'));
+    assert_eq!(
+        c.search_status(),
+        Some(SearchStatus {
+            query: "dep",
+            failing: true
+        })
+    );
+    assert_eq!(press(&mut c, key(KeyCode::Escape)), Outcome::None);
+    assert_eq!(state(&c), ("draft", 4));
+    assert_eq!(c.search_status(), None);
+}
+
+#[test]
+fn ctrl_g_also_cancels_a_search() {
+    let mut c = with_history(&["deploy"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "de");
+    assert_eq!(press(&mut c, Key::ctrl('g')), Outcome::None);
+    assert_eq!(state(&c), ("draft", 5));
+}
+
+#[test]
+fn enter_keeps_the_match_without_submitting_and_undo_returns_the_draft() {
+    let mut c = with_history(&["deploy prod"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "prod");
+    assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::None);
+    assert_eq!(state(&c), ("deploy prod", 7));
+    assert_eq!(c.search_status(), None);
+    assert_eq!(
+        press(&mut c, key(KeyCode::Enter)),
+        Outcome::Submit("deploy prod".into())
+    );
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "draft");
+}
+
+#[test]
+fn another_key_keeps_the_match_and_then_acts() {
+    let mut c = with_history(&["deploy prod"]);
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "prod");
+    press(&mut c, Key::ctrl('e'));
+    assert_eq!(state(&c), ("deploy prod", 11));
+    assert_eq!(c.search_status(), None);
+}
+
+#[test]
+fn ctrl_c_in_a_search_restores_the_draft_then_clears_it() {
+    let mut c = with_history(&["deploy prod"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "prod");
+    assert_eq!(press(&mut c, Key::ctrl('c')), Outcome::None);
+    assert_eq!(c.text(), "");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "draft", "the draft, not the match, was cleared");
+
+    let mut c = with_history(&["deploy prod"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "prod");
+    assert_eq!(c.handle(Key::ctrl('c'), &busy()), Outcome::Interrupt);
+    assert_eq!(c.text(), "draft");
+}
+
+// Row 22: Ctrl+X Ctrl+E.
+
+#[test]
+fn ctrl_x_ctrl_e_asks_for_the_editor_and_its_result_is_one_undo_step() {
+    let mut c = at("draft", 5);
+    assert_eq!(press(&mut c, Key::ctrl('x')), Outcome::None);
+    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::OpenEditor);
+    assert_eq!(state(&c), ("draft", 5));
+    c.set_text("edited\r\nin vim");
+    assert_eq!(state(&c), ("edited\nin vim", 13));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "draft");
+}
+
+// Row 23: Ctrl+D.
+
+#[test]
+fn ctrl_d_exits_only_on_an_empty_buffer() {
+    let mut c = at("abc", 1);
+    assert_eq!(press(&mut c, Key::ctrl('d')), Outcome::None);
+    assert_eq!(state(&c), ("ac", 1), "it deletes forward instead");
+    let mut c = at(" ", 0);
+    assert_eq!(press(&mut c, Key::ctrl('d')), Outcome::None);
+    assert_eq!(press(&mut c, Key::ctrl('d')), Outcome::Exit);
+}
+
+// Row 24: Ctrl+L.
+
+#[test]
+fn ctrl_l_asks_for_a_redraw() {
+    let mut c = at("x", 1);
+    assert_eq!(press(&mut c, Key::ctrl('l')), Outcome::Redraw);
+    assert_eq!(state(&c), ("x", 1));
+}
+
+// Inherited: the history ghost.
+
+#[test]
+fn right_accepts_the_suggestion_only_at_the_end_of_the_buffer() {
+    let mut c = with_history(&["git status --short"]);
+    type_str(&mut c, "git st");
+    assert_eq!(c.suggestion(), Some("atus --short"));
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(
+        c.suggestion(),
+        None,
+        "no ghost unless the caret is at the end"
+    );
+    press(&mut c, key(KeyCode::Right));
+    assert_eq!(state(&c), ("git st", 6), "Right in the middle only moves");
+    press(&mut c, key(KeyCode::Right));
+    assert_eq!(state(&c), ("git status --short", 18));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "git st", "accepting is one undo step");
+}
+
+#[test]
+fn end_accepts_the_suggestion_at_the_end_and_moves_otherwise() {
+    let mut c = with_history(&["deploy prod"]);
+    type_str(&mut c, "dep");
+    press(&mut c, key(KeyCode::Home));
+    press(&mut c, key(KeyCode::End));
+    assert_eq!(state(&c), ("dep", 3), "End from the start only moves");
+    press(&mut c, key(KeyCode::End));
+    assert_eq!(state(&c), ("deploy prod", 11));
+}
+
+#[test]
+fn a_context_without_suggestions_neither_shows_nor_accepts_one() {
+    let secret = Context {
+        suggest: false,
+        ..Context::default()
+    };
+    let mut c = with_history(&["sk-live-123456"]);
+    for ch in "sk".chars() {
+        c.handle(Key::char(ch), &secret);
+    }
+    assert_eq!(c.layout_request(&secret).ghost, None);
+    assert_eq!(c.layout_request(&idle()).ghost, Some("-live-123456"));
+    c.handle(key(KeyCode::Right), &secret);
+    c.handle(key(KeyCode::End), &secret);
+    assert_eq!(state(&c), ("sk", 2));
+}
+
+// Inherited: Tab completes `@path`, now with a menu (D28).
+
+#[test]
+fn tab_asks_for_candidates_and_one_candidate_is_taken_at_once() {
+    let mut c = at("read @sr please", 8);
+    assert_eq!(
+        press(&mut c, key(KeyCode::Tab)),
+        Outcome::Complete(CompletionRequest {
+            prefix: "sr".into()
+        })
+    );
+    assert!(c.show_completions("sr", vec!["src/main.rs".into()]));
+    assert_eq!(state(&c), ("read @src/main.rs please", 17));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "read @sr please");
+}
+
+#[test]
+fn several_candidates_open_a_menu_that_tab_moves_and_enter_accepts() {
+    let mut c = at("see @s", 6);
+    press(&mut c, key(KeyCode::Tab));
+    assert!(c.show_completions(
+        "s",
+        vec!["src/".into(), "setup.py".into(), "my file".into()]
+    ));
+    let menu = c.completion_menu().unwrap();
+    assert_eq!(
+        menu.candidates(),
+        ["src/", "setup.py"],
+        "whitespace cannot survive in a token"
+    );
+    assert_eq!(press(&mut c, key(KeyCode::Tab)), Outcome::None);
+    assert_eq!(c.completion_menu().unwrap().selected(), 1);
+    press(&mut c, key(KeyCode::Down));
+    press(&mut c, key(KeyCode::BackTab));
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.completion_menu().unwrap().selected(), 0);
+    press(&mut c, key(KeyCode::Down));
+    assert_eq!(
+        press(&mut c, key(KeyCode::Enter)),
+        Outcome::None,
+        "Enter accepts, not submits"
+    );
+    assert_eq!(state(&c), ("see @setup.py", 13));
+    assert_eq!(c.completion_menu(), None);
+}
+
+#[test]
+fn escape_closes_the_menu_and_typing_closes_it_and_types() {
+    let mut c = at("see @s", 6);
+    c.show_completions("s", vec!["a".into(), "b".into()]);
+    assert_eq!(press(&mut c, key(KeyCode::Escape)), Outcome::None);
+    assert_eq!(c.completion_menu(), None);
+    assert_eq!(state(&c), ("see @s", 6));
+
+    c.show_completions("s", vec!["a".into(), "b".into()]);
+    press(&mut c, Key::char('x'));
+    assert_eq!(c.completion_menu(), None);
+    assert_eq!(state(&c), ("see @sx", 7));
+}
+
+#[test]
+fn stale_candidates_are_ignored_and_tab_off_a_token_does_nothing() {
+    let mut c = at("see @s", 6);
+    press(&mut c, Key::char('r'));
+    assert!(!c.show_completions("s", vec!["src".into(), "sbin".into()]));
+    assert_eq!(c.completion_menu(), None);
+    let mut c = at("plain words", 11);
+    assert_eq!(press(&mut c, key(KeyCode::Tab)), Outcome::None);
+    assert_eq!(state(&c), ("plain words", 11));
+}
+
+// Inherited emacs editing.
+
+#[test]
+fn home_and_ctrl_a_go_to_the_start_of_the_current_line() {
+    let mut c = at("one\ntwo", 6);
+    press(&mut c, key(KeyCode::Home));
+    assert_eq!(c.caret(), 4);
+    let mut c = at("one\ntwo", 6);
+    press(&mut c, Key::ctrl('a'));
+    assert_eq!(c.caret(), 4);
+}
+
+#[test]
+fn end_and_ctrl_e_go_to_the_end_of_the_current_line() {
+    let mut c = at("one\ntwo", 1);
+    press(&mut c, key(KeyCode::End));
+    assert_eq!(c.caret(), 3);
+    let mut c = at("one\ntwo", 1);
+    press(&mut c, Key::ctrl('e'));
+    assert_eq!(c.caret(), 3);
+}
+
+#[test]
+fn ctrl_home_and_ctrl_end_go_to_the_ends_of_the_buffer() {
+    let mut c = at("one\ntwo", 5);
+    press(&mut c, Key::new(KeyCode::Home, Modifiers::CTRL));
+    assert_eq!(c.caret(), 0);
+    press(&mut c, Key::new(KeyCode::End, Modifiers::CTRL));
+    assert_eq!(c.caret(), 7);
+}
+
+#[test]
+fn left_right_and_ctrl_b_ctrl_f_move_one_grapheme() {
+    let text = "a日e\u{301}";
+    let mut c = at(text, 0);
+    press(&mut c, key(KeyCode::Right));
+    press(&mut c, Key::ctrl('f'));
+    assert_eq!(c.caret(), 4);
+    press(&mut c, key(KeyCode::Right));
+    assert_eq!(c.caret(), 7, "the accent goes with its letter");
+    press(&mut c, Key::ctrl('b'));
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(c.caret(), 1);
+}
+
+#[test]
+fn alt_b_alt_f_and_ctrl_arrows_move_by_word() {
+    let mut c = at("say foo.bar now", 15);
+    press(&mut c, Key::alt('b'));
+    assert_eq!(c.caret(), 12);
+    press(&mut c, Key::new(KeyCode::Left, Modifiers::CTRL));
+    assert_eq!(c.caret(), 8);
+    press(&mut c, Key::alt('f'));
+    assert_eq!(c.caret(), 11);
+    press(&mut c, Key::new(KeyCode::Right, Modifiers::CTRL));
+    assert_eq!(c.caret(), 15);
+}
+
+#[test]
+fn backspace_delete_and_ctrl_h_remove_whole_graphemes() {
+    let family = "👨\u{200D}👩\u{200D}👧";
+    let mut c = at(&format!("a{family}b"), 1 + family.len());
+    press(&mut c, key(KeyCode::Backspace));
+    assert_eq!(state(&c), ("ab", 1));
+    press(&mut c, key(KeyCode::Delete));
+    assert_eq!(state(&c), ("a", 1));
+    press(&mut c, Key::ctrl('h'));
+    assert_eq!(state(&c), ("", 0));
+}
+
+#[test]
+fn ctrl_k_kills_to_the_line_end_and_joins_lines_at_the_end() {
+    let mut c = at("one two\nthree", 3);
+    press(&mut c, Key::ctrl('k'));
+    assert_eq!(state(&c), ("one\nthree", 3));
+    press(&mut c, Key::ctrl('k'));
+    assert_eq!(state(&c), ("onethree", 3));
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(
+        state(&c),
+        ("one two\nthree", 8),
+        "consecutive kills yank back as one"
+    );
+}
+
+#[test]
+fn ctrl_u_kills_to_the_line_start_and_joins_lines_at_the_start() {
+    let mut c = at("one\ntwo three", 8);
+    press(&mut c, Key::ctrl('u'));
+    assert_eq!(state(&c), ("one\nthree", 4));
+    press(&mut c, Key::ctrl('u'));
+    assert_eq!(state(&c), ("onethree", 3));
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(state(&c), ("one\ntwo three", 8));
+}
+
+#[test]
+fn ctrl_w_kills_a_whitespace_delimited_word() {
+    let mut c = at("open foo.bar ", 13);
+    press(&mut c, Key::ctrl('w'));
+    assert_eq!(state(&c), ("open ", 5));
+}
+
+#[test]
+fn alt_backspace_kills_a_small_word() {
+    let mut c = at("open foo.bar", 12);
+    press(&mut c, Key::new(KeyCode::Backspace, Modifiers::ALT));
+    assert_eq!(state(&c), ("open foo.", 9));
+}
+
+#[test]
+fn alt_d_kills_the_next_word() {
+    let mut c = at("open foo.bar", 4);
+    press(&mut c, Key::alt('d'));
+    assert_eq!(state(&c), ("open.bar", 4));
+    press(&mut c, key(KeyCode::End));
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(c.text(), "open.bar foo");
+}
+
+#[test]
+fn ctrl_y_yanks_and_alt_y_cycles_older_kills_in_one_undo_step() {
+    let mut c = at("alpha beta", 10);
+    press(&mut c, Key::ctrl('w'));
+    press(&mut c, key(KeyCode::Left));
+    press(&mut c, Key::ctrl('w'));
+    assert_eq!(c.text(), " ");
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(c.text(), "alpha ");
+    press(&mut c, Key::alt('y'));
+    assert_eq!(state(&c), ("beta ", 4));
+    press(&mut c, Key::alt('y'));
+    assert_eq!(c.text(), "alpha ", "the ring wraps");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), " ", "one undo removes the yank");
+    press(&mut c, Key::alt('y'));
+    assert_eq!(c.text(), " ", "yank-pop needs a yank right before it");
+}
+
+#[test]
+fn the_kill_ring_survives_a_submit() {
+    let mut c = at("keep this", 9);
+    press(&mut c, Key::ctrl('u'));
+    type_str(&mut c, "go");
+    press(&mut c, key(KeyCode::Enter));
+    c.finish_submit("go", true);
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(c.text(), "keep this");
+}
+
+#[test]
+fn ctrl_z_undoes_a_word_at_a_time_and_ctrl_shift_z_redoes() {
+    let mut c = Composer::default();
+    type_str(&mut c, "hello world");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(state(&c), ("hello ", 6));
+    press(&mut c, Key::ctrl('Z'));
+    assert_eq!(state(&c), ("hello world", 11));
+    press(&mut c, Key::ctrl('_'));
+    press(&mut c, Key::ctrl('_'));
+    assert_eq!(c.text(), "");
+    press(&mut c, Key::alt('z'));
+    assert_eq!(c.text(), "hello ");
+}
+
+#[test]
+fn control_and_bidi_characters_typed_as_keys_are_dropped() {
+    let mut c = Composer::default();
+    for ch in ['a', '\u{1b}', '\u{202E}', '\u{7}', 'b'] {
+        assert_eq!(press(&mut c, Key::char(ch)), Outcome::None);
+    }
+    assert_eq!(state(&c), ("ab", 2));
+}
+
+#[test]
+fn page_and_function_keys_leave_the_composer_alone() {
+    let mut c = at("abc", 1);
+    for code in [KeyCode::PageUp, KeyCode::PageDown, KeyCode::Function(5)] {
+        assert_eq!(press(&mut c, key(code)), Outcome::None);
+    }
+    assert_eq!(state(&c), ("abc", 1));
+}
+
+// Expected behavior 25: bracketed paste.
+
+#[test]
+fn a_multi_line_paste_is_one_edit_and_never_submits() {
+    let mut c = at("before ", 7);
+    let outcome = press(&mut c, Key::Paste("line one\r\nline two\rthree\n".into()));
+    assert_eq!(
+        outcome,
+        Outcome::None,
+        "a trailing line feed does not submit"
+    );
+    assert_eq!(state(&c), ("before line one\nline two\nthree\n", 31));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(
+        state(&c),
+        ("before ", 7),
+        "one undo restores the pre-paste buffer"
+    );
+}
+
+#[test]
+fn a_paste_loses_whole_escape_sequences_and_keeps_its_tabs() {
+    let mut c = Composer::default();
+    press(
+        &mut c,
+        Key::Paste("a\tb\u{1b}[31mred\u{1b}[201~\u{0}\u{202E}x".into()),
+    );
+    assert_eq!(c.text(), "a\tbredx");
+}
+
+#[test]
+fn a_paste_during_a_search_extends_the_query() {
+    let mut c = with_history(&["deploy prod", "deploy staging"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    assert_eq!(press(&mut c, Key::Paste("y pr\nx".into())), Outcome::None);
+    assert_eq!(
+        c.search_status(),
+        Some(SearchStatus {
+            query: "y prx",
+            failing: true
+        }),
+        "the line feed is dropped from the query"
+    );
+    press(&mut c, key(KeyCode::Backspace));
+    assert_eq!(state(&c), ("deploy prod", 5));
+    press(&mut c, key(KeyCode::Escape));
+    assert_eq!(c.text(), "draft");
+}
+
+// The layout request ties composer state to the layout.
+
+#[test]
+fn the_layout_request_carries_the_text_caret_width_and_ghost() {
+    let mut c = with_history(&["hello world"]);
+    type_str(&mut c, "hel");
+    let ctx = Context {
+        width: 20,
+        ..Context::default()
+    };
+    let lay = layout(&c.layout_request(&ctx));
+    assert_eq!(lay.rows[0].text(), "hello world");
+    assert_eq!(lay.caret, (0, 3));
+}
+
+// The submit lifecycle: what happens between Submit and finish_submit.
+
+#[test]
+fn finish_submit_records_what_was_submitted_and_keeps_later_typing() {
+    let mut c = Composer::default();
+    type_str(&mut c, "hello");
+    let Outcome::Submit(sent) = press(&mut c, key(KeyCode::Enter)) else {
+        panic!("Enter did not submit");
+    };
+    // The app is still routing `sent` (reading an @file, posting).
+    type_str(&mut c, " next");
+    assert!(c.finish_submit(&sent, true));
+    assert_eq!(
+        state(&c),
+        ("hello next", 10),
+        "a buffer that moved on is left alone"
+    );
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "hello", "history holds what was sent");
+}
+
+#[test]
+fn finish_submit_during_a_search_records_the_submitted_text() {
+    let mut c = with_history(&["deploy prod --token=abc"]);
+    type_str(&mut c, "hello");
+    press(&mut c, key(KeyCode::Enter));
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "dep");
+    assert!(c.finish_submit("hello", true));
+    assert_eq!(
+        c.text(),
+        "deploy prod --token=abc",
+        "the search is left alone"
+    );
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "hello", "the newest entry is the submitted text");
+}
+
+#[test]
+fn finish_submit_ends_the_walk_that_recalled_the_submitted_entry() {
+    let mut c = with_history(&["old"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(
+        press(&mut c, key(KeyCode::Enter)),
+        Outcome::Submit("old".into())
+    );
+    assert!(!c.finish_submit("old", true), "equal to the newest entry");
+    assert!(!c.browsing_history());
+    assert_eq!(
+        press(&mut c, key(KeyCode::Down)),
+        Outcome::RecallQueued,
+        "Down does not bring the old draft back"
+    );
+    assert_eq!(c.text(), "");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "", "the submitted text cannot be undone back");
+}
+
+// Three ways in: set_text (the editor), load (draft swaps), restore.
+
+#[test]
+fn the_editor_result_ends_a_walk_and_becomes_the_draft() {
+    let mut c = with_history(&["old prompt"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Up));
+    press(&mut c, Key::ctrl('x'));
+    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::OpenEditor);
+    c.set_text("long text written in vim");
+    assert!(!c.browsing_history());
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
+    assert_eq!(c.text(), "long text written in vim");
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "old prompt");
+    press(&mut c, key(KeyCode::Down));
+    assert_eq!(
+        c.text(),
+        "long text written in vim",
+        "walking back returns to it"
+    );
+}
+
+#[test]
+fn the_editor_result_ends_a_search() {
+    let mut c = with_history(&["deploy"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "dep");
+    c.set_text("edited");
+    assert_eq!(c.search_status(), None);
+    assert_eq!(press(&mut c, key(KeyCode::Escape)), Outcome::Escape);
+    assert_eq!(c.text(), "edited");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(
+        c.text(),
+        "draft",
+        "undo returns to the draft, not the match"
+    );
+}
+
+#[test]
+fn load_swaps_the_draft_with_nothing_to_undo_and_ends_every_mode() {
+    let mut c = with_history(&["see @src"]);
+    type_str(&mut c, "chat draft");
+    press(&mut c, key(KeyCode::Up));
+    c.load("step value\r\n");
+    assert_eq!(state(&c), ("step value\n", 11), "cleaned, caret at the end");
+    assert!(!c.browsing_history());
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "step value\n", "nothing to undo");
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
+
+    c.load("x @s");
+    press(&mut c, key(KeyCode::Tab));
+    c.show_completions("s", vec!["src/".into(), "scripts/".into()]);
+    press(&mut c, Key::ctrl('r'));
+    assert!(
+        c.completion_menu().is_none(),
+        "Ctrl+R closed the menu first"
+    );
+    c.load("");
+    assert_eq!(c.search_status(), None);
+    assert_eq!(state(&c), ("", 0));
+}
+
+#[test]
+fn restore_appends_to_the_draft_with_separators_and_is_one_undo_step() {
+    let mut c = Composer::default();
+    type_str(&mut c, "draft");
+    let texts = [
+        "  first \n".to_owned(),
+        String::new(),
+        " \n ".into(),
+        "second".into(),
+    ];
+    assert_eq!(c.restore(&texts), 2, "blank texts are skipped");
+    assert_eq!(
+        state(&c),
+        ("draft\n---\nfirst\n---\nsecond", 26),
+        "trimmed, joined by --- lines, caret at the end"
+    );
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(state(&c), ("draft", 5));
+}
+
+#[test]
+fn restore_onto_a_blank_draft_replaces_it_and_nothing_to_restore_changes_nothing() {
+    let mut c = at(" \n ", 1);
+    assert_eq!(c.restore(&[" ".into()]), 0);
+    assert_eq!(state(&c), (" \n ", 1));
+    assert_eq!(c.restore(&["queued".into()]), 1);
+    assert_eq!(state(&c), ("queued", 6));
+}
+
+#[test]
+fn restore_mid_walk_joins_the_real_draft_and_ends_the_walk() {
+    let mut c = with_history(&["old prompt"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.restore(&["queued message".into()]), 1);
+    assert!(!c.browsing_history());
+    assert_eq!(c.text(), "draft\n---\nqueued message");
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
+    assert_eq!(c.text(), "draft\n---\nqueued message");
+}
+
+#[test]
+fn restore_during_a_search_joins_the_draft_the_search_set_aside() {
+    let mut c = with_history(&["deploy prod"]);
+    type_str(&mut c, "draft");
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "dep");
+    assert_eq!(c.restore(&["queued".into()]), 1);
+    assert_eq!(c.search_status(), None);
+    assert_eq!(c.text(), "draft\n---\nqueued");
+}
+
+// Secret fields: Context::secret.
+
+fn secret() -> Context {
+    Context {
+        secret: true,
+        ..Context::default()
+    }
+}
+
+#[test]
+fn a_secret_step_leaves_nothing_to_undo_once_the_next_draft_loads() {
+    let mut c = Composer::default();
+    type_str(&mut c, "chat draft");
+    c.load("");
+    c.handle(Key::Paste("sk-ant-api03-REALKEY".into()), &secret());
+    c.load("next step");
+    press(&mut c, Key::ctrl('z'));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "next step");
+}
+
+#[test]
+fn a_kill_in_a_secret_field_stays_out_of_the_kill_ring() {
+    let mut c = at("public words", 12);
+    press(&mut c, Key::ctrl('u'));
+    c.load("");
+    let ctx = secret();
+    c.handle(Key::Paste("sk-ant-api03-REALKEY".into()), &ctx);
+    c.handle(Key::ctrl('u'), &ctx);
+    assert_eq!(c.text(), "", "the kill still removes the text");
+    c.handle(Key::Paste("sk-other".into()), &ctx);
+    c.handle(Key::ctrl('w'), &ctx);
+    c.handle(Key::ctrl('y'), &ctx);
+    assert_eq!(
+        c.text(),
+        "public words",
+        "the ring holds only the older kill"
+    );
+    c.handle(Key::alt('y'), &ctx);
+    assert_eq!(c.text(), "public words");
+    c.load("");
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(c.text(), "public words");
+}
+
+#[test]
+fn a_secret_field_neither_walks_searches_nor_suggests() {
+    let mut c = with_history(&["sk-live-OLDKEY"]);
+    let ctx = secret();
+    c.handle(Key::Paste("sk".into()), &ctx);
+    assert_eq!(c.layout_request(&ctx).ghost, None);
+    assert!(c.layout_request(&ctx).mask);
+    assert_eq!(c.handle(key(KeyCode::Right), &ctx), Outcome::None);
+    assert_eq!(c.handle(key(KeyCode::End), &ctx), Outcome::None);
+    assert_eq!(state(&c), ("sk", 2), "the ghost is not accepted either");
+    assert_eq!(c.handle(key(KeyCode::Up), &ctx), Outcome::None);
+    assert!(!c.browsing_history());
+    assert_eq!(c.handle(key(KeyCode::Down), &ctx), Outcome::None);
+    c.handle(Key::ctrl('r'), &ctx);
+    assert_eq!(c.search_status(), None);
+    c.handle(Key::char('o'), &ctx);
+    assert_eq!(c.text(), "sko");
+}
+
+#[test]
+fn up_in_a_secret_field_moves_one_row_of_the_masked_screen() {
+    // Nine tabs and four letters: masked, 9 bullets then `abcd`, two rows
+    // at width 8. Unmasked, the tabs alone would fill five rows.
+    let ctx = Context {
+        width: 8,
+        ..secret()
+    };
+    let mut c = with_history(&["old"]);
+    c.load("\t\t\t\t\t\t\t\t\tabcd");
+    let before = layout(&LayoutRequest {
+        max_rows: 99,
+        ..c.layout_request(&ctx)
+    });
+    assert_eq!(before.total_rows, 2);
+    assert_eq!(before.caret, (1, 6));
+    c.handle(key(KeyCode::Up), &ctx);
+    let after = layout(&LayoutRequest {
+        max_rows: 99,
+        ..c.layout_request(&ctx)
+    });
+    assert_eq!(after.caret, (0, 6), "one screen row up, same column");
+    assert_eq!(c.caret(), 6, "six bullets: the sixth tab");
+    c.handle(key(KeyCode::Down), &ctx);
+    assert_eq!(c.caret(), c.text().len());
+}
+
+// Typed and pasted text keeps what writing systems need.
+
+#[test]
+fn zwnj_and_direction_marks_typed_or_pasted_are_kept() {
+    let persian = "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}";
+    let mut c = Composer::default();
+    type_str(&mut c, persian);
+    assert_eq!(c.text(), persian);
+    c.load("");
+    type_str(&mut c, "a\u{200E}b\u{200F}");
+    press(&mut c, Key::Paste("\u{200C}c".into()));
+    assert_eq!(c.text(), "a\u{200E}b\u{200F}\u{200C}c");
+}
+
+#[test]
+fn a_typed_line_separator_is_a_newline() {
+    let mut c = Composer::default();
+    type_str(&mut c, "a\u{2028}b\u{2029}c");
+    assert_eq!(state(&c), ("a\nb\nc", 5));
+    press(&mut c, Key::Paste("\u{2028}d".into()));
+    assert_eq!(c.text(), "a\nb\nc\nd");
+}
+
+// The app intercepts on actions; the chord prefix ends with any key.
+
+#[test]
+fn a_key_the_app_maps_and_intercepts_still_ends_the_chord() {
+    let mut c = at("abc", 0);
+    assert_eq!(press(&mut c, Key::ctrl('x')), Outcome::None);
+    assert_eq!(
+        c.map(key(KeyCode::Tab)),
+        Action::Complete,
+        "the app takes Tab"
+    );
+    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::None);
+    assert_eq!(state(&c), ("abc", 3), "Ctrl+E is End again");
+}
+
+#[test]
+fn clear_chord_forgets_a_pending_ctrl_x() {
+    let mut c = at("abc", 0);
+    press(&mut c, Key::ctrl('x'));
+    c.clear_chord();
+    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::None);
+    assert_eq!(state(&c), ("abc", 3));
+    press(&mut c, Key::ctrl('x'));
+    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::OpenEditor);
+}
+
+#[test]
+fn map_names_panel_keys_in_every_spelling() {
+    let mut c = Composer::default();
+    assert_eq!(c.map(key(KeyCode::Up)), Action::Up);
+    assert_eq!(c.map(Key::ctrl('p')), Action::Up);
+    assert_eq!(c.map(Key::ctrl('n')), Action::Down);
+    assert_eq!(c.map(Key::ctrl('m')), Action::Enter);
+    assert_eq!(c.map(key(KeyCode::BackTab)), Action::CompletePrev);
+    assert_eq!(c.text(), "", "mapping applies nothing");
+}
+
+// Modes that must not leak into each other.
+
+#[test]
+fn ctrl_c_with_the_menu_open_closes_it_and_clears() {
+    let mut c = at("see @s", 6);
+    press(&mut c, key(KeyCode::Tab));
+    assert!(c.show_completions("s", vec!["src/".into(), "scripts/".into()]));
+    assert_eq!(press(&mut c, Key::ctrl('c')), Outcome::None);
+    assert!(c.completion_menu().is_none());
+    assert_eq!(c.text(), "");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), "see @s");
+}
+
+#[test]
+fn completions_are_refused_while_a_search_runs() {
+    let mut c = with_history(&["see @sr"]);
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "sr");
+    let target = completion::target(c.text(), c.caret()).expect("the match is an @ token");
+    assert!(!c.show_completions(&target.prefix, vec!["src/".into()]));
+    assert_eq!(c.text(), "see @sr");
+    assert!(c.search_status().is_some());
+}
+
+#[test]
+fn no_ghost_while_walking_history() {
+    let mut c = with_history(&["hello world", "hel"]);
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), "hel");
+    assert_eq!(c.suggestion(), None);
+    assert_eq!(press(&mut c, key(KeyCode::Right)), Outcome::None);
+    assert_eq!(c.text(), "hel", "Right at the end accepts nothing");
+}
+
+#[test]
+fn extending_the_query_keeps_the_current_match_when_it_still_matches() {
+    let mut c = with_history(&["abc", "zz abd", "ab"]);
+    press(&mut c, Key::ctrl('r'));
+    type_str(&mut c, "a");
+    assert_eq!(c.text(), "ab");
+    press(&mut c, Key::ctrl('r'));
+    assert_eq!(c.text(), "zz abd");
+    type_str(&mut c, "b");
+    assert_eq!(
+        c.text(),
+        "zz abd",
+        "the search does not restart at the newest"
+    );
+}
+
+#[test]
+fn the_goal_column_resets_when_up_reaches_history() {
+    let mut c = with_history(&["abcdefgh\nxyz"]);
+    c.load("a\nb");
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.caret(), 1);
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(state(&c), ("abcdefgh\nxyz", 12));
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(
+        c.caret(),
+        3,
+        "the column comes from the entry, not the draft"
+    );
+}
+
+// Checked and correct in review; kept as regressions.
+
+#[test]
+fn a_regional_indicator_typed_inside_flags_keeps_the_caret_on_a_boundary() {
+    let flags = "\u{1F1E6}\u{1F1E8}\u{1F1E6}\u{1F1E8}";
+    let mut c = at(flags, 8);
+    press(&mut c, Key::char('\u{1F1E6}'));
+    assert!(buffer::is_boundary(c.text(), c.caret()));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(state(&c), (flags, 8));
+}
+
+#[test]
+fn the_backslash_rule_skips_line_feeds_after_the_backslash_as_python_does() {
+    let mut c = at("a\\\n\n", 4);
+    assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::None);
+    assert_eq!(state(&c), ("a\n", 2));
+}

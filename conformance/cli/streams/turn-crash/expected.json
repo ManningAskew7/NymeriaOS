@@ -1,0 +1,63 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [
+      {
+        "code": "",
+        "text": "Connection to the model provider was reset"
+      }
+    ],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reply with exactly this sentence and nothing else: Hello from the conformance corpus. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "error",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "Hello from the conformance\n\n---\nError: Connection to the model provider was reset",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "error",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "error",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "a6bf2b90618dc2a5",
+  "line_digests": [
+    "72931f92a488e6ba",
+    "4db736f11d30d9c0",
+    "473ddd0cc50fef13",
+    "a6bf2b90618dc2a5"
+  ],
+  "projection": 1,
+  "start_digest": "72931f92a488e6ba"
+}

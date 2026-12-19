@@ -1,0 +1,19 @@
+{
+  "backend": {
+    "version": "0.2.0-beta.8"
+  },
+  "code_path": "core/agent_turn_loops.run_subturn_compact_loop framed by api/routers/chat.py via core/turn_runner.run_turn; agent chunks and the resumed model call replayed from tool-call",
+  "derived_from": "tool-call",
+  "description": "A sub-turn compaction after a tool step (compacting, compacted with auto_resumed), then the resumed reply and done.",
+  "id": "compaction-auto-resume",
+  "request": {
+    "body": {
+      "message": "Use the bash tool to run exactly `echo conformance`, then reply with exactly this sentence and nothing else: The command printed conformance.",
+      "thread_id": "thread-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "synthetic",
+  "truncated": false
+}

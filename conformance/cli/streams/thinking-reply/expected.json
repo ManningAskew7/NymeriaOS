@@ -1,0 +1,97 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 47672,
+      "input_tokens": 47555,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 117,
+      "thread_id": "thread-1",
+      "tokens_per_second": 63.3,
+      "total_tokens": 47555,
+      "turn_llm_seconds": 1.85,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 47555,
+      "output": 117,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          47555,
+          117
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reason carefully before answering: how many times does the letter r appear in the words strawberry raspberry blueberry? Reply with only the number and nothing else. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "I'm counting the r's in each fruit name: strawberry has three, raspberry has three, and blueberry has two, which makes eight in total.\n\n"
+          },
+          {
+            "kind": "response",
+            "text": "8",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "7abc12b537a53ec9",
+  "line_digests": [
+    "4ea79febc9a5fd82",
+    "7df3f8a32ab4f0ad",
+    "1e4a74a1cdc27557",
+    "a281519ee7889451",
+    "f095aaab8234af8b",
+    "73f5acb80a07ceb0",
+    "f5989f242ce65130",
+    "dc02a9588b2fc0f8",
+    "fe8742b92a651f56",
+    "c2b185ef5f68aefa",
+    "8a788f25395783fb",
+    "1911be1632452cd6",
+    "8bc988a29777ea40",
+    "415a3b8aec07e00b",
+    "7abc12b537a53ec9"
+  ],
+  "projection": 1,
+  "start_digest": "4ea79febc9a5fd82"
+}

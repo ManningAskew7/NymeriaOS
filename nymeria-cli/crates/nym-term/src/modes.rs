@@ -1,0 +1,87 @@
+//! Terminal mode sequences: what the client switches on at start and the one
+//! canonical way back.
+//!
+//! The restore sequence is shared by every exit path (quit, panic, signals)
+//! and by the handoff to an external program. It is safe to write more than
+//! once and safe to write when [`enter`] never ran.
+
+/// Begin a synchronized update (DEC mode 2026).
+pub const SYNC_BEGIN: &str = "\x1b[?2026h";
+/// End a synchronized update.
+pub const SYNC_END: &str = "\x1b[?2026l";
+pub const CURSOR_HIDE: &str = "\x1b[?25l";
+pub const CURSOR_SHOW: &str = "\x1b[?25h";
+pub const AUTOWRAP_ON: &str = "\x1b[?7h";
+pub const AUTOWRAP_OFF: &str = "\x1b[?7l";
+/// Erase from the cursor to the end of the line.
+pub const ERASE_LINE_RIGHT: &str = "\x1b[K";
+/// Erase from the cursor to the end of the screen.
+pub const ERASE_DOWN: &str = "\x1b[J";
+const BRACKETED_PASTE_ON: &str = "\x1b[?2004h";
+const BRACKETED_PASTE_OFF: &str = "\x1b[?2004l";
+/// Push the kitty keyboard flags: disambiguate escape codes. Terminals
+/// without the protocol ignore it.
+const KEYBOARD_PUSH: &str = "\x1b[>1u";
+const KEYBOARD_POP: &str = "\x1b[<u";
+/// Save and restore the window title on the terminal's title stack.
+const TITLE_PUSH: &str = "\x1b[22;0t";
+const TITLE_POP: &str = "\x1b[23;0t";
+
+/// Which optional modes the client turns on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Modes {
+    pub bracketed_paste: bool,
+    pub enhanced_keyboard: bool,
+    pub title: bool,
+}
+
+impl Modes {
+    /// Everything on.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            bracketed_paste: true,
+            enhanced_keyboard: true,
+            title: true,
+        }
+    }
+}
+
+/// The bytes that switch the requested modes on.
+#[must_use]
+pub fn enter(modes: Modes) -> String {
+    let mut out = String::new();
+    if modes.title {
+        out.push_str(TITLE_PUSH);
+    }
+    if modes.bracketed_paste {
+        out.push_str(BRACKETED_PASTE_ON);
+    }
+    if modes.enhanced_keyboard {
+        out.push_str(KEYBOARD_PUSH);
+    }
+    out
+}
+
+/// The bytes that put the terminal back: synchronized update ended, default
+/// colors, cursor visible, autowrap on, and every mode [`enter`] switched on
+/// switched off again. Leaving raw mode is the caller's job, since that is a
+/// system call and not a byte sequence.
+#[must_use]
+pub fn restore(modes: Modes) -> String {
+    let mut out = String::new();
+    out.push_str(SYNC_END);
+    out.push_str("\x1b[0m");
+    out.push_str(AUTOWRAP_ON);
+    out.push_str(CURSOR_SHOW);
+    if modes.enhanced_keyboard {
+        out.push_str(KEYBOARD_POP);
+    }
+    if modes.bracketed_paste {
+        out.push_str(BRACKETED_PASTE_OFF);
+    }
+    if modes.title {
+        out.push_str(TITLE_POP);
+    }
+    out
+}

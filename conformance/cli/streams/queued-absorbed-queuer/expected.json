@@ -1,0 +1,102 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": false,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95398,
+      "input_tokens": 0,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 0,
+      "thread_id": "thread-1",
+      "tokens_per_second": null,
+      "total_tokens": 47688,
+      "turn_llm_seconds": null,
+      "turn_recorded": false,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Also end your reply with the single word second."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "thinking",
+            "text": "I'm weighing the instruction to reply with just the sentence against the later request to end the reply with \"second\", and I'm leaning toward writing \"The command printed first. second\" as a single combined reply.\n\n"
+          },
+          {
+            "kind": "response",
+            "text": "The command printed first. second",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [
+        "00000000000000000000000000000003"
+      ],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "de3821853ee08015",
+  "line_digests": [
+    "26d65f648bce5ab6",
+    "03c66209f7e607d6",
+    "03c66209f7e607d6",
+    "e1058262f9351a90",
+    "065c1bff07b30c84",
+    "686259ab3be5fd2f",
+    "8f4d95162da1a43d",
+    "1ffbd612364392c3",
+    "adf4a4141c01651a",
+    "99adb8f5edfe839b",
+    "b570e4d80ca01b9a",
+    "4f4dbb737eea4d96",
+    "3381daef6faa11e8",
+    "98ac90ee9a153f5e",
+    "7e41afe1adb3229f",
+    "41f9eb9b8bdd94e7",
+    "9017f0d70e2029b8",
+    "6de8a3a4841358a5",
+    "5c8a1aaff8bc6ad7",
+    "dd2402b9249c9e2c",
+    "d45daed6e62c91fd",
+    "d45daed6e62c91fd",
+    "de3821853ee08015"
+  ],
+  "projection": 1,
+  "start_digest": "f8178452563dc8e9"
+}

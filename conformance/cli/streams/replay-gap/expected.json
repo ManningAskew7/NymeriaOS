@@ -1,0 +1,60 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [
+      {
+        "code": "turn_replay_gap",
+        "text": "The live stream lost part of this reply. The turn may still be running; check its thread history for the result."
+      }
+    ],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reply with exactly this sentence and nothing else: Hello from the conformance corpus. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "error",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "\n\n---\nError: The live stream lost part of this reply. The turn may still be running; check its thread history for the result.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "error",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "error",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "9f8b9e3253de6bed",
+  "line_digests": [
+    "9f8b9e3253de6bed"
+  ],
+  "projection": 1,
+  "start_digest": "72931f92a488e6ba"
+}

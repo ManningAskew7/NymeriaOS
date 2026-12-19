@@ -1,0 +1,22 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "9496231f",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "Two bash tool calls issued in one model step, results interleaved, then a short reply.",
+  "id": "parallel-tools",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "In one single step, make two bash tool calls in parallel: one runs exactly `echo alpha` and the other runs exactly `echo beta`. After both finish, reply with exactly this sentence and nothing else: Both commands ran.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

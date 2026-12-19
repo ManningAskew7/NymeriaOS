@@ -1,0 +1,22 @@
+{
+  "backend": {
+    "checkout_commit": "9496231f",
+    "version": "0.2.0-beta.8"
+  },
+  "companion_of": "queued-absorbed",
+  "description": "The second request of queued-absorbed: queued behind the running turn (prompt_queued), then absorbed into it; the stream mirrors the holder's output from there.",
+  "id": "queued-absorbed-queuer",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "Also end your reply with the single word second.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

@@ -1,0 +1,54 @@
+{"delay_ms":244,"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"delay_ms":185,"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"delay_ms":1934,"data":{"type": "thinking", "content": "I", "thread_id": "thread-1", "seq": 3}}
+{"delay_ms":0,"data":{"type": "thinking", "content": "'m listing the numbers", "thread_id": "thread-1", "seq": 4}}
+{"delay_ms":32,"data":{"type": "thinking", "content": " from one to n", "thread_id": "thread-1", "seq": 5}}
+{"delay_ms":35,"data":{"type": "thinking", "content": "ineteen in words, one per", "thread_id": "thread-1", "seq": 6}}
+{"delay_ms":0,"data":{"type": "thinking", "content": " line, and have", "thread_id": "thread-1", "seq": 7}}
+{"delay_ms":31,"data":{"type": "thinking", "content": " just started on twenty.", "thread_id": "thread-1", "seq": 8}}
+{"delay_ms":33,"data":{"type": "thinking", "content": "\n\n", "thread_id": "thread-1", "seq": 9}}
+{"delay_ms":1335,"data":{"type": "thinking", "content": "I", "thread_id": "thread-1", "seq": 10}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "'m sett", "thread_id": "thread-1", "seq": 11}}
+{"delay_ms":0,"data":{"type": "thinking", "content": "ling on", "thread_id": "thread-1", "seq": 12}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " the", "thread_id": "thread-1", "seq": 13}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " format for the numbers above one", "thread_id": "thread-1", "seq": 14}}
+{"delay_ms":0,"data":{"type": "thinking", "content": " hundred and", "thread_id": "thread-1", "seq": 15}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " deciding whether to include", "thread_id": "thread-1", "seq": 16}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " \"and\" in \"one hund", "thread_id": "thread-1", "seq": 17}}
+{"delay_ms":0,"data":{"type": "thinking", "content": "red one,\" going", "thread_id": "thread-1", "seq": 18}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " with no \"and.\"", "thread_id": "thread-1", "seq": 19}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " Then I need to produ", "thread_id": "thread-1", "seq": 20}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ce all", "thread_id": "thread-1", "seq": 21}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " three hundred lines.", "thread_id": "thread-1", "seq": 22}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "\n\n", "thread_id": "thread-1", "seq": 23}}
+{"delay_ms":0,"data":{"type": "response", "content": "one", "thread_id": "thread-1", "seq": 24}}
+{"delay_ms":1,"data":{"type": "response", "content": "\ntwo\nthree\nfour\nfive", "thread_id": "thread-1", "seq": 25}}
+{"delay_ms":1,"data":{"type": "response", "content": "\nsix\nseven\neight", "thread_id": "thread-1", "seq": 26}}
+{"delay_ms":1,"data":{"type": "response", "content": "\nnine\nten\ne", "thread_id": "thread-1", "seq": 27}}
+{"delay_ms":0,"data":{"type": "response", "content": "leven\ntwelve\nth", "thread_id": "thread-1", "seq": 28}}
+{"delay_ms":1,"data":{"type": "response", "content": "irteen\nfourteen", "thread_id": "thread-1", "seq": 29}}
+{"delay_ms":1,"data":{"type": "response", "content": "\nfifteen\nsix", "thread_id": "thread-1", "seq": 30}}
+{"delay_ms":0,"data":{"type": "response", "content": "teen\nseventeen", "thread_id": "thread-1", "seq": 31}}
+{"delay_ms":1,"data":{"type": "response", "content": "\neighteen\nninete", "thread_id": "thread-1", "seq": 32}}
+{"delay_ms":1,"data":{"type": "response", "content": "en\ntwenty\ntwen", "thread_id": "thread-1", "seq": 33}}
+{"delay_ms":0,"data":{"type": "response", "content": "ty-one\ntwenty-", "thread_id": "thread-1", "seq": 34}}
+{"delay_ms":0,"data":{"type": "response", "content": "two\ntwenty-three", "thread_id": "thread-1", "seq": 35}}
+{"delay_ms":1,"data":{"type": "response", "content": "\ntwenty-four\ntwen", "thread_id": "thread-1", "seq": 36}}
+{"delay_ms":0,"data":{"type": "response", "content": "ty-five\ntwenty-", "thread_id": "thread-1", "seq": 37}}
+{"delay_ms":0,"data":{"type": "response", "content": "six\ntwenty-seven", "thread_id": "thread-1", "seq": 38}}
+{"delay_ms":1,"data":{"type": "response", "content": "\ntwenty-eight", "thread_id": "thread-1", "seq": 39}}
+{"delay_ms":0,"data":{"type": "response", "content": "\ntwenty-nine\nth", "thread_id": "thread-1", "seq": 40}}
+{"delay_ms":1,"data":{"type": "response", "content": "irty\nthirty-one", "thread_id": "thread-1", "seq": 41}}
+{"delay_ms":0,"data":{"type": "response", "content": "\nthirty-two\nth", "thread_id": "thread-1", "seq": 42}}
+{"delay_ms":0,"data":{"type": "response", "content": "irty-three\nthirty", "thread_id": "thread-1", "seq": 43}}
+{"delay_ms":0,"data":{"type": "response", "content": "-four\nthirty-five", "thread_id": "thread-1", "seq": 44}}
+{"delay_ms":0,"data":{"type": "response", "content": "\nthirty-six\nth", "thread_id": "thread-1", "seq": 45}}
+{"delay_ms":0,"data":{"type": "response", "content": "irty-seven\nthir", "thread_id": "thread-1", "seq": 46}}
+{"delay_ms":0,"data":{"type": "response", "content": "ty-eight\nthirty", "thread_id": "thread-1", "seq": 47}}
+{"delay_ms":0,"data":{"type": "response", "content": "-nine\nforty\nfor", "thread_id": "thread-1", "seq": 48}}
+{"delay_ms":0,"data":{"type": "response", "content": "ty-one\nforty-two", "thread_id": "thread-1", "seq": 49}}
+{"delay_ms":0,"data":{"type": "response", "content": "\nforty-three\nforty", "thread_id": "thread-1", "seq": 50}}
+{"delay_ms":0,"data":{"type": "response", "content": "-four\nforty-five", "thread_id": "thread-1", "seq": 51}}
+{"delay_ms":0,"data":{"type": "response", "content": "\nforty-six\nforty-", "thread_id": "thread-1", "seq": 52}}
+{"delay_ms":20,"data":{"type": "error", "content": "Operation was cancelled.", "code": "cancelled", "thread_id": "thread-1", "seq": 53}}
+{"delay_ms":19,"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-sonnet-5-5", "total_tokens": 0, "input_tokens": 0, "output_tokens": 0, "turn_recorded": false, "turn_llm_seconds": null, "tokens_per_second": null, "cumulative_tokens": 0, "context_limit": 1000000, "usage_percentage": 0.0, "compaction_count": 0, "compact_trigger_tokens": 300000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": true}, "model": "claude-sonnet-5-5", "thread_id": "thread-1", "seq": 54}}

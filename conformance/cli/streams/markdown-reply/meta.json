@@ -1,0 +1,22 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "9496231f",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "A reply carrying a heading, a list, a table and a fenced code block, no tools.",
+  "id": "markdown-reply",
+  "recorded": "2026-12-19",
+  "request": {
+    "body": {
+      "message": "Reply with exactly the following markdown and nothing else, and do not use any tools:\n\n## Sample\n\n- first item\n- second item\n\n| Name | Value |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |\n\n```python\nprint(\"hello\")\n```\n\nDone.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

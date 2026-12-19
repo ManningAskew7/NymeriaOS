@@ -1,0 +1,24 @@
+[package]
+name = "nym-term"
+description = "Scrollback-native terminal engine for the Nymeria terminal client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nym-core.workspace = true
+crossterm.workspace = true
+futures-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "=0.9.1"
+
+[dev-dependencies]
+nym-testkit.workspace = true
+proptest.workspace = true
+

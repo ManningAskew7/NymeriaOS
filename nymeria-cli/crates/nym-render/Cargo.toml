@@ -1,0 +1,31 @@
+[package]
+name = "nym-render"
+description = "Transcript entries to terminal rows for the Nymeria terminal client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["syntect"]
+# The syntect-backed `Highlighter`. Without it the crate still renders code,
+# unhighlighted, through `PlainCode`.
+syntect = ["dep:syntect", "dep:two-face"]
+
+[dependencies]
+nym-core.workspace = true
+pulldown-cmark.workspace = true
+syntect = { workspace = true, optional = true }
+two-face = { workspace = true, optional = true }
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+
+[[example]]
+name = "stream_cost"
+required-features = ["syntect"]

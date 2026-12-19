@@ -1,0 +1,114 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95424,
+      "input_tokens": 95313,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 111,
+      "thread_id": "thread-1",
+      "tokens_per_second": 62.1,
+      "total_tokens": 47741,
+      "turn_llm_seconds": 1.789,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 95313,
+      "output": 111,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          95313,
+          111
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "In one single step, make two bash tool calls in parallel: one runs exactly `echo alpha` and the other runs exactly `echo beta`. After both finish, reply with exactly this sentence and nothing else: Both commands ran."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "args": {
+              "command": "echo alpha"
+            },
+            "artifacts": [],
+            "duration_ms": 111,
+            "kind": "tool",
+            "name": "bash_execute",
+            "ref": 1,
+            "result": "alpha",
+            "status": "success"
+          },
+          {
+            "args": {
+              "command": "echo beta"
+            },
+            "artifacts": [],
+            "duration_ms": 94,
+            "kind": "tool",
+            "name": "bash_execute",
+            "ref": 2,
+            "result": "beta",
+            "status": "success"
+          },
+          {
+            "kind": "response",
+            "text": "Both commands ran.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "318808a7c1d23aa1",
+  "line_digests": [
+    "42f603b86452af99",
+    "3573019cfe9ce99e",
+    "eb28a376b60b05d4",
+    "0cbbc5e7abc77546",
+    "fd7f369dab8fd891",
+    "a9910d4483556385",
+    "f603894de7efd71a",
+    "b4c86505a17e8d12",
+    "32f6ac9904eaf594",
+    "a66f835d6ece2b06",
+    "8747da915e2a571e",
+    "318808a7c1d23aa1"
+  ],
+  "projection": 1,
+  "start_digest": "42f603b86452af99"
+}

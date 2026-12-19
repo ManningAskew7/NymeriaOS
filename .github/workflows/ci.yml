@@ -238,6 +238,42 @@ jobs:
         working-directory: nymeria-desktop/src-tauri
         run: cargo test
 
+  cli-rust-tests:
+    name: Terminal client (Rust) checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The client is not in the public mirror yet (publish-prep strips it), and
+    # this workflow file is shared with the mirror.
+    if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # The toolchain version and components come from
+      # nymeria-cli/rust-toolchain.toml; rustup installs them on first use.
+      - name: Show Rust toolchain
+        working-directory: nymeria-cli
+        run: rustup show
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nymeria-cli
+
+      - name: Check formatting
+        working-directory: nymeria-cli
+        run: cargo fmt --all --check
+
+      - name: Run clippy
+        working-directory: nymeria-cli
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Includes the emulator suite and the pseudo-terminal end-to-end tests.
+      - name: Run cargo test
+        working-directory: nymeria-cli
+        run: cargo test --workspace --locked
+
   cross-app-drift:
     name: Cross-app drift check
     runs-on: ubuntu-latest

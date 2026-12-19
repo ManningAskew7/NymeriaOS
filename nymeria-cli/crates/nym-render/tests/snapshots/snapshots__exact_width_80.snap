@@ -1,0 +1,14 @@
+---
+source: crates/nym-render/tests/snapshots.rs
+expression: "annotate(&rows, &theme)"
+---
+|  abcd efgh ijkl mnop qrst uvwx yzab cde
+|
+|  lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor i
+|
+|[sep:code]
+|[diag:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx]
+|[diag:yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy]
+|
+|  lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor i
+|  next

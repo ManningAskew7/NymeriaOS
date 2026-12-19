@@ -1,0 +1,84 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 47549,
+      "input_tokens": 47535,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 14,
+      "thread_id": "thread-1",
+      "tokens_per_second": 13.4,
+      "total_tokens": 47535,
+      "turn_llm_seconds": 1.041,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 47535,
+      "output": 14,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          47535,
+          14
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Reply with exactly this sentence and nothing else: Hello from the conformance corpus. Do not use any tools."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "Hello from the conformance corpus.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "c71916c39c1982e3",
+  "line_digests": [
+    "72931f92a488e6ba",
+    "4db736f11d30d9c0",
+    "473ddd0cc50fef13",
+    "88dfc3efda4b84a6",
+    "dd7315779a7632cf",
+    "c71916c39c1982e3"
+  ],
+  "projection": 1,
+  "start_digest": "72931f92a488e6ba"
+}

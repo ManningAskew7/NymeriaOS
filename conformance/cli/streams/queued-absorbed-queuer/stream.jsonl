@@ -1,0 +1,23 @@
+{"delay_ms":38,"data":{"type": "queued", "content": "Waiting for current turn to halt...", "holder": "user", "held_seconds": 1.6, "thread_id": "thread-1"}}
+{"delay_ms":2,"data":{"type": "prompt_queued", "prompt_id": "00000000000000000000000000000003", "queue_thread_id": "thread-1", "position": 1, "holder": "user", "held_seconds": 1.6, "source": "user", "thread_id": "thread-1"}}
+{"delay_ms":8126,"data":{"type": "prompt_injected", "batch_id": "00000000000000000000000000000002", "count": 1, "prompt_ids": ["00000000000000000000000000000003"], "sources": ["user"], "prompts": [{"id": "00000000000000000000000000000002", "position": 1, "total": 1, "prompt_id": "00000000000000000000000000000003", "message_id": "00000000000000000000000000000004", "source": "user", "source_label": "default", "user_id": "user-1", "enqueued_at": 946684800.034616, "text": "Also end your reply with the single word second.", "model_content": "[Time: Saturday, December 19, 2026 at 02:22 PM (Etc/UTC)]\n[Trigger: User Message | queued request 1/1 | source: default]\n\nAlso end your reply with the single word second."}], "thread_id": "thread-1"}}
+{"delay_ms":63,"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1"}}
+{"delay_ms":1845,"data":{"type": "thinking", "content": "I'm we", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ighing the instruction to re", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ply with just", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " the sentence against", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " the", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " later request to end the", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " reply with \"second\", and I", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "'m le", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "aning toward writing \"", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "The command printed first. second\"", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " as a", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": " single comb", "thread_id": "thread-1"}}
+{"delay_ms":1,"data":{"type": "thinking", "content": "ined reply.", "thread_id": "thread-1"}}
+{"delay_ms":3,"data":{"type": "thinking", "content": "\n\n", "thread_id": "thread-1"}}
+{"delay_ms":0,"data":{"type": "response", "content": "The", "thread_id": "thread-1"}}
+{"delay_ms":0,"data":{"type": "response", "content": " command printed first. second", "thread_id": "thread-1"}}
+{"delay_ms":0,"data":{"total_tokens": 47688, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "type": "context_usage", "thread_id": "thread-1"}}
+{"delay_ms":23,"data":{"type": "prompt_absorbed", "thread_id": "thread-1"}}
+{"delay_ms":16,"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-sonnet-5-5", "total_tokens": 47688, "input_tokens": 0, "output_tokens": 0, "turn_recorded": false, "turn_llm_seconds": null, "tokens_per_second": null, "cumulative_tokens": 95398, "context_limit": 1000000, "usage_percentage": 4.8, "compaction_count": 0, "compact_trigger_tokens": 300000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": false}, "model": "claude-sonnet-5-5", "thread_id": "thread-1"}}
