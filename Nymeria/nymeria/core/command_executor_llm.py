@@ -2293,7 +2293,7 @@ class LLMCommandsMixin:
             count = int(plan.get("model_count") or len(models))
             text = (
                 f"{head}\nNothing was changed. Pick one"
-                + (f" (the closest {len(models)} of {count} are shown)" if count > len(models) else "")
+                + (f" ({len(models)} of {count} shown)" if count > len(models) else "")
                 + f": `/provider switch {provider} <model>{suffix}`"
             )
             form = form_payload(

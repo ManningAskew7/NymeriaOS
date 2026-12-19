@@ -703,6 +703,19 @@ def test_a_model_the_provider_lacks_is_a_question_not_a_guess(server, net):
     assert server.next_turn()[:2] == ("openrouter", "anthropic/claude-opus-5.5")
 
 
+def test_a_long_list_is_cut_without_calling_the_rest_close(server, net):
+    """Live 2026-12-19: a made-up name was answered with "the closest 12 of
+    457", which were simply the first 12 listed."""
+    server.boot()
+    net["openrouter.ai"].models = [*OPENROUTER_IDS, *(f"z/m{i}" for i in range(20))]
+
+    result = server.type("/provider switch openrouter qqq-made-up thread")
+
+    assert "does not list qqq-made-up" in result.markdown
+    assert "12 of 26 shown" in result.markdown
+    assert "closest" not in result.markdown
+
+
 def test_a_named_model_is_used_for_both_and_matched_loosely(server):
     server.boot().pin(model="claude-fable-5-2")
 
