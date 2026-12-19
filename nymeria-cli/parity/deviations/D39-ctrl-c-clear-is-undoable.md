@@ -1,8 +1,8 @@
 # D39: Ctrl+C clear can be undone
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **Status:** implemented
+- **State:** Milestone 2. `nym-core` `composer/`; tests `composer/tests.rs` (`ctrl_c_on_an_idle_buffer_clears_it_and_never_exits`), `nym-cli/tests/chat_pty.rs` (`ctrl_c_at_rest_clears_the_draft_and_a_paste_is_one_draft_that_enter_sends`).
 
 ## Python client
 

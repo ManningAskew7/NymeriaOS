@@ -7,6 +7,11 @@
 //! check access with `claim=False` on their own. The one call that claims is
 //! [`Client::claim`], which the app makes right before the first message to
 //! a thread it just named, so a launch that sends nothing creates nothing.
+//!
+//! Three requests answer with an event stream: a message ([`Client::chat`]),
+//! rejoining a turn whose stream was lost ([`Client::attach`]), and the
+//! account's feed ([`Client::feed`]). Each waits for its answer to begin,
+//! then bounds only the silence between its bytes, never its length.
 
 use std::fmt::{self, Write as _};
 use std::hash::{BuildHasher, RandomState};
@@ -19,6 +24,7 @@ use reqwest::header::{
     ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
 };
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use crate::error::{Error, Rejection};
@@ -153,6 +159,8 @@ pub fn client_id() -> &'static str {
 pub struct Client {
     http: reqwest::Client,
     base: Url,
+    /// The user named in `X-Nymeria-Act-As`, if any; the feed names it too.
+    act_as: Option<String>,
     plain: Bounds,
     chat_response_wait: Duration,
     stream_idle: Duration,
@@ -208,7 +216,8 @@ impl Client {
             value.set_sensitive(true);
             headers.insert(AUTHORIZATION, value);
         }
-        if let Some(user) = config.act_as.as_deref().filter(|user| !user.is_empty()) {
+        let act_as = config.act_as.filter(|user| !user.is_empty());
+        if let Some(user) = act_as.as_deref() {
             let value = HeaderValue::from_str(user).map_err(|_| {
                 Error::Invalid(format!(
                     "the user id {user:?} holds characters a header cannot carry"
@@ -238,6 +247,7 @@ impl Client {
         Ok(Self {
             http,
             base,
+            act_as,
             plain: Bounds {
                 wait: bounded(config.request_idle),
                 total: bounded(config.request_deadline),
@@ -389,7 +399,7 @@ impl Client {
         supports_forms: bool,
     ) -> Result<CommandOutcome, Error> {
         if let Some(thread_id) = thread_id {
-            check_thread_id(thread_id)?;
+            check_id("thread id", thread_id)?;
         }
         let body = serde_json::to_vec(&CommandRequest {
             command,
@@ -424,7 +434,7 @@ impl Client {
     /// any [`Error`]. Check [`Error::delivery`] before sending the message
     /// again.
     pub async fn chat(&self, thread_id: &str, message: &str) -> Result<EventStream, Error> {
-        check_thread_id(thread_id)?;
+        check_id("thread id", thread_id)?;
         let body = serde_json::to_vec(&ChatRequest {
             message,
             thread_id,
@@ -434,10 +444,95 @@ impl Client {
         let request = self
             .http
             .post(self.url("/chat", &[]))
-            .header(ACCEPT, "text/event-stream")
             .header(CONTENT_TYPE, "application/json")
             .body(body);
-        let wait = self.chat_response_wait;
+        self.open_stream(request, self.chat_response_wait).await
+    }
+
+    /// `GET /threads/{id}/turn/stream?from_seq=..[&turn_id=..]`: rejoin the
+    /// thread's interactive turn (`turn_id`; with `None`, whichever turn the
+    /// thread last ran) after its stream was lost. The server replays the
+    /// turn's payloads whose `seq` is above `from_seq`, byte for byte as
+    /// first sent, then follows the turn live; the stream opens with a
+    /// `turn_attach` frame. A read: it never claims the thread.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Rejected`] with status 404 when there is no such turn to
+    /// rejoin (none ran lately, its buffer expired, or the thread has run
+    /// another turn since) and 410 when the server no longer holds every
+    /// payload after `from_seq`: either way the turn cannot be rejoined.
+    /// Otherwise as [`Client::chat`].
+    pub async fn attach(
+        &self,
+        thread_id: &str,
+        turn_id: Option<&str>,
+        from_seq: u64,
+    ) -> Result<EventStream, Error> {
+        let from_seq = from_seq.to_string();
+        let mut query = vec![("from_seq", from_seq.as_str())];
+        if let Some(turn_id) = turn_id.filter(|id| !id.is_empty()) {
+            query.push(("turn_id", turn_id));
+        }
+        let url = self.url(&format!("{}/turn/stream", thread_path(thread_id)?), &query);
+        self.open_stream(self.http.get(url), self.plain.wait).await
+    }
+
+    /// `GET /autonomous/stream`: the account's feed (turns that started
+    /// elsewhere, title changes, approvals waiting, `cli_config` commands).
+    /// It subscribes as [`client_id`], so the server leaves out the events
+    /// this process caused itself, and names the act-as user as `user_id`
+    /// when there is one (the header is what the server goes by; without
+    /// one, the token decides whose feed it is).
+    ///
+    /// The feed stays open until the server or the connection ends it. The
+    /// server writes a keepalive after 10 s of silence, so only the stream
+    /// idle bound applies.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::chat`].
+    pub async fn feed(&self) -> Result<EventStream, Error> {
+        let mut query = Vec::with_capacity(2);
+        if let Some(user) = &self.act_as {
+            query.push(("user_id", user.as_str()));
+        }
+        query.push(("client_id", client_id()));
+        let url = self.url("/autonomous/stream", &query);
+        self.open_stream(self.http.get(url), self.plain.wait).await
+    }
+
+    /// `POST /cli-config/{command_id}/result`: this client's answer to a
+    /// `cli_config` command from the feed, the body as the server's schema
+    /// has it (`ok`, `status`, and `data` or `error`). With several clients
+    /// connected the first answer wins; a later one is accepted and changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a command id the server could not address
+    /// (empty, `.`, `..`); otherwise any [`Error`]. A body the server's
+    /// schema refuses is [`Error::Rejected`] with status 422.
+    pub async fn cli_config_result(&self, command_id: &str, body: &Value) -> Result<(), Error> {
+        let path = format!("/cli-config/{}/result", segment("command id", command_id)?);
+        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
+        let request = self
+            .http
+            .post(self.url(&path, &[]))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        exchange(request, self.plain).await.map(drop)
+    }
+
+    /// Sends a request whose success is an event stream and waits up to
+    /// `wait` for its answer to begin. A refusal's body is read within the
+    /// plain bounds.
+    async fn open_stream(
+        &self,
+        request: reqwest::RequestBuilder,
+        wait: Duration,
+    ) -> Result<EventStream, Error> {
+        let request = request.header(ACCEPT, "text/event-stream");
         let response = begin(request, (Instant::now() + wait, wait)).await?;
         if !response.status().is_success() {
             return Err(reject(response, &Clock::start(self.plain)).await);
@@ -598,34 +693,40 @@ fn is_loopback(url: &Url) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-/// Thread ids the server could not address by path are refused everywhere,
-/// so no call creates a thread the others cannot reach. URL parsing resolves
-/// `.` and `..` (escaped or not) as dot segments, so they could only reach
-/// another path; an empty id would make the server pick one.
-fn check_thread_id(thread_id: &str) -> Result<(), Error> {
-    if matches!(thread_id, "" | "." | "..") {
+/// Ids the server could not address by path (`what` names the kind) are
+/// refused everywhere, so no call creates a thread the others cannot reach.
+/// URL parsing resolves `.` and `..` (escaped or not) as dot segments, so
+/// they could only reach another path; an empty thread id would make the
+/// server pick one.
+fn check_id(what: &str, id: &str) -> Result<(), Error> {
+    if matches!(id, "" | "." | "..") {
         return Err(Error::Invalid(format!(
-            "{thread_id:?} cannot be a thread id: the server could not address it"
+            "{id:?} cannot be a {what}: the server could not address it"
         )));
     }
     Ok(())
 }
 
-/// `/threads/<id>` with the id as one percent-encoded segment: everything
-/// but unreserved characters is escaped, so `a/b c?d` stays one segment and
-/// cannot start a query.
+/// `/threads/<id>`.
 fn thread_path(thread_id: &str) -> Result<String, Error> {
-    check_thread_id(thread_id)?;
-    let mut path = String::from("/threads/");
-    for byte in thread_id.bytes() {
+    Ok(format!("/threads/{}", segment("thread id", thread_id)?))
+}
+
+/// An id as one percent-encoded path segment: everything but unreserved
+/// characters is escaped, so `a/b c?d` stays one segment and cannot start a
+/// query.
+fn segment(what: &str, id: &str) -> Result<String, Error> {
+    check_id(what, id)?;
+    let mut segment = String::with_capacity(id.len());
+    for byte in id.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            path.push(char::from(byte));
+            segment.push(char::from(byte));
         } else {
             // Writing to a String cannot fail.
-            let _ = write!(path, "%{byte:02X}");
+            let _ = write!(segment, "%{byte:02X}");
         }
     }
-    Ok(path)
+    Ok(segment)
 }
 
 /// A TLS failure anywhere in the cause chain. The handshake error arrives

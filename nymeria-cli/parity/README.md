@@ -33,9 +33,9 @@ is judged.
 | [D10](deviations/D10-tool-arguments-as-typed.md) | Rendering | Shown as typed |
 | [D11](deviations/D11-user-echo-keeps-whitespace.md) | Rendering | Preserved |
 | [D12](deviations/D12-code-streams-line-by-line.md) | Streaming | Line by line |
-| [D13](deviations/D13-resize-policy.md) | Resize | `smart`, lossless replay |
+| [D13](deviations/D13-resize-policy.md) | Resize | `smart`: a narrowing reprints the transcript from data (newest 3,000 rows), a widening repaints the footer only |
 | [D14](deviations/D14-compaction-keeps-transcript.md) | State | Notice only |
-| [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms, configurable; instant with unambiguous key reporting |
+| [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms on every terminal (not configurable yet) |
 | [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once |
 | [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero |
 | [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send; a refused claim sends nothing |
@@ -82,8 +82,34 @@ is judged.
 | [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row |
 | [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
 | [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
-| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn; shell exit statuses; a lost stream is said |
+| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn; shell exit statuses; a lost stream is rejoined, or said when it cannot be |
 | [D63](deviations/D63-list-prints-the-servers-listing.md) | Commands | `nym list` prints the server's `/thread list` text line for line; a failed listing exits 1 |
 | [D64](deviations/D64-transport-refuses-unsafe-addresses.md) | Transport | No user information in the address; loopback never proxied; certificate failures named |
 | [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand |
 | [D66](deviations/D66-mid-reply-notice-follows-the-reply.md) | Rendering | A notice that arrives mid-reply is printed after the reply, live and replayed |
+| [D67](deviations/D67-lost-before-the-turn-started-is-not-adopted.md) | Transport | A stream lost before `turn_started` is not rejoined; the error says the reply will be in the thread's history |
+| [D68](deviations/D68-a-rejoined-turns-end-is-final.md) | Transport | A rejoin that delivered the turn's end is finished; no wait after the last attempt; replayed duplicates dropped |
+| [D69](deviations/D69-a-rejoin-is-said.md) | Transport | The bar says when a lost stream is being rejoined and when it is back |
+| [D70](deviations/D70-another-turn-on-the-thread-ends-a-rejoin.md) | Transport | A rejoin ends at once when another turn has the thread |
+| [D71](deviations/D71-messages-typed-before-the-connection-wait.md) | Lifecycle | Composer before the connection; early messages wait and are sent; nothing is accepted when the launch cannot connect |
+| [D72](deviations/D72-a-failed-turn-hands-waiting-messages-back.md) | Queue | After an error or a stop, waiting messages go back to the composer; none is sent |
+| [D73](deviations/D73-clear-and-redraw-reprint-the-transcript.md) | Rendering | `clear`, `/redraw` and Ctrl+L reprint from data and clear scrollback; newest 3,000 rows |
+| [D74](deviations/D74-a-stop-that-came-too-early-is-sent-again.md) | Lifecycle | A stop answered "nothing running" before the turn began is sent again when it begins |
+| [D75](deviations/D75-a-layout-is-never-saved-over-an-unreadable-settings-file.md) | Files | An unreadable `cli.json` is left alone; the layout is then not applied |
+| [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn and unsent messages; no farewell |
+| [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
+| [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, background turns announced, feed errors noted once |
+
+## Open gaps (until `MATRIX.md` exists)
+
+Behaviors of the Python client the Rust client does not have yet, by the
+milestone that brings them. These are not deviations: each is to be built.
+
+| Gap | Milestone |
+| --- | --- |
+| Slash commands are not forwarded (D01); the slash panel, so Escape and Down still act while the draft starts with `/` | 3 |
+| The terminal window title is never set; theme overrides and the tool icon in `cli.json` are not read; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
+| A message typed during a turn waits in this client instead of reaching the running turn (steering); the queued panel; withdrawing a queued message (Ctrl+C while a message is only queued behind another client's turn stops that turn, as in Python) | 4 |
+| Leaving during a turn does not ask first (D16) | 4 |
+| Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing | 5 |
+| Windows input and the release builds | 6 |

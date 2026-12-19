@@ -76,6 +76,19 @@ impl Pump {
         self.redraw = true;
     }
 
+    /// No frame is in flight: the terminal can be handed to another
+    /// program.
+    pub const fn idle(&self) -> bool {
+        !self.in_flight
+    }
+
+    /// The caller handed a frame to the writer itself (the first one after
+    /// another program had the terminal).
+    pub const fn sent(&mut self) {
+        self.in_flight = true;
+        self.dirty = false;
+    }
+
     /// The writer finished the frame in flight.
     pub fn written(&mut self) {
         self.in_flight = false;
@@ -203,6 +216,23 @@ mod tests {
         );
         pump.written();
         assert_eq!(pump.next(), Paint::Nothing, "nothing changed");
+    }
+
+    #[test]
+    fn a_frame_the_caller_sent_itself_is_in_flight_until_written() {
+        let mut pump = idle(ResizePolicy::Keep);
+        assert!(pump.idle());
+        pump.changed();
+        pump.sent();
+        assert!(!pump.idle());
+        assert_eq!(pump.next(), Paint::Nothing, "that frame is still out");
+        pump.written();
+        assert!(pump.idle());
+        assert_eq!(
+            pump.next(),
+            Paint::Nothing,
+            "and it showed what had changed"
+        );
     }
 
     #[test]

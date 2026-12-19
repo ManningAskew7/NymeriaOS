@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::io::Read as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use nym_protocol::Client;
@@ -13,7 +14,7 @@ use crate::config::{
 use crate::local_signin::LocalSignIn;
 use crate::signals::Signals;
 use crate::threads::{self, ThreadRef};
-use crate::{list, oneshot, stdio, viewer};
+use crate::{chat, list, oneshot, stdio};
 
 /// Exit status of a launch that failed.
 pub const FAILED: u8 = 1;
@@ -28,6 +29,10 @@ pub struct Settings {
     /// How to sign in to a backend on this machine without a token; `None`
     /// when there is nowhere to save one (no home directory).
     pub local: Option<LocalSignIn>,
+    /// The saved-login file (`cli.json`), which also holds the status bar
+    /// layout and has the composer's history beside it; `None` without a
+    /// home directory.
+    pub cli_config: Option<PathBuf>,
 }
 
 impl Settings {
@@ -47,8 +52,14 @@ impl Settings {
             &env_files,
             saved.as_ref().and_then(CliConfig::active),
         );
-        let local = cli_config.map(|path| LocalSignIn::from_settings(&flags, &ambient, path));
-        Self { connection, local }
+        let local = cli_config
+            .clone()
+            .map(|path| LocalSignIn::from_settings(&flags, &ambient, path));
+        Self {
+            connection,
+            local,
+            cli_config,
+        }
     }
 }
 
@@ -63,7 +74,7 @@ pub fn run(args: &Args) -> ExitCode {
             Err(reason) => fail(&reason),
         }
     } else {
-        return viewer::run(args, settings);
+        return chat::run(args, settings);
     };
     ExitCode::from(status)
 }

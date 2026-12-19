@@ -1,8 +1,8 @@
 # D31: reference definitions shown as text
 
 - **Area:** Rendering
-- **Status:** planned
-- **State:** Built and tested in `nym-render`; not user-facing until milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-render` `markdown/`; snapshots `snapshots__links_*`, test `nym-render/tests/regressions.rs` (`definitions_in_different_containers_get_no_hard_break`).
 
 ## Python client
 

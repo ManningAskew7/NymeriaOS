@@ -1,8 +1,8 @@
 # D49: one-shot JSON always ends on a done object
 
 - **Area:** One-shot
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`oneshot.rs`); user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-core` `oneshot.rs`, used by `nym-cli` `oneshot.rs`; tests `nym-core/tests/oneshot.rs` (`every_fixture_prints_what_the_python_client_prints_then_a_done`, `a_stop_without_a_done_ends_on_a_cancelled_done`, `a_wire_done_is_not_repeated`), `nym-cli/tests/modes.rs` (`a_refused_message_is_an_error_in_both_formats`).
 
 ## Python client
 

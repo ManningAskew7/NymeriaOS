@@ -2,7 +2,7 @@
 
 - **Area:** Input
 - **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **State:** Built and tested in `nym-core` `composer/` (the key map has no form exception; `alt_enter_inserts_a_newline`, `shift_enter_inserts_a_newline`), and Alt+Enter already makes a newline in the chat composer. The forms it is about arrive with milestone 3.
 
 ## Python client
 

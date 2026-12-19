@@ -2,6 +2,7 @@
 
 - **Area:** Catalog
 - **Status:** planned
+- **State:** Not built; milestone 3. No catalog is fetched yet.
 
 ## Python client
 

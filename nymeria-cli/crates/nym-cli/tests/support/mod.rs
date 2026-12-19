@@ -1,0 +1,172 @@
+//! What the pseudo-terminal tests of the interactive session share: a mock
+//! backend that is up and has one thread, the real binary started under a
+//! shell with nothing of this machine's own Nymeria setup in sight, and
+//! what a restored terminal looks like.
+//!
+//! Each test file uses part of this; what it leaves unused is not dead.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use nym_testkit::backend::{LiveStream, MockBackend, RecordedRequest, Reply, corpus_stream};
+use nym_testkit::pty::PtySession;
+
+pub const NYM: &str = env!("CARGO_BIN_EXE_nym");
+pub const WAIT: Duration = Duration::from_secs(20);
+pub const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8", "configured": true}"#;
+pub const ME: &str =
+    r#"{"id": "default", "email": "owner@localhost", "display_name": "Owner", "role": "admin"}"#;
+pub const TOKEN: &str = "nym_test_token";
+/// On screen once the session is connected: the welcome panel's connection
+/// row.
+pub const READY: &str = "api ok";
+/// The status bar of a session at rest.
+pub const IDLE_BAR: &str = "Ready |";
+/// The reply in the `resume-plain-reply` fixture's history.
+pub const REPLY: &str = "Hello from the resume fixture.";
+
+/// A backend that is up, accepts the token and has one thread with the
+/// recorded history of the `resume-plain-reply` fixture. Returns the
+/// account's feed, which stays open: send it payloads, or cut it.
+pub fn serve(backend: &MockBackend) -> LiveStream {
+    let feed = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&feed));
+    backend.respond("GET", "/health", Reply::json(200, HEALTH));
+    backend.respond("GET", "/me", Reply::json(200, ME));
+    backend.respond(
+        "GET",
+        "/threads",
+        Reply::json(
+            200,
+            r#"{"threads": [{"thread_id": "thread-1", "title": "Fixture notes", "updated_at": "2026-01-02T00:00:00+00:00"}]}"#,
+        ),
+    );
+    backend.respond(
+        "GET",
+        "/threads/thread-1/history",
+        Reply::history_fixture(corpus_stream("resume-plain-reply")).expect("the history fixture"),
+    );
+    backend.respond(
+        "GET",
+        "/threads/thread-1/overview",
+        Reply::json(200, r#"{"thread": {"title": "Fixture notes"}}"#),
+    );
+    feed
+}
+
+pub fn home(test: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("session-{test}"))
+}
+
+/// The test's home, emptied: one directory a test, whatever ran before.
+pub fn fresh_home(test: &str) -> PathBuf {
+    let dir = home(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the test home");
+    dir
+}
+
+/// Starts `nym <arguments>` under a shell that first prints a line of its
+/// own and afterwards the exit status and the terminal settings. Nothing of
+/// the machine's own Nymeria setup is visible to it: the home and the
+/// install root are an empty directory, and `environment` is all it gets.
+pub fn start(
+    test: &str,
+    arguments: &str,
+    environment: &[(&str, &str)],
+    columns: u16,
+    rows: u16,
+) -> PtySession {
+    let home = home(test);
+    std::fs::create_dir_all(&home).expect("create the test home");
+    let home_text = home.to_str().expect("a UTF-8 path").to_owned();
+    let config = home.join("cli.json");
+    let config_text = config.to_str().expect("a UTF-8 path").to_owned();
+    let mut all = vec![
+        ("HOME", home_text.as_str()),
+        ("NYMERIA_PROJECT_ROOT", home_text.as_str()),
+        ("NYMERIA_CLI_CONFIG", config_text.as_str()),
+        ("NYMERIA_API_URL", ""),
+        ("NYMERIA_CLI_API_KEY", ""),
+        ("NYMERIA_SERVICE_TOKEN", ""),
+        ("NYMERIA_API_KEY", ""),
+        ("API_PORT", ""),
+        // Never the machine's own `nymeria` command.
+        ("NYMERIA_CLI_HELPER", "/nonexistent/nymeria"),
+    ];
+    all.extend_from_slice(environment);
+    let script =
+        format!("printf 'before the client\\n'; {NYM} {arguments}; echo \"exit=$?\"; stty -a");
+    PtySession::spawn("/bin/sh", &["-c", &script], &all, columns, rows)
+}
+
+pub fn start_connected(
+    test: &str,
+    backend: &MockBackend,
+    arguments: &str,
+    columns: u16,
+    rows: u16,
+) -> PtySession {
+    start(
+        test,
+        arguments,
+        &[
+            ("NYMERIA_API_URL", &backend.base_url()),
+            ("NYMERIA_CLI_API_KEY", TOKEN),
+        ],
+        columns,
+        rows,
+    )
+}
+
+/// The terminal is back as the shell needs it and nothing of the footer is
+/// left anywhere.
+pub fn assert_restored(session: &PtySession) {
+    session.wait_for_text("icanon", WAIT);
+    let emu = session.emu();
+    assert!(emu.cursor_visible() && emu.autowrap() && !emu.bracketed_paste());
+    assert!(!emu.alt_screen() && !emu.mouse_reporting());
+    let all = emu.all_text().join("\n");
+    assert!(all.contains(" icanon") && !all.contains("-icanon"), "{all}");
+    assert_eq!(emu.count(IDLE_BAR), 0, "the status bar is erased:\n{all}");
+    assert_eq!(
+        emu.count("Connecting to"),
+        0,
+        "the status bar is erased:\n{all}"
+    );
+}
+
+/// The lines from the client's own output on: what follows the shell's
+/// first line.
+pub fn after_the_shell_line(session: &PtySession) -> Vec<String> {
+    let all = session.emu().all_text();
+    let start = all
+        .iter()
+        .position(|line| line.contains("before the client"))
+        .expect("the shell's line is still there");
+    all[start + 1..]
+        .iter()
+        .map(|line| line.trim_end().to_owned())
+        .collect()
+}
+
+/// How many rows hold the assistant's reply and nothing else. (The user's
+/// message quotes the same sentence, so counting the text would depend on
+/// where that message wraps.)
+pub fn reply_rows(session: &PtySession) -> usize {
+    session
+        .emu()
+        .all_text()
+        .iter()
+        .filter(|line| line.trim() == REPLY)
+        .count()
+}
+
+pub fn writes(backend: &MockBackend) -> Vec<RecordedRequest> {
+    backend
+        .requests()
+        .into_iter()
+        .filter(|request| request.method != "GET")
+        .collect()
+}

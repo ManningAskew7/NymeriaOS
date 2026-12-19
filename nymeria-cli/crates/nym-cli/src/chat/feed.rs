@@ -1,0 +1,231 @@
+//! The account's event feed, listened to for signals only: a thread's new
+//! title, an agent's request to change this client's status bar, a prompt
+//! waiting for the user's approval. Turns this client did not start also
+//! pass by here; drawing them is a later milestone, and the model ignores
+//! them.
+//!
+//! The listener is one task. It connects, forwards each event, and when the
+//! stream ends for any reason connects again, waiting longer each time the
+//! backend is not there (1 s doubling to 30 s). The Python client's feed
+//! retries every second forever, because its backoff is reset by an error
+//! it swallows; this one backs off for real.
+//!
+//! An idle session wakes for nothing but this stream's keepalives, which
+//! end inside the stream reader and never reach the session loop.
+
+use std::time::Duration;
+
+use nym_core::event;
+use nym_protocol::{Client, StreamItem};
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::model::FeedItem;
+
+const FIRST_DELAY: Duration = Duration::from_secs(1);
+const MAX_DELAY: Duration = Duration::from_secs(30);
+/// A stream that stayed up this long was a working connection: the next
+/// attempt starts over at the first delay.
+const HEALTHY_AFTER: Duration = Duration::from_secs(10);
+
+/// Listens until the receiver goes away.
+pub async fn listen(client: Client, items: mpsc::UnboundedSender<FeedItem>) {
+    let mut delay = FIRST_DELAY;
+    // Said only when it changes: a backend that stays away is one piece of
+    // news, not one per attempt.
+    let mut up: Option<bool> = None;
+    loop {
+        let opened = Instant::now();
+        if let Ok(mut stream) = client.feed().await {
+            if up != Some(true) {
+                up = Some(true);
+                if items.send(FeedItem::Up).is_err() {
+                    return;
+                }
+            }
+            // Until the stream ends or fails; either way, connect again.
+            while let Ok(Some(item)) = stream.next().await {
+                let StreamItem::Payload(payload) = item else {
+                    continue;
+                };
+                if let Some(item) = feed_item(&payload.text)
+                    && items.send(item).is_err()
+                {
+                    return;
+                }
+            }
+        }
+        if up != Some(false) {
+            up = Some(false);
+            if items.send(FeedItem::Down).is_err() {
+                return;
+            }
+        }
+        if items.is_closed() {
+            return;
+        }
+        if opened.elapsed() >= HEALTHY_AFTER {
+            delay = FIRST_DELAY;
+        }
+        tokio::time::sleep(delay).await;
+        delay = next_delay(delay);
+    }
+}
+
+const fn next_delay(delay: Duration) -> Duration {
+    let doubled = delay.saturating_mul(2);
+    if doubled.as_secs() >= MAX_DELAY.as_secs() {
+        MAX_DELAY
+    } else {
+        doubled
+    }
+}
+
+/// One payload of the feed as the model takes it. The mark of a copy made
+/// for a queued prompt's stream (`fanout`) is on the raw payload only, so it
+/// is read here, before the payload becomes a typed event.
+fn feed_item(payload: &str) -> Option<FeedItem> {
+    let fanout = serde_json::from_str::<Value>(payload)
+        .ok()
+        .and_then(|value| value.get("fanout").map(truthy))
+        .unwrap_or(false);
+    let parsed = event::parse(payload, None)?;
+    Some(FeedItem::Event { parsed, fanout })
+}
+
+/// Truth as the Python client reads the mark.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nym_core::event::Event;
+
+    use super::*;
+
+    #[test]
+    fn the_delay_doubles_up_to_its_cap() {
+        let mut delay = FIRST_DELAY;
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            seen.push(delay.as_secs());
+            delay = next_delay(delay);
+        }
+        assert_eq!(seen, [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    /// The next item, or a failure after `within`.
+    async fn next(items: &mut mpsc::UnboundedReceiver<FeedItem>, within: Duration) -> FeedItem {
+        tokio::time::timeout(within, items.recv())
+            .await
+            .expect("an item in time")
+            .expect("the listener is alive")
+    }
+
+    #[tokio::test]
+    async fn a_lost_feed_is_said_once_and_reconnected_with_a_growing_wait() {
+        use nym_protocol::ClientConfig;
+        use nym_testkit::backend::{LiveStream, MockBackend, Reply};
+
+        const FEED: &str = "/autonomous/stream";
+        let backend = MockBackend::start();
+        let feed = LiveStream::new();
+        backend.respond("GET", FEED, Reply::live(&feed));
+        let connections = || {
+            backend
+                .requests()
+                .iter()
+                .filter(|request| request.path == FEED)
+                .count()
+        };
+        let client = Client::new(ClientConfig {
+            token: Some("token-1".to_owned()),
+            ..ClientConfig::new(backend.base_url())
+        })
+        .unwrap();
+        let (sender, mut items) = mpsc::unbounded_channel();
+        let listener = tokio::spawn(listen(client, sender));
+        let soon = Duration::from_secs(5);
+
+        assert_eq!(next(&mut items, soon).await, FeedItem::Up);
+        feed.cut();
+        assert_eq!(next(&mut items, soon).await, FeedItem::Down);
+        // Back after the first wait, and said so.
+        let lost = Instant::now();
+        assert_eq!(next(&mut items, soon).await, FeedItem::Up);
+        let first_wait = lost.elapsed();
+        assert!(
+            first_wait >= Duration::from_millis(900) && first_wait < Duration::from_millis(1900),
+            "{first_wait:?}"
+        );
+        assert_eq!(connections(), 2);
+        // The new connection carries events.
+        feed.send(r#"{"type":"thread_updated","thread_id":"t1","title":"New"}"#);
+        assert!(matches!(
+            next(&mut items, soon).await,
+            FeedItem::Event { fanout: false, .. }
+        ));
+
+        // Lost again before it had stayed up: the wait has doubled.
+        feed.cut();
+        assert_eq!(next(&mut items, soon).await, FeedItem::Down);
+        let lost = Instant::now();
+        assert_eq!(next(&mut items, soon).await, FeedItem::Up);
+        let second_wait = lost.elapsed();
+        assert!(
+            second_wait >= Duration::from_millis(1900) && second_wait < Duration::from_millis(2900),
+            "{second_wait:?}"
+        );
+        assert_eq!(connections(), 3);
+
+        // The listener ends with its receiver.
+        drop(items);
+        feed.cut();
+        tokio::time::timeout(soon, listener)
+            .await
+            .expect("the listener ended")
+            .unwrap();
+    }
+
+    #[test]
+    fn the_copy_mark_is_read_from_the_raw_payload() {
+        let item = |payload: &str| match feed_item(payload) {
+            Some(FeedItem::Event { parsed, fanout }) => (parsed, fanout),
+            other => panic!("not an event: {other:?}"),
+        };
+        let (parsed, fanout) =
+            item(r#"{"type":"response","content":"x","thread_id":"t1","fanout":true}"#);
+        assert!(fanout);
+        assert_eq!(parsed.thread_id.as_deref(), Some("t1"));
+        assert!(matches!(parsed.event, Event::Response { .. }));
+        for unmarked in [
+            r#"{"type":"response","content":"x","thread_id":"t1"}"#,
+            r#"{"type":"response","content":"x","thread_id":"t1","fanout":false}"#,
+            r#"{"type":"response","content":"x","thread_id":"t1","fanout":null}"#,
+            r#"{"type":"response","content":"x","thread_id":"t1","fanout":0}"#,
+        ] {
+            assert!(!item(unmarked).1, "{unmarked}");
+        }
+        assert!(item(r#"{"type":"response","content":"x","fanout":1}"#).1);
+    }
+
+    #[test]
+    fn an_event_without_a_thread_has_none() {
+        let Some(FeedItem::Event { parsed, .. }) =
+            feed_item(r#"{"type":"cli_config","command_id":"c1","command_type":"statusbar_get"}"#)
+        else {
+            panic!("not an event");
+        };
+        assert_eq!(parsed.thread_id, None);
+        assert!(matches!(parsed.event, Event::Interactive { .. }));
+    }
+}

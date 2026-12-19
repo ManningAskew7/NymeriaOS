@@ -1,8 +1,8 @@
 # D54: server text is cleaned on its way into the state
 
 - **Area:** State
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`text.rs` `sanitize` and `Sanitizer`, `state/transcript.rs` `clean`); user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-core` `text.rs` (`sanitize`, `Sanitizer`), `state/transcript.rs` (`clean`); tests `nym-core/tests/reducer.rs` (`server_text_is_cleaned_on_its_way_into_the_transcript`, `an_escape_sequence_cut_across_two_chunks_cleans_as_if_whole`), `properties.rs` (`streamed_text_cleans_the_same_however_it_is_cut`).
 
 ## Python client
 

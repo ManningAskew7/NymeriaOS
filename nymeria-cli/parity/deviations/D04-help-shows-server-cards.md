@@ -2,6 +2,7 @@
 
 - **Area:** Commands
 - **Status:** planned
+- **State:** Not built; milestone 3. Today `/help` prints only the client's own short help into the transcript (`nym-cli` `chat/model.rs` `HELP`).
 
 ## Python client
 

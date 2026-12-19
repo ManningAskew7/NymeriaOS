@@ -1,8 +1,8 @@
 # D35: Up and Down move by screen rows
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **Status:** implemented
+- **State:** Milestone 2. `nym-core` `composer/` (`layout.rs`, `history.rs`), wired by `nym-cli` `chat/model.rs` (`composer_width`); tests `composer/tests.rs` (`up_and_down_move_through_wrapped_rows_before_history`, `the_goal_column_survives_a_short_row`, `up_walks_history_from_the_first_row_and_down_brings_the_draft_back`).
 
 ## Python client
 

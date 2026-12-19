@@ -1,8 +1,8 @@
 # D52: a retry notice without a retry budget
 
 - **Area:** State
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`state/copy.rs`).
+- **Status:** implemented
+- **State:** Milestone 2 (live turns). `nym-core` `state/copy.rs`; test there (`retry_line_never_prints_a_missing_budget`).
 
 ## Python client
 

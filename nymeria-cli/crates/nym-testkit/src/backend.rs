@@ -18,8 +18,43 @@
 //! Plain replies keep the connection open for the next request. An event
 //! stream is sent chunked, as the server sends it, so a clean end (the last
 //! chunk) and a dropped connection are different things on the wire.
+//!
+//! For a turn whose stream is lost and rejoined, a route can answer each
+//! request differently ([`MockBackend::respond_in_order`]), and the rejoin
+//! route can replay a turn from whatever `from_seq` the client asks for, as
+//! the server's turn buffer does ([`Reply::replay`]):
+//!
+//! ```no_run
+//! # use std::time::Duration;
+//! # use nym_testkit::backend::{EventScript, MockBackend, Reply};
+//! # let backend = MockBackend::start();
+//! # let turn = EventScript::new();
+//! backend.respond("POST", "/chat", Reply::events(turn.clone().drop_after(3)));
+//! backend.respond_in_order(
+//!     "GET",
+//!     "/threads/t/status",
+//!     vec![
+//!         Reply::json(500, r#"{"detail": "busy"}"#),
+//!         Reply::json(200, r#"{"processing": true, "turn": {"turn_id": "turn-1"}}"#),
+//!     ],
+//! );
+//! backend.respond("GET", "/threads/t/turn/stream", Reply::replay(turn));
+//! ```
+//!
+//! A stream that stays open while the test decides what it carries (the
+//! account feed, or a turn cut at a chosen moment) is a [`LiveStream`]:
+//!
+//! ```no_run
+//! # use nym_testkit::backend::{LiveStream, MockBackend, Reply};
+//! # let backend = MockBackend::start();
+//! let feed = LiveStream::new();
+//! backend.respond("GET", "/autonomous/stream", Reply::live(&feed));
+//! // ... once the client is connected:
+//! feed.send(r#"{"type": "thread_updated", "thread_id": "t", "title": "New"}"#);
+//! feed.cut(); // the connection drops; `feed.end()` would end it cleanly
+//! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -59,9 +94,23 @@ pub struct MockBackend {
 
 #[derive(Default)]
 struct Shared {
-    routes: Mutex<HashMap<(String, String), Reply>>,
+    routes: Mutex<HashMap<(String, String), Route>>,
     requests: Mutex<Vec<RecordedRequest>>,
     stopping: AtomicBool,
+}
+
+/// What one route answers: its replies in order, the last one for good.
+struct Route {
+    replies: Vec<Reply>,
+    answered: usize,
+}
+
+impl Route {
+    fn next(&mut self) -> Reply {
+        let reply = self.replies[self.answered.min(self.replies.len() - 1)].clone();
+        self.answered += 1;
+        reply
+    }
 }
 
 impl Shared {
@@ -111,6 +160,9 @@ pub struct Reply {
 enum Body {
     Bytes(Vec<u8>),
     Events(EventScript),
+    /// The script's payloads after the request's `from_seq`.
+    Replay(EventScript),
+    Live(LiveStream),
     /// Read the request, then close the connection without a byte of answer.
     HangUp,
 }
@@ -162,6 +214,29 @@ impl Reply {
     /// A 200 event stream played from a script.
     #[must_use]
     pub fn events(script: EventScript) -> Self {
+        Self::stream(Body::Events(script))
+    }
+
+    /// A 200 event stream that rejoins a turn as the server's turn buffer
+    /// does (`GET /threads/<id>/turn/stream`): of the script's payloads, only
+    /// those whose `seq` is above the request's `from_seq` query parameter
+    /// (0 when absent) are sent, and those without a `seq` (put the
+    /// `turn_attach` frame first, as the server does). Give it the whole
+    /// turn: each request gets the part it asked for. The script's ending
+    /// (`drop_after`, `hold_open`, ...) counts the payloads actually sent.
+    #[must_use]
+    pub fn replay(script: EventScript) -> Self {
+        Self::stream(Body::Replay(script))
+    }
+
+    /// A 200 event stream whose payloads and ending the test gives while it
+    /// is open ([`LiveStream`]).
+    #[must_use]
+    pub fn live(stream: &LiveStream) -> Self {
+        Self::stream(Body::Live(stream.clone()))
+    }
+
+    fn stream(body: Body) -> Self {
         Self {
             status: 200,
             headers: vec![
@@ -172,7 +247,7 @@ impl Reply {
                 ("cache-control".to_owned(), "no-cache".to_owned()),
                 ("x-accel-buffering".to_owned(), "no".to_owned()),
             ],
-            body: Body::Events(script),
+            body,
             delay: Duration::ZERO,
             chunks: None,
         }
@@ -341,6 +416,62 @@ impl EventScript {
         self.end = End::Hold;
         self
     }
+
+    /// The part a rejoin from `from_seq` gets: the payloads with a greater
+    /// `seq`, and those without one.
+    fn after(&self, from_seq: u64) -> Self {
+        let mut script = self.clone();
+        script.lines.retain(|(_, payload)| {
+            serde_json::from_str::<serde_json::Value>(payload)
+                .ok()
+                .and_then(|value| value.get("seq").and_then(serde_json::Value::as_u64))
+                .is_none_or(|seq| seq > from_seq)
+        });
+        script
+    }
+}
+
+/// An event stream the test writes while the client reads it. Every
+/// connection answered with [`Reply::live`] takes the payloads and endings
+/// given here, in order, as they come; given while no connection is open,
+/// they wait for the next one. It is one queue: with two connections open
+/// at once, each item goes to whichever takes it first, so after a client
+/// reconnects, wait for its new request ([`MockBackend::requests`]) before
+/// sending more.
+#[derive(Clone, Debug, Default)]
+pub struct LiveStream {
+    queue: Arc<Mutex<VecDeque<LiveItem>>>,
+}
+
+#[derive(Debug)]
+enum LiveItem {
+    Payload(String),
+    End,
+    Cut,
+}
+
+impl LiveStream {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sends one payload, as the frame `data: <payload>`.
+    pub fn send(&self, payload: impl Into<String>) {
+        lock(&self.queue).push_back(LiveItem::Payload(payload.into()));
+    }
+
+    /// Ends the stream cleanly with the last chunk; the connection can serve
+    /// another request.
+    pub fn end(&self) {
+        lock(&self.queue).push_back(LiveItem::End);
+    }
+
+    /// Closes the connection without the last chunk, as a network failure
+    /// does.
+    pub fn cut(&self) {
+        lock(&self.queue).push_back(LiveItem::Cut);
+    }
 }
 
 impl MockBackend {
@@ -392,7 +523,29 @@ impl MockBackend {
     /// (`/threads/*/claim`), for ids the client makes up. A path with no
     /// `*` that matches exactly is preferred.
     pub fn respond(&self, method: &str, path: &str, reply: Reply) {
-        lock(&self.shared.routes).insert((method.to_owned(), path.to_owned()), reply);
+        self.respond_in_order(method, path, vec![reply]);
+    }
+
+    /// Answers `method` on `path` with `replies` in order from now on: the
+    /// first request with the first reply, the second with the second, and
+    /// every request after the last with the last. Replaces what the route
+    /// answered before; `*` segments as in [`MockBackend::respond`].
+    ///
+    /// # Panics
+    ///
+    /// When `replies` is empty.
+    pub fn respond_in_order(&self, method: &str, path: &str, replies: Vec<Reply>) {
+        assert!(
+            !replies.is_empty(),
+            "a route answers with at least one reply"
+        );
+        lock(&self.shared.routes).insert(
+            (method.to_owned(), path.to_owned()),
+            Route {
+                replies,
+                answered: 0,
+            },
+        );
     }
 
     /// Every request received so far, in arrival order.
@@ -451,17 +604,26 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     let mut buffer = Vec::new();
     while let Some(request) = read_request(&mut stream, &mut buffer, shared) {
         let route = (request.method.clone(), request.path.clone());
+        let from_seq = request
+            .query
+            .as_deref()
+            .and_then(|query| query_value(query, "from_seq"))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
         lock(&shared.requests).push(request);
         let reply = {
-            let routes = lock(&shared.routes);
-            routes
-                .get(&route)
-                .or_else(|| {
-                    routes.iter().find_map(|((method, pattern), reply)| {
-                        (*method == route.0 && matches_pattern(pattern, &route.1)).then_some(reply)
+            let mut routes = lock(&shared.routes);
+            let key = if routes.contains_key(&route) {
+                Some(route)
+            } else {
+                routes
+                    .keys()
+                    .find(|(method, pattern)| {
+                        *method == route.0 && matches_pattern(pattern, &route.1)
                     })
-                })
-                .cloned()
+                    .cloned()
+            };
+            key.and_then(|key| routes.get_mut(&key).map(Route::next))
                 .unwrap_or_else(|| Reply::json(404, r#"{"detail":"Not Found"}"#))
         };
         let mut last_write = Instant::now();
@@ -493,6 +655,14 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
             }
             (Body::Events(script), _) => {
                 write_head(&mut stream, &reply, None).is_ok() && play(&mut stream, script, shared)
+            }
+            (Body::Replay(script), _) => {
+                write_head(&mut stream, &reply, None).is_ok()
+                    && play(&mut stream, &script.after(from_seq), shared)
+            }
+            (Body::Live(live), _) => {
+                write_head(&mut stream, &reply, None).is_ok()
+                    && play_live(&mut stream, live, shared)
             }
             (Body::HangUp, _) => {
                 let _ = stream.shutdown(Shutdown::Both);
@@ -646,6 +816,46 @@ fn play(stream: &mut TcpStream, script: &EventScript, shared: &Shared) -> bool {
             false
         }
     }
+}
+
+/// Plays a live stream after its head was written, taking what the test
+/// gives as it comes. True when the test ended it cleanly.
+fn play_live(stream: &mut TcpStream, live: &LiveStream, shared: &Shared) -> bool {
+    let mut last_write = Instant::now();
+    loop {
+        let item = lock(&live.queue).pop_front();
+        match item {
+            Some(LiveItem::Payload(payload)) => {
+                if write_chunk(stream, format!("data: {payload}\n\n").as_bytes()).is_err() {
+                    return false;
+                }
+            }
+            Some(LiveItem::End) => return write_chunk(stream, b"").is_ok(),
+            Some(LiveItem::Cut) => {
+                let _ = stream.shutdown(Shutdown::Both);
+                return false;
+            }
+            None => {
+                if !wait(
+                    stream,
+                    Some(Instant::now() + POLL),
+                    None,
+                    &mut last_write,
+                    shared,
+                ) {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// The raw value of the first `name=value` pair of a query.
+fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(key, value)| (key == name).then_some(value))
 }
 
 /// Waits until `until` (forever when `None`), writing keepalives as due.

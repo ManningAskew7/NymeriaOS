@@ -1,8 +1,8 @@
 # D55: malformed and out-of-range frames
 
 - **Area:** State
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`event.rs` `parse` and `text`, `state/mod.rs` `accumulate_usage`); user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-core` `event.rs` (`parse`, `text`), `state/mod.rs` (`accumulate_usage`); tests `event.rs` (`non_json_and_null_are_dropped_and_other_values_are_malformed`, `a_payload_too_deep_to_read_leaves_a_diagnostic`), `nym-core/tests/reducer.rs` (`a_payload_that_is_not_an_object_is_one_diagnostic`, `usage_saturates_instead_of_overflowing`). Diagnostics are kept in the session; `/details`, which shows them, comes with milestone 3.
 
 Frames no server sends today, where the Python client either fails or keeps a value the Rust client cannot hold.
 

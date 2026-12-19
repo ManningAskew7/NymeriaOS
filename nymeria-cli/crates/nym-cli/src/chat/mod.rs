@@ -1,0 +1,530 @@
+//! The interactive session: a composer under the transcript, in the
+//! terminal's own scrollback.
+//!
+//! Three parts. [`model`] is the session as a state machine with no I/O;
+//! [`screen`] turns it into rows; this module is the loop that joins them to
+//! the world: the terminal, the loader, the running turn, the account's
+//! feed, the stop request, the external editor, and time.
+//!
+//! The first frame is painted before anything touches the network, and
+//! what is typed before the backend answers is sent once it does. An idle
+//! session writes nothing and wakes for nothing but the feed's keepalives.
+//!
+//! Leaving, by key or by signal, erases the live rows, so nothing of the
+//! footer stays in scrollback, and prints how to come back to the thread as
+//! the last line. Leaving never stops a running turn: the server owns it.
+
+mod editor;
+mod escape;
+mod feed;
+mod history_file;
+mod loader;
+mod model;
+mod screen;
+
+use std::io::IsTerminal as _;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use nym_core::composer::History;
+use nym_core::text::sanitize;
+use nym_protocol::{Client, Delivery, StopOutcome};
+use nym_render::status::{cli_config_command, cli_config_save_failed};
+use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
+use nym_term::io::{Input, InputStream, Terminal};
+use nym_term::modes::Modes;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until};
+
+use self::history_file::HistoryFile;
+use self::loader::Update;
+use self::model::{Chat, Effect, FeedItem};
+use self::screen::Screen;
+use crate::app::{self, Settings};
+use crate::args::Args;
+use crate::config;
+use crate::look::Look;
+use crate::pump::{Paint, Pump};
+use crate::signals::Signals;
+use crate::turn_io::{self, TurnEnd, TurnHandle, TurnUpdate};
+use crate::{stdio, threads};
+
+/// The signals a terminal sends to everything in the foreground: while the
+/// editor has the terminal they are the editor's to act on.
+const INTERRUPT: u8 = 2;
+const QUIT_SIGNAL: u8 = 3;
+
+/// Runs the session until the user leaves.
+pub fn run(args: &Args, settings: Settings) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return ExitCode::from(app::fail(&format!("could not start: {error}"))),
+    };
+    let outcome = runtime.block_on(session(args, settings));
+    // Tasks still at work end with the runtime, before anything is printed
+    // below. Not waited for: a name lookup in flight runs on a blocking
+    // thread that nothing can interrupt, and leaving must not hang on it.
+    runtime.shutdown_background();
+    // By now the terminal is restored and the live rows erased, so this
+    // lands where the footer was.
+    match outcome {
+        Ok(left) => {
+            if left.turn_running {
+                let _ = stdio::out(
+                    "The turn is still running on the server; its reply will be in the thread.\n",
+                );
+            }
+            if left.unsent > 0 {
+                // They were typed and never left this client: say so, and
+                // where they still are.
+                let _ = stdio::out(&format!(
+                    "{} not sent. Up recalls {} in the next session.\n",
+                    if left.unsent == 1 {
+                        "1 queued message was".to_owned()
+                    } else {
+                        format!("{} queued messages were", left.unsent)
+                    },
+                    if left.unsent == 1 { "it" } else { "them" },
+                ));
+            }
+            // The thread that was on screen, or the one that was asked for
+            // and had not loaded yet, as it was typed.
+            if let Some(thread) = left.thread_id.as_ref().or(args.resume.as_ref()) {
+                let _ = stdio::out(&format!("Resume with: nym -r {}\n", shell_word(thread)));
+            }
+            match left.ending {
+                Ending::Quit => ExitCode::SUCCESS,
+                // The shell convention for a process ended by a signal.
+                Ending::Signal(number) => ExitCode::from(128 + number),
+            }
+        }
+        Err(reason) => ExitCode::from(app::fail(&reason)),
+    }
+}
+
+/// How the session was left.
+struct Left {
+    ending: Ending,
+    /// The thread on screen, when there was one.
+    thread_id: Option<String>,
+    /// A turn of this session had not ended.
+    turn_running: bool,
+    /// Messages typed and still waiting to be sent.
+    unsent: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Ending {
+    Quit,
+    Signal(u8),
+}
+
+/// What the loop's own helpers report back to it.
+enum Report {
+    Stopped(Result<StopOutcome, String>),
+}
+
+#[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
+async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
+    // Both ends, checked here: the input library falls back to the
+    // controlling terminal when standard input is not one, and the session
+    // would then draw into whatever file or pipe standard output is.
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Err(
+            "the interactive session needs a terminal on standard input and output; use -m to \
+             send one message"
+                .to_owned(),
+        );
+    }
+    // Handlers first: a signal that arrives once the terminal is in raw mode
+    // must find them installed, or the default action kills the process
+    // with the terminal still raw.
+    let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
+    let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
+    let terminal = Terminal::enter(Modes::all(), move |ok| {
+        let _ = written_sender.send(ok);
+    })
+    .map_err(|error| {
+        format!("the interactive session needs a terminal ({error}); use -m to send one message")
+    })?;
+    let size = nym_term::io::size();
+    let look = Look::detect(args);
+
+    // Local files, read before the first frame: both are small.
+    let history_file = HistoryFile::beside(settings.cli_config.as_deref());
+    let history = History::new(
+        history_file
+            .as_ref()
+            .map(HistoryFile::load)
+            .unwrap_or_default(),
+    );
+    let layout = settings
+        .cli_config
+        .as_deref()
+        .map(config::load_status_bar)
+        .unwrap_or_default();
+    let mut chat = Chat::new(
+        sanitize(&settings.connection.api_url.value).into_owned(),
+        history,
+        layout,
+        !args.no_animation,
+        threads::new_id,
+    );
+    let mut screen = Screen::new(Engine::new(look.info.clone(), size), look);
+    chat.composer_width = screen.composer_width();
+    let started = Instant::now();
+
+    // The first frame, before any request is made.
+    let mut inputs = Some(InputStream::new());
+    let mut first = screen.frame(&mut chat, Duration::ZERO);
+    let mut bytes = fresh_line(size.columns);
+    bytes.append(&mut first.bytes);
+    terminal.write(Frame {
+        bytes,
+        cursor_row: first.cursor_row,
+    });
+    let mut pump = Pump::after_first_frame(resize_policy());
+
+    let (update_sender, mut updates) = mpsc::unbounded_channel();
+    let loader = tokio::spawn(loader::load(
+        settings.connection.clone(),
+        settings.local.clone(),
+        args.clone(),
+        update_sender,
+    ));
+    let (report_sender, mut reports) = mpsc::unbounded_channel::<Report>();
+    let (feed_sender, mut feed_items) = mpsc::unbounded_channel::<FeedItem>();
+    let mut feed_task: Option<JoinHandle<()>> = None;
+    let mut client: Option<Client> = None;
+    let mut turn: Option<TurnHandle> = None;
+    // The draft the external editor is to be run on, once no frame is in
+    // flight.
+    let mut editing: Option<String> = None;
+    let mut loading = true;
+
+    let outcome = 'session: loop {
+        if editing.is_some() && pump.idle() {
+            let draft = editing.take().unwrap_or_default();
+            // Kept here, not in the blocking task: it is removed on every
+            // way out of this loop, also when a signal ends the session
+            // with the editor still open.
+            let file = match editor::TempFile::create(&draft) {
+                Ok(file) => file,
+                Err(reason) => {
+                    // No handoff: say why, in a frame of its own (no frame
+                    // is in flight here).
+                    let now = started.elapsed();
+                    chat.edited(Err(reason), now);
+                    terminal.write(screen.frame(&mut chat, now));
+                    pump.sent();
+                    continue;
+                }
+            };
+            // Nothing may read the terminal while the editor has it.
+            inputs = None;
+            terminal.suspend(screen.engine.erase_live());
+            let command = editor::configured(|name| std::env::var(name).ok());
+            let path = file.path().to_owned();
+            let mut work =
+                tokio::task::spawn_blocking(move || editor::run(&path, command.as_deref()));
+            let edited = loop {
+                tokio::select! {
+                    done = &mut work => break done.unwrap_or_else(|_| Err("the editor could not be run".to_owned())),
+                    // The terminal sent these to the editor too.
+                    number = signals.next() => if !matches!(number, INTERRUPT | QUIT_SIGNAL) {
+                        break 'session Ok(Ending::Signal(number));
+                    },
+                    // The feed is answered meanwhile: an agent's request to
+                    // this client has ten seconds, and what the feed says
+                    // for the transcript is shown when the editor closes.
+                    // Nothing here touches the terminal.
+                    Some(item) = feed_items.recv() => {
+                        for effect in chat.feed(item).unwrap_or_default() {
+                            if let Effect::CliConfig { command_id, command_type, args } = effect {
+                                cli_config(
+                                    &mut chat,
+                                    settings.cli_config.as_deref(),
+                                    client.as_ref(),
+                                    CliConfigRequest { command_id, command_type, args },
+                                    started.elapsed(),
+                                );
+                            }
+                        }
+                    },
+                }
+            };
+            if let Err(error) = terminal.resume() {
+                break Err(format!("could not take the terminal back: {error}"));
+            }
+            screen.engine.resume_after_handoff();
+            inputs = Some(InputStream::new());
+            let size = nym_term::io::size();
+            if size != screen.engine.size() {
+                screen.engine.resize(size, false);
+            }
+            let now = started.elapsed();
+            chat.composer_width = screen.composer_width();
+            chat.edited(edited.and_then(|()| file.read()), now);
+            drop(file);
+            // The editor may have left the cursor anywhere on its line.
+            let mut frame = screen.frame(&mut chat, now);
+            let mut bytes = fresh_line(size.columns);
+            bytes.append(&mut frame.bytes);
+            terminal.write(Frame {
+                bytes,
+                cursor_row: frame.cursor_row,
+            });
+            pump.sent();
+        }
+
+        let resize_due = pump.resize_due();
+        let deadline = chat.deadline(started.elapsed()).map(|at| started + at);
+        let mut effects = Vec::new();
+        tokio::select! {
+            number = signals.next() => break Ok(Ending::Signal(number)),
+            ok = written.recv() => {
+                if ok != Some(true) {
+                    break Err("the terminal went away".to_owned());
+                }
+                pump.written();
+            },
+            input = next_input(&mut inputs) => match input {
+                None => break Ok(Ending::Quit),
+                Some(Input::Resize(new)) => pump.resized(new),
+                Some(Input::Key(key)) => {
+                    effects = chat.key(key, started.elapsed());
+                    pump.changed();
+                }
+            },
+            update = updates.recv(), if loading => {
+                // A loader that waits says so again at every retry: only
+                // news is a reason to paint.
+                let changed = match update {
+                    // The loader ended: nothing more will come.
+                    None => {
+                        loading = false;
+                        false
+                    }
+                    Some(Update::Waiting(reason)) => chat.waiting(&reason),
+                    Some(Update::Stuck(reason)) => chat.stuck(&reason),
+                    Some(Update::Fatal(reason)) => break Err(reason),
+                    Some(Update::Ready(ready)) => {
+                        let (live, connected) = *ready;
+                        feed_task = Some(tokio::spawn(feed::listen(live.clone(), feed_sender.clone())));
+                        client = Some(live);
+                        effects = chat.connected(connected, started.elapsed());
+                        true
+                    }
+                };
+                if changed {
+                    pump.changed();
+                }
+            },
+            update = next_update(&mut turn) => {
+                let update = update.unwrap_or(TurnUpdate::Ended(TurnEnd {
+                    // The driver went away without a word: nothing is known.
+                    delivery: Delivery::Unanswered,
+                }));
+                if matches!(update, TurnUpdate::Ended(_)) {
+                    turn = None;
+                }
+                effects = chat.turn(update, started.elapsed());
+                pump.changed();
+            },
+            Some(report) = reports.recv() => match report {
+                Report::Stopped(answer) => {
+                    effects = chat.stopped(answer, started.elapsed());
+                    pump.changed();
+                }
+            },
+            Some(item) = feed_items.recv() => {
+                if let Some(changed) = chat.feed(item) {
+                    effects = changed;
+                    pump.changed();
+                }
+            },
+            () = sleep_until(resize_due.unwrap_or_else(Instant::now)), if resize_due.is_some() => {
+                pump.settle_resize(&mut screen.engine);
+                chat.composer_width = screen.composer_width();
+            },
+            () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                effects = chat.tick(started.elapsed());
+                pump.changed();
+            },
+        }
+
+        for effect in effects {
+            match effect {
+                Effect::Quit => break 'session Ok(Ending::Quit),
+                Effect::Replay => pump.redraw(),
+                Effect::Clear => {
+                    screen.clear(&mut chat);
+                    pump.redraw();
+                }
+                Effect::OpenEditor(draft) => editing = Some(draft),
+                Effect::Remember(line) => {
+                    if let Some(file) = &history_file {
+                        file.append(&line);
+                    }
+                }
+                Effect::Send(request) => {
+                    if let Some(client) = &client {
+                        turn = Some(turn_io::spawn(client.clone(), request));
+                    }
+                }
+                Effect::Stop { thread_id } => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let answer = client
+                                .stop(&thread_id)
+                                .await
+                                .map_err(|error| error.to_string());
+                            let _ = reports.send(Report::Stopped(answer));
+                        });
+                    }
+                }
+                Effect::CliConfig {
+                    command_id,
+                    command_type,
+                    args,
+                } => {
+                    cli_config(
+                        &mut chat,
+                        settings.cli_config.as_deref(),
+                        client.as_ref(),
+                        CliConfigRequest {
+                            command_id,
+                            command_type,
+                            args,
+                        },
+                        started.elapsed(),
+                    );
+                    pump.changed();
+                }
+            }
+        }
+
+        let now = started.elapsed();
+        match pump.next() {
+            Paint::Replay => terminal.write(screen.replay(&mut chat, now)),
+            Paint::Frame => terminal.write(screen.frame(&mut chat, now)),
+            Paint::Nothing => {}
+        }
+    };
+
+    loader.abort();
+    if let Some(task) = feed_task {
+        task.abort();
+    }
+    pump.leave(&mut screen.engine);
+    drop(inputs);
+    terminal.leave(screen.leave(&mut chat, started.elapsed()));
+    outcome.map(|ending| Left {
+        ending,
+        thread_id: chat.thread.as_ref().map(|thread| thread.id.clone()),
+        turn_running: chat.busy.is_some(),
+        unsent: chat.waiting_count(),
+    })
+}
+
+/// An agent's request to read or change this client's status bar.
+struct CliConfigRequest {
+    command_id: String,
+    command_type: String,
+    args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Decides the request, keeps a changed layout, and answers the backend.
+/// Touches no terminal: it also runs while the editor has it.
+fn cli_config(
+    chat: &mut Chat,
+    path: Option<&std::path::Path>,
+    client: Option<&Client>,
+    request: CliConfigRequest,
+    now: Duration,
+) {
+    // Against the layout as saved: another client of this account may have
+    // changed the file since launch.
+    let current = path.map_or_else(|| chat.layout.clone(), config::load_status_bar);
+    let (mut body, change) = cli_config_command(&request.command_type, &request.args, &current);
+    if let Some(change) = change {
+        // Saved first: a layout that could not be kept is not applied, and
+        // the agent is told so.
+        match path.map_or(Ok(()), |path| config::save_status_bar(path, &change.layout)) {
+            Ok(()) => chat.layout_changed(change, now),
+            Err(error) => body = cli_config_save_failed(&error),
+        }
+    }
+    if let Some(client) = client.cloned() {
+        // Best effort: another client of this account may have answered
+        // first.
+        let command_id = request.command_id;
+        tokio::spawn(async move {
+            let _ = client.cli_config_result(&command_id, &body).await;
+        });
+    }
+}
+
+/// The next input; never, while the terminal is handed to another program.
+async fn next_input(inputs: &mut Option<InputStream>) -> Option<Input> {
+    match inputs {
+        Some(inputs) => inputs.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The running turn's next update; never, when no turn runs.
+async fn next_update(turn: &mut Option<TurnHandle>) -> Option<TurnUpdate> {
+    match turn {
+        Some(turn) => turn.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What a change of window size does: `NYM_RESIZE` (`keep`, `replay`,
+/// `smart`), else smart.
+fn resize_policy() -> ResizePolicy {
+    match std::env::var("NYM_RESIZE").as_deref() {
+        Ok("keep") => ResizePolicy::Keep,
+        Ok("replay") => ResizePolicy::Replay,
+        _ => ResizePolicy::Smart,
+    }
+}
+
+/// A thread id as one shell word: as it is when it is plain, else in single
+/// quotes.
+fn shell_word(text: &str) -> String {
+    let text = sanitize(text);
+    let plain = !text.is_empty()
+        && !text.starts_with('-')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'));
+    if plain {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_resume_hint_is_one_shell_word() {
+        assert_eq!(shell_word("1a2b3c4d"), "1a2b3c4d");
+        assert_eq!(shell_word("telegram_64198:x/y"), "telegram_64198:x/y");
+        assert_eq!(shell_word("two words"), "'two words'");
+        assert_eq!(shell_word("it's"), "'it'\\''s'");
+        assert_eq!(shell_word("-rf"), "'-rf'");
+        assert_eq!(shell_word("a;rm -rf ~"), "'a;rm -rf ~'");
+        assert_eq!(shell_word("$(id)"), "'$(id)'");
+        assert_eq!(shell_word("x\u{1b}[31my"), "xy");
+    }
+}

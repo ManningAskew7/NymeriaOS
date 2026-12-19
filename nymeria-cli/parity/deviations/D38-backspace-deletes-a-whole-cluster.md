@@ -1,8 +1,8 @@
 # D38: Backspace deletes a whole cluster
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **Status:** implemented
+- **State:** Milestone 2. `nym-core` `composer/buffer.rs`; tests there (`backspace_and_delete_remove_one_whole_cluster`) and `composer/tests.rs` (`backspace_delete_and_ctrl_h_remove_whole_graphemes`).
 
 ## Python client
 

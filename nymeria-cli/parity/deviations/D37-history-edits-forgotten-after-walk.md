@@ -1,8 +1,8 @@
 # D37: edits to recalled entries end with the walk
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **Status:** implemented
+- **State:** Milestone 2. `nym-core` `composer/history.rs` (edits live in the `Walk` and end with it); tests there (`walking_restores_the_draft_and_keeps_edits_to_entries`) and `composer/tests.rs` (`ctrl_c_while_browsing_history_clears_and_ends_the_walk`, `finish_submit_ends_the_walk_that_recalled_the_submitted_entry`).
 
 ## Python client
 

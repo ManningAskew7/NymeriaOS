@@ -1,8 +1,8 @@
 # D44: the shell environment wins over an install env file
 
 - **Area:** Files
-- **Status:** planned
-- **State:** Built and tested in `nym-cli` (`config.rs`); user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-cli` `config.rs` (`EnvFiles`, `parse_dotenv`); tests there (`the_shell_beats_an_env_file`, `only_connection_keys_are_taken_from_env_files`, `a_later_env_file_wins_and_a_blank_never_replaces_a_value`, `flags_beat_everything`).
 
 ## Python client
 

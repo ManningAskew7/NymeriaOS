@@ -1,5 +1,6 @@
 //! The API client against the mock backend, one group per expected
-//! behavior of milestone 1 (P1 to P9 in the milestone plan).
+//! behavior of milestone 1 (P1 to P9 in the milestone plan), then the calls
+//! milestone 2 adds (rejoining a turn, the feed, `cli_config` answers).
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -11,7 +12,7 @@ use nym_protocol::{
     MIN_BACKEND_VERSION, Payload, StopStatus, StreamItem, TurnState, VersionWarning, client_id,
 };
 use nym_testkit::backend::{
-    EventScript, MockBackend, RecordedRequest, Reply, corpus_stream, corpus_streams_dir,
+    EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_stream, corpus_streams_dir,
 };
 use serde_json::Value;
 
@@ -1660,4 +1661,262 @@ fn each_process_has_its_own_client_id() {
     }
     assert_ne!(ids[0], ids[1]);
     assert!(!ids.iter().any(|id| id == client_id()), "{ids:?}");
+}
+
+// Milestone 2: rejoining a turn, the account feed, `cli_config` answers.
+
+#[tokio::test]
+async fn attach_asks_for_the_turn_after_the_cursor_and_streams_it() {
+    let backend = MockBackend::start();
+    let sent = [
+        r#"{"type": "turn_attach", "turn_id": "t 1", "state": "live", "last_seq": 9}"#,
+        r#"{"type": "response", "content": "rest", "seq": 8}"#,
+    ];
+    backend.respond(
+        "GET",
+        "/threads/a%2Fb/turn/stream",
+        Reply::events(script(&sent)),
+    );
+    let client = client(&backend);
+    let (items, end) = drain(&mut client.attach("a/b", Some("t 1"), 7).await.unwrap()).await;
+    assert!(end.is_ok(), "{end:?}");
+    assert_eq!(texts(&items), sent);
+    assert_eq!(payloads(&items)[1].seq, Some(8));
+
+    // Without a turn id, or with an empty one, the server picks the turn.
+    for turn_id in [None, Some("")] {
+        let (_, end) = drain(&mut client.attach("a/b", turn_id, 0).await.unwrap()).await;
+        assert!(end.is_ok(), "{end:?}");
+    }
+    let requests = backend.requests();
+    let asked: Vec<(&str, Option<&str>)> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.query.as_deref()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("GET", Some("from_seq=7&turn_id=t+1")),
+            ("GET", Some("from_seq=0")),
+            ("GET", Some("from_seq=0")),
+        ]
+    );
+    for request in &requests {
+        assert_eq!(request.header("accept"), Some("text/event-stream"));
+        assert_eq!(request.header("authorization"), Some("Bearer token-1"));
+        assert_eq!(request.header("x-nymeria-client-id"), Some(client_id()));
+        assert!(
+            request.body.is_empty(),
+            "a read: nothing sent, nothing claimed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_cannot_be_rejoined_is_told_apart_by_404_or_410() {
+    let backend = MockBackend::start();
+    let client = client(&backend);
+    for (status, code) in [(404, "turn_not_found"), (410, "turn_replay_gap")] {
+        backend.respond(
+            "GET",
+            "/threads/t/turn/stream",
+            Reply::json(
+                status,
+                format!(r#"{{"detail": {{"code": "{code}", "message": "Gone."}}}}"#),
+            ),
+        );
+        let Err(Error::Rejected(rejection)) = client.attach("t", Some("u"), 3).await else {
+            panic!("{status} is a rejection");
+        };
+        assert_eq!(
+            (rejection.status, rejection.code.as_deref()),
+            (status, Some(code))
+        );
+    }
+    // Any other failure is not one of them.
+    backend.respond("GET", "/threads/t/turn/stream", Reply::hang_up());
+    let hung_up = client.attach("t", Some("u"), 3).await.unwrap_err();
+    assert!(matches!(hung_up, Error::Transport { .. }), "{hung_up:?}");
+    backend.respond(
+        "GET",
+        "/threads/t/turn/stream",
+        Reply::json(200, r#"{"not": "a stream"}"#),
+    );
+    let not_a_stream = client.attach("t", Some("u"), 3).await.unwrap_err();
+    assert!(
+        matches!(not_a_stream, Error::Protocol(_)),
+        "{not_a_stream:?}"
+    );
+    for id in ["", ".", ".."] {
+        assert!(matches!(
+            client.attach(id, None, 0).await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert_eq!(backend.requests().len(), 4, "nothing sent for a bad id");
+}
+
+#[tokio::test]
+async fn the_feed_subscribes_as_this_process_and_names_the_act_as_user() {
+    let backend = MockBackend::start();
+    let live = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&live));
+    let mut feed = client(&backend).feed().await.unwrap();
+    live.send(r#"{"type": "thread_updated", "thread_id": "t", "title": "New"}"#);
+    let item = feed.next().await.unwrap();
+    assert_eq!(
+        item,
+        Some(StreamItem::Payload(Payload {
+            text: r#"{"type": "thread_updated", "thread_id": "t", "title": "New"}"#.into(),
+            seq: None,
+        }))
+    );
+    live.end();
+    assert!(matches!(feed.next().await, Ok(None)));
+
+    // Without an act-as user, the token says whose feed it is.
+    let own = Client::new(ClientConfig {
+        token: Some("token-1".to_owned()),
+        ..ClientConfig::new(backend.base_url())
+    })
+    .unwrap();
+    live.end();
+    let (_, end) = drain(&mut own.feed().await.unwrap()).await;
+    assert!(end.is_ok(), "{end:?}");
+
+    let requests = backend.requests();
+    let expected = [
+        format!("user_id=user-1&client_id={}", client_id()),
+        format!("client_id={}", client_id()),
+    ];
+    for (request, query) in requests.iter().zip(&expected) {
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            ("GET", "/autonomous/stream")
+        );
+        assert_eq!(request.query.as_deref(), Some(query.as_str()));
+        assert_eq!(request.header("accept"), Some("text/event-stream"));
+        assert_eq!(request.header("x-nymeria-client-id"), Some(client_id()));
+    }
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].header("x-nymeria-act-as"), Some("user-1"));
+    assert_eq!(requests[1].header("x-nymeria-act-as"), None);
+}
+
+#[tokio::test]
+async fn the_feed_has_no_length_bound_only_an_idle_one() {
+    let backend = MockBackend::start();
+    let live = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&live));
+    let client = bounded_client(&backend, |config| {
+        config.request_idle = MS(150);
+        config.request_deadline = MS(150);
+        config.stream_idle = MS(300);
+    });
+    let mut feed = client.feed().await.unwrap();
+    // Steady events for twice the plain deadline: the feed goes on.
+    for index in 0..6 {
+        live.send(format!(r#"{{"n": {index}}}"#));
+        assert!(matches!(
+            feed.next().await,
+            Ok(Some(StreamItem::Payload(_)))
+        ));
+        tokio::time::sleep(MS(50)).await;
+    }
+    // Then silence past the idle bound.
+    let started = Instant::now();
+    let silent = feed.next().await;
+    assert!(
+        matches!(silent, Err(Error::TimedOut { after, answer_began: true }) if after == MS(300)),
+        "{silent:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_feed_is_a_transport_failure() {
+    let backend = MockBackend::start();
+    let live = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&live));
+    let mut feed = client(&backend).feed().await.unwrap();
+    live.send(r#"{"a": 1}"#);
+    live.cut();
+    let (items, end) = drain(&mut feed).await;
+    assert_eq!(texts(&items), [r#"{"a": 1}"#]);
+    assert!(
+        matches!(
+            end,
+            Err(Error::Transport {
+                answer_began: true,
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+
+    backend.respond(
+        "GET",
+        "/autonomous/stream",
+        Reply::json(401, r#"{"detail": "Invalid API key"}"#),
+    );
+    let Err(Error::Rejected(rejection)) = client(&backend).feed().await else {
+        panic!("a 401 is a rejection");
+    };
+    assert!(rejection.is_auth());
+}
+
+#[tokio::test]
+async fn a_cli_config_answer_is_posted_as_given_to_the_commands_own_route() {
+    let backend = MockBackend::start();
+    backend.respond(
+        "POST",
+        "/cli-config/cmd%2F1%20x/result",
+        Reply::json(200, r#"{"received": true, "delivered": false}"#),
+    );
+    let answer = serde_json::json!({
+        "ok": false,
+        "status": "error",
+        "error": "script: refs cannot be pushed \u{e9}",
+    });
+    client(&backend)
+        .cli_config_result("cmd/1 x", &answer)
+        .await
+        .unwrap();
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].header("content-type"), Some("application/json"));
+    assert_eq!(requests[0].header("x-nymeria-act-as"), Some("user-1"));
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body, answer);
+
+    // The schema's refusal, and another user's command, are rejections.
+    for (status, detail) in [(422, "status: bad value"), (404, "Command not found")] {
+        backend.respond(
+            "POST",
+            "/cli-config/c/result",
+            Reply::json(status, format!(r#"{{"detail": "{detail}"}}"#)),
+        );
+        let Err(Error::Rejected(rejection)) =
+            client(&backend).cli_config_result("c", &answer).await
+        else {
+            panic!("{status} is a rejection");
+        };
+        assert_eq!(
+            (rejection.status, rejection.message.as_str()),
+            (status, detail)
+        );
+    }
+    for id in ["", ".", ".."] {
+        let refused = client(&backend).cli_config_result(id, &answer).await;
+        assert!(
+            matches!(&refused, Err(Error::Invalid(reason)) if reason.contains("command id")),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(backend.requests().len(), 3, "nothing sent for a bad id");
 }

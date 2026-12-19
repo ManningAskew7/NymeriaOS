@@ -2,14 +2,17 @@
 //! `nym list` (L1) and the one-shot `nym -m` in both formats (M1, M2), with
 //! their exit statuses, what goes to which stream, and what the backend is
 //! asked. Expected behaviors: plan-m1 L1, M1, M2, EB7, and D18 (a thread is
-//! claimed on its first send).
+//! claimed on its first send); since milestone 2 the one-shot rejoins a
+//! lost stream (EB28, EB29, D67).
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{EventScript, MockBackend, RecordedRequest, Reply, corpus_streams_dir};
+use nym_testkit::backend::{
+    EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_streams_dir,
+};
 use serde_json::{Value, json};
 
 const NYM: &str = env!("CARGO_BIN_EXE_nym");
@@ -691,12 +694,102 @@ fn a_refused_message_is_an_error_in_both_formats() {
     assert_eq!(json.status, 1);
 }
 
+// ---------------------------------------------- a lost stream (milestone 2)
+
+const STATUS: &str = "/threads/1a2b3c4d/status";
+const ATTACH: &str = "/threads/1a2b3c4d/turn/stream";
+
+/// A whole turn of the resumed thread, `turn_started` to `done`.
+fn whole_turn() -> Vec<String> {
+    vec![
+        payload(&json!({"type": "turn_started", "turn_id": "t1", "seq": 1})),
+        payload(&json!({"type": "response", "content": "Hi there.", "seq": 2})),
+        payload(&json!({"type": "response", "content": " More text.", "seq": 3})),
+        payload(&json!({"type": "response", "content": " The end.", "seq": 4})),
+        done_payload(5),
+    ]
+}
+
+fn script_of(payloads: &[String]) -> EventScript {
+    payloads.iter().fold(EventScript::new(), |script, payload| {
+        script.payload(Duration::ZERO, payload.clone())
+    })
+}
+
+/// The status of a thread whose turn `t1` is still running.
+fn turn_running() -> Reply {
+    Reply::json(
+        200,
+        json!({"thread_id": "1a2b3c4d", "processing": true, "turn": {"turn_id": "t1", "state": "live"}})
+            .to_string(),
+    )
+}
+
+/// EB28 for the one-shot: the reply comes out as if nothing happened.
 #[test]
-fn a_stream_cut_mid_turn_is_reported_as_lost() {
+fn a_stream_cut_mid_turn_is_rejoined_and_the_reply_printed_once() {
+    for format in ["plain", "json"] {
+        let arguments = ["-c", "-m", "hi", "--format", format];
+        let whole = backend();
+        one_thread(&whole);
+        whole.respond("POST", "/chat", Reply::events(script_of(&whole_turn())));
+        let reference = run(&format!("whole-{format}"), &whole, &arguments);
+        assert_eq!(reference.status, 0, "{}", reference.stderr);
+
+        let backend = backend();
+        one_thread(&backend);
+        // Two payloads, then the connection drops inside the third.
+        backend.respond(
+            "POST",
+            "/chat",
+            Reply::events(script_of(&whole_turn()).cut_after(2, 9)),
+        );
+        backend.respond("GET", STATUS, turn_running());
+        let mut buffer = vec![payload(&json!({"type": "turn_attach", "turn_id": "t1"}))];
+        buffer.extend(whole_turn());
+        backend.respond("GET", ATTACH, Reply::replay(script_of(&buffer)));
+        let cut = run(&format!("rejoined-{format}"), &backend, &arguments);
+
+        assert_eq!(
+            (cut.status, cut.stdout.as_str(), cut.stderr.as_str()),
+            (0, reference.stdout.as_str(), reference.stderr.as_str()),
+            "{format}"
+        );
+        assert!(
+            reference.stdout.contains("The end."),
+            "{}",
+            reference.stdout
+        );
+        let attaches = sent(&backend, "GET", ATTACH);
+        assert_eq!(attaches.len(), 1, "{format}");
+        assert_eq!(attaches[0].query.as_deref(), Some("from_seq=2&turn_id=t1"));
+        assert_eq!(sent(&backend, "POST", "/chat").len(), 1, "sent once");
+    }
+}
+
+/// EB29: a backend restarted mid-turn has no turn to rejoin.
+#[test]
+fn a_turn_lost_to_a_restarted_backend_is_reported_after_one_status_check() {
     let backend = backend();
     one_thread(&backend);
-    backend.respond("POST", "/chat", Reply::events(reply_script().drop_after(2)));
-    let run = run("cut", &backend, &["-c", "-m", "hi", "--format", "json"]);
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(script_of(&whole_turn()).drop_after(2)),
+    );
+    backend.respond(
+        "GET",
+        STATUS,
+        Reply::json(
+            200,
+            r#"{"thread_id": "1a2b3c4d", "processing": false, "turn": null}"#,
+        ),
+    );
+    let run = run(
+        "restarted",
+        &backend,
+        &["-c", "-m", "hi", "--format", "json"],
+    );
     let lines: Vec<Value> = run
         .stdout
         .lines()
@@ -708,8 +801,85 @@ fn a_stream_cut_mid_turn_is_reported_as_lost() {
         json!({"type": "response", "content": "Hi there."})
     );
     assert_eq!(lines[1]["code"], "turn_lost");
+    assert!(
+        lines[1]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("saved to the thread history")),
+        "{}",
+        lines[1]
+    );
     assert_eq!(lines[2]["status"], "error");
-    assert_eq!(run.status, 1);
+    assert_eq!((run.status, run.stderr.as_str()), (1, ""));
+    assert_eq!(sent(&backend, "GET", STATUS).len(), 1);
+    assert!(sent(&backend, "GET", ATTACH).is_empty());
+    assert!(run.took < Duration::from_secs(5), "{:?}", run.took);
+}
+
+/// Deviation D67: a stream lost before the turn was named is not rejoined.
+#[test]
+fn a_stream_lost_before_the_turn_was_named_says_where_the_reply_will_be() {
+    let backend = backend();
+    one_thread(&backend);
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(EventScript::new().drop_after(0)),
+    );
+    backend.respond("GET", STATUS, turn_running());
+    let run = run("unconfirmed", &backend, &["-c", "-m", "hi"]);
+    assert_eq!((run.status, run.stdout.as_str()), (1, ""));
+    assert!(
+        run.stderr.starts_with(
+            "Error: The connection dropped before the backend named the turn it started for this message, \
+             so the reply cannot be followed here. The backend took the message: check the thread's history"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(sent(&backend, "GET", STATUS).is_empty(), "nothing adopted");
+}
+
+#[test]
+fn an_interrupted_turn_whose_stream_ends_unfinished_is_reported_interrupted_not_lost() {
+    let backend = backend();
+    one_thread(&backend);
+    let stream = LiveStream::new();
+    for payload in &whole_turn()[..2] {
+        stream.send(payload.clone());
+    }
+    backend.respond("POST", "/chat", Reply::live(&stream));
+    backend.respond(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        Reply::json(200, r#"{"status": "stopping"}"#),
+    );
+    // Were the turn rejoined, it would read as lost.
+    backend.respond("GET", STATUS, turn_running());
+    let running = start_open_turn("interrupt-cut", &backend, "json");
+    running.signal("INT");
+    wait_for_request(&backend, "POST", "/stop");
+    stream.cut();
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    let lines: Vec<Value> = run
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{}", run.stdout);
+    assert_eq!(lines[0]["content"], "Hi there.");
+    assert_eq!(
+        lines[1],
+        json!({"type": "error", "content": "Interrupted.", "code": "cancelled"})
+    );
+    assert_eq!(lines[2]["status"], "cancelled");
+    assert_eq!(run.stderr, "");
+    assert!(
+        run.took < Duration::from_secs(5),
+        "no stop wait: {:?}",
+        run.took
+    );
 }
 
 #[test]
@@ -957,7 +1127,13 @@ fn a_second_ctrl_c_while_the_message_waits_for_its_stream_leaves_at_once() {
         second.elapsed()
     );
     assert_eq!(run.stdout, "");
-    assert_eq!(run.stderr, "Error: Interrupted.\n");
+    // The stop was never answered, so the message may still run: said as
+    // when the stream had begun (one path since milestone 2).
+    assert_eq!(
+        run.stderr,
+        "Warning: the backend did not confirm the stop in time; the turn may still be running.\n\
+         Error: Interrupted.\n"
+    );
 }
 
 #[test]
@@ -998,6 +1174,84 @@ fn a_stream_that_reports_the_stop_needs_no_word_from_the_stop_request() {
         "no warning about a stop that happened"
     );
     assert!(run.took < Duration::from_secs(4), "{:?}", run.took);
+}
+
+#[test]
+fn a_stop_that_came_before_the_turn_began_is_asked_again_once_the_turn_shows() {
+    let backend = backend();
+    one_thread(&backend);
+    // The server takes a while to start the turn (its admission queue), and
+    // the turn ends by its own account once it has been stopped.
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(
+            reply_script()
+                .payload(
+                    Duration::from_millis(1500),
+                    json!({"type": "error", "content": "Stopped.", "code": "cancelled", "seq": 3, "turn_id": "t1", "thread_id": "1a2b3c4d"}).to_string(),
+                )
+                .payload(
+                    Duration::ZERO,
+                    json!({"type": "done", "status": "cancelled", "seq": 4, "turn_id": "t1", "thread_id": "1a2b3c4d"}).to_string(),
+                )
+                .delay_scale(1.0),
+        )
+        .delay(Duration::from_millis(1500)),
+    );
+    // The first stop finds nothing running yet.
+    backend.respond_in_order(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        vec![
+            Reply::json(200, r#"{"status": "idle"}"#),
+            Reply::json(200, r#"{"status": "stopping"}"#),
+        ],
+    );
+    let running = start("stop-early", &backend, &["-c", "-m", "hi"], None);
+    wait_for_request(&backend, "POST", "/chat");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(
+        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        2,
+        "the turn that began after the first stop is stopped too"
+    );
+    assert_eq!(run.stdout, "Hi there.\n");
+    assert_eq!(run.stderr, "Error: Stopped.\n");
+}
+
+#[test]
+fn a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn() {
+    let backend = backend();
+    one_thread(&backend);
+    // The message was sent; its turn does not show within the wait.
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(reply_script().payload(Duration::ZERO, done_payload(3)))
+            .delay(Duration::from_secs(30)),
+    );
+    backend.respond(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        Reply::json(200, r#"{"status": "idle"}"#),
+    );
+    let running = start("stop-nothing", &backend, &["-c", "-m", "hi"], None);
+    wait_for_request(&backend, "POST", "/chat");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr,
+        "Warning: the backend did not confirm the stop in time; the turn may still be running.\n\
+         Error: Interrupted.\n"
+    );
+    assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 1);
 }
 
 // ---- a backend on this machine, no token: the install signs the client in ----

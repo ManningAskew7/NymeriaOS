@@ -1,8 +1,8 @@
 # D56: settled entries never change
 
 - **Area:** State
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`state/mod.rs`: `Session::settled_len`, the `TranscriptChange` that `apply` returns); user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 2 (live turns print through it). `nym-core` `state/mod.rs` (`Session::settled_len`, the `TranscriptChange` that `apply` returns); tests `nym-core/tests/settled.rs` (`output_after_a_finished_turn_opens_a_new_reply_below_its_summary`, `a_tool_reload_after_the_turn_is_a_notice_of_its_own`, `a_reply_left_behind_a_rewind_stays_settled`), `properties.rs` (`settled_entries_never_change_and_every_change_is_reported`).
 
 ## Python client
 

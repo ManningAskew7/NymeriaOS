@@ -1,8 +1,8 @@
 # D43: a table header must start with a pipe
 
 - **Area:** Rendering
-- **Status:** planned
-- **State:** Built and tested in `nym-render`; not user-facing until milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-render` `markdown/`; tests `nym-render/tests/behaviors.rs` (`eb17_a_header_without_a_leading_pipe_is_paragraph_text_in_any_chunking`), `regressions.rs` (`a_first_line_that_gains_a_pipe_late_never_becomes_a_table`).
 
 ## Python client
 

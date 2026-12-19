@@ -2,7 +2,7 @@
 
 - **Area:** State
 - **Status:** planned
-- **State:** Built and tested in `nym-core` (`state/mod.rs`).
+- **State:** Built and tested in `nym-core` `state/mod.rs` (`accumulate_usage`; tests `nym-core/tests/reducer.rs` `a_done_without_figures_adds_no_usage`, `usage_accumulates_from_done_only`). Nothing shows session usage yet: it reaches the user through the `script:` status segments of milestone 5.
 
 ## Python client
 

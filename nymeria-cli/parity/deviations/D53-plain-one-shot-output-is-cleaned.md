@@ -1,8 +1,8 @@
 # D53: plain one-shot output is cleaned
 
 - **Area:** One-shot
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`oneshot.rs`, `OneShotPlain`); user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-core` `oneshot.rs` (`OneShotPlain`); tests `nym-core/tests/oneshot.rs` (`plain_output_is_cleaned_where_json_output_is_raw`), `properties.rs` (`plain_one_shot_output_is_clean_and_ends_its_line`).
 
 ## Python client
 

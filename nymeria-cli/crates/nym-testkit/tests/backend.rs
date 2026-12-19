@@ -2,12 +2,15 @@
 //! scaled delays, records every request, can drop the connection after N
 //! lines, and answers any route with a scripted status and body. Checked
 //! with a raw HTTP/1.1 client, so what is asserted is the bytes on the wire.
+//! Milestone 2 adds replies in order, the turn replay, and live streams.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{EventScript, MockBackend, Reply, corpus_stream, corpus_streams_dir};
+use nym_testkit::backend::{
+    EventScript, LiveStream, MockBackend, Reply, corpus_stream, corpus_streams_dir,
+};
 
 struct Connection {
     reader: BufReader<TcpStream>,
@@ -535,4 +538,203 @@ fn a_hang_up_reads_and_records_the_request_then_answers_nothing() {
     let requests = backend.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].body, b"{\"message\": \"hi\"}");
+}
+
+#[test]
+fn replies_in_order_answer_one_request_each_and_the_last_one_stays() {
+    let backend = MockBackend::start();
+    backend.respond_in_order(
+        "GET",
+        "/threads/*/status",
+        vec![
+            Reply::json(500, "first"),
+            Reply::json(200, "second"),
+            Reply::json(200, "third"),
+        ],
+    );
+    let mut connection = Connection::open(&backend);
+    let mut answers = Vec::new();
+    for id in ["a", "b", "a", "c", "a"] {
+        connection.send("GET", &format!("/threads/{id}/status"), &[], b"");
+        let response = connection.response();
+        answers.push((response.status, String::from_utf8(response.body).unwrap()));
+    }
+    let expected = [
+        (500, "first"),
+        (200, "second"),
+        (200, "third"),
+        (200, "third"),
+        (200, "third"),
+    ];
+    assert_eq!(
+        answers,
+        expected.map(|(status, body)| (status, body.to_owned()))
+    );
+
+    // `respond` starts the route over with one reply.
+    backend.respond("GET", "/threads/*/status", Reply::json(200, "only"));
+    connection.send("GET", "/threads/a/status", &[], b"");
+    assert_eq!(connection.response().body, b"only");
+}
+
+#[test]
+#[should_panic(expected = "at least one reply")]
+fn a_route_without_replies_is_refused() {
+    MockBackend::start().respond_in_order("GET", "/x", Vec::new());
+}
+
+/// A turn as the server's buffer holds it.
+fn buffered_turn() -> EventScript {
+    EventScript::new()
+        .payload(Duration::ZERO, r#"{"type":"turn_attach","last_seq":3}"#)
+        .payload(Duration::ZERO, r#"{"seq":1,"type":"turn_started"}"#)
+        .payload(Duration::ZERO, r#"{"seq":2,"type":"response"}"#)
+        .payload(Duration::ZERO, r#"{"type":"no seq"}"#)
+        .payload(Duration::ZERO, r#"{"seq":3,"type":"done"}"#)
+}
+
+fn attach(connection: &mut Connection, query: &str) -> Response {
+    connection.send("GET", &format!("/threads/t/turn/stream{query}"), &[], b"");
+    connection.response()
+}
+
+#[test]
+fn a_replay_sends_what_comes_after_the_requests_from_seq() {
+    let backend = MockBackend::start();
+    backend.respond(
+        "GET",
+        "/threads/t/turn/stream",
+        Reply::replay(buffered_turn()),
+    );
+    let mut connection = Connection::open(&backend);
+    let frames = |response: Response| {
+        assert!(response.complete);
+        assert_eq!(
+            response.header("content-type"),
+            Some("text/event-stream; charset=utf-8")
+        );
+        String::from_utf8(response.body).unwrap()
+    };
+    let attach_frame = "data: {\"type\":\"turn_attach\",\"last_seq\":3}\n\n";
+    let no_seq = "data: {\"type\":\"no seq\"}\n\n";
+    let done = "data: {\"seq\":3,\"type\":\"done\"}\n\n";
+    assert_eq!(
+        frames(attach(&mut connection, "?from_seq=2&turn_id=u")),
+        format!("{attach_frame}{no_seq}{done}")
+    );
+    assert_eq!(
+        frames(attach(&mut connection, "?turn_id=u&from_seq=3")),
+        format!("{attach_frame}{no_seq}")
+    );
+    let whole = frames(attach(&mut connection, ""));
+    assert_eq!(whole.matches("data: ").count(), 5, "no from_seq: from 0");
+}
+
+#[test]
+fn a_replays_ending_counts_the_payloads_it_sends() {
+    let backend = MockBackend::start();
+    backend.respond(
+        "GET",
+        "/threads/t/turn/stream",
+        Reply::replay(buffered_turn().drop_after(2)),
+    );
+    let mut connection = Connection::open(&backend);
+    let response = attach(&mut connection, "?from_seq=1");
+    assert!(!response.complete, "dropped");
+    assert_eq!(
+        String::from_utf8(response.body).unwrap(),
+        "data: {\"type\":\"turn_attach\",\"last_seq\":3}\n\ndata: {\"seq\":2,\"type\":\"response\"}\n\n"
+    );
+}
+
+/// Reads whatever arrives on a raw connection for `window`.
+fn read_for(connection: &mut Connection, window: Duration) -> (String, bool) {
+    connection
+        .reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    let deadline = Instant::now() + window;
+    let mut received = Vec::new();
+    let mut buffer = [0; 4096];
+    let mut closed = false;
+    while Instant::now() < deadline {
+        match connection.reader.read(&mut buffer) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(read) => received.extend_from_slice(&buffer[..read]),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    (String::from_utf8(received).unwrap(), closed)
+}
+
+#[test]
+fn a_live_stream_carries_what_the_test_sends_while_it_is_open() {
+    let backend = MockBackend::start();
+    let live = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&live));
+    live.send(r#"{"n":1}"#);
+
+    let mut connection = Connection::open(&backend);
+    connection.send("GET", "/autonomous/stream?client_id=x", &[], b"");
+    assert_eq!(connection.line().as_deref(), Some("HTTP/1.1 200 "));
+    let (early, closed) = read_for(&mut connection, Duration::from_millis(200));
+    assert!(!closed);
+    assert!(
+        early.contains("data: {\"n\":1}\n\n"),
+        "sent before the client came: {early:?}"
+    );
+
+    live.send(r#"{"n":2}"#);
+    let (later, closed) = read_for(&mut connection, Duration::from_millis(200));
+    assert!(!closed);
+    assert!(later.contains("data: {\"n\":2}\n\n"), "{later:?}");
+    assert!(!later.contains("0\r\n\r\n"), "still open: {later:?}");
+
+    // A clean end: the last chunk, and the connection serves on.
+    live.end();
+    let (ended, _) = read_for(&mut connection, Duration::from_millis(200));
+    assert!(
+        ended.ends_with("0\r\n\r\n") && !ended.contains("data:"),
+        "only the last chunk: {ended:?}"
+    );
+    backend.respond("GET", "/health", Reply::json(200, "{}"));
+    connection.send("GET", "/health", &[], b"");
+    assert_eq!(connection.response().status, 200);
+}
+
+#[test]
+fn a_cut_live_stream_drops_the_connection_and_the_next_one_reads_on() {
+    let backend = MockBackend::start();
+    let live = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&live));
+    let mut first = Connection::open(&backend);
+    first.send("GET", "/autonomous/stream", &[], b"");
+    assert_eq!(first.line().as_deref(), Some("HTTP/1.1 200 "));
+    live.send(r#"{"n":1}"#);
+    live.cut();
+    live.send(r#"{"n":2}"#);
+    let (received, closed) = read_for(&mut first, Duration::from_secs(1));
+    assert!(closed, "dropped");
+    assert!(
+        received.contains("{\"n\":1}") && !received.contains("{\"n\":2}"),
+        "{received:?}"
+    );
+    assert!(
+        !received.contains("0\r\n\r\n"),
+        "no last chunk: {received:?}"
+    );
+
+    let mut second = Connection::open(&backend);
+    second.send("GET", "/autonomous/stream", &[], b"");
+    assert_eq!(second.line().as_deref(), Some("HTTP/1.1 200 "));
+    let (received, _) = read_for(&mut second, Duration::from_millis(300));
+    assert!(
+        received.contains("{\"n\":2}"),
+        "what the cut left waits for the next: {received:?}"
+    );
 }

@@ -1,8 +1,8 @@
 # D50: a resumed history reads as it streamed
 
 - **Area:** State
-- **Status:** planned
-- **State:** Built and tested in `nym-core` (`history.rs`); user-facing with milestone 1 (`nym -r`).
+- **Status:** implemented
+- **State:** Milestone 1 (`nym -r`, `nym -c`). `nym-core` `history.rs` (`session_from_history`), used by `nym-cli` `chat/loader.rs`; tests `nym-core/tests/history.rs` (`a_queued_system_input_loads_as_the_marker_it_streamed_as`, `a_stored_tool_failure_keeps_the_status_the_server_recorded`, `a_loaded_history_is_settled_whole`).
 
 ## Python client
 

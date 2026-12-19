@@ -2,7 +2,8 @@
 //!
 //! What is written is decided in `nym_core::oneshot` (the Python client's
 //! two formats); this module does the I/O around it: connect, pick the
-//! thread, stream the turn, and end with the right status.
+//! thread, run the turn through the driver the chat session uses
+//! (`turn_io`), and end with the right status.
 //!
 //! - exit 0: the turn finished;
 //! - exit 1: an error was reported (before the turn or by it);
@@ -11,22 +12,23 @@
 //! - exit 128 plus the signal number for the other ending signals, which
 //!   leave the turn running: its result is saved to the thread.
 //!
-//! Not built yet (milestone 2): rejoining a turn whose stream was lost. Such
-//! a turn is reported as lost, and its result is in the thread's history.
+//! A stream lost mid-turn is rejoined where it stopped, silently; only a
+//! turn that cannot be rejoined is reported lost, with a pointer to the
+//! thread's history.
 
 use std::io;
 use std::time::Duration;
 
 use nym_core::event::{Event, JsonMap, Parsed};
 use nym_core::oneshot::{self, OneShotJson, OneShotPlain};
-use nym_core::turn::{Ending, StreamEnd, TurnStream};
-use nym_protocol::{Client, Error, EventStream, StreamItem};
+use nym_protocol::{Client, Error, StopOutcome, StopStatus};
 use tokio::time::{Instant, sleep_until};
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings, Target};
 use crate::args::{Args, Format};
 use crate::connect::connect;
 use crate::signals::Signals;
+use crate::turn_io::{self, TurnRequest, TurnUpdate};
 use crate::{stdio, threads};
 
 /// The interrupt signal's number: the only one that stops the turn.
@@ -41,7 +43,9 @@ pub async fn run(settings: &Settings, args: &Args, message: &str) -> u8 {
         Err(error) => return app::fail(&format!("could not start: {error}")),
     };
 
-    // Until the message is sent, a signal just ends the run.
+    // Until the message is sent, a signal just ends the run. The claim of a
+    // new thread belongs here, not to the turn: a signal must not let the
+    // message go out after it.
     let setup = async {
         let live = connect(&settings.connection, settings.local.as_ref())
             .await
@@ -88,6 +92,34 @@ fn closed(error: &io::Error) -> u8 {
     }
 }
 
+/// How the wait for the turn ended.
+enum Exit {
+    /// The driver ended: the turn's own events said how it went.
+    Ended,
+    /// The stream ended without the turn's end after the stop was asked
+    /// for: the turn was stopped, not lost, so it is not rejoined.
+    StoppedUnseen,
+    /// A signal or the stop's time limit ended the wait first.
+    Left,
+    /// The driver went away without ending the turn (a defect in this
+    /// client): nothing is known, and the output must not read as a
+    /// finished reply.
+    Died,
+}
+
+/// An interrupt's stop request.
+struct Stopping {
+    /// The request in flight, until its answer is read.
+    request: Option<tokio::task::JoinHandle<Result<StopOutcome, Error>>>,
+    /// When to stop waiting for the turn to end by itself.
+    give_up: Instant,
+    /// The answer, once read. `None` in it: the request failed to run.
+    answer: Option<Option<Result<StopOutcome, Error>>>,
+    /// The backend answered that nothing was running, before this turn had
+    /// shown an event: the stop came too early to stop anything.
+    early: bool,
+}
+
 /// Sends the message and writes the turn. `Ok(Some(status))` when a signal
 /// decided the exit status; `Err` when standard output failed.
 async fn turn(
@@ -97,99 +129,103 @@ async fn turn(
     signals: &mut Signals,
     output: &mut Output,
 ) -> io::Result<Option<u8>> {
-    let mut protocol = TurnStream::new(thread_id);
-    let mut stream = match app::unless_signalled(signals, client.chat(thread_id, message)).await {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => {
-            output.event(&error_event(
-                thread_id,
-                &error.to_string(),
-                request_error_code(&error),
-            ))?;
-            return Ok(None);
-        }
-        Err(number) => {
-            // The request may have reached the server before the signal, so
-            // the output must say how this run ended either way.
-            if number == INTERRUPT {
-                let stop = async { client.stop(thread_id).await.map(drop) };
-                tokio::select! {
-                    biased;
-                    // A second signal: leave at once.
-                    _ = signals.next() => {}
-                    outcome = tokio::time::timeout(STOP_WAIT, stop) => report_stop(outcome.ok()),
-                }
-                output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?;
-            } else {
-                output.event(&error_event(thread_id, LEFT_RUNNING, "client_terminated"))?;
-            }
-            return Ok(Some(128 + number));
-        }
-    };
-
+    // Dropped on return, which stops the reading and leaves the turn to
+    // the server.
+    let mut turn = turn_io::spawn(
+        client.clone(),
+        TurnRequest {
+            thread_id: thread_id.to_owned(),
+            message: message.to_owned(),
+            claim_first: false,
+        },
+    );
     // Set by the first interrupt: the stop request and when to stop waiting
-    // for the stream to end by itself.
-    let mut stopping: Option<(tokio::task::JoinHandle<Result<(), Error>>, Instant)> = None;
+    // for the turn to end by itself.
+    let mut stopping: Option<Stopping> = None;
     let mut signalled = None;
-    let end = loop {
-        let give_up = stopping.as_ref().map(|(_, at)| *at);
+    // The turn has shown an event: from then on a stop has a turn to stop.
+    let mut shown = false;
+    let exit = loop {
+        let give_up = stopping.as_ref().map(|stopping| stopping.give_up);
         tokio::select! {
             biased;
             number = signals.next() => {
+                signalled = Some(number);
                 if number != INTERRUPT || stopping.is_some() {
                     // Another ending signal, or a second Ctrl+C: leave now.
-                    signalled = Some(number);
-                    break None;
+                    break Exit::Left;
                 }
-                signalled = Some(number);
-                let client = client.clone();
-                let id = thread_id.to_owned();
-                let stop = tokio::spawn(async move { client.stop(&id).await.map(drop) });
-                stopping = Some((stop, Instant::now() + STOP_WAIT));
+                stopping = Some(Stopping {
+                    request: Some(stop_request(client, thread_id)),
+                    give_up: Instant::now() + STOP_WAIT,
+                    answer: None,
+                    early: false,
+                });
             }
-            () = sleep_until(give_up.unwrap_or_else(Instant::now)), if give_up.is_some() => break None,
-            item = next(&mut stream) => match item {
-                Next::Payload(text) => {
-                    if let Some(parsed) = protocol.accept(&text) {
-                        output.event(&parsed)?;
-                    }
+            () = sleep_until(give_up.unwrap_or_else(Instant::now)), if give_up.is_some() => {
+                break Exit::Left;
+            }
+            answer = stop_answer(&mut stopping) => {
+                if let Some(stopping) = &mut stopping {
+                    stopping.request = None;
+                    // "Nothing is running" before the turn showed anything:
+                    // the message was sent, so its turn is still to come.
+                    stopping.early = !shown
+                        && matches!(&answer, Some(Ok(outcome)) if outcome.status == StopStatus::Idle);
+                    stopping.answer = Some(answer);
                 }
-                Next::Oversized => stdio::err_line(
+            }
+            update = turn.next() => match update {
+                Some(TurnUpdate::Event(parsed)) => {
+                    shown = true;
+                    if let Some(stopping) = &mut stopping
+                        && stopping.early
+                    {
+                        // The turn the first stop was too early for: ask
+                        // again, once, and give it the same time to end.
+                        stopping.early = false;
+                        stopping.answer = None;
+                        stopping.request = Some(stop_request(client, thread_id));
+                        stopping.give_up = Instant::now() + STOP_WAIT;
+                    }
+                    output.event(&parsed)?;
+                }
+                Some(TurnUpdate::Oversized) => stdio::err_line(
                     "Warning: the backend sent a message too large to read; it was skipped.",
                 ),
-                Next::End(end, cause) => break Some((end, cause)),
+                Some(TurnUpdate::Rejoining { .. }) if stopping.is_some() => {
+                    break Exit::StoppedUnseen;
+                }
+                Some(TurnUpdate::Claimed | TurnUpdate::Rejoining { .. } | TurnUpdate::Rejoined) => {}
+                Some(TurnUpdate::Ended(_)) => break Exit::Ended,
+                None => break Exit::Died,
             },
         }
     };
 
-    if let Some((stop, _)) = stopping {
-        if stop.is_finished() {
-            report_stop(stop.await.ok());
-        } else if end.is_none() {
+    if let Some(stopping) = stopping {
+        match stopping.answer {
+            // A stop that found nothing to stop, and no turn showed up in
+            // time to ask again: the turn was not stopped.
+            Some(_) if stopping.early => report_stop(None),
+            Some(answer) => report_stop(answer.map(|answer| answer.map(drop))),
             // Neither the stream nor the stop request said how it went.
-            report_stop(None);
+            None if matches!(exit, Exit::Left) => report_stop(None),
+            // The stream itself ended; the answer to the stop request adds
+            // nothing.
+            None => {}
         }
-        // Otherwise the stream itself reported the end of the turn; the
-        // answer to the stop request adds nothing.
     }
-    match end {
-        Some((end, cause)) => match protocol.finish(end) {
-            Ending::Finished => {}
-            Ending::LocalDone(done) => output.event(&done)?,
-            Ending::Recover { .. } if signalled == Some(INTERRUPT) => {
-                output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?;
-            }
-            Ending::Recover { .. } => {
-                output.event(&protocol.turn_lost(client.base_url(), &cause))?;
-            }
-        },
-        // Left before the stream ended.
-        None if signalled == Some(INTERRUPT) => {
+    match exit {
+        Exit::Ended => {}
+        Exit::Died => output.event(&error_event(thread_id, DIED, "client_error"))?,
+        Exit::StoppedUnseen => output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?,
+        Exit::Left if signalled == Some(INTERRUPT) => {
             output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?;
         }
         // Another signal: the turn was not stopped, and the output must not
         // read as a finished reply.
-        None => output.event(&error_event(thread_id, LEFT_RUNNING, "client_terminated"))?,
+        Exit::Left => output.event(&error_event(thread_id, LEFT_RUNNING, "client_terminated"))?,
     }
     Ok(signalled.map(|number| 128 + number))
 }
@@ -199,6 +235,33 @@ const INTERRUPTED: &str = "Interrupted.";
 /// What a run ended by another signal reports.
 const LEFT_RUNNING: &str = "Ended by a signal before the reply finished. The turn may still be running; its \
                             result is saved to the thread.";
+
+/// What a run reports when the part of this client that follows the turn
+/// went away without a word.
+const DIED: &str = "The client stopped following this turn because of an internal error. The turn may still \
+                    be running; its result is saved to the thread.";
+
+/// Asks the backend to stop whatever holds the thread.
+fn stop_request(
+    client: &Client,
+    thread_id: &str,
+) -> tokio::task::JoinHandle<Result<StopOutcome, Error>> {
+    let client = client.clone();
+    let id = thread_id.to_owned();
+    tokio::spawn(async move { client.stop(&id).await })
+}
+
+/// The answer to the stop request in flight; never, when there is none.
+/// `None` when the request's task failed.
+async fn stop_answer(stopping: &mut Option<Stopping>) -> Option<Result<StopOutcome, Error>> {
+    match stopping
+        .as_mut()
+        .and_then(|stopping| stopping.request.as_mut())
+    {
+        Some(request) => request.await.ok(),
+        None => std::future::pending().await,
+    }
+}
 
 /// Says so when the backend could not be asked to stop the turn.
 fn report_stop(outcome: Option<Result<(), Error>>) {
@@ -210,37 +273,6 @@ fn report_stop(outcome: Option<Result<(), Error>>) {
         None => stdio::err_line(
             "Warning: the backend did not confirm the stop in time; the turn may still be running.",
         ),
-    }
-}
-
-/// One step of the stream, with the two ways it ends folded together.
-enum Next {
-    Payload(Box<str>),
-    Oversized,
-    /// How the body ended, and why in words (for the "lost" report).
-    End(StreamEnd, String),
-}
-
-async fn next(stream: &mut EventStream) -> Next {
-    match stream.next().await {
-        Ok(Some(StreamItem::Payload(payload))) => Next::Payload(payload.text),
-        Ok(Some(StreamItem::Oversized)) => Next::Oversized,
-        Ok(None) => Next::End(
-            StreamEnd::Clean,
-            "the stream ended without a result".to_owned(),
-        ),
-        Err(error) => Next::End(StreamEnd::Dropped, error.to_string()),
-    }
-}
-
-/// The error codes the Python client gives a request that failed before its
-/// stream began.
-fn request_error_code(error: &Error) -> &'static str {
-    match error {
-        Error::Rejected(rejection) if matches!(rejection.status, 401 | 403 | 404) => {
-            "api_auth_error"
-        }
-        _ => "api_transport_error",
     }
 }
 

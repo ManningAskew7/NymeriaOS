@@ -1,8 +1,8 @@
 # D32: raw HTML shown as text
 
 - **Area:** Rendering
-- **Status:** planned
-- **State:** Built and tested in `nym-render`; not user-facing until milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-render` `markdown/`; snapshots `snapshots__mixed_*` (an HTML block and `<br>`), tests `nym-render/tests/regressions.rs` (`inline_html_holding_a_gt_can_still_close`, `inline_html_closing_on_a_possible_table_header_is_held`).
 
 ## Python client
 

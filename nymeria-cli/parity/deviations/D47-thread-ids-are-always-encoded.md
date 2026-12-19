@@ -1,8 +1,8 @@
 # D47: thread ids are always encoded in paths
 
 - **Area:** Transport
-- **Status:** planned
-- **State:** Built and tested in `nym-protocol`; user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-protocol` `client.rs`; tests `nym-protocol/tests/client.rs` (`a_hostile_thread_id_reaches_the_server_as_one_segment_that_decodes_to_itself`, `dot_segment_and_empty_thread_ids_are_refused_before_anything_is_sent`).
 
 ## Python client
 

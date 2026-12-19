@@ -1,13 +1,14 @@
 //! The Nymeria terminal client.
 //!
-//! Milestone 1: `nym list`, the one-shot `nym -m`, and the read-only view
-//! of a thread. `nym demo` is still the scripted engine session of
-//! milestone 0.
+//! Milestone 2: the interactive chat session, `nym list` and the one-shot
+//! `nym -m`. `nym demo` is still the scripted engine session of milestone
+//! 0.
 
 use std::process::ExitCode;
 
 mod app;
 mod args;
+mod chat;
 mod config;
 mod connect;
 mod demo;
@@ -19,7 +20,7 @@ mod pump;
 mod signals;
 mod stdio;
 mod threads;
-mod viewer;
+mod turn_io;
 
 fn main() -> ExitCode {
     let arguments = match args::Args::from_command_line() {

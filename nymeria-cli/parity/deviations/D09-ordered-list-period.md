@@ -1,7 +1,8 @@
 # D09: ordered list period
 
 - **Area:** Rendering
-- **Status:** planned
+- **Status:** implemented
+- **State:** Milestone 1. `nym-render` `markdown/`; snapshots `snapshots__lists_*`.
 
 ## Python client
 

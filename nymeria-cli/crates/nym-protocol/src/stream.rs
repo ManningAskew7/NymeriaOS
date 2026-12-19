@@ -1,9 +1,9 @@
 //! A live event stream: an SSE response read payload by payload, with an
 //! idle bound.
 //!
-//! Every stream the backend serves (`POST /chat`, and the re-attach stream
-//! `GET /threads/{id}/turn/stream`) has the same grammar, so one type reads
-//! them all. Payloads come out as their exact text plus `seq`: parsing them
+//! Every stream the backend serves (`POST /chat`, the re-attach stream
+//! `GET /threads/{id}/turn/stream`, the account feed `GET
+//! /autonomous/stream`) has the same grammar, so one type reads them all. Payloads come out as their exact text plus `seq`: parsing them
 //! into events belongs to the state core.
 
 use std::collections::VecDeque;

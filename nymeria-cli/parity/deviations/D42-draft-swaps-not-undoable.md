@@ -2,7 +2,7 @@
 
 - **Area:** Input
 - **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **State:** Built and tested in `nym-core` `composer/` (`Composer::load`; tests `composer/tests.rs` `load_swaps_the_draft_with_nothing_to_undo_and_ends_every_mode`, `a_secret_step_leaves_nothing_to_undo_once_the_next_draft_loads`). The chat session swaps no draft yet; the swaps are form steps, which arrive with milestone 3.
 
 ## Python client
 
@@ -10,7 +10,7 @@ Replacing the buffer programmatically (a form step, a recalled queued prompt) ke
 
 ## Rust client
 
-When the client swaps the draft, the undo history starts fresh; undo never crosses into the text that was there before the swap.
+When the client swaps the draft, the undo history starts fresh; undo never crosses into the text that was there before the swap. Messages handed back to the composer (by a stop, a failed turn, or Down on the composer's last row) are not a swap: they are added after the draft, joined by `---` lines, as one undoable edit. The external editor's result likewise replaces the draft as one undoable edit.
 
 ## Why
 

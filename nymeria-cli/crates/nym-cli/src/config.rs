@@ -1,5 +1,6 @@
 //! Where the client connects and as whom: flags, the environment, the
-//! install's env files, and the saved profile in `cli.json`.
+//! install's env files, and the saved profile in `cli.json`; and the status
+//! bar layout saved in the same file.
 //!
 //! Everything here is a pure function of an [`Ambient`] (environment
 //! variables and the home directory) and of files read from paths that the
@@ -16,6 +17,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nym_render::StatusBarLayout;
 use serde_json::{Map, Value};
 
 /// Token variables, in the order they are tried.
@@ -461,6 +463,67 @@ fn save_active_profile_at(
     write_private(path, text.as_bytes()).map_err(|error| SaveError::Io(path.to_path_buf(), error))
 }
 
+const STATUS_BAR_KEY: &str = "status_bar";
+
+/// The status bar layout in `cli.json`, read as the Python client's
+/// `load_statusbar_layout` reads it: the `status_bar` section of any JSON
+/// object, whatever its `version`. A missing or unreadable file, or one that
+/// is not a JSON object, is the default layout; malformed refs are dropped
+/// ([`StatusBarLayout::from_section`]). The file is never modified.
+pub fn load_status_bar(path: &Path) -> StatusBarLayout {
+    match read_object(path) {
+        Ok(Some(document)) => document
+            .get(STATUS_BAR_KEY)
+            .map_or_else(StatusBarLayout::default, StatusBarLayout::from_section),
+        Ok(None) | Err(_) => StatusBarLayout::default(),
+    }
+}
+
+/// Saves `layout` as the `status_bar` section (the default layout removes
+/// it), in the Python client's shape so both clients share it.
+///
+/// The file is read again first and every other key is kept. A file without
+/// a `version` (the Python client's theme and status bar savers write none)
+/// is version 1 from then on, so a login can be saved into it later. A file
+/// of another version, or one that is not a JSON object, is left alone. The
+/// write is atomic and owner-only, as for a login.
+pub fn save_status_bar(path: &Path, layout: &StatusBarLayout) -> Result<(), SaveError> {
+    let mut document = read_object(path)?.unwrap_or_default();
+    match document.get("version") {
+        None => {
+            document.insert("version".into(), Value::from(CONFIG_VERSION));
+        }
+        Some(version) if version.as_u64() == Some(CONFIG_VERSION) => {}
+        Some(_) => return Err(SaveError::UnknownFormat(path.to_path_buf())),
+    }
+    match layout.to_section() {
+        Some(section) => {
+            document.insert(STATUS_BAR_KEY.into(), section);
+        }
+        None => {
+            document.remove(STATUS_BAR_KEY);
+        }
+    }
+    let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
+        .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
+    text.push('\n');
+    write_private(path, text.as_bytes()).map_err(|error| SaveError::Io(path.to_path_buf(), error))
+}
+
+/// The file as a JSON object of any version: `Ok(None)` when it does not
+/// exist, an error when it is unreadable or not a JSON object.
+fn read_object(path: &Path) -> Result<Option<Map<String, Value>>, SaveError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(SaveError::Io(path.to_path_buf(), error)),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(document)) => Ok(Some(document)),
+        _ => Err(SaveError::UnknownFormat(path.to_path_buf())),
+    }
+}
+
 /// The value with every object's keys in sorted order, which is how the
 /// Python client writes the file. Stated here, not left to the JSON
 /// library: its map keeps insertion order when another crate turns that
@@ -487,7 +550,7 @@ fn sorted(value: Value) -> Value {
 /// owner-only, so the token is never readable by others, not even briefly.
 /// A directory this call creates is owner-only too; an existing one keeps
 /// its permissions.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1219,6 +1282,210 @@ mod tests {
             );
             assert!(!error.to_string().contains("nym_new"));
         }
+    }
+
+    // K3: the status bar section, shared with the Python client's
+    // `statusbar_config.py`.
+
+    /// A `cli.json` as the Python client leaves it after `/theme`, a login
+    /// and `/statusbar` (sorted keys, two-space indent), with a hand edit in
+    /// the layout: a name in capitals, an unknown name and a number.
+    const PYTHON_STATUS_BAR: &str = r##"{
+  "active_profile": "default",
+  "profiles": {
+    "default": {
+      "api_key": "nym_old",
+      "api_url": "http://localhost:8010",
+      "user_id": "default"
+    }
+  },
+  "status_bar": {
+    "top": ["activity", "MODEL", "context", "no_such_segment", 7, "text:  build 42"],
+    "turn": [],
+    "under_prompt": ["cwd", "script:~/bin/line.sh", "brand"]
+  },
+  "theme": {"accent": "#88c0d0"},
+  "version": 1
+}
+"##;
+
+    fn layout_of(top: Option<&[&str]>, under: &[&str], turn: Option<&[&str]>) -> StatusBarLayout {
+        let refs = |names: &[&str]| -> Vec<nym_render::status::SegmentRef> {
+            names
+                .iter()
+                .map(|name| nym_render::status::SegmentRef::parse(name).unwrap())
+                .collect()
+        };
+        StatusBarLayout {
+            top: top.map(refs),
+            under: refs(under),
+            turn: turn.map(refs),
+        }
+    }
+
+    #[test]
+    fn status_bar_reads_what_the_python_client_wrote() {
+        let dir = TempDir::new("bar-load");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
+        assert_eq!(
+            load_status_bar(&path),
+            layout_of(
+                Some(&["activity", "model", "context", "text:  build 42"]),
+                &["cwd", "script:~/bin/line.sh", "brand"],
+                Some(&[]),
+            ),
+            "names normalized, unknown items dropped, an empty turn list kept as hidden"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            PYTHON_STATUS_BAR,
+            "a load never writes"
+        );
+    }
+
+    #[test]
+    fn status_bar_round_trips_in_the_python_shape() {
+        let dir = TempDir::new("bar-trip");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
+        save_status_bar(&path, &load_status_bar(&path)).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            written["status_bar"],
+            serde_json::json!({
+                "top": ["activity", "model", "context", "text:  build 42"],
+                "turn": [],
+                "under_prompt": ["cwd", "script:~/bin/line.sh", "brand"],
+            }),
+            "what the Python client's save_statusbar_layout writes for this layout"
+        );
+        assert_eq!(written["version"], 1);
+        assert_eq!(written["theme"]["accent"], "#88c0d0");
+        assert_eq!(written["profiles"]["default"]["api_key"], "nym_old");
+        assert_eq!(
+            CliConfig::load(&path).active().unwrap().api_url,
+            "http://localhost:8010",
+            "the login is untouched"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        let at = |needle: &str| text.find(needle).unwrap();
+        assert!(at("\"status_bar\"") < at("\"theme\""), "sorted keys");
+        assert!(at("\"top\"") < at("\"turn\"") && at("\"turn\"") < at("\"under_prompt\""));
+        assert_eq!(
+            load_status_bar(&path),
+            layout_of(
+                Some(&["activity", "model", "context", "text:  build 42"]),
+                &["cwd", "script:~/bin/line.sh", "brand"],
+                Some(&[]),
+            )
+        );
+    }
+
+    #[test]
+    fn the_default_layout_removes_the_section_and_defaults_are_left_out() {
+        let dir = TempDir::new("bar-default");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
+        save_status_bar(&path, &layout_of(None, &[], Some(&["tps"]))).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            written["status_bar"],
+            serde_json::json!({"turn": ["tps"]}),
+            "a default top and a hidden under bar are not written"
+        );
+
+        save_status_bar(&path, &StatusBarLayout::default()).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(written.get("status_bar").is_none());
+        assert_eq!(written["theme"]["accent"], "#88c0d0");
+        assert_eq!(load_status_bar(&path), StatusBarLayout::default());
+    }
+
+    #[test]
+    fn status_bar_saves_into_a_file_without_a_version_or_no_file() {
+        let dir = TempDir::new("bar-versionless");
+        let path = dir.path().join("cli.json");
+        // What the Python client's /theme leaves before any login.
+        std::fs::write(&path, "{\n  \"theme\": {\"accent\": \"#88c0d0\"}\n}\n").unwrap();
+        let layout = layout_of(Some(&["model"]), &[], None);
+        save_status_bar(&path, &layout).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["theme"]["accent"], "#88c0d0");
+        assert_eq!(written["version"], 1, "a login can be saved into it now");
+        assert_eq!(load_status_bar(&path), layout);
+        save_active_profile(&path, &new_profile()).unwrap();
+        assert_eq!(load_status_bar(&path), layout, "a login keeps the layout");
+
+        let fresh = dir.path().join("new").join("cli.json");
+        save_status_bar(&fresh, &layout).unwrap();
+        assert_eq!(load_status_bar(&fresh), layout);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn status_bar_save_refuses_a_file_it_does_not_understand() {
+        let dir = TempDir::new("bar-refuse");
+        let path = dir.path().join("cli.json");
+        let layout = layout_of(Some(&["model"]), &[], None);
+        for text in [
+            "not json",
+            "[]",
+            r#"{"version": 2, "profiles": {"x": 1}}"#,
+            r#"{"version": "1"}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let error = save_status_bar(&path, &layout).unwrap_err();
+            assert!(matches!(error, SaveError::UnknownFormat(_)), "{text}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                text,
+                "left unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn status_bar_load_reads_any_object_and_recovers_to_the_default() {
+        let dir = TempDir::new("bar-recover");
+        let path = dir.path().join("cli.json");
+        let cases = [
+            // The Python client reads the section whatever the version says.
+            (
+                r#"{"version": 2, "status_bar": {"top": ["tps"]}}"#,
+                layout_of(Some(&["tps"]), &[], None),
+            ),
+            // Every ref of a pinned bar dropped: the default, not a blank bar.
+            (
+                r#"{"status_bar": {"top": ["nope", 3], "turn": ["gone"]}}"#,
+                StatusBarLayout::default(),
+            ),
+            (
+                r#"{"status_bar": {"top": "model", "under_prompt": "cwd", "turn": null}}"#,
+                StatusBarLayout::default(),
+            ),
+            (r#"{"status_bar": ["model"]}"#, StatusBarLayout::default()),
+            ("not json", StatusBarLayout::default()),
+            ("[1]", StatusBarLayout::default()),
+        ];
+        for (text, expected) in cases {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(load_status_bar(&path), expected, "{text}");
+        }
+        assert_eq!(
+            load_status_bar(&dir.path().join("missing.json")),
+            StatusBarLayout::default()
+        );
     }
 
     #[test]

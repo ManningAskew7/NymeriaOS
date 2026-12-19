@@ -281,6 +281,16 @@ impl Session {
         self.change
     }
 
+    /// Something the client itself has to say in the transcript (an approval
+    /// is waiting, a message stayed queued): a system notice at the end.
+    /// Like any entry after an open reply, it is final once that reply is.
+    pub fn note(&mut self, text: &str) -> TranscriptChange {
+        self.change = TranscriptChange::default();
+        self.push_notice(NoticeKind::System, text, JsonMap::new());
+        self.settle();
+        self.change
+    }
+
     /// A loaded history is final as a whole: what arrives later belongs to
     /// a new reply.
     pub(crate) fn settle_all(&mut self) {

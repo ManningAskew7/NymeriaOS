@@ -1,8 +1,8 @@
 # D48: the backend version is checked
 
 - **Area:** Transport
-- **Status:** planned
-- **State:** Built and tested in `nym-protocol`; user-facing with milestone 1.
+- **Status:** implemented
+- **State:** Milestone 1. `nym-protocol` `version.rs`, `client.rs`; tests `nym-protocol/tests/client.rs` (`health_returns_the_version_and_an_older_backend_gives_one_warning`, `a_success_that_is_not_an_event_stream_is_a_protocol_error`), `nym-cli/tests/session_pty.rs` (`an_old_backend_is_shown_with_one_warning_above_the_thread`).
 
 ## Python client
 

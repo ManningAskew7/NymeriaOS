@@ -1,8 +1,8 @@
 # D33: Ctrl+D exits only on an empty line
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Built and tested in `nym-core::composer`; not user-facing until milestone 2.
+- **Status:** implemented
+- **State:** Milestone 2. `nym-core` `composer/`, wired by `nym-cli` `chat/model.rs`; tests `composer/tests.rs` (`ctrl_d_exits_only_on_an_empty_buffer`), `chat/model/tests.rs` (`leaving_words_and_keys`). Ctrl+D on an empty composer leaves even while a turn runs (D16).
 
 ## Python client
 
