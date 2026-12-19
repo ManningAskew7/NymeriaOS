@@ -29,6 +29,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional, Sequ
 import httpx
 
 from nymeria.core.thread_classification import NATIVE_PLATFORM_PREFIXES as _NATIVE_SWITCH_THREAD_PREFIXES
+from nymeria.core.thread_classification import own_private_chat_thread
 
 from . import attachment_helpers
 from .api_client import NymeriaAPIClient
@@ -440,8 +441,17 @@ def _normalize_thread_label(value: Any) -> str:
     return " ".join(str(value or "").casefold().split())
 
 
-def _is_switchable_thread(thread: dict) -> bool:
+def _is_switchable_thread(thread: dict, own_thread_id: Optional[str] = None) -> bool:
+    """Platform threads are out, except the asking private chat's own one.
+
+    So are the "recovered" rows an admin's list carries (orphans nobody owns):
+    the API refuses them as a target.
+    """
     thread_id = str(thread.get("thread_id") or "")
+    if thread.get("recovered"):
+        return False
+    if own_thread_id is not None and thread_id == own_thread_id:
+        return True
     return bool(thread_id) and not thread_id.startswith(_NATIVE_SWITCH_THREAD_PREFIXES)
 
 
@@ -454,10 +464,16 @@ def _thread_sort_key(thread: dict) -> tuple:
     )
 
 
-def _sorted_switchable_threads(threads: List[dict]) -> List[dict]:
+def _sorted_switchable_threads(
+    threads: List[dict], own_thread_id: Optional[str] = None
+) -> List[dict]:
+    """Newest first, the chat's own thread ahead of all (the picker is cut)."""
     return sorted(
-        [thread for thread in threads if _is_switchable_thread(thread)],
-        key=_thread_sort_key,
+        [thread for thread in threads if _is_switchable_thread(thread, own_thread_id)],
+        key=lambda thread: (
+            own_thread_id is not None and thread.get("thread_id") == own_thread_id,
+            _thread_sort_key(thread),
+        ),
         reverse=True,
     )
 
@@ -466,6 +482,7 @@ def _find_thread_match(
     threads: List[dict],
     query: str,
     cached_threads: Optional[List[dict]] = None,
+    own_thread_id: Optional[str] = None,
 ) -> tuple[Optional[dict], List[dict], str]:
     """Find a switch target by number, title, or thread id.
 
@@ -477,13 +494,13 @@ def _find_thread_match(
 
     if needle.isdigit():
         index = int(needle) - 1
-        choices = cached_threads or _sorted_switchable_threads(threads)
+        choices = cached_threads or _sorted_switchable_threads(threads, own_thread_id)
         if 0 <= index < len(choices):
             return choices[index], [], "number"
         if cached_threads is not None:
             return None, [], "number_out_of_range"
 
-    candidates = _sorted_switchable_threads(threads)
+    candidates = _sorted_switchable_threads(threads, own_thread_id)
     exact_id = [t for t in candidates if str(t.get("thread_id") or "") == needle]
     if exact_id:
         return exact_id[0], [], "exact_id"
@@ -498,9 +515,12 @@ def _find_thread_match(
     if len(exact_title) > 1:
         return None, exact_title, "ambiguous"
 
+    # The chat's own thread answers to its whole id only: any start of the word
+    # "telegram" is a prefix of it, and would beat a title that contains it.
     id_prefix = [
         t for t in candidates
         if str(t.get("thread_id") or "").startswith(needle)
+        and t.get("thread_id") != own_thread_id
     ]
     if len(id_prefix) == 1:
         return id_prefix[0], [], "id_prefix"
@@ -666,11 +686,33 @@ class NymeriaTelegramBot:
 
         If the chat has been bound via the desktop wizard or the ``/bind``
         command, returns the bound thread. Otherwise falls back to the
-        legacy ``telegram_<chat_id>`` default — so chats with no explicit
-        binding keep working exactly as before.
+        native ``telegram_<chat_id>`` id: the thread an unbound group runs,
+        and the one commands act on in an unbound private chat, whose plain
+        messages run nothing (``_is_unbound_private_chat``).
         """
         bound = self._bindings.get(int(chat_id))
         return bound if bound is not None else make_thread_id(chat_id)
+
+    def _own_thread_id(self, chat_id: int) -> Optional[str]:
+        """The ``telegram_<chat_id>`` thread /switch may give this chat back.
+
+        Private chats of the shared bot only: a group runs its own thread
+        whenever it is unbound, and a user-owned bot does not serve these.
+        """
+        if not self.is_shared_bot:
+            return None
+        return own_private_chat_thread("telegram", str(chat_id))
+
+    def _current_thread_id(self, chat_id: int) -> str:
+        """The thread /switch and /threads call this chat's current one.
+
+        "" for a private chat with no known binding: it runs none, or the
+        bindings have not loaded yet, and /switch must not answer "already
+        using" to either.
+        """
+        if is_private_chat_id(chat_id) and int(chat_id) not in self._bindings:
+            return ""
+        return self.resolve_thread_id_for_chat(chat_id)
 
     def resolve_chat_id_for_thread(self, thread_id: str) -> Optional[int]:
         """Reverse lookup: bound chat_id for an outbound thread, or None.
@@ -1739,6 +1781,7 @@ class NymeriaTelegramBot:
         threads: List[dict],
         current_thread_id: str,
         *,
+        own_thread_id: Optional[str] = None,
         heading: str = "Switchable Threads",
         hint: str = "Use /switch 2 or /switch thread title.",
     ) -> str:
@@ -1746,7 +1789,9 @@ class NymeriaTelegramBot:
         for index, thread in enumerate(threads[:THREAD_PICKER_LIMIT], start=1):
             thread_id = str(thread.get("thread_id") or "")
             title = _thread_title(thread)
-            marker = " <i>(current)</i>" if thread_id == current_thread_id else ""
+            marker = " <i>(this chat's own thread)</i>" if thread_id == own_thread_id else ""
+            if thread_id == current_thread_id:
+                marker += " <i>(current)</i>"
             lines.append(
                 f"{index}. {escape_html(title[:80])}{marker}\n"
                 f"   <code>{escape_html(thread_id)}</code>"
@@ -2351,9 +2396,16 @@ class NymeriaTelegramBot:
                 await self._handle_bind_payload(update, payload[len("bind_"):])
                 return
 
+        chat = update.effective_chat
+        unbound = chat is not None and self._is_unbound_private_chat(chat.id)
+        start_here = (
+            "Use /new to start a conversation here, or /threads to pick one you have."
+            if unbound
+            else "Send me a message or use /ask to start chatting."
+        )
         await update.message.reply_text(
             "Hello! I'm <b>Nymeria</b>, your AI assistant.\n\n"
-            "Send me a message or use /ask to start chatting.\n"
+            f"{start_here}\n"
             "Use /help to see all available commands.",
             parse_mode=ParseMode.HTML,
         )
@@ -2399,8 +2451,8 @@ class NymeriaTelegramBot:
         await update.message.reply_text(
             f"Linked! Your Telegram account is now connected to Nymeria user "
             f"<b>{result.get('user_id')}</b>.\n\n"
-            "You can now use the bot freely, or finish the desktop wizard's "
-            "next step to bind a specific thread to a chat.",
+            "Next, give this chat a thread: finish the desktop wizard's next "
+            "step, or use /new to start one here or /threads to pick one.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -2500,7 +2552,9 @@ class NymeriaTelegramBot:
             return
         query = self._parse_args(context).strip()
         try:
-            threads = _sorted_switchable_threads(await self.api.list_threads(user_id))
+            threads = _sorted_switchable_threads(
+                await self.api.list_threads(user_id), self._own_thread_id(chat_id)
+            )
         except Exception as e:  # noqa: BLE001
             logger.exception("thread list failed")
             await update.message.reply_text(f"Couldn't list threads: {e}")
@@ -2515,8 +2569,11 @@ class NymeriaTelegramBot:
             ]
 
         if not threads:
-            suffix = f" matching '{query}'" if query else ""
-            await update.message.reply_text(f"No switchable threads{suffix}.")
+            await update.message.reply_text(
+                f"No switchable threads matching '{query}'."
+                if query
+                else "No switchable threads yet. Use /new to start one here."
+            )
             return
 
         self._cache_thread_choices(chat_id, threads)
@@ -2524,7 +2581,8 @@ class NymeriaTelegramBot:
             chat_id,
             self._format_thread_choices(
                 threads,
-                self.resolve_thread_id_for_chat(chat_id),
+                self._current_thread_id(chat_id),
+                own_thread_id=self._own_thread_id(chat_id),
             ),
             context,
         )
@@ -2565,6 +2623,7 @@ class NymeriaTelegramBot:
             threads,
             query,
             self._get_cached_thread_choices(chat_id),
+            self._own_thread_id(chat_id),
         )
         if ambiguous:
             self._cache_thread_choices(chat_id, ambiguous)
@@ -2572,7 +2631,8 @@ class NymeriaTelegramBot:
                 chat_id,
                 self._format_thread_choices(
                     ambiguous,
-                    self.resolve_thread_id_for_chat(chat_id),
+                    self._current_thread_id(chat_id),
+                    own_thread_id=self._own_thread_id(chat_id),
                     heading="Multiple Matches",
                     hint="Use /switch 1, /switch 2, etc. to choose one.",
                 ),
@@ -2591,8 +2651,7 @@ class NymeriaTelegramBot:
             return
 
         target_thread_id = str(match.get("thread_id") or "")
-        current_thread_id = self.resolve_thread_id_for_chat(chat_id)
-        if target_thread_id == current_thread_id:
+        if target_thread_id == self._current_thread_id(chat_id):
             await update.message.reply_text(
                 f"This chat is already using {_thread_title(match)}."
             )
@@ -2685,9 +2744,15 @@ class NymeriaTelegramBot:
         if isinstance(thread_id, str):
             self._reverse_bindings.pop(thread_id, None)
         self._bindings.pop(chat_id, None)
+        if is_private_chat_id(chat_id):
+            await update.message.reply_text(
+                "Unbound. Messages here no longer go to a thread by "
+                "themselves: start one with @<thread name or id>, or use "
+                "/threads or /new to give this chat a thread again."
+            )
+            return
         await update.message.reply_text(
-            "Unbound. Future messages here will use the default Telegram "
-            "thread again."
+            "Unbound. Future messages here will use this group's own thread again."
         )
 
     async def _cmd_ask(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3580,7 +3645,7 @@ class NymeriaTelegramBot:
             # secret refusal comes first and has the message deleted.
             try:
                 await context.bot.send_message(
-                    chat_id=chat_id, text=unbound_private_chat_notice("/bind or /new")
+                    chat_id=chat_id, text=unbound_private_chat_notice("/threads or /new")
                 )
             except Exception:
                 logger.warning("Failed to send router notice to Telegram", exc_info=True)

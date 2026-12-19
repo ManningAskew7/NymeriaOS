@@ -21,10 +21,10 @@ Like the Discord bot, the Telegram bot communicates exclusively via the REST API
 |---------|-----------|---------|
 | Any chat | `telegram_{chat_id}` | `telegram_{user_id}` |
 
-By default, each Telegram chat (private or group) maps to one
-`telegram_{chat_id}` Nymeria thread. A chat can also be explicitly bound to a
-desktop-created UUID thread through the desktop wizard, `/bind`, `/switch`, or
-`/new`.
+By default, each Telegram group maps to one `telegram_{chat_id}` Nymeria
+thread. A private chat runs a thread only once it is bound to one (see
+[In Private Chats](#in-private-chats-dms)). Any chat can be bound to a thread
+through the desktop wizard, `/bind`, `/switch`, or `/new`.
 
 ### Telegram vs Discord Differences
 
@@ -386,10 +386,10 @@ flag grammar is authorable from a Telegram DM.
 | Command | Description |
 |---------|-------------|
 | `/bind <code>` | Attach this Telegram chat to the desktop thread that issued the code. Codes are minted by the desktop "Connect Telegram" wizard (Thread Settings → Chat App → Connect Telegram). Single-use, 10-min TTL. |
-| `/threads [query]` | List existing switchable threads. Results are numbered for `/switch 1`, `/switch 2`, etc. Native platform threads like `telegram_<chat_id>` are excluded; use `/unbind` to return to the default Telegram thread. |
+| `/threads [query]` | List existing switchable threads. Results are numbered for `/switch 1`, `/switch 2`, etc. Other platform threads (another chat's `telegram_<chat_id>`, a Discord channel's) are excluded. In a private chat with the shared bot, the chat's own `telegram_<chat_id>` thread is listed first when it exists, marked as the chat's own. |
 | `/switch <title\|number\|id>` | Move this chat's binding to another owned thread by exact title, unique title substring, numbered `/threads` result, or thread ID. Ambiguous title matches return a numbered picker. |
 | `/new [title]` | Create a fresh UUID thread owned by the Telegram user's Nymeria account, bind this chat to it, and optionally set the title. |
-| `/unbind` | Remove this chat's thread binding. Future messages here revert to the default `telegram_<chat_id>` thread. |
+| `/unbind` | Remove this chat's thread binding. A group goes back to its own `telegram_<chat_id>` thread; a private chat becomes a router chat, whose plain messages run no thread (see [In Private Chats](#in-private-chats-dms)). |
 | `/start link_<code>` | Auto-handled when you tap a `t.me/<bot>?start=link_<code>` deep link from the desktop wizard's first step. Self-service alternative to `python3 run.py users link-platform`. |
 | `/start bind_<code>` | Auto-handled when you tap a `t.me/<bot>?start=bind_<code>` deep link. Equivalent to `/bind <code>` in the chat the deep link opens. |
 
@@ -458,9 +458,11 @@ its bindings; the supervisor stops the polling loop on its next refresh.
 ### Bot routing
 - **Inbound**: each bot's polling sees only chats it's a member of. The
   per-bot binding cache (filtered by `user_telegram_bot_id`) resolves
-  `chat_id → thread_id`. Unbound chats on a user-owned bot have no
-  fallback (unlike the shared bot's `telegram_<chat_id>` default)  -  for
-  v1 the bot replies "this chat isn't bound to a thread; use `/bind <code>`".
+  `chat_id → thread_id`. An unbound private chat runs no thread on either
+  kind of bot (see [In Private Chats](#in-private-chats-dms)). A private
+  chat's id is the person's Telegram id, so it is the same on every bot, and
+  one chat id holds one binding: a person bound through their own bot cannot
+  also bind their chat with the shared one.
 - **Outbound**: the shared bot's SSE listener is the single subscriber.
   Each event's `thread_id` is matched against every bot's
   `_reverse_bindings`; the matching bot's `_handle_sse_event` handles
@@ -516,6 +518,12 @@ it (`/bind`, `/new`, `/switch`, or the desktop wizard):
   "unbound" from its binding cache, so until that cache has loaded once (at
   startup; retried every minute if the API was unreachable) a private chat
   runs its own `telegram_<chat_id>` thread as it always did.
+
+  Before 2026-12-01 an unbound private chat ran its own `telegram_<chat_id>`
+  thread. A chat that relied on that answers "This chat isn't bound to a
+  thread" after the upgrade, with its conversation intact: send `/threads`,
+  then `/switch 1` (the chat's own thread is first), and it continues where it
+  left off.
 
 A thread mention is `@` plus the thread's title, callable name or id prefix,
 as the first token of the message:

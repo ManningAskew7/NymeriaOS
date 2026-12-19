@@ -16,6 +16,7 @@ from nymeria.core.thread_classification import (
     classify_platform,
     is_native_platform_thread,
     is_shared_channel,
+    own_private_chat_thread,
     parse_thread_metadata,
 )
 
@@ -378,3 +379,10 @@ class TestDelegation:
     def test_telegram_native_prefixes(self):
         from nymeria.triggers.telegram_bot import _NATIVE_SWITCH_THREAD_PREFIXES
         assert _NATIVE_SWITCH_THREAD_PREFIXES is NATIVE_PLATFORM_PREFIXES
+
+
+def test_own_private_chat_thread_is_a_telegram_persons_chat_only():
+    assert own_private_chat_thread("telegram", "8999") == "telegram_8999"
+    assert own_private_chat_thread("telegram", "-100500") is None  # a group
+    assert own_private_chat_thread("telegram", "") is None
+    assert own_private_chat_thread("discord", "8999") is None

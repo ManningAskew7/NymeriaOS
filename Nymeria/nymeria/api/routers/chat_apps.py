@@ -21,7 +21,10 @@ from ...core.chat_bindings import (
     claim_thread_bind,
 )
 from ...core.event_bus import publish_sync_event as default_publish_sync_event
-from ...core.thread_classification import is_native_platform_thread
+from ...core.thread_classification import (
+    is_native_platform_thread,
+    own_private_chat_thread,
+)
 from ..schemas.accounts import PlatformIdentityResponse
 from ..schemas.chat_apps import (
     AdminBindingLookupResponse,
@@ -287,13 +290,24 @@ def create_chat_apps_router(
         target_thread_id = body.thread_id.strip()
         if not target_thread_id:
             raise HTTPException(status_code=400, detail="thread_id is required")
-        if is_native_platform_thread(target_thread_id):
+        # A private chat may take its own thread back (unbound, it runs none).
+        # Only the shared bot serves such a thread, so not through a user's bot.
+        own_thread_id = (
+            own_private_chat_thread(body.provider, body.platform_chat_id)
+            if body.user_telegram_bot_id is None
+            else None
+        )
+        if (
+            is_native_platform_thread(target_thread_id)
+            and target_thread_id != own_thread_id
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=(
                     "A chat platform's own thread (a Telegram chat, Discord "
-                    "channel and so on) cannot be a switch target; use /unbind "
-                    "to return a chat to its default thread"
+                    "channel and so on) cannot be a switch target, except for "
+                    "the Telegram private chat it belongs to; /unbind returns "
+                    "a group or channel to its own thread"
                 ),
             )
         user = repo.get_user_by_id(body.user_id)

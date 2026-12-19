@@ -275,27 +275,64 @@ def test_admin_chatapp_switch_rejects_thread_already_bound_elsewhere(
     )
 
 
-def test_admin_chatapp_switch_rejects_native_platform_targets(
+def _switch_to_native(client, agent, chat_id: str, thread_id: str, **extra):
+    """Ask to bind telegram chat ``chat_id`` to a platform thread ``bob`` owns."""
+    admin_token = agent.accounts_repo.issue_token("admin")
+    agent.accounts_repo.claim_thread(thread_id, "bob")
+    return client.post(
+        "/admin/chatapp/bindings/switch",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "provider": "telegram",
+            "platform_chat_id": chat_id,
+            "thread_id": thread_id,
+            "user_id": "bob",
+            **extra,
+        },
+    )
+
+
+def test_admin_chatapp_switch_rejects_other_platform_threads(
     tmp_path: Path, api_client_builder
 ):
     client, agent = _client(tmp_path, api_client_builder)
     agent.accounts_repo.create_user("admin", "admin@example.com", "Admin", role="admin")
     agent.accounts_repo.create_user("bob", "bob@example.com", "Aria")
-    admin_token = agent.accounts_repo.issue_token("admin")
-    agent.accounts_repo.claim_thread("telegram_5551234567", "bob")
 
-    response = client.post(
-        "/admin/chatapp/bindings/switch",
-        headers={"Authorization": f"Bearer {admin_token}"},
-        json={
-            "provider": "telegram",
-            "platform_chat_id": "5551234567",
-            "thread_id": "telegram_5551234567",
-            "user_id": "bob",
-        },
+    for chat_id, thread_id, extra in (
+        ("5551234567", "telegram_777", {}),  # another private chat's
+        ("5551234567", "discord_1_5551234567", {}),  # another platform's
+        ("-100500", "telegram_-100500", {}),  # a group runs its own unbound
+        # A user-owned bot does not serve ``telegram_<id>`` threads.
+        ("5551234567", "telegram_5551234567", {"user_telegram_bot_id": 1}),
+    ):
+        response = _switch_to_native(client, agent, chat_id, thread_id, **extra)
+        assert response.status_code == 400, (chat_id, thread_id)
+        assert "cannot be a switch target" in response.json()["detail"]
+        assert (
+            agent.chat_bindings_repo.lookup_thread_binding_by_chat("telegram", chat_id)
+            is None
+        )
+
+
+def test_admin_chatapp_switch_gives_a_private_chat_its_own_thread_back(
+    tmp_path: Path, api_client_builder
+):
+    """Unbound, a private chat is a router and runs nothing, so its earlier
+    ``telegram_<chat_id>`` conversation is reachable only through a binding."""
+    client, agent = _client(tmp_path, api_client_builder)
+    agent.accounts_repo.create_user("admin", "admin@example.com", "Admin", role="admin")
+    agent.accounts_repo.create_user("bob", "bob@example.com", "Aria")
+
+    response = _switch_to_native(client, agent, "5551234567", "telegram_5551234567")
+
+    assert response.status_code == 200
+    assert (
+        agent.chat_bindings_repo.lookup_thread_binding_by_chat(
+            "telegram", "5551234567"
+        ).thread_id
+        == "telegram_5551234567"
     )
-
-    assert response.status_code == 400
 
 
 def _seed_checkpoint_rows(settings, thread_ids: list[str]) -> None:

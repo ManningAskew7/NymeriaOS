@@ -168,7 +168,7 @@ def test_unbound_private_chat_plain_text_gets_the_notice_and_no_turn():
     assert chat_id == DM
     assert notice.startswith("This chat isn't bound to a thread.")
     assert "@<thread name or id>" in notice
-    assert "/bind or /new" in notice
+    assert "/threads or /new" in notice
     assert bot.api.chat_calls == []
 
 
@@ -609,3 +609,183 @@ def test_a_command_under_a_sentence_in_an_unbound_chat_reaches_the_backend():
     [call] = api.chat_calls
     assert call["message"] == "here is the key\n/auth set K7Q2"
     assert ctx_bot.texts() == []
+
+
+# -- giving a private chat its own thread back ----------------------------------
+#
+# A private chat that ran its own ``telegram_<chat_id>`` thread before bindings
+# were required turned into a router with no way back from Telegram: /threads
+# hid that thread, /switch refused it, and /unbind promised it.
+
+OWN = f"telegram_{DM}"
+
+
+class _BindingAPI(_CaptureAPI):
+    """Threads the account owns, and the binding calls the bot makes."""
+
+    def __init__(self, threads: List[dict]) -> None:
+        super().__init__()
+        self.threads = threads
+        self.switched: List[Dict[str, Any]] = []
+
+    async def list_threads(self, user_id: str) -> List[dict]:
+        return self.threads
+
+    async def switch_chatapp_binding(self, **kwargs: Any) -> dict:
+        self.switched.append(kwargs)
+        return {"thread_id": kwargs["thread_id"]}
+
+    async def unbind_chatapp_by_chat(self, **kwargs: Any) -> dict:
+        return {"unbound": True, "thread_id": OWN}
+
+
+def _thread(thread_id: str, title: str, updated_at: str = "2026-01-01") -> dict:
+    return {"thread_id": thread_id, "title": title, "updated_at": updated_at}
+
+
+_THREADS = [
+    _thread(OWN, "Project notes", "2026-01-01"),
+    _thread("telegram_777", "Someone else", "2026-03-01"),
+    _thread("discord_5_6", "A channel", "2026-03-01"),
+    _thread("abc-research", "Research", "2026-02-01"),
+]
+
+
+def _run_command(handler: Any, context: Any, args: str, *, chat_id: int = DM) -> _FakeMessage:
+    update = _update("/x", chat_id=chat_id)
+    context.args = args.split()
+    asyncio.run(handler(update, context))
+    return update.message
+
+
+def test_threads_offers_a_private_chat_its_own_thread_first():
+    bot, ctx_bot, context = _make_bot(_BindingAPI(_THREADS))
+
+    _run_command(bot._cmd_threads, context, "")
+
+    [listing] = ctx_bot.texts()
+    assert "1. Project notes <i>(this chat's own thread)</i>\n" in listing
+    assert "2. Research\n" in listing
+    assert "(current)" not in listing  # a router chat runs none of them
+    assert "Someone else" not in listing and "A channel" not in listing
+
+
+def test_switch_binds_a_private_chat_to_its_own_thread_and_the_next_message_runs_there():
+    for query in (OWN, "1", "project notes"):
+        api = _BindingAPI(_THREADS)
+        bot, ctx_bot, context = _make_bot(api)
+
+        message = _run_command(bot._cmd_switch, context, query)
+        assert message.replies == [], query
+        [call] = api.switched
+        assert (call["platform_chat_id"], call["thread_id"]) == (str(DM), OWN)
+        assert "Project notes" in ctx_bot.texts()[-1]
+
+        _deliver(bot, _update("good morning"), context)
+        [turn] = api.chat_calls
+        assert turn["thread_id"] == OWN
+        assert not turn.get("require_mention")
+
+
+def test_switch_to_the_own_thread_works_before_the_bindings_have_loaded():
+    api = _BindingAPI(_THREADS)
+    bot, _, context = _make_bot(api)
+    bot._bindings_loaded = False
+
+    message = _run_command(bot._cmd_switch, context, OWN)
+
+    assert message.replies == []
+    assert len(api.switched) == 1
+
+
+def test_switch_to_the_thread_already_bound_says_so():
+    api = _BindingAPI(_THREADS)
+    bot, _, context = _make_bot(api, bound={DM: OWN})
+
+    message = _run_command(bot._cmd_switch, context, OWN)
+
+    assert message.replies == ["This chat is already using Project notes."]
+    assert api.switched == []
+
+
+def test_another_chats_platform_thread_is_still_no_switch_target():
+    for query in ("telegram_777", "Someone else", "discord_5_6"):
+        api = _BindingAPI(_THREADS)
+        bot, _, context = _make_bot(api)
+        message = _run_command(bot._cmd_switch, context, query)
+        assert message.replies[0].startswith("No switchable thread matched"), query
+        assert api.switched == []
+
+
+def test_the_own_threads_id_prefix_does_not_beat_a_title():
+    """Any start of "telegram" is a prefix of the chat's own thread id."""
+    for query in ("telegram", "tele"):
+        api = _BindingAPI([*_THREADS, _thread("abc-bot", "Telegram bot work")])
+        bot, _, context = _make_bot(api)
+        _run_command(bot._cmd_switch, context, query)
+        assert [call["thread_id"] for call in api.switched] == ["abc-bot"], query
+
+
+def test_an_orphaned_thread_the_api_would_refuse_is_not_offered():
+    threads = [{**_thread(OWN, "Recovered thread"), "recovered": True}, _THREADS[-1]]
+    api = _BindingAPI(threads)
+    bot, ctx_bot, context = _make_bot(api)
+
+    _run_command(bot._cmd_threads, context, "")
+    message = _run_command(bot._cmd_switch, context, OWN)
+
+    assert "Recovered thread" not in ctx_bot.texts()[0]
+    assert message.replies[0].startswith("No switchable thread matched")
+    assert api.switched == []
+
+
+def test_an_event_for_a_bound_own_thread_goes_out_once_through_the_shared_bot():
+    """The thread reaches its chat both by its id and by the binding."""
+    bot, ctx_bot, _ = _make_bot(bound={DM: OWN})
+
+    assert bot._dispatch_bot_for_thread(OWN) is bot
+    _notify(bot, thread_id=OWN, message="Standup at 8")
+
+    assert ctx_bot.sent == [(DM, "Standup at 8")]
+
+
+def test_a_new_user_is_told_how_to_begin():
+    """A chat with no thread refuses plain messages, so neither /start nor an
+    empty /threads may suggest sending one."""
+    bot, ctx_bot, context = _make_bot(_BindingAPI([]))
+    [start] = _run_command(bot._cmd_start, context, "").replies
+    [threads] = _run_command(bot._cmd_threads, context, "").replies
+    assert "/new" in start and "Send me a message" not in start
+    assert "/new" in threads
+
+    bot, _, context = _make_bot(_BindingAPI([]), bound={DM: "abc"})
+    [start] = _run_command(bot._cmd_start, context, "").replies
+    assert "Send me a message" in start
+
+
+def test_a_group_and_a_user_owned_bot_are_not_offered_the_native_thread():
+    group_threads = [_thread(f"telegram_{GROUP}", "The group"), _thread("abc", "Research")]
+    bot, ctx_bot, context = _make_bot(_BindingAPI(group_threads))
+    _run_command(bot._cmd_threads, context, "", chat_id=GROUP)
+    assert "The group" not in ctx_bot.texts()[0]
+
+    # ``telegram_<id>`` threads are served by the shared bot only.
+    bot, ctx_bot, context = _make_bot(_BindingAPI(_THREADS))
+    bot.user_telegram_bot_id = 4
+    _run_command(bot._cmd_threads, context, "")
+    assert "Project notes" not in ctx_bot.texts()[0]
+
+
+def test_unbind_says_what_the_chat_does_next():
+    """A private chat runs nothing once unbound; a group runs its own thread."""
+    bot, _, context = _make_bot(_BindingAPI(_THREADS), bound={DM: OWN})
+    [reply] = _run_command(bot._cmd_unbind, context, "").replies
+    assert "no longer go to a thread by themselves" in reply
+    assert "/threads or /new" in reply
+    # And it is so: the next plain message runs nothing.
+    _deliver(bot, _update("good morning"), context)
+    assert bot.api.chat_calls == []
+
+    bot, _, context = _make_bot(_BindingAPI([]), bound={GROUP: "abc"})
+    [reply] = _run_command(bot._cmd_unbind, context, "", chat_id=GROUP).replies
+    assert "group's own thread" in reply

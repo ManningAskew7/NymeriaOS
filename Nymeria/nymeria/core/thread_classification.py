@@ -96,6 +96,20 @@ def is_native_platform_thread(thread_id: str) -> bool:
     return thread_id.startswith(NATIVE_PLATFORM_PREFIXES)
 
 
+def own_private_chat_thread(provider: str, platform_chat_id: str) -> str | None:
+    """The native thread a 1:1 chat may be bound to, or None.
+
+    An unbound private chat runs nothing (a router chat), so the thread it
+    ran before bindings were required (``telegram_<chat_id>``) is reachable
+    from it only through a binding. Telegram alone: a positive chat id is a
+    person, a negative one a group, which runs its own thread unbound.
+    """
+    chat_id = str(platform_chat_id).strip()
+    if provider == "telegram" and chat_id.isascii() and chat_id.isdigit():
+        return f"telegram_{chat_id}"
+    return None
+
+
 # Platform-name sets used by the API read models to resolve the sidebar
 # platform for a thread. Derived from / kept in lock-step with the prefix
 # table above so a new platform only needs editing in one place.
