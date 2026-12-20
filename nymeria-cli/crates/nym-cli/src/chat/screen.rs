@@ -14,6 +14,7 @@ use nym_core::composer::layout;
 use nym_core::event::JsonMap;
 use nym_core::form::Input;
 use nym_core::row::Row;
+use nym_core::script::Snapshot;
 use nym_core::state::{Entry, Notice, NoticeKind};
 use nym_protocol::ThreadOverview;
 use nym_render::composer::{PromptState, composer_rows, composer_text_width};
@@ -23,7 +24,7 @@ use nym_render::footer::{
 use nym_render::form_panel::form_panel_rows;
 use nym_render::queued_panel_rows;
 use nym_render::slash_panel::{slash_panel_rows, usage_hint_ghost};
-use nym_render::status::{Cwd, LastTurn, UsageFigures};
+use nym_render::status::{Connection, Cwd, LastTurn, UsageFigures};
 use nym_render::{
     BarCtx, OverviewSections, RenderCaps, RenderCtx, StatusInput, SyntectHighlighter,
     TranscriptCtx, TranscriptOptions, TranscriptView, WelcomeInfo, render_transcript, status_bar,
@@ -54,6 +55,9 @@ pub struct Screen {
     composer_top: usize,
     /// The working directory, read once.
     cwd: Option<Cwd>,
+    /// What the layout's `script:` segments show, kept by the loop
+    /// (`script_io.rs`).
+    pub scripts: Vec<(String, String)>,
 }
 
 /// The first row of a replay that left the oldest rows out.
@@ -76,7 +80,27 @@ impl Screen {
             hidden: 0,
             composer_top: 0,
             cwd,
+            scripts: Vec::new(),
         }
+    }
+
+    /// What a `script:` segment's command reads: what the bars show now.
+    pub fn script_snapshot(&self, chat: &Chat) -> String {
+        let input = status_input(chat, self.cwd.clone(), Duration::ZERO);
+        let connection = input.connection.unwrap_or_default();
+        let snapshot = Snapshot {
+            model: input.model.as_deref().unwrap_or_default(),
+            current_dir: self.cwd.as_ref().map_or("", |cwd| &cwd.path),
+            thread_id: chat.resume_thread().unwrap_or_default(),
+            thread_label: input.thread.as_deref().unwrap_or_default(),
+            connection_label: &connection.bar_label(),
+            disconnected: connection == Connection::Disconnected,
+            busy: chat.busy.is_some(),
+            context_stats: &chat.session.context_stats,
+            usage: &chat.session.usage,
+        };
+        // Written as Python's `json.dumps` writes it, text unescaped.
+        nym_core::pyjson::dumps(&snapshot.to_json())
     }
 
     fn width(&self) -> usize {
@@ -327,7 +351,8 @@ impl Screen {
             caps: self.look.caps,
             spinner: chat.animates().then(|| spinner_frame(now)),
         };
-        let input = status_input(chat, self.cwd.clone(), now);
+        let mut input = status_input(chat, self.cwd.clone(), now);
+        input.scripts.clone_from(&self.scripts);
         let status = status_bar(&input, chat.layout.top.as_deref(), &bar_ctx);
         let mut below = if chat.layout.under.is_empty() {
             Vec::new()

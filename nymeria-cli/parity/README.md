@@ -114,7 +114,7 @@ is judged.
 | [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; a message typed while it loads stays in the composer; an open form closes; a running turn is left running once its message reached the server |
 | [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
 | [D97](deviations/D97-small-differences-of-commands-in-the-session.md) | Commands | A command before the first message uses the id that message claims; bare `help` shows the keys |
-| [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json`; `script:` segments refused |
+| [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json` |
 | [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
 | [D100](deviations/D100-transcript-in-a-pager.md) | Commands | `/transcript` (new) hands the whole transcript to `$PAGER` or `less` |
 | [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread; `/reconnect` proves the session's own token first |
@@ -133,6 +133,7 @@ is judged.
 | [D125](deviations/D125-undo-asks-in-a-step-and-keeps-scrollback.md) | Commands | `/undo` asks in a local step, waits for a running turn, leaves scrollback alone and says so |
 | [D126](deviations/D126-export-format-from-the-file-name.md) | Commands | `/export --output name.md` takes its format from the name; a format word wins |
 | [D127](deviations/D127-files-are-checked-on-enter-and-read-when-sent.md) | Input | Files checked off the loop on Enter, read when sent; a refused message (413, images into a busy thread) comes back with words |
+| [D128](deviations/D128-a-script-segment-is-cleaned-and-dies-with-its-group.md) | Status bar | A `script:` segment's line is cleaned; its command's process group is killed on a timeout and on every way out, a panic included; Windows runs one-line commands only |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -143,5 +144,5 @@ milestone that brings them. These are not deviations: each is to be built.
 | --- | --- |
 | After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
-| Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing, and `/statusbar set` refuses them (D98) | 5 |
+| Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); a `script:` segment in the end-of-turn summary line shows nothing (its command runs; D128) | 5 |
 | Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |

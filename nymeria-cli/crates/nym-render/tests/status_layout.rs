@@ -278,6 +278,50 @@ fn layout_of(top: Option<&[&str]>, under: &[&str], turn: Option<&[&str]>) -> Sta
 }
 
 #[test]
+fn every_script_command_of_the_three_bars_runs_once_in_first_seen_order() {
+    // S1: the rest of the ref is the command, spaces and all.
+    let layout = layout_of(
+        Some(&["script:b.sh", "model", "script:a.sh"]),
+        &["script:a.sh", "script: a.sh", "text:x"],
+        Some(&["script:c.sh --flag 'two words'", "script:b.sh"]),
+    );
+    assert_eq!(
+        layout.script_commands(),
+        ["b.sh", "a.sh", " a.sh", "c.sh --flag 'two words'"]
+    );
+    assert!(StatusBarLayout::default().script_commands().is_empty());
+}
+
+#[test]
+fn a_script_segment_shows_its_commands_last_line_cleaned_and_nothing_before_one() {
+    // S1, S2, S3: the line as the runner kept it for exactly that command;
+    // a command with none shows nothing.
+    let theme = theme();
+    let input = StatusInput {
+        scripts: vec![
+            (
+                "a.sh".to_owned(),
+                "\u{1b}[31mbranch\tmain\u{1b}[0m".to_owned(),
+            ),
+            ("b.sh".to_owned(), "other".to_owned()),
+        ],
+        ..StatusInput::default()
+    };
+    let ctx = BarCtx {
+        width: 200,
+        theme: &theme,
+        caps: UNICODE,
+        spinner: None,
+    };
+    let drawn = |names: &[&str]| status_bar(&input, Some(&refs(names)), &ctx).text();
+    assert_eq!(drawn(&["script:a.sh", "text:end"]), "branch main | end");
+    assert_eq!(
+        drawn(&["script:never.sh", "script: a.sh", "text:end"]),
+        "end"
+    );
+}
+
+#[test]
 fn statusbar_get_answers_with_the_python_payload() {
     let current = layout_of(Some(&["model", "context"]), &["cwd"], None);
     let (body, change) = cli_config_command("statusbar_get", &JsonMap::new(), &current);

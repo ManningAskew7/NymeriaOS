@@ -6,10 +6,10 @@
 //! applies once it is saved ([`Chat::customized`]). A refused write changes
 //! nothing.
 //!
-//! Two differences (D98): a `script:` status segment is refused, since this
-//! client does not run status scripts yet; and `show` lists what the
-//! session uses, which is what the file held at launch plus the changes
-//! made here.
+//! One difference (D98): `show` lists what the session uses, which is what
+//! the file held at launch plus the changes made here. A `script:` segment
+//! is taken as typed: only this command and `cli.json` add one, never an
+//! agent (`cli_config`); the loop runs it (`chat/script_io.rs`).
 
 use std::time::Duration;
 
@@ -262,19 +262,10 @@ fn set_bar(bar: &str, raw: &[String]) -> Checked {
             done,
         ));
     }
-    let mut refs = Vec::with_capacity(raw.len());
-    for item in raw {
-        match SegmentRef::parse(item)? {
-            SegmentRef::Script(_) => {
-                return Err(format!(
-                    "{} is a script: segment, and this client does not run status scripts yet; \
-                     use built-in segments or text:<literal>.",
-                    item.trim()
-                ));
-            }
-            parsed => refs.push(parsed),
-        }
-    }
+    let refs = raw
+        .iter()
+        .map(|item| SegmentRef::parse(item))
+        .collect::<Result<Vec<_>, _>>()?;
     let listed: Vec<String> = refs.iter().map(ToString::to_string).collect();
     let done = format!("Set {} to: {}.", bar.label(), listed.join(" "));
     Ok((AppearanceEdit::SetBar { bar, refs }, done))

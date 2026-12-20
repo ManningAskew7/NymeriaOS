@@ -5,8 +5,8 @@
 //! [`screen`] turns it into rows; this module is the loop that joins them to
 //! the world: the terminal, the loader, the running turn, the account's
 //! feed, the stop request, the commands sent to the server, the programs it
-//! hands the terminal to (the external editor, the pager), `cli.json`, and
-//! time.
+//! hands the terminal to (the external editor, the pager), the status bar's
+//! scripts, `cli.json`, and time.
 //!
 //! The first frame is painted before anything touches the network, and
 //! what is typed before the backend answers is sent once it does. An idle
@@ -29,6 +29,7 @@ mod loader;
 mod model;
 mod pager;
 mod screen;
+mod script_io;
 mod stream_io;
 
 use std::io::IsTerminal as _;
@@ -53,6 +54,7 @@ use self::link_io::Here;
 use self::loader::Update;
 use self::model::{Chat, Checked, Effect, FeedItem, LinkOutcome, Opened};
 use self::screen::Screen;
+use self::script_io::{Scripts, Timing};
 use self::stream_io::Streams;
 use crate::app::{self, Settings};
 use crate::args::Args;
@@ -304,8 +306,13 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     // A program to hand the terminal to, once no frame is in flight.
     let mut handoff: Option<Handoff> = None;
     let mut loading = true;
+    // The layout's `script:` segments, run off the loop.
+    let mut scripts = Scripts::start(Timing::default());
 
     let outcome = 'session: loop {
+        // What the last pass changed: the commands, and what they read.
+        scripts.follow(&chat.layout, &mut screen.scripts);
+        scripts.snapshot(|| screen.script_snapshot(&chat));
         if let Some(next) = handoff.take_if(|_| pump.idle()) {
             // The file is kept here, not in the blocking task: it is removed
             // on every way out of this loop, also when a signal ends the
@@ -409,6 +416,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                                 );
                             }
                         }
+                    },
+                    Some(line) = scripts.next() => {
+                        scripts.keep(&mut screen.scripts, line);
                     },
                 }
             };
@@ -592,6 +602,11 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 Some(item) = next_feed(&mut feed) => {
                     if let Some(changed) = chat.feed(item) {
                         effects = changed;
+                        pump.changed();
+                    }
+                },
+                Some(line) = scripts.next() => {
+                    if scripts.keep(&mut screen.scripts, line) {
                         pump.changed();
                     }
                 },
@@ -909,6 +924,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
 
     loader.abort();
     drop(feed);
+    // No command of the session runs on, whatever ended it.
+    drop(scripts);
     pump.leave(&mut screen.engine);
     drop(inputs);
     terminal.leave(screen.leave(&mut chat, started.elapsed()));

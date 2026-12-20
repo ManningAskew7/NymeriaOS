@@ -174,9 +174,8 @@ pub enum SegmentRef {
     Group(SegmentGroup),
     /// `text:<literal>`: the literal as written after the prefix.
     Text(String),
-    /// `script:<command>`: shows the command's cached first output line
-    /// from [`StatusInput::scripts`] (the runner that fills it is a later
-    /// milestone).
+    /// `script:<command>`: the whole rest of the ref is the command; shows
+    /// its last line from [`StatusInput::scripts`].
     Script(String),
 }
 
@@ -374,9 +373,25 @@ impl StatusBarLayout {
         }
     }
 
+    /// The commands of its `script:` segments, each once, in the order the
+    /// top bar, the under bar and the summary line first name them (the
+    /// Python client's `script_commands`).
+    #[must_use]
+    pub fn script_commands(&self) -> Vec<&str> {
+        let mut commands: Vec<&str> = Vec::new();
+        let bars = [self.top.as_deref(), Some(&self.under), self.turn.as_deref()];
+        for item in bars.into_iter().flatten().flatten() {
+            if let SegmentRef::Script(command) = item
+                && !commands.contains(&command.as_str())
+            {
+                commands.push(command);
+            }
+        }
+        commands
+    }
+
     /// The layout for `/statusbar show`, the Python client's
-    /// `format_statusbar_show`, but for the line on custom refs: this client
-    /// does not run `script:` segments yet.
+    /// `format_statusbar_show`.
     #[must_use]
     pub fn describe(&self) -> String {
         let names = |keys: &[SegmentKey]| keys.iter().map(|key| key.name()).collect::<Vec<_>>();
@@ -419,8 +434,8 @@ impl StatusBarLayout {
                 group.name(),
                 names(group.members()).join(" ")
             ),
-            "Custom refs: text:<literal>. This client does not run script:<command>".to_owned(),
-            "segments yet: they show nothing here, and /statusbar set refuses them.".to_owned(),
+            "Custom refs: text:<literal>, script:<command> (statusline contract:".to_owned(),
+            "JSON snapshot on stdin, first stdout line shown)".to_owned(),
             "Hide the under or turn bar: /statusbar set <under|turn> off; reset any: \
              /statusbar reset <bar>"
                 .to_owned(),
@@ -811,7 +826,8 @@ pub struct StatusInput {
     pub connection: Option<Connection>,
     pub cwd: Option<Cwd>,
     pub last_turn: Option<LastTurn>,
-    /// `(command, cached first output line)` for `script:` segments.
+    /// `(command, the last line it gave)` for `script:` segments; a command
+    /// not here shows nothing.
     pub scripts: Vec<(String, String)>,
 }
 
@@ -958,7 +974,7 @@ fn pinned(refs: &[SegmentRef], input: &StatusInput, ctx: &BarCtx<'_>) -> Vec<Seg
                 input
                     .scripts
                     .iter()
-                    .find(|(cached, _)| cached.trim() == command.trim())
+                    .find(|(cached, _)| cached == command)
                     .and_then(|(_, line)| Segment::new(collapse(line), Look::Plain)),
             ),
         }

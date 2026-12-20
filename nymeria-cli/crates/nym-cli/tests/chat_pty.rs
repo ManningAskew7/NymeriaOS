@@ -738,10 +738,12 @@ fn the_feed_renames_the_thread_names_a_waiting_approval_and_answers_a_bar_comman
         );
     }
 
-    // A pushed script segment is refused and changes nothing.
+    // A pushed script segment is refused, changes nothing and never runs:
+    // its command would leave a file in this test's own home.
+    let ran = home("feed").join("pushed-script-ran");
     feed.send(
         json!({"type": "cli_config", "command_id": "cmd-2", "command_type": "statusbar_set",
-               "args": {"bar": "top", "segments": ["script:touch /tmp/nym-pwned"]}})
+               "args": {"bar": "top", "segments": [format!("script:touch {}", ran.display())]}})
         .to_string(),
     );
     wait_until("the refusal", || {
@@ -756,6 +758,7 @@ fn the_feed_renames_the_thread_names_a_waiting_approval_and_answers_a_bar_comman
     let mut session = session;
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
+    assert!(!ran.exists(), "the pushed command ran");
 }
 
 #[test]

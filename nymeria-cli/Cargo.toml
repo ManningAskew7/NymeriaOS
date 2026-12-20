@@ -23,7 +23,9 @@ crossterm = { version = "=0.29.0", default-features = false, features = [
     "windows",
 ] }
 futures-core = { version = "=0.3.34", default-features = false }
-tokio = { version = "=1.54.2", default-features = false, features = ["rt", "macros", "time", "sync", "signal"] }
+# `process` and `io-util` run the status bar's `script:` segments (nym-cli
+# `chat/script_io.rs`); `io-util` was already built through reqwest.
+tokio = { version = "=1.54.2", default-features = false, features = ["rt", "macros", "time", "sync", "signal", "process", "io-util"] }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"

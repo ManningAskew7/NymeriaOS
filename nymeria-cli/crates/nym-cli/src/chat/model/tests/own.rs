@@ -439,19 +439,35 @@ fn a_bad_status_bar_argument_changes_nothing() {
 }
 
 #[test]
-fn a_script_segment_is_refused_and_nothing_else_of_the_line_is_kept() {
-    // S4.
+fn a_typed_script_segment_is_saved_with_the_whole_rest_as_its_command() {
+    // Milestone 5, S1.
     let mut chat = session();
-    let said = refused(&mut chat, "/statusbar set under model script:~/bin/line.sh");
+    let said = save(
+        &mut chat,
+        r#"/statusbar set under model "script:git -C ~/src branch --show-current""#,
+        Appearance::default(),
+    );
     assert_eq!(
         said,
-        "script:~/bin/line.sh is a script: segment, and this client does not run status \
-         scripts yet; use built-in segments or text:<literal>."
+        format!(
+            "Set under bar to: model script:git -C ~/src branch --show-current. Saved {CONFIG}."
+        )
+    );
+    assert_eq!(
+        chat.layout.under,
+        [
+            SegmentRef::Key(SegmentKey::Model),
+            SegmentRef::Script("git -C ~/src branch --show-current".to_owned())
+        ]
+    );
+    assert_eq!(
+        refused(&mut chat, "/statusbar set under script:"),
+        "script: ref needs a command, e.g. script:~/bin/statusline.sh"
     );
 }
 
 #[test]
-fn the_status_bar_listing_says_what_script_segments_do_here() {
+fn the_status_bar_listing_says_what_a_script_segment_is() {
     // S1.
     let mut chat = session();
     save(&mut chat, "/statusbar set turn off", Appearance::default());
@@ -463,7 +479,10 @@ fn the_status_bar_listing_says_what_script_segments_do_here() {
     assert_eq!(lines[2], "  under  (hidden)");
     assert_eq!(lines[3], "  turn   (hidden)  (end-of-turn summary line)");
     assert!(
-        output.contains("This client does not run script:<command>"),
+        output.contains(
+            "Custom refs: text:<literal>, script:<command> (statusline contract:\nJSON \
+             snapshot on stdin, first stdout line shown)"
+        ),
         "{output}"
     );
     assert_eq!(lines.last(), Some(&format!("Config: {CONFIG}").as_str()));
