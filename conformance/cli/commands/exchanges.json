@@ -1,0 +1,895 @@
+[
+  {
+    "catalog": "admin",
+    "description": "A catalog command is forwarded as typed.",
+    "id": "plain-forward",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/thread show",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread show",
+        "data": null,
+        "level": "info",
+        "markdown": "### Thread Info\n\nThread ID       thread-1\n  Title           thread-1\n  Pinned          no\n  Platform        cli\n  Model           claude-sonnet-5-5\n  Context         0 / 1,000,000 (0.0%)\n  Callable        no\n  Enabled tools   None\n  Disabled tools  None",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/thread show"
+  },
+  {
+    "catalog": "admin",
+    "description": "Quotes and a run of spaces reach the server as typed; the title keeps both spaces.",
+    "id": "quoted-spaces",
+    "python": {
+      "deviations": [
+        "D01"
+      ],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/thread rename \"corpus  two  spaces\"",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread rename",
+        "data": {
+          "state": {
+            "thread_label": "corpus  two  spaces"
+          }
+        },
+        "level": "success",
+        "markdown": "**Done.** Renamed to: corpus  two  spaces",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/thread rename \"corpus  two  spaces\""
+  },
+  {
+    "catalog": "admin",
+    "description": "An apostrophe in prose is sent as typed; the Python client refuses the line before sending it.",
+    "id": "apostrophe",
+    "python": {
+      "deviations": [
+        "D01"
+      ],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/thread rename corpus don't panic",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread rename",
+        "data": {
+          "state": {
+            "thread_label": "corpus don't panic"
+          }
+        },
+        "level": "success",
+        "markdown": "**Done.** Renamed to: corpus don't panic",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/thread rename corpus don't panic"
+  },
+  {
+    "catalog": "admin",
+    "description": "A `--json` token is the user's text, not a flag: it reaches the server.",
+    "id": "json-token",
+    "python": {
+      "deviations": [
+        "D02"
+      ],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/thread rename corpus --json",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread rename",
+        "data": {
+          "state": {
+            "thread_label": "corpus --json"
+          }
+        },
+        "level": "success",
+        "markdown": "**Done.** Renamed to: corpus --json",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/thread rename corpus --json"
+  },
+  {
+    "catalog": "admin",
+    "description": "A single-word alias of a root is sent as typed; the server expands it and answers with a form.",
+    "id": "root-alias",
+    "python": {
+      "deviations": [
+        "D01"
+      ],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/effort",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "think",
+        "data": {
+          "form": {
+            "footer_hint": "←→ tab · Enter apply · Esc cancel",
+            "submit": {
+              "command": "think {thread_level} thread"
+            },
+            "tabs": [
+              {
+                "fields": [
+                  {
+                    "key": "thread_level",
+                    "kind": "radio",
+                    "options": [
+                      {
+                        "current": false,
+                        "description": "disable thinking",
+                        "id": "off",
+                        "label": "off",
+                        "meta": "cannot disable, runs at low"
+                      },
+                      {
+                        "current": false,
+                        "description": "enable (default effort)",
+                        "id": "on",
+                        "label": "on",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "low",
+                        "label": "low",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "medium",
+                        "label": "medium",
+                        "meta": ""
+                      },
+                      {
+                        "current": true,
+                        "description": "",
+                        "id": "high",
+                        "label": "high",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "xhigh",
+                        "label": "xhigh",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "max",
+                        "label": "max",
+                        "meta": ""
+                      }
+                    ]
+                  }
+                ],
+                "label": "This thread",
+                "submit": {
+                  "command": "think {thread_level} thread"
+                }
+              },
+              {
+                "fields": [
+                  {
+                    "key": "global_level",
+                    "kind": "radio",
+                    "options": [
+                      {
+                        "current": false,
+                        "description": "disable thinking",
+                        "id": "off",
+                        "label": "off",
+                        "meta": "cannot disable, runs at low"
+                      },
+                      {
+                        "current": false,
+                        "description": "enable (default effort)",
+                        "id": "on",
+                        "label": "on",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "low",
+                        "label": "low",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "medium",
+                        "label": "medium",
+                        "meta": ""
+                      },
+                      {
+                        "current": true,
+                        "description": "",
+                        "id": "high",
+                        "label": "high",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "xhigh",
+                        "label": "xhigh",
+                        "meta": ""
+                      },
+                      {
+                        "current": false,
+                        "description": "",
+                        "id": "max",
+                        "label": "max",
+                        "meta": ""
+                      }
+                    ]
+                  }
+                ],
+                "label": "Global",
+                "submit": {
+                  "command": "think {global_level} global"
+                }
+              }
+            ],
+            "title": "Thinking",
+            "version": 1
+          }
+        },
+        "level": "info",
+        "markdown": "### Thinking: on\n\nGlobal     on, effort: high\n  Thread     none (using global)\n  Effective  on, effort: high\n  Supported  low, medium, high, xhigh, max (claude-sonnet-5-5)\nSet with: /think <off|on|low|medium|high|xhigh|max> [global|thread]",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/effort"
+  },
+  {
+    "catalog": "admin",
+    "description": "A root-shaped alias of a deeper command (`/title` for `/thread rename`), with a state hint back.",
+    "id": "alias-of-a-subcommand",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/title corpus-alias",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread rename",
+        "data": {
+          "state": {
+            "thread_label": "corpus-alias"
+          }
+        },
+        "level": "success",
+        "markdown": "**Done.** Renamed to: corpus-alias",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/title corpus-alias"
+  },
+  {
+    "catalog": "admin",
+    "description": "The user's own alias is forwarded as typed and the server expands it.",
+    "id": "user-alias",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/nymcorpusshow",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread show",
+        "data": null,
+        "level": "info",
+        "markdown": "### Thread Info\n\nThread ID       thread-1\n  Title           corpus-alias\n  Pinned          no\n  Platform        cli\n  Model           claude-sonnet-5-5\n  Context         0 / 1,000,000 (0.0%)\n  Callable        no\n  Enabled tools   None\n  Disabled tools  None",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/nymcorpusshow"
+  },
+  {
+    "catalog": "admin",
+    "description": "A chat-stream command is sent as a chat message and answered as a turn.",
+    "id": "chat-stream",
+    "python": {
+      "deviations": [],
+      "route": "chat_stream"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "message": "/compact",
+        "supports_reclaim_offers": true,
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/chat"
+    },
+    "response": {
+      "status": 200,
+      "stream": [
+        {
+          "content": "Could not compact: Not enough messages (0, need 4)",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "context_stats": {
+            "compact_trigger_tokens": 300000,
+            "compaction_count": 0,
+            "context_limit": 1000000,
+            "context_management": "auto_compact",
+            "cost_unavailable": false,
+            "cost_usd_cumulative": 0.0,
+            "cost_usd_last": null,
+            "cumulative_tokens": 0,
+            "input_tokens": 0,
+            "last_compaction": null,
+            "model": "claude-sonnet-5-5",
+            "output_tokens": 0,
+            "thread_id": "thread-1",
+            "tokens_per_second": null,
+            "total_tokens": 0,
+            "turn_llm_seconds": null,
+            "turn_recorded": false,
+            "usage_percentage": 0.0
+          },
+          "model": "claude-sonnet-5-5",
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ]
+    },
+    "route": "chat_stream",
+    "send": "chat",
+    "typed": "/compact"
+  },
+  {
+    "catalog": "admin",
+    "description": "A word nobody knows is forwarded; the server answers it.",
+    "id": "unknown-command",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/nosuchcommand foo",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "nosuchcommand",
+        "data": null,
+        "level": "error",
+        "markdown": "**Error:** Unknown command `/nosuchcommand`. Use `/help`.",
+        "success": false
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/nosuchcommand foo"
+  },
+  {
+    "catalog": "none",
+    "description": "With no catalog a chat-stream command is forwarded; the server says it runs in a turn, so it is sent again as chat.",
+    "id": "stale-chat-stream",
+    "python": {
+      "deviations": [
+        "D79"
+      ],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/continue",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "resend_as_chat": true,
+    "response": {
+      "body": {
+        "command": "continue",
+        "data": {
+          "execution_kind": "chat_stream"
+        },
+        "level": "error",
+        "markdown": "**Error:** `/continue` is handled outside the command service. Handled by the chat stream endpoint.",
+        "success": false
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/continue"
+  },
+  {
+    "catalog": "admin",
+    "description": "A flat alias of a chat-stream command is not keyed; the server's answer sends it on as chat.",
+    "id": "flat-alias-chat-stream",
+    "python": {
+      "deviations": [
+        "D79"
+      ],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/orchestrate_clear",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "resend_as_chat": true,
+    "response": {
+      "body": {
+        "command": "orchestrate clear",
+        "data": {
+          "execution_kind": "chat_stream"
+        },
+        "level": "error",
+        "markdown": "**Error:** `/orchestrate clear` is handled outside the command service. Handled by the chat stream endpoint.",
+        "success": false
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/orchestrate_clear"
+  },
+  {
+    "catalog": "admin",
+    "description": "A refused argument comes back at the error level.",
+    "id": "error-level",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/think bogus",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "think",
+        "data": null,
+        "level": "error",
+        "markdown": "**Error:** `bogus` is not a valid mode. Valid: off, on, low, medium, high, xhigh, max. Usage: `/think [off|on|low|medium|high|xhigh|max] [global|thread]`. See `/help think`.",
+        "success": false
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/think bogus"
+  },
+  {
+    "catalog": "admin",
+    "description": "A rename answers with a `thread_label` state hint.",
+    "id": "state-hint",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/thread rename corpus-hints",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread rename",
+        "data": {
+          "state": {
+            "thread_label": "corpus-hints"
+          }
+        },
+        "level": "success",
+        "markdown": "**Done.** Renamed to: corpus-hints",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/thread rename corpus-hints"
+  },
+  {
+    "catalog": "admin",
+    "description": "A destructive command asks first: a confirm form whose submit adds `--yes`. Never answered.",
+    "id": "confirm-question",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/clear",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "clear",
+        "data": {
+          "form": {
+            "footer_hint": "Enter confirm · Esc cancel",
+            "submit": {
+              "command": "clear --yes"
+            },
+            "tabs": [
+              {
+                "description": "Clear conversation history (preserves notepad + tool config). This cannot be undone.",
+                "fields": [],
+                "label": "Confirm",
+                "submit": {
+                  "command": "clear --yes"
+                }
+              }
+            ],
+            "title": "/clear",
+            "version": 1
+          }
+        },
+        "level": "info",
+        "markdown": "`/clear` cannot be undone. Confirm to continue, or add `--yes` to skip this question.",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/clear"
+  },
+  {
+    "catalog": "none",
+    "description": "Before any catalog arrived a command is still forwarded.",
+    "id": "forward-without-catalog",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/thread show",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "thread show",
+        "data": null,
+        "level": "info",
+        "markdown": "### Thread Info\n\nThread ID       thread-1\n  Title           corpus-hints\n  Pinned          no\n  Platform        cli\n  Model           claude-sonnet-5-5\n  Context         0 / 1,000,000 (0.0%)\n  Callable        no\n  Enabled tools   None\n  Disabled tools  None",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/thread show"
+  },
+  {
+    "catalog": "user",
+    "description": "A command the non-admin catalog does not list is forwarded; the server refuses it.",
+    "id": "non-admin-refused",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "non-admin",
+      "body": {
+        "actor": "user",
+        "command": "/env show",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": null
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "env show",
+        "data": null,
+        "level": "error",
+        "markdown": "**Error:** Command `/env show` requires an admin user.",
+        "success": false
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/env show"
+  },
+  {
+    "catalog": "admin",
+    "description": "`/stop` is the client's own, whatever follows it.",
+    "id": "stop",
+    "python": {
+      "deviations": [],
+      "route": "stop"
+    },
+    "request": null,
+    "response": null,
+    "route": "stop",
+    "typed": "/STOP please"
+  },
+  {
+    "catalog": "admin",
+    "description": "A command the client owns never leaves it.",
+    "id": "owned-root",
+    "python": {
+      "deviations": [],
+      "route": "owned"
+    },
+    "request": null,
+    "response": null,
+    "route": "owned",
+    "typed": "/theme set accent #ffffff"
+  },
+  {
+    "catalog": "admin",
+    "description": "A client-owned subcommand under the family's server alias.",
+    "id": "owned-family-subcommand",
+    "python": {
+      "deviations": [],
+      "route": "owned"
+    },
+    "request": null,
+    "response": null,
+    "route": "owned",
+    "typed": "/acct su someone"
+  },
+  {
+    "catalog": "admin",
+    "description": "`/help` is the client's: it shows the server's cards and adds its own commands.",
+    "id": "owned-help",
+    "python": {
+      "deviations": [
+        "D04"
+      ],
+      "route": "owned"
+    },
+    "request": null,
+    "response": null,
+    "route": "owned",
+    "typed": "/h think"
+  },
+  {
+    "catalog": "admin",
+    "description": "A server subcommand of a family the client also owns subcommands of.",
+    "id": "server-subcommand-of-an-owned-family",
+    "python": {
+      "deviations": [],
+      "route": "forward"
+    },
+    "request": {
+      "acting": "admin",
+      "body": {
+        "actor": "user",
+        "command": "/doctor auth",
+        "source": "cli",
+        "supports_forms": true,
+        "surface": "cli",
+        "thread_id": "thread-1"
+      },
+      "method": "POST",
+      "path": "/commands/execute"
+    },
+    "response": {
+      "body": {
+        "command": "doctor auth",
+        "data": null,
+        "level": "info",
+        "markdown": "### Auth\n\nSelected user  default\n  Resolved ID    default\n  Display name   Owner\n  Role           admin",
+        "success": true
+      },
+      "status": 200
+    },
+    "route": "forward",
+    "send": "execute",
+    "typed": "/doctor auth"
+  },
+  {
+    "catalog": "admin",
+    "description": "A spelling the Python client handles itself (`/model set`) is the server's here.",
+    "id": "endpoint-wrapper",
+    "python": {
+      "deviations": [
+        "D03"
+      ],
+      "route": "owned"
+    },
+    "request": null,
+    "response": null,
+    "route": "forward",
+    "typed": "/model set some-model"
+  },
+  {
+    "catalog": "admin",
+    "description": "A line without a leading slash is a chat message.",
+    "id": "message",
+    "python": {
+      "deviations": [],
+      "route": "message"
+    },
+    "request": null,
+    "response": null,
+    "route": "message",
+    "typed": "summarise /auth for me"
+  }
+]

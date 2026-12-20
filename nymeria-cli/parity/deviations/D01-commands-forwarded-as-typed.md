@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** planned
-- **State:** Not built; milestone 3. Today the chat session forwards no command: a `/` line other than the client's own (`/help`, `/stop`, `/redraw`, `/verbose`, `/exit`, `/quit`) stays in the composer with a notice (`nym-cli` `chat/model.rs` `Line::of`; test `chat_pty.rs` `a_command_this_build_does_not_own_is_not_sent_and_stays_in_the_composer`).
+- **State:** Routing and the request built, session wiring not (milestone 3, session lane): `nym-core` `command/route.rs` (`route` reads the command word and nothing more), `nym-protocol` `client.rs` (`execute_command` sends the line exactly as given). Fixtures `conformance/cli/commands/exchanges.json` (`quoted-spaces`, `apostrophe`, `root-alias`); tests `nym-protocol/tests/commands.rs` (`every_recorded_line_is_sent_as_typed_and_its_answer_read`), `Nymeria/tests/test_cli_command_corpus.py`. Until the session uses `route`, a `/` line other than the client's own stays in the composer with a notice (`nym-cli` `chat/model.rs` `Line::of`).
 
 ## Python client
 

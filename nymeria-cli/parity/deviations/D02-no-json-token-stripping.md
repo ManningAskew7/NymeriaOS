@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** planned
-- **State:** Not built; milestone 3. There is no `--command` runner yet, and the chat session forwards no command line.
+- **State:** The forwarding half built, session wiring not (milestone 3, session lane): no token is scanned on the way out (`nym-protocol` `execute_command`; fixture `conformance/cli/commands/exchanges.json` `json-token`, tests `nym-protocol/tests/commands.rs`, `Nymeria/tests/test_cli_command_corpus.py`). There is no `--command` runner yet.
 
 ## Python client
 

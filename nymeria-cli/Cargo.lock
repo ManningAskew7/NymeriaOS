@@ -1019,6 +1019,7 @@ dependencies = [
 name = "nym-core"
 version = "0.0.1"
 dependencies = [
+ "icu_normalizer",
  "proptest",
  "serde_json",
  "sha2",

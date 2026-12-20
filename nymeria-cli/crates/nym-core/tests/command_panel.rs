@@ -1,0 +1,388 @@
+//! The slash panel without I/O (milestone 3 EB 6 and 8 to 11) on the
+//! recorded catalogs. The row lists pinned here are the Python panel's
+//! (`rendering/slash_panel.py` `filter_commands` on the same catalog), with
+//! the differences the plan makes: `/transcript` is the client's own, and
+//! the Python client's endpoint wrappers (`/history`, `/model set`, ...) are
+//! not ported (D03).
+
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use nym_core::command::{Catalog, Enter, MAX_ROWS, OnEnter, PanelView, SlashPanel, usage_hint};
+use proptest::prelude::*;
+use proptest::test_runner::Config;
+use serde_json::Value;
+
+fn entries(name: &str) -> Vec<Value> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../conformance/cli/commands")
+        .join(format!("catalog-{name}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+static ADMIN: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&entries("admin")));
+static USER: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&entries("user")));
+
+fn texts(view: &PanelView<'_>) -> Vec<String> {
+    view.rows.iter().map(|row| row.text.clone()).collect()
+}
+
+/// The rows a fresh panel offers under `draft`.
+fn rows(draft: &str, catalog: &Catalog) -> Vec<String> {
+    SlashPanel::default()
+        .view(draft, catalog)
+        .map(|view| texts(&view))
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_bare_slash_opens_with_help_first_then_by_tier() {
+    let mut panel = SlashPanel::default();
+    let view = panel.view("/", &ADMIN).unwrap();
+    assert_eq!(
+        texts(&view)[..12],
+        [
+            "/help", "/clear", "/compact", "/context", "/fork", "/model", "/new", "/resume",
+            "/status", "/stop", "/think", "/usage",
+        ]
+    );
+    let tiers: Vec<_> = view.rows[1..].iter().map(|row| row.tier).collect();
+    assert!(tiers.is_sorted(), "{tiers:?}");
+    assert_eq!(view.rows.len(), 64);
+    assert_eq!((view.selected, view.first), (0, 0));
+    assert_eq!(view.shown().len(), MAX_ROWS);
+    assert_eq!(view.more(), 64 - MAX_ROWS);
+    // Root rows only, and no alias that is not a menu row of its own.
+    assert!(view.rows.iter().all(|row| !row.text.contains(' ')));
+    assert!(!texts(&view).contains(&"/t".to_owned()));
+}
+
+#[test]
+fn typing_narrows_the_rows_and_an_exact_spelling_leads() {
+    assert_eq!(
+        rows("/t", &ADMIN),
+        [
+            "/t",
+            "/think",
+            "/team",
+            "/theme",
+            "/thread",
+            "/todos",
+            "/toolicon",
+            "/tools",
+            "/transcript",
+            "/triggers",
+            "/tasks",
+            "/title",
+            "/tokens",
+        ]
+    );
+    assert_eq!(rows("/cl", &ADMIN), ["/clear", "/cls"]);
+    assert_eq!(rows("/CL", &ADMIN), ["/clear", "/cls"]);
+    assert_eq!(rows("/ti", &ADMIN), ["/title"]);
+    assert_eq!(rows("/zz", &ADMIN), Vec::<String>::new());
+    let thread = rows("/thread", &ADMIN);
+    assert_eq!(thread[..3], ["/thread", "/thread branch", "/thread create"]);
+    assert!(thread.contains(&"/thread rename".to_owned()));
+}
+
+#[test]
+fn a_one_letter_alias_does_not_open_its_family() {
+    assert!(rows("/t", &ADMIN).iter().all(|text| !text.contains(' ')));
+    // A longer alias does.
+    let threads = rows("/threads", &ADMIN);
+    assert_eq!(threads[..2], ["/threads", "/thread branch"]);
+    assert!(threads.contains(&"/thread show".to_owned()), "{threads:?}");
+}
+
+#[test]
+fn after_a_space_the_rows_are_the_subcommands_under_what_was_typed() {
+    assert_eq!(
+        rows("/thread ", &ADMIN),
+        [
+            "/thread",
+            "/thread branch",
+            "/thread create",
+            "/thread switch",
+            "/thread compact",
+            "/thread config",
+            "/thread delete",
+            "/thread list",
+            "/thread pin",
+            "/thread rename",
+            "/thread show",
+        ]
+    );
+    // Under an alias of the family, the family's rows.
+    assert_eq!(
+        rows("/threads ", &ADMIN)[1..],
+        rows("/thread ", &ADMIN)[1..]
+    );
+    // An alias is offered once typed, when what it runs is not a row.
+    assert_eq!(rows("/thread r", &ADMIN), ["/thread rename", "/thread rm"]);
+    // Arguments follow: no rows.
+    assert_eq!(rows("/thread rename ", &ADMIN), Vec::<String>::new());
+    assert_eq!(rows("/title my title", &ADMIN), Vec::<String>::new());
+}
+
+#[test]
+fn client_owned_commands_sit_inside_their_server_families() {
+    assert_eq!(
+        rows("/acct ", &ADMIN),
+        [
+            "/acct",
+            "/account platforms",
+            "/account show",
+            "/account switch",
+            "/account tokens",
+            "/account tokens issue",
+            "/account tokens revoke",
+        ]
+    );
+    assert_eq!(
+        rows("/doctor ", &ADMIN),
+        [
+            "/doctor",
+            "/doctor api",
+            "/doctor auth",
+            "/doctor model",
+            "/doctor terminal"
+        ]
+    );
+    assert_eq!(
+        rows("/artifacts ", &ADMIN),
+        [
+            "/artifacts",
+            "/artifacts download",
+            "/artifacts list",
+            "/artifacts open"
+        ]
+    );
+    // The client's own root and the words it reads first.
+    assert_eq!(
+        rows("/theme ", &ADMIN),
+        [
+            "/theme",
+            "/theme preset",
+            "/theme reset",
+            "/theme set",
+            "/theme show"
+        ]
+    );
+    // The server's /help is the client's own.
+    let mut panel = SlashPanel::default();
+    let view = panel.view("/help", &ADMIN).unwrap();
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].description, "Show help");
+}
+
+#[test]
+fn rows_carry_what_the_python_panel_draws() {
+    let mut panel = SlashPanel::default();
+    let view = panel.view("/thread ", &ADMIN).unwrap();
+    let rename = view
+        .rows
+        .iter()
+        .find(|row| row.text == "/thread rename")
+        .unwrap();
+    assert_eq!(
+        (
+            rename.hint.as_str(),
+            rename.description.as_str(),
+            rename.marker()
+        ),
+        (" <title>", "Rename the active thread", "input")
+    );
+    assert_eq!(rename.target, None);
+    let view = panel.view("/ti", &ADMIN).unwrap();
+    assert_eq!(view.rows[0].target.as_deref(), Some("/thread rename"));
+    for (draft, marker) in [
+        ("/clear", "asks"),
+        ("/thread", "menu"),
+        ("/cls", "runs"),
+        ("/help", "shows"),
+        ("/model", "panel"),
+    ] {
+        let view = panel.view(draft, &ADMIN).unwrap();
+        assert_eq!(view.rows[0].marker(), marker, "{draft}");
+    }
+    let clear = &panel.view("/clear", &ADMIN).unwrap().rows[0];
+    assert!(clear.on_enter.is_some_and(OnEnter::changes_state));
+}
+
+#[test]
+fn tab_writes_the_row_with_a_space_when_input_follows() {
+    let mut panel = SlashPanel::default();
+    assert_eq!(panel.tab("/thr", &ADMIN).as_deref(), Some("/thread "));
+    assert_eq!(panel.tab("/cls", &ADMIN).as_deref(), Some("/cls"));
+    assert_eq!(panel.tab("/ti", &ADMIN).as_deref(), Some("/title "));
+    assert_eq!(
+        panel.tab("/thread ren", &ADMIN).as_deref(),
+        Some("/thread rename ")
+    );
+    assert_eq!(panel.tab("/zz", &ADMIN), None);
+    assert_eq!(panel.tab("hello", &ADMIN), None);
+    // The selected row, not the first.
+    assert!(panel.step("/cl", &ADMIN, 1));
+    assert_eq!(panel.tab("/cl", &ADMIN).as_deref(), Some("/cls"));
+}
+
+#[test]
+fn enter_sends_an_exact_spelling_as_typed_else_the_selected_row() {
+    let mut panel = SlashPanel::default();
+    let send = |text: &str| Some(Enter::Send(text.to_owned()));
+    assert_eq!(panel.enter("/Thread Show", &ADMIN), send("/Thread Show"));
+    // After a space only what can follow is offered: here nothing.
+    assert_eq!(panel.enter("/thread show  ", &ADMIN), None);
+    assert_eq!(panel.enter("/thr", &ADMIN), send("/thread"));
+    assert_eq!(panel.enter("/cl", &ADMIN), send("/clear"));
+    assert!(panel.step("/cl", &ADMIN, 1));
+    assert_eq!(panel.enter("/cl", &ADMIN), send("/cls"));
+    // A command that needs input is written out first, then sent as typed.
+    assert_eq!(
+        panel.enter("/ti", &ADMIN),
+        Some(Enter::Fill("/title ".to_owned()))
+    );
+    assert_eq!(
+        panel.enter("/title", &ADMIN),
+        Some(Enter::Fill("/title ".to_owned()))
+    );
+    // No row: the composer sends the draft itself.
+    assert_eq!(panel.enter("/title my title", &ADMIN), None);
+    assert_eq!(panel.enter("/nosuchcommand", &ADMIN), None);
+}
+
+#[test]
+fn escape_closes_the_panel_until_the_draft_changes() {
+    let mut panel = SlashPanel::default();
+    assert!(panel.view("/th", &ADMIN).is_some());
+    assert!(panel.dismiss("/th"));
+    assert!(panel.view("/th", &ADMIN).is_none());
+    assert_eq!(panel.tab("/th", &ADMIN), None);
+    assert_eq!(panel.enter("/th", &ADMIN), None);
+    assert!(!panel.step("/th", &ADMIN, 1));
+    // Escape again is the composer's (it may stop a turn).
+    assert!(!panel.dismiss("/th"));
+    assert!(panel.view("/thr", &ADMIN).is_some());
+    // A closed panel under text that is no command.
+    assert!(!panel.dismiss("hello"));
+}
+
+#[test]
+fn up_and_down_wrap_and_the_window_follows_the_selection() {
+    let mut panel = SlashPanel::default();
+    assert!(panel.step("/", &ADMIN, -1));
+    let view = panel.view("/", &ADMIN).unwrap();
+    assert_eq!((view.selected, view.first), (63, 54));
+    assert_eq!(view.shown().last().unwrap().text, view.rows[63].text);
+    assert_eq!(view.more(), 54);
+    assert!(panel.step("/", &ADMIN, 1));
+    assert_eq!(panel.view("/", &ADMIN).unwrap().selected, 0);
+    for _ in 0..12 {
+        panel.step("/", &ADMIN, 1);
+    }
+    let view = panel.view("/", &ADMIN).unwrap();
+    assert_eq!((view.selected, view.first), (12, 3));
+    // A new draft puts the selection back on its first row.
+    let view = panel.view("/c", &ADMIN).unwrap();
+    assert_eq!((view.selected, view.first), (0, 0));
+    assert!(
+        !panel.step("/zz", &ADMIN, 1),
+        "no row: the arrow is the composer's"
+    );
+}
+
+#[test]
+fn the_usage_hint_follows_an_exact_spelling() {
+    assert_eq!(usage_hint("/thread rename", &ADMIN), " <title>");
+    assert_eq!(usage_hint("/THREAD RENAME", &ADMIN), " <title>");
+    assert_eq!(usage_hint("/thread rename ", &ADMIN), "<title>");
+    assert_eq!(usage_hint("/title", &ADMIN), " <title>");
+    assert_eq!(usage_hint("/thread renam", &ADMIN), "");
+    assert_eq!(usage_hint("/thread rename x", &ADMIN), "");
+    assert_eq!(usage_hint("/thread show", &ADMIN), "");
+    assert_eq!(usage_hint("/thread rename\nx", &ADMIN), "");
+    assert_eq!(usage_hint("thread rename", &ADMIN), "");
+    // A usage that names a default subcommand is not a hint.
+    assert_eq!(usage_hint("/theme", &ADMIN), "");
+    assert_eq!(usage_hint("/toolicon", &ADMIN), " <glyph>");
+}
+
+#[test]
+fn a_non_admin_panel_lists_only_what_it_may_run() {
+    assert!(rows("/en", &ADMIN).contains(&"/env".to_owned()));
+    assert!(!rows("/en", &USER).contains(&"/env".to_owned()));
+    let admin = rows("/", &ADMIN);
+    let user = rows("/", &USER);
+    assert!(user.len() < admin.len());
+    assert!(user.iter().all(|text| admin.contains(text)), "{user:?}");
+}
+
+#[test]
+fn a_user_alias_is_a_row_of_its_own_once_the_catalog_lists_it() {
+    let mut panel = SlashPanel::default();
+    let view = panel.view("/nym", &ADMIN).unwrap();
+    let alias = view.rows[0];
+    assert_eq!(
+        (
+            alias.text.as_str(),
+            alias.description.as_str(),
+            alias.target.as_deref()
+        ),
+        (
+            "/nymcorpusshow",
+            "Your alias for /thread show",
+            Some("/thread show")
+        )
+    );
+    assert_eq!(alias.marker(), "shows");
+    assert!(rows("/", &ADMIN).contains(&"/nymcorpusshow".to_owned()));
+    // The same catalog fetched before the alias existed has no such row.
+    let mut before = entries("admin");
+    for entry in &mut before {
+        entry["user_aliases"] = Value::Array(Vec::new());
+    }
+    assert_eq!(rows("/nym", &Catalog::new(&before)), Vec::<String>::new());
+}
+
+#[test]
+fn with_no_catalog_the_panel_offers_the_clients_own_commands() {
+    let none = Catalog::default();
+    assert_eq!(rows("/cl", &none), ["/cls"]);
+    assert_eq!(rows("/", &none)[0], "/help");
+    assert_eq!(
+        rows("/th", &none),
+        [
+            "/theme",
+            "/theme preset",
+            "/theme reset",
+            "/theme set",
+            "/theme show"
+        ]
+    );
+    assert_eq!(rows("/account ", &none), ["/account switch"]);
+}
+
+proptest! {
+    #![proptest_config(Config { failure_persistence: None, ..Config::default() })]
+
+    #[test]
+    fn the_selection_is_always_on_screen(
+        draft in "/[a-z ]{0,8}",
+        moves in proptest::collection::vec(-3isize..=3, 0..40),
+    ) {
+        let mut panel = SlashPanel::default();
+        for delta in moves {
+            panel.step(&draft, &ADMIN, delta);
+            let view = panel.view(&draft, &ADMIN).unwrap();
+            prop_assert!(view.shown().len() <= MAX_ROWS);
+            prop_assert_eq!(view.shown().len() + view.more(), view.rows.len());
+            if !view.rows.is_empty() {
+                prop_assert!(view.selected < view.rows.len());
+                prop_assert!(view.first <= view.selected && view.selected < view.first + MAX_ROWS);
+            }
+        }
+    }
+}

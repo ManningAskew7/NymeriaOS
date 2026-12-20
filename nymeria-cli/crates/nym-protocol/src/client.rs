@@ -381,10 +381,34 @@ impl Client {
         exchange(request, self.plain).await.map(drop)
     }
 
+    /// `GET /commands?actor=user&surface=cli&supports_forms=true`: the
+    /// command catalog as this account (or the act-as user) sees it, each
+    /// entry as the server wrote it. Reading the entries is the state
+    /// core's job (`nym_core::command::Catalog`). The server builds it in
+    /// memory, so the plain bounds apply.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] when the answer is not a JSON list; otherwise any
+    /// [`Error`].
+    pub async fn commands(&self) -> Result<Vec<Value>, Error> {
+        self.get_json(
+            "/commands",
+            &[
+                ("actor", "user"),
+                ("surface", "cli"),
+                ("supports_forms", "true"),
+            ],
+        )
+        .await
+    }
+
     /// `POST /commands/execute`: run a slash command as the Python terminal
     /// client does (`source`, `actor` and `surface` as it sends them).
+    /// `command` is sent exactly as given: pass the line as typed.
     /// `supports_forms` says this caller renders `data.form`; without it the
-    /// server leaves forms out. Waits up to 300 s, to begin and in all.
+    /// server leaves forms out. Waits up to 300 s, to begin and in all: a
+    /// command may test a provider or install a server before it answers.
     ///
     /// # Errors
     ///

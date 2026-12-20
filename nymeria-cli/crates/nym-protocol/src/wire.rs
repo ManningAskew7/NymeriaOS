@@ -332,23 +332,60 @@ pub struct RestoredPrompt {
     pub source_label: Option<String>,
 }
 
-/// `POST /commands/execute`: a slash command's result.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
+/// Reads `success`: true when absent, as the Python client reads it
+/// (`payload.get("success", True)`), and true for a value that is not a
+/// boolean.
+fn success<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_bool().unwrap_or(true))
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// `POST /commands/execute`: a slash command's result. Unknown fields are
+/// ignored and every field has a default.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CommandOutcome {
-    #[serde(deserialize_with = "lenient")]
+    /// False when the command failed or was refused; true when absent.
+    #[serde(default = "yes", deserialize_with = "success")]
     pub success: bool,
     /// The result as markdown, the form every surface can show.
-    #[serde(deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "lenient")]
     pub markdown: String,
     /// The command as the server resolved it.
-    #[serde(deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "lenient")]
     pub command: String,
-    #[serde(deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "lenient")]
     pub level: CommandLevel,
-    /// The structured result as sent (a form, rows, ...); empty when absent.
-    #[serde(deserialize_with = "lenient")]
+    /// The structured result as sent (a form, state hints, ...); empty when
+    /// absent.
+    #[serde(default, deserialize_with = "lenient")]
     pub data: Section,
+}
+
+impl Default for CommandOutcome {
+    fn default() -> Self {
+        Self {
+            success: true,
+            markdown: String::new(),
+            command: String::new(),
+            level: CommandLevel::default(),
+            data: Section::new(),
+        }
+    }
+}
+
+impl CommandOutcome {
+    /// The server refused the line because it runs inside a turn
+    /// (`data.execution_kind` is `chat_stream`): send it again as a chat
+    /// message. A catalog that did not know the command (none fetched yet,
+    /// a stale one, a flat alias such as `/orchestrate_clear`) sent it here.
+    #[must_use]
+    pub fn runs_as_chat(&self) -> bool {
+        !self.success
+            && self.data.get("execution_kind").and_then(Value::as_str) == Some("chat_stream")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]

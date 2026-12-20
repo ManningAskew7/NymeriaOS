@@ -1,0 +1,22 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "catalogs": {
+    "admin": {
+      "acting": "the owner account (admin)",
+      "request": "GET /commands?actor=user&surface=cli&supports_forms=true",
+      "user_alias": "/nymcorpusshow for /thread show, created for the recording"
+    },
+    "user": {
+      "acting": "a non-admin account, through X-Nymeria-Act-As",
+      "request": "GET /commands?actor=user&surface=cli&supports_forms=true"
+    }
+  },
+  "recorded": "2026-12-20",
+  "scrubbed": {
+    "thread": 22
+  },
+  "source": "recorded"
+}

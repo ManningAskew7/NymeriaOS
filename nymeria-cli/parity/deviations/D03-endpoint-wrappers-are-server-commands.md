@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** planned
-- **State:** Not built; milestone 3, with the server commands of backend slice P5. Today `nym list` is the one command the client forwards (D63).
+- **State:** Routing built (milestone 3): `/model set` and the other wrapper spellings are forwarded (`nym-core` `command/route.rs`; fixture `conformance/cli/commands/exchanges.json` `endpoint-wrapper`), and the slash panel does not list the wrappers (`nym-core/tests/command_panel.rs`). The server commands themselves come with backend slice P5. Today `nym list` is the one command the session forwards (D63).
 
 ## Python client
 

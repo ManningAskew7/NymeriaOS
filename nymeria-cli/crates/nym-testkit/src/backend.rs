@@ -85,6 +85,13 @@ pub fn corpus_streams_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/streams")
 }
 
+/// `conformance/cli/commands/` at the repository root: the recorded command
+/// catalogs and exchanges, and the secret vectors.
+#[must_use]
+pub fn corpus_commands_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/commands")
+}
+
 /// A running mock backend. Dropping it stops it.
 pub struct MockBackend {
     address: SocketAddr,
