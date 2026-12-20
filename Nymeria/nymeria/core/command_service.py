@@ -12,8 +12,6 @@ import asyncio
 import difflib
 import json
 import logging
-import re
-import shlex
 import time
 import uuid
 import dataclasses
@@ -66,6 +64,7 @@ from .command_params import (
     params_to_payload,
     validate_params,
 )
+from .command_split import Word, quote_word, read_line
 from .registry_defaults import register_default_commands
 from .time_utils import (
     ensure_aware_utc,
@@ -364,7 +363,10 @@ class CommandDefinition:
 class ParsedCommand:
     tokens: tuple[str, ...]
     path: tuple[str, ...]
-    args: list[str]
+    # The words of ``rest`` (``_split_args(rest)``): every rewrite of one
+    # rewrites the other, because the binder slices free text from ``rest``
+    # at the words' offsets.
+    args: list[Word]
     rest: str
     definition: CommandDefinition | None
     matched_input_len: int = 0
@@ -605,10 +607,7 @@ def _normalize_path(value: str | tuple[str, ...] | list[str]) -> tuple[str, ...]
         cleaned = value.strip().lstrip("/")
         if not cleaned:
             return ()
-        try:
-            parts = shlex.split(cleaned, posix=True)
-        except ValueError:
-            parts = cleaned.split()
+        parts = [str(word) for word in read_line(cleaned).words]
     else:
         parts = [str(part) for part in value]
     return tuple(token for token in (_normalize_token(part) for part in parts) if token)
@@ -657,11 +656,10 @@ def _split_rest_after_tokens(command_text: str, token_count: int) -> str:
     return rest.strip()
 
 
-def _split_args(rest: str) -> list[str]:
-    try:
-        return shlex.split(rest, posix=True) if rest else []
-    except ValueError:
-        return rest.split()
+def _split_args(rest: str) -> list[Word]:
+    """The words of ``rest``, each knowing its offsets in it (the one
+    reading of a command line: ``command_split``)."""
+    return list(read_line(rest).words)
 
 
 def _parse_hook_conditions(raw_list: list[str], case_sensitive: bool):
@@ -3017,7 +3015,6 @@ class CommandBackendClient:
 FAMILY_MENU_MIN_SUBCOMMANDS = 2
 
 _CONFIRM_TOKENS = frozenset({"--yes", "-y"})
-_CONFIRM_TOKEN_RE = re.compile(r"(?<!\S)(?:--yes|-y)(?!\S)")
 
 
 def _take_confirmation(
@@ -3027,16 +3024,33 @@ def _take_confirmation(
 
     A command that DECLARES a ``yes`` flag keeps its tokens (the binder owns
     them; the dispatcher reads the bound flag). For every other confirm-gated
-    command the ``--yes``/``-y`` token is removed here, so it never reaches a
-    strict binder as an unexpected argument or a hand parser as content.
+    command an unquoted ``--yes``/``-y`` word is cut out of ``rest`` here
+    (with the white space before it), so it never reaches a strict binder as
+    an unexpected argument or a hand parser as content. A quoted one is a
+    value.
     """
     if any(param.name == "yes" for param in definition.params or ()):
         return parsed, False
-    if not any(arg in _CONFIRM_TOKENS for arg in parsed.args):
+    # Read from ``rest`` here, never from ``parsed.args``: the cut below uses
+    # each word's offsets in ``rest``, and a caller that rewrote ``rest`` (a
+    # command hook) may hold words read from the older text.
+    words = _split_args(parsed.rest)
+    cut = [
+        index
+        for index, word in enumerate(words)
+        if word in _CONFIRM_TOKENS and not word.quoted
+    ]
+    if not cut:
         return parsed, False
-    args = [arg for arg in parsed.args if arg not in _CONFIRM_TOKENS]
-    rest = " ".join(_CONFIRM_TOKEN_RE.sub(" ", parsed.rest).split())
-    return dataclasses.replace(parsed, args=args, rest=rest), True
+    pieces: list[str] = []
+    kept_from = 0
+    for index in cut:
+        cut_from = words[index - 1].end if index else words[index].start
+        pieces.append(parsed.rest[kept_from:cut_from])
+        kept_from = words[index].end
+    pieces.append(parsed.rest[kept_from:])
+    rest = "".join(pieces).strip()
+    return dataclasses.replace(parsed, args=_split_args(rest), rest=rest), True
 
 
 def on_enter_for(
@@ -3181,7 +3195,7 @@ class CommandService:
 
         # Injected aliases (#133): an alias whose expansion contributes
         # argument tokens after the target path. Tokens must be single
-        # shlex-safe words so the parse-time args/rest composition is
+        # unquoted words so the parse-time args/rest composition is
         # trivially correct; anything richer (quoted prompts) is a recorded
         # non-goal of the mechanism.
         injection_paths: dict[tuple[str, ...], tuple[str, ...]] = {}
@@ -3969,7 +3983,7 @@ class CommandService:
         if confirmed:
             return None
         if definition.params is not None:
-            bound, bind_error = bind_args(definition.params, probe.args, probe.rest)
+            bound, bind_error = bind_args(definition.params, probe.rest)
             if bind_error is not None or bound is None or bound.get("yes"):
                 return None
         typed = raw_command.strip().lstrip("/").strip()
@@ -4109,7 +4123,10 @@ class CommandService:
         if alias is None:
             return raw
         tail = _split_rest_after_tokens(command_text, 1)
-        expansion = " ".join(alias.tokens)
+        # Each stored token comes back as the same one word, whatever it
+        # holds (`Bob's`, `'tis`, a space): an unquoted join let a quote in
+        # a token pair with one in the typed tail.
+        expansion = " ".join(quote_word(token) for token in alias.tokens)
         return f"/{expansion} {tail}".strip()
 
     def _parse_for_registry(self, raw: str) -> ParsedCommand:
@@ -4119,10 +4136,7 @@ class CommandService:
         if not command_text:
             return ParsedCommand((), (), [], "", None)
 
-        try:
-            parts = shlex.split(command_text, posix=True)
-        except ValueError:
-            parts = command_text.split()
+        parts = read_line(command_text).words
         tokens = tuple(_normalize_token(part) for part in parts if _normalize_token(part))
         if not tokens:
             return ParsedCommand((), (), [], "", None)
@@ -4145,12 +4159,12 @@ class CommandService:
             # matched path are ARGUMENTS the alias carries (this is what a
             # plain alias structurally cannot do). They bind ahead of
             # whatever the user typed after the alias. Tokens are validated
-            # single unquoted words at registration, so the rest-string
-            # composition is a plain join.
+            # single unquoted words at registration, so they join into
+            # ``rest`` as is, and the words are read again from the result.
             if alias_len and path_len > prefix_len:
                 injected_left = list(canonical[prefix_len:path_len])
-                args = injected_left + args
                 rest = " ".join(injected_left + ([rest] if rest else []))
+                args = _split_args(rest)
             return ParsedCommand(
                 # Deliberately the tokens the user typed, not the canonical
                 # ones, so "unknown subcommand for /hooks" names what they wrote.
@@ -4447,7 +4461,7 @@ class CommandService:
                 return True
         if definition.params is None:
             return bool(parsed.rest.strip())
-        _, bind_error = bind_args(definition.params, parsed.args, parsed.rest)
+        _, bind_error = bind_args(definition.params, parsed.rest)
         return bind_error is not None and bind_error.stray
 
     def secret_command_name(
@@ -4794,9 +4808,7 @@ class CommandService:
         try:
             bound: BoundArgs | None = None
             if definition.params is not None:
-                bound, bind_error = bind_args(
-                    definition.params, parsed.args, parsed.rest
-                )
+                bound, bind_error = bind_args(definition.params, parsed.rest)
                 if bind_error is not None or bound is None:
                     if (
                         bind_error is not None

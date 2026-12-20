@@ -261,7 +261,6 @@ def _bind_backend_command(command_text: str, command_id: str) -> BoundArgs:
     from nymeria.core.command_params import bind_args
     from nymeria.core.command_service import (
         CommandService,
-        _split_args,
         _split_rest_after_tokens,
     )
 
@@ -269,7 +268,7 @@ def _bind_backend_command(command_text: str, command_id: str) -> BoundArgs:
     rest = _split_rest_after_tokens(command_text, len(definition.path))
     params = definition.params
     assert params is not None
-    bound, error = bind_args(params, _split_args(rest), rest)
+    bound, error = bind_args(params, rest)
     assert error is None, error
     assert bound is not None
     return bound
@@ -302,14 +301,72 @@ def test_memory_save_uses_backend_command_endpoint():
             "chat_private": True,
         }
     ]
-    # The quoting must survive the dispatcher's shlex split: the multi-word
-    # value is one token, so the rest param is the whole phrase.
+    # The quoting must survive the dispatcher's reading: the multi-word
+    # value is one quoted word, so the rest param is the whole phrase.
     bound = _bind_backend_command(api.command_calls[0]["command"], "memory.save")
     assert bound.get("key") == "favorite_color"
     assert bound.get("value") == "deep blue"
     assert interaction.messages[0]["content"] == (
         "backend result for /memory save favorite_color 'deep blue'"
     )
+
+
+_LEADING_DASHES_GAP = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Client gap, both readings: shlex.quote leaves a value made of "
+        "shell-safe characters bare, so a leading --word arrives where an "
+        "option may stand and is refused as an unknown option."
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param("favorite color", 'it\'s  "deep" blue', id="spaces-and-quotes"),
+        pytest.param("Bob's", "C:\\Users\\me\\", id="apostrophe-and-backslashes"),
+        pytest.param("'tis", "'tis the season, isn't it", id="opening-apostrophes"),
+        pytest.param('55"', "line one\nline two", id="inch-mark-and-line-break"),
+        pytest.param("k", "", id="empty-value"),
+        pytest.param("k", "--json", id="leading-dashes-value", marks=_LEADING_DASHES_GAP),
+        pytest.param("--k", "v", id="leading-dashes-key", marks=_LEADING_DASHES_GAP),
+    ],
+)
+def test_memory_save_round_trips_awkward_values(key: str, value: str) -> None:
+    """What the generated cog emits for each Discord field comes back as the
+    same field values: positionals and the rest value are each one
+    ``shlex.quote``d word."""
+    api = _FakeAPI()
+    cog = GeneratedCommandsCog(_bot(api))
+
+    asyncio.run(
+        GeneratedCommandsCog.cmd_memory_save.callback(
+            cog, _FakeInteraction(), key, value
+        )
+    )
+
+    bound = _bind_backend_command(api.command_calls[0]["command"], "memory.save")
+    assert (bound.get("key"), bound.get("value")) == (key, value)
+
+
+def test_a_repeatable_positional_round_trips_word_by_word() -> None:
+    """A repeatable positional is quoted per word: each word comes back as
+    itself (the field's runs of white space are the generator's own
+    ``split()``), and an option value stays one value."""
+    api = _FakeAPI()
+    cog = GeneratedCommandsCog(_bot(api))
+    task = 'call Bob\'s  "office" at C:\\x\\ \'tis'
+
+    asyncio.run(
+        GeneratedCommandsCog.cmd_todos_add.callback(
+            cog, _FakeInteraction(), task, notes="a  'b' \"c\""
+        )
+    )
+
+    bound = _bind_backend_command(api.command_calls[0]["command"], "todos.add")
+    assert bound.get("task") == task.split()
+    assert bound.get("notes") == "a  'b' \"c\""
 
 
 def test_compact_uses_chat_stream_endpoint():
@@ -816,7 +873,6 @@ def test_hook_create_flag_line_round_trips_through_the_backend_parser():
     from nymeria.core.command_params import bind_args
     from nymeria.core.command_service import (
         CommandService,
-        _split_args,
         _split_rest_after_tokens,
     )
 
@@ -845,7 +901,7 @@ def test_hook_create_flag_line_round_trips_through_the_backend_parser():
     rest = _split_rest_after_tokens(command_text, 2)
     params = CommandService()._commands["hook.create"].params
     assert params is not None
-    bound, error = bind_args(params, _split_args(rest), rest)
+    bound, error = bind_args(params, rest)
     assert error is None, error
     assert bound is not None
     assert " ".join(bound.get("name")) == "Guard rm"
@@ -881,7 +937,7 @@ def test_hook_list_maps_scope_to_the_trailing_token():
     parsed = service._parse_for_registry(api.command_calls[0]["command"])
     assert parsed.definition is not None
     assert parsed.definition.params is not None
-    bound, error = bind_args(parsed.definition.params, parsed.args, parsed.rest)
+    bound, error = bind_args(parsed.definition.params, parsed.rest)
     assert error is None, error
     assert bound is not None
     assert bound.get("scope") == "global"
@@ -915,19 +971,19 @@ def test_hook_edit_assembles_key_values_and_repeatable_flags():
 
 
 def test_hook_edit_flag_line_round_trips_values_with_equals_and_quote_characters():
-    """An edit value containing '=' or quote chars must survive shlex + partition("=").
+    """An edit value containing '=' or quote chars must survive the reading + partition("=").
 
     The backend's edit grammar treats any non---cond/--set token containing '='
     as a scalar key=value pair, split on the FIRST '=' (partition). The cog only
-    shlex.quotes the VALUE half of key=value, so this locks that the quoting
-    still produces one shlex token whose value, after partition("="), is exactly
+    shlex.quotes the VALUE half of key=value (a quote opens right after '='),
+    so this locks that the quoting still reads as one word whose value, after
+    partition("="), is exactly
     what the user typed, with no leaked quote characters and no `=`
     mis-splitting (e.g. a value of "a=b" must not be truncated to "a").
     """
     from nymeria.core.command_params import bind_args
     from nymeria.core.command_service import (
         CommandService,
-        _split_args,
         _split_rest_after_tokens,
     )
 
@@ -952,7 +1008,7 @@ def test_hook_edit_flag_line_round_trips_values_with_equals_and_quote_characters
     rest = _split_rest_after_tokens(command_text, 2)
     params = CommandService()._commands["hook.edit"].params
     assert params is not None
-    bound, error = bind_args(params, _split_args(rest), rest)
+    bound, error = bind_args(params, rest)
     assert error is None, error
     assert bound is not None
     assert bound.get("id") == "abc12345"

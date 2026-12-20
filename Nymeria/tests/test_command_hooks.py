@@ -252,6 +252,39 @@ def test_rewrite_feeds_the_binder_and_notes_the_user(hook_env, monkeypatch) -> N
     assert "Hook adjusted arguments: slow" in result.markdown
 
 
+@pytest.mark.parametrize(
+    ("new_rest", "bound"),
+    [
+        pytest.param(
+            "k2 it's  \"x\" C:\\y",
+            {"key": "k2", "value": "it's \"x\" C:\\y"},
+            id="free-text-as-written",
+        ),
+        pytest.param(
+            "\"my key\" 'it'\"'\"'s  here'",
+            {"key": "my key", "value": "it's  here"},
+            id="shlex-quoted-words",
+        ),
+    ],
+)
+def test_a_rewritten_rest_is_read_like_a_typed_one(
+    hook_env, monkeypatch, new_rest: str, bound: dict[str, str]
+) -> None:
+    """A hook's ``rest`` is read by the same rules as a typed line: quoted
+    words group, free text keeps what the hook wrote."""
+    service = CommandService()
+    calls = _register_zz(
+        service, monkeypatch,
+        params=(CommandParam("key", required=True), CommandParam("value", kind="rest")),
+    )
+    _add_rewrite(hook_env, new_rest)
+
+    result = run(service.execute(_ctx(), "/zzhooked a b", api=_FakeApi()))
+
+    assert result.success is True, result.markdown
+    assert calls == [bound]
+
+
 def test_invalid_rewrite_fails_as_a_usage_error(hook_env, monkeypatch) -> None:
     service = CommandService()
     calls = _register_zz(

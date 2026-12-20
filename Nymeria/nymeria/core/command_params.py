@@ -17,9 +17,14 @@ Grammar notes, deliberate and load-bearing:
   from the END of the token list before positionals are assigned, mirroring
   the strongest hand-rolled precedent (``/think``). A command cannot declare
   both ``scope`` and ``rest`` (the pop would steal the last rest word).
-- A ``rest`` param is the JOIN of the remaining tokens, matching the
-  ``" ".join(args)`` idiom the title/prompt handlers already used. Handlers
-  that need the true raw tail (quote-preserving) must not adopt params.
+- The words come from ``command_split.read_line`` (a command line is not a
+  shell line; its docstring has the reading rules). A word that BEGINS
+  quoted (``"--json"``) is a value, never an option.
+- A ``rest`` param is free text, taken AS TYPED: the source text from its
+  first word to its last (runs of white space, line breaks, quote
+  characters and backslashes kept). One exception: a tail that is exactly
+  one quoted word is that word's content, which is how a form submit (and
+  a user) sends leading or trailing spaces.
 - Once the first ``rest`` token is consumed, later ``--tokens`` belong to
   that value verbatim, so option-looking words inside a title never error.
   Options therefore must precede free text. A repeatable POSITIONAL is not
@@ -36,9 +41,11 @@ from __future__ import annotations
 
 import dataclasses
 import re
-import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from .command_split import Word, read_line
 
 ParamKind = Literal["positional", "option", "flag", "rest", "scope"]
 ParamType = Literal["str", "int", "bool"]
@@ -87,6 +94,11 @@ class CommandParam:
     # JSON key file, refuse a lone double quote, and read a value starting
     # with ``--`` as an unknown option and echo it back.
     verbatim: bool = False
+    # ``rest`` only. The value keeps its line breaks and runs of spaces as
+    # typed (a note, a prompt). Without it a rest value is one line: each run
+    # of white space is one space, which is what a title, a name or a search
+    # wants. A tail that is one quoted word keeps its content either way.
+    multiline: bool = False
 
     @property
     def option_spelling(self) -> str:
@@ -385,32 +397,47 @@ def _coerce(param: CommandParam, token: str) -> tuple[Any, BindError | None]:
                 f"{param.display} must be an integer, got {_echo(param, token)}.",
                 param=param.name,
             )
-    return token, None
+    # A plain str: a ``Word``'s offsets mean nothing past the binder.
+    return str(token), None
+
+
+_WHITE_SPACE_RUN = re.compile(r"[ \t\r\n]+")
+
+
+def _free_text(param: CommandParam, words: Sequence[Word], rest: str) -> str:
+    """A rest param's value: the content of a tail that is exactly one
+    quoted word, else its source text as typed (quote characters and
+    backslashes included), on one line unless the param is ``multiline``."""
+    if len(words) == 1 and words[0].quoted:
+        return str(words[0])
+    text = rest[words[0].start : words[-1].end]
+    if param.multiline:
+        return text
+    return _WHITE_SPACE_RUN.sub(" ", text)
 
 
 def _bind_verbatim(
     params: tuple[CommandParam, ...],
     tail_param: CommandParam,
-    args: list[str],
     rest: str,
 ) -> tuple[BoundArgs | None, BindError | None]:
     """Bind leading single-word positionals, then hand the remainder of the
     raw input to ``tail_param`` untouched (see ``CommandParam.verbatim``)."""
     leading = [p for p in params if p is not tail_param]
-    words = rest.strip().split(None, len(leading))
+    pieces = rest.strip().split(None, len(leading))
     values: dict[str, Any] = {}
     for index, param in enumerate(leading):
-        if index >= len(words):
+        if index >= len(pieces):
             return None, BindError(
                 f"Missing required argument: {param.display}.",
                 param=param.name,
                 missing=True,
             )
-        coerced, error = _coerce(param, words[index])
+        coerced, error = _coerce(param, pieces[index])
         if error is not None:
             return None, error
         values[param.name] = coerced
-    tail = words[len(leading)] if len(words) > len(leading) else ""
+    tail = pieces[len(leading)] if len(pieces) > len(leading) else ""
     if tail:
         values[tail_param.name] = tail
     elif tail_param.required:
@@ -419,47 +446,66 @@ def _bind_verbatim(
             param=tail_param.name,
             missing=True,
         )
-    return BoundArgs(values=values, tokens=tuple(args), rest=rest), None
+    return BoundArgs(values=values, tokens=tuple(pieces), rest=rest), None
 
 
 def bind_args(
     params: tuple[CommandParam, ...],
-    args: list[str],
     rest: str,
 ) -> tuple[BoundArgs | None, BindError | None]:
-    """Parse and validate ``args`` against a params declaration.
+    """Read ``rest`` (the text after the command words) and validate it
+    against a params declaration.
 
     Returns ``(bound, None)`` on success or ``(None, error)`` on failure;
-    exactly one side is set. ``rest`` is only inspected for the unbalanced
-    -quote check and carried through for reference: the value grammar runs
-    on the already-split tokens.
+    exactly one side is set.
     """
-    # The upstream splitter silently falls back to whitespace splitting when
-    # shlex rejects the input (unbalanced quote). For a STRUCTURED argument
-    # list that would validate a tokenization the user never meant, so fail
-    # honestly. Declarations with a free tail (a rest param, or a repeatable
-    # positional) are exempt for APOSTROPHES only: "Bob's plan" and a search
-    # for "don't" are ordinary English the tail re-collects intact, while an
-    # unbalanced DOUBLE quote is almost always attempted phrase-quoting for
-    # an option value (--cond "field op value), where the fallback would
-    # mis-assign tokens across options and the tail. Measured on /hook
-    # create: the fallback bound cond='"command' and quietly renamed the
-    # hook before a confusing downstream error.
     verbatim_tail = next((p for p in params if p.verbatim), None)
     if verbatim_tail is not None:
-        return _bind_verbatim(params, verbatim_tail, args, rest)
+        return _bind_verbatim(params, verbatim_tail, rest)
 
+    line = read_line(rest)
+    bound, error, (free_text_start, option_values) = _bind_words(
+        params, line.words, rest
+    )
+    # A quote that never closed was read as an ordinary character. That is
+    # the right reading inside a rest param's free text (taken as typed,
+    # nothing left to assign) and for an apostrophe opening a word where the
+    # declaration has a free tail ("'tis the season", a search for
+    # "'90s"). Anywhere else it is an attempt at grouping that went wrong,
+    # and reading it would validate a split the user never meant, so fail
+    # honestly. An option's value is always such a place. Measured on /hook
+    # create: `--cond "command contains rm` bound cond='"command' and
+    # quietly renamed the hook. The words that did not fit may hold a
+    # secret, hence ``stray``.
     has_free_tail = any(
         p.kind == "rest" or (p.kind == "positional" and p.repeatable)
         for p in params
     )
-    if rest:
-        try:
-            shlex.split(rest, posix=True)
-        except ValueError:
-            if not has_free_tail or '"' in rest:
-                return None, BindError("Unbalanced quote in arguments.")
+    for offset in line.unclosed:
+        in_free_text = free_text_start is not None and offset >= free_text_start
+        in_option_value = any(start <= offset < end for start, end in option_values)
+        apostrophe_in_prose = (
+            has_free_tail and rest[offset] == "'" and not in_option_value
+        )
+        if not in_free_text and not apostrophe_in_prose:
+            return None, BindError("Unbalanced quote in arguments.", stray=True)
+    return bound, error
 
+
+# What ``_bind_words`` reached besides the values: where a rest param's free
+# text starts in ``rest`` (None when no word reached one), and the spans of
+# the words taken as an option's value.
+_Reach = tuple[int | None, tuple[tuple[int, int], ...]]
+_NO_REACH: _Reach = (None, ())
+
+
+def _bind_words(
+    params: tuple[CommandParam, ...],
+    words: Sequence[Word],
+    rest: str,
+) -> tuple[BoundArgs | None, BindError | None, _Reach]:
+    """The value grammar over the words of ``rest``, and what it reached
+    (``_Reach``)."""
     by_spelling: dict[str, CommandParam] = {}
     for param in params:
         if param.kind in ("option", "flag"):
@@ -471,8 +517,9 @@ def bind_args(
     rest_param = next((p for p in params if p.kind == "rest"), None)
     scope_param = next((p for p in params if p.kind == "scope"), None)
 
-    tokens = list(args)
+    tokens = list(words)
     values: dict[str, Any] = {}
+    option_values: list[tuple[int, int]] = []
 
     # Trailing scope token pops FIRST (the /think precedent), so an optional
     # leading positional can never swallow a scope word. Guarded: when the
@@ -481,7 +528,7 @@ def bind_args(
     if scope_param is not None and tokens:
         folded = tokens[-1].casefold()
         prev_is_option_awaiting_value = False
-        if len(tokens) >= 2:
+        if len(tokens) >= 2 and not tokens[-2].quoted:
             prev = by_spelling.get(tokens[-2])
             prev_is_option_awaiting_value = (
                 prev is not None and prev.kind == "option"
@@ -491,11 +538,17 @@ def bind_args(
             tokens.pop()
 
     positional_index = 0
-    tail_tokens: list[str] = []
+    tail_tokens: list[Word] = []
     tail_param = rest_param or next(
         (p for p in positionals if p.repeatable), None
     )
     in_tail = False
+
+    def awaits_value(at: int) -> bool:
+        # A quoted "--word" is a value, so it can follow an option.
+        return at >= len(tokens) or (
+            tokens[at].startswith("--") and not tokens[at].quoted
+        )
 
     index = 0
     while index < len(tokens):
@@ -504,52 +557,55 @@ def bind_args(
             tail_tokens.append(token)
             index += 1
             continue
-        if token.startswith("--") and len(token) > 2:
+        if token.startswith("--") and len(token) > 2 and not token.quoted:
             head, eq, inline_value = token.partition("=")
             param = by_spelling.get(head)
             if param is None:
-                return None, BindError(f"Unknown option `{head}`.", stray=True)
+                return None, BindError(f"Unknown option `{head}`.", stray=True), _NO_REACH
             if param.kind == "flag":
                 if eq:
                     return None, BindError(
                         f"{param.display} does not take a value.",
                         param=param.name,
-                    )
+                    ), _NO_REACH
                 values[param.name] = True
                 index += 1
                 continue
             if eq:
                 raw_value = inline_value
+                option_values.append((token.start, token.end))
                 index += 1
             else:
-                if index + 1 >= len(tokens) or tokens[index + 1].startswith("--"):
+                if awaits_value(index + 1):
                     return None, BindError(
                         f"{param.display} requires a value.", param=param.name
-                    )
+                    ), _NO_REACH
                 raw_value = tokens[index + 1]
+                option_values.append((raw_value.start, raw_value.end))
                 index += 2
             coerced, error = _coerce(param, raw_value)
             if error is not None:
-                return None, error
+                return None, error, _NO_REACH
             if param.repeatable:
                 values.setdefault(param.name, []).append(coerced)
             else:
                 values[param.name] = coerced
             continue
         short_param = by_spelling.get(token)
-        if short_param is not None and token.startswith("-"):
+        if short_param is not None and token.startswith("-") and not token.quoted:
             if short_param.kind == "flag":
                 values[short_param.name] = True
                 index += 1
                 continue
-            if index + 1 >= len(tokens) or tokens[index + 1].startswith("--"):
+            if awaits_value(index + 1):
                 return None, BindError(
                     f"{short_param.display} requires a value.",
                     param=short_param.name,
-                )
+                ), _NO_REACH
+            option_values.append((tokens[index + 1].start, tokens[index + 1].end))
             coerced, error = _coerce(short_param, tokens[index + 1])
             if error is not None:
-                return None, error
+                return None, error, _NO_REACH
             if short_param.repeatable:
                 values.setdefault(short_param.name, []).append(coerced)
             else:
@@ -562,7 +618,7 @@ def bind_args(
             param = positionals[positional_index]
             coerced, error = _coerce(param, token)
             if error is not None:
-                return None, error
+                return None, error, _NO_REACH
             values[param.name] = coerced
             positional_index += 1
             index += 1
@@ -578,18 +634,22 @@ def bind_args(
             index += 1
             continue
         return None, BindError(
-            f"Unexpected argument {_echo(None, token)}.", unexpected=token, stray=True
-        )
+            f"Unexpected argument {_echo(None, token)}.",
+            unexpected=str(token),
+            stray=True,
+        ), _NO_REACH
 
+    free_text_start: int | None = None
     if tail_param is not None and tail_tokens:
         if tail_param.kind == "rest":
-            values[tail_param.name] = " ".join(tail_tokens)
+            values[tail_param.name] = _free_text(tail_param, tail_tokens, rest)
+            free_text_start = tail_tokens[0].start
         else:
             collected = []
             for token in tail_tokens:
                 coerced, error = _coerce(tail_param, token)
                 if error is not None:
-                    return None, error
+                    return None, error, _NO_REACH
                 collected.append(coerced)
             values[tail_param.name] = collected
 
@@ -602,7 +662,7 @@ def bind_args(
                 f"Missing required argument: {param.display}.",
                 param=param.name,
                 missing=True,
-            )
+            ), (free_text_start, tuple(option_values))
         if param.kind == "flag":
             values[param.name] = False
         elif param.repeatable:
@@ -610,4 +670,7 @@ def bind_args(
         elif param.default is not None:
             values[param.name] = param.default
 
-    return BoundArgs(values=values, tokens=tuple(args), rest=rest), None
+    return BoundArgs(values=values, tokens=tuple(words), rest=rest), None, (
+        free_text_start,
+        tuple(option_values),
+    )

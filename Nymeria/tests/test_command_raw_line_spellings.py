@@ -16,45 +16,57 @@ against a recording backend. Three handlers whose real bodies reach further
 (``/auth test``, ``/tools list``, ``/background set-url``) are swapped for a
 recorder of their bound arguments, the seam the other command tests use.
 
-Server misreadings found while writing this file are strict xfails that
-state the reading the user meant, so a fix turns each into a failure that
-points here: two apostrophes in prose pair up as quotes and vanish; an inch
-mark in free text is refused as an unbalanced quote; backslashes are eaten
-as escapes; a quoted value starting with two dashes is still read as an
-option; and an apostrophe in a single-word argument is refused, so a memory
-key saved as ``Bob's`` cannot be deleted by the same spelling.
+The reading is ``core/command_split.py`` (a command line is not a shell
+line): words split on white space with quotes for grouping, a quote groups
+only where a word starts (or after ``=``, or after a closing quote) and
+closes only where a word can end, a backslash escapes only inside double
+quotes, a quoted word is a value and never an option, and a rest param's free
+text arrives as typed. The server misreadings this file first found under
+the old shell reading (two apostrophes pairing up and vanishing, an inch mark
+refused, backslashes eaten, a quoted ``--json`` read as an option, a key
+saved as ``Bob's`` that could not be deleted by the same spelling) are
+ordinary passing cases here now. The end of the file drives every server
+and client producer of a command line through the same route: what each
+emits for awkward values must come back as the same values.
 
 Edges left out on purpose: a non-breaking space between command words (the
 server answers with its own "did you mean"), typographic double quotes (plain
-characters, they never group), upper-case flags such as ``--YES`` (flags are
-case sensitive, only command words fold), and multi-line pastes.
+characters, they never group), and upper-case flags such as ``--YES`` (flags
+are case sensitive, only command words fold).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cli_fixtures import run
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from nymeria.api.routers import commands as commands_router
 from nymeria.core import command_hooks
 from nymeria.core.accounts import AuthenticatedUser
-from nymeria.core.command_params import BoundArgs
+from nymeria.core.command_params import BoundArgs, CommandParam
 from nymeria.core.command_service import (
     CommandBackendClient,
     CommandService,
     _CommandExecutor,
 )
+from nymeria.core.command_service import CommandContext as ExecutionContext
+from nymeria.triggers.cli.commands import CommandContext, ListCommandOutputSink
+from nymeria.triggers.cli.commands.form_contract import form_spec_from_payload
+from nymeria.triggers.cli.rendering.form_panel import FormResult
 
 THREAD = "thread-raw-line"
 
 # Handlers replaced by a recorder of their bound arguments: their real bodies
-# reach the credential-request store, the tools API and the settings writer.
-_RECORDED_HANDLERS = ("auth.test", "tools.list", "background.set_url")
+# reach the credential-request store, the tools API, the settings writer and
+# Claude Code on the host.
+_RECORDED_HANDLERS = ("auth.test", "tools.list", "background.set_url", "code")
 
 
 class _RecordingBackend:
@@ -210,9 +222,17 @@ def _form_submit(result: dict[str, Any]) -> str:
             id="quoted-query",
         ),
         pytest.param(
-            '/thread rename "Q3  plan" final',
-            ("update_thread_metadata", {"title": "Q3  plan final"}),
-            id="quoted-words-in-a-title",
+            '/thread rename "Q3  plan"',
+            ("update_thread_metadata", {"title": "Q3  plan"}),
+            id="quoted-title",
+        ),
+        pytest.param(
+            '/memory save k "  padded  "',
+            ("save_memory", "k", "  padded  "),
+            id="outer-spaces-kept-inside-quotes",
+        ),
+        pytest.param(
+            "/memory save k ''", ("save_memory", "k", ""), id="empty-quoted-value"
         ),
         pytest.param(
             '/notepad write "a  b"  c',
@@ -224,6 +244,8 @@ def _form_submit(result: dict[str, Any]) -> str:
 def test_a_quoted_value_keeps_its_inner_spaces(
     server: _Server, line: str, door: tuple[Any, ...]
 ) -> None:
+    """A free tail that is exactly one quoted word is that word's content:
+    the way a form submit, and a user, sends a value with outer spaces."""
     result = server.send(line)
 
     assert result["success"] is True, result["markdown"]
@@ -233,18 +255,54 @@ def test_a_quoted_value_keeps_its_inner_spaces(
 @pytest.mark.parametrize(
     ("line", "door"),
     [
-        ("/memory save k a  b", ("save_memory", "k", "a b")),
-        ("/title New  name", ("update_thread_metadata", {"title": "New name"})),
+        pytest.param(
+            "/memory save k a  b", ("save_memory", "k", "a  b"), id="run-of-spaces"
+        ),
+        pytest.param(
+            "/title New  name",
+            ("update_thread_metadata", {"title": "New name"}),
+            id="run-in-a-title-via-alias",
+        ),
+        pytest.param(
+            "/memory save q one\ntwo\n\nthree",
+            ("save_memory", "q", "one\ntwo\n\nthree"),
+            id="line-breaks",
+        ),
+        pytest.param(
+            "/memory save q a\tb", ("save_memory", "q", "a\tb"), id="tab"
+        ),
+        pytest.param(
+            '/memory save q He said "go now" loudly',
+            ("save_memory", "q", 'He said "go now" loudly'),
+            id="quoted-phrase-in-the-middle",
+        ),
+        pytest.param(
+            '/thread rename "Q3  plan" final',
+            ("update_thread_metadata", {"title": '"Q3 plan" final'}),
+            id="leading-quoted-phrase",
+        ),
+        pytest.param(
+            "/memory save q it's 'quoted' C:\\x\\ y",
+            ("save_memory", "q", "it's 'quoted' C:\\x\\ y"),
+            id="quotes-and-backslashes",
+        ),
+        pytest.param(
+            "/memory save q a  b  \t ",
+            ("save_memory", "q", "a  b"),
+            id="outer-white-space-is-not-content",
+        ),
     ],
 )
-def test_an_unquoted_run_of_spaces_in_free_text_folds_to_one(
+def test_free_text_arrives_as_typed(
     server: _Server, line: str, door: tuple[Any, ...]
 ) -> None:
-    """Shell reading: words are split, then joined by one space. Quoting is
-    how a run survives (the test above). The first line is also exactly what
-    the Python client's rebuild sent for ``/memory save k "a  b"``."""
-    server.send(line)
+    """A rest param takes its source text from the first word to the last,
+    exactly as typed. The shell reading folded every run (``a  b`` became
+    ``a b``, a line break a space) and dropped grouping quotes from the
+    middle of a sentence (``He said go now loudly``)."""
+    result = server.send(line)
 
+    assert result["success"] is True, result["markdown"]
     assert server.doors == [door]
 
 
@@ -300,124 +358,168 @@ def test_prose_punctuation_in_free_text_arrives_as_typed(
     assert server.doors == [door]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Server misreading: with two apostrophes the line is balanced for "
-        "shlex, so they pair up as quotes and are deleted (one apostrophe "
-        "fails shlex and the whitespace fallback keeps it). "
-        "command_service._split_args and the whole-line split in "
-        "_parse_for_registry."
-    ),
-)
 @pytest.mark.parametrize(
     ("line", "door"),
     [
-        (
+        pytest.param(
             "/thread rename Bob's and Sue's plan",
             ("update_thread_metadata", {"title": "Bob's and Sue's plan"}),
+            id="two-inside-words",
         ),
-        ("/memory save note it's Bob's plan", ("save_memory", "note", "it's Bob's plan")),
+        pytest.param(
+            "/memory save note it's Bob's plan",
+            ("save_memory", "note", "it's Bob's plan"),
+            id="two-in-a-rest-value",
+        ),
+        pytest.param(
+            "/memory save k 'tis the season, isn't it",
+            ("save_memory", "k", "'tis the season, isn't it"),
+            id="one-opening-a-word-and-one-inside-a-later-word",
+        ),
+        pytest.param(
+            "/memory save k 'it's here'",
+            ("save_memory", "k", "it's here"),
+            id="inside-a-single-quoted-value",
+        ),
     ],
 )
 def test_two_apostrophes_in_free_text_are_kept(
     server: _Server, line: str, door: tuple[Any, ...]
 ) -> None:
-    server.send(line)
+    """A quote groups only where a word starts and closes only where a word
+    can end, so the apostrophes of English never pair up as quotes (the
+    shell reading turned the first line into ``Bobs and Sues plan``)."""
+    result = server.send(line)
 
+    assert result["success"] is True, result["markdown"]
     assert server.doors == [door]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Server misreading: a free-text value with a lone double quote (an "
-        "inch mark) is refused as 'Unbalanced quote in arguments.' even when "
-        "the command declares no options for the quote to belong to. "
-        "command_params.bind_args, the unbalanced-quote check."
-    ),
-)
 @pytest.mark.parametrize(
     ("line", "door"),
     [
         ('/memory save tv 55" screen', ("save_memory", "tv", '55" screen')),
         ("/memory save height 6'2\"", ("save_memory", "height", "6'2\"")),
+        ('/memory delete 55" --yes', ("forget_memory", '55"')),
     ],
 )
-def test_an_unbalanced_double_quote_in_free_text_is_kept(
+def test_a_quote_inside_a_word_is_an_ordinary_character(
     server: _Server, line: str, door: tuple[Any, ...]
 ) -> None:
-    server.send(line)
+    """The shell reading refused an inch mark as an unbalanced quote."""
+    result = server.send(line)
 
+    assert result["success"] is True, result["markdown"]
     assert server.doors == [door]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Server misreading: POSIX shlex treats a backslash as an escape, so "
-        "a Windows path loses its separators (C:\\Users\\me becomes "
-        "C:Usersme); a TRAILING backslash makes shlex fail and every "
-        "backslash survives. command_service._split_args."
-    ),
-)
 @pytest.mark.parametrize(
     ("line", "door"),
     [
         ("/memory save dir C:\\Users\\me", ("save_memory", "dir", "C:\\Users\\me")),
         ("/thread rename a\\b", ("update_thread_metadata", {"title": "a\\b"})),
         ("/memory save C:\\temp v", ("save_memory", "C:\\temp", "v")),
+        pytest.param(
+            '/memory save k "C:\\Users\\me"',
+            ("save_memory", "k", "C:\\Users\\me"),
+            id="kept-inside-double-quotes-before-other-characters",
+        ),
+        pytest.param(
+            '/memory save k "say \\"hi\\" \\\\ bye"',
+            ("save_memory", "k", 'say "hi" \\ bye'),
+            id="escapes-a-quote-or-a-backslash-inside-double-quotes",
+        ),
+        pytest.param(
+            "/memory save k 'a\\\"b'",
+            ("save_memory", "k", 'a\\"b'),
+            id="literal-inside-single-quotes",
+        ),
     ],
 )
 def test_backslashes_in_arguments_are_kept(
     server: _Server, line: str, door: tuple[Any, ...]
 ) -> None:
-    server.send(line)
+    """Outside quotes a backslash is an ordinary character (the shell
+    reading turned ``C:\\Users\\me`` into ``C:Usersme``). Inside double
+    quotes it escapes only a double quote or a backslash, which is how a
+    client that quotes with double quotes and backslashes is read."""
+    result = server.send(line)
 
+    assert result["success"] is True, result["markdown"]
     assert server.doors == [door]
 
 
-def test_an_apostrophe_in_a_single_word_argument_fails_without_running(
-    server: _Server,
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("/memory delete 'tis --yes", id="apostrophe-single-word"),
+        pytest.param('/memory delete "my key --yes', id="double-quote-single-word"),
+        pytest.param(
+            '/memory save "my key some value', id="before-the-free-text-starts"
+        ),
+    ],
+)
+def test_a_quote_that_never_closes_where_words_are_expected_fails_without_running(
+    server: _Server, line: str
 ) -> None:
-    """A command whose arguments are all single words (no free tail) refuses
-    an unbalanced quote outright: nothing runs, and the error says why.
-    Quoting the word is the way through."""
-    refused = server.send("/memory delete Bob's --yes")
+    """Where the declaration expects single words, an opening quote that
+    never closes is grouping gone wrong: nothing runs, and the error says
+    why. A real word-opening apostrophe is quoted to get through."""
+    refused = server.send(line)
 
     assert refused["success"] is False
-    assert refused["markdown"].startswith(
-        "**Error:** Unbalanced quote in arguments."
-    )
+    assert refused["markdown"].startswith("**Error:** Unbalanced quote in arguments.")
     assert server.doors == []
 
-    quoted = server.send("/memory delete \"Bob's\" --yes")
+    quoted = server.send("/memory delete \"'tis\" --yes")
 
     assert quoted["success"] is True, quoted["markdown"]
-    assert server.doors == [("forget_memory", "Bob's")]
+    assert server.doors == [("forget_memory", "'tis")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Server misreading: /memory save Bob's v stores the key Bob's (its "
-        "rest param exempts apostrophes), but /memory delete Bob's is refused "
-        "as an unbalanced quote (single positional, no exemption). "
-        "command_params.bind_args, the has_free_tail exemption."
-    ),
+@pytest.mark.parametrize(
+    ("line", "door"),
+    [
+        pytest.param(
+            "/memory save k 'tis the season",
+            ("save_memory", "k", "'tis the season"),
+            id="apostrophe",
+        ),
+        pytest.param(
+            '/memory save k He said "go',
+            ("save_memory", "k", 'He said "go'),
+            id="double-quote",
+        ),
+        pytest.param(
+            "/memory save 'tis v",
+            ("save_memory", "'tis", "v"),
+            id="apostrophe-before-the-free-text",
+        ),
+    ],
 )
+def test_a_quote_that_never_closes_in_free_text_is_an_ordinary_character(
+    server: _Server, line: str, door: tuple[Any, ...]
+) -> None:
+    result = server.send(line)
+
+    assert result["success"] is True, result["markdown"]
+    assert server.doors == [door]
+
+
 def test_a_key_saved_with_an_apostrophe_deletes_by_the_same_spelling(
     server: _Server,
 ) -> None:
+    """The shell reading stored ``Bob's`` and then refused to delete it."""
     server.send("/memory save Bob's v")
     assert server.doors == [("save_memory", "Bob's", "v")]
 
-    server.send("/memory delete Bob's --yes")
+    result = server.send("/memory delete Bob's --yes")
 
+    assert result["success"] is True, result["markdown"]
     assert server.doors[-1] == ("forget_memory", "Bob's")
 
 
-# -- a literal --json ---------------------------------------------------------
+# -- a literal --json, and quoted words that look like options -----------------
 
 
 @pytest.mark.parametrize(
@@ -469,28 +571,67 @@ def test_json_where_an_option_may_stand_is_an_unknown_option(server: _Server) ->
     assert other["markdown"] == result["markdown"].replace("--json", "--jsonish")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Server misreading: quotes are gone before binding, so a QUOTED "
-        "value starting with two dashes is still read as an option "
-        "('Unknown option'). command_params.bind_args reads the shlex "
-        "tokens of command_service._split_args, which carry no quoted mark."
-    ),
-)
 @pytest.mark.parametrize(
     ("line", "door"),
     [
         ('/memory save k "--json"', ("save_memory", "k", "--json")),
         ('/memory search "--force"', ("search_memories", "--force")),
+        ("/memory save '-y' v", ("save_memory", "-y", "v")),
     ],
 )
-def test_a_quoted_value_starting_with_two_dashes_is_a_value(
+def test_a_quoted_value_starting_with_dashes_is_a_value(
     server: _Server, line: str, door: tuple[Any, ...]
+) -> None:
+    """Quoting is how a user says "this is a value". The shell reading lost
+    the quotes before binding and answered ``Unknown option``."""
+    result = server.send(line)
+
+    assert result["success"] is True, result["markdown"]
+    assert server.doors == [door]
+
+
+@pytest.mark.parametrize(
+    ("line", "values"),
+    [
+        pytest.param(
+            '/code --dir="C:\\My Projects\\app" --mode plan fix it',
+            {
+                "new": False,
+                "resume": False,
+                "dir": "C:\\My Projects\\app",
+                "mode": "plan",
+                "prompt": "fix it",
+            },
+            id="quote-opening-after-equals",
+        ),
+        pytest.param(
+            "/code --dir='it'\"'\"'s here' go",
+            {"new": False, "resume": False, "dir": "it's here", "prompt": "go"},
+            id="shlex-quoted-apostrophe-after-equals",
+        ),
+        pytest.param(
+            '/code --dir "--weird" go',
+            {"new": False, "resume": False, "dir": "--weird", "prompt": "go"},
+            id="quoted-dashes-as-an-option-value",
+        ),
+        pytest.param(
+            '/code "--new"',
+            {"new": False, "resume": False, "prompt": "--new"},
+            id="quoted-flag-spelling-is-the-prompt",
+        ),
+        pytest.param(
+            '/code --new say "--new" twice',
+            {"new": True, "resume": False, "prompt": 'say "--new" twice'},
+            id="unquoted-flag-then-free-text",
+        ),
+    ],
+)
+def test_options_read_quoted_values_and_never_a_quoted_word(
+    server: _Server, line: str, values: dict[str, Any]
 ) -> None:
     server.send(line)
 
-    assert server.doors == [door]
+    assert server.ran == [("code", values)]
 
 
 # -- spellings of the command words ----------------------------------------
@@ -816,3 +957,233 @@ def test_a_formless_caller_acts_at_once(server: _Server, line: str) -> None:
     assert result["success"] is True, result["markdown"]
     assert not (result["data"] or {}).get("form")
     assert server.doors == [("forget_memory", "k")]
+
+
+@pytest.mark.parametrize(
+    ("typed", "key"),
+    [
+        pytest.param("\"'tis\"", "'tis", id="word-opening-apostrophe"),
+        pytest.param("C:\\temp\\", "C:\\temp\\", id="trailing-backslash"),
+        pytest.param('55"', '55"', id="inch-mark"),
+        pytest.param("'it'\"'\"'s  x'", "it's  x", id="shlex-quoted"),
+        pytest.param('"a \\"b\\""', 'a "b"', id="double-quoted-with-escapes"),
+        pytest.param('"--yes"', "--yes", id="quoted-confirm-spelling"),
+    ],
+)
+def test_the_confirm_line_reads_back_as_the_same_key(
+    server: _Server, typed: str, key: str
+) -> None:
+    """The confirm form's submit line is the typed line plus ``--yes``: it
+    must name the same key when it comes back. A quoted ``--yes`` is the
+    key, not a confirmation, so it is asked about first."""
+    asked = server.send(f"/memory delete {typed}")
+
+    assert server.doors == []
+    confirm_line = _form_submit(asked)
+    assert confirm_line == f"memory delete {typed} --yes"
+
+    server.send("/" + confirm_line)
+
+    assert server.doors == [("forget_memory", key)]
+
+
+def test_a_confirmation_is_cut_cleanly_out_of_free_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unquoted ``--yes`` leaves free text with the white space before it
+    (runs elsewhere stay), and a quoted one is part of the text. No shipped
+    confirm-gated command has free text yet, so a synthetic one stands in."""
+    service = CommandService()
+    service.register(
+        "zzwipe",
+        description="synthetic confirm-gated command with free text",
+        category="Test",
+        confirm=True,
+        params=(CommandParam("note", kind="rest", multiline=True),),
+    )
+    seen: list[str] = []
+
+    async def _wipe(self: Any, bound: BoundArgs) -> str:
+        seen.append(bound.get("note"))
+        return "wiped"
+
+    monkeypatch.setattr(_CommandExecutor, "_cmd_zzwipe", _wipe, raising=False)
+    context = ExecutionContext(
+        user_id="u", thread_id=THREAD, surface="cli", is_admin=True, supports_forms=True
+    )
+
+    result = run(
+        service.execute(context, '/zzwipe keep  this --yes and "--yes" too', api=object())
+    )
+
+    assert result.success is True, result.markdown
+    assert seen == ['keep  this and "--yes" too']
+
+
+# -- every producer of a command line reads back --------------------------------
+
+
+def test_the_confirmation_cut_reads_the_rest_it_is_given() -> None:
+    """A command hook may rewrite ``rest`` after the line was parsed. The cut
+    works on offsets in ``rest``, so it must read the words from that text
+    and not trust words read from an older one."""
+    import dataclasses
+
+    from nymeria.core.command_service import _take_confirmation
+
+    service = CommandService()
+    service.register(
+        "zzwipe",
+        description="synthetic confirm-gated command with free text",
+        category="Test",
+        confirm=True,
+        params=(CommandParam("note", kind="rest"),),
+    )
+    parsed = service._parse_for_registry("/zzwipe aaaa --yes")
+    assert parsed.definition is not None
+    rewritten = dataclasses.replace(parsed, rest="b --yes cccc")
+
+    probe, confirmed = _take_confirmation(parsed.definition, rewritten)
+
+    assert confirmed is True
+    assert probe.rest == "b cccc"
+    assert [str(word) for word in probe.args] == ["b", "cccc"]
+
+
+def test_an_alias_cannot_store_a_quoted_dash_value(server: _Server) -> None:
+    """A stored token is spelled back bare when it reads back as itself, so
+    a quoted ``"-y"`` (a value) would run as the flag: ``/d key`` would
+    delete without asking. Refused when the alias is made."""
+    created = server.send('/alias create d memory delete "-y"')
+    assert created["success"] is False
+    assert "starts with a dash" in created["markdown"]
+    # The unquoted flag is an option the user chose to store: still allowed.
+    created = server.send("/alias create dy memory delete -y")
+    assert created["success"] is True, created["markdown"]
+
+
+def test_quoted_phrases_inside_a_sentence_are_kept_as_typed(server: _Server) -> None:
+    """A comma after a closing quote must not make the first phrase run on
+    to the last quote of the line (it stored `milk", "eggs`)."""
+    saved = server.send('/memory save shopping "milk", "eggs" and \'bread\'.')
+    assert saved["success"] is True, saved["markdown"]
+    assert server.backend.calls == [
+        ("save_memory", "shopping", '"milk", "eggs" and \'bread\'.')
+    ]
+
+
+def test_a_stored_alias_token_comes_back_as_the_same_word(server: _Server) -> None:
+    """Alias tokens are stored as plain words and spelled back at expansion,
+    so a token that opens with an apostrophe is not re-read as an opening
+    quote (an unquoted join refused it as unbalanced)."""
+    created = server.send("/alias create d memory delete \"'tis\"")
+    assert created["success"] is True, created["markdown"]
+    created = server.send("/alias create bk memory save Bob's")
+    assert created["success"] is True, created["markdown"]
+    server.clear()
+
+    deleted = server.send("/d --yes")
+    saved = server.send("/bk 'a  b'")
+
+    assert deleted["success"] is True, deleted["markdown"]
+    assert saved["success"] is True, saved["markdown"]
+    assert server.doors == [("forget_memory", "'tis"), ("save_memory", "Bob's", "a  b")]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "it's  \"x\" C:\\y",
+        "'tis\tthe  season",
+        "\"one quoted\"",
+    ],
+)
+def test_a_chat_stream_alias_keeps_its_tail_as_typed(tail: str) -> None:
+    """The chat route receives the canonical line; only the command word is
+    respelled, the rest is the typed text untouched."""
+    service = CommandService()
+
+    assert service.canonical_chat_stream_line("u", f"/btw {tail}") == f"/quick {tail}"
+
+
+@pytest.mark.parametrize(
+    ("value", "door"),
+    [
+        pytest.param("deep blue", ("save_memory", "k", "deep blue"), id="space"),
+        pytest.param("Bob's plan", ("save_memory", "k", "Bob's plan"), id="apostrophe"),
+        pytest.param("'tis", ("save_memory", "k", "'tis"), id="opening-apostrophe"),
+        pytest.param('a "b" c', ("save_memory", "k", 'a "b" c'), id="double-quotes"),
+        pytest.param('55"', ("save_memory", "k", '55"'), id="inch-mark"),
+        pytest.param("C:\\Users\\me", ("save_memory", "k", "C:\\Users\\me"), id="backslash"),
+        pytest.param(
+            "C:\\My Files\\", ("save_memory", "k", "C:\\My Files\\"), id="backslash-space"
+        ),
+        pytest.param(
+            "x --json", ("save_memory", "k", "x --json"), id="dashes-inside"
+        ),
+        pytest.param(
+            "--json",
+            ("save_memory", "k", "--json"),
+            id="leading-dashes",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "Client gap, both readings: the Python terminal client's "
+                    "form_contract._quote_value quotes only values with white "
+                    "space, so a bare --json arrives at an option position."
+                ),
+            ),
+        ),
+        pytest.param(
+            "a  b",
+            ("save_memory", "k", "a  b"),
+            id="run-of-spaces",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "Client gap, both readings: form_contract._confirm splits "
+                    "the substituted line on white space and joins it again, "
+                    "which folds a run inside the quoted value."
+                ),
+            ),
+        ),
+    ],
+)
+def test_a_value_the_terminal_client_substitutes_reads_back(
+    server: _Server, value: str, door: tuple[Any, ...]
+) -> None:
+    """The Python terminal client fills a form's submit template (the shape
+    the server's generated pickers emit, ``<command words> {key}``) with its
+    own quoting and sends the line; the server must read the same value."""
+    class _Forward:
+        async def execute_command(self, command: str, **_kwargs: Any) -> dict[str, Any]:
+            return server.send(command)
+
+    context = CommandContext(
+        client=_Forward(),
+        output=ListCommandOutputSink(),
+        dispatch_state=lambda action: None,
+        thread_id=THREAD,
+        user_id="raw-line-owner",
+        metadata={"capabilities": SimpleNamespace(renderer="plain")},
+    )
+    spec = form_spec_from_payload(
+        {
+            "version": 1,
+            "title": "/memory save",
+            "tabs": [
+                {"label": "Value", "fields": [{"kind": "text", "key": "value"}]}
+            ],
+            "submit": {"command": "memory save k {value}"},
+        },
+        context=context,
+    )
+    assert spec is not None
+
+    run(
+        spec.on_confirm(
+            FormResult(spec_title="/memory save", tab_label="Value", filter_text=value)
+        )
+    )
+
+    assert server.doors == [door]

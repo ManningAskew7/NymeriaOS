@@ -423,7 +423,7 @@ def test_command_rejects_extra_args() -> None:
 
     definition = get_command_service()._commands["provider.reasoning_passback"]
     assert definition.params == ()
-    _, error = bind_args(definition.params, ["x"], "x")
+    _, error = bind_args(definition.params, "x")
     assert error is not None and "Unexpected argument" in error.problem
 
 

@@ -27,8 +27,7 @@ from nymeria.core.command_service import (
 
 
 def _bind(params: tuple[CommandParam, ...], text: str):
-    args = text.split() if text else []
-    return bind_args(params, args, text)
+    return bind_args(params, text)
 
 
 # ── Binder: options and flags ────────────────────────────────────────────────
@@ -157,15 +156,91 @@ def test_scope_never_steals_an_option_value() -> None:
     assert bound.get("scope") is None
 
 
-def test_rest_joins_and_swallows_option_lookalikes() -> None:
+def test_rest_takes_its_text_as_typed_and_swallows_option_lookalikes() -> None:
     params = (
         CommandParam("from_index", kind="option", type="int", aliases=("--from",)),
         CommandParam("title", kind="rest"),
     )
-    bound, error = _bind(params, "--from 3 my --cool title")
+    bound, error = _bind(params, "--from 3 my  --cool\n\"title\"")
     assert error is None and bound is not None
     assert bound.get("from_index") == 3
-    assert bound.get("title") == "my --cool title"
+    # One line: quote characters and option lookalikes stay, each run of
+    # white space is one space.
+    assert bound.get("title") == 'my --cool "title"'
+
+    # A multiline rest keeps its line breaks and runs of spaces.
+    note = (CommandParam("note", kind="rest", multiline=True),)
+    bound, error = _bind(note, "my  --cool\n\"title\"")
+    assert error is None and bound is not None
+    assert bound.get("note") == 'my  --cool\n"title"'
+
+    # Exactly one quoted word is its content (outer spaces kept).
+    bound, error = _bind(params, "--from 3 '  padded  '")
+    assert error is None and bound is not None
+    assert bound.get("title") == "  padded  "
+
+
+def test_an_unclosed_quote_is_refused_as_stray_input() -> None:
+    """What did not fit may be a secret, so the dispatcher must be able to
+    tell this refusal from a plain validation error (``stray``)."""
+    params = (CommandParam("name", required=True),)
+    bound, error = _bind(params, '"pa ss')
+    assert bound is None and error is not None
+    assert error.problem == "Unbalanced quote in arguments."
+    assert error.stray is True
+
+
+def test_an_unclosed_apostrophe_is_prose_except_as_an_options_value() -> None:
+    params = (
+        CommandParam("name", required=True),
+        CommandParam("cond", kind="option", repeatable=True),
+        CommandParam("words", repeatable=True),
+    )
+    # Opening a word of the free tail, or the single word before it: prose.
+    bound, error = _bind(params, "'tis the 'season")
+    assert error is None and bound is not None
+    assert bound.get("name") == "'tis"
+    assert bound.get("words") == ["the", "'season"]
+
+    # As an option's value it is grouping that went wrong: the value would
+    # be `'command` and the rest would bind elsewhere.
+    for text in (
+        "Guard --cond 'command contains rm",
+        "Guard --cond='command contains rm",
+    ):
+        bound, error = _bind(params, text)
+        assert bound is None and error is not None, text
+        assert error.problem == "Unbalanced quote in arguments."
+
+
+def test_a_quoted_word_is_a_value_never_an_option() -> None:
+    params = (
+        CommandParam("name"),
+        CommandParam("tag", kind="option"),
+        CommandParam("yes", kind="flag", type="bool", aliases=("-y",)),
+        CommandParam("scope", kind="scope"),
+    )
+    bound, error = _bind(params, "'--tag' --tag \"--v\" \"-y\"")
+    assert error is not None and "Unexpected argument `-y`" in error.problem
+
+    bound, error = _bind(params, "\"-y\" --tag \"--v\"")
+    assert error is None and bound is not None
+    assert (bound.get("name"), bound.get("tag"), bound.get("yes")) == ("-y", "--v", False)
+
+    # A quoted option spelling before a scope word does not claim it.
+    bound, error = _bind(params, "\"--tag\" thread")
+    assert error is None and bound is not None
+    assert (bound.get("name"), bound.get("scope")) == ("--tag", "thread")
+
+
+def test_an_unclosed_quote_inside_free_text_is_text_but_not_before_it() -> None:
+    params = (CommandParam("key"), CommandParam("value", kind="rest"))
+    bound, error = _bind(params, 'k He said "go')
+    assert error is None and bound is not None
+    assert bound.get("value") == 'He said "go'
+
+    _, error = _bind(params, '"my key value')
+    assert error is not None and "Unbalanced quote" in error.problem
 
 
 def test_repeatable_positional_collects_all() -> None:
@@ -199,46 +274,43 @@ def test_repeatable_positional_keeps_parsing_options_around_it() -> None:
 
 
 def test_unbalanced_quote_is_an_honest_error() -> None:
-    params = (CommandParam("key"),)
-    _, error = bind_args(params, ["k", '"unclosed'], 'k "unclosed')
-    assert error is not None and "Unbalanced quote" in error.problem
+    for text in ('k "unclosed', "k 'unclosed"):
+        _, error = _bind((CommandParam("key"), CommandParam("other")), text)
+        assert error is not None and "Unbalanced quote" in error.problem
 
 
 def test_repeatable_positional_tail_tolerates_apostrophes() -> None:
-    # Same argument as the rest exemption: the tail collects bare words, so
-    # the whitespace fallback is the intended tokenization ("don't" in a
-    # skills search must not error).
+    # Same argument as the rest exemption: an apostrophe opening a word of a
+    # free tail is English ("'tis" in a skills search must not error), and
+    # one inside a word never opens a quote at all.
     params = (CommandParam("query", repeatable=True),)
-    bound, error = bind_args(params, ["don't", "panic"], "don't panic")
+    bound, error = _bind(params, "'tis don't panic")
     assert error is None and bound is not None
-    assert bound.get("query") == ["don't", "panic"]
+    assert bound.get("query") == ["'tis", "don't", "panic"]
 
 
 def test_unbalanced_double_quote_errors_even_with_a_free_tail() -> None:
-    # An unbalanced DOUBLE quote is attempted phrase-quoting, not English:
-    # the fallback would mis-assign tokens across options and the tail
-    # (measured on /hook create, where it quietly renamed the hook), so the
-    # honest error survives the apostrophe exemption.
+    # An unbalanced DOUBLE quote before free text starts is attempted
+    # phrase-quoting, not English: reading it as a character would
+    # mis-assign words across options and the tail (measured on /hook
+    # create, where it quietly renamed the hook), so the honest error
+    # survives the apostrophe exemption.
     params = (
         CommandParam("name", repeatable=True),
         CommandParam("cond", kind="option", repeatable=True),
     )
-    _, error = bind_args(
-        params,
-        ["Guard", "--cond", '"command', "contains", "rm"],
-        'Guard --cond "command contains rm',
-    )
+    _, error = _bind(params, 'Guard --cond "command contains rm')
     assert error is not None and "Unbalanced quote" in error.problem
 
 
 def test_rest_param_tolerates_apostrophes() -> None:
-    # Free text re-joins the tokens, so the whitespace fallback IS the
-    # intended value; "Bob's plan" is English, not a quoting mistake.
+    # A quote inside a word is a character, and free text is taken as
+    # typed; "Bob's plan" is English, not a quoting mistake.
     params = (
         CommandParam("from_index", kind="option", type="int"),
         CommandParam("title", kind="rest"),
     )
-    bound, error = bind_args(params, ["Bob's", "plan"], "Bob's plan")
+    bound, error = _bind(params, "Bob's plan")
     assert error is None and bound is not None
     assert bound.get("title") == "Bob's plan"
 
@@ -279,7 +351,7 @@ def test_error_copy_prefers_the_display_label() -> None:
     params = (
         CommandParam("id_or_title", kind="rest", required=True, label="id-or-title"),
     )
-    _, error = bind_args(params, [], "")
+    _, error = _bind(params, "")
     assert error is not None
     assert "Missing required argument: id-or-title" in error.problem
 
@@ -492,6 +564,7 @@ def test_register_generates_usage_and_validates_at_declaration() -> None:
             "no_echo": False,
             "label": None,
             "verbatim": False,
+            "multiline": False,
         }
     ]
 

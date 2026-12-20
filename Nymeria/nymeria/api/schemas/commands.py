@@ -100,6 +100,7 @@ class CommandParamModel(BaseModel):
     no_echo: bool = False
     label: str | None = None
     verbatim: bool = False
+    multiline: bool = False
 
 
 _ON_ENTER_DOC = (

@@ -18,7 +18,6 @@ Runtime leaf: imports ``command_forms`` and ``user_aliases``, never
 
 from __future__ import annotations
 
-import shlex
 from typing import TYPE_CHECKING
 
 from .command_forms import (
@@ -28,6 +27,7 @@ from .command_forms import (
     command_success,
 )
 from .command_params import BoundArgs
+from .command_split import quote_word, read_line
 
 if TYPE_CHECKING:
     from .command_service import CommandService
@@ -104,11 +104,10 @@ class AliasCommandsMixin:
                 f"`/{name}` is a registered command or built-in alias "
                 "spelling; an alias must not shadow the catalog."
             )
-        # Tokenize the RAW invocation tail, not the bound rest param: the
-        # binder recomposes rest from shlex-split args, so grouping quotes
-        # are already flattened there and a quoted phrase would silently
-        # rebind as separate words at dispatch (`memory save "two words"`
-        # becoming key=two value=words). Two shapes are legitimate:
+        # Read the WORDS of the raw invocation tail, not the bound rest
+        # value: that is free text as typed, so a quoted phrase in it would
+        # silently rebind as separate words at dispatch (`memory save "two
+        # words"` becoming key=two value=words). Two shapes are legitimate:
         # plain words, and ONE quoted blob wrapping the WHOLE expansion
         # (the Discord cog and the CLI form rescue both shlex-quote the
         # rest value they compose), which re-splits into plain words. A
@@ -117,14 +116,21 @@ class AliasCommandsMixin:
         from .command_service import _split_rest_after_tokens
 
         raw_tail = _split_rest_after_tokens(bound.rest, 1).lstrip("/")
-        try:
-            expansion_tokens = shlex.split(raw_tail, posix=True)
-        except ValueError:
+        line = read_line(raw_tail)
+        if line.unclosed:
             return command_error("Unbalanced quote in the alias expansion.")
+        expansion_tokens = [str(word) for word in line.words]
         if len(expansion_tokens) == 1 and any(
             ch.isspace() for ch in expansion_tokens[0]
         ):
             expansion_tokens = expansion_tokens[0].split()
+        elif any(word.quoted and word.startswith("-") for word in line.words):
+            # A stored token is spelled back bare when it reads back as
+            # itself, so a quoted "-y" (a value) would come back as the flag.
+            return command_error(
+                "A quoted value that starts with a dash is not supported in "
+                "an alias: it would be read as an option when the alias runs."
+            )
         if any(
             any(ch.isspace() for ch in token) for token in expansion_tokens
         ):
@@ -133,7 +139,11 @@ class AliasCommandsMixin:
                 "phrases are not supported in aliases."
             )
         expansion_text = " ".join(expansion_tokens)
-        parsed = service._parse_for_registry("/" + expansion_text)
+        # Checked as dispatch will read it: each stored token comes back
+        # through ``quote_word`` (``CommandService._expand_user_alias``).
+        parsed = service._parse_for_registry(
+            "/" + " ".join(quote_word(token) for token in expansion_tokens)
+        )
         if parsed.definition is None:
             return command_error(
                 f"`/{expansion_text}` does not resolve to a registered "
@@ -152,9 +162,7 @@ class AliasCommandsMixin:
         if parsed.definition.params is not None:
             from .command_params import bind_args
 
-            _bound, bind_error = bind_args(
-                parsed.definition.params, parsed.args, parsed.rest
-            )
+            _bound, bind_error = bind_args(parsed.definition.params, parsed.rest)
             if bind_error is not None and not bind_error.missing:
                 return command_error(
                     f"`/{expansion_text}` would never dispatch: "

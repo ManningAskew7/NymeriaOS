@@ -1890,9 +1890,53 @@ the strict zero-argument declaration. Each entry:
 | `no_echo` | validation errors never echo the rejected value (secret-adjacent params) |
 | `verbatim` | `rest` only: the tail is taken byte for byte from the raw input (a credential), with no quote handling or option scanning; a client building the command line must append the value unquoted |
 | `label` | display override for usage strings and error copy (advertised form when it differs from the enforced one) |
+| `multiline` | `rest` only: the value keeps its line breaks and runs of spaces as typed (a note, a prompt); without it a `rest` value is one line |
 
 For schema'd commands the `usage` string is GENERATED from `params` and
 cannot drift from what the dispatcher enforces.
+
+How a command line is read (every door: `POST /commands/execute`, the bots,
+the agent's `slash_command`, form submits). A command line is not a shell
+line: command words and declared arguments are split on white space with
+quotes for grouping, and free text arrives as typed
+(`core/command_split.py` has the reader):
+
+- Words are separated by space, tab, CR and LF. Any other character, a
+  non-breaking space included, is part of a word.
+- A quote (`"` or `'`) groups only where a word starts, directly after `=`
+  inside a word (`--dir="My Files"`, `name='a b'`), or directly after a
+  closing quote (`'it'"'"'s'`). A span closes at its quote unless a letter,
+  a digit or an underscore follows it, so punctuation may follow a quoted
+  phrase (`"Buy milk".` reads `Buy milk.`). Anywhere else a quote is an
+  ordinary character: `Bob's`, `55"`, `6'2"`, `'tis the season, isn't it`.
+  A span never runs past a later word that opens with the same quote
+  (`"milk"and "eggs"`: the first quote never closed).
+- Inside single quotes everything is literal. Inside double quotes a
+  backslash escapes only `"` and `\`. Outside quotes a backslash is an
+  ordinary character (`C:\Users\me`).
+- A word that begins quoted is a value, never an option or a flag:
+  `/memory save k "--json"` saves `--json`, `/memory delete "--yes"` asks
+  about the key `--yes`. There is no `--` end-of-options marker.
+- A `rest` param is free text taken as typed, from its first word to its
+  last: quote characters and backslashes are kept (`/thread rename He said
+  "go now" loudly` is titled `He said "go now" loudly`). It is one line:
+  each run of white space is one space, unless the param is `multiline`
+  (`/memory save`, `/code`), which keeps runs of spaces and line breaks. A
+  tail that is exactly one quoted word is that word's content, which is how
+  any value keeps its spacing.
+- A quote that opens and never closes is an ordinary character inside a
+  `rest` param's free text, and so is an apostrophe opening a word of a
+  command that has a free tail (`'tis`), except as an option's value.
+  Anywhere else the answer is `Unbalanced quote in arguments.` and nothing
+  runs.
+- No comments, no `$` expansion, no backticks.
+
+A client building a line from values can spell each with Python's
+`shlex.quote` (single quotes, `'"'"'` for an apostrophe): what it writes
+always reads back as the same value, and a line with no quote and no
+backslash reads exactly as `shlex.split` reads it. `shlex.quote` leaves a
+value of shell-safe characters bare, so one that starts with `-` must be
+quoted by hand (`'--json'`) or it is read as an option.
 
 The remaining catalog fields describe how a client should present a command:
 
@@ -2067,8 +2111,9 @@ the same stated limit as every store gate here: the hash is unkeyed and
 lives beside the fields it covers, so it is not a security boundary; see
 SECURITY.md). Discord cannot type alias
 spellings (its slash registry only knows registered names), but managing
-them there works. Expansion values are single unquoted words; quoted
-phrases are refused at creation. `GET /commands` with a `user_id` annotates
+them there works. Expansion values are single words (quoted phrases are
+refused at creation); each comes back at dispatch as the same word, quoted
+where it needs it (`"'tis"` stays the key `'tis`). `GET /commands` with a `user_id` annotates
 each command with that caller's own aliases for it (`user_aliases`, display
 metadata; dispatch always reads the store), and the CLI additionally
 forwards any UNKNOWN first token to the dispatcher verbatim, so aliases

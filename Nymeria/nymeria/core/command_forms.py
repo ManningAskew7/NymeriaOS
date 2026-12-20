@@ -81,9 +81,10 @@ dispatch side effects that a pure text forwarder would drop.
 
 from __future__ import annotations
 
-import shlex
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from .command_split import read_line
 
 FORM_CONTRACT_VERSION = 1
 
@@ -517,19 +518,15 @@ def chain_form_output(
 def rest_value(rest: str) -> str:
     """Everything after a step token, whitespace-trimmed, case intact.
 
-    Derived from the handler's ``rest`` (not the shlex ``args``) so secrets
-    and URLs survive characters the arg splitter would mangle. One
-    exception: the form client shell-quotes a value containing whitespace,
-    so a value that arrives as exactly one quoted token is unquoted back.
+    Derived from the handler's ``rest`` (not its words) so secrets and URLs
+    arrive as typed. One exception, the rest-param rule: the form client
+    shell-quotes a value containing whitespace, so a value that is exactly
+    one quoted word is unquoted back.
     """
 
     parts = rest.split(None, 1)
     value = parts[1].strip() if len(parts) > 1 else ""
-    if value[:1] in ("'", '"'):
-        try:
-            tokens = shlex.split(value)
-        except ValueError:
-            return value
-        if len(tokens) == 1:
-            return tokens[0]
+    line = read_line(value)
+    if len(line.words) == 1 and line.words[0].quoted and not line.unclosed:
+        return str(line.words[0])
     return value

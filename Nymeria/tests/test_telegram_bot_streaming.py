@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from telegram.error import BadRequest
 
 from nymeria.triggers.telegram_bot import (
@@ -667,6 +668,37 @@ def test_telegram_global_memory_command_passes_arguments_to_backend_command_serv
     assert api.command_calls[0]["command"] == "/memory search search term"
     assert api.command_calls[0]["surface"] == "telegram"
     assert api.command_calls[0]["user_id"] == "user-1"
+
+
+@pytest.mark.parametrize(
+    ("typed", "key"),
+    [
+        ("Bob's", "Bob's"),
+        ('55"', '55"'),
+        ("C:\\temp\\", "C:\\temp\\"),
+        ("\"my key\"", "my key"),
+    ],
+)
+def test_telegram_named_handler_line_reads_back_as_the_typed_key(typed: str, key: str):
+    """A named handler rejoins python-telegram-bot's white-space split of
+    the message (``context.args``); the server reads that line by the
+    typed-line rules, so the key is what the user typed."""
+    from nymeria.core.command_params import bind_args
+    from nymeria.core.command_service import CommandService, _split_rest_after_tokens
+
+    api = _CaptureAPI(user_map={"42": "user-1"})
+    bot = NymeriaTelegramBot(api=api, bot_token="test-token")
+    context = SimpleNamespace(bot=_FakeBot(), args=typed.split())
+
+    asyncio.run(bot._cmd_memory_forget(_fake_update(telegram_user_id=42), context))
+
+    line = api.command_calls[0]["command"]
+    assert line == f"/memory delete {typed}"
+    params = CommandService()._commands["memory.delete"].params
+    assert params is not None
+    bound, error = bind_args(params, _split_rest_after_tokens(line, 2))
+    assert error is None, error
+    assert bound is not None and bound.get("key") == key
 
 
 def test_telegram_global_todo_command_passes_arguments_to_backend_command_service():

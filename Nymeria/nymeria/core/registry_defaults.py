@@ -2494,6 +2494,7 @@ def register_default_commands(service: "CommandService") -> None:
             CommandParam(
                 "prompt",
                 kind="rest",
+                multiline=True,
                 description=(
                     "A task for Claude Code, or a reply to its question; omit to "
                     "show this thread's state"
@@ -2556,6 +2557,7 @@ def register_default_commands(service: "CommandService") -> None:
                 "value",
                 kind="rest",
                 required=True,
+                multiline=True,
                 description="Value to store under the key",
             ),
         ),

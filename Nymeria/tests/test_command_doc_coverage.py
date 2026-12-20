@@ -280,14 +280,13 @@ def _bind_backend_command(command_text: str, command_id: str) -> BoundArgs:
     from nymeria.core.command_params import bind_args
     from nymeria.core.command_service import (
         CommandService,
-        _split_args,
         _split_rest_after_tokens,
     )
 
     definition = CommandService()._commands[command_id]
     rest = _split_rest_after_tokens(command_text, len(definition.path))
     params = definition.params or ()
-    bound, error = bind_args(params, _split_args(rest), rest)
+    bound, error = bind_args(params, rest)
     assert error is None, error
     assert bound is not None
     return bound
