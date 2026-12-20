@@ -10,8 +10,11 @@
 //! thread's stored history, `oneshot` maps events to `--format json` lines,
 //! and `projection` is the conformance corpus contract.
 
+pub mod command;
 pub mod composer;
 pub mod event;
+pub mod form;
+pub mod hints;
 pub mod history;
 pub mod oneshot;
 pub mod projection;
