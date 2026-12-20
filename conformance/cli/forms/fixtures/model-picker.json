@@ -1,0 +1,747 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "Bare /model: the model picker, a filter line over a radio list.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Models",
+          "view": {
+            "footer": "Enter apply · Esc cancel",
+            "input": {
+              "kind": "filter",
+              "placeholder": "Filter models…"
+            },
+            "list": {
+              "cursor": 19,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-3-5-haiku-20241022",
+                  "label": "claude-3-5-haiku-20241022",
+                  "meta": "anthropic · 128.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-3-7-sonnet-20250219",
+                  "label": "claude-3-7-sonnet-20250219",
+                  "meta": "anthropic · 128.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-fable-5",
+                  "label": "claude-fable-5",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-fable-5-1",
+                  "label": "claude-fable-5-1",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-fable-5-2",
+                  "label": "claude-fable-5-2",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-haiku-4-5-20251001",
+                  "label": "claude-haiku-4-5-20251001",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-haiku-5-5",
+                  "label": "claude-haiku-5-5",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-4-1-20250805",
+                  "label": "claude-opus-4-1-20250805",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-4-20250514",
+                  "label": "claude-opus-4-20250514",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-4-5-20251101",
+                  "label": "claude-opus-4-5-20251101",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-4-6",
+                  "label": "claude-opus-4-6",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-4-7",
+                  "label": "claude-opus-4-7",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-4-8",
+                  "label": "claude-opus-4-8",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-5",
+                  "label": "claude-opus-5",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-opus-5-5",
+                  "label": "claude-opus-5-5",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-sonnet-4-20250514",
+                  "label": "claude-sonnet-4-20250514",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-sonnet-4-5-20250929",
+                  "label": "claude-sonnet-4-5-20250929",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-sonnet-4-6",
+                  "label": "claude-sonnet-4-6",
+                  "meta": "anthropic · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "claude-sonnet-5",
+                  "label": "claude-sonnet-5",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": true,
+                  "description": "",
+                  "id": "claude-sonnet-5-5",
+                  "label": "claude-sonnet-5-5",
+                  "meta": "anthropic · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "codex-auto-review",
+                  "label": "codex-auto-review",
+                  "meta": "openai · 272.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gemini-3-flash",
+                  "label": "gemini-3-flash",
+                  "meta": "antigravity · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gemini-3.1-flash-image",
+                  "label": "gemini-3.1-flash-image",
+                  "meta": "antigravity · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gemini-3.1-flash-lite",
+                  "label": "gemini-3.1-flash-lite",
+                  "meta": "antigravity · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gemini-3.5-flash-lite",
+                  "label": "gemini-3.5-flash-lite",
+                  "meta": "antigravity · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gemini-3.8-flash-tiered",
+                  "label": "gemini-3.8-flash-tiered",
+                  "meta": "antigravity · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gemini-4-hydrogen-xhigh",
+                  "label": "gemini-4-hydrogen-xhigh",
+                  "meta": "antigravity · 1.0M ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-5.6-luna",
+                  "label": "gpt-5.6-luna",
+                  "meta": "openai · 372.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-5.6-terra",
+                  "label": "gpt-5.6-terra",
+                  "meta": "openai · 372.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-6-chat-thinking",
+                  "label": "gpt-6-chat-thinking",
+                  "meta": "openai · 272.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-6-luna",
+                  "label": "gpt-6-luna",
+                  "meta": "openai · 272.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-image-1.5",
+                  "label": "gpt-image-1.5",
+                  "meta": "openai · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-image-2",
+                  "label": "gpt-image-2",
+                  "meta": "openai · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-image-2.5",
+                  "label": "gpt-image-2.5",
+                  "meta": "openai · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-image-2.5-flare",
+                  "label": "gpt-image-2.5-flare",
+                  "meta": "openai · 200.0k ctx"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gpt-image-2.5-sunburst",
+                  "label": "gpt-image-2.5-sunburst",
+                  "meta": "openai · 200.0k ctx"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "Select model"
+    },
+    "hints": []
+  },
+  "id": "model-picker",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/model",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "model",
+    "data": {
+      "form": {
+        "footer_hint": "Enter apply · Esc cancel",
+        "submit": {
+          "command": "model {model} thread"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "filter",
+                "kind": "search",
+                "placeholder": "Filter models…"
+              },
+              {
+                "key": "model",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-3-5-haiku-20241022",
+                    "label": "claude-3-5-haiku-20241022",
+                    "meta": "anthropic · 128.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-3-7-sonnet-20250219",
+                    "label": "claude-3-7-sonnet-20250219",
+                    "meta": "anthropic · 128.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-fable-5",
+                    "label": "claude-fable-5",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-fable-5-1",
+                    "label": "claude-fable-5-1",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-fable-5-2",
+                    "label": "claude-fable-5-2",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-haiku-4-5-20251001",
+                    "label": "claude-haiku-4-5-20251001",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-haiku-5-5",
+                    "label": "claude-haiku-5-5",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-4-1-20250805",
+                    "label": "claude-opus-4-1-20250805",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-4-20250514",
+                    "label": "claude-opus-4-20250514",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-4-5-20251101",
+                    "label": "claude-opus-4-5-20251101",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-4-6",
+                    "label": "claude-opus-4-6",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-4-7",
+                    "label": "claude-opus-4-7",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-4-8",
+                    "label": "claude-opus-4-8",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-5",
+                    "label": "claude-opus-5",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-opus-5-5",
+                    "label": "claude-opus-5-5",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-sonnet-4-20250514",
+                    "label": "claude-sonnet-4-20250514",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-sonnet-4-5-20250929",
+                    "label": "claude-sonnet-4-5-20250929",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-sonnet-4-6",
+                    "label": "claude-sonnet-4-6",
+                    "meta": "anthropic · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "claude-sonnet-5",
+                    "label": "claude-sonnet-5",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": true,
+                    "description": "",
+                    "id": "claude-sonnet-5-5",
+                    "label": "claude-sonnet-5-5",
+                    "meta": "anthropic · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "codex-auto-review",
+                    "label": "codex-auto-review",
+                    "meta": "openai · 272.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gemini-3-flash",
+                    "label": "gemini-3-flash",
+                    "meta": "antigravity · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gemini-3.1-flash-image",
+                    "label": "gemini-3.1-flash-image",
+                    "meta": "antigravity · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gemini-3.1-flash-lite",
+                    "label": "gemini-3.1-flash-lite",
+                    "meta": "antigravity · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gemini-3.5-flash-lite",
+                    "label": "gemini-3.5-flash-lite",
+                    "meta": "antigravity · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gemini-3.8-flash-tiered",
+                    "label": "gemini-3.8-flash-tiered",
+                    "meta": "antigravity · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gemini-4-hydrogen-xhigh",
+                    "label": "gemini-4-hydrogen-xhigh",
+                    "meta": "antigravity · 1.0M ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-5.6-luna",
+                    "label": "gpt-5.6-luna",
+                    "meta": "openai · 372.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-5.6-terra",
+                    "label": "gpt-5.6-terra",
+                    "meta": "openai · 372.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-6-chat-thinking",
+                    "label": "gpt-6-chat-thinking",
+                    "meta": "openai · 272.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-6-luna",
+                    "label": "gpt-6-luna",
+                    "meta": "openai · 272.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-image-1.5",
+                    "label": "gpt-image-1.5",
+                    "meta": "openai · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-image-2",
+                    "label": "gpt-image-2",
+                    "meta": "openai · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-image-2.5",
+                    "label": "gpt-image-2.5",
+                    "meta": "openai · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-image-2.5-flare",
+                    "label": "gpt-image-2.5-flare",
+                    "meta": "openai · 200.0k ctx"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gpt-image-2.5-sunburst",
+                    "label": "gpt-image-2.5-sunburst",
+                    "meta": "openai · 200.0k ctx"
+                  }
+                ]
+              }
+            ],
+            "label": "Models"
+          }
+        ],
+        "title": "Select model",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "### global: claude-sonnet-5-5 (anthropic)\n\nthis thread: using global default\nset with: /model <name> [global|thread]",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "Enter at once applies the row the cursor opened on.",
+      "dispatch": "/model claude-sonnet-5-5 thread",
+      "steps": []
+    },
+    {
+      "description": "A filter narrows the list; the second match is applied.",
+      "dispatch": "/model claude-opus-4-1-20250805 thread",
+      "steps": [
+        {
+          "do": "type",
+          "text": "opus",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 7,
+              "visible": [
+                "claude-opus-4-1-20250805",
+                "claude-opus-4-20250514",
+                "claude-opus-4-5-20251101",
+                "claude-opus-4-6",
+                "claude-opus-4-7",
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-5-5"
+              ]
+            },
+            "tab": 0,
+            "text": "opus"
+          }
+        },
+        {
+          "delta": 1,
+          "do": "move",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "claude-opus-4-1-20250805",
+                "claude-opus-4-20250514",
+                "claude-opus-4-5-20251101",
+                "claude-opus-4-6",
+                "claude-opus-4-7",
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-5-5"
+              ]
+            },
+            "tab": 0,
+            "text": "opus"
+          }
+        }
+      ]
+    },
+    {
+      "description": "A filter nothing matches leaves nothing to apply: a quiet close.",
+      "dispatch": null,
+      "steps": [
+        {
+          "do": "type",
+          "text": "zz-no-such-model",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": []
+            },
+            "tab": 0,
+            "text": "zz-no-such-model"
+          }
+        }
+      ]
+    },
+    {
+      "description": "Up from the first row wraps to the last.",
+      "dispatch": "/model claude-sonnet-5 thread",
+      "steps": [
+        {
+          "delta": -1,
+          "do": "move",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 18,
+              "visible": [
+                "claude-3-5-haiku-20241022",
+                "claude-3-7-sonnet-20250219",
+                "claude-fable-5",
+                "claude-fable-5-1",
+                "claude-fable-5-2",
+                "claude-haiku-4-5-20251001",
+                "claude-haiku-5-5",
+                "claude-opus-4-1-20250805",
+                "claude-opus-4-20250514",
+                "claude-opus-4-5-20251101",
+                "claude-opus-4-6",
+                "claude-opus-4-7",
+                "claude-opus-4-8",
+                "claude-opus-5",
+                "claude-opus-5-5",
+                "claude-sonnet-4-20250514",
+                "claude-sonnet-4-5-20250929",
+                "claude-sonnet-4-6",
+                "claude-sonnet-5",
+                "claude-sonnet-5-5",
+                "codex-auto-review",
+                "gemini-3-flash",
+                "gemini-3.1-flash-image",
+                "gemini-3.1-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash-tiered",
+                "gemini-4-hydrogen-xhigh",
+                "gpt-5.6-luna",
+                "gpt-5.6-terra",
+                "gpt-6-chat-thinking",
+                "gpt-6-luna",
+                "gpt-image-1.5",
+                "gpt-image-2",
+                "gpt-image-2.5",
+                "gpt-image-2.5-flare",
+                "gpt-image-2.5-sunburst"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        }
+      ]
+    }
+  ],
+  "source": "recorded"
+}

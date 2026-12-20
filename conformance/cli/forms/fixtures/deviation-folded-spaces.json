@@ -1,0 +1,64 @@
+{
+  "code_path": "core/command_form_generation.py confirm_form",
+  "description": "A confirm question for a typed line with runs of spaces inside quotes.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Confirm",
+          "view": {
+            "footer": "Enter confirm · Esc cancel",
+            "input": {
+              "description": "Delete a thread permanently. This cannot be undone.",
+              "kind": "action"
+            },
+            "list": null
+          }
+        }
+      ],
+      "title": "/thread delete"
+    },
+    "hints": []
+  },
+  "id": "deviation-folded-spaces",
+  "response": {
+    "command": "thread delete",
+    "data": {
+      "form": {
+        "footer_hint": "Enter confirm · Esc cancel",
+        "submit": {
+          "command": "thread delete \"my  old  thread\" --yes"
+        },
+        "tabs": [
+          {
+            "description": "Delete a thread permanently. This cannot be undone.",
+            "fields": [],
+            "label": "Confirm",
+            "submit": {
+              "command": "thread delete \"my  old  thread\" --yes"
+            }
+          }
+        ],
+        "title": "/thread delete",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Confirm to continue.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "The line goes back as typed, with --yes.",
+      "deviation": "D85",
+      "dispatch": "/thread delete \"my old thread\" --yes",
+      "rust": {
+        "dispatch": "/thread delete \"my  old  thread\" --yes"
+      },
+      "steps": []
+    }
+  ],
+  "source": "synthetic"
+}

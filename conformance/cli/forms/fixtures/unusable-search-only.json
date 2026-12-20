@@ -1,0 +1,39 @@
+{
+  "derived_from": "model-picker",
+  "description": "A tab whose only field is a search: no form.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "unusable-search-only",
+  "response": {
+    "command": "model",
+    "data": {
+      "form": {
+        "footer_hint": "Enter apply · Esc cancel",
+        "submit": {
+          "command": "model {model} thread"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "filter",
+                "kind": "search",
+                "placeholder": "Filter models…"
+              }
+            ],
+            "label": "Models"
+          }
+        ],
+        "title": "Select model",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "### global: claude-sonnet-5-5 (anthropic)\n\nthis thread: using global default\nset with: /model <name> [global|thread]",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

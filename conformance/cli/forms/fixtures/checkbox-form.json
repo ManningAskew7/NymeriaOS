@@ -1,0 +1,310 @@
+{
+  "code_path": "core/command_forms.py builders (form_payload, form_tab, checkbox_field)",
+  "description": "A checkbox list (no command sends one today): ids each quoted, joined by one space, sorted.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Tags",
+          "view": {
+            "footer": "↑↓ move · Space toggle · Enter set · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": true,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "beta",
+                  "label": "Beta",
+                  "meta": "second"
+                },
+                {
+                  "checked": true,
+                  "current": true,
+                  "description": "",
+                  "id": "alpha",
+                  "label": "Alpha",
+                  "meta": "first"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "two words",
+                  "label": "Two words",
+                  "meta": "an id with a space"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "gamma",
+                  "label": "Gamma",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "Pick tags"
+    },
+    "hints": []
+  },
+  "id": "checkbox-form",
+  "response": {
+    "command": "example",
+    "data": {
+      "form": {
+        "footer_hint": "",
+        "submit": {
+          "command": "example tags {tags}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "tags",
+                "kind": "checkbox",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "beta",
+                    "label": "Beta",
+                    "meta": "second"
+                  },
+                  {
+                    "current": true,
+                    "description": "",
+                    "id": "alpha",
+                    "label": "Alpha",
+                    "meta": "first"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "two words",
+                    "label": "Two words",
+                    "meta": "an id with a space"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "gamma",
+                    "label": "Gamma",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "Tags"
+          }
+        ],
+        "title": "Pick tags",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Done.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "The option marked current starts checked.",
+      "dispatch": "/example tags alpha",
+      "steps": []
+    },
+    {
+      "description": "Two more checked; the cursor wraps upwards.",
+      "dispatch": "/example tags alpha beta 'two words'",
+      "steps": [
+        {
+          "do": "toggle",
+          "view": {
+            "list": {
+              "checked": [
+                "beta",
+                "alpha"
+              ],
+              "cursor": 0,
+              "visible": [
+                "beta",
+                "alpha",
+                "two words",
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        },
+        {
+          "delta": -2,
+          "do": "move",
+          "view": {
+            "list": {
+              "checked": [
+                "beta",
+                "alpha"
+              ],
+              "cursor": 2,
+              "visible": [
+                "beta",
+                "alpha",
+                "two words",
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        },
+        {
+          "do": "toggle",
+          "view": {
+            "list": {
+              "checked": [
+                "beta",
+                "alpha",
+                "two words"
+              ],
+              "cursor": 2,
+              "visible": [
+                "beta",
+                "alpha",
+                "two words",
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        }
+      ]
+    },
+    {
+      "description": "Unchecking everything leaves nothing to send: a quiet close.",
+      "dispatch": null,
+      "steps": [
+        {
+          "delta": 1,
+          "do": "move",
+          "view": {
+            "list": {
+              "checked": [
+                "alpha"
+              ],
+              "cursor": 1,
+              "visible": [
+                "beta",
+                "alpha",
+                "two words",
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        },
+        {
+          "do": "toggle",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 1,
+              "visible": [
+                "beta",
+                "alpha",
+                "two words",
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        }
+      ]
+    },
+    {
+      "description": "A checked option hidden by the filter is still sent.",
+      "dispatch": "/example tags alpha gamma",
+      "steps": [
+        {
+          "do": "type",
+          "text": "gam",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": "gam"
+          }
+        },
+        {
+          "do": "toggle",
+          "view": {
+            "list": {
+              "checked": [
+                "gamma"
+              ],
+              "cursor": 0,
+              "visible": [
+                "gamma"
+              ]
+            },
+            "tab": 0,
+            "text": "gam"
+          }
+        }
+      ]
+    },
+    {
+      "description": "A filter can match a row's meta alone.",
+      "dispatch": "/example tags alpha beta",
+      "steps": [
+        {
+          "do": "type",
+          "text": "SECOND",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "beta"
+              ]
+            },
+            "tab": 0,
+            "text": "SECOND"
+          }
+        },
+        {
+          "do": "toggle",
+          "view": {
+            "list": {
+              "checked": [
+                "beta"
+              ],
+              "cursor": 0,
+              "visible": [
+                "beta"
+              ]
+            },
+            "tab": 0,
+            "text": "SECOND"
+          }
+        }
+      ]
+    }
+  ],
+  "source": "synthetic"
+}

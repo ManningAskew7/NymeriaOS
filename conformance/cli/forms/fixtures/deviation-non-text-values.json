@@ -1,0 +1,335 @@
+{
+  "derived_from": "family-menu",
+  "description": "An option id and a thread id given as numbers: Python reads them as text, the Rust client as absent.",
+  "expected": {
+    "deviation": "D86",
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Commands",
+          "view": {
+            "footer": "Enter run · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "List threads",
+                  "id": "list",
+                  "label": "list",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Switch the active thread",
+                  "id": "switch",
+                  "label": "switch",
+                  "meta": "<id-or-title>"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create a new thread and switch to it",
+                  "id": "create",
+                  "label": "create",
+                  "meta": "[title]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Delete a thread permanently",
+                  "id": "delete",
+                  "label": "delete",
+                  "meta": "<id> [--yes]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Show details for the active thread",
+                  "id": "show",
+                  "label": "show",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Rename the active thread",
+                  "id": "rename",
+                  "label": "rename",
+                  "meta": "<title>"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Pin or unpin a thread",
+                  "id": "pin",
+                  "label": "pin",
+                  "meta": "[id] [on|off|toggle]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Show the active thread's configuration",
+                  "id": "config",
+                  "label": "config",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Branch the active thread into a new thread",
+                  "id": "branch",
+                  "label": "branch",
+                  "meta": "[--from N] [title ...]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Compact the active thread's context",
+                  "id": "compact",
+                  "label": "compact",
+                  "meta": "[--yes]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "42",
+                  "label": "answer",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "/thread"
+    },
+    "hints": [
+      {
+        "thread_id": "42",
+        "type": "switch_thread"
+      }
+    ],
+    "rust": {
+      "form": {
+        "notes": [],
+        "start_tab": 0,
+        "tabs": [
+          {
+            "label": "Commands",
+            "view": {
+              "footer": "Enter run · Esc close",
+              "input": null,
+              "list": {
+                "cursor": 0,
+                "multiple": false,
+                "rows": [
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "List threads",
+                    "id": "list",
+                    "label": "list",
+                    "meta": ""
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Switch the active thread",
+                    "id": "switch",
+                    "label": "switch",
+                    "meta": "<id-or-title>"
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Create a new thread and switch to it",
+                    "id": "create",
+                    "label": "create",
+                    "meta": "[title]"
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Delete a thread permanently",
+                    "id": "delete",
+                    "label": "delete",
+                    "meta": "<id> [--yes]"
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Show details for the active thread",
+                    "id": "show",
+                    "label": "show",
+                    "meta": ""
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Rename the active thread",
+                    "id": "rename",
+                    "label": "rename",
+                    "meta": "<title>"
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Pin or unpin a thread",
+                    "id": "pin",
+                    "label": "pin",
+                    "meta": "[id] [on|off|toggle]"
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Show the active thread's configuration",
+                    "id": "config",
+                    "label": "config",
+                    "meta": ""
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Branch the active thread into a new thread",
+                    "id": "branch",
+                    "label": "branch",
+                    "meta": "[--from N] [title ...]"
+                  },
+                  {
+                    "checked": false,
+                    "current": false,
+                    "description": "Compact the active thread's context",
+                    "id": "compact",
+                    "label": "compact",
+                    "meta": "[--yes]"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "title": "/thread"
+      },
+      "hints": []
+    }
+  },
+  "id": "deviation-non-text-values",
+  "response": {
+    "command": "thread",
+    "data": {
+      "form": {
+        "footer_hint": "Enter run · Esc close",
+        "submit": {
+          "command": "thread {action}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "action",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "List threads",
+                    "id": "list",
+                    "label": "list",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "Switch the active thread",
+                    "id": "switch",
+                    "label": "switch",
+                    "meta": "<id-or-title>"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create a new thread and switch to it",
+                    "id": "create",
+                    "label": "create",
+                    "meta": "[title]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Delete a thread permanently",
+                    "id": "delete",
+                    "label": "delete",
+                    "meta": "<id> [--yes]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Show details for the active thread",
+                    "id": "show",
+                    "label": "show",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "Rename the active thread",
+                    "id": "rename",
+                    "label": "rename",
+                    "meta": "<title>"
+                  },
+                  {
+                    "current": false,
+                    "description": "Pin or unpin a thread",
+                    "id": "pin",
+                    "label": "pin",
+                    "meta": "[id] [on|off|toggle]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Show the active thread's configuration",
+                    "id": "config",
+                    "label": "config",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "Branch the active thread into a new thread",
+                    "id": "branch",
+                    "label": "branch",
+                    "meta": "[--from N] [title ...]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Compact the active thread's context",
+                    "id": "compact",
+                    "label": "compact",
+                    "meta": "[--yes]"
+                  },
+                  {
+                    "id": 42,
+                    "label": "answer"
+                  }
+                ]
+              }
+            ],
+            "label": "Commands"
+          }
+        ],
+        "title": "/thread",
+        "version": 1
+      },
+      "state": {
+        "switch_thread": {
+          "thread_id": 42
+        }
+      }
+    },
+    "level": "info",
+    "markdown": "### Thread Info\n\nthread id: thread-1\n  tokens: 0 / 1.0M (0.0%)\n  compactions: 0\n  mode: auto_compact",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

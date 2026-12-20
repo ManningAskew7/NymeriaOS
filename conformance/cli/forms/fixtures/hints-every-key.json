@@ -1,0 +1,60 @@
+{
+  "code_path": "core/command_forms.py command_data",
+  "description": "Every state hint a client knows, with padding to trim, plus one it does not.",
+  "expected": {
+    "form": null,
+    "hints": [
+      {
+        "model": "claude-example",
+        "type": "set_model"
+      },
+      {
+        "effort": "",
+        "enabled": true,
+        "type": "set_reasoning"
+      },
+      {
+        "thread_id": "thread-9",
+        "type": "switch_thread"
+      },
+      {
+        "thread_label": "A label",
+        "type": "set_thread_label"
+      },
+      {
+        "type": "thread_metadata_updated"
+      },
+      {
+        "type": "thread_context_updated"
+      }
+    ]
+  },
+  "id": "hints-every-key",
+  "response": {
+    "command": "example",
+    "data": {
+      "state": {
+        "model": "  claude-example  ",
+        "reasoning": {
+          "effort": null,
+          "enabled": 1
+        },
+        "switch_thread": {
+          "thread_id": " thread-9 ",
+          "thread_label": "   "
+        },
+        "thinking_display": {
+          "mode": "updates"
+        },
+        "thread_context_updated": true,
+        "thread_label": "A label",
+        "thread_metadata_updated": "yes"
+      }
+    },
+    "level": "info",
+    "markdown": "Done.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

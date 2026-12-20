@@ -1,0 +1,84 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/clear: the confirm question, one action tab that sends the line with --yes.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Confirm",
+          "view": {
+            "footer": "Enter confirm · Esc cancel",
+            "input": {
+              "description": "Clear conversation history (preserves notepad + tool config). This cannot be undone.",
+              "kind": "action"
+            },
+            "list": null
+          }
+        }
+      ],
+      "title": "/clear"
+    },
+    "hints": []
+  },
+  "id": "confirm-question",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/clear",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "clear",
+    "data": {
+      "form": {
+        "footer_hint": "Enter confirm · Esc cancel",
+        "submit": {
+          "command": "clear --yes"
+        },
+        "tabs": [
+          {
+            "description": "Clear conversation history (preserves notepad + tool config). This cannot be undone.",
+            "fields": [],
+            "label": "Confirm",
+            "submit": {
+              "command": "clear --yes"
+            }
+          }
+        ],
+        "title": "/clear",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "`/clear` cannot be undone. Confirm to continue, or add `--yes` to skip this question.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "Enter sends the typed line with --yes.",
+      "dispatch": "/clear --yes",
+      "steps": []
+    },
+    {
+      "description": "Typing on an action tab changes nothing that is sent.",
+      "dispatch": "/clear --yes",
+      "steps": [
+        {
+          "do": "type",
+          "text": "anything",
+          "view": {
+            "list": null,
+            "tab": 0,
+            "text": "anything"
+          }
+        }
+      ]
+    }
+  ],
+  "source": "recorded"
+}

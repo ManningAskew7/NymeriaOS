@@ -1,0 +1,141 @@
+{
+  "derived_from": "think-picker",
+  "description": "Every option lacks an id: the lists drop, the tabs drop, no form.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "unusable-options-without-ids",
+  "response": {
+    "command": "think",
+    "data": {
+      "form": {
+        "footer_hint": "←→ tab · Enter apply · Esc cancel",
+        "submit": {
+          "command": "think {thread_level} thread"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "thread_level",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "disable thinking",
+                    "label": "off",
+                    "meta": "cannot disable, runs at low"
+                  },
+                  {
+                    "current": false,
+                    "description": "enable (default effort)",
+                    "label": "on",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "low",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "medium",
+                    "meta": ""
+                  },
+                  {
+                    "current": true,
+                    "description": "",
+                    "label": "high",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "xhigh",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "max",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "This thread",
+            "submit": {
+              "command": "think {thread_level} thread"
+            }
+          },
+          {
+            "fields": [
+              {
+                "key": "global_level",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "disable thinking",
+                    "label": "off",
+                    "meta": "cannot disable, runs at low"
+                  },
+                  {
+                    "current": false,
+                    "description": "enable (default effort)",
+                    "label": "on",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "low",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "medium",
+                    "meta": ""
+                  },
+                  {
+                    "current": true,
+                    "description": "",
+                    "label": "high",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "xhigh",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "label": "max",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "Global",
+            "submit": {
+              "command": "think {global_level} global"
+            }
+          }
+        ],
+        "title": "Thinking",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "### Thinking: on\n\nGlobal     on, effort: high\n  Thread     none (using global)\n  Effective  on, effort: high\n  Supported  low, medium, high, xhigh, max (claude-sonnet-5-5)\nSet with: /think <off|on|low|medium|high|xhigh|max> [global|thread]",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

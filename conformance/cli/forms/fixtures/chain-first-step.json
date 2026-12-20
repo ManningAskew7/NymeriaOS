@@ -1,0 +1,120 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "The first step of /provider setup: a one-tab rail with a masked API key field.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "API key",
+          "view": {
+            "footer": "Enter submit · Esc close",
+            "input": {
+              "kind": "text",
+              "label": "API key",
+              "placeholder": "paste your Mistral AI API key",
+              "secret": true
+            },
+            "list": null
+          }
+        }
+      ],
+      "title": "Setup: Mistral AI"
+    },
+    "hints": []
+  },
+  "id": "chain-first-step",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/provider setup mistral",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "provider setup",
+    "data": {
+      "form": {
+        "footer_hint": "Enter submit · Esc close",
+        "submit": {
+          "command": "provider setup key {api_key}"
+        },
+        "tabs": [
+          {
+            "active": true,
+            "fields": [
+              {
+                "key": "api_key",
+                "kind": "text",
+                "label": "API key",
+                "placeholder": "paste your Mistral AI API key",
+                "secret": true
+              }
+            ],
+            "label": "API key",
+            "submit": {
+              "command": "provider setup key {api_key}"
+            }
+          }
+        ],
+        "title": "Setup: Mistral AI",
+        "version": 1
+      },
+      "sensitive_input": true
+    },
+    "level": "info",
+    "markdown": "### Configure Mistral AI [UNVERIFIED]\n\nNote: Magistral chain-of-thought ships in main content with no native reasoning block; round-trip across tool calls is not guaranteed.\nPaste the API key (input is masked).\nType: /provider setup key <api-key>",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "A value with no white space is sent as typed.",
+      "dispatch": "/provider setup key test-not-a-key",
+      "steps": [
+        {
+          "do": "type",
+          "text": "test-not-a-key",
+          "view": {
+            "list": null,
+            "tab": 0,
+            "text": "test-not-a-key"
+          }
+        }
+      ]
+    },
+    {
+      "description": "A value with white space is quoted.",
+      "dispatch": "/provider setup key 'not a key'",
+      "steps": [
+        {
+          "do": "type",
+          "text": "  not a key  ",
+          "view": {
+            "list": null,
+            "tab": 0,
+            "text": "  not a key  "
+          }
+        }
+      ]
+    },
+    {
+      "description": "A blank value: a quiet close.",
+      "dispatch": null,
+      "steps": [
+        {
+          "do": "type",
+          "text": "   ",
+          "view": {
+            "list": null,
+            "tab": 0,
+            "text": "   "
+          }
+        }
+      ]
+    }
+  ],
+  "source": "recorded"
+}

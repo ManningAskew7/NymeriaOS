@@ -1,0 +1,143 @@
+{
+  "code_path": "core/command_forms.py builders (form_payload, form_tab, text_field, checkbox_field)",
+  "description": "A typed value that spells another field's placeholder is sent as typed, never expanded again.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Note",
+          "view": {
+            "footer": "↑↓ move · Space toggle · Enter set · Esc close",
+            "input": {
+              "kind": "text",
+              "label": "Note",
+              "placeholder": "any text",
+              "secret": false
+            },
+            "list": {
+              "cursor": 0,
+              "multiple": true,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "red",
+                  "label": "red",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "blue",
+                  "label": "blue",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "Tag a note"
+    },
+    "hints": []
+  },
+  "id": "substitution-once",
+  "response": {
+    "command": "example",
+    "data": {
+      "form": {
+        "footer_hint": "",
+        "submit": {
+          "command": "example note {tags} {note}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "note",
+                "kind": "text",
+                "label": "Note",
+                "placeholder": "any text",
+                "secret": false
+              },
+              {
+                "key": "tags",
+                "kind": "checkbox",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "red",
+                    "label": "red",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "blue",
+                    "label": "blue",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "Note"
+          }
+        ],
+        "title": "Tag a note",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Done.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "The note spells {tags}.",
+      "dispatch": "/example note red {tags}",
+      "steps": [
+        {
+          "do": "toggle",
+          "view": {
+            "list": {
+              "checked": [
+                "red"
+              ],
+              "cursor": 0,
+              "visible": [
+                "red",
+                "blue"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        },
+        {
+          "do": "type",
+          "text": "{tags}",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": []
+            },
+            "tab": 0,
+            "text": "{tags}"
+          }
+        }
+      ]
+    },
+    {
+      "description": "Nothing checked and nothing typed: a quiet close.",
+      "dispatch": null,
+      "steps": []
+    }
+  ],
+  "source": "synthetic"
+}

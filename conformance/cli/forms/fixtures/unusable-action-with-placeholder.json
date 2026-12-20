@@ -1,0 +1,37 @@
+{
+  "derived_from": "confirm-question",
+  "description": "A fieldless tab whose template still has a placeholder: dropped, so no form.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "unusable-action-with-placeholder",
+  "response": {
+    "command": "clear",
+    "data": {
+      "form": {
+        "footer_hint": "Enter confirm · Esc cancel",
+        "submit": {
+          "command": "clear --yes"
+        },
+        "tabs": [
+          {
+            "description": "Clear conversation history (preserves notepad + tool config). This cannot be undone.",
+            "fields": [],
+            "label": "Confirm",
+            "submit": {
+              "command": "clear {scope}"
+            }
+          }
+        ],
+        "title": "/clear",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "`/clear` cannot be undone. Confirm to continue, or add `--yes` to skip this question.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

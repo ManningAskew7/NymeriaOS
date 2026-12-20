@@ -1,0 +1,35 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/think display updates thread: a state key the client does not know, ignored.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "hint-unknown-key",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/think display updates thread",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "think display",
+    "data": {
+      "state": {
+        "thinking_display": {
+          "effective": "updates",
+          "mode": "updates",
+          "supported": true
+        }
+      }
+    },
+    "level": "success",
+    "markdown": "**Done.** Thinking display: updates (this thread). Reasoning is hidden; notes the model writes between tool calls are shown, marked as summaries.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "recorded"
+}

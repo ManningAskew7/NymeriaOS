@@ -1,0 +1,1051 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/skills enable without its argument: a generated picker with one tab per scope.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "This thread",
+          "view": {
+            "footer": "←→ tab · Enter apply · Esc cancel",
+            "input": {
+              "kind": "filter",
+              "placeholder": "Filter name…"
+            },
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Drive a real Chrome through the Nymeria browser extension to",
+                  "id": "browser-control",
+                  "label": "browser-control",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Design and organise callable helper threads (persistent spec",
+                  "id": "callable-thread-builder",
+                  "label": "callable-thread-builder",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Fetch a random public cat fact as a lightweight test of Skil",
+                  "id": "cat-fact-test-kit",
+                  "label": "cat-fact-test-kit",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read and reconfigure the user's Nymeria terminal CLI status",
+                  "id": "cli-customization",
+                  "label": "cli-customization",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Look up public country facts by country name using the REST",
+                  "id": "country-fact-lookup",
+                  "label": "country-fact-lookup",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "How to manage user credentials, API keys, OAuth tokens, and",
+                  "id": "credential-management",
+                  "label": "credential-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "End-to-end test Skill Kit: fetch a random dad joke using a b",
+                  "id": "dad-joke-e2e-test",
+                  "label": "dad-joke-e2e-test",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Fetch a random public dog image as a lightweight test of Ski",
+                  "id": "dog-image-test-kit",
+                  "label": "dog-image-test-kit",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read, search, draft, send and organise the user's email. The",
+                  "id": "email-management",
+                  "label": "email-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Research universities and public university metadata by coun",
+                  "id": "hipolabs-university-research",
+                  "label": "hipolabs-university-research",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create, inspect, test, and troubleshoot Nymeria lifecycle ho",
+                  "id": "hook-management",
+                  "label": "hook-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, install, test, and manage MCP servers. Load this when",
+                  "id": "mcp-management",
+                  "label": "mcp-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Map of where Nymeria keeps hooks, triggers, skills, custom t",
+                  "id": "nymeria-resources",
+                  "label": "nymeria-resources",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Research books, authors, editions, and bibliographic metadat",
+                  "id": "openlibrary-research",
+                  "label": "openlibrary-research",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create local environment briefings from a place name using O",
+                  "id": "openmeteo-environment-briefing",
+                  "label": "openmeteo-environment-briefing",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read, search, draft, send and triage mail in a Microsoft mai",
+                  "id": "outlook-mail",
+                  "label": "outlook-mail",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Manage the structure and settings of a Microsoft mailbox (Ou",
+                  "id": "outlook-organize",
+                  "label": "outlook-organize",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Research Pokémon, Pokémon species, abilities, and moves usin",
+                  "id": "pokeapi-reference",
+                  "label": "pokeapi-reference",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Look up public postal or ZIP code location details by countr",
+                  "id": "postal-code-lookups",
+                  "label": "postal-code-lookups",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Look up public holidays by year and country code using the p",
+                  "id": "public-holiday-checks",
+                  "label": "public-holiday-checks",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Plain (non-Kit) skill fixture used by the agent prompt regre",
+                  "id": "regression-noop",
+                  "label": "regression-noop",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create new skills, modify and improve existing skills, and m",
+                  "id": "skill-creator",
+                  "label": "skill-creator",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, install, create, and edit Skills and Skill Kits. Load",
+                  "id": "skill-management",
+                  "label": "skill-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, enable, and build Nymeria tools. Load this BEFORE tell",
+                  "id": "tool-management",
+                  "label": "tool-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "How to discover, enable, and use optional tools at runtime v",
+                  "id": "tool-search-guide",
+                  "label": "tool-search-guide",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Verify a Nymeria trigger will actually fire before trusting",
+                  "id": "trigger-live-validation",
+                  "label": "trigger-live-validation",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create, inspect, test, and troubleshoot Nymeria triggers, au",
+                  "id": "trigger-management",
+                  "label": "trigger-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Author, test, and publish nym-SDK workflows, saved Python ro",
+                  "id": "workflow-authoring",
+                  "label": "workflow-authoring",
+                  "meta": "kit, inactive"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "label": "Global",
+          "view": {
+            "footer": "←→ tab · Enter apply · Esc cancel",
+            "input": {
+              "kind": "filter",
+              "placeholder": "Filter name…"
+            },
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Drive a real Chrome through the Nymeria browser extension to",
+                  "id": "browser-control",
+                  "label": "browser-control",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Design and organise callable helper threads (persistent spec",
+                  "id": "callable-thread-builder",
+                  "label": "callable-thread-builder",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Fetch a random public cat fact as a lightweight test of Skil",
+                  "id": "cat-fact-test-kit",
+                  "label": "cat-fact-test-kit",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read and reconfigure the user's Nymeria terminal CLI status",
+                  "id": "cli-customization",
+                  "label": "cli-customization",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Look up public country facts by country name using the REST",
+                  "id": "country-fact-lookup",
+                  "label": "country-fact-lookup",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "How to manage user credentials, API keys, OAuth tokens, and",
+                  "id": "credential-management",
+                  "label": "credential-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "End-to-end test Skill Kit: fetch a random dad joke using a b",
+                  "id": "dad-joke-e2e-test",
+                  "label": "dad-joke-e2e-test",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Fetch a random public dog image as a lightweight test of Ski",
+                  "id": "dog-image-test-kit",
+                  "label": "dog-image-test-kit",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read, search, draft, send and organise the user's email. The",
+                  "id": "email-management",
+                  "label": "email-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Research universities and public university metadata by coun",
+                  "id": "hipolabs-university-research",
+                  "label": "hipolabs-university-research",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create, inspect, test, and troubleshoot Nymeria lifecycle ho",
+                  "id": "hook-management",
+                  "label": "hook-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, install, test, and manage MCP servers. Load this when",
+                  "id": "mcp-management",
+                  "label": "mcp-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Map of where Nymeria keeps hooks, triggers, skills, custom t",
+                  "id": "nymeria-resources",
+                  "label": "nymeria-resources",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Research books, authors, editions, and bibliographic metadat",
+                  "id": "openlibrary-research",
+                  "label": "openlibrary-research",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create local environment briefings from a place name using O",
+                  "id": "openmeteo-environment-briefing",
+                  "label": "openmeteo-environment-briefing",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read, search, draft, send and triage mail in a Microsoft mai",
+                  "id": "outlook-mail",
+                  "label": "outlook-mail",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Manage the structure and settings of a Microsoft mailbox (Ou",
+                  "id": "outlook-organize",
+                  "label": "outlook-organize",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Research Pokémon, Pokémon species, abilities, and moves usin",
+                  "id": "pokeapi-reference",
+                  "label": "pokeapi-reference",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Look up public postal or ZIP code location details by countr",
+                  "id": "postal-code-lookups",
+                  "label": "postal-code-lookups",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Look up public holidays by year and country code using the p",
+                  "id": "public-holiday-checks",
+                  "label": "public-holiday-checks",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Plain (non-Kit) skill fixture used by the agent prompt regre",
+                  "id": "regression-noop",
+                  "label": "regression-noop",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create new skills, modify and improve existing skills, and m",
+                  "id": "skill-creator",
+                  "label": "skill-creator",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, install, create, and edit Skills and Skill Kits. Load",
+                  "id": "skill-management",
+                  "label": "skill-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, enable, and build Nymeria tools. Load this BEFORE tell",
+                  "id": "tool-management",
+                  "label": "tool-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "How to discover, enable, and use optional tools at runtime v",
+                  "id": "tool-search-guide",
+                  "label": "tool-search-guide",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Verify a Nymeria trigger will actually fire before trusting",
+                  "id": "trigger-live-validation",
+                  "label": "trigger-live-validation",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create, inspect, test, and troubleshoot Nymeria triggers, au",
+                  "id": "trigger-management",
+                  "label": "trigger-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Author, test, and publish nym-SDK workflows, saved Python ro",
+                  "id": "workflow-authoring",
+                  "label": "workflow-authoring",
+                  "meta": "kit, inactive"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "/skills enable"
+    },
+    "hints": []
+  },
+  "id": "scope-picker",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/skills enable",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "skills enable",
+    "data": {
+      "form": {
+        "footer_hint": "←→ tab · Enter apply · Esc cancel",
+        "submit": {
+          "command": "skills enable {name_thread} thread"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "filter",
+                "kind": "search",
+                "placeholder": "Filter name…"
+              },
+              {
+                "key": "name_thread",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "Drive a real Chrome through the Nymeria browser extension to",
+                    "id": "browser-control",
+                    "label": "browser-control",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Design and organise callable helper threads (persistent spec",
+                    "id": "callable-thread-builder",
+                    "label": "callable-thread-builder",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Fetch a random public cat fact as a lightweight test of Skil",
+                    "id": "cat-fact-test-kit",
+                    "label": "cat-fact-test-kit",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read and reconfigure the user's Nymeria terminal CLI status",
+                    "id": "cli-customization",
+                    "label": "cli-customization",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Look up public country facts by country name using the REST",
+                    "id": "country-fact-lookup",
+                    "label": "country-fact-lookup",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "How to manage user credentials, API keys, OAuth tokens, and",
+                    "id": "credential-management",
+                    "label": "credential-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "End-to-end test Skill Kit: fetch a random dad joke using a b",
+                    "id": "dad-joke-e2e-test",
+                    "label": "dad-joke-e2e-test",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Fetch a random public dog image as a lightweight test of Ski",
+                    "id": "dog-image-test-kit",
+                    "label": "dog-image-test-kit",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read, search, draft, send and organise the user's email. The",
+                    "id": "email-management",
+                    "label": "email-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Research universities and public university metadata by coun",
+                    "id": "hipolabs-university-research",
+                    "label": "hipolabs-university-research",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create, inspect, test, and troubleshoot Nymeria lifecycle ho",
+                    "id": "hook-management",
+                    "label": "hook-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, install, test, and manage MCP servers. Load this when",
+                    "id": "mcp-management",
+                    "label": "mcp-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Map of where Nymeria keeps hooks, triggers, skills, custom t",
+                    "id": "nymeria-resources",
+                    "label": "nymeria-resources",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Research books, authors, editions, and bibliographic metadat",
+                    "id": "openlibrary-research",
+                    "label": "openlibrary-research",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create local environment briefings from a place name using O",
+                    "id": "openmeteo-environment-briefing",
+                    "label": "openmeteo-environment-briefing",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read, search, draft, send and triage mail in a Microsoft mai",
+                    "id": "outlook-mail",
+                    "label": "outlook-mail",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Manage the structure and settings of a Microsoft mailbox (Ou",
+                    "id": "outlook-organize",
+                    "label": "outlook-organize",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Research Pokémon, Pokémon species, abilities, and moves usin",
+                    "id": "pokeapi-reference",
+                    "label": "pokeapi-reference",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Look up public postal or ZIP code location details by countr",
+                    "id": "postal-code-lookups",
+                    "label": "postal-code-lookups",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Look up public holidays by year and country code using the p",
+                    "id": "public-holiday-checks",
+                    "label": "public-holiday-checks",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Plain (non-Kit) skill fixture used by the agent prompt regre",
+                    "id": "regression-noop",
+                    "label": "regression-noop",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create new skills, modify and improve existing skills, and m",
+                    "id": "skill-creator",
+                    "label": "skill-creator",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, install, create, and edit Skills and Skill Kits. Load",
+                    "id": "skill-management",
+                    "label": "skill-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, enable, and build Nymeria tools. Load this BEFORE tell",
+                    "id": "tool-management",
+                    "label": "tool-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "How to discover, enable, and use optional tools at runtime v",
+                    "id": "tool-search-guide",
+                    "label": "tool-search-guide",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Verify a Nymeria trigger will actually fire before trusting",
+                    "id": "trigger-live-validation",
+                    "label": "trigger-live-validation",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create, inspect, test, and troubleshoot Nymeria triggers, au",
+                    "id": "trigger-management",
+                    "label": "trigger-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Author, test, and publish nym-SDK workflows, saved Python ro",
+                    "id": "workflow-authoring",
+                    "label": "workflow-authoring",
+                    "meta": "kit, inactive"
+                  }
+                ]
+              }
+            ],
+            "label": "This thread",
+            "submit": {
+              "command": "skills enable {name_thread} thread"
+            }
+          },
+          {
+            "fields": [
+              {
+                "key": "filter",
+                "kind": "search",
+                "placeholder": "Filter name…"
+              },
+              {
+                "key": "name_global",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "Drive a real Chrome through the Nymeria browser extension to",
+                    "id": "browser-control",
+                    "label": "browser-control",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Design and organise callable helper threads (persistent spec",
+                    "id": "callable-thread-builder",
+                    "label": "callable-thread-builder",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Fetch a random public cat fact as a lightweight test of Skil",
+                    "id": "cat-fact-test-kit",
+                    "label": "cat-fact-test-kit",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read and reconfigure the user's Nymeria terminal CLI status",
+                    "id": "cli-customization",
+                    "label": "cli-customization",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Look up public country facts by country name using the REST",
+                    "id": "country-fact-lookup",
+                    "label": "country-fact-lookup",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "How to manage user credentials, API keys, OAuth tokens, and",
+                    "id": "credential-management",
+                    "label": "credential-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "End-to-end test Skill Kit: fetch a random dad joke using a b",
+                    "id": "dad-joke-e2e-test",
+                    "label": "dad-joke-e2e-test",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Fetch a random public dog image as a lightweight test of Ski",
+                    "id": "dog-image-test-kit",
+                    "label": "dog-image-test-kit",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read, search, draft, send and organise the user's email. The",
+                    "id": "email-management",
+                    "label": "email-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Research universities and public university metadata by coun",
+                    "id": "hipolabs-university-research",
+                    "label": "hipolabs-university-research",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create, inspect, test, and troubleshoot Nymeria lifecycle ho",
+                    "id": "hook-management",
+                    "label": "hook-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, install, test, and manage MCP servers. Load this when",
+                    "id": "mcp-management",
+                    "label": "mcp-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Map of where Nymeria keeps hooks, triggers, skills, custom t",
+                    "id": "nymeria-resources",
+                    "label": "nymeria-resources",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Research books, authors, editions, and bibliographic metadat",
+                    "id": "openlibrary-research",
+                    "label": "openlibrary-research",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create local environment briefings from a place name using O",
+                    "id": "openmeteo-environment-briefing",
+                    "label": "openmeteo-environment-briefing",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read, search, draft, send and triage mail in a Microsoft mai",
+                    "id": "outlook-mail",
+                    "label": "outlook-mail",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Manage the structure and settings of a Microsoft mailbox (Ou",
+                    "id": "outlook-organize",
+                    "label": "outlook-organize",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Research Pokémon, Pokémon species, abilities, and moves usin",
+                    "id": "pokeapi-reference",
+                    "label": "pokeapi-reference",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Look up public postal or ZIP code location details by countr",
+                    "id": "postal-code-lookups",
+                    "label": "postal-code-lookups",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Look up public holidays by year and country code using the p",
+                    "id": "public-holiday-checks",
+                    "label": "public-holiday-checks",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Plain (non-Kit) skill fixture used by the agent prompt regre",
+                    "id": "regression-noop",
+                    "label": "regression-noop",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create new skills, modify and improve existing skills, and m",
+                    "id": "skill-creator",
+                    "label": "skill-creator",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, install, create, and edit Skills and Skill Kits. Load",
+                    "id": "skill-management",
+                    "label": "skill-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, enable, and build Nymeria tools. Load this BEFORE tell",
+                    "id": "tool-management",
+                    "label": "tool-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "How to discover, enable, and use optional tools at runtime v",
+                    "id": "tool-search-guide",
+                    "label": "tool-search-guide",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Verify a Nymeria trigger will actually fire before trusting",
+                    "id": "trigger-live-validation",
+                    "label": "trigger-live-validation",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create, inspect, test, and troubleshoot Nymeria triggers, au",
+                    "id": "trigger-management",
+                    "label": "trigger-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Author, test, and publish nym-SDK workflows, saved Python ro",
+                    "id": "workflow-authoring",
+                    "label": "workflow-authoring",
+                    "meta": "kit, inactive"
+                  }
+                ]
+              }
+            ],
+            "label": "Global",
+            "submit": {
+              "command": "skills enable {name_global} global"
+            }
+          }
+        ],
+        "title": "/skills enable",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Select a value for `/skills enable`. Usage: `/skills enable <name> [global|thread]`.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "This thread's tab, first row.",
+      "dispatch": "/skills enable browser-control thread",
+      "steps": []
+    },
+    {
+      "description": "The global tab uses its own template and key.",
+      "dispatch": "/skills enable callable-thread-builder global",
+      "steps": [
+        {
+          "delta": 1,
+          "do": "tab",
+          "draft": "",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "browser-control",
+                "callable-thread-builder",
+                "cat-fact-test-kit",
+                "cli-customization",
+                "country-fact-lookup",
+                "credential-management",
+                "dad-joke-e2e-test",
+                "dog-image-test-kit",
+                "email-management",
+                "hipolabs-university-research",
+                "hook-management",
+                "mcp-management",
+                "nymeria-resources",
+                "openlibrary-research",
+                "openmeteo-environment-briefing",
+                "outlook-mail",
+                "outlook-organize",
+                "pokeapi-reference",
+                "postal-code-lookups",
+                "public-holiday-checks",
+                "regression-noop",
+                "skill-creator",
+                "skill-management",
+                "tool-management",
+                "tool-search-guide",
+                "trigger-live-validation",
+                "trigger-management",
+                "workflow-authoring"
+              ]
+            },
+            "tab": 1,
+            "text": ""
+          }
+        },
+        {
+          "delta": 1,
+          "do": "move",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 1,
+              "visible": [
+                "browser-control",
+                "callable-thread-builder",
+                "cat-fact-test-kit",
+                "cli-customization",
+                "country-fact-lookup",
+                "credential-management",
+                "dad-joke-e2e-test",
+                "dog-image-test-kit",
+                "email-management",
+                "hipolabs-university-research",
+                "hook-management",
+                "mcp-management",
+                "nymeria-resources",
+                "openlibrary-research",
+                "openmeteo-environment-briefing",
+                "outlook-mail",
+                "outlook-organize",
+                "pokeapi-reference",
+                "postal-code-lookups",
+                "public-holiday-checks",
+                "regression-noop",
+                "skill-creator",
+                "skill-management",
+                "tool-management",
+                "tool-search-guide",
+                "trigger-live-validation",
+                "trigger-management",
+                "workflow-authoring"
+              ]
+            },
+            "tab": 1,
+            "text": ""
+          }
+        }
+      ]
+    }
+  ],
+  "source": "recorded"
+}

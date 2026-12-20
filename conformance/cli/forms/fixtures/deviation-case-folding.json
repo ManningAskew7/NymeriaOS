@@ -1,0 +1,148 @@
+{
+  "code_path": "core/command_forms.py builders (form_payload, form_tab, radio_field)",
+  "description": "Filtering folds case: Python's casefold equates ss and the sharp s.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Streets",
+          "view": {
+            "footer": "↑↓ move · Enter set · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "high-street",
+                  "label": "High Street",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "haupt",
+                  "label": "Hauptstraße",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "Streets"
+    },
+    "hints": []
+  },
+  "id": "deviation-case-folding",
+  "response": {
+    "command": "example",
+    "data": {
+      "form": {
+        "footer_hint": "",
+        "submit": {
+          "command": "example street {street}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "street",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "high-street",
+                    "label": "High Street",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "haupt",
+                    "label": "Hauptstraße",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "Streets"
+          }
+        ],
+        "title": "Streets",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Done.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "STRASSE finds Hauptstraße in Python only.",
+      "deviation": "D86",
+      "dispatch": "/example street haupt",
+      "rust": {
+        "dispatch": null
+      },
+      "steps": [
+        {
+          "deviation": "D86",
+          "do": "type",
+          "rust": {
+            "view": {
+              "list": {
+                "checked": [],
+                "cursor": 0,
+                "visible": []
+              },
+              "tab": 0,
+              "text": "STRASSE"
+            }
+          },
+          "text": "STRASSE",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "haupt"
+              ]
+            },
+            "tab": 0,
+            "text": "STRASSE"
+          }
+        }
+      ]
+    },
+    {
+      "description": "Upper case finds lower case in both.",
+      "dispatch": "/example street haupt",
+      "steps": [
+        {
+          "do": "type",
+          "text": "HAUPT",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "haupt"
+              ]
+            },
+            "tab": 0,
+            "text": "HAUPT"
+          }
+        }
+      ]
+    }
+  ],
+  "source": "synthetic"
+}

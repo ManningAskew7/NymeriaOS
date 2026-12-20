@@ -1,0 +1,245 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "Bare /thread: the family menu, a filter over the subcommands it may run.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Commands",
+          "view": {
+            "footer": "Enter run · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "List threads",
+                  "id": "list",
+                  "label": "list",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Switch the active thread",
+                  "id": "switch",
+                  "label": "switch",
+                  "meta": "<id-or-title>"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create a new thread and switch to it",
+                  "id": "create",
+                  "label": "create",
+                  "meta": "[title]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Delete a thread permanently",
+                  "id": "delete",
+                  "label": "delete",
+                  "meta": "<id> [--yes]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Show details for the active thread",
+                  "id": "show",
+                  "label": "show",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Rename the active thread",
+                  "id": "rename",
+                  "label": "rename",
+                  "meta": "<title>"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Pin or unpin a thread",
+                  "id": "pin",
+                  "label": "pin",
+                  "meta": "[id] [on|off|toggle]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Show the active thread's configuration",
+                  "id": "config",
+                  "label": "config",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Branch the active thread into a new thread",
+                  "id": "branch",
+                  "label": "branch",
+                  "meta": "[--from N] [title ...]"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Compact the active thread's context",
+                  "id": "compact",
+                  "label": "compact",
+                  "meta": "[--yes]"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "/thread"
+    },
+    "hints": []
+  },
+  "id": "family-menu",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/thread",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "thread",
+    "data": {
+      "form": {
+        "footer_hint": "Enter run · Esc close",
+        "submit": {
+          "command": "thread {action}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "action",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "List threads",
+                    "id": "list",
+                    "label": "list",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "Switch the active thread",
+                    "id": "switch",
+                    "label": "switch",
+                    "meta": "<id-or-title>"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create a new thread and switch to it",
+                    "id": "create",
+                    "label": "create",
+                    "meta": "[title]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Delete a thread permanently",
+                    "id": "delete",
+                    "label": "delete",
+                    "meta": "<id> [--yes]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Show details for the active thread",
+                    "id": "show",
+                    "label": "show",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "Rename the active thread",
+                    "id": "rename",
+                    "label": "rename",
+                    "meta": "<title>"
+                  },
+                  {
+                    "current": false,
+                    "description": "Pin or unpin a thread",
+                    "id": "pin",
+                    "label": "pin",
+                    "meta": "[id] [on|off|toggle]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Show the active thread's configuration",
+                    "id": "config",
+                    "label": "config",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "Branch the active thread into a new thread",
+                    "id": "branch",
+                    "label": "branch",
+                    "meta": "[--from N] [title ...]"
+                  },
+                  {
+                    "current": false,
+                    "description": "Compact the active thread's context",
+                    "id": "compact",
+                    "label": "compact",
+                    "meta": "[--yes]"
+                  }
+                ]
+              }
+            ],
+            "label": "Commands"
+          }
+        ],
+        "title": "/thread",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "### Thread Info\n\nthread id: thread-1\n  tokens: 0 / 1.0M (0.0%)\n  compactions: 0\n  mode: auto_compact",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "The first subcommand.",
+      "dispatch": "/thread list",
+      "steps": []
+    },
+    {
+      "description": "Filtered to one subcommand.",
+      "dispatch": "/thread rename",
+      "steps": [
+        {
+          "do": "type",
+          "text": "renam",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "rename"
+              ]
+            },
+            "tab": 0,
+            "text": "renam"
+          }
+        }
+      ]
+    }
+  ],
+  "source": "recorded"
+}

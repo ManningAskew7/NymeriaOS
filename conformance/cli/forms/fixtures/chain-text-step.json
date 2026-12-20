@@ -1,0 +1,184 @@
+{
+  "code_path": "core/command_executor_provider_setup.py _setup_key_tab + core/command_executor_llm.py custom_model_tab + core/command_forms.py chain_form_output",
+  "description": "A provider setup rail at a plain text step: the key step decided, then a model id field (active).",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 1,
+      "tabs": [
+        {
+          "label": "API key",
+          "view": {
+            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": true,
+                  "description": "",
+                  "id": "keep",
+                  "label": "Keep the existing key",
+                  "meta": "MISTRAL_API_KEY"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "replace",
+                  "label": "Paste a new key",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "label": "Model",
+          "view": {
+            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "input": {
+              "kind": "text",
+              "label": "Model id",
+              "placeholder": "mistral-large-latest",
+              "secret": false
+            },
+            "list": null
+          }
+        }
+      ],
+      "title": "Setup: Mistral AI"
+    },
+    "hints": []
+  },
+  "id": "chain-text-step",
+  "response": {
+    "command": "provider setup",
+    "data": {
+      "form": {
+        "footer_hint": "←→ move · Tab step · Enter submit · Esc close",
+        "submit": {
+          "command": "provider setup model {model}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "key_choice",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": true,
+                    "description": "",
+                    "id": "keep",
+                    "label": "Keep the existing key",
+                    "meta": "MISTRAL_API_KEY"
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "replace",
+                    "label": "Paste a new key",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "API key",
+            "submit": {
+              "command": "provider setup {key_choice}"
+            }
+          },
+          {
+            "active": true,
+            "fields": [
+              {
+                "key": "model",
+                "kind": "text",
+                "label": "Model id",
+                "placeholder": "mistral-large-latest",
+                "secret": false
+              }
+            ],
+            "label": "Model",
+            "submit": {
+              "command": "provider setup model {model}"
+            }
+          }
+        ],
+        "title": "Setup: Mistral AI",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Type the model id to use.\nType: /provider setup model <model-id>",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "A typed model id.",
+      "dispatch": "/provider setup model mistral-small-latest",
+      "steps": [
+        {
+          "do": "type",
+          "text": "mistral-small-latest",
+          "view": {
+            "list": null,
+            "tab": 1,
+            "text": "mistral-small-latest"
+          }
+        }
+      ]
+    },
+    {
+      "description": "An apostrophe and a space: quoted so one argument arrives.",
+      "dispatch": "/provider setup model 'it'\"'\"'s mine'",
+      "steps": [
+        {
+          "do": "type",
+          "text": "it's mine",
+          "view": {
+            "list": null,
+            "tab": 1,
+            "text": "it's mine"
+          }
+        }
+      ]
+    },
+    {
+      "description": "The key step to the left: keep is applied.",
+      "dispatch": "/provider setup keep",
+      "steps": [
+        {
+          "do": "type",
+          "text": "draft",
+          "view": {
+            "list": null,
+            "tab": 1,
+            "text": "draft"
+          }
+        },
+        {
+          "delta": -1,
+          "do": "tab",
+          "draft": "",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "keep",
+                "replace"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        }
+      ]
+    }
+  ],
+  "source": "synthetic"
+}

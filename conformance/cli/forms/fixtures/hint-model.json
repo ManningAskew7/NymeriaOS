@@ -1,0 +1,36 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/model <name> thread: a model hint.",
+  "expected": {
+    "form": null,
+    "hints": [
+      {
+        "model": "claude-sonnet-5-5",
+        "type": "set_model"
+      }
+    ]
+  },
+  "id": "hint-model",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/model claude-sonnet-5-5 thread",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "model",
+    "data": {
+      "state": {
+        "model": "claude-sonnet-5-5"
+      }
+    },
+    "level": "success",
+    "markdown": "**Done.** Model for this thread set to claude-sonnet-5-5.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "recorded"
+}

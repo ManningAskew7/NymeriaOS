@@ -1,0 +1,34 @@
+{
+  "derived_from": "confirm-question",
+  "description": "A fieldless tab with no template of its own: dropped, so no form.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "unusable-fieldless-without-template",
+  "response": {
+    "command": "clear",
+    "data": {
+      "form": {
+        "footer_hint": "Enter confirm · Esc cancel",
+        "submit": {
+          "command": "clear --yes"
+        },
+        "tabs": [
+          {
+            "description": "Clear conversation history (preserves notepad + tool config). This cannot be undone.",
+            "fields": [],
+            "label": "Confirm"
+          }
+        ],
+        "title": "/clear",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "`/clear` cannot be undone. Confirm to continue, or add `--yes` to skip this question.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

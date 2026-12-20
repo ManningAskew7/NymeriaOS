@@ -1,0 +1,199 @@
+{
+  "code_path": "the chain-later-step producer, with its Status tab flagged active as well",
+  "description": "Two tabs flagged active: the form opens on the first of them.",
+  "expected": {
+    "form": {
+      "notes": [
+        "Callback delivered; waiting for the proxy to confirm the login."
+      ],
+      "start_tab": 1,
+      "tabs": [
+        {
+          "label": "Target",
+          "view": {
+            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": true,
+                  "description": "",
+                  "id": "login",
+                  "label": "Log in with OAuth",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "cancel",
+                  "label": "Cancel",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "label": "Paste",
+          "view": {
+            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "input": {
+              "kind": "text",
+              "label": "Redirect URL or code",
+              "placeholder": "http://localhost:.../callback?code=...",
+              "secret": true
+            },
+            "list": null
+          }
+        },
+        {
+          "label": "Status",
+          "view": {
+            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "input": null,
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": true,
+                  "description": "",
+                  "id": "check",
+                  "label": "Check login status",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "restart",
+                  "label": "Restart the login",
+                  "meta": ""
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "cancel",
+                  "label": "Cancel",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "CLIProxy login: Claude (Max/Pro subscription)"
+    },
+    "hints": []
+  },
+  "id": "odd-two-active-tabs",
+  "response": {
+    "command": "provider cliproxy",
+    "data": {
+      "form": {
+        "footer_hint": "←→ move · Tab step · Enter submit · Esc close",
+        "notes": [
+          "Callback delivered; waiting for the proxy to confirm the login."
+        ],
+        "submit": {
+          "command": "provider cliproxy paste {callback}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "action",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": true,
+                    "description": "",
+                    "id": "login",
+                    "label": "Log in with OAuth",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "cancel",
+                    "label": "Cancel",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "Target",
+            "submit": {
+              "command": "provider cliproxy {action}"
+            }
+          },
+          {
+            "active": true,
+            "fields": [
+              {
+                "key": "callback",
+                "kind": "text",
+                "label": "Redirect URL or code",
+                "placeholder": "http://localhost:.../callback?code=...",
+                "secret": true
+              }
+            ],
+            "label": "Paste",
+            "submit": {
+              "command": "provider cliproxy paste {callback}"
+            }
+          },
+          {
+            "active": true,
+            "fields": [
+              {
+                "key": "action",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": true,
+                    "description": "",
+                    "id": "check",
+                    "label": "Check login status",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "restart",
+                    "label": "Restart the login",
+                    "meta": ""
+                  },
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "cancel",
+                    "label": "Cancel",
+                    "meta": ""
+                  }
+                ]
+              }
+            ],
+            "label": "Status",
+            "submit": {
+              "command": "provider cliproxy {action}"
+            }
+          }
+        ],
+        "title": "CLIProxy login: Claude (Max/Pro subscription)",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Callback delivered; waiting for the proxy to confirm the login.\nLog in to Claude (Max/Pro subscription): open this URL in a browser.\nhttps://auth.example.invalid/oauth/authorize?redirect_uri=http://localhost:54545/callback\nBrowser on another machine? Forward the callback first: ssh -N -L 54545:127.0.0.1:54545 <user>@<this-backend-host> then open the URL there. (Or open it anywhere and paste the final redirect URL below.)\nAfter approving, the browser lands on a localhost URL (it may show a connection error; that is fine). Paste that full URL, or just the code, here.\nType: /provider cliproxy paste <redirect-url|code>\nAlso: /provider cliproxy check | restart | cancel",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

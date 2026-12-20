@@ -1,0 +1,30 @@
+{
+  "code_path": "core/command_forms.py command_data",
+  "description": "Each known hint in a shape the client ignores.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "hints-ignored-shapes",
+  "response": {
+    "command": "example",
+    "data": {
+      "state": {
+        "model": "   ",
+        "reasoning": "high",
+        "switch_thread": {
+          "thread_id": "  ",
+          "thread_label": "Nowhere"
+        },
+        "thread_context_updated": [],
+        "thread_label": 7,
+        "thread_metadata_updated": 0
+      }
+    },
+    "level": "info",
+    "markdown": "Done.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

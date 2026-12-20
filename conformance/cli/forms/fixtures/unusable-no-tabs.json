@@ -1,0 +1,28 @@
+{
+  "derived_from": "think-picker",
+  "description": "An empty tab list: no form.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "unusable-no-tabs",
+  "response": {
+    "command": "think",
+    "data": {
+      "form": {
+        "footer_hint": "←→ tab · Enter apply · Esc cancel",
+        "submit": {
+          "command": "think {thread_level} thread"
+        },
+        "tabs": [],
+        "title": "Thinking",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "### Thinking: on\n\nGlobal     on, effort: high\n  Thread     none (using global)\n  Effective  on, effort: high\n  Supported  low, medium, high, xhigh, max (claude-sonnet-5-5)\nSet with: /think <off|on|low|medium|high|xhigh|max> [global|thread]",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

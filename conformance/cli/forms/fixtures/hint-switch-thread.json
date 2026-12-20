@@ -1,0 +1,40 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/thread switch to another thread: a switch hint naming it.",
+  "expected": {
+    "form": null,
+    "hints": [
+      {
+        "thread_id": "thread-2",
+        "thread_label": "thread-2",
+        "type": "switch_thread"
+      }
+    ]
+  },
+  "id": "hint-switch-thread",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/thread switch thread-2",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "thread switch",
+    "data": {
+      "state": {
+        "switch_thread": {
+          "thread_id": "thread-2",
+          "thread_label": "thread-2"
+        }
+      }
+    },
+    "level": "success",
+    "markdown": "**Done.** Switched to thread-2 thread-2",
+    "success": true
+  },
+  "sessions": [],
+  "source": "recorded"
+}

@@ -1,0 +1,111 @@
+{
+  "code_path": "core/command_forms.py builders (form_payload, form_tab, radio_field, text_field)",
+  "description": "Two fields of a tab share a key: the later field's value fills it.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Value",
+          "view": {
+            "footer": "↑↓ move · Enter set · Esc close",
+            "input": {
+              "kind": "text",
+              "label": "Value",
+              "placeholder": "",
+              "secret": false
+            },
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "",
+                  "id": "listed",
+                  "label": "listed",
+                  "meta": ""
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "Repeated key"
+    },
+    "hints": []
+  },
+  "id": "repeated-key",
+  "response": {
+    "command": "example",
+    "data": {
+      "form": {
+        "footer_hint": "",
+        "submit": {
+          "command": "example {v}"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "v",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "",
+                    "id": "listed",
+                    "label": "listed",
+                    "meta": ""
+                  }
+                ]
+              },
+              {
+                "key": "v",
+                "kind": "text",
+                "label": "Value",
+                "placeholder": "",
+                "secret": false
+              }
+            ],
+            "label": "Value"
+          }
+        ],
+        "title": "Repeated key",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Done.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "The typed value, not the listed row, is sent.",
+      "dispatch": "/example 'typed words'",
+      "steps": [
+        {
+          "do": "type",
+          "text": "typed words",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": []
+            },
+            "tab": 0,
+            "text": "typed words"
+          }
+        }
+      ]
+    },
+    {
+      "description": "Nothing typed: the key is blank and the form closes quietly.",
+      "dispatch": null,
+      "steps": []
+    }
+  ],
+  "source": "synthetic"
+}

@@ -1,0 +1,59 @@
+{
+  "derived_from": "family-menu",
+  "description": "A tab whose only field has an unknown kind and that carries its own template: an action tab.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "Commands",
+          "view": {
+            "footer": "Enter run · Esc close",
+            "input": {
+              "description": "Lists the threads.",
+              "kind": "action"
+            },
+            "list": null
+          }
+        }
+      ],
+      "title": "/thread"
+    },
+    "hints": []
+  },
+  "id": "odd-unknown-kind-becomes-action",
+  "response": {
+    "command": "thread",
+    "data": {
+      "form": {
+        "footer_hint": "Enter run · Esc close",
+        "submit": {
+          "command": "thread {action}"
+        },
+        "tabs": [
+          {
+            "description": "  Lists the threads.  ",
+            "fields": [
+              {
+                "key": "notes",
+                "kind": "textarea"
+              }
+            ],
+            "label": "Commands",
+            "submit": {
+              "command": "thread list"
+            }
+          }
+        ],
+        "title": "/thread",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "### Thread Info\n\nthread id: thread-1\n  tokens: 0 / 1.0M (0.0%)\n  compactions: 0\n  mode: auto_compact",
+    "success": true
+  },
+  "sessions": [],
+  "source": "synthetic"
+}

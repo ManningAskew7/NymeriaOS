@@ -1,0 +1,2206 @@
+{
+  "isspace": [
+    "0009",
+    "000a",
+    "000b",
+    "000c",
+    "000d",
+    "001c",
+    "001d",
+    "001e",
+    "001f",
+    "0020",
+    "0085",
+    "00a0",
+    "1680",
+    "2000",
+    "2001",
+    "2002",
+    "2003",
+    "2004",
+    "2005",
+    "2006",
+    "2007",
+    "2008",
+    "2009",
+    "200a",
+    "2028",
+    "2029",
+    "202f",
+    "205f",
+    "3000"
+  ],
+  "python": "3.12.3",
+  "vectors": [
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": " ",
+      "quote_value": "",
+      "shlex_quote": "' '"
+    },
+    {
+      "input": "\t\n",
+      "quote_value": "",
+      "shlex_quote": "'\t\n'"
+    },
+    {
+      "input": "plain",
+      "quote_value": "plain",
+      "shlex_quote": "plain"
+    },
+    {
+      "input": "a b",
+      "quote_value": "'a b'",
+      "shlex_quote": "'a b'"
+    },
+    {
+      "input": "  padded  ",
+      "quote_value": "padded",
+      "shlex_quote": "'  padded  '"
+    },
+    {
+      "input": "it's",
+      "quote_value": "it's",
+      "shlex_quote": "'it'\"'\"'s'"
+    },
+    {
+      "input": "it's mine",
+      "quote_value": "'it'\"'\"'s mine'",
+      "shlex_quote": "'it'\"'\"'s mine'"
+    },
+    {
+      "input": "a'b'c d",
+      "quote_value": "'a'\"'\"'b'\"'\"'c d'",
+      "shlex_quote": "'a'\"'\"'b'\"'\"'c d'"
+    },
+    {
+      "input": "'",
+      "quote_value": "'",
+      "shlex_quote": "''\"'\"''"
+    },
+    {
+      "input": "' '",
+      "quote_value": "''\"'\"' '\"'\"''",
+      "shlex_quote": "''\"'\"' '\"'\"''"
+    },
+    {
+      "input": "\"double quoted\"",
+      "quote_value": "'\"double quoted\"'",
+      "shlex_quote": "'\"double quoted\"'"
+    },
+    {
+      "input": "back\\slash here",
+      "quote_value": "'back\\slash here'",
+      "shlex_quote": "'back\\slash here'"
+    },
+    {
+      "input": "tab\there",
+      "quote_value": "'tab\there'",
+      "shlex_quote": "'tab\there'"
+    },
+    {
+      "input": "new\nline",
+      "quote_value": "'new\nline'",
+      "shlex_quote": "'new\nline'"
+    },
+    {
+      "input": "safe_@%+=:,./-chars",
+      "quote_value": "safe_@%+=:,./-chars",
+      "shlex_quote": "safe_@%+=:,./-chars"
+    },
+    {
+      "input": "$HOME and more",
+      "quote_value": "'$HOME and more'",
+      "shlex_quote": "'$HOME and more'"
+    },
+    {
+      "input": "semi;colon",
+      "quote_value": "semi;colon",
+      "shlex_quote": "'semi;colon'"
+    },
+    {
+      "input": "glob*",
+      "quote_value": "glob*",
+      "shlex_quote": "'glob*'"
+    },
+    {
+      "input": "näive",
+      "quote_value": "näive",
+      "shlex_quote": "'näive'"
+    },
+    {
+      "input": "naïve word",
+      "quote_value": "'naïve word'",
+      "shlex_quote": "'naïve word'"
+    },
+    {
+      "input": "ünïcödé",
+      "quote_value": "ünïcödé",
+      "shlex_quote": "'ünïcödé'"
+    },
+    {
+      "input": "emoji 🙂 here",
+      "quote_value": "'emoji 🙂 here'",
+      "shlex_quote": "'emoji 🙂 here'"
+    },
+    {
+      "input": " nbsp inside",
+      "quote_value": "'nbsp inside'",
+      "shlex_quote": "' nbsp inside'"
+    },
+    {
+      "input": "ideographic　space",
+      "quote_value": "'ideographic　space'",
+      "shlex_quote": "'ideographic　space'"
+    },
+    {
+      "input": "file\u001cseparator",
+      "quote_value": "'file\u001cseparator'",
+      "shlex_quote": "'file\u001cseparator'"
+    },
+    {
+      "input": "x\u001fy",
+      "quote_value": "'x\u001fy'",
+      "shlex_quote": "'x\u001fy'"
+    },
+    {
+      "input": "nextline",
+      "quote_value": "'nextline'",
+      "shlex_quote": "'nextline'"
+    },
+    {
+      "input": "zero​width",
+      "quote_value": "zero​width",
+      "shlex_quote": "'zero​width'"
+    },
+    {
+      "input": "{braces} here",
+      "quote_value": "'{braces} here'",
+      "shlex_quote": "'{braces} here'"
+    },
+    {
+      "input": "--flag value",
+      "quote_value": "'--flag value'",
+      "shlex_quote": "'--flag value'"
+    },
+    {
+      "input": "-",
+      "quote_value": "-",
+      "shlex_quote": "-"
+    },
+    {
+      "input": "=",
+      "quote_value": "=",
+      "shlex_quote": "="
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+      "quote_value": "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b'",
+      "shlex_quote": "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b'"
+    },
+    {
+      "input": "./\\#​\\\t{",
+      "quote_value": "'./\\#​\\\t{'",
+      "shlex_quote": "'./\\#​\\\t{'"
+    },
+    {
+      "input": "a+Z$",
+      "quote_value": "'a+Z$'",
+      "shlex_quote": "'a+Z$'"
+    },
+    {
+      "input": "= ​",
+      "quote_value": "'= ​'",
+      "shlex_quote": "'= ​'"
+    },
+    {
+      "input": "'\t+ -\n:​\t\t@Z",
+      "quote_value": "''\"'\"'\t+ -\n:​\t\t@Z'",
+      "shlex_quote": "''\"'\"'\t+ -\n:​\t\t@Z'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": " -,_",
+      "quote_value": "-,_",
+      "shlex_quote": "' -,_'"
+    },
+    {
+      "input": "@'0?',`%🙂a",
+      "quote_value": "@'0?',`%🙂a",
+      "shlex_quote": "'@'\"'\"'0?'\"'\"',`%🙂a'"
+    },
+    {
+      "input": "​中\n中/:$:",
+      "quote_value": "'​中\n中/:$:'",
+      "shlex_quote": "'​中\n中/:$:'"
+    },
+    {
+      "input": "🙂\"",
+      "quote_value": "🙂\"",
+      "shlex_quote": "'🙂\"'"
+    },
+    {
+      "input": "🙂Z\tß",
+      "quote_value": "'🙂Z\tß'",
+      "shlex_quote": "'🙂Z\tß'"
+    },
+    {
+      "input": "\u001c*",
+      "quote_value": "*",
+      "shlex_quote": "'\u001c*'"
+    },
+    {
+      "input": "+*/+",
+      "quote_value": "'+*/+'",
+      "shlex_quote": "'+*/+'"
+    },
+    {
+      "input": "{%0+\n",
+      "quote_value": "{%0+",
+      "shlex_quote": "'{%0+\n'"
+    },
+    {
+      "input": "Z?Z",
+      "quote_value": "Z?Z",
+      "shlex_quote": "'Z?Z'"
+    },
+    {
+      "input": "🙂/",
+      "quote_value": "🙂/",
+      "shlex_quote": "'🙂/'"
+    },
+    {
+      "input": "=　$:$中\n\\",
+      "quote_value": "'=　$:$中\n\\'",
+      "shlex_quote": "'=　$:$中\n\\'"
+    },
+    {
+      "input": " ß​0",
+      "quote_value": "ß​0",
+      "shlex_quote": "' ß​0'"
+    },
+    {
+      "input": "中?0$ 中.-",
+      "quote_value": "'中?0$ 中.-'",
+      "shlex_quote": "'中?0$ 中.-'"
+    },
+    {
+      "input": "+:}🙂-\t*",
+      "quote_value": "'+:}🙂-\t*'",
+      "shlex_quote": "'+:}🙂-\t*'"
+    },
+    {
+      "input": "@",
+      "quote_value": "@",
+      "shlex_quote": "@"
+    },
+    {
+      "input": ",#0-} ß'!\n ",
+      "quote_value": "',#0-} ß'\"'\"'!'",
+      "shlex_quote": "',#0-} ß'\"'\"'!\n '"
+    },
+    {
+      "input": "Z{ßa*!",
+      "quote_value": "Z{ßa*!",
+      "shlex_quote": "'Z{ßa*!'"
+    },
+    {
+      "input": "'\\@é",
+      "quote_value": "'\\@é",
+      "shlex_quote": "''\"'\"'\\@é'"
+    },
+    {
+      "input": "\n",
+      "quote_value": "",
+      "shlex_quote": "'\n'"
+    },
+    {
+      "input": "/ a}​!.@é\n",
+      "quote_value": "'/ a}​!.@é'",
+      "shlex_quote": "'/ a}​!.@é\n'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "`　0 ..'$.",
+      "quote_value": "'`　0 ..'\"'\"'$.'",
+      "shlex_quote": "'`　0 ..'\"'\"'$.'"
+    },
+    {
+      "input": "  Z,:.`'",
+      "quote_value": "Z,:.`'",
+      "shlex_quote": "'  Z,:.`'\"'\"''"
+    },
+    {
+      "input": "Z Z.$",
+      "quote_value": "'Z Z.$'",
+      "shlex_quote": "'Z Z.$'"
+    },
+    {
+      "input": "é$/:#.}",
+      "quote_value": "é$/:#.}",
+      "shlex_quote": "'é$/:#.}'"
+    },
+    {
+      "input": "._\t",
+      "quote_value": "._",
+      "shlex_quote": "'._\t'"
+    },
+    {
+      "input": " ?",
+      "quote_value": "?",
+      "shlex_quote": "' ?'"
+    },
+    {
+      "input": " ",
+      "quote_value": "",
+      "shlex_quote": "' '"
+    },
+    {
+      "input": "中:~}==$　{",
+      "quote_value": "'中:~}==$　{'",
+      "shlex_quote": "'中:~}==$　{'"
+    },
+    {
+      "input": ":$} ß=`'",
+      "quote_value": "':$} ß=`'\"'\"''",
+      "shlex_quote": "':$} ß=`'\"'\"''"
+    },
+    {
+      "input": "\\🙂.a/ :\t/\t ",
+      "quote_value": "'\\🙂.a/ :\t/'",
+      "shlex_quote": "'\\🙂.a/ :\t/\t '"
+    },
+    {
+      "input": "🙂.ß%{ $-\n %",
+      "quote_value": "'🙂.ß%{ $-\n %'",
+      "shlex_quote": "'🙂.ß%{ $-\n %'"
+    },
+    {
+      "input": "{':!!{*@\u001c`",
+      "quote_value": "'{'\"'\"':!!{*@\u001c`'",
+      "shlex_quote": "'{'\"'\"':!!{*@\u001c`'"
+    },
+    {
+      "input": "中\t",
+      "quote_value": "中",
+      "shlex_quote": "'中\t'"
+    },
+    {
+      "input": "@}?@",
+      "quote_value": "@}?@",
+      "shlex_quote": "'@}?@'"
+    },
+    {
+      "input": ",{ \u001c'=é%",
+      "quote_value": "',{ \u001c'\"'\"'=é%'",
+      "shlex_quote": "',{ \u001c'\"'\"'=é%'"
+    },
+    {
+      "input": "中 +$　0  ",
+      "quote_value": "'中 +$　0'",
+      "shlex_quote": "'中 +$　0  '"
+    },
+    {
+      "input": "* \t~\\$#",
+      "quote_value": "'* \t~\\$#'",
+      "shlex_quote": "'* \t~\\$#'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "? \"中/\n!",
+      "quote_value": "'? \"中/\n!'",
+      "shlex_quote": "'? \"中/\n!'"
+    },
+    {
+      "input": "}-+🙂` a\"-ß/",
+      "quote_value": "'}-+🙂` a\"-ß/'",
+      "shlex_quote": "'}-+🙂` a\"-ß/'"
+    },
+    {
+      "input": "%ßß+",
+      "quote_value": "%ßß+",
+      "shlex_quote": "'%ßß+'"
+    },
+    {
+      "input": "=Z- ​~ßa",
+      "quote_value": "'=Z- ​~ßa'",
+      "shlex_quote": "'=Z- ​~ßa'"
+    },
+    {
+      "input": "+0",
+      "quote_value": "+0",
+      "shlex_quote": "+0"
+    },
+    {
+      "input": "*?=*!:\u001c}",
+      "quote_value": "'*?=*!:\u001c}'",
+      "shlex_quote": "'*?=*!:\u001c}'"
+    },
+    {
+      "input": "\"🙂':?\" Z🙂'Z~",
+      "quote_value": "'\"🙂'\"'\"':?\" Z🙂'\"'\"'Z~'",
+      "shlex_quote": "'\"🙂'\"'\"':?\" Z🙂'\"'\"'Z~'"
+    },
+    {
+      "input": "*- ?\u001c/:\"/%",
+      "quote_value": "'*- ?\u001c/:\"/%'",
+      "shlex_quote": "'*- ?\u001c/:\"/%'"
+    },
+    {
+      "input": "$0*`é_\u001c",
+      "quote_value": "$0*`é_",
+      "shlex_quote": "'$0*`é_\u001c'"
+    },
+    {
+      "input": ",,\"",
+      "quote_value": ",,\"",
+      "shlex_quote": "',,\"'"
+    },
+    {
+      "input": "!_中a0'{.,\" ",
+      "quote_value": "'!_中a0'\"'\"'{.,\"'",
+      "shlex_quote": "'!_中a0'\"'\"'{.,\" '"
+    },
+    {
+      "input": "==%  -\u001c\u001c:\t",
+      "quote_value": "'==%  -\u001c\u001c:'",
+      "shlex_quote": "'==%  -\u001c\u001c:\t'"
+    },
+    {
+      "input": " 中ß",
+      "quote_value": "中ß",
+      "shlex_quote": "' 中ß'"
+    },
+    {
+      "input": "\t中　%~  *",
+      "quote_value": "'中　%~  *'",
+      "shlex_quote": "'\t中　%~  *'"
+    },
+    {
+      "input": ".,​`ß　0.#~/",
+      "quote_value": "'.,​`ß　0.#~/'",
+      "shlex_quote": "'.,​`ß　0.#~/'"
+    },
+    {
+      "input": "+​_​",
+      "quote_value": "+​_​",
+      "shlex_quote": "'+​_​'"
+    },
+    {
+      "input": ":%\"`中/0\\\n# ",
+      "quote_value": "':%\"`中/0\\\n#'",
+      "shlex_quote": "':%\"`中/0\\\n# '"
+    },
+    {
+      "input": ":Z{　\n",
+      "quote_value": ":Z{",
+      "shlex_quote": "':Z{　\n'"
+    },
+    {
+      "input": "​!\\- 　0\\ \t}%",
+      "quote_value": "'​!\\- 　0\\ \t}%'",
+      "shlex_quote": "'​!\\- 　0\\ \t}%'"
+    },
+    {
+      "input": "🙂'_}",
+      "quote_value": "🙂'_}",
+      "shlex_quote": "'🙂'\"'\"'_}'"
+    },
+    {
+      "input": "0{ß　= ',.'ß　",
+      "quote_value": "'0{ß　= '\"'\"',.'\"'\"'ß'",
+      "shlex_quote": "'0{ß　= '\"'\"',.'\"'\"'ß　'"
+    },
+    {
+      "input": "\\",
+      "quote_value": "\\",
+      "shlex_quote": "'\\'"
+    },
+    {
+      "input": "=\\+:",
+      "quote_value": "=\\+:",
+      "shlex_quote": "'=\\+:'"
+    },
+    {
+      "input": "🙂=.%  -​!.a",
+      "quote_value": "'🙂=.%  -​!.a'",
+      "shlex_quote": "'🙂=.%  -​!.a'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\n",
+      "quote_value": "",
+      "shlex_quote": "'\n'"
+    },
+    {
+      "input": "@-,0=#\\\tZ:0-",
+      "quote_value": "'@-,0=#\\\tZ:0-'",
+      "shlex_quote": "'@-,0=#\\\tZ:0-'"
+    },
+    {
+      "input": "中a\\/ %0 \t= ",
+      "quote_value": "'中a\\/ %0 \t='",
+      "shlex_quote": "'中a\\/ %0 \t= '"
+    },
+    {
+      "input": "🙂",
+      "quote_value": "🙂",
+      "shlex_quote": "'🙂'"
+    },
+    {
+      "input": "#",
+      "quote_value": "#",
+      "shlex_quote": "'#'"
+    },
+    {
+      "input": " ​%..",
+      "quote_value": "​%..",
+      "shlex_quote": "' ​%..'"
+    },
+    {
+      "input": "_",
+      "quote_value": "_",
+      "shlex_quote": "_"
+    },
+    {
+      "input": "\"​-",
+      "quote_value": "\"​-",
+      "shlex_quote": "'\"​-'"
+    },
+    {
+      "input": "\na$ +-\n$@Z",
+      "quote_value": "'a$ +-\n$@Z'",
+      "shlex_quote": "'\na$ +-\n$@Z'"
+    },
+    {
+      "input": "\n:ß\t_%",
+      "quote_value": "':ß\t_%'",
+      "shlex_quote": "'\n:ß\t_%'"
+    },
+    {
+      "input": ":🙂}{*{{Z~",
+      "quote_value": ":🙂}{*{{Z~",
+      "shlex_quote": "':🙂}{*{{Z~'"
+    },
+    {
+      "input": ".$*　ß%%$",
+      "quote_value": "'.$*　ß%%$'",
+      "shlex_quote": "'.$*　ß%%$'"
+    },
+    {
+      "input": " $` ",
+      "quote_value": "$`",
+      "shlex_quote": "' $` '"
+    },
+    {
+      "input": "=",
+      "quote_value": "=",
+      "shlex_quote": "="
+    },
+    {
+      "input": "\"? \"\n​",
+      "quote_value": "'\"? \"\n​'",
+      "shlex_quote": "'\"? \"\n​'"
+    },
+    {
+      "input": "ééZ\n=:.@\u001c​\n",
+      "quote_value": "'ééZ\n=:.@\u001c​'",
+      "shlex_quote": "'ééZ\n=:.@\u001c​\n'"
+    },
+    {
+      "input": " ` ?中 ",
+      "quote_value": "'` ?中'",
+      "shlex_quote": "' ` ?中 '"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "=:Z'@$🙂0*​　\u001c",
+      "quote_value": "=:Z'@$🙂0*​",
+      "shlex_quote": "'=:Z'\"'\"'@$🙂0*​　\u001c'"
+    },
+    {
+      "input": "0\"+ {`",
+      "quote_value": "'0\"+ {`'",
+      "shlex_quote": "'0\"+ {`'"
+    },
+    {
+      "input": " %ß$+é​\"!$",
+      "quote_value": "%ß$+é​\"!$",
+      "shlex_quote": "' %ß$+é​\"!$'"
+    },
+    {
+      "input": " % _*ß",
+      "quote_value": "'% _*ß'",
+      "shlex_quote": "' % _*ß'"
+    },
+    {
+      "input": "*__0ß/\u001c}\u001c",
+      "quote_value": "'*__0ß/\u001c}'",
+      "shlex_quote": "'*__0ß/\u001c}\u001c'"
+    },
+    {
+      "input": "Z`,",
+      "quote_value": "Z`,",
+      "shlex_quote": "'Z`,'"
+    },
+    {
+      "input": "\u001c",
+      "quote_value": "",
+      "shlex_quote": "'\u001c'"
+    },
+    {
+      "input": "\u001c??",
+      "quote_value": "??",
+      "shlex_quote": "'\u001c??'"
+    },
+    {
+      "input": "\":,?@`",
+      "quote_value": "\":,?@`",
+      "shlex_quote": "'\":,?@`'"
+    },
+    {
+      "input": "{!",
+      "quote_value": "{!",
+      "shlex_quote": "'{!'"
+    },
+    {
+      "input": "\u001c#'!",
+      "quote_value": "#'!",
+      "shlex_quote": "'\u001c#'\"'\"'!'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "'\u001cé\n a'🙂",
+      "quote_value": "''\"'\"'\u001cé\n a'\"'\"'🙂'",
+      "shlex_quote": "''\"'\"'\u001cé\n a'\"'\"'🙂'"
+    },
+    {
+      "input": " a#, _　@!\u001c\u001c?",
+      "quote_value": "'a#, _　@!\u001c\u001c?'",
+      "shlex_quote": "' a#, _　@!\u001c\u001c?'"
+    },
+    {
+      "input": ", 🙂'%　\"`\u001c",
+      "quote_value": "', 🙂'\"'\"'%　\"`'",
+      "shlex_quote": "', 🙂'\"'\"'%　\"`\u001c'"
+    },
+    {
+      "input": "\n-\"é",
+      "quote_value": "-\"é",
+      "shlex_quote": "'\n-\"é'"
+    },
+    {
+      "input": "-",
+      "quote_value": "-",
+      "shlex_quote": "-"
+    },
+    {
+      "input": "}Z'ß　",
+      "quote_value": "}Z'ß",
+      "shlex_quote": "'}Z'\"'\"'ß　'"
+    },
+    {
+      "input": "a--",
+      "quote_value": "a--",
+      "shlex_quote": "a--"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "!} '=!\n",
+      "quote_value": "'!} '\"'\"'=!'",
+      "shlex_quote": "'!} '\"'\"'=!\n'"
+    },
+    {
+      "input": "é/\u001c\na$",
+      "quote_value": "'é/\u001c\na$'",
+      "shlex_quote": "'é/\u001c\na$'"
+    },
+    {
+      "input": "0@`\t,\\{🙂\u001c",
+      "quote_value": "'0@`\t,\\{🙂'",
+      "shlex_quote": "'0@`\t,\\{🙂\u001c'"
+    },
+    {
+      "input": "#,Z,' \u001c,",
+      "quote_value": "'#,Z,'\"'\"' \u001c,'",
+      "shlex_quote": "'#,Z,'\"'\"' \u001c,'"
+    },
+    {
+      "input": ".\u001c,\\_",
+      "quote_value": "'.\u001c,\\_'",
+      "shlex_quote": "'.\u001c,\\_'"
+    },
+    {
+      "input": "-%  é.%",
+      "quote_value": "'-%  é.%'",
+      "shlex_quote": "'-%  é.%'"
+    },
+    {
+      "input": " _{,",
+      "quote_value": "'_{,'",
+      "shlex_quote": "' _{,'"
+    },
+    {
+      "input": "中　'}?ß\t#:a \\",
+      "quote_value": "'中　'\"'\"'}?ß\t#:a \\'",
+      "shlex_quote": "'中　'\"'\"'}?ß\t#:a \\'"
+    },
+    {
+      "input": "a,\u001cZ!aZ@_\n{",
+      "quote_value": "'a,\u001cZ!aZ@_\n{'",
+      "shlex_quote": "'a,\u001cZ!aZ@_\n{'"
+    },
+    {
+      "input": "\n 0\\",
+      "quote_value": "0\\",
+      "shlex_quote": "'\n 0\\'"
+    },
+    {
+      "input": "aé*",
+      "quote_value": "aé*",
+      "shlex_quote": "'aé*'"
+    },
+    {
+      "input": "Z_🙂",
+      "quote_value": "Z_🙂",
+      "shlex_quote": "'Z_🙂'"
+    },
+    {
+      "input": "ß\"$*é",
+      "quote_value": "ß\"$*é",
+      "shlex_quote": "'ß\"$*é'"
+    },
+    {
+      "input": "+中ßé_\t}\\",
+      "quote_value": "'+中ßé_\t}\\'",
+      "shlex_quote": "'+中ßé_\t}\\'"
+    },
+    {
+      "input": " \n\t{#",
+      "quote_value": "{#",
+      "shlex_quote": "' \n\t{#'"
+    },
+    {
+      "input": "\\+　#_中",
+      "quote_value": "'\\+　#_中'",
+      "shlex_quote": "'\\+　#_中'"
+    },
+    {
+      "input": "\u001c:#$中}　`",
+      "quote_value": "':#$中}　`'",
+      "shlex_quote": "'\u001c:#$中}　`'"
+    },
+    {
+      "input": "{a!\",* _-:",
+      "quote_value": "'{a!\",* _-:'",
+      "shlex_quote": "'{a!\",* _-:'"
+    },
+    {
+      "input": "{~ -​\"🙂\",_a ",
+      "quote_value": "'{~ -​\"🙂\",_a'",
+      "shlex_quote": "'{~ -​\"🙂\",_a '"
+    },
+    {
+      "input": "0 ",
+      "quote_value": "0",
+      "shlex_quote": "'0 '"
+    },
+    {
+      "input": "$\n~-中@",
+      "quote_value": "'$\n~-中@'",
+      "shlex_quote": "'$\n~-中@'"
+    },
+    {
+      "input": "}~　~\u001cZ\\",
+      "quote_value": "'}~　~\u001cZ\\'",
+      "shlex_quote": "'}~　~\u001cZ\\'"
+    },
+    {
+      "input": ":a?#%\\.:a",
+      "quote_value": ":a?#%\\.:a",
+      "shlex_quote": "':a?#%\\.:a'"
+    },
+    {
+      "input": ".+",
+      "quote_value": ".+",
+      "shlex_quote": ".+"
+    },
+    {
+      "input": "%-`=​\t:",
+      "quote_value": "'%-`=​\t:'",
+      "shlex_quote": "'%-`=​\t:'"
+    },
+    {
+      "input": "?} -'+",
+      "quote_value": "'?} -'\"'\"'+'",
+      "shlex_quote": "'?} -'\"'\"'+'"
+    },
+    {
+      "input": "\"​%_._",
+      "quote_value": "'\"​%_._'",
+      "shlex_quote": "'\"​%_._'"
+    },
+    {
+      "input": "~Z{-%=\"0'~'",
+      "quote_value": "~Z{-%=\"0'~'",
+      "shlex_quote": "'~Z{-%=\"0'\"'\"'~'\"'\"''"
+    },
+    {
+      "input": "🙂 :_中",
+      "quote_value": "'🙂 :_中'",
+      "shlex_quote": "'🙂 :_中'"
+    },
+    {
+      "input": ",\t-'_ !\t",
+      "quote_value": "',\t-'\"'\"'_ !'",
+      "shlex_quote": "',\t-'\"'\"'_ !\t'"
+    },
+    {
+      "input": " 中",
+      "quote_value": "中",
+      "shlex_quote": "' 中'"
+    },
+    {
+      "input": "\n\t'\"/-$!ß\t",
+      "quote_value": "'\"/-$!ß",
+      "shlex_quote": "'\n\t'\"'\"'\"/-$!ß\t'"
+    },
+    {
+      "input": "  %:{,🙂~Zaß",
+      "quote_value": "%:{,🙂~Zaß",
+      "shlex_quote": "'  %:{,🙂~Zaß'"
+    },
+    {
+      "input": "é",
+      "quote_value": "é",
+      "shlex_quote": "'é'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\t!_\"",
+      "quote_value": "!_\"",
+      "shlex_quote": "'\t!_\"'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "é@-　_=.@",
+      "quote_value": "'é@-　_=.@'",
+      "shlex_quote": "'é@-　_=.@'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "#ß 　0{=",
+      "quote_value": "'#ß 　0{='",
+      "shlex_quote": "'#ß 　0{='"
+    },
+    {
+      "input": "é, -Z!=*",
+      "quote_value": "'é, -Z!=*'",
+      "shlex_quote": "'é, -Z!=*'"
+    },
+    {
+      "input": ",*ß\u001c*",
+      "quote_value": "',*ß\u001c*'",
+      "shlex_quote": "',*ß\u001c*'"
+    },
+    {
+      "input": "0*-",
+      "quote_value": "0*-",
+      "shlex_quote": "'0*-'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "+'\u001c#!",
+      "quote_value": "'+'\"'\"'\u001c#!'",
+      "shlex_quote": "'+'\"'\"'\u001c#!'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\nZ\nZ`Z.🙂\t中a$",
+      "quote_value": "'Z\nZ`Z.🙂\t中a$'",
+      "shlex_quote": "'\nZ\nZ`Z.🙂\t中a$'"
+    },
+    {
+      "input": "a 中",
+      "quote_value": "'a 中'",
+      "shlex_quote": "'a 中'"
+    },
+    {
+      "input": "🙂",
+      "quote_value": "🙂",
+      "shlex_quote": "'🙂'"
+    },
+    {
+      "input": "Z%=中中\\ \\Z~a`",
+      "quote_value": "'Z%=中中\\ \\Z~a`'",
+      "shlex_quote": "'Z%=中中\\ \\Z~a`'"
+    },
+    {
+      "input": "🙂`​　}\n+\\?\\",
+      "quote_value": "'🙂`​　}\n+\\?\\'",
+      "shlex_quote": "'🙂`​　}\n+\\?\\'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": ".\u001ca}+?*\\,\n",
+      "quote_value": "'.\u001ca}+?*\\,'",
+      "shlex_quote": "'.\u001ca}+?*\\,\n'"
+    },
+    {
+      "input": "\n0 ​{?_",
+      "quote_value": "'0 ​{?_'",
+      "shlex_quote": "'\n0 ​{?_'"
+    },
+    {
+      "input": "!'-+\t \u001c=,",
+      "quote_value": "'!'\"'\"'-+\t \u001c=,'",
+      "shlex_quote": "'!'\"'\"'-+\t \u001c=,'"
+    },
+    {
+      "input": "\n.{'`  !*\n",
+      "quote_value": "'.{'\"'\"'`  !*'",
+      "shlex_quote": "'\n.{'\"'\"'`  !*\n'"
+    },
+    {
+      "input": "　={中Z#'-Z",
+      "quote_value": "={中Z#'-Z",
+      "shlex_quote": "'　={中Z#'\"'\"'-Z'"
+    },
+    {
+      "input": "/\u001c__//éZ\"+'",
+      "quote_value": "'/\u001c__//éZ\"+'\"'\"''",
+      "shlex_quote": "'/\u001c__//éZ\"+'\"'\"''"
+    },
+    {
+      "input": "​Z ~中🙂\u001c/ \u001c",
+      "quote_value": "'​Z ~中🙂\u001c/'",
+      "shlex_quote": "'​Z ~中🙂\u001c/ \u001c'"
+    },
+    {
+      "input": "`　$-\\ ,ß_",
+      "quote_value": "'`　$-\\ ,ß_'",
+      "shlex_quote": "'`　$-\\ ,ß_'"
+    },
+    {
+      "input": "$",
+      "quote_value": "$",
+      "shlex_quote": "'$'"
+    },
+    {
+      "input": "?\" $0a🙂_\n",
+      "quote_value": "'?\" $0a🙂_'",
+      "shlex_quote": "'?\" $0a🙂_\n'"
+    },
+    {
+      "input": "🙂`a.,}+",
+      "quote_value": "🙂`a.,}+",
+      "shlex_quote": "'🙂`a.,}+'"
+    },
+    {
+      "input": " }`​!,.`?a",
+      "quote_value": "}`​!,.`?a",
+      "shlex_quote": "' }`​!,.`?a'"
+    },
+    {
+      "input": "中~$=?\n",
+      "quote_value": "中~$=?",
+      "shlex_quote": "'中~$=?\n'"
+    },
+    {
+      "input": ", ",
+      "quote_value": ",",
+      "shlex_quote": "', '"
+    },
+    {
+      "input": " ​#Z\\\t​`",
+      "quote_value": "'​#Z\\\t​`'",
+      "shlex_quote": "' ​#Z\\\t​`'"
+    },
+    {
+      "input": "0%:Z{- `'0+",
+      "quote_value": "'0%:Z{- `'\"'\"'0+'",
+      "shlex_quote": "'0%:Z{- `'\"'\"'0+'"
+    },
+    {
+      "input": "$,",
+      "quote_value": "$,",
+      "shlex_quote": "'$,'"
+    },
+    {
+      "input": "​`\t\":",
+      "quote_value": "'​`\t\":'",
+      "shlex_quote": "'​`\t\":'"
+    },
+    {
+      "input": "{$~.{é,é/",
+      "quote_value": "{$~.{é,é/",
+      "shlex_quote": "'{$~.{é,é/'"
+    },
+    {
+      "input": "~ ß\n+`$0ß#?",
+      "quote_value": "'~ ß\n+`$0ß#?'",
+      "shlex_quote": "'~ ß\n+`$0ß#?'"
+    },
+    {
+      "input": "\t{ \nZ",
+      "quote_value": "'{ \nZ'",
+      "shlex_quote": "'\t{ \nZ'"
+    },
+    {
+      "input": "~ '中\\0`",
+      "quote_value": "'~ '\"'\"'中\\0`'",
+      "shlex_quote": "'~ '\"'\"'中\\0`'"
+    },
+    {
+      "input": ",@}~#\u001c,'",
+      "quote_value": "',@}~#\u001c,'\"'\"''",
+      "shlex_quote": "',@}~#\u001c,'\"'\"''"
+    },
+    {
+      "input": " +ßé!{@!`",
+      "quote_value": "'+ßé!{@!`'",
+      "shlex_quote": "' +ßé!{@!`'"
+    },
+    {
+      "input": "  \u001c $\" '-",
+      "quote_value": "'$\" '\"'\"'-'",
+      "shlex_quote": "'  \u001c $\" '\"'\"'-'"
+    },
+    {
+      "input": "\"=__",
+      "quote_value": "'\"=__'",
+      "shlex_quote": "'\"=__'"
+    },
+    {
+      "input": "0\u001c{\u001c\u001c🙂é\\\"{_​",
+      "quote_value": "'0\u001c{\u001c\u001c🙂é\\\"{_​'",
+      "shlex_quote": "'0\u001c{\u001c\u001c🙂é\\\"{_​'"
+    },
+    {
+      "input": "`@ {中*@_?'}",
+      "quote_value": "'`@ {中*@_?'\"'\"'}'",
+      "shlex_quote": "'`@ {中*@_?'\"'\"'}'"
+    },
+    {
+      "input": "~ é*?ß'\t",
+      "quote_value": "'~ é*?ß'\"'\"''",
+      "shlex_quote": "'~ é*?ß'\"'\"'\t'"
+    },
+    {
+      "input": ",`-　Z中!+éß",
+      "quote_value": "',`-　Z中!+éß'",
+      "shlex_quote": "',`-　Z中!+éß'"
+    },
+    {
+      "input": "中中#{\\?{\n\\`",
+      "quote_value": "'中中#{\\?{\n\\`'",
+      "shlex_quote": "'中中#{\\?{\n\\`'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": " '?🙂*",
+      "quote_value": "'?🙂*",
+      "shlex_quote": "' '\"'\"'?🙂*'"
+    },
+    {
+      "input": "ßé",
+      "quote_value": "ßé",
+      "shlex_quote": "'ßé'"
+    },
+    {
+      "input": "#*",
+      "quote_value": "#*",
+      "shlex_quote": "'#*'"
+    },
+    {
+      "input": "%*-#",
+      "quote_value": "%*-#",
+      "shlex_quote": "'%*-#'"
+    },
+    {
+      "input": "/\"🙂@\u001c",
+      "quote_value": "/\"🙂@",
+      "shlex_quote": "'/\"🙂@\u001c'"
+    },
+    {
+      "input": "​é\t,*__=//🙂",
+      "quote_value": "'​é\t,*__=//🙂'",
+      "shlex_quote": "'​é\t,*__=//🙂'"
+    },
+    {
+      "input": "​%Z​$",
+      "quote_value": "​%Z​$",
+      "shlex_quote": "'​%Z​$'"
+    },
+    {
+      "input": "a​",
+      "quote_value": "a​",
+      "shlex_quote": "'a​'"
+    },
+    {
+      "input": "\t,}0@​\n0aa",
+      "quote_value": "',}0@​\n0aa'",
+      "shlex_quote": "'\t,}0@​\n0aa'"
+    },
+    {
+      "input": "é=}\\, \\",
+      "quote_value": "'é=}\\, \\'",
+      "shlex_quote": "'é=}\\, \\'"
+    },
+    {
+      "input": "\\!@~🙂",
+      "quote_value": "\\!@~🙂",
+      "shlex_quote": "'\\!@~🙂'"
+    },
+    {
+      "input": ",\"Z@　,　` ",
+      "quote_value": "',\"Z@　,　`'",
+      "shlex_quote": "',\"Z@　,　` '"
+    },
+    {
+      "input": "#\\",
+      "quote_value": "#\\",
+      "shlex_quote": "'#\\'"
+    },
+    {
+      "input": " *",
+      "quote_value": "*",
+      "shlex_quote": "' *'"
+    },
+    {
+      "input": "0",
+      "quote_value": "0",
+      "shlex_quote": "0"
+    },
+    {
+      "input": "🙂.",
+      "quote_value": "'🙂.'",
+      "shlex_quote": "'🙂.'"
+    },
+    {
+      "input": "\\#",
+      "quote_value": "\\#",
+      "shlex_quote": "'\\#'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "中+:.",
+      "quote_value": "中+:.",
+      "shlex_quote": "'中+:.'"
+    },
+    {
+      "input": "@Z~é​-",
+      "quote_value": "@Z~é​-",
+      "shlex_quote": "'@Z~é​-'"
+    },
+    {
+      "input": "a~$ 0\u001c$​,",
+      "quote_value": "'a~$ 0\u001c$​,'",
+      "shlex_quote": "'a~$ 0\u001c$​,'"
+    },
+    {
+      "input": " ​__  {*+",
+      "quote_value": "'​__  {*+'",
+      "shlex_quote": "' ​__  {*+'"
+    },
+    {
+      "input": ":$~#*~中--,= ",
+      "quote_value": ":$~#*~中--,=",
+      "shlex_quote": "':$~#*~中--,= '"
+    },
+    {
+      "input": "\n\n\"​'}​　",
+      "quote_value": "\"​'}​",
+      "shlex_quote": "'\n\n\"​'\"'\"'}​　'"
+    },
+    {
+      "input": " .'!!~ß　`{中#",
+      "quote_value": "'.'\"'\"'!!~ß　`{中#'",
+      "shlex_quote": "' .'\"'\"'!!~ß　`{中#'"
+    },
+    {
+      "input": "#Zß.-=\n?\t*\t,",
+      "quote_value": "'#Zß.-=\n?\t*\t,'",
+      "shlex_quote": "'#Zß.-=\n?\t*\t,'"
+    },
+    {
+      "input": "+~$@a%\\ ",
+      "quote_value": "+~$@a%\\",
+      "shlex_quote": "'+~$@a%\\ '"
+    },
+    {
+      "input": "/..",
+      "quote_value": "/..",
+      "shlex_quote": "/.."
+    },
+    {
+      "input": " .* ",
+      "quote_value": ".*",
+      "shlex_quote": "' .* '"
+    },
+    {
+      "input": ".{🙂\n0\\*0_\n/",
+      "quote_value": "'.{🙂\n0\\*0_\n/'",
+      "shlex_quote": "'.{🙂\n0\\*0_\n/'"
+    },
+    {
+      "input": ":`​",
+      "quote_value": ":`​",
+      "shlex_quote": "':`​'"
+    },
+    {
+      "input": "{\\\t%",
+      "quote_value": "'{\\\t%'",
+      "shlex_quote": "'{\\\t%'"
+    },
+    {
+      "input": "@?,}}\"_",
+      "quote_value": "@?,}}\"_",
+      "shlex_quote": "'@?,}}\"_'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "?0/aZ?",
+      "quote_value": "?0/aZ?",
+      "shlex_quote": "'?0/aZ?'"
+    },
+    {
+      "input": "0{​{\tZ\n,.{",
+      "quote_value": "'0{​{\tZ\n,.{'",
+      "shlex_quote": "'0{​{\tZ\n,.{'"
+    },
+    {
+      "input": "+\"",
+      "quote_value": "+\"",
+      "shlex_quote": "'+\"'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\\=`'​~中#",
+      "quote_value": "\\=`'​~中#",
+      "shlex_quote": "'\\=`'\"'\"'​~中#'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\u001c.0 ",
+      "quote_value": ".0",
+      "shlex_quote": "'\u001c.0 '"
+    },
+    {
+      "input": " 中🙂'@'' _",
+      "quote_value": "'中🙂'\"'\"'@'\"'\"''\"'\"' _'",
+      "shlex_quote": "' 中🙂'\"'\"'@'\"'\"''\"'\"' _'"
+    },
+    {
+      "input": "-　\"{Z,=??​",
+      "quote_value": "'-　\"{Z,=??​'",
+      "shlex_quote": "'-　\"{Z,=??​'"
+    },
+    {
+      "input": "?_ $/",
+      "quote_value": "'?_ $/'",
+      "shlex_quote": "'?_ $/'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\\:,$$/\n",
+      "quote_value": "\\:,$$/",
+      "shlex_quote": "'\\:,$$/\n'"
+    },
+    {
+      "input": "\"$  ",
+      "quote_value": "\"$",
+      "shlex_quote": "'\"$  '"
+    },
+    {
+      "input": "%\n0\"",
+      "quote_value": "'%\n0\"'",
+      "shlex_quote": "'%\n0\"'"
+    },
+    {
+      "input": " %",
+      "quote_value": "%",
+      "shlex_quote": "' %'"
+    },
+    {
+      "input": "Z0$#%\\　* ~中é",
+      "quote_value": "'Z0$#%\\　* ~中é'",
+      "shlex_quote": "'Z0$#%\\　* ~中é'"
+    },
+    {
+      "input": " @\"!%\\",
+      "quote_value": "@\"!%\\",
+      "shlex_quote": "' @\"!%\\'"
+    },
+    {
+      "input": "?,=~",
+      "quote_value": "?,=~",
+      "shlex_quote": "'?,=~'"
+    },
+    {
+      "input": "!0{?",
+      "quote_value": "!0{?",
+      "shlex_quote": "'!0{?'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "$~",
+      "quote_value": "$~",
+      "shlex_quote": "'$~'"
+    },
+    {
+      "input": "Z\té0 \t~ß,",
+      "quote_value": "'Z\té0 \t~ß,'",
+      "shlex_quote": "'Z\té0 \t~ß,'"
+    },
+    {
+      "input": "_$　{Z-",
+      "quote_value": "'_$　{Z-'",
+      "shlex_quote": "'_$　{Z-'"
+    },
+    {
+      "input": "/: } ",
+      "quote_value": "'/: }'",
+      "shlex_quote": "'/: } '"
+    },
+    {
+      "input": "\tß_ ß~/~ZZ",
+      "quote_value": "'ß_ ß~/~ZZ'",
+      "shlex_quote": "'\tß_ ß~/~ZZ'"
+    },
+    {
+      "input": "a0${",
+      "quote_value": "a0${",
+      "shlex_quote": "'a0${'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": ".@@}%\u001c=​",
+      "quote_value": "'.@@}%\u001c=​'",
+      "shlex_quote": "'.@@}%\u001c=​'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "-中Z?'*",
+      "quote_value": "-中Z?'*",
+      "shlex_quote": "'-中Z?'\"'\"'*'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\t .*'_ ,,",
+      "quote_value": "'.*'\"'\"'_ ,,'",
+      "shlex_quote": "'\t .*'\"'\"'_ ,,'"
+    },
+    {
+      "input": "#",
+      "quote_value": "#",
+      "shlex_quote": "'#'"
+    },
+    {
+      "input": "*0​ \n* Z  中",
+      "quote_value": "'*0​ \n* Z  中'",
+      "shlex_quote": "'*0​ \n* Z  中'"
+    },
+    {
+      "input": "=-",
+      "quote_value": "=-",
+      "shlex_quote": "=-"
+    },
+    {
+      "input": "-\n​",
+      "quote_value": "'-\n​'",
+      "shlex_quote": "'-\n​'"
+    },
+    {
+      "input": "\\`\t\n",
+      "quote_value": "\\`",
+      "shlex_quote": "'\\`\t\n'"
+    },
+    {
+      "input": "?Z@,/}'\n~",
+      "quote_value": "'?Z@,/}'\"'\"'\n~'",
+      "shlex_quote": "'?Z@,/}'\"'\"'\n~'"
+    },
+    {
+      "input": "{+` @\"",
+      "quote_value": "'{+` @\"'",
+      "shlex_quote": "'{+` @\"'"
+    },
+    {
+      "input": "　 \"\n",
+      "quote_value": "\"",
+      "shlex_quote": "'　 \"\n'"
+    },
+    {
+      "input": " ,\"+a",
+      "quote_value": ",\"+a",
+      "shlex_quote": "' ,\"+a'"
+    },
+    {
+      "input": "# ~~=*　\n\t?",
+      "quote_value": "'# ~~=*　\n\t?'",
+      "shlex_quote": "'# ~~=*　\n\t?'"
+    },
+    {
+      "input": "Z\"+'ß +\u001c　%",
+      "quote_value": "'Z\"+'\"'\"'ß +\u001c　%'",
+      "shlex_quote": "'Z\"+'\"'\"'ß +\u001c　%'"
+    },
+    {
+      "input": "\u001c\u001c\"$'0a/ 中",
+      "quote_value": "'\"$'\"'\"'0a/ 中'",
+      "shlex_quote": "'\u001c\u001c\"$'\"'\"'0a/ 中'"
+    },
+    {
+      "input": "?\n\u001c/ =a/ @",
+      "quote_value": "'?\n\u001c/ =a/ @'",
+      "shlex_quote": "'?\n\u001c/ =a/ @'"
+    },
+    {
+      "input": "~/\t*`é",
+      "quote_value": "'~/\t*`é'",
+      "shlex_quote": "'~/\t*`é'"
+    },
+    {
+      "input": "🙂.",
+      "quote_value": "🙂.",
+      "shlex_quote": "'🙂.'"
+    },
+    {
+      "input": "中\n:%ßa ",
+      "quote_value": "'中\n:%ßa'",
+      "shlex_quote": "'中\n:%ßa '"
+    },
+    {
+      "input": "ß+{​%_ß",
+      "quote_value": "'ß+{​%_ß'",
+      "shlex_quote": "'ß+{​%_ß'"
+    },
+    {
+      "input": "*{　/_Z$=",
+      "quote_value": "'*{　/_Z$='",
+      "shlex_quote": "'*{　/_Z$='"
+    },
+    {
+      "input": "\t\u001c:🙂",
+      "quote_value": ":🙂",
+      "shlex_quote": "'\t\u001c:🙂'"
+    },
+    {
+      "input": "`",
+      "quote_value": "`",
+      "shlex_quote": "'`'"
+    },
+    {
+      "input": "$:\"+\t",
+      "quote_value": "$:\"+",
+      "shlex_quote": "'$:\"+\t'"
+    },
+    {
+      "input": ", :é  ",
+      "quote_value": "', :é'",
+      "shlex_quote": "', :é  '"
+    },
+    {
+      "input": "%?#🙂_",
+      "quote_value": "%?#🙂_",
+      "shlex_quote": "'%?#🙂_'"
+    },
+    {
+      "input": "0!- ~@#'　​",
+      "quote_value": "'0!- ~@#'\"'\"'　​'",
+      "shlex_quote": "'0!- ~@#'\"'\"'　​'"
+    },
+    {
+      "input": "~　　0:@=,!中#",
+      "quote_value": "'~　　0:@=,!中#'",
+      "shlex_quote": "'~　　0:@=,!中#'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "~~, -:",
+      "quote_value": "'~~, -:'",
+      "shlex_quote": "'~~, -:'"
+    },
+    {
+      "input": "​!🙂%@ ",
+      "quote_value": "​!🙂%@",
+      "shlex_quote": "'​!🙂%@ '"
+    },
+    {
+      "input": "+\nß%ß?\u001c0/é{",
+      "quote_value": "'+\nß%ß?\u001c0/é{'",
+      "shlex_quote": "'+\nß%ß?\u001c0/é{'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": ",🙂 \"",
+      "quote_value": "',🙂 \"'",
+      "shlex_quote": "',🙂 \"'"
+    },
+    {
+      "input": "!​ . :+ß= ?",
+      "quote_value": "'!​ . :+ß= ?'",
+      "shlex_quote": "'!​ . :+ß= ?'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "'/, ",
+      "quote_value": "'/,",
+      "shlex_quote": "''\"'\"'/, '"
+    },
+    {
+      "input": "{ }{éé 　",
+      "quote_value": "'{ }{éé'",
+      "shlex_quote": "'{ }{éé 　'"
+    },
+    {
+      "input": "_/🙂%{?\\",
+      "quote_value": "_/🙂%{?\\",
+      "shlex_quote": "'_/🙂%{?\\'"
+    },
+    {
+      "input": "='\t　a \n#​\"",
+      "quote_value": "'='\"'\"'\t　a \n#​\"'",
+      "shlex_quote": "'='\"'\"'\t　a \n#​\"'"
+    },
+    {
+      "input": "=\t?\n/\t",
+      "quote_value": "'=\t?\n/'",
+      "shlex_quote": "'=\t?\n/\t'"
+    },
+    {
+      "input": "_}",
+      "quote_value": "_}",
+      "shlex_quote": "'_}'"
+    },
+    {
+      "input": "aa🙂.%🙂a",
+      "quote_value": "aa🙂.%🙂a",
+      "shlex_quote": "'aa🙂.%🙂a'"
+    },
+    {
+      "input": "a_!$'ß/\t",
+      "quote_value": "a_!$'ß/",
+      "shlex_quote": "'a_!$'\"'\"'ß/\t'"
+    },
+    {
+      "input": "\n ß​a_é\u001c+",
+      "quote_value": "'ß​a_é\u001c+'",
+      "shlex_quote": "'\n ß​a_é\u001c+'"
+    },
+    {
+      "input": "\":Z`=",
+      "quote_value": "\":Z`=",
+      "shlex_quote": "'\":Z`='"
+    },
+    {
+      "input": "@=: {~%中",
+      "quote_value": "'@=: {~%中'",
+      "shlex_quote": "'@=: {~%中'"
+    },
+    {
+      "input": ",.=~-\t$",
+      "quote_value": "',.=~-\t$'",
+      "shlex_quote": "',.=~-\t$'"
+    },
+    {
+      "input": "中=$.*",
+      "quote_value": "中=$.*",
+      "shlex_quote": "'中=$.*'"
+    },
+    {
+      "input": "!",
+      "quote_value": "!",
+      "shlex_quote": "'!'"
+    },
+    {
+      "input": "+@?",
+      "quote_value": "+@?",
+      "shlex_quote": "'+@?'"
+    },
+    {
+      "input": "ß \u001c#\t\n}*\u001c'.",
+      "quote_value": "'ß \u001c#\t\n}*\u001c'\"'\"'.'",
+      "shlex_quote": "'ß \u001c#\t\n}*\u001c'\"'\"'.'"
+    },
+    {
+      "input": "\n\t_​:\"　",
+      "quote_value": "_​:\"",
+      "shlex_quote": "'\n\t_​:\"　'"
+    },
+    {
+      "input": "}\\0 ,\t-,​​",
+      "quote_value": "'}\\0 ,\t-,​​'",
+      "shlex_quote": "'}\\0 ,\t-,​​'"
+    },
+    {
+      "input": "\n-\u001c​🙂}!$",
+      "quote_value": "'-\u001c​🙂}!$'",
+      "shlex_quote": "'\n-\u001c​🙂}!$'"
+    },
+    {
+      "input": "-#ß{a\t",
+      "quote_value": "-#ß{a",
+      "shlex_quote": "'-#ß{a\t'"
+    },
+    {
+      "input": "}",
+      "quote_value": "}",
+      "shlex_quote": "'}'"
+    },
+    {
+      "input": "'",
+      "quote_value": "'",
+      "shlex_quote": "''\"'\"''"
+    },
+    {
+      "input": ",+_#aZé",
+      "quote_value": ",+_#aZé",
+      "shlex_quote": "',+_#aZé'"
+    },
+    {
+      "input": "a\\é.!$= \t0",
+      "quote_value": "'a\\é.!$= \t0'",
+      "shlex_quote": "'a\\é.!$= \t0'"
+    },
+    {
+      "input": "*!\\中é/",
+      "quote_value": "*!\\中é/",
+      "shlex_quote": "'*!\\中é/'"
+    },
+    {
+      "input": "*=0Z🙂+\\ {",
+      "quote_value": "'*=0Z🙂+\\ {'",
+      "shlex_quote": "'*=0Z🙂+\\ {'"
+    },
+    {
+      "input": "`/_ _",
+      "quote_value": "'`/_ _'",
+      "shlex_quote": "'`/_ _'"
+    },
+    {
+      "input": "　{a,!",
+      "quote_value": "{a,!",
+      "shlex_quote": "'　{a,!'"
+    },
+    {
+      "input": ",​Zß@ ?:.%",
+      "quote_value": "',​Zß@ ?:.%'",
+      "shlex_quote": "',​Zß@ ?:.%'"
+    },
+    {
+      "input": "?0\né",
+      "quote_value": "'?0\né'",
+      "shlex_quote": "'?0\né'"
+    },
+    {
+      "input": "\\",
+      "quote_value": "\\",
+      "shlex_quote": "'\\'"
+    },
+    {
+      "input": "%'.'@+++_\n`+",
+      "quote_value": "'%'\"'\"'.'\"'\"'@+++_\n`+'",
+      "shlex_quote": "'%'\"'\"'.'\"'\"'@+++_\n`+'"
+    },
+    {
+      "input": "0`##`",
+      "quote_value": "0`##`",
+      "shlex_quote": "'0`##`'"
+    },
+    {
+      "input": "　é-\u001c _~",
+      "quote_value": "'é-\u001c _~'",
+      "shlex_quote": "'　é-\u001c _~'"
+    },
+    {
+      "input": "🙂　ß\\!+",
+      "quote_value": "'🙂　ß\\!+'",
+      "shlex_quote": "'🙂　ß\\!+'"
+    },
+    {
+      "input": "+{",
+      "quote_value": "+{",
+      "shlex_quote": "'+{'"
+    },
+    {
+      "input": "-",
+      "quote_value": "-",
+      "shlex_quote": "-"
+    },
+    {
+      "input": "0 -\t \t中",
+      "quote_value": "'0 -\t \t中'",
+      "shlex_quote": "'0 -\t \t中'"
+    },
+    {
+      "input": "\\\"%}",
+      "quote_value": "\\\"%}",
+      "shlex_quote": "'\\\"%}'"
+    },
+    {
+      "input": " ,: \"*Z:/*\\",
+      "quote_value": "',: \"*Z:/*\\'",
+      "shlex_quote": "' ,: \"*Z:/*\\'"
+    },
+    {
+      "input": "0}a:\n/a`a​",
+      "quote_value": "'0}a:\n/a`a​'",
+      "shlex_quote": "'0}a:\n/a`a​'"
+    },
+    {
+      "input": "@​ß\t",
+      "quote_value": "@​ß",
+      "shlex_quote": "'@​ß\t'"
+    },
+    {
+      "input": " -  中\u001c\"' ",
+      "quote_value": "'-  中\u001c\"'\"'\"''",
+      "shlex_quote": "' -  中\u001c\"'\"'\"' '"
+    },
+    {
+      "input": "\\*#=,\"_-é~　",
+      "quote_value": "\\*#=,\"_-é~",
+      "shlex_quote": "'\\*#=,\"_-é~　'"
+    },
+    {
+      "input": ",%}é%\n",
+      "quote_value": ",%}é%",
+      "shlex_quote": "',%}é%\n'"
+    },
+    {
+      "input": "$}*",
+      "quote_value": "$}*",
+      "shlex_quote": "'$}*'"
+    },
+    {
+      "input": "@\u001c​:~中aß*🙂`",
+      "quote_value": "'@\u001c​:~中aß*🙂`'",
+      "shlex_quote": "'@\u001c​:~中aß*🙂`'"
+    },
+    {
+      "input": "`中+.\\ \n  =}/",
+      "quote_value": "'`中+.\\ \n  =}/'",
+      "shlex_quote": "'`中+.\\ \n  =}/'"
+    },
+    {
+      "input": "　",
+      "quote_value": "",
+      "shlex_quote": "'　'"
+    },
+    {
+      "input": "中a*-0　=-\u001c​",
+      "quote_value": "'中a*-0　=-\u001c​'",
+      "shlex_quote": "'中a*-0　=-\u001c​'"
+    },
+    {
+      "input": "0. `\"'\n}*\u001c",
+      "quote_value": "'0. `\"'\"'\"'\n}*'",
+      "shlex_quote": "'0. `\"'\"'\"'\n}*\u001c'"
+    },
+    {
+      "input": "-# _'",
+      "quote_value": "'-# _'\"'\"''",
+      "shlex_quote": "'-# _'\"'\"''"
+    },
+    {
+      "input": "`中.%~~, =",
+      "quote_value": "'`中.%~~, ='",
+      "shlex_quote": "'`中.%~~, ='"
+    },
+    {
+      "input": ",?%0",
+      "quote_value": ",?%0",
+      "shlex_quote": "',?%0'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "中=ß!a\n",
+      "quote_value": "中=ß!a",
+      "shlex_quote": "'中=ß!a\n'"
+    },
+    {
+      "input": "?:%\n*-ß　%",
+      "quote_value": "'?:%\n*-ß　%'",
+      "shlex_quote": "'?:%\n*-ß　%'"
+    },
+    {
+      "input": "\"0\"",
+      "quote_value": "\"0\"",
+      "shlex_quote": "'\"0\"'"
+    },
+    {
+      "input": "\\{+#$=",
+      "quote_value": "\\{+#$=",
+      "shlex_quote": "'\\{+#$='"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\u001c}\nZ🙂\\$@_'",
+      "quote_value": "'}\nZ🙂\\$@_'\"'\"''",
+      "shlex_quote": "'\u001c}\nZ🙂\\$@_'\"'\"''"
+    },
+    {
+      "input": "Z~\n \"\"' Z0*\t",
+      "quote_value": "'Z~\n \"\"'\"'\"' Z0*'",
+      "shlex_quote": "'Z~\n \"\"'\"'\"' Z0*\t'"
+    },
+    {
+      "input": ",",
+      "quote_value": ",",
+      "shlex_quote": ","
+    },
+    {
+      "input": "\"'",
+      "quote_value": "\"'",
+      "shlex_quote": "'\"'\"'\"''"
+    },
+    {
+      "input": "},,_~0%中 ",
+      "quote_value": "},,_~0%中",
+      "shlex_quote": "'},,_~0%中 '"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "%\"+",
+      "quote_value": "%\"+",
+      "shlex_quote": "'%\"+'"
+    },
+    {
+      "input": "\n?`{'",
+      "quote_value": "?`{'",
+      "shlex_quote": "'\n?`{'\"'\"''"
+    },
+    {
+      "input": "ß é ~Z*!",
+      "quote_value": "'ß é ~Z*!'",
+      "shlex_quote": "'ß é ~Z*!'"
+    },
+    {
+      "input": "　",
+      "quote_value": "",
+      "shlex_quote": "'　'"
+    },
+    {
+      "input": "@=-.:中\t中a",
+      "quote_value": "'@=-.:中\t中a'",
+      "shlex_quote": "'@=-.:中\t中a'"
+    },
+    {
+      "input": "/​​$#*é\"é\t",
+      "quote_value": "/​​$#*é\"é",
+      "shlex_quote": "'/​​$#*é\"é\t'"
+    },
+    {
+      "input": "{}\"$-=,",
+      "quote_value": "{}\"$-=,",
+      "shlex_quote": "'{}\"$-=,'"
+    },
+    {
+      "input": "/中 ß %?\\{@\n ",
+      "quote_value": "'/中 ß %?\\{@'",
+      "shlex_quote": "'/中 ß %?\\{@\n '"
+    },
+    {
+      "input": "a_}#*:!/",
+      "quote_value": "'a_}#*:!/'",
+      "shlex_quote": "'a_}#*:!/'"
+    },
+    {
+      "input": "-%Z\n  Z%",
+      "quote_value": "'-%Z\n  Z%'",
+      "shlex_quote": "'-%Z\n  Z%'"
+    },
+    {
+      "input": "ß~- #}-${.",
+      "quote_value": "'ß~- #}-${.'",
+      "shlex_quote": "'ß~- #}-${.'"
+    },
+    {
+      "input": "?{",
+      "quote_value": "?{",
+      "shlex_quote": "'?{'"
+    },
+    {
+      "input": "{0, }ßß/",
+      "quote_value": "'{0, }ßß/'",
+      "shlex_quote": "'{0, }ßß/'"
+    },
+    {
+      "input": "!\"{é% ",
+      "quote_value": "!\"{é%",
+      "shlex_quote": "'!\"{é% '"
+    },
+    {
+      "input": "\\+Z*{_%'=\" ",
+      "quote_value": "\\+Z*{_%'=\"",
+      "shlex_quote": "'\\+Z*{_%'\"'\"'=\" '"
+    },
+    {
+      "input": "​é_",
+      "quote_value": "​é_",
+      "shlex_quote": "'​é_'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\":\u001c,​'\t",
+      "quote_value": "'\":\u001c,​'\"'\"''",
+      "shlex_quote": "'\":\u001c,​'\"'\"'\t'"
+    },
+    {
+      "input": ".中=%Z=",
+      "quote_value": ".中=%Z=",
+      "shlex_quote": "'.中=%Z='"
+    },
+    {
+      "input": "_+",
+      "quote_value": "'_+'",
+      "shlex_quote": "'_+'"
+    },
+    {
+      "input": "{0@🙂},@",
+      "quote_value": "'{0@🙂},@'",
+      "shlex_quote": "'{0@🙂},@'"
+    },
+    {
+      "input": "ß$'é",
+      "quote_value": "ß$'é",
+      "shlex_quote": "'ß$'\"'\"'é'"
+    },
+    {
+      "input": "ß'0$, =\n",
+      "quote_value": "'ß'\"'\"'0$, ='",
+      "shlex_quote": "'ß'\"'\"'0$, =\n'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "!  aZ　{é",
+      "quote_value": "'!  aZ　{é'",
+      "shlex_quote": "'!  aZ　{é'"
+    },
+    {
+      "input": "!#,%/%%\n中\t　",
+      "quote_value": "'!#,%/%%\n中'",
+      "shlex_quote": "'!#,%/%%\n中\t　'"
+    },
+    {
+      "input": ",!?.",
+      "quote_value": ",!?.",
+      "shlex_quote": "',!?.'"
+    },
+    {
+      "input": "0./ ß",
+      "quote_value": "'0./ ß'",
+      "shlex_quote": "'0./ ß'"
+    },
+    {
+      "input": "+$,",
+      "quote_value": "+$,",
+      "shlex_quote": "'+$,'"
+    },
+    {
+      "input": "?{*\t a_　* !{",
+      "quote_value": "'?{*\t a_　* !{'",
+      "shlex_quote": "'?{*\t a_　* !{'"
+    },
+    {
+      "input": "\"+ZZ`_*a@:+",
+      "quote_value": "'\"+ZZ`_*a@:+'",
+      "shlex_quote": "'\"+ZZ`_*a@:+'"
+    },
+    {
+      "input": "/",
+      "quote_value": "/",
+      "shlex_quote": "/"
+    },
+    {
+      "input": "#\"-!=Z",
+      "quote_value": "#\"-!=Z",
+      "shlex_quote": "'#\"-!=Z'"
+    },
+    {
+      "input": "ß\u001ca🙂~aa\u001c",
+      "quote_value": "'ß\u001ca🙂~aa'",
+      "shlex_quote": "'ß\u001ca🙂~aa\u001c'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\u001c​%$'",
+      "quote_value": "'​%$'\"'\"''",
+      "shlex_quote": "'\u001c​%$'\"'\"''"
+    },
+    {
+      "input": "a\t=+?}　 ",
+      "quote_value": "'a\t=+?}'",
+      "shlex_quote": "'a\t=+?}　 '"
+    },
+    {
+      "input": " _.🙂*​`a\u001c　",
+      "quote_value": "_.🙂*​`a",
+      "shlex_quote": "' _.🙂*​`a\u001c　'"
+    },
+    {
+      "input": "{_\\?}ß",
+      "quote_value": "{_\\?}ß",
+      "shlex_quote": "'{_\\?}ß'"
+    },
+    {
+      "input": "",
+      "quote_value": "",
+      "shlex_quote": "''"
+    },
+    {
+      "input": "\u001c　",
+      "quote_value": "",
+      "shlex_quote": "'\u001c　'"
+    }
+  ]
+}

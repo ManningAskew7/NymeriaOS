@@ -1,0 +1,40 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/think high thread: a reasoning hint.",
+  "expected": {
+    "form": null,
+    "hints": [
+      {
+        "effort": "high",
+        "enabled": true,
+        "type": "set_reasoning"
+      }
+    ]
+  },
+  "id": "hint-reasoning",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/think high thread",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "think",
+    "data": {
+      "state": {
+        "reasoning": {
+          "effort": "high",
+          "enabled": true
+        }
+      }
+    },
+    "level": "success",
+    "markdown": "**Done.** Thinking enabled (this thread), effort: high.",
+    "success": true
+  },
+  "sessions": [],
+  "source": "recorded"
+}

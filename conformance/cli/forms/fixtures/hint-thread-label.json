@@ -1,0 +1,36 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "/thread rename: a label hint and no form.",
+  "expected": {
+    "form": null,
+    "hints": [
+      {
+        "thread_label": "scrubbed-1",
+        "type": "set_thread_label"
+      }
+    ]
+  },
+  "id": "hint-thread-label",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/thread rename scrubbed-1",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "thread rename",
+    "data": {
+      "state": {
+        "thread_label": "scrubbed-1"
+      }
+    },
+    "level": "success",
+    "markdown": "**Done.** Renamed to: scrubbed-1",
+    "success": true
+  },
+  "sessions": [],
+  "source": "recorded"
+}

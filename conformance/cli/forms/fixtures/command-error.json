@@ -1,0 +1,27 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "An unknown skill: an error result, which carries no data.",
+  "expected": {
+    "form": null,
+    "hints": []
+  },
+  "id": "command-error",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": null,
+    "line": "/skills show no-such-skill-nym-m3",
+    "thread_id": "thread-1"
+  },
+  "response": {
+    "command": "skills show",
+    "data": null,
+    "level": "error",
+    "markdown": "**Error:** Skill 'no-such-skill-nym-m3' not found.",
+    "success": false
+  },
+  "sessions": [],
+  "source": "recorded"
+}

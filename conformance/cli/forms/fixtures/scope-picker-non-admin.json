@@ -1,0 +1,370 @@
+{
+  "backend": {
+    "checkout_commit": "ab11c51a",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "The same picker for a non-admin account: the global tab is not offered.",
+  "expected": {
+    "form": {
+      "notes": [],
+      "start_tab": 0,
+      "tabs": [
+        {
+          "label": "This thread",
+          "view": {
+            "footer": "Enter apply · Esc cancel",
+            "input": {
+              "kind": "filter",
+              "placeholder": "Filter name…"
+            },
+            "list": {
+              "cursor": 0,
+              "multiple": false,
+              "rows": [
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Drive a real Chrome through the Nymeria browser extension to",
+                  "id": "browser-control",
+                  "label": "browser-control",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Design and organise callable helper threads (persistent spec",
+                  "id": "callable-thread-builder",
+                  "label": "callable-thread-builder",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read and reconfigure the user's Nymeria terminal CLI status",
+                  "id": "cli-customization",
+                  "label": "cli-customization",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "How to manage user credentials, API keys, OAuth tokens, and",
+                  "id": "credential-management",
+                  "label": "credential-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read, search, draft, send and organise the user's email. The",
+                  "id": "email-management",
+                  "label": "email-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create, inspect, test, and troubleshoot Nymeria lifecycle ho",
+                  "id": "hook-management",
+                  "label": "hook-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, install, test, and manage MCP servers. Load this when",
+                  "id": "mcp-management",
+                  "label": "mcp-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Map of where Nymeria keeps hooks, triggers, skills, custom t",
+                  "id": "nymeria-resources",
+                  "label": "nymeria-resources",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Read, search, draft, send and triage mail in a Microsoft mai",
+                  "id": "outlook-mail",
+                  "label": "outlook-mail",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Manage the structure and settings of a Microsoft mailbox (Ou",
+                  "id": "outlook-organize",
+                  "label": "outlook-organize",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Plain (non-Kit) skill fixture used by the agent prompt regre",
+                  "id": "regression-noop",
+                  "label": "regression-noop",
+                  "meta": "skill, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, install, create, and edit Skills and Skill Kits. Load",
+                  "id": "skill-management",
+                  "label": "skill-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Find, enable, and build Nymeria tools. Load this BEFORE tell",
+                  "id": "tool-management",
+                  "label": "tool-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Create, inspect, test, and troubleshoot Nymeria triggers, au",
+                  "id": "trigger-management",
+                  "label": "trigger-management",
+                  "meta": "kit, inactive"
+                },
+                {
+                  "checked": false,
+                  "current": false,
+                  "description": "Author, test, and publish nym-SDK workflows, saved Python ro",
+                  "id": "workflow-authoring",
+                  "label": "workflow-authoring",
+                  "meta": "kit, inactive"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "title": "/skills enable"
+    },
+    "hints": []
+  },
+  "id": "scope-picker-non-admin",
+  "recorded": "2026-12-20",
+  "request": {
+    "act_as": "claude-test",
+    "line": "/skills enable",
+    "thread_id": "thread-3"
+  },
+  "response": {
+    "command": "skills enable",
+    "data": {
+      "form": {
+        "footer_hint": "Enter apply · Esc cancel",
+        "submit": {
+          "command": "skills enable {name_thread} thread"
+        },
+        "tabs": [
+          {
+            "fields": [
+              {
+                "key": "filter",
+                "kind": "search",
+                "placeholder": "Filter name…"
+              },
+              {
+                "key": "name_thread",
+                "kind": "radio",
+                "options": [
+                  {
+                    "current": false,
+                    "description": "Drive a real Chrome through the Nymeria browser extension to",
+                    "id": "browser-control",
+                    "label": "browser-control",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Design and organise callable helper threads (persistent spec",
+                    "id": "callable-thread-builder",
+                    "label": "callable-thread-builder",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read and reconfigure the user's Nymeria terminal CLI status",
+                    "id": "cli-customization",
+                    "label": "cli-customization",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "How to manage user credentials, API keys, OAuth tokens, and",
+                    "id": "credential-management",
+                    "label": "credential-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read, search, draft, send and organise the user's email. The",
+                    "id": "email-management",
+                    "label": "email-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create, inspect, test, and troubleshoot Nymeria lifecycle ho",
+                    "id": "hook-management",
+                    "label": "hook-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, install, test, and manage MCP servers. Load this when",
+                    "id": "mcp-management",
+                    "label": "mcp-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Map of where Nymeria keeps hooks, triggers, skills, custom t",
+                    "id": "nymeria-resources",
+                    "label": "nymeria-resources",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Read, search, draft, send and triage mail in a Microsoft mai",
+                    "id": "outlook-mail",
+                    "label": "outlook-mail",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Manage the structure and settings of a Microsoft mailbox (Ou",
+                    "id": "outlook-organize",
+                    "label": "outlook-organize",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Plain (non-Kit) skill fixture used by the agent prompt regre",
+                    "id": "regression-noop",
+                    "label": "regression-noop",
+                    "meta": "skill, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, install, create, and edit Skills and Skill Kits. Load",
+                    "id": "skill-management",
+                    "label": "skill-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Find, enable, and build Nymeria tools. Load this BEFORE tell",
+                    "id": "tool-management",
+                    "label": "tool-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Create, inspect, test, and troubleshoot Nymeria triggers, au",
+                    "id": "trigger-management",
+                    "label": "trigger-management",
+                    "meta": "kit, inactive"
+                  },
+                  {
+                    "current": false,
+                    "description": "Author, test, and publish nym-SDK workflows, saved Python ro",
+                    "id": "workflow-authoring",
+                    "label": "workflow-authoring",
+                    "meta": "kit, inactive"
+                  }
+                ]
+              }
+            ],
+            "label": "This thread",
+            "submit": {
+              "command": "skills enable {name_thread} thread"
+            }
+          }
+        ],
+        "title": "/skills enable",
+        "version": 1
+      }
+    },
+    "level": "info",
+    "markdown": "Select a value for `/skills enable`. Usage: `/skills enable <name> [global|thread]`.",
+    "success": true
+  },
+  "sessions": [
+    {
+      "description": "One tab: stepping does nothing and the draft stays.",
+      "dispatch": "/skills enable browser-control thread",
+      "steps": [
+        {
+          "do": "type",
+          "text": "a",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "browser-control",
+                "callable-thread-builder",
+                "cli-customization",
+                "credential-management",
+                "email-management",
+                "hook-management",
+                "mcp-management",
+                "nymeria-resources",
+                "outlook-mail",
+                "outlook-organize",
+                "regression-noop",
+                "skill-management",
+                "tool-management",
+                "trigger-management",
+                "workflow-authoring"
+              ]
+            },
+            "tab": 0,
+            "text": "a"
+          }
+        },
+        {
+          "delta": 1,
+          "do": "tab",
+          "draft": null,
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 0,
+              "visible": [
+                "browser-control",
+                "callable-thread-builder",
+                "cli-customization",
+                "credential-management",
+                "email-management",
+                "hook-management",
+                "mcp-management",
+                "nymeria-resources",
+                "outlook-mail",
+                "outlook-organize",
+                "regression-noop",
+                "skill-management",
+                "tool-management",
+                "trigger-management",
+                "workflow-authoring"
+              ]
+            },
+            "tab": 0,
+            "text": "a"
+          }
+        }
+      ]
+    }
+  ],
+  "source": "recorded"
+}
