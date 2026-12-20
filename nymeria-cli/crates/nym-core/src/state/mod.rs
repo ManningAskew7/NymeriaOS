@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::event::{Event, JsonMap, Parsed, QueueKind};
+use crate::event::{Event, JsonMap, Parsed, QueueKind, code as error_code};
 use crate::state::copy::truthy_text;
 use crate::text::Sanitizer;
 pub use transcript::*;
@@ -942,7 +942,7 @@ impl Session {
 
     fn reduce_error(&mut self, content: &str, code: &str, details: &JsonMap, now: Duration) {
         let index = self.output_reply(Phase::Processing, now);
-        if code == "cancelled" {
+        if code == error_code::CANCELLED {
             // A stop is the user's request, not a failure: no error record,
             // no error text in the reply, one marker. Not terminal: the
             // `done` that follows closes the turn.

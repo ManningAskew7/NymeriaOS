@@ -1,0 +1,170 @@
+{
+  "behaviors": [
+    "S1"
+  ],
+  "description": "The message's own stream reports the restore before the stop's answer: the answer returns it, once.",
+  "id": "stop-restore-first",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p1",
+          "queue_thread_id": "thread-1",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "of": "second"
+    },
+    {
+      "attachments": true,
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second",
+          "third"
+        ]
+      },
+      "text": "third",
+      "typed": "third @notes.txt"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "restored",
+          "content": "Turn stopped; this queued message was returned to you unprocessed.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "panel": [
+          "third"
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested; 2 queued messages returned to the composer."
+          ]
+        ],
+        "panel": [],
+        "returned": [
+          [
+            "second",
+            "third @notes.txt"
+          ]
+        ]
+      },
+      "restored": [
+        {
+          "prompt_id": "p1",
+          "text": "second"
+        }
+      ],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

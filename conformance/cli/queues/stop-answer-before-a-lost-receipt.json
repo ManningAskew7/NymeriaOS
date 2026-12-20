@@ -1,0 +1,138 @@
+{
+  "behaviors": [
+    "S1",
+    "Q7"
+  ],
+  "description": "A stop's answer returns a message whose stream then drops before its receipt: it comes back once.",
+  "id": "stop-answer-before-a-lost-receipt",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested; 1 queued message returned to the composer."
+          ]
+        ],
+        "panel": [
+          "second"
+        ],
+        "returned": [
+          [
+            "second"
+          ]
+        ]
+      },
+      "restored": [
+        {
+          "prompt_id": "p1",
+          "text": "second"
+        }
+      ],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [],
+      "expect": {
+        "defect": "A stop's answer and a stream that dropped before its receipt both return the same message: it reaches the composer twice.",
+        "panel": [],
+        "python": {
+          "notices": [
+            [
+              "warning",
+              "Message returned to the composer: the connection dropped before the backend confirmed it. Check the thread before resending."
+            ]
+          ],
+          "returned": [
+            [
+              "second"
+            ]
+          ]
+        }
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

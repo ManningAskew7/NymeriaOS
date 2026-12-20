@@ -1,0 +1,288 @@
+{
+  "behaviors": [
+    "S3"
+  ],
+  "description": "Down withdraws what the backend holds, oldest first; one it cannot reach stays queued and is said.",
+  "id": "recall-partial-failure",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p1",
+          "queue_thread_id": "thread-1",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "of": "second"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "steer": "third"
+          }
+        ]
+      },
+      "text": "third"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p2",
+          "queue_thread_id": "thread-1",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "of": "third"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second",
+          "third",
+          "@notes fourth"
+        ]
+      },
+      "text": "@notes fourth"
+    },
+    {
+      "do": "recall",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Taking queued messages back..."
+          ]
+        ],
+        "requests": [
+          {
+            "withdraw": {
+              "prompt_id": "p1",
+              "thread": "thread-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answer": "withdrawn",
+      "do": "withdraw_answer",
+      "expect": {
+        "requests": [
+          {
+            "withdraw": {
+              "prompt_id": "p2",
+              "thread": "thread-1"
+            }
+          }
+        ]
+      },
+      "prompt_id": "p1"
+    },
+    {
+      "answer": "fails",
+      "do": "withdraw_answer",
+      "expect": {
+        "notices": [
+          [
+            "warning",
+            "2 queued messages returned to the composer. Could not reach the backend to take a queued message back; it is still queued."
+          ]
+        ],
+        "panel": [
+          "third"
+        ],
+        "returned": [
+          [
+            "second",
+            "@notes fourth"
+          ]
+        ]
+      },
+      "prompt_id": "p2"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "withdrawn",
+          "content": "Queued prompt withdrawn.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "count": 1,
+          "reason": "pending_prompts",
+          "thread_id": "thread-1",
+          "type": "turn_halted"
+        },
+        {
+          "batch_id": "batch-1",
+          "count": 1,
+          "prompt_ids": [
+            "p2"
+          ],
+          "prompts": [
+            {
+              "position": 1,
+              "prompt_id": "p2",
+              "source": "user",
+              "source_label": "default",
+              "text": "third",
+              "total": 1,
+              "user_id": "user-1"
+            }
+          ],
+          "sources": [
+            "user"
+          ],
+          "thread_id": "thread-1",
+          "type": "prompt_injected"
+        }
+      ],
+      "expect": {
+        "panel": []
+      },
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "batch_id": "batch-1",
+          "count": 1,
+          "prompt_ids": [
+            "p2"
+          ],
+          "prompts": [
+            {
+              "position": 1,
+              "prompt_id": "p2",
+              "source": "user",
+              "source_label": "default",
+              "text": "third",
+              "total": 1,
+              "user_id": "user-1"
+            }
+          ],
+          "sources": [
+            "user"
+          ],
+          "thread_id": "thread-1",
+          "type": "prompt_injected"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "prompt_absorbed"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "of": "third"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "content": "Third handled.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

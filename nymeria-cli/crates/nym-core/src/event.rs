@@ -197,6 +197,12 @@ pub enum Event {
         prompts: Vec<JsonMap>,
         prompt_id: String,
         prompt_ids: Vec<String>,
+        /// `prompt_queued`: the thread whose queue holds the request, which
+        /// is where it is withdrawn (another thread's when an `@thread`
+        /// request was routed away). Not parsed by the Python client.
+        queue_thread_id: String,
+        /// `prompt_queued`: its place in that queue, 1 first.
+        position: Option<i64>,
     },
     /// A known event shown as at most one transcript line; `content` empty
     /// for the silent ones.
@@ -230,6 +236,23 @@ pub enum Event {
         message: String,
         payload: JsonMap,
     },
+}
+
+/// The `error` codes a client branches on (`Event::Error::code`).
+pub mod code {
+    /// A stop ended the turn. A turn's own stream says it before its
+    /// `done`, and the backend mirrors it to every message that turn had
+    /// absorbed.
+    pub const CANCELLED: &str = "cancelled";
+    /// A user's stop took the queued request back out of the queue
+    /// (`core/pending_prompt_queue.RESTORED_ERROR_CODE`).
+    pub const RESTORED: &str = "restored";
+    /// A client withdrew the queued request (`DELETE
+    /// /threads/{id}/queue/{prompt_id}`).
+    pub const WITHDRAWN: &str = "withdrawn";
+    /// The client's own: a queued request's stream ended before the backend
+    /// said what became of it (`transport/base.py` `QUEUE_OBSERVER_LOST`).
+    pub const QUEUE_OBSERVER_LOST: &str = "queue_observer_lost";
 }
 
 /// The occupancy keys a `context_usage` payload can carry: a subset of the
@@ -583,6 +606,8 @@ fn event_from(event_type: &str, p: &JsonMap) -> Event {
             },
             prompt_id: text(first(p, &["prompt_id"])),
             prompt_ids: text_list(first(p, &["prompt_ids"])),
+            queue_thread_id: text(first(p, &["queue_thread_id"])),
+            position: opt_int(first(p, &["position"])),
         },
         "hook_approval"
         | "hook_approval_resolved"
@@ -988,6 +1013,28 @@ mod tests {
                 auto_resumed: true
             }
         );
+    }
+
+    #[test]
+    fn a_receipt_names_the_queue_that_holds_the_request_and_its_place() {
+        assert_eq!(
+            event(
+                r#"{"type": "prompt_queued", "prompt_id": "p1", "queue_thread_id": "thread-2", "position": 3, "holder": "user"}"#
+            ),
+            Event::PromptQueue {
+                kind: QueueKind::PromptQueued,
+                prompts: Vec::new(),
+                prompt_id: "p1".into(),
+                prompt_ids: Vec::new(),
+                queue_thread_id: "thread-2".into(),
+                position: Some(3),
+            }
+        );
+        // An older backend names neither.
+        assert!(matches!(
+            event(r#"{"type": "prompt_queued", "prompt_id": "p1"}"#),
+            Event::PromptQueue { ref queue_thread_id, position: None, .. } if queue_thread_id.is_empty()
+        ));
     }
 
     #[test]

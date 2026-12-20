@@ -1,0 +1,174 @@
+{
+  "behaviors": [
+    "S2"
+  ],
+  "description": "A message that reaches the free thread after the stop is stopped too, never shown, and returned.",
+  "id": "late-turn-after-stop",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested."
+          ]
+        ]
+      },
+      "restored": [],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": true
+      },
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-2",
+          "type": "turn_started"
+        }
+      ],
+      "expect": {
+        "busy": true,
+        "rendered": [],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        }
+      ],
+      "expect": {
+        "notices": [
+          [
+            "warning",
+            "Message returned to the composer: the turn was stopped."
+          ]
+        ],
+        "returned": [
+          [
+            "second"
+          ]
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false,
+        "panel": []
+      },
+      "of": "second"
+    },
+    {
+      "do": "stop_answer",
+      "restored": [],
+      "status": "stopping"
+    }
+  ]
+}

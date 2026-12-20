@@ -1,0 +1,129 @@
+{
+  "behaviors": [
+    "Q4"
+  ],
+  "description": "A message with a file waits here, holds what is typed behind it, and runs as its own turn.",
+  "id": "attachment-holds-the-line",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "attachments": true,
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "look at this"
+        ]
+      },
+      "text": "look at this",
+      "typed": "look at this @notes.txt"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "look at this",
+          "and compare them"
+        ]
+      },
+      "text": "and compare them"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "content": "First done.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "panel": [
+          "and compare them"
+        ],
+        "requests": [
+          {
+            "turn": "look at this"
+          }
+        ]
+      },
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-2",
+          "type": "turn_started"
+        },
+        {
+          "content": "Looked.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "panel": [],
+        "requests": [
+          {
+            "turn": "and compare them"
+          }
+        ]
+      },
+      "of": "look at this"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-3",
+          "type": "turn_started"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "and compare them"
+    }
+  ]
+}

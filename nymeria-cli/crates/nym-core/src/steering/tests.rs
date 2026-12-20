@@ -1,0 +1,870 @@
+//! The steering machine against the plan's expected behaviors (milestone 4,
+//! Q1 to Q9 and S1 to S6), one race or rule per test. The shared queue
+//! scripts (`conformance/cli/queues/`) pin the same rules against the
+//! Python client as well; these tests read the machine's own effects.
+
+use super::*;
+use crate::event::parse;
+
+const THREAD: &str = "thread-1";
+const TOOK: &str = r#"{"type": "turn_started", "turn_id": "turn-1"}"#;
+const DONE: &str = r#"{"type": "done"}"#;
+const RESTORED: &str = r#"{"type": "error", "code": "restored", "content": "Returned."}"#;
+const CANCELLED: &str = r#"{"type": "error", "code": "cancelled", "content": "Stopped."}"#;
+
+fn ev(payload: &str) -> Parsed {
+    parse(payload, Some(THREAD)).expect("a payload")
+}
+
+fn receipt(prompt_id: &str) -> Parsed {
+    ev(&format!(
+        r#"{{"type": "prompt_queued", "prompt_id": "{prompt_id}", "queue_thread_id": "{THREAD}", "position": 1}}"#
+    ))
+}
+
+fn injected(prompt_ids: &[&str]) -> Parsed {
+    let ids = prompt_ids
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    ev(&format!(
+        r#"{{"type": "prompt_injected", "prompt_ids": [{ids}]}}"#
+    ))
+}
+
+/// A machine with a turn for "first" on screen that holds the thread.
+fn running() -> Steering {
+    let mut machine = Steering::new(THREAD);
+    let (_, effects) = machine.submit(Message::new("first"));
+    assert!(matches!(&effects[..], [Effect::Start { text, .. }] if text == "first"));
+    machine.turn_event(&ev(TOOK).event);
+    machine
+}
+
+/// Submits a message sent into the running turn; returns its id.
+fn steer(machine: &mut Steering, text: &str) -> MessageId {
+    let (id, effects) = machine.submit(Message::new(text));
+    assert!(
+        matches!(&effects[..], [Effect::Send { text: sent, thread_id, .. }] if sent == text && thread_id == THREAD),
+        "{effects:?}"
+    );
+    id
+}
+
+fn handed_back(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::HandBack { texts } => Some(texts.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn notices(effects: &[Effect]) -> Vec<(Level, String)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Notice { level, text } => Some((*level, text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sent_or_started(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Send { text, .. } | Effect::Start { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn withdrawal(effects: &[Effect]) -> (Ticket, String) {
+    let found: Vec<(Ticket, String)> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Withdraw {
+                ticket, prompt_id, ..
+            } => Some((*ticket, prompt_id.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{effects:?}");
+    found[0].clone()
+}
+
+fn stop_ticket(effects: &[Effect]) -> Ticket {
+    let found: Vec<Ticket> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Stop { ticket, .. } => Some(*ticket),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{effects:?}");
+    found[0]
+}
+
+fn rows(machine: &Steering) -> Vec<(&str, bool)> {
+    machine
+        .rows()
+        .into_iter()
+        .map(|row| (row.text, row.sent))
+        .collect()
+}
+
+fn stopping(restored: &[(&str, &str)]) -> Option<StopAnswer> {
+    Some(StopAnswer {
+        idle: false,
+        restored: restored
+            .iter()
+            .map(|(prompt_id, text)| Restored {
+                prompt_id: (*prompt_id).to_owned(),
+                text: (*text).to_owned(),
+            })
+            .collect(),
+    })
+}
+
+// Q1, Q2: delivery.
+
+#[test]
+fn a_message_typed_while_the_turn_holds_the_thread_is_sent_into_it_and_listed() {
+    let mut machine = running();
+    steer(&mut machine, "second");
+    assert_eq!(rows(&machine), [("second", true)]);
+    assert_eq!(machine.count(), 1);
+}
+
+#[test]
+fn a_message_typed_before_the_turn_shows_it_holds_the_thread_waits_and_runs_next() {
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("first"));
+    let (_, effects) = machine.submit(Message::new("second"));
+    assert_eq!(effects, []);
+    assert_eq!(rows(&machine), [("second", false)]);
+    // The proof arriving later does not send it: it waits for its own turn.
+    assert_eq!(machine.turn_event(&ev(TOOK).event), []);
+    let effects = machine.turn_ended(Outcome::Complete);
+    assert_eq!(sent_or_started(&effects), ["second"]);
+    assert!(matches!(effects[0], Effect::Start { .. }));
+}
+
+#[test]
+fn a_message_leaves_the_panel_only_when_the_turn_on_screen_shows_it() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    // Its own stream says a turn has it: still listed.
+    machine.queued_event(second, &injected(&["p1"]));
+    assert_eq!(rows(&machine), [("second", true)]);
+    machine.turn_event(&injected(&["p1"]).event);
+    assert_eq!(rows(&machine), []);
+    let effects = machine.turn_ended(Outcome::Complete);
+    assert_eq!(effects, []);
+}
+
+#[test]
+fn a_message_the_turn_showed_before_its_receipt_is_done_when_the_receipt_comes() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.turn_event(&injected(&["p1"]).event);
+    assert_eq!(rows(&machine), [("second", true)]);
+    machine.queued_event(second, &receipt("p1"));
+    assert_eq!(rows(&machine), []);
+    let effects = machine.turn_ended(Outcome::Complete);
+    assert_eq!(effects, [], "nothing withdrawn, nothing returned");
+}
+
+// Q3: one unanswered at a time.
+
+#[test]
+fn a_second_quick_message_waits_until_the_first_is_answered() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let (_, effects) = machine.submit(Message::new("third"));
+    assert_eq!(effects, []);
+    assert_eq!(rows(&machine), [("second", true), ("third", false)]);
+    let effects = machine.queued_event(second, &receipt("p1"));
+    assert_eq!(sent_or_started(&effects), ["third"]);
+    assert_eq!(rows(&machine), [("second", true), ("third", true)]);
+}
+
+// Q4: what the queue cannot carry.
+
+#[test]
+fn files_a_leading_at_or_a_command_wait_here_and_hold_what_follows() {
+    for first in [
+        Message {
+            text: "look at this".into(),
+            typed: "look at this @a.txt".into(),
+            attachments: true,
+        },
+        Message::new("  @helper summarize"),
+        Message::new("/compact"),
+    ] {
+        let mut machine = running();
+        let (_, effects) = machine.submit(first.clone());
+        assert_eq!(effects, []);
+        let (_, effects) = machine.submit(Message::new("and compare"));
+        assert_eq!(effects, [], "nothing overtakes it");
+        assert_eq!(
+            rows(&machine),
+            [(first.text.as_str(), false), ("and compare", false)]
+        );
+        let effects = machine.turn_ended(Outcome::Complete);
+        assert_eq!(sent_or_started(&effects), std::slice::from_ref(&first.text));
+        machine.turn_event(&ev(TOOK).event);
+        let effects = machine.turn_ended(Outcome::Complete);
+        assert_eq!(sent_or_started(&effects), ["and compare"]);
+    }
+}
+
+// Q5: a message that became a turn of its own.
+
+#[test]
+fn a_message_that_took_the_thread_renders_after_the_turn_on_screen() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &ev(TOOK));
+    machine.queued_event(second, &ev(r#"{"type": "response", "content": "Second."}"#));
+    assert_eq!(rows(&machine), [("second", true)]);
+    let effects = machine.turn_ended(Outcome::Complete);
+    let [
+        Effect::Render {
+            text,
+            events,
+            ended,
+            ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("{effects:?}")
+    };
+    assert_eq!((text.as_str(), events.len(), *ended), ("second", 2, false));
+    assert_eq!(rows(&machine), []);
+    assert!(machine.busy());
+    // Its stream is the session's now; the machine ignores it.
+    assert_eq!(machine.queued_event(second, &ev(DONE)), []);
+    assert_eq!(machine.queued_end(second), []);
+    assert_eq!(machine.turn_ended(Outcome::Complete), []);
+    assert!(!machine.busy());
+}
+
+#[test]
+fn a_message_typed_during_the_turn_a_message_became_is_sent_into_it() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &ev(TOOK));
+    let effects = machine.turn_ended(Outcome::Complete);
+    let Effect::Render { events, .. } = &effects[0] else {
+        panic!("{effects:?}")
+    };
+    for parsed in events {
+        machine.turn_event(&parsed.event);
+    }
+    steer(&mut machine, "third");
+}
+
+// Q6: stranded by the turn's end.
+
+#[test]
+fn a_message_left_queued_when_the_turn_ends_is_withdrawn_and_returned_once() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let effects = machine.turn_ended(Outcome::Complete);
+    let (ticket, prompt_id) = withdrawal(&effects);
+    assert_eq!(prompt_id, "p1");
+    assert!(machine.busy(), "the turn is not over until it is settled");
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Withdrawn);
+    assert_eq!(handed_back(&effects), ["second"]);
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Warning,
+            "Message returned to the composer: the turn ended before it could pick it up.".into()
+        )]
+    );
+    assert!(!machine.busy());
+    // Its own stream then says it was withdrawn: not a second time.
+    let effects = machine.queued_event(
+        second,
+        &ev(r#"{"type": "error", "code": "withdrawn", "content": "Queued prompt withdrawn."}"#),
+    );
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+}
+
+#[test]
+fn a_stranded_message_whose_withdrawal_fails_comes_back_with_a_warning() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let (ticket, _) = withdrawal(&machine.turn_ended(Outcome::Complete));
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Failed);
+    assert_eq!(handed_back(&effects), ["second"]);
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Warning,
+            format!("Message returned to the composer: {UNCONFIRMED}")
+        )]
+    );
+}
+
+// S6: not queued any more.
+
+#[test]
+fn a_withdrawal_answered_not_queued_hands_nothing_back_and_its_stream_decides() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let (ticket, _) = withdrawal(&machine.turn_ended(Outcome::Complete));
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert_eq!(effects, []);
+    assert!(machine.busy(), "waiting for its stream to say what took it");
+    let effects = machine.queued_event(second, &injected(&["p1"]));
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Warning,
+            "A queued message was picked up by a turn this terminal is not showing. The reply is in the thread.".into()
+        )]
+    );
+    assert!(!machine.busy());
+}
+
+// Q7: the message's own stream drops.
+
+#[test]
+fn a_stream_dropped_after_the_receipt_keeps_the_message_listed() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    assert_eq!(machine.queued_end(second), []);
+    assert_eq!(rows(&machine), [("second", true)]);
+    machine.turn_event(&injected(&["p1"]).event);
+    assert_eq!(rows(&machine), []);
+    assert_eq!(machine.turn_ended(Outcome::Complete), []);
+}
+
+#[test]
+fn a_stream_dropped_before_any_receipt_returns_the_message_with_a_warning() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let effects = machine.queued_end(second);
+    assert_eq!(handed_back(&effects), ["second"]);
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Warning,
+            format!("Message returned to the composer: {DROPPED}")
+        )]
+    );
+}
+
+// Q9: the panel's order.
+
+#[test]
+fn the_panel_lists_sent_messages_before_those_waiting_here() {
+    let mut machine = running();
+    steer(&mut machine, "second");
+    machine.submit(Message {
+        text: "with a file".into(),
+        typed: "with a file @a.txt".into(),
+        attachments: true,
+    });
+    machine.submit(Message::new("last"));
+    assert_eq!(
+        rows(&machine),
+        [("second", true), ("with a file", false), ("last", false)]
+    );
+    assert_eq!(machine.count(), 3);
+}
+
+// S1: stop, in every order.
+
+fn stop_with_one_sent_one_waiting(restored_first: bool) {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    machine.submit(Message {
+        text: "third".into(),
+        typed: "third @a.txt".into(),
+        attachments: true,
+    });
+    let effects = machine.stop_asked();
+    assert_eq!(notices(&effects), [(Level::Info, "Stopping...".into())]);
+    let ticket = stop_ticket(&effects);
+    assert_eq!(machine.stop_asked(), [], "a repeat is swallowed");
+    let mut returned = Vec::new();
+    if restored_first {
+        returned.extend(handed_back(&machine.queued_event(second, &ev(RESTORED))));
+    }
+    let effects = machine.stop_answered(ticket, stopping(&[("p1", "second")]));
+    returned.extend(handed_back(&effects));
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Info,
+            "Stop requested; 2 queued messages returned to the composer.".into()
+        )]
+    );
+    if !restored_first {
+        returned.extend(handed_back(&machine.queued_event(second, &ev(RESTORED))));
+    }
+    assert_eq!(returned, ["second", "third @a.txt"]);
+    assert_eq!(rows(&machine), []);
+    machine.turn_event(&ev(CANCELLED).event);
+    let effects = machine.turn_ended(Outcome::Cancelled);
+    assert_eq!(effects, [], "nothing is sent after a stop");
+}
+
+#[test]
+fn a_stop_returns_each_queued_message_once_when_its_answer_comes_first() {
+    stop_with_one_sent_one_waiting(false);
+}
+
+#[test]
+fn a_stop_returns_each_queued_message_once_when_the_stream_restore_comes_first() {
+    stop_with_one_sent_one_waiting(true);
+}
+
+#[test]
+fn a_stop_naming_a_message_before_its_receipt_settles_it_when_the_receipt_comes() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, stopping(&[("p9", "second")]));
+    assert_eq!(handed_back(&effects), ["second"]);
+    assert_eq!(rows(&machine), [("second", true)]);
+    machine.queued_event(second, &receipt("p9"));
+    assert_eq!(rows(&machine), []);
+    let effects = machine.queued_event(second, &ev(RESTORED));
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+}
+
+// Found by the property test: a stop's answer names a message whose
+// receipt never arrives (its stream drops first). Both reports return the
+// same text; it comes back once, in either order.
+
+#[test]
+fn a_stop_answer_then_a_stream_lost_before_its_receipt_return_the_text_once() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, stopping(&[("p1", "second")]));
+    assert_eq!(handed_back(&effects), ["second"]);
+    let effects = machine.queued_end(second);
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+    assert_eq!(notices(&effects), []);
+    assert_eq!(rows(&machine), []);
+}
+
+#[test]
+fn a_stream_lost_before_its_receipt_then_a_stop_answer_return_the_text_once() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    assert_eq!(handed_back(&machine.queued_end(second)), ["second"]);
+    let effects = machine.stop_answered(ticket, stopping(&[("p1", "second")]));
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+    assert_eq!(notices(&effects), [(Level::Info, "Stop requested.".into())]);
+}
+
+#[test]
+fn a_stop_answer_naming_another_clients_identical_text_is_not_claimed_by_a_receipt() {
+    // The id decides when the receipt comes: the stop's prompt was not ours.
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, stopping(&[("desk-1", "second")]));
+    assert_eq!(handed_back(&effects), ["second"]);
+    machine.queued_event(second, &receipt("p1"));
+    let effects = machine.queued_event(second, &ev(RESTORED));
+    assert_eq!(handed_back(&effects), ["second"]);
+}
+
+#[test]
+fn a_stop_returns_other_clients_prompts_too() {
+    let mut machine = running();
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, stopping(&[("desktop-1", "from the phone")]));
+    assert_eq!(handed_back(&effects), ["from the phone"]);
+}
+
+#[test]
+fn a_stop_that_cannot_be_asked_still_returns_what_waits_here() {
+    let mut machine = running();
+    steer(&mut machine, "second");
+    machine.submit(Message::new("third"));
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, None);
+    assert_eq!(handed_back(&effects), ["third"]);
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Warning,
+            "Could not reach the backend to stop the turn; 1 queued message returned to the composer.".into()
+        )]
+    );
+}
+
+// S2: a message that reached the thread after the stop.
+
+#[test]
+fn a_message_that_takes_the_thread_after_a_stop_is_stopped_and_returned() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.stop_answered(ticket, stopping(&[]));
+    machine.turn_ended(Outcome::Cancelled);
+    let effects = machine.queued_event(second, &ev(TOOK));
+    let late = stop_ticket(&effects);
+    assert!(machine.busy(), "held off screen until its stream says");
+    let effects = machine.queued_event(second, &ev(CANCELLED));
+    assert_eq!(handed_back(&effects), ["second"]);
+    machine.queued_event(second, &ev(DONE));
+    let effects = machine.queued_end(second);
+    assert_eq!(effects, [], "never rendered, never sent again");
+    assert!(!machine.busy());
+    assert_eq!(machine.stop_answered(late, stopping(&[])), []);
+}
+
+#[test]
+fn a_late_turn_that_ran_before_its_stop_arrived_is_shown() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.stop_answered(ticket, stopping(&[]));
+    machine.turn_ended(Outcome::Cancelled);
+    machine.queued_event(second, &ev(TOOK));
+    let effects = machine.queued_event(second, &ev(r#"{"type": "response", "content": "Ran."}"#));
+    assert!(
+        matches!(&effects[..], [Effect::Render { text, .. }] if text == "second"),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_late_turn_whose_stop_cannot_be_asked_is_shown_at_once() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.stop_answered(ticket, stopping(&[]));
+    machine.turn_ended(Outcome::Cancelled);
+    let late = stop_ticket(&machine.queued_event(second, &ev(TOOK)));
+    let effects = machine.stop_answered(late, None);
+    assert!(
+        matches!(&effects[..], [Effect::Render { text, .. }] if text == "second"),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn nothing_is_sent_into_a_late_turn_shown_while_its_stop_is_out() {
+    // Found by the property test: the late turn renders, its stop is out.
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.stop_answered(ticket, stopping(&[]));
+    machine.turn_ended(Outcome::Cancelled);
+    stop_ticket(&machine.queued_event(second, &ev(TOOK)));
+    machine.queued_event(second, &ev(r#"{"type": "response", "content": "Ran."}"#));
+    machine.turn_event(&ev(TOOK).event);
+    let (_, effects) = machine.submit(Message::new("third"));
+    assert_eq!(effects, []);
+    assert_eq!(rows(&machine), [("third", false)]);
+    machine.turn_event(&ev(CANCELLED).event);
+    let effects = machine.turn_ended(Outcome::Cancelled);
+    assert_eq!(
+        handed_back(&effects),
+        ["third"],
+        "D72: nothing sent after a stop"
+    );
+}
+
+// S3, S4: recall.
+
+#[test]
+fn recall_withdraws_what_the_backend_holds_and_returns_everything_in_order() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let third = steer(&mut machine, "third");
+    machine.queued_event(third, &receipt("p2"));
+    machine.submit(Message::new("@notes fourth"));
+    let effects = machine.recall_asked();
+    assert_eq!(
+        notices(&effects),
+        [(Level::Info, "Taking queued messages back...".into())]
+    );
+    let (first_ticket, prompt_id) = withdrawal(&effects);
+    assert_eq!(prompt_id, "p1");
+    assert_eq!(machine.recall_asked(), [], "one recall at a time");
+    let (second_ticket, prompt_id) =
+        withdrawal(&machine.withdraw_answered(first_ticket, WithdrawAnswer::Withdrawn));
+    assert_eq!(prompt_id, "p2");
+    let effects = machine.withdraw_answered(second_ticket, WithdrawAnswer::Failed);
+    assert_eq!(handed_back(&effects), ["second", "@notes fourth"]);
+    assert_eq!(
+        notices(&effects),
+        [(
+            Level::Warning,
+            "2 queued messages returned to the composer. Could not reach the backend to take a queued message back; it is still queued.".into()
+        )]
+    );
+    assert_eq!(rows(&machine), [("third", true)]);
+}
+
+#[test]
+fn recall_waits_for_the_receipt_of_a_message_just_sent() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let effects = machine.recall_asked();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Withdraw { .. })));
+    let (ticket, _) = withdrawal(&machine.queued_event(second, &receipt("p1")));
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Withdrawn);
+    assert_eq!(handed_back(&effects), ["second"]);
+}
+
+#[test]
+fn a_message_lost_sight_of_during_a_recall_comes_back_with_its_warning() {
+    // Found by the property test; the Python client drops the reason.
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.recall_asked();
+    let effects = machine.queued_end(second);
+    assert_eq!(handed_back(&effects), ["second"]);
+    assert_eq!(
+        notices(&effects),
+        [
+            (
+                Level::Info,
+                "1 queued message returned to the composer.".to_owned()
+            ),
+            (
+                Level::Warning,
+                format!("Message returned to the composer: {DROPPED}")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn what_a_recall_gathered_comes_back_even_when_a_turn_renders_meanwhile() {
+    // Found by the property test: the rendered turn forgot the message.
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let third = steer(&mut machine, "third");
+    let (ticket, _) = withdrawal(&machine.recall_asked());
+    machine.queued_event(
+        third,
+        &ev(r#"{"type": "error", "code": "rejected", "content": "Refused."}"#),
+    );
+    machine.queued_end(third);
+    machine.queued_event(second, &ev(TOOK));
+    let effects = machine.turn_ended(Outcome::Complete);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Render { .. })));
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert_eq!(handed_back(&effects), ["third"]);
+}
+
+#[test]
+fn a_recall_that_cannot_reach_a_message_the_turn_showed_picked_up_says_nothing_of_it() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let (ticket, _) = withdrawal(&machine.recall_asked());
+    machine.turn_event(&injected(&["p1"]).event);
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Failed);
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+    assert_eq!(notices(&effects), []);
+}
+
+#[test]
+fn a_withdrawal_goes_to_the_thread_whose_queue_holds_the_message() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(
+        second,
+        &ev(r#"{"type": "prompt_queued", "prompt_id": "p1", "queue_thread_id": "thread-9"}"#),
+    );
+    let effects = machine.turn_ended(Outcome::Complete);
+    assert!(
+        effects.contains(&Effect::Withdraw {
+            ticket: withdrawal(&effects).0,
+            thread_id: "thread-9".into(),
+            prompt_id: "p1".into(),
+        }),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn recall_with_nothing_queued_does_nothing() {
+    let mut machine = running();
+    assert_eq!(machine.recall_asked(), []);
+}
+
+#[test]
+fn a_message_typed_during_a_recall_is_sent_once_it_is_over() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let (ticket, _) = withdrawal(&machine.recall_asked());
+    let (_, effects) = machine.submit(Message::new("third"));
+    assert_eq!(effects, []);
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Withdrawn);
+    assert_eq!(handed_back(&effects), ["second"]);
+    assert_eq!(sent_or_started(&effects), ["third"]);
+}
+
+#[test]
+fn a_recall_does_nothing_while_a_stop_is_out() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    machine.stop_asked();
+    assert_eq!(machine.recall_asked(), []);
+}
+
+// S5: a request only queued behind another client's turn.
+
+fn queued_behind_another_turn() -> Steering {
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("first"));
+    machine.turn_event(&ev(r#"{"type": "queued", "content": "Waiting"}"#).event);
+    machine.turn_event(&receipt("p7").event);
+    machine
+}
+
+#[test]
+fn a_stop_while_this_clients_request_is_only_queued_withdraws_it() {
+    let mut machine = queued_behind_another_turn();
+    machine.submit(Message::new("second"));
+    let effects = machine.stop_asked();
+    let (ticket, prompt_id) = withdrawal(&effects);
+    assert_eq!(prompt_id, "p7");
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Stop { .. })));
+    assert_eq!(machine.stop_asked(), [], "a second press is swallowed");
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Withdrawn);
+    assert_eq!(handed_back(&effects), ["first", "second"]);
+    machine.turn_event(&ev(r#"{"type": "error", "code": "withdrawn"}"#).event);
+    let effects = machine.turn_ended(Outcome::Error);
+    assert_eq!(effects, [], "nothing sent, nothing returned twice");
+}
+
+#[test]
+fn a_queued_request_that_left_the_queue_and_took_the_thread_is_stopped() {
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    assert_eq!(
+        machine
+            .withdraw_answered(ticket, WithdrawAnswer::NotQueued)
+            .iter()
+            .filter(|e| matches!(e, Effect::Stop { .. }))
+            .count(),
+        0
+    );
+    let effects = machine.turn_event(&ev(TOOK).event);
+    stop_ticket(&effects);
+}
+
+#[test]
+fn a_stop_after_the_turn_ahead_picked_the_request_up_stops_the_thread() {
+    let mut machine = queued_behind_another_turn();
+    machine.turn_event(&injected(&["p7"]).event);
+    stop_ticket(&machine.stop_asked());
+}
+
+// D72, D95/D106 and the session's own gates.
+
+#[test]
+fn a_failed_turn_hands_back_what_waited_instead_of_sending_it() {
+    let mut machine = running();
+    machine.submit(Message::new("@notes later"));
+    let effects = machine.turn_ended(Outcome::Error);
+    assert_eq!(handed_back(&effects), ["@notes later"]);
+    assert_eq!(sent_or_started(&effects), Vec::<String>::new());
+    // The next message starts as usual.
+    let (_, effects) = machine.submit(Message::new("again"));
+    assert_eq!(sent_or_started(&effects), ["again"]);
+}
+
+#[test]
+fn a_thread_switch_returns_what_waited_and_lets_sent_messages_go() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    machine.submit(Message::new("@notes third"));
+    let effects = machine.thread_switched("thread-2");
+    assert_eq!(handed_back(&effects), ["@notes third"]);
+    assert!(effects.contains(&Effect::LetGo { id: second }));
+    assert_eq!(rows(&machine), []);
+    assert!(!machine.busy());
+    assert_eq!(machine.queued_event(second, &injected(&["p1"])), []);
+    let (_, effects) = machine.submit(Message::new("fresh"));
+    assert_eq!(sent_or_started(&effects), ["fresh"]);
+}
+
+#[test]
+fn a_withdrawal_answered_after_a_switch_still_returns_its_text() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let (ticket, _) = withdrawal(&machine.recall_asked());
+    machine.thread_switched("thread-2");
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::Withdrawn);
+    assert_eq!(handed_back(&effects), ["second"]);
+}
+
+#[test]
+fn a_switch_during_a_recall_returns_what_the_recall_had_gathered() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let third = steer(&mut machine, "third");
+    withdrawal(&machine.recall_asked());
+    // Lost before its receipt: the recall carries it back with the rest.
+    assert_eq!(
+        handed_back(&machine.queued_end(third)),
+        Vec::<String>::new()
+    );
+    let effects = machine.thread_switched("thread-2");
+    assert_eq!(handed_back(&effects), ["third"]);
+    assert!(
+        notices(&effects).contains(&(
+            Level::Warning,
+            format!("Message returned to the composer: {DROPPED}")
+        )),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_stop_answered_after_a_switch_still_returns_what_it_took() {
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    machine.queued_event(second, &receipt("p1"));
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.thread_switched("thread-2");
+    let effects = machine.stop_answered(ticket, stopping(&[("p1", "second")]));
+    assert_eq!(handed_back(&effects), ["second"]);
+}
+
+#[test]
+fn a_held_session_keeps_messages_until_released() {
+    let mut machine = Steering::new(THREAD);
+    machine.hold(true);
+    let (_, effects) = machine.submit(Message::new("first"));
+    assert_eq!(effects, []);
+    let effects = machine.hold(false);
+    assert_eq!(sent_or_started(&effects), ["first"]);
+}

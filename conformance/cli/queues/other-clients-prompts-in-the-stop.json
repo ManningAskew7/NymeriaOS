@@ -1,0 +1,91 @@
+{
+  "behaviors": [
+    "S1"
+  ],
+  "description": "A stop's answer hands back the prompts other clients had queued too.",
+  "id": "other-clients-prompts-in-the-stop",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested; 1 queued message returned to the composer."
+          ]
+        ],
+        "returned": [
+          [
+            "from the phone"
+          ]
+        ]
+      },
+      "restored": [
+        {
+          "prompt_id": "desktop-1",
+          "text": "from the phone"
+        }
+      ],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "behaviors": [
+    "S5"
+  ],
+  "client": "rust",
+  "description": "Ctrl+C while this client's request is only queued behind another client's turn withdraws it from its queue thread; that turn keeps running.",
+  "deviation": "D107",
+  "id": "queued-only-request-withdrawn",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "turn": "@helper summarize the logs"
+          }
+        ]
+      },
+      "text": "@helper summarize the logs"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "matched_ref": "helper",
+          "original_thread_id": "thread-1",
+          "target_thread_id": "thread-2",
+          "thread_id": "thread-1",
+          "title": "helper",
+          "type": "dispatched"
+        },
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p7",
+          "queue_thread_id": "thread-2",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "expect": {
+        "busy": true
+      },
+      "of": "@helper summarize the logs"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "then this"
+        ]
+      },
+      "text": "then this"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Taking the message back out of the queue..."
+          ]
+        ],
+        "requests": [
+          {
+            "withdraw": {
+              "prompt_id": "p7",
+              "thread": "thread-2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop"
+    },
+    {
+      "answer": "withdrawn",
+      "do": "withdraw_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Taken back out of the queue; 2 messages returned to the composer. The turn ahead of it keeps running."
+          ]
+        ],
+        "panel": [],
+        "returned": [
+          [
+            "@helper summarize the logs",
+            "then this"
+          ]
+        ]
+      },
+      "prompt_id": "p7"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "withdrawn",
+          "content": "Queued prompt withdrawn.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "@helper summarize the logs"
+    }
+  ]
+}

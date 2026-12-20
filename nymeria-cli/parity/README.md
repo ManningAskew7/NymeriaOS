@@ -122,6 +122,9 @@ is judged.
 | [D103](deviations/D103-artifact-download-saves-the-file.md) | Commands | `/artifacts download` saves the file (`--output`, `--force`) under a safe name, capped and never over a file |
 | [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
 | [D105](deviations/D105-doctor-rows.md) | Commands | `/doctor terminal` and `api` show this client's rows; `api` times the health call |
+| [D106](deviations/D106-a-switch-lets-sent-messages-go.md) | Queue | A switch hands back what waited here, lets messages sent into the turn left stay with it, and still returns what a stop or withdrawal took out of a queue |
+| [D107](deviations/D107-ctrl-c-withdraws-a-request-only-queued.md) | Queue | A stop while this client's request is only queued behind another turn withdraws that request; the other turn keeps running |
+| [D108](deviations/D108-steering-holds-where-python-breaks-its-rules.md) | Queue | Three steering races keep their rules: a recall keeps each warning, a lost receipt never returns a text twice, nothing goes into a turn being stopped |
 | [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token; an `@word` that names nothing and does not look like a path stays text |
 | [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
 | [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; above a slash or form panel |
@@ -136,7 +139,7 @@ milestone that brings them. These are not deviations: each is to be built.
 | After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
 | The client's own commands still listed as arriving in a later build (D93): `/retry`, `/undo` | 4 |
-| A message typed during a turn waits in this client instead of reaching the running turn (steering); the queued panel; withdrawing a queued message (Ctrl+C while a message is only queued behind another client's turn stops that turn, as in Python) | 4 |
+| A message typed during a turn waits in this client instead of reaching the running turn (steering: the machine is built in `nym-core`, the session does not use it yet); the queued panel; withdrawing a queued message (D107) | 4 |
 | Leaving during a turn does not ask first (D16) | 4 |
 | Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing, and `/statusbar set` refuses them (D98) | 5 |
 | Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |

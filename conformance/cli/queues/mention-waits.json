@@ -1,0 +1,60 @@
+{
+  "behaviors": [
+    "Q4"
+  ],
+  "description": "A message with a leading @ (it may go to another thread) waits here and runs as its own turn.",
+  "id": "mention-waits",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "@helper summarize the logs"
+        ]
+      },
+      "text": "@helper summarize the logs"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "panel": [],
+        "requests": [
+          {
+            "turn": "@helper summarize the logs"
+          }
+        ]
+      },
+      "of": "first"
+    }
+  ]
+}

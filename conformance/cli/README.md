@@ -29,6 +29,10 @@ conformance/cli/
     scrub.py               the placeholder scheme
   commands/                command catalogs, typed lines and their exchanges, secret vectors (its README.md)
   forms/                   command results with forms and state hints, and panel sessions (its README.md)
+  queues/                  steering scripts: messages typed during a turn, and what a client shows (Queue scripts below)
+    <id>.json              one script, <id> == its "id"
+    tools/build.py         writes every script (`--check` compares)
+  attachments/             `@file` rules: types, caps and parse vectors (Attachments below)
 ```
 
 Every file is UTF-8 with LF line endings and a trailing newline. JSON files
@@ -354,6 +358,77 @@ code with a fake model: `test_cli_conformance_synthetic.py` drives the real
 (`derived_from`), and lets the real producer (for example the stream
 exception classifier) write the frame under test. Such a fixture has
 `source: synthetic` and names its `code_path`. Never hand-write payloads.
+
+## Queue scripts
+
+A stream fixture is one request. Steering (a message typed while a turn runs)
+is several requests racing: the turn on screen, each message sent into it, a
+stop, a withdrawal, each answered on its own connection. A queue script is
+one such race written as inputs, with what a client must show after each.
+Both clients' readers play every script: the Python suite
+`Nymeria/tests/test_cli_queue_scripts.py` drives the real REPL and its
+`SteeringQueue` against a client whose streams and answers the script
+advances by hand; `nymeria-cli/crates/nym-core/tests/queue_scripts.rs`
+drives the Rust steering machine (`nym-core` `steering/`). Behavior ids
+(`Q1` to `Q9`, `S1` to `S6`) are the plan's
+(`Nymeria/docs/private/plans/rust-cli-port/PLAN.md`, milestone 4).
+
+A script is `{id, description, behaviors, steps}`; the thread is
+`thread-1`. Each step is one input:
+
+| `do` | Fields | Input |
+| --- | --- | --- |
+| `submit` | `text`, `typed`, `attachments` | The user submits `text` (`typed`: the line as typed, `@file` tokens kept; `attachments`: it carries a file). |
+| `stream` | `of`, `events`, `end` | The server writes `events` (wire payloads) on the stream of the request whose message is `of`; `end` closes that stream. |
+| `stop` | | Ctrl+C or Escape. |
+| `stop_answer` | `status`, `restored` or `fails` | The oldest unanswered stop is answered (`restored`: `[{prompt_id, text}]`), or cannot be asked. |
+| `withdraw_answer` | `prompt_id`, `answer` | The withdrawal of that prompt is answered `withdrawn`, `not_queued` or `fails`. |
+| `recall` | | Down with messages queued: take them back. |
+| `switch` | `thread` | The session switches to another thread. |
+
+A step's `expect` says what the client did during that step. Four lists are
+always checked, empty when absent: `requests` (in order: `{"turn": text}`
+starts a turn, `{"steer": text}` sends into the running one,
+`{"withdraw": {prompt_id, thread}}`, `{"stop": thread}`), `returned` (each
+hand-back to the composer, a list of texts), `notices` (`[level, text]`; the
+Python client's `Queued message (N)` count notice is left out, the panel
+says it) and `rendered` (queued messages shown as turns of their own).
+`panel` (the queued panel's texts, in order) and `busy` are checked when
+present. Across the whole script, no text comes back twice, and none comes
+back that the turn on screen showed picked up.
+
+Where the clients differ on purpose, `rust` holds the Rust client's values
+for the keys it names and `deviation` names the file in
+`nymeria-cli/parity/deviations/`; a whole script for one client only says
+so with `client` and `deviation`. Where the Python client breaks a rule,
+`python` holds what it does and `defect` says what is wrong; its script is
+excused from the whole-script rules. The Python suite checks every
+override still differs from the shared value, so a fix fails it until the
+override goes.
+
+Payloads follow the recorded `queued-absorbed`, `queued-absorbed-queuer`,
+`stop-mid-turn` and `dispatched` fixtures and the queue's server code
+(`Nymeria/nymeria/core/pending_prompt_queue.py`, whose `restored` and
+`withdrawn` texts the Python suite checks). Edit `tools/build.py`, never a
+script, then:
+
+```bash
+python3 conformance/cli/queues/tools/build.py            # rewrite every script
+python3 conformance/cli/queues/tools/build.py --check    # exit 1 on a difference
+```
+
+| Behavior | Scripts |
+| --- | --- |
+| Q1 to Q3: sent, absorbed, one at a time | `absorbed-at-a-boundary`, `picked-up-before-the-receipt`, `two-quick-messages`, `typed-before-the-turn-holds-the-thread`, `thread-switch-with-messages-outstanding` (`rust`, D106) |
+| Q4: what waits here | `attachment-holds-the-line`, `mention-waits`, `failed-turn-with-messages-waiting` (`rust`, D72) |
+| Q5: a message becomes its own turn | `message-becomes-its-own-turn`, `recall-across-a-rendered-turn` (`python`) |
+| Q6: stranded at the turn's end | `stranded-withdrawn`, `stranded-withdrawn-stream-first`, `stranded-not-queued`, `stranded-unreachable`, `observer-lost-then-turn-ends` |
+| Q7: a message's stream drops | `observer-lost-after-receipt`, `observer-lost-without-receipt`, `observer-lost-during-a-recall` (`python`) |
+| Q8: picked up out of sight | `picked-up-out-of-sight` |
+| S1: stop in every order | `stop-answer-first`, `stop-restore-first`, `stop-before-the-receipt`, `stop-without-a-receipt`, `other-clients-prompts-in-the-stop`, `stop-answer-before-a-lost-receipt` (`python`), `lost-receipt-before-the-stop-answer` (`python`), `typed-after-the-stop-answered` (`rust`, D72) |
+| S2: a late turn after a stop | `late-turn-after-stop`, `late-turn-that-ran`, `typed-while-a-late-turn-shows` (`python`) |
+| S3, S4: Down | `recall-partial-failure`, `recall-racing-a-stop` |
+| S5: Ctrl+C on a request only queued | `queued-only-request-withdrawn` (Rust only, D107) |
 
 ## Regenerating expectations
 

@@ -22,5 +22,6 @@ pub mod projection;
 pub mod pyjson;
 pub mod row;
 pub mod state;
+pub mod steering;
 pub mod text;
 pub mod turn;

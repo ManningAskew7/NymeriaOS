@@ -1,0 +1,201 @@
+{
+  "behaviors": [
+    "S1",
+    "S3"
+  ],
+  "description": "A stop pressed while a recall's withdrawal is out returns the whole queue, in order, once.",
+  "id": "recall-racing-a-stop",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p1",
+          "queue_thread_id": "thread-1",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "of": "second"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second",
+          "@notes third"
+        ]
+      },
+      "text": "@notes third"
+    },
+    {
+      "do": "recall",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Taking queued messages back..."
+          ]
+        ],
+        "requests": [
+          {
+            "withdraw": {
+              "prompt_id": "p1",
+              "thread": "thread-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "restored",
+          "content": "Turn stopped; this queued message was returned to you unprocessed.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "panel": [
+          "@notes third"
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "answer": "not_queued",
+      "do": "withdraw_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "The running turn has already taken what was queued."
+          ]
+        ]
+      },
+      "prompt_id": "p1"
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested; 2 queued messages returned to the composer."
+          ]
+        ],
+        "panel": [],
+        "returned": [
+          [
+            "second",
+            "@notes third"
+          ]
+        ]
+      },
+      "restored": [
+        {
+          "prompt_id": "p1",
+          "text": "second"
+        }
+      ],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "behaviors": [
+    "Q1"
+  ],
+  "description": "A message typed before the turn on screen showed it holds the thread runs as the next turn.",
+  "id": "typed-before-the-turn-holds-the-thread",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        }
+      ],
+      "expect": {
+        "panel": [
+          "second"
+        ]
+      },
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "content": "First done.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "panel": [],
+        "requests": [
+          {
+            "turn": "second"
+          }
+        ]
+      },
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-2",
+          "type": "turn_started"
+        },
+        {
+          "content": "Second done.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "second"
+    }
+  ]
+}

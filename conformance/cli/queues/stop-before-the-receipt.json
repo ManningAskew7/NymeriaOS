@@ -1,0 +1,157 @@
+{
+  "behaviors": [
+    "S1"
+  ],
+  "description": "The stop's answer names a message whose receipt is still on the wire; the receipt settles it later.",
+  "id": "stop-before-the-receipt",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested; 1 queued message returned to the composer."
+          ]
+        ],
+        "panel": [
+          "second"
+        ],
+        "returned": [
+          [
+            "second"
+          ]
+        ]
+      },
+      "restored": [
+        {
+          "prompt_id": "p9",
+          "text": "second"
+        }
+      ],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p9",
+          "queue_thread_id": "thread-1",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "expect": {
+        "panel": []
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "restored",
+          "content": "Turn stopped; this queued message was returned to you unprocessed.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

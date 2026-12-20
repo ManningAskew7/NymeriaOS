@@ -14,7 +14,7 @@
 
 use serde_json::{Value, json};
 
-use crate::event::{Event, JsonMap, Parsed};
+use crate::event::{Event, JsonMap, Parsed, code as error_code};
 use crate::pyjson;
 use crate::state::UPDATE_LABEL;
 use crate::state::copy::truthy_text;
@@ -109,7 +109,7 @@ impl OneShotJson {
         let object = json_object(parsed)?;
         if let Event::Error { code, .. } = &parsed.event {
             self.failed = true;
-            self.errored |= code != "cancelled";
+            self.errored |= code != error_code::CANCELLED;
         }
         self.done_last = matches!(parsed.event, Event::Done { .. });
         Some(object)

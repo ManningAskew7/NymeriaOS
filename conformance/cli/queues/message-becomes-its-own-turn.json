@@ -1,0 +1,119 @@
+{
+  "behaviors": [
+    "Q5"
+  ],
+  "description": "A message that arrives past the last drain takes the thread and renders after the turn on screen.",
+  "id": "message-becomes-its-own-turn",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "content": "First done.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": true,
+        "panel": [
+          "second"
+        ]
+      },
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-2",
+          "type": "turn_started"
+        }
+      ],
+      "expect": {
+        "busy": true,
+        "panel": [],
+        "rendered": [
+          "second"
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "content": "Second reply.",
+          "thread_id": "thread-1",
+          "type": "response"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "second"
+    }
+  ]
+}

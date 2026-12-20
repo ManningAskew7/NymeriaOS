@@ -1,0 +1,121 @@
+{
+  "behaviors": [
+    "Q6"
+  ],
+  "description": "A withdrawal that cannot be confirmed returns the text with a warning to check the thread.",
+  "id": "stranded-unreachable",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "held_seconds": 1.6,
+          "holder": "user",
+          "position": 1,
+          "prompt_id": "p1",
+          "queue_thread_id": "thread-1",
+          "source": "user",
+          "thread_id": "thread-1",
+          "type": "prompt_queued"
+        }
+      ],
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "withdraw": {
+              "prompt_id": "p1",
+              "thread": "thread-1"
+            }
+          }
+        ]
+      },
+      "of": "first"
+    },
+    {
+      "answer": "fails",
+      "do": "withdraw_answer",
+      "expect": {
+        "busy": false,
+        "notices": [
+          [
+            "warning",
+            "Message returned to the composer: the turn ended without confirming it was delivered. Check the thread before resending."
+          ]
+        ],
+        "returned": [
+          [
+            "second"
+          ]
+        ]
+      },
+      "prompt_id": "p1"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [],
+      "of": "second"
+    }
+  ]
+}

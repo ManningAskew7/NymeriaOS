@@ -1,0 +1,81 @@
+{
+  "behaviors": [
+    "Q4"
+  ],
+  "description": "A turn that fails with a message waiting here.",
+  "id": "failed-turn-with-messages-waiting",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "@notes later"
+        ]
+      },
+      "text": "@notes later"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "provider_error",
+          "content": "Model unavailable.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "deviation": "D72",
+        "requests": [
+          {
+            "turn": "@notes later"
+          }
+        ],
+        "rust": {
+          "busy": false,
+          "notices": [
+            [
+              "info",
+              "1 queued message returned to the composer."
+            ]
+          ],
+          "requests": [],
+          "returned": [
+            [
+              "@notes later"
+            ]
+          ]
+        }
+      },
+      "of": "first"
+    }
+  ]
+}

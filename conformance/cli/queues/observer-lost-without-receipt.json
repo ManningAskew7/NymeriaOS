@@ -1,0 +1,86 @@
+{
+  "behaviors": [
+    "Q7"
+  ],
+  "description": "A message whose stream drops before any receipt comes back with a warning.",
+  "id": "observer-lost-without-receipt",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [],
+      "expect": {
+        "notices": [
+          [
+            "warning",
+            "Message returned to the composer: the connection dropped before the backend confirmed it. Check the thread before resending."
+          ]
+        ],
+        "panel": [],
+        "returned": [
+          [
+            "second"
+          ]
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "expect": {
+        "busy": false
+      },
+      "of": "first"
+    }
+  ]
+}

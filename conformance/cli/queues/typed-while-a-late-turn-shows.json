@@ -1,0 +1,158 @@
+{
+  "behaviors": [
+    "S2"
+  ],
+  "description": "A message typed while a late turn is shown and its stop is out waits; it is not sent into that turn.",
+  "id": "typed-while-a-late-turn-shows",
+  "steps": [
+    {
+      "do": "submit",
+      "expect": {
+        "busy": true,
+        "requests": [
+          {
+            "turn": "first"
+          }
+        ]
+      },
+      "text": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-1",
+          "type": "turn_started"
+        },
+        {
+          "content": "Working on it. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "panel": [
+          "second"
+        ],
+        "requests": [
+          {
+            "steer": "second"
+          }
+        ]
+      },
+      "text": "second"
+    },
+    {
+      "do": "stop",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stopping..."
+          ]
+        ],
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "stop_answer",
+      "expect": {
+        "notices": [
+          [
+            "info",
+            "Stop requested."
+          ]
+        ]
+      },
+      "restored": [],
+      "status": "stopping"
+    },
+    {
+      "do": "stream",
+      "end": true,
+      "events": [
+        {
+          "code": "cancelled",
+          "content": "Operation was cancelled.",
+          "thread_id": "thread-1",
+          "type": "error"
+        },
+        {
+          "thread_id": "thread-1",
+          "type": "done"
+        }
+      ],
+      "of": "first"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Waiting for current turn to halt...",
+          "held_seconds": 1.6,
+          "holder": "user",
+          "thread_id": "thread-1",
+          "type": "queued"
+        },
+        {
+          "seq": 1,
+          "thread_id": "thread-1",
+          "turn_id": "turn-2",
+          "type": "turn_started"
+        }
+      ],
+      "expect": {
+        "requests": [
+          {
+            "stop": "thread-1"
+          }
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "stream",
+      "events": [
+        {
+          "content": "Ran anyway. ",
+          "thread_id": "thread-1",
+          "type": "response"
+        }
+      ],
+      "expect": {
+        "panel": [],
+        "rendered": [
+          "second"
+        ]
+      },
+      "of": "second"
+    },
+    {
+      "do": "submit",
+      "expect": {
+        "defect": "A late turn shown while the stop sent for it is out takes new messages into the turn being stopped.",
+        "panel": [
+          "third"
+        ],
+        "python": {
+          "requests": [
+            {
+              "steer": "third"
+            }
+          ]
+        }
+      },
+      "text": "third"
+    }
+  ]
+}
