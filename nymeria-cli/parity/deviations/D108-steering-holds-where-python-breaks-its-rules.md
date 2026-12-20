@@ -1,8 +1,8 @@
 # D108: steering keeps its rules in three races the Python client loses
 
 - **Area:** Queue
-- **Status:** planned
-- **State:** Milestone 4. Built in the steering machine, not yet wired into the session: `nym-core` `steering/mod.rs` (`hand_back` and `finish_recall` for recall reasons; `unclaimed`, `Sent::unseen`, `returned_by_stop` and `failed` for lost receipts; `render` for a late turn being stopped). Found by `steering/proptests.rs`. Tests: `steering/tests.rs` (`a_message_lost_sight_of_during_a_recall_comes_back_with_its_warning`, `a_stop_answer_then_a_stream_lost_before_its_receipt_return_the_text_once`, `a_stream_lost_before_its_receipt_then_a_stop_answer_return_the_text_once`, `nothing_is_sent_into_a_late_turn_shown_while_its_stop_is_out`); queue scripts `observer-lost-during-a-recall`, `recall-across-a-rendered-turn`, `stop-answer-before-a-lost-receipt`, `lost-receipt-before-the-stop-answer`, `typed-while-a-late-turn-shows` (each records Python's value as a `python` override with its `defect`).
+- **Status:** implemented
+- **State:** Milestone 4. The machine's rules; since lane B the session takes every hand-back and send from it (`nym-cli` `chat/model/steer.rs`), so they hold on screen: `nym-core` `steering/mod.rs` (`hand_back` and `finish_recall` for recall reasons; `unclaimed`, `Sent::unseen`, `returned_by_stop` and `failed` for lost receipts; `render` for a late turn being stopped). Found by `steering/proptests.rs`. Tests: `steering/tests.rs` (`a_message_lost_sight_of_during_a_recall_comes_back_with_its_warning`, `a_stop_answer_then_a_stream_lost_before_its_receipt_return_the_text_once`, `a_stream_lost_before_its_receipt_then_a_stop_answer_return_the_text_once`, `nothing_is_sent_into_a_late_turn_shown_while_its_stop_is_out`); queue scripts `observer-lost-during-a-recall`, `recall-across-a-rendered-turn`, `stop-answer-before-a-lost-receipt`, `lost-receipt-before-the-stop-answer`, `typed-while-a-late-turn-shows` (each records Python's value as a `python` override with its `defect`).
 
 ## Python client
 

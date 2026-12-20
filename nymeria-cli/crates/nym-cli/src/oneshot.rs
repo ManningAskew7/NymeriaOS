@@ -137,6 +137,7 @@ async fn turn(
             thread_id: thread_id.to_owned(),
             message: message.to_owned(),
             claim_first: false,
+            steered: false,
         },
     );
     // Set by the first interrupt: the stop request and when to stop waiting
@@ -199,6 +200,7 @@ async fn turn(
                 Some(
                     TurnUpdate::Claimed
                     | TurnUpdate::Sent
+                    | TurnUpdate::Started(_)
                     | TurnUpdate::Rejoining { .. }
                     | TurnUpdate::Rejoined,
                 ) => {}

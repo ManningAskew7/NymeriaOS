@@ -494,6 +494,48 @@ pub fn save_status_bar(path: &Path, layout: &StatusBarLayout) -> Result<(), Save
     })
 }
 
+/// This client's own key in `cli.json`: what leaving during a turn does
+/// without asking. The Python client never reads it, and every one of its
+/// writers merges into the file it read, so the key survives them.
+const LEAVE_KEY: &str = "nym_leave_during_turn";
+
+/// What leaving during a turn does, once the user said so for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaveChoice {
+    /// Leave; the turn goes on on the server.
+    Running,
+    /// Stop the turn first, then leave.
+    Stop,
+}
+
+impl LeaveChoice {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+/// The saved answer, if one was saved and this build knows it. The file is
+/// never modified.
+pub fn load_leave_choice(path: &Path) -> Option<LeaveChoice> {
+    let document = read_object(path).ok()??;
+    [LeaveChoice::Running, LeaveChoice::Stop]
+        .into_iter()
+        .find(|choice| document.get(LEAVE_KEY).and_then(Value::as_str) == Some(choice.word()))
+}
+
+/// Saves `choice` under this client's own key ([`update`]).
+pub fn save_leave_choice(path: &Path, choice: LeaveChoice) -> Result<(), SaveError> {
+    update(path, |document| {
+        document.insert(
+            LEAVE_KEY.to_owned(),
+            Value::String(choice.word().to_owned()),
+        );
+    })
+}
+
 /// The look the user chose (colors, tool icon, status bars), read as the
 /// Python client reads each part: from any JSON object, whatever its
 /// `version`. A missing or unreadable file, or one that is not a JSON
@@ -1660,6 +1702,31 @@ mod tests {
                 Some(&[]),
             )
         );
+    }
+
+    #[test]
+    fn the_leave_choice_is_a_key_of_its_own_beside_the_python_clients() {
+        let dir = TempDir::new("leave-choice");
+        let path = dir.path().join("cli.json");
+        assert_eq!(load_leave_choice(&path), None, "no file");
+        std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
+        let before: Value = serde_json::from_str(PYTHON_STATUS_BAR).unwrap();
+        assert_eq!(load_leave_choice(&path), None, "never saved");
+
+        save_leave_choice(&path, LeaveChoice::Stop).unwrap();
+        assert_eq!(load_leave_choice(&path), Some(LeaveChoice::Stop));
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["nym_leave_during_turn"], "stop");
+        for (key, value) in before.as_object().unwrap() {
+            assert_eq!(&written[key], value, "{key} is kept");
+        }
+        save_leave_choice(&path, LeaveChoice::Running).unwrap();
+        assert_eq!(load_leave_choice(&path), Some(LeaveChoice::Running));
+
+        // A word this build does not know asks again.
+        std::fs::write(&path, r#"{"nym_leave_during_turn": "later"}"#).unwrap();
+        assert_eq!(load_leave_choice(&path), None);
     }
 
     #[test]

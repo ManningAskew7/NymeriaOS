@@ -1,8 +1,8 @@
 # D122: the queued panel gives way by its own order and keeps its count
 
 - **Area:** Rendering
-- **Status:** planned
-- **State:** Milestone 4, lane A2. Drawn by `nym-render` `queued_panel.rs` (`queued_panel_rows`, `queued_panel_height`); tests `nym-render/tests/queued_panel_rows.rs`. Not in the live region yet: the session places it under the composer (milestone 4, lane B).
+- **Status:** implemented
+- **State:** Milestone 4. Drawn by `nym-render` `queued_panel.rs` (`queued_panel_rows`, `queued_panel_height`; lane A2), placed by `nym-cli` `chat/screen.rs` (`build`; lane B), its rows and the bar's count from the steering machine (`rows`, `count`). Tests: `nym-render/tests/queued_panel_rows.rs`, `chat/screen.rs` (`the_queued_panel_is_under_the_composer_above_the_slash_panel_and_never_in_scrollback`), `tests/chat_pty.rs` (`typing_during_a_stream_is_kept_and_a_message_submitted_meanwhile_goes_into_the_turn`).
 
 ## Python client
 

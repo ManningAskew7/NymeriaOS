@@ -44,7 +44,7 @@ fn picker_over(chat: &mut Chat, draft: &str, now: Duration) {
 fn turn_with_one_waiting(chat: &mut Chat) {
     submit(chat, "first", at(1));
     submit(chat, "waiting message", at(2));
-    assert_eq!(chat.waiting_count(), 1);
+    assert_eq!(chat.steering.count(), 1);
 }
 
 /// The switch result for `thread-2` arrives and the thread loads.
@@ -73,8 +73,8 @@ fn a_stop_answered_while_a_form_is_open_hands_back_into_the_put_aside_draft() {
         text: "from the server".to_owned(),
         ..RestoredPrompt::default()
     }];
-    chat.stopped(THREAD, Ok(stopped), at(6));
-    assert!(chat.queue.is_empty());
+    answer_stop(&mut chat, Ok(stopped), at(6));
+    assert_eq!(chat.steering.count(), 0);
     // The form's filter is what was typed in it, nothing more.
     assert_eq!(chat.composer.text(), "son");
     assert_eq!(chat.form().map(Form::input_text), Some("son"));
@@ -137,7 +137,7 @@ fn what_was_handed_back_during_a_form_survives_ctrl_g_and_a_chains_next_step() {
     turn_with_one_waiting(&mut chat);
     picker_over(&mut chat, "draft", at(3));
     chat.key(Key::ctrl('c'), at(4));
-    chat.stopped(THREAD, Ok(stopping()), at(5));
+    answer_stop(&mut chat, Ok(stopping()), at(5));
     chat.key(Key::ctrl('g'), at(6));
     assert!(chat.form().is_none());
     assert_eq!(chat.composer.text(), "draft\n---\nwaiting message");
@@ -153,7 +153,7 @@ fn what_was_handed_back_during_a_form_survives_ctrl_g_and_a_chains_next_step() {
         at(4),
     );
     chat.key(Key::ctrl('c'), at(5));
-    chat.stopped(THREAD, Ok(stopping()), at(6));
+    answer_stop(&mut chat, Ok(stopping()), at(6));
     typed(&mut chat, "code-abc", at(7));
     assert_eq!(
         lines_run(&key(&mut chat, KeyCode::Enter, at(8))),
@@ -180,7 +180,7 @@ fn a_stop_asked_before_a_switch_never_stops_or_empties_the_new_thread() {
         chat.turn(reply("working"), at(2));
         // A switch typed during the turn, then Ctrl+C for that turn.
         run(&mut chat, "/thread switch thread-2", at(3));
-        assert_eq!(stops(&chat.key(Key::ctrl('c'), at(4))), 1);
+        let ticket = stop_of(&chat.key(Key::ctrl('c'), at(4)));
         switch_lands(&mut chat, at(5));
         assert_eq!(open_thread(&chat), Some(SWITCHED));
         // A turn on the new thread, a message behind it, a draft.
@@ -188,8 +188,8 @@ fn a_stop_asked_before_a_switch_never_stops_or_empties_the_new_thread() {
         submit(&mut chat, "waiting on two", at(7));
         typed(&mut chat, "a draft", at(8));
         // The old stop's answer arrives.
-        chat.stopped(THREAD, late.clone(), at(9));
-        assert_eq!(chat.queue, ["waiting on two"], "{late:?}");
+        chat.stopped(ticket, late.clone(), at(9));
+        assert_eq!(queued(&chat), ["waiting on two"], "{late:?}");
         assert_eq!(chat.composer.text(), "a draft", "{late:?}");
         let first = TurnUpdate::Event(
             event::parse(
@@ -256,7 +256,9 @@ fn a_switch_before_the_turn_reached_the_server_does_not_cut_its_send_short() {
     let (mut chat, effects) = switched_before_the_first_message_landed();
     assert_eq!(open_thread(&chat), Some(SWITCHED));
     assert!(
-        !effects.contains(&Effect::Detach),
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Release(_))),
         "its send is not cut short: {effects:?}"
     );
     assert!(
@@ -300,8 +302,13 @@ fn a_turn_left_before_it_reached_the_server_is_let_go_once_it_does() {
     assert_eq!(chat.turn(TurnUpdate::Claimed, at(5)), []);
     assert_eq!(open_thread(&chat), Some(SWITCHED));
     let entries = chat.session.transcript.len();
+    let left = chat
+        .leaving
+        .as_ref()
+        .map(|left| left.id)
+        .expect("the turn left");
     let effects = chat.turn(TurnUpdate::Sent, at(6));
-    assert!(effects.contains(&Effect::Detach), "{effects:?}");
+    assert!(effects.contains(&Effect::Release(left)), "{effects:?}");
     assert!(
         notices(&chat)
             .iter()

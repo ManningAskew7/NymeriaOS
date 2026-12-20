@@ -36,7 +36,7 @@ is judged.
 | [D13](deviations/D13-resize-policy.md) | Resize | `smart`: a narrowing reprints the transcript from data (newest 3,000 rows), a widening repaints the footer only |
 | [D14](deviations/D14-compaction-keeps-transcript.md) | State | Notice only |
 | [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms on every terminal (not configurable yet) |
-| [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once |
+| [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once: leave it running, stop and leave, or stay; an "always" answer is kept in `cli.json`; a signal never asks |
 | [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero |
 | [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send; a refused claim sends nothing |
 | [D19](deviations/D19-api-only.md) | Transport | API only |
@@ -96,7 +96,7 @@ is judged.
 | [D73](deviations/D73-clear-and-redraw-reprint-the-transcript.md) | Rendering | `clear`, `/redraw` and Ctrl+L reprint from data and clear scrollback; newest 3,000 rows |
 | [D74](deviations/D74-a-stop-that-came-too-early-is-sent-again.md) | Lifecycle | A stop answered "nothing running" before the turn began is sent again when it begins |
 | [D75](deviations/D75-a-layout-is-never-saved-over-an-unreadable-settings-file.md) | Files | An unreadable `cli.json` is left alone; the layout is then not applied |
-| [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn and unsent messages; no farewell |
+| [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn, messages still queued on the server, unsent or brought back; no farewell |
 | [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
 | [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, background turns announced, feed errors noted once |
 | [D79](deviations/D79-a-chat-stream-answer-is-sent-again-as-chat.md) | Commands | A line the server says runs in a turn is sent again as chat, once; every spelling of `/stop` stops locally |
@@ -111,7 +111,7 @@ is judged.
 | [D92](deviations/D92-panels-in-the-live-region.md) | Rendering | Panels give way by their own order and tag what Enter does |
 | [D93](deviations/D93-slash-panel-tags-are-five-words.md) | Input | Tags `form`, `args`, `asks`, `runs`, `shows`; unbuilt commands listed and marked |
 | [D94](deviations/D94-commands-run-one-at-a-time-beside-the-turn.md) | Commands | One command out at a time, in order; the bar names it; leaving says it |
-| [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; an open form closes; a running turn is left running once its message reached the server |
+| [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; a message typed while it loads stays in the composer; an open form closes; a running turn is left running once its message reached the server |
 | [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
 | [D97](deviations/D97-small-differences-of-commands-in-the-session.md) | Commands | A command before the first message uses the id that message claims; bare `help` shows the keys |
 | [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json`; `script:` segments refused |
@@ -139,7 +139,6 @@ milestone that brings them. These are not deviations: each is to be built.
 | After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
 | The client's own commands still listed as arriving in a later build (D93): `/retry`, `/undo` | 4 |
-| A message typed during a turn waits in this client instead of reaching the running turn (steering: the machine is built in `nym-core`, the session does not use it yet); the queued panel; withdrawing a queued message (D107) | 4 |
-| Leaving during a turn does not ask first (D16) | 4 |
+| `@file` attachments and the `@path` completion menu | 4 |
 | Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing, and `/statusbar set` refuses them (D98) | 5 |
 | Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |

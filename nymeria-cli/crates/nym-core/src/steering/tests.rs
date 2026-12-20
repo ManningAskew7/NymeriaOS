@@ -868,3 +868,53 @@ fn a_held_session_keeps_messages_until_released() {
     let effects = machine.hold(false);
     assert_eq!(sent_or_started(&effects), ["first"]);
 }
+
+/// The launch's connection opens the thread a message typed while it
+/// connected was meant for: it stays, and goes there once the session can
+/// start it. (No queue script: the Python client has no such step.)
+#[test]
+fn a_thread_named_keeps_what_waits_and_sends_it_there() {
+    let mut machine = Steering::new("new-thread");
+    machine.hold(true);
+    let (_, effects) = machine.submit(Message::new("typed while connecting"));
+    assert!(effects.is_empty(), "held: {effects:?}");
+    assert!(machine.thread_named(THREAD).is_empty());
+    assert_eq!(machine.count(), 1, "nothing came back");
+    let effects = machine.hold(false);
+    assert!(
+        matches!(&effects[..], [Effect::Start { text, .. }] if text == "typed while connecting"),
+        "{effects:?}"
+    );
+    // A message sent into that turn goes to the named thread.
+    machine.turn_event(&ev(TOOK).event);
+    steer(&mut machine, "more");
+}
+
+/// What the session asks to know whether the user's stop is still out: to
+/// leave once a stop-and-leave is answered, and to tell its answer from a
+/// stop asked for a thread since left.
+#[test]
+fn the_users_stop_is_out_until_answered_and_a_switch_ends_it() {
+    let mut machine = running();
+    assert_eq!(machine.stop_out(), None);
+    let ticket = stop_ticket(&machine.stop_asked());
+    assert_eq!(machine.stop_out(), Some(ticket));
+    machine.stop_answered(ticket, stopping(&[]));
+    assert_eq!(machine.stop_out(), None);
+
+    // A stop that became a withdrawal of the turn's own queued request.
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("mine"));
+    machine.turn_event(&receipt("own").event);
+    let (ticket, prompt_id) = withdrawal(&machine.stop_asked());
+    assert_eq!(prompt_id, "own");
+    assert_eq!(machine.stop_out(), Some(ticket));
+    machine.withdraw_answered(ticket, WithdrawAnswer::Withdrawn);
+    assert_eq!(machine.stop_out(), None);
+
+    let mut machine = running();
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.thread_switched("thread-2");
+    assert_eq!(machine.stop_out(), None, "asked for the thread left");
+    assert!(machine.stop_answered(ticket, stopping(&[])).is_empty());
+}

@@ -2,7 +2,7 @@
 
 - **Area:** Lifecycle
 - **Status:** implemented
-- **State:** Milestone 2. `nym-cli` `chat/model.rs` (`stopped`, `turn`: `stop.late`), `oneshot.rs` (`Stopping::early`). Tests: `chat/model/tests.rs` (`a_stop_that_came_before_the_turn_began_is_sent_again_when_it_begins`, `a_stop_answered_idle_after_the_turn_showed_itself_is_not_repeated`), `tests/modes.rs` (`a_stop_that_came_before_the_turn_began_is_asked_again_once_the_turn_shows`, `a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn`).
+- **State:** Milestone 2; since milestone 4 lane B the stop is the steering machine's and the re-send the session's: `nym-cli` `chat/model/steer.rs` (`stopped`: `late_stop`, `saw_event`), `oneshot.rs` (`Stopping::early`). Tests: `chat/model/tests.rs` (`a_stop_that_came_before_the_turn_began_is_sent_again_when_it_begins`, `a_stop_answered_idle_after_the_turn_showed_itself_is_not_repeated`), `tests/modes.rs` (`a_stop_that_came_before_the_turn_began_is_asked_again_once_the_turn_shows`, `a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn`).
 
 ## Python client
 

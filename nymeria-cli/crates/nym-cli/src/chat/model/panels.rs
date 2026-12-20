@@ -35,9 +35,18 @@ pub(in crate::chat) struct OpenForm {
     /// The chat draft put aside when the form (or the chain it belongs to)
     /// opened.
     stash: String,
-    /// A question of this client's own (`/login`'s address or token):
-    /// what is typed never goes to the server as a command.
-    pub(super) local: Option<Ask>,
+    /// A question of this client's own: what is typed never goes to the
+    /// server as a command.
+    pub(super) local: Option<Local>,
+}
+
+/// A question of this client's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Local {
+    /// `/login`'s address or token.
+    Login(Ask),
+    /// Leaving while a turn runs (`model/leave.rs`).
+    Leave,
 }
 
 impl OpenForm {
@@ -128,13 +137,19 @@ impl Chat {
         let Some(open) = &mut self.form else {
             return Vec::new();
         };
-        if matches!(action, Action::Escape | Action::Abort) {
+        let leave = matches!(open.local, Some(Local::Leave));
+        // Ctrl+C on the question about leaving is "stay", not a stop.
+        if matches!(action, Action::Escape | Action::Abort)
+            || (leave && action == Action::Interrupt)
+        {
             let local = open.local.is_some();
             self.dismiss_form();
             return if local { self.resume(now) } else { Vec::new() };
         }
-        if open.local.is_some() && action == Action::Enter {
-            return self.answer_ask(now);
+        match (&open.local, &action) {
+            (Some(Local::Login(_)), Action::Enter) => return self.answer_ask(now),
+            (Some(Local::Leave), Action::Enter) => return self.answer_leave(now),
+            _ => {}
         }
         if open.form.is_busy() {
             // Frozen until the step's answer arrives: only leaving,
@@ -216,9 +231,14 @@ impl Chat {
         let Some(open) = self.close_form() else {
             return;
         };
-        if let Some(ask) = open.local {
-            self.ask_cancelled(&ask);
-            return;
+        match open.local {
+            Some(Local::Login(ask)) => {
+                self.ask_cancelled(&ask);
+                return;
+            }
+            // Staying needs no note.
+            Some(Local::Leave) => return,
+            None => {}
         }
         let origin = Origin::Form(open.id);
         self.commands.retain(|pending| pending.origin != origin);
@@ -245,7 +265,7 @@ impl Chat {
     }
 
     /// Opens `form`, for a question of this client's own when `local`.
-    pub(super) fn open_form_asking(&mut self, form: Form, local: Option<Ask>) {
+    pub(super) fn open_form_asking(&mut self, form: Form, local: Option<Local>) {
         let stash = match self.form.take() {
             Some(open) => open.stash,
             None => self.composer.text().to_owned(),

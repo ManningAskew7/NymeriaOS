@@ -179,11 +179,7 @@ impl Chat {
     /// `/import` answered: a new thread was claimed under `thread_id` for
     /// what the file `file_name` held, and the session switches to it as a
     /// thread switch does; or why not.
-    pub fn imported(
-        &mut self,
-        result: Result<(String, Imported, String), String>,
-        now: Duration,
-    ) -> Vec<Effect> {
+    pub fn imported(&mut self, result: Result<(String, Imported, String), String>) -> Vec<Effect> {
         let Some(running) = self.local.take() else {
             return Vec::new();
         };
@@ -225,6 +221,6 @@ impl Chat {
             self.session.command(exchange);
             return Vec::new();
         }
-        self.switch_to(thread_id, Some(imported.title), exchange, now)
+        self.switch_to(thread_id, Some(imported.title), exchange)
     }
 }

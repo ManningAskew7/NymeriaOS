@@ -51,6 +51,45 @@ fn turn_started_is_the_streams_identity_not_an_event() {
 }
 
 #[test]
+fn the_whole_reading_hands_turn_started_on_in_its_place_and_nothing_else_changes() {
+    let payloads = [
+        json!({"type": "queued", "content": "Waiting"}),
+        json!({"type": "turn_started", "turn_id": "t1", "seq": 1}),
+        json!({"type": "response", "content": "a", "seq": 2}),
+    ];
+    let mut whole = TurnStream::new("thread-1");
+    let mut reduced = TurnStream::new("thread-1");
+    let mut kinds = Vec::new();
+    for payload in &payloads {
+        let all = whole.accept_all(&payload.to_string());
+        let some = reduced.accept(&payload.to_string());
+        if let Some(parsed) = &all {
+            kinds.push(match &parsed.event {
+                Event::TurnStarted { turn_id } => format!("started {turn_id:?}"),
+                Event::Queued { .. } => "queued".to_owned(),
+                _ => "response".to_owned(),
+            });
+        }
+        // What the reducer gets is the same either way.
+        let all = all.filter(|parsed| !matches!(parsed.event, Event::TurnStarted { .. }));
+        assert_eq!(all, some, "{payload}");
+    }
+    assert_eq!(kinds, ["queued", "started Some(\"t1\")", "response"]);
+    // The stream knows its turn either way.
+    assert_eq!(
+        whole.finish(StreamEnd::Dropped),
+        reduced.finish(StreamEnd::Dropped)
+    );
+    assert!(matches!(
+        whole.finish(StreamEnd::Dropped),
+        Ending::Recover {
+            turn_id: Some(_),
+            from_seq: 2
+        }
+    ));
+}
+
+#[test]
 fn recovery_resumes_after_the_highest_seq_seen() {
     let mut protocol = started("t1");
     for seq in [5, 3, 9, 4] {

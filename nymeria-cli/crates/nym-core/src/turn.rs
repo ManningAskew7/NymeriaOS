@@ -99,6 +99,14 @@ impl TurnStream {
     /// `turn_started` is the stream's identity, not an event; after a
     /// `turn_replay_gap` (which becomes an error) nothing more is read.
     pub fn accept(&mut self, payload: &str) -> Option<Parsed> {
+        self.accept_all(payload)
+            .filter(|parsed| !matches!(parsed.event, Event::TurnStarted { .. }))
+    }
+
+    /// As [`TurnStream::accept`], `turn_started` included: the session's
+    /// steering needs it as the proof that the request took the thread. It
+    /// is never reduced.
+    pub fn accept_all(&mut self, payload: &str) -> Option<Parsed> {
         if self.stopped {
             return None;
         }
@@ -111,7 +119,6 @@ impl TurnStream {
                 if turn_id.is_some() {
                     self.turn_id.clone_from(turn_id);
                 }
-                return None;
             }
             Event::TurnReplayGap { turn_id } => {
                 self.stopped = true;

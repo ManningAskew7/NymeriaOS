@@ -14,10 +14,12 @@ use std::time::Duration;
 use nym_core::command::{Owned, split_words};
 use nym_core::form::Form;
 use nym_core::state::{CommandExchange, CommandLevel, Session};
+use nym_core::steering::Steering;
 use nym_core::text::sanitize;
 use nym_protocol::{check_base_url, is_loopback_url};
 use serde_json::json;
 
+use super::panels::Local;
 use super::{Chat, Connected, Effect, Phase, Running};
 use crate::login::{Place, Said, Secret, saved_token_cancel_note, saved_token_refused};
 
@@ -119,11 +121,11 @@ impl Chat {
             let form = local_form("API URL", &default, false);
             self.open_form_asking(
                 form,
-                Some(Ask::Address {
+                Some(Local::Login(Ask::Address {
                     user_id,
                     default,
                     echo: text.trim().to_owned(),
-                }),
+                })),
             );
             return effects;
         };
@@ -178,11 +180,11 @@ impl Chat {
         let form = local_form("API token", "empty to cancel", true);
         self.open_form_asking(
             form,
-            Some(Ask::Token {
+            Some(Local::Login(Ask::Token {
                 place,
                 cancel_note,
                 echo,
-            }),
+            })),
         );
     }
 
@@ -194,7 +196,7 @@ impl Chat {
             return Vec::new();
         }
         let typed = Secret::new(self.composer.text().trim().to_owned());
-        let Some(Some(ask)) = self.close_form().map(|open| open.local) else {
+        let Some(Some(Local::Login(ask))) = self.close_form().map(|open| open.local) else {
             return Vec::new();
         };
         let mut effects = self.ask_answered(ask, typed);
@@ -326,11 +328,11 @@ impl Chat {
     /// Says why a connection change cannot start now, keeping the line;
     /// true when it cannot.
     fn link_refused(&mut self, command: Owned, now: Duration) -> bool {
-        let what = if self.busy.is_some() {
+        let what = if self.busy.is_some() || self.steering.busy() {
             "a reply is streaming".to_owned()
         } else if self.leaving.is_some() {
             "a message is still on its way to the server".to_owned()
-        } else if self.stop.asked.is_some() {
+        } else if self.steering.stop_out().is_some() {
             "a stop is on its way".to_owned()
         } else if let Some(out) = &self.command_out {
             format!("{} is running", out.words)
@@ -385,7 +387,7 @@ impl Chat {
             LinkOutcome::Failed(reason) => {
                 self.show_answer(&running.echo, reason, CommandLevel::Error);
             }
-            LinkOutcome::Linked(linked) => effects = self.use_link(*linked, &running.echo),
+            LinkOutcome::Linked(linked) => effects = self.use_link(*linked, &running.echo, now),
         }
         effects.extend(self.resume(now));
         effects
@@ -396,7 +398,7 @@ impl Chat {
     /// thread, the transcript and the composer. Another backend or identity
     /// is another place: what waited goes back to the composer, the catalog
     /// is fetched again, and a new thread starts from the welcome panel.
-    fn use_link(&mut self, linked: Linked, echo: &str) -> Vec<Effect> {
+    fn use_link(&mut self, linked: Linked, echo: &str, now: Duration) -> Vec<Effect> {
         let Linked {
             place,
             connected,
@@ -410,7 +412,12 @@ impl Chat {
                 || self.identity.as_ref().map(|identity| &identity.id)
                     != Some(&connected.identity.id));
         if moved {
-            let returned = self.recall_queue() + self.recall_commands();
+            // What waits here was meant for the thread on the connection
+            // before; nothing was sent, since a change waits for the turn.
+            let returned = self.steering.count() + self.recall_commands();
+            self.new_thread = None;
+            let thread_id = self.new_thread_id();
+            effects.extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             if returned > 0 {
                 self.note_where_shown(format!(
                     "{returned} waiting line{} returned to the composer: {} was meant for the \
@@ -423,7 +430,6 @@ impl Chat {
             self.title = None;
             self.overview = None;
             self.session = Session::new(None);
-            self.new_thread = None;
             self.new_thread_written = false;
             self.claiming = None;
             self.reasoning_hint = None;
@@ -441,9 +447,7 @@ impl Chat {
         self.identity = Some(connected.identity);
         self.latency_ms = Some(connected.latency_ms);
         if let Some(opened) = connected.opened {
-            self.thread = Some(opened.thread);
-            self.session = opened.session;
-            self.overview = Some(opened.overview);
+            effects.extend(self.opened_at_launch(opened, now));
         }
         let warns = said.iter().any(|(_, warns)| *warns) || !connected.warnings.is_empty();
         let output = said
@@ -475,10 +479,10 @@ impl Chat {
                 self.phase = Phase::SignedOut;
                 self.feed_down = false;
                 // Typed while the file was written: nothing can send it now.
-                self.recall_queue();
+                let effects = self.steer(now, Steering::recall_asked);
                 self.recall_commands();
                 self.show_answer(&running.echo, said, CommandLevel::Success);
-                Vec::new()
+                effects
             }
             Err(reason) => {
                 self.show_answer(&running.echo, reason, CommandLevel::Error);

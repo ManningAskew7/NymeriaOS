@@ -7,13 +7,14 @@
 //! returns. Time comes in as `now`, a duration from the session's start, the
 //! same clock the reducer is given.
 //!
-//! What milestone 2 does with a message typed while a turn runs: it waits
-//! here, in [`Chat::queue`], and is sent when the turn completes. A stop or a
-//! failed turn hands waiting messages back to the composer and sends none
-//! (backlog #16). Sending into the running turn arrives with milestone 4.
-//! Everything handed back goes through [`Chat::hand_back`]: into the
-//! composer, or, while a form has it, into the chat draft the form put
-//! aside, which comes back when the form closes.
+//! Every message typed for the thread belongs to the steering machine
+//! ([`Chat::steering`], `model/steer.rs`): it starts a turn, goes into the
+//! running one, or waits in the queued panel, and comes back to the
+//! composer on a stop, a recall or a failed turn. Every request's stream is
+//! keyed by the machine's message id. Everything handed back goes through
+//! [`Chat::hand_back`]: into the composer, or, while a form has it, into
+//! the chat draft the form put aside, which comes back when the form
+//! closes. Leaving during a turn asks first (`model/leave.rs`).
 //!
 //! Slash commands (milestone 3) are in two parts of their own:
 //! `model/commands.rs` routes a submitted line, runs the client's own
@@ -34,9 +35,10 @@ use std::time::Duration;
 use nym_core::command::{Catalog, SlashPanel};
 use nym_core::composer::{Composer, Context, History, Key, Outcome as KeyOutcome};
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
-use nym_core::state::{Entry, MessageStatus, Outcome, Phase as ReplyPhase, Session, TurnStatus};
+use nym_core::state::{Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus};
+use nym_core::steering::{MessageId, Steering, Ticket};
 use nym_core::text::sanitize;
-use nym_protocol::{Delivery, Identity, StopOutcome, StopStatus, ThreadOverview};
+use nym_protocol::{Delivery, Identity, ThreadOverview};
 use nym_render::status::{
     Activity, ActivityPhase, Connection as LinkState, LayoutChange, NoticeLevel, StatusBarLayout,
     StatusNotice,
@@ -48,9 +50,12 @@ use serde_json::Value;
 
 use self::commands::{CatalogState, CommandLine, Pending, Switching};
 pub use self::files::{DownloadRequest, ExportRequest};
+use self::leave::Quitting;
 pub use self::link::{Link, LinkOutcome, Linked};
 use self::panels::OpenForm;
+use self::steer::Steered;
 use super::escape::{EscapeFilter, Filtered};
+use crate::config::LeaveChoice;
 use crate::look::{Appearance, AppearanceEdit};
 use crate::threads::ThreadRef;
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
@@ -60,8 +65,10 @@ mod commands;
 mod doctor;
 mod files;
 mod inspect;
+mod leave;
 mod link;
 mod panels;
+mod steer;
 
 /// How long a status notice shows.
 pub const NOTICE_TTL: Duration = Duration::from_secs(6);
@@ -93,11 +100,24 @@ pub enum Phase {
 /// What the loop must do for the session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    /// Start the turn driver.
-    Send(TurnRequest),
-    /// Ask the backend to stop the thread's turn.
+    /// Start the driver of this message's request; report its updates with
+    /// [`Chat::stream`].
+    Send {
+        id: MessageId,
+        request: TurnRequest,
+    },
+    /// Ask the backend to stop the thread's turn, and report with
+    /// [`Chat::stopped`].
     Stop {
+        ticket: Ticket,
         thread_id: String,
+    },
+    /// Take a queued message back (`DELETE /threads/{thread_id}/queue/
+    /// {prompt_id}`), and report with [`Chat::withdrawn`].
+    Withdraw {
+        ticket: Ticket,
+        thread_id: String,
+        prompt_id: String,
     },
     /// Print the transcript again.
     Replay,
@@ -151,10 +171,12 @@ pub enum Effect {
     },
     /// Another thread is on screen: reprint from the welcome panel.
     NewThread,
-    /// Stop reading the turn's stream: the running one, or the one a
-    /// switch left that has now reached the server. The turn goes on
-    /// running on the server.
-    Detach,
+    /// Stop reading this request's stream: a turn a switch left, or a
+    /// message sent into it, that has reached the server. It goes on there.
+    Release(MessageId),
+    /// Keep what leaving during a turn does in `cli.json`, and report with
+    /// [`Chat::leave_choice_saved`].
+    SaveLeaving(LeaveChoice),
     /// Change the connection (`/login`, `/reconnect`, `/account switch`):
     /// prove the new one, and report with [`Chat::linked`]. Until then the
     /// session goes on as it is.
@@ -249,6 +271,8 @@ impl Default for Terminal {
 /// The turn this client is running.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Busy {
+    /// The machine's id for the message it answers, which keys its stream.
+    id: MessageId,
     pub thread_id: String,
     /// The message as sent, to hand back when the backend never took it.
     pub message: String,
@@ -260,17 +284,6 @@ pub struct Busy {
     saw_done: bool,
     /// The stream was lost and the driver is rejoining the turn.
     pub rejoining: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct StopState {
-    /// The thread a stop request on its way was asked for; further presses
-    /// send nothing. An answer for any other thread is one asked before a
-    /// thread switch, and changes nothing here.
-    asked: Option<String>,
-    /// The backend said nothing was running, yet this client's request has
-    /// not started its turn: ask again when the turn shows itself.
-    late: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,9 +312,11 @@ pub struct Chat {
     pub overview: Option<Result<ThreadOverview, String>>,
     pub session: Session,
     pub composer: Composer,
-    /// Messages waiting for the connection or for the running turn to
-    /// complete, oldest first.
-    pub queue: VecDeque<String>,
+    /// Every message typed for the thread until it is a turn, or back in
+    /// the composer: the queued panel's rows.
+    pub steering: Steering,
+    /// Messages sent into the running turn whose own streams are read.
+    steered: BTreeMap<MessageId, Steered>,
     pub busy: Option<Busy>,
     /// A turn of the thread a switch left, whose message had not reached
     /// the server: listened to until it does (then let go) or ends. Nothing
@@ -330,7 +345,9 @@ pub struct Chat {
     notes: Vec<String>,
     /// How many of `notes` the screen has taken.
     notes_taken: usize,
-    stop: StopState,
+    /// The backend said nothing was running, yet this client's request had
+    /// not started its turn: the stop is asked again when it shows itself.
+    late_stop: bool,
     notice: Option<TimedNotice>,
     escape: EscapeFilter,
     /// The width the composer is laid out at, for Up and Down.
@@ -370,6 +387,12 @@ pub struct Chat {
     linking: Option<Running>,
     /// A file or health command of this client's on its way.
     local: Option<Running>,
+    /// What leaving during a turn does without asking (`cli.json`).
+    pub leave_default: Option<LeaveChoice>,
+    /// Leaving, once the stop asked on the way out is answered.
+    quitting: Option<Quitting>,
+    /// What became of saving the answer to leaving, for the way out.
+    saved_note: Option<String>,
 }
 
 impl Chat {
@@ -380,6 +403,9 @@ impl Chat {
         animation: bool,
         new_id: fn() -> String,
     ) -> Self {
+        // The thread a first message claims, chosen now: the machine sends
+        // its messages there until a thread is opened.
+        let new_thread = new_id();
         let mut chat = Self {
             phase: Phase::Connecting,
             api_url,
@@ -391,7 +417,8 @@ impl Chat {
             overview: None,
             session: Session::new(None),
             composer: Composer::new(history),
-            queue: VecDeque::new(),
+            steering: Steering::new(&new_thread),
+            steered: BTreeMap::new(),
             busy: None,
             leaving: None,
             options: TranscriptOptions::default(),
@@ -405,14 +432,14 @@ impl Chat {
             feed_error: None,
             notes: Vec::new(),
             notes_taken: 0,
-            stop: StopState::default(),
+            late_stop: false,
             notice: None,
             escape: EscapeFilter::default(),
             composer_width: 0,
             animation,
             new_id,
             claiming: None,
-            new_thread: None,
+            new_thread: Some(new_thread),
             new_thread_written: false,
             catalog: Catalog::default(),
             catalog_state: CatalogState::default(),
@@ -426,6 +453,9 @@ impl Chat {
             reasoning_hint: None,
             linking: None,
             local: None,
+            leave_default: None,
+            quitting: None,
+            saved_note: None,
         };
         chat.set_appearance(appearance);
         chat
@@ -451,8 +481,9 @@ impl Chat {
     pub fn context(&self) -> Context {
         let form = self.form.as_ref().map(|open| &open.form);
         Context {
-            busy: self.busy.is_some(),
+            busy: self.busy.is_some() || self.steering.busy(),
             history: form.is_none(),
+            queued: self.steering.count() > 0,
             suggest: form.is_none() && self.usage_hint().is_empty(),
             secret: form.is_some_and(nym_core::form::Form::is_secret),
             width: self.composer_width,
@@ -638,16 +669,17 @@ impl Chat {
                     Vec::new()
                 }
             }
-            KeyOutcome::Exit => vec![Effect::Quit],
+            KeyOutcome::Exit => self.leave(now),
             KeyOutcome::Redraw => vec![Effect::Replay],
             KeyOutcome::OpenEditor => vec![Effect::OpenEditor(self.composer.text().to_owned())],
             KeyOutcome::RecallQueued => {
                 // While the slash panel is up, Down is the panel's, also
                 // when it has no row to move to.
-                if !self.panel_open() {
-                    self.recall_queue();
+                if self.panel_open() {
+                    Vec::new()
+                } else {
+                    self.steer(now, Steering::recall_asked)
                 }
-                Vec::new()
             }
         }
     }
@@ -666,14 +698,37 @@ impl Chat {
         }
     }
 
-    /// A chat message: sent now, or queued behind what runs or waits.
+    /// A chat message, for the steering machine.
     fn message(&mut self, text: &str, line: &str, now: Duration) -> Vec<Effect> {
-        if self.cannot_send(now) {
+        if self.cannot_send(now) || self.switch_loading(now) {
             return Vec::new();
         }
         let mut effects = self.accept(text);
-        effects.extend(self.send_or_queue(line.to_owned(), now));
+        effects.extend(self.submit_message(line, now));
+        if self.steering.rows().last().is_some_and(|row| !row.sent) {
+            self.say_why_it_waits(now);
+        }
         effects
+    }
+
+    /// A message kept here while nothing on screen says why: a message for
+    /// the thread a switch left, or a connection change, is on its way.
+    fn say_why_it_waits(&mut self, now: Duration) {
+        let waiting = self.steering.rows().iter().filter(|row| !row.sent).count();
+        let until = if let Some(left) = &self.leaving {
+            format!(
+                "the message for thread {} has reached the server",
+                sanitize(&left.thread_id)
+            )
+        } else if let Some(linking) = &self.linking {
+            format!("{} has answered", linking.words)
+        } else {
+            return;
+        };
+        self.say(
+            &format!("Queued ({waiting} waiting): sent once {until}."),
+            now,
+        );
     }
 
     /// Nothing can be sent in this session as it is: said, and the text
@@ -688,95 +743,32 @@ impl Chat {
         true
     }
 
-    /// Starts a turn for `message`, or queues it.
-    fn send_or_queue(&mut self, message: String, now: Duration) -> Vec<Effect> {
-        if self.can_send() {
-            return self.start(message, now);
-        }
-        self.queue.push_back(message);
-        // Said here too: a pinned bar may not show the count.
-        let waiting = self.queue.len();
-        if self.busy.is_some() {
-            self.say(
-                &format!("Queued ({waiting} waiting): sent when this turn ends."),
-                now,
-            );
-        } else if let Some(left) = &self.leaving {
-            let text = format!(
-                "Queued ({waiting} waiting): sent once the message for thread {} has reached \
-                 the server.",
-                sanitize(&left.thread_id)
-            );
-            self.say(&text, now);
-        } else if let Some(linking) = &self.linking {
-            let text = format!(
-                "Queued ({waiting} waiting): sent once {} has answered.",
-                linking.words
-            );
-            self.say(&text, now);
-        }
-        Vec::new()
+    /// A thread a command switched to is loading: a message typed now could
+    /// only be steered into the turn of the thread being left, so it stays
+    /// in the composer until the thread is open.
+    fn switch_loading(&mut self, now: Duration) -> bool {
+        let Some(switching) = &self.switching else {
+            return false;
+        };
+        let text = format!(
+            "Thread {} is opening: send this once it is open.",
+            sanitize(&switching.thread_id)
+        );
+        self.warn(&text, now);
+        true
     }
 
-    /// Messages typed and not sent yet.
-    pub fn waiting_count(&self) -> usize {
-        self.queue.len()
-    }
-
-    fn can_send(&self) -> bool {
-        self.queue.is_empty() && self.nothing_in_the_way()
-    }
-
-    /// Nothing stops a message from going out now: connected, no turn
-    /// running or being let go, no stop on its way, no switch loading.
-    fn nothing_in_the_way(&self) -> bool {
-        matches!(self.phase, Phase::Ready)
-            && self.busy.is_none()
-            && self.leaving.is_none()
-            && self.stop.asked.is_none()
-            && self.switching.is_none()
-            && self.linking.is_none()
-            && !self.asking()
-    }
-
-    /// One of `/login`'s own steps is open: what waits goes on once it is
-    /// answered or closed.
+    /// One of `/login`'s steps, or the question about leaving, is open:
+    /// what waits goes on once it is answered or closed.
     fn asking(&self) -> bool {
         self.form.as_ref().is_some_and(|open| open.local.is_some())
     }
 
     /// What waited goes on, now that nothing stands in its way.
     fn resume(&mut self, now: Duration) -> Vec<Effect> {
-        let mut effects = self.send_next(now);
+        let mut effects = self.release(now);
         effects.extend(self.next_command());
         effects
-    }
-
-    /// Echoes the message, opens its reply and starts the driver.
-    fn start(&mut self, message: String, now: Duration) -> Vec<Effect> {
-        let (thread_id, claim_first) = match &self.thread {
-            Some(thread) => (thread.id.clone(), false),
-            None => {
-                let id = self.new_thread_id();
-                self.claiming = Some(id.clone());
-                (id, true)
-            }
-        };
-        self.session.start_turn(&message, Vec::new(), now);
-        self.busy = Some(Busy {
-            thread_id: thread_id.clone(),
-            message: message.clone(),
-            sent: false,
-            saw_event: false,
-            saw_done: false,
-            rejoining: false,
-        });
-        self.stop = StopState::default();
-        vec![Effect::Send(TurnRequest {
-            thread_id,
-            message,
-            claim_first,
-        })]
     }
 
     /// The id the session claims its new thread under, chosen once.
@@ -797,23 +789,6 @@ impl Chat {
         }
     }
 
-    /// Sends the oldest waiting message when nothing stands in the way.
-    fn send_next(&mut self, now: Duration) -> Vec<Effect> {
-        if !self.nothing_in_the_way() {
-            return Vec::new();
-        }
-        match self.queue.pop_front() {
-            Some(message) => self.start(message, now),
-            None => Vec::new(),
-        }
-    }
-
-    /// Waiting messages go back to the user; returns how many.
-    fn recall_queue(&mut self) -> usize {
-        let waiting: Vec<String> = self.queue.drain(..).collect();
-        self.hand_back(&waiting)
-    }
-
     /// Hands `texts` back to the user (messages not sent, commands that
     /// cannot run), joined below the chat draft: the composer's, or, while
     /// a form has the composer, the one it put aside, which comes back when
@@ -826,99 +801,6 @@ impl Chat {
         }
     }
 
-    /// Asks the backend to stop whatever holds the thread: this client's
-    /// turn, or (by `/stop` at rest) one started elsewhere, a scheduled task
-    /// or another device's, which this build does not draw.
-    fn request_stop(&mut self, now: Duration) -> Vec<Effect> {
-        let thread_id = match (&self.busy, &self.thread) {
-            (Some(busy), _) => busy.thread_id.clone(),
-            (None, Some(thread)) => thread.id.clone(),
-            (None, None) => {
-                self.say("Nothing is running.", now);
-                return Vec::new();
-            }
-        };
-        if self.stop.asked.is_some() {
-            return Vec::new();
-        }
-        self.stop.asked = Some(thread_id.clone());
-        self.notice = Some(TimedNotice {
-            notice: info("Stopping..."),
-            until: None,
-        });
-        vec![Effect::Stop { thread_id }]
-    }
-
-    /// The backend answered the stop request asked for `thread_id` (`Err`:
-    /// it could not be asked). An answer for a stop asked before a thread
-    /// switch is about a turn this session no longer follows: it changes
-    /// nothing and hands nothing back.
-    pub fn stopped(
-        &mut self,
-        thread_id: &str,
-        answer: Result<StopOutcome, String>,
-        now: Duration,
-    ) -> Vec<Effect> {
-        if self.stop.asked.as_deref() != Some(thread_id) {
-            return Vec::new();
-        }
-        self.stop.asked = None;
-        let mut returned: Vec<String> = Vec::new();
-        let (text, level) = match answer {
-            Ok(outcome) => {
-                returned.extend(
-                    outcome
-                        .restored_prompts
-                        .into_iter()
-                        .map(|prompt| prompt.text),
-                );
-                match outcome.status {
-                    StopStatus::Idle => {
-                        // This client's request may not have become a turn
-                        // yet: the stop would then have missed it.
-                        if self.busy.as_ref().is_some_and(|busy| !busy.saw_event) {
-                            self.stop.late = true;
-                            ("Stop requested.", NoticeLevel::Info)
-                        } else {
-                            ("Nothing is running on this thread.", NoticeLevel::Info)
-                        }
-                    }
-                    StopStatus::Stopping | StopStatus::Other(_) => {
-                        // The backend has the turn now: an earlier answer
-                        // of "nothing is running" needs no second try.
-                        self.stop.late = false;
-                        ("Stop requested.", NoticeLevel::Info)
-                    }
-                }
-            }
-            Err(_) => {
-                // A new thread's turn may not exist for the backend yet
-                // (its claim is still out): ask again when it shows.
-                if self.busy.as_ref().is_some_and(|busy| !busy.saw_event) {
-                    self.stop.late = true;
-                }
-                (
-                    "Could not reach the backend to stop the turn.",
-                    NoticeLevel::Warning,
-                )
-            }
-        };
-        returned.extend(self.queue.drain(..));
-        let count = self.hand_back(&returned);
-        let mut text = text.to_owned();
-        if count > 0 {
-            text.pop();
-            text.push_str(&format!(
-                ", {count} queued message{} returned to the composer.",
-                if count == 1 { "" } else { "s" }
-            ));
-        }
-        self.set_notice(&text, level, now);
-        // A turn that ended while the stop was in flight left nothing
-        // waiting (it was just handed back), so nothing is sent here.
-        Vec::new()
-    }
-
     /// The loader reports.
     /// Both say whether anything changed: a loader that repeats itself
     /// every retry is not a reason to repaint.
@@ -928,14 +810,16 @@ impl Chat {
         noted || phase != Phase::Waiting
     }
 
-    pub fn stuck(&mut self, reason: &str) -> bool {
+    /// `None` when nothing changed.
+    pub fn stuck(&mut self, reason: &str, now: Duration) -> Option<Vec<Effect>> {
         let phase = std::mem::replace(&mut self.phase, Phase::Stuck);
         let noted = self.add_note(reason.to_owned());
         // What waited cannot be sent in this session: back where it can be
         // read and copied.
-        let returned = self.recall_queue() > 0;
+        let returned = self.steering.count() > 0;
+        let effects = self.steer(now, Steering::recall_asked);
         let commands = self.recall_commands() > 0;
-        noted || returned || commands || phase != Phase::Stuck
+        (noted || returned || commands || phase != Phase::Stuck).then_some(effects)
     }
 
     /// Connected, and the thread (if one was asked for) is loaded. Messages
@@ -949,18 +833,40 @@ impl Chat {
         self.backend_version = connected.backend_version;
         self.identity = Some(connected.identity);
         self.latency_ms = Some(connected.latency_ms);
-        if let Some(opened) = connected.opened {
-            self.thread = Some(opened.thread);
-            self.session = opened.session;
-            self.overview = Some(opened.overview);
-        }
         let mut effects = self.fetch_catalog();
-        effects.extend(self.send_next(now));
+        match connected.opened {
+            Some(opened) => effects.extend(self.opened_at_launch(opened, now)),
+            None => effects.extend(self.release(now)),
+        }
         effects.extend(self.next_command());
         effects
     }
 
-    /// The running turn reports.
+    /// The thread the launch asked for is the session's: what was typed
+    /// while it loaded goes there.
+    fn opened_at_launch(&mut self, opened: Opened, now: Duration) -> Vec<Effect> {
+        let thread_id = opened.thread.id.clone();
+        self.thread = Some(opened.thread);
+        self.session = opened.session;
+        self.overview = Some(opened.overview);
+        self.steer_thread(now, |machine| machine.thread_named(&thread_id))
+    }
+
+    /// An update of the stream of the message `id`: the turn on screen's,
+    /// one a switch left, or one sent into the running turn. A stream let
+    /// go says nothing more.
+    pub fn stream(&mut self, id: MessageId, update: TurnUpdate, now: Duration) -> Vec<Effect> {
+        let ours = |busy: &Option<Busy>| busy.as_ref().is_some_and(|busy| busy.id == id);
+        if ours(&self.leaving) || ours(&self.busy) {
+            self.turn(update, now)
+        } else if self.steered.contains_key(&id) {
+            self.steered_update(id, update, now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The turn on screen reports (or, first, the one a switch left).
     pub fn turn(&mut self, update: TurnUpdate, now: Duration) -> Vec<Effect> {
         if let Some(left) = self.leaving.take() {
             return self.turn_left(left, update, now);
@@ -984,18 +890,15 @@ impl Chat {
                 }
                 Vec::new()
             }
+            // Never reduced: it tells the machine the turn holds the thread.
+            TurnUpdate::Started(parsed) => {
+                let mut effects = self.steer(now, |machine| machine.turn_event(&parsed.event));
+                effects.extend(self.saw_event(now));
+                effects
+            }
             TurnUpdate::Event(parsed) => {
-                let mut effects = Vec::new();
                 if let Some(busy) = &mut self.busy {
-                    busy.saw_event = true;
                     busy.saw_done |= matches!(parsed.event, Event::Done { .. });
-                    if self.stop.late && self.stop.asked.is_none() {
-                        self.stop.late = false;
-                        self.stop.asked = Some(busy.thread_id.clone());
-                        effects.push(Effect::Stop {
-                            thread_id: busy.thread_id.clone(),
-                        });
-                    }
                 }
                 // A first turn names its thread; a thread that had a title
                 // keeps it.
@@ -1017,6 +920,8 @@ impl Chat {
                     self.title = Some(sanitize(title.trim()).into_owned());
                 }
                 self.session.apply(&parsed, now);
+                let mut effects = self.steer(now, |machine| machine.turn_event(&parsed.event));
+                effects.extend(self.saw_event(now));
                 effects
             }
             TurnUpdate::Oversized => {
@@ -1056,7 +961,7 @@ impl Chat {
         };
         // A claim that never succeeded leaves no thread behind.
         self.claiming = None;
-        self.stop.late = false;
+        self.late_stop = false;
         if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
             self.notice = None;
         }
@@ -1079,22 +984,10 @@ impl Chat {
             // behind it (handed back next).
             self.hand_back(std::slice::from_ref(&busy.message));
         }
-        if self.session.turn.outcome == Outcome::Complete {
-            self.send_next(now)
-        } else {
-            // Stopped or failed: what waited is the user's to send again.
-            let count = self.recall_queue();
-            if count > 0 {
-                self.say(
-                    &format!(
-                        "{count} queued message{} returned to the composer.",
-                        if count == 1 { "" } else { "s" }
-                    ),
-                    now,
-                );
-            }
-            Vec::new()
-        }
+        // Complete: what waits goes next. Stopped or failed: it comes back,
+        // unsent (D72).
+        let outcome = self.session.turn.outcome;
+        self.steer(now, |machine| machine.turn_ended(outcome))
     }
 
     /// An update of the turn a switch left before its message reached the
@@ -1107,7 +1000,7 @@ impl Chat {
         let thread = sanitize(&left.thread_id);
         let note = match update {
             TurnUpdate::Sent => {
-                effects.push(Effect::Detach);
+                effects.push(Effect::Release(left.id));
                 keeps_running(&left.thread_id)
             }
             TurnUpdate::Ended(end) if end.delivery == Delivery::NotSent => {
@@ -1121,6 +1014,7 @@ impl Chat {
             // Its claim, and its request's error, which its end follows:
             // the thread left's, not this one's.
             TurnUpdate::Claimed
+            | TurnUpdate::Started(_)
             | TurnUpdate::Event(_)
             | TurnUpdate::Oversized
             | TurnUpdate::Rejoining { .. }
@@ -1130,7 +1024,7 @@ impl Chat {
             }
         };
         self.note_in_transcript(&note);
-        effects.extend(self.send_next(now));
+        effects.extend(self.release(now));
         effects
     }
 

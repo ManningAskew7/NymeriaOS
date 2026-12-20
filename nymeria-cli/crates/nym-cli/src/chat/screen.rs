@@ -20,6 +20,7 @@ use nym_render::footer::{
     FooterCtx, FooterParts, composer_max_rows, footer_rows, live_region, panel_room,
 };
 use nym_render::form_panel::form_panel_rows;
+use nym_render::queued_panel_rows;
 use nym_render::slash_panel::{slash_panel_rows, usage_hint_ghost};
 use nym_render::status::{Cwd, LastTurn, UsageFigures};
 use nym_render::{
@@ -324,6 +325,11 @@ impl Screen {
         // scrollback in its running form. With a panel up the tail is cut
         // under a count of rows above instead, which a later frame undoes.
         let budget = capacity.saturating_sub(footer_rows(composer.text_rows(), below.len()));
+        // The queued panel first, so the panel being worked in gives way
+        // by its own order (D122).
+        let queued: Vec<&str> = chat.steering.rows().iter().map(|row| row.text).collect();
+        let room = panel_room(capacity, composer.text_rows(), below.len());
+        below.extend(queued_panel_rows(&queued, room, &footer_ctx));
         let room = panel_room(capacity, composer.text_rows(), below.len());
         if let Some(form) = &form {
             below.extend(form_panel_rows(form, room, &footer_ctx));
@@ -409,7 +415,7 @@ fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
     }
     input.activity = Some(chat.activity(now));
     input.notice = chat.notice(now);
-    input.queued = chat.queue.len();
+    input.queued = chat.steering.count();
     input.connection = Some(chat.connection());
     input.cwd = cwd;
     input.last_turn = session.turn.last_duration.map(|duration| LastTurn {
@@ -842,6 +848,45 @@ mod tests {
         assert_eq!(emu.count("/thread rename"), 0, "{:#?}", emu.all_text());
         assert_eq!(emu.count("/help"), 0, "{:#?}", emu.all_text());
         assert_eq!(emu.count("earlier line 29"), 1);
+    }
+
+    #[test]
+    fn the_queued_panel_is_under_the_composer_above_the_slash_panel_and_never_in_scrollback() {
+        // D122.
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.catalog = admin_catalog();
+        chat.composer_width = screen.composer_width();
+        let mut emu = Emu::new(80, 30);
+        for text in ["first\r", "second\r"] {
+            for character in text.chars() {
+                let key = if character == '\r' {
+                    Key::plain(KeyCode::Enter)
+                } else {
+                    Key::char(character)
+                };
+                chat.key(key, Duration::ZERO);
+            }
+        }
+        assert!(chat.busy.is_some(), "a turn runs; the second waits");
+        type_text(&mut chat, "/");
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let rows = emu.screen_text();
+        let find = |needle: &str| {
+            rows.iter()
+                .position(|row| row.starts_with(needle))
+                .unwrap_or_else(|| panic!("no {needle:?} in {rows:#?}"))
+        };
+        let queued = find("queued 1: second");
+        let slash = find("/help");
+        assert!(prompt_row(&emu) < queued && queued < slash, "{rows:#?}");
+        // Down on an empty composer takes it back: the panel goes, and
+        // nothing of it was ever printed above.
+        chat.key(Key::ctrl('u'), Duration::ZERO);
+        chat.key(Key::plain(KeyCode::Down), Duration::ZERO);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(chat.composer.text(), "second");
+        assert_eq!(emu.count("queued 1:"), 0, "{:#?}", emu.all_text());
     }
 
     #[test]

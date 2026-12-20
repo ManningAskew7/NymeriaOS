@@ -468,6 +468,17 @@ impl Steering {
         self.screen.is_some() || self.settle.is_some()
     }
 
+    /// The ticket of the stop the user asked for, while its answer is out:
+    /// the [`Effect::Stop`], or the [`Effect::Withdraw`] a stop became
+    /// (deviation D107). A stop asked for a thread since left is not it.
+    #[must_use]
+    pub const fn stop_out(&self) -> Option<Ticket> {
+        match self.stop {
+            Some(ticket) => Some(ticket),
+            None => self.own_withdrawal,
+        }
+    }
+
     /// The session can (`false`) or cannot (`true`) start a turn now.
     pub fn hold(&mut self, held: bool) -> Vec<Effect> {
         self.held = held;
@@ -787,6 +798,15 @@ impl Steering {
             };
             self.notice(Level::Info, &line);
         }
+        self.finish()
+    }
+
+    /// The thread the session's messages go to has a name now, and nothing
+    /// was typed for another: the thread the launch's connection opened.
+    /// What waits here stays and goes there, unlike after
+    /// [`Steering::thread_switched`].
+    pub fn thread_named(&mut self, thread_id: &str) -> Vec<Effect> {
+        thread_id.clone_into(&mut self.thread_id);
         self.finish()
     }
 

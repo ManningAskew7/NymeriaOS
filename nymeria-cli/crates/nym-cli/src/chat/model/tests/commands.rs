@@ -257,7 +257,7 @@ fn a_chat_stream_command_typed_during_a_turn_waits_for_it_like_a_message() {
     submit(&mut chat, "long work", at(10));
     let effects = run(&mut chat, "/compact", at(20));
     assert!(sends(&effects).is_empty() && executes(&effects).is_empty());
-    assert_eq!(chat.waiting_count(), 1);
+    assert_eq!(chat.steering.count(), 1);
     let effects = complete_turn(&mut chat, at(30));
     assert_eq!(sends(&effects).len(), 1);
     assert_eq!(sends(&effects)[0].message, "/compact");
@@ -455,7 +455,7 @@ fn a_command_typed_before_the_connection_runs_once_connected_or_comes_back() {
     assert_eq!(executes(&effects), [("/thread show", THREAD)]);
 
     let mut chat = chat_with_draft("/thread show");
-    assert!(chat.stuck("The token was refused."));
+    assert!(chat.stuck("The token was refused.", at(0)).is_some());
     assert_eq!(chat.composer.text(), "/thread show");
     // Stuck, nothing is accepted, and the text stays.
     let effects = run(&mut chat, "/status", at(3));
@@ -608,16 +608,31 @@ fn a_switch_hint_opens_the_thread_and_the_next_message_goes_there() {
             thread_id: "thread-2".to_owned()
         }]
     );
-    // What waited for the old thread is the user's again.
-    assert_eq!(chat.composer.text(), "for later");
-    assert_eq!(chat.waiting_count(), 0);
-    // Typed while it loads: for the new thread.
-    chat.composer.load("");
-    submit(&mut chat, "hello two", at(45));
-    assert!(chat.busy.is_some(), "still the old turn");
+    // What waited stays listed while the thread loads, and nothing starts.
+    assert_eq!(queued(&chat), ["for later"]);
+    // Typed while it loads: it could only go into the old turn, so it stays
+    // in the composer, and the bar says why (D95).
+    assert_eq!(acts(submit(&mut chat, "hello two", at(45))), vec![]);
+    assert_eq!(chat.composer.text(), "hello two");
+    assert_eq!(
+        notice_text(&chat, at(46)),
+        "Thread thread-2 is opening: send this once it is open."
+    );
+    let old = chat
+        .busy
+        .as_ref()
+        .map(|busy| busy.id)
+        .expect("the old turn");
     let effects = chat.thread_opened(Ok(opened_thread("thread-2", "")), at(50));
-    assert!(effects.contains(&Effect::Detach), "{effects:?}");
+    assert!(effects.contains(&Effect::Release(old)), "{effects:?}");
     assert!(effects.contains(&Effect::NewThread), "{effects:?}");
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    // What waited for the old thread is the user's again, below the draft.
+    assert_eq!(chat.composer.text(), "hello two\n---\nfor later");
+    assert_eq!(chat.steering.count(), 0);
+    // The next message goes to the new thread.
+    chat.composer.load("");
+    let effects = submit(&mut chat, "hello two", at(55));
     let sent = sends(&effects);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].thread_id, "thread-2");
@@ -649,7 +664,9 @@ fn a_switch_that_cannot_load_keeps_the_thread_and_says_why() {
     let mut chat = admin();
     run(&mut chat, "/thread switch thread-2", at(1));
     answer(&mut chat, &switch["response"], at(2));
-    submit(&mut chat, "typed meanwhile", at(3));
+    // A message waits in the composer while the thread loads (D95).
+    assert_eq!(acts(submit(&mut chat, "typed meanwhile", at(3))), vec![]);
+    assert_eq!(chat.composer.text(), "typed meanwhile");
     run(&mut chat, "/status", at(4));
     let effects = chat.thread_opened(Err("Cannot open thread 'thread-2': gone".to_owned()), at(5));
     assert!(!effects.contains(&Effect::NewThread));
@@ -663,7 +680,7 @@ fn a_switch_that_cannot_load_keeps_the_thread_and_says_why() {
     assert_eq!(last.level, CommandLevel::Error);
     assert!(last.output.contains("gone"), "{}", last.output);
     assert!(sends(&effects).is_empty());
-    assert_eq!(chat.composer.text(), "typed meanwhile");
+    assert_eq!(chat.steering.count(), 0, "nothing was queued for either");
 }
 
 // ----- the catalog --------------------------------------------------------
@@ -916,13 +933,13 @@ fn up_and_down_move_the_panel_selection_and_leave_queued_messages_alone() {
     assert_eq!(chat.slash_panel().expect("the panel").selected, 1);
     key(&mut chat, KeyCode::Up, at(5));
     assert_eq!(chat.slash_panel().expect("the panel").selected, 0);
-    assert_eq!(chat.waiting_count(), 1, "Down did not take the queue back");
+    assert_eq!(chat.steering.count(), 1, "Down did not take the queue back");
     assert_eq!(chat.composer.text(), "/sta");
     // Also when nothing matches: the open panel has the key.
     typed(&mut chat, "zzz", at(6));
     assert!(chat.slash_panel().is_some_and(|view| view.rows.is_empty()));
     key(&mut chat, KeyCode::Down, at(7));
-    assert_eq!(chat.waiting_count(), 1);
+    assert_eq!(chat.steering.count(), 1);
     assert_eq!(chat.composer.text(), "/stazzz");
 }
 

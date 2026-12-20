@@ -37,6 +37,10 @@ pub struct TurnRequest {
     /// Claim the thread first (`POST /threads/{id}/claim`): a thread this
     /// client just named. A refused claim sends nothing.
     pub claim_first: bool,
+    /// Sent into a turn already running (the steering's `Send`): a stream
+    /// lost before it took the thread is not rejoined, since the turn that
+    /// would be found is the one it was sent into. Its end says it.
+    pub steered: bool,
 }
 
 /// What the driver hands out, in order.
@@ -49,6 +53,9 @@ pub enum TurnUpdate {
     /// request is still on its way, and dropping the handle could cut it
     /// short.
     Sent,
+    /// The stream's `turn_started`: the request took the thread. Never
+    /// reduced; the session's steering reads it.
+    Started(Parsed),
     /// Reduce this.
     Event(Parsed),
     /// An event too large to read was skipped.
@@ -142,6 +149,7 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
     let mut protocol = TurnStream::new(thread_id);
     let (end, cause) = read_chat(stream, &mut protocol, out).await;
     match protocol.finish(end) {
+        Ending::Finished | Ending::Recover { turn_id: None, .. } if request.steered => {}
         Ending::Finished => {}
         Ending::LocalDone(done) => out.event(done),
         Ending::Recover { turn_id, from_seq } => {
@@ -161,8 +169,12 @@ async fn read_chat(
     loop {
         match stream.next().await {
             Ok(Some(StreamItem::Payload(payload))) => {
-                if let Some(parsed) = protocol.accept(&payload.text) {
-                    out.event(parsed);
+                match protocol.accept_all(&payload.text) {
+                    Some(parsed) if matches!(parsed.event, Event::TurnStarted { .. }) => {
+                        out.send(TurnUpdate::Started(parsed));
+                    }
+                    Some(parsed) => out.event(parsed),
+                    None => {}
                 }
                 if protocol.stopped() {
                     return (StreamEnd::Clean, String::new());
@@ -307,6 +319,7 @@ mod tests {
             thread_id: THREAD.to_owned(),
             message: "hello".to_owned(),
             claim_first,
+            steered: false,
         }
     }
 
@@ -397,7 +410,9 @@ mod tests {
     fn outline(updates: &[TurnUpdate]) -> Vec<String> {
         updates
             .iter()
+            .filter(|update| !matches!(update, TurnUpdate::Started(_)))
             .map(|update| match update {
+                TurnUpdate::Started(_) => unreachable!("filtered out"),
                 TurnUpdate::Claimed => "claimed".to_owned(),
                 TurnUpdate::Sent => "sent".to_owned(),
                 TurnUpdate::Event(Parsed {
@@ -458,6 +473,65 @@ mod tests {
         assert_eq!(
             (body["thread_id"].as_str(), body["message"].as_str()),
             (Some(THREAD), Some("hello"))
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_started_is_handed_out_in_its_place_and_never_as_an_event() {
+        let backend = MockBackend::start();
+        backend.respond("POST", "/chat", Reply::events(script(&turn())));
+        let updates = run(backend.base_url(), request(false)).await;
+
+        let started: Vec<usize> = updates
+            .iter()
+            .enumerate()
+            .filter(|(_, update)| matches!(update, TurnUpdate::Started(_)))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(started, [1], "once, right after sent: {updates:#?}");
+        let TurnUpdate::Started(parsed) = &updates[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            parsed.event,
+            Event::TurnStarted {
+                turn_id: Some("turn-1".to_owned())
+            }
+        );
+        // What is reduced is what it always was.
+        assert_eq!(events(&updates), uninterrupted(&turn()));
+    }
+
+    /// A message sent into a running turn whose stream drops before it took
+    /// the thread: the turn a rejoin would find is the one it was sent into,
+    /// so its end is the stream's end.
+    #[tokio::test]
+    async fn a_steered_stream_lost_before_it_took_the_thread_is_not_rejoined() {
+        let backend = MockBackend::start();
+        let queued = [json!({"type": "queued", "content": "Waiting", "seq": 1}).to_string()];
+        backend.respond(
+            "POST",
+            "/chat",
+            Reply::events(script(&queued).drop_after(1)),
+        );
+        backend.respond("GET", STATUS, live_status());
+        backend.respond("GET", ATTACH, Reply::replay(buffer(&turn())));
+        let steered = TurnRequest {
+            steered: true,
+            ..request(false)
+        };
+        let updates = run(backend.base_url(), steered).await;
+        assert_eq!(outline(&updates), ["sent", "1", "ended Answered"]);
+        let requests = backend.requests();
+        assert!(sent(&requests, "GET", STATUS).is_empty(), "{requests:?}");
+        assert!(sent(&requests, "GET", ATTACH).is_empty(), "{requests:?}");
+
+        // The same stream, not steered: the turn is lost to this client,
+        // and an error says so.
+        let updates = run(backend.base_url(), request(false)).await;
+        assert_eq!(
+            outline(&updates),
+            ["sent", "1", "turn_lost", "ended Answered"]
         );
     }
 
@@ -562,7 +636,10 @@ mod tests {
                 "ended Answered"
             ]
         );
-        let TurnUpdate::Rejoining { cause } = &updates[5] else {
+        let Some(TurnUpdate::Rejoining { cause }) = updates
+            .iter()
+            .find(|update| matches!(update, TurnUpdate::Rejoining { .. }))
+        else {
             panic!("rejoining")
         };
         assert!(cause.starts_with("connection lost"), "{cause}");
@@ -1070,7 +1147,15 @@ mod tests {
         let sent = tokio::time::timeout(Duration::from_secs(10), handle.next()).await;
         assert!(matches!(sent, Ok(Some(TurnUpdate::Sent))), "{sent:?}");
         let first = tokio::time::timeout(Duration::from_secs(10), handle.next()).await;
-        assert!(matches!(first, Ok(Some(TurnUpdate::Event(_)))), "{first:?}");
+        assert!(
+            matches!(first, Ok(Some(TurnUpdate::Started(_)))),
+            "{first:?}"
+        );
+        let second = tokio::time::timeout(Duration::from_secs(10), handle.next()).await;
+        assert!(
+            matches!(second, Ok(Some(TurnUpdate::Event(_)))),
+            "{second:?}"
+        );
         drop(handle);
         // A driver still reading would see this drop and start rejoining.
         stream.cut();

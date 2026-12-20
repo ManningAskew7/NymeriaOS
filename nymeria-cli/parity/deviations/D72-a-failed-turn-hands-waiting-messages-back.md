@@ -2,7 +2,7 @@
 
 - **Area:** Queue
 - **Status:** implemented
-- **State:** Milestone 2, with the interim local queue (steering arrives in milestone 4). `nym-cli` `chat/model.rs` (`turn_ended`, `stopped`). Tests: `chat/model/tests.rs` (`a_failed_turn_hands_waiting_messages_back`, `a_stop_hands_waiting_messages_back_and_sends_none`, `a_message_the_backend_never_took_returns_to_the_composer_ahead_of_what_waited`). The milestone 4 steering machine keeps it: `nym-core` `steering/mod.rs` (`send_what_waited`), tests `steering/tests.rs` (`a_failed_turn_hands_back_what_waited_instead_of_sending_it`, `nothing_is_sent_into_a_late_turn_shown_while_its_stop_is_out`), queue scripts `failed-turn-with-messages-waiting` and `typed-after-the-stop-answered` (`rust` values).
+- **State:** Milestone 2; since milestone 4 lane B the steering machine owns every waiting message and the session carries out its hand-backs: `nym-cli` `chat/model.rs` (`turn_ended`), `chat/model/steer.rs` (`stopped`, `returned`). Tests: `chat/model/tests.rs` (`a_failed_turn_hands_waiting_messages_back`, `a_stop_hands_waiting_messages_back_and_sends_none`, `a_message_the_backend_never_took_returns_to_the_composer_ahead_of_what_waited`), `chat/model/tests/steering.rs` (`a_stop_brings_a_sent_message_back_once_whichever_report_comes_first`). The machine: `nym-core` `steering/mod.rs` (`send_what_waited`), tests `steering/tests.rs` (`a_failed_turn_hands_back_what_waited_instead_of_sending_it`, `nothing_is_sent_into_a_late_turn_shown_while_its_stop_is_out`), queue scripts `failed-turn-with-messages-waiting` and `typed-after-the-stop-answered` (`rust` values).
 
 ## Python client
 

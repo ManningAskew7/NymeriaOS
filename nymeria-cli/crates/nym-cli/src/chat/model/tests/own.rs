@@ -32,7 +32,7 @@ fn answered(chat: &mut Chat, line: &str) -> (String, CommandLevel, Vec<Effect>) 
     assert!(
         !effects.iter().any(|effect| matches!(
             effect,
-            Effect::Execute { .. } | Effect::Send(_) | Effect::FetchCatalog
+            Effect::Execute { .. } | Effect::Send { .. } | Effect::FetchCatalog
         )),
         "{line}: {effects:?}"
     );

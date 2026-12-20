@@ -1,8 +1,8 @@
 # D107: Ctrl+C withdraws a request that is only queued behind another turn
 
 - **Area:** Queue
-- **Status:** planned
-- **State:** Milestone 4 (plan decision 4). Built in the steering machine, not yet wired into the session: `nym-core` `steering/mod.rs` (`stop_asked`, `own_withdrawn`, `turn_event` for `prompt_queued` and `turn_started`). Tests: `steering/tests.rs` (`a_stop_while_this_clients_request_is_only_queued_withdraws_it`, `a_queued_request_that_left_the_queue_and_took_the_thread_is_stopped`, `a_stop_after_the_turn_ahead_picked_the_request_up_stops_the_thread`); queue script `queued-only-request-withdrawn` (Rust only).
+- **Status:** implemented
+- **State:** Milestone 4 (plan decision 4). The session (lane B) carries out the machine's withdrawal: `nym-cli` `chat/model/steer.rs` (`withdrawn`), `chat/mod.rs` (`Effect::Withdraw`, `Report::Withdrawn`); tests `chat/model/tests/steering.rs` (`a_stop_while_the_own_request_waits_behind_another_turn_takes_it_back`). The machine: `nym-core` `steering/mod.rs` (`stop_asked`, `own_withdrawn`, `turn_event` for `prompt_queued` and `turn_started`). Tests: `steering/tests.rs` (`a_stop_while_this_clients_request_is_only_queued_withdraws_it`, `a_queued_request_that_left_the_queue_and_took_the_thread_is_stopped`, `a_stop_after_the_turn_ahead_picked_the_request_up_stops_the_thread`); queue script `queued-only-request-withdrawn` (Rust only).
 
 ## Python client
 

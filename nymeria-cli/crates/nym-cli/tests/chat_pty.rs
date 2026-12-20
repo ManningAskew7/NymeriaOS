@@ -8,13 +8,19 @@
 //! leaves (EB23); a paste is one edit (EB25); a dropped stream is rejoined
 //! (EB28) and a turn the backend lost is reported (EB29); the editor gets
 //! the whole terminal (EB43); every exit restores it (EB41, EB42); no
-//! alternate screen, no mouse (EB8).
+//! alternate screen, no mouse (EB8). Milestone 4: a message sent during a
+//! turn goes into it and shows in the queued panel until the turn reads it
+//! (Q1, Q2), a stop or Down brings it back once (S1, S3), leaving during a
+//! turn asks and the answer can be kept (L1), a signal never asks (L2), and
+//! the leaving lines say what is still queued and what came back (L3).
 
 mod support;
 
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{EventScript, LiveStream, MockBackend, RecordedRequest, Reply};
+use nym_testkit::backend::{
+    EventScript, LiveStream, MockBackend, QueuedStream, RecordedRequest, Reply,
+};
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
 use support::{
@@ -229,27 +235,52 @@ fn a_reply_is_printed_once_and_a_replay_prints_the_same_rows() {
     leave(session);
 }
 
+/// A turn on `thread-1` that holds the thread, and the request a message
+/// sent into it gets: the holder's stream, then the queued one's.
+fn holder_and_queued(backend: &MockBackend) -> (LiveStream, QueuedStream) {
+    let holder = LiveStream::new();
+    let queued = QueuedStream::new("thread-1", "prompt-1");
+    backend.respond_in_order("POST", CHAT, vec![Reply::live(&holder), queued.reply()]);
+    (holder, queued)
+}
+
+/// `first` sent, its turn holding the thread and streaming `so_far`.
+fn a_turn_streaming(session: &mut PtySession, holder: &LiveStream, first: &str, so_far: &str) {
+    session.send(format!("{first}\r").as_bytes());
+    holder.send(started());
+    holder.send(text(2, so_far));
+    session.wait_for_text(so_far.trim(), WAIT);
+}
+
+/// `message` submitted during the turn: sent into it at once, listed in the
+/// queued panel, and not echoed.
+fn sent_into_the_turn(session: &mut PtySession, backend: &MockBackend, message: &str) {
+    session.send(format!("{message}\r").as_bytes());
+    session.wait_for_text(&format!("queued 1: {message}"), WAIT);
+    wait_until("the message sent into the turn", || {
+        chat_messages(backend).len() == 2
+    });
+    assert_eq!(chat_messages(backend)[1], message);
+    assert_eq!(
+        session.emu().count(&format!("› {message}")),
+        0,
+        "not echoed while it is queued"
+    );
+}
+
 #[test]
-fn typing_during_a_stream_is_kept_and_a_message_submitted_meanwhile_follows_the_turn() {
+fn typing_during_a_stream_is_kept_and_a_message_submitted_meanwhile_goes_into_the_turn() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
-    let stream = LiveStream::new();
-    backend.respond_in_order(
-        "POST",
-        CHAT,
-        vec![Reply::live(&stream), turn("Second reply.")],
-    );
+    let (holder, queued) = holder_and_queued(&backend);
     let mut session = open("typing", &backend);
-    session.send(b"first\r");
-    stream.send(started());
-    stream.send(text(2, "Alpha arrives. "));
-    session.wait_for_text("Alpha arrives.", WAIT);
+    a_turn_streaming(&mut session, &holder, "first", "Alpha arrives. ");
 
     session.send(b"typed while it streams");
     session.wait_for("the draft", WAIT, |emu| {
         emu.count("› typed while it streams") == 1
     });
-    stream.send(text(3, "Beta arrives."));
+    holder.send(text(3, "Beta arrives."));
     session.wait_for_text("Beta arrives.", WAIT);
     assert_eq!(
         composer_text(&session),
@@ -257,76 +288,124 @@ fn typing_during_a_stream_is_kept_and_a_message_submitted_meanwhile_follows_the_
         "the stream did not disturb it"
     );
 
-    // Submitted now, it waits for the turn.
-    session.send(b"\r");
-    session.wait_for_text("queued 1", WAIT);
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(chat_messages(&backend), ["first"]);
+    // Submitted (typed again after Ctrl+U), it goes into the running turn
+    // and waits in the panel.
+    session.send(b"\x15");
+    sent_into_the_turn(&mut session, &backend, "typed while it streams");
+    // The turn reads it: the panel lets it go, the transcript shows it.
+    queued.receipt(1);
+    holder.send(queued.injection("typed while it streams", Some(4)));
+    queued.injected("typed while it streams");
+    session.wait_for("the message in the transcript", WAIT, |emu| {
+        emu.count("queued 1:") == 0 && emu.count("typed while it streams") == 1
+    });
+    holder.send(text(5, "Read it."));
+    holder.send(done(6));
+    holder.end();
+    queued.absorbed();
+    session.wait_for_text(IDLE_BAR, WAIT);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(chat_messages(&backend).len(), 2, "nothing was sent again");
+    let emu = session.emu();
+    assert_eq!(emu.count("typed while it streams"), 1, "shown once");
     assert_eq!(
-        session.emu().count("› typed while it streams"),
+        emu.count("queued 1:"),
         0,
-        "not echoed before it is sent"
+        "the panel never reached scrollback"
     );
-
-    stream.send(done(4));
-    stream.end();
-    session.wait_for_text("Second reply.", WAIT);
-    assert_eq!(chat_messages(&backend), ["first", "typed while it streams"]);
+    drop(emu);
     leave(session);
 }
 
 #[test]
-fn ctrl_c_asks_for_a_stop_once_and_hands_waiting_messages_back() {
+fn ctrl_c_asks_for_a_stop_once_and_what_was_sent_into_the_turn_comes_back_once() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
-    let stream = LiveStream::new();
-    backend.respond("POST", CHAT, Reply::live(&stream));
+    let (holder, queued) = holder_and_queued(&backend);
     backend.respond(
         "POST",
         STOP,
         Reply::json(
             200,
-            r#"{"ok": true, "status": "stopping", "restored_prompts": []}"#,
+            r#"{"ok": true, "status": "stopping",
+                "restored_prompts": [{"text": "waiting message", "prompt_id": "prompt-1"}]}"#,
         )
         .delay(Duration::from_millis(400)),
     );
     let mut session = open("stop", &backend);
-    session.send(b"count to a million\r");
-    stream.send(started());
-    stream.send(text(2, "one two three"));
-    session.wait_for_text("one two three", WAIT);
-    session.send(b"waiting message\r");
-    session.wait_for_text("queued 1", WAIT);
+    a_turn_streaming(&mut session, &holder, "count to a million", "one two three");
+    sent_into_the_turn(&mut session, &backend, "waiting message");
+    queued.receipt(1);
 
     // Three presses while the first request is still out.
     session.send(b"\x03");
     session.wait_for_text("Stopping...", WAIT);
     session.send(b"\x03\x03");
-    session.wait_for_text("Stop requested, 1 queued message returned", WAIT);
+    // Its own stream says the stop returned it, ahead of the stop's answer
+    // that says so too: it comes back once.
+    queued.restored();
+    session.wait_for_text("Stop requested; 1 queued message returned", WAIT);
     assert_eq!(requests(&backend, "POST", STOP).len(), 1);
     assert_eq!(composer_text(&session), "› waiting message");
 
-    stream.send(
+    holder.send(
         json!({"type": "error", "content": "Operation was cancelled.", "code": "cancelled",
                "thread_id": "thread-1", "seq": 3})
         .to_string(),
     );
-    stream.send(done(4));
-    stream.end();
+    holder.send(done(4));
+    holder.end();
     session.wait_for_text(IDLE_BAR, WAIT);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         chat_messages(&backend),
-        ["count to a million"],
+        ["count to a million", "waiting message"],
         "nothing was sent by itself"
     );
     assert_eq!(composer_text(&session), "› waiting message");
+    assert_eq!(session.emu().count("queued 1:"), 0);
     // Ctrl+C now only clears the draft.
     session.send(b"\x03");
     session.wait_for("an empty composer", WAIT, |emu| {
         emu.count("waiting message") == 0
     });
     assert_eq!(requests(&backend, "POST", STOP).len(), 1);
+    leave(session);
+}
+
+#[test]
+fn down_takes_a_message_sent_into_the_turn_back_and_the_turn_goes_on() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let (holder, queued) = holder_and_queued(&backend);
+    backend.respond(
+        "DELETE",
+        "/threads/thread-1/queue/prompt-1",
+        queued.withdrawal(),
+    );
+    let mut session = open("recall", &backend);
+    a_turn_streaming(&mut session, &holder, "first", "working on it");
+    sent_into_the_turn(&mut session, &backend, "take me back");
+    queued.receipt(1);
+
+    // Down on the empty composer.
+    session.send(b"\x1b[B");
+    session.wait_for_text("1 queued message returned to the composer.", WAIT);
+    session.wait_for("the panel gone", WAIT, |emu| emu.count("queued 1:") == 0);
+    assert_eq!(composer_text(&session), "› take me back");
+    assert_eq!(
+        requests(&backend, "DELETE", "/threads/thread-1/queue/prompt-1").len(),
+        1
+    );
+    // The turn goes on: nothing stopped it.
+    holder.send(text(3, " Still mine."));
+    session.wait_for_text("Still mine.", WAIT);
+    holder.send(done(4));
+    holder.end();
+    session.wait_for_text(IDLE_BAR, WAIT);
+    assert!(requests(&backend, "POST", STOP).is_empty());
+    assert_eq!(chat_messages(&backend).len(), 2, "nothing was sent again");
+    session.send(b"\x15");
     leave(session);
 }
 
@@ -694,25 +773,19 @@ fn an_idle_session_writes_nothing_to_the_terminal() {
 }
 
 #[test]
-fn leaving_during_a_turn_restores_the_terminal_and_says_the_turn_goes_on() {
+fn a_signal_during_a_turn_leaves_without_asking_and_the_turn_goes_on() {
+    // L2: a signal cannot ask, so it leaves the turn running.
     for (name, signal, status) in [
-        ("leave-key", None, "exit=0"),
-        ("leave-signal", Some("TERM"), "exit=143"),
-        ("leave-hangup", Some("HUP"), "exit=129"),
+        ("leave-signal", "TERM", "exit=143"),
+        ("leave-hangup", "HUP", "exit=129"),
     ] {
         let backend = MockBackend::start();
         let _feed = serve(&backend);
         let stream = LiveStream::new();
         backend.respond("POST", CHAT, Reply::live(&stream));
         let mut session = open(name, &backend);
-        session.send(b"a long one\r");
-        stream.send(started());
-        stream.send(text(2, "still going"));
-        session.wait_for_text("still going", WAIT);
-        match signal {
-            None => session.send(b"\x04"),
-            Some(signal) => session.signal_children(signal),
-        }
+        a_turn_streaming(&mut session, &stream, "a long one", "still going");
+        session.signal_children(signal);
         session.wait_for_text(status, WAIT);
         assert_restored(&session);
         let lines = after_the_shell_line(&session);
@@ -729,12 +802,124 @@ fn leaving_during_a_turn_restores_the_terminal_and_says_the_turn_goes_on() {
             requests(&backend, "POST", STOP).is_empty(),
             "leaving stops nothing"
         );
-        assert_eq!(
-            session.emu().count("still going"),
-            1,
-            "the reply so far stays"
-        );
+        let emu = session.emu();
+        assert_eq!(emu.count("still going"), 1, "the reply so far stays");
+        assert_eq!(emu.count("A turn is running"), 0, "nothing was asked");
     }
+}
+
+#[test]
+fn leaving_during_a_turn_asks_once_and_the_answer_can_be_kept() {
+    // L1.
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let stream = LiveStream::new();
+    backend.respond("POST", CHAT, Reply::live(&stream));
+    let mut session = open("leave-ask", &backend);
+    a_turn_streaming(&mut session, &stream, "a long one", "still going");
+
+    // Ctrl+D asks; Escape is "stay", and the turn goes on.
+    session.send(b"\x04");
+    session.wait_for_text("Leave it running", WAIT);
+    session.wait_for_text("Always stop it and leave", WAIT);
+    session.send(b"\x1b");
+    session.wait_for("the question closed", WAIT, |emu| {
+        emu.count("Leave it running") == 0
+    });
+    stream.send(text(3, " and going"));
+    session.wait_for_text("and going", WAIT);
+    assert!(requests(&backend, "POST", STOP).is_empty());
+
+    // `/exit` asks again; the fourth row leaves it running for good.
+    session.send(b"/exit\r");
+    session.wait_for_text("Always leave it running", WAIT);
+    session.send(b"\x1b[B\x1b[B\x1b[B\r");
+    session.wait_for_text("exit=0", WAIT);
+    assert_restored(&session);
+    let lines = after_the_shell_line(&session);
+    let hint = lines
+        .iter()
+        .position(|line| line == "Resume with: nym -r thread-1")
+        .unwrap_or_else(|| panic!("no resume hint in {lines:#?}"));
+    assert_eq!(
+        lines[hint - 1],
+        "Saved in cli.json: leaving during a turn now leaves it running."
+    );
+    assert!(
+        lines[hint - 2].starts_with("The turn is still running"),
+        "{lines:#?}"
+    );
+    assert!(requests(&backend, "POST", STOP).is_empty());
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(home("leave-ask").join("cli.json")).expect("cli.json"),
+    )
+    .expect("JSON");
+    assert_eq!(saved["nym_leave_during_turn"], "running");
+
+    // The next session leaves at once.
+    let stream = LiveStream::new();
+    backend.respond("POST", CHAT, Reply::live(&stream));
+    let mut again = start_connected("leave-ask", &backend, "-r thread-1", 80, 30);
+    again.wait_for_text(READY, WAIT);
+    a_turn_streaming(&mut again, &stream, "another long one", "going again");
+    again.send(b"\x04");
+    again.wait_for_text("exit=0", WAIT);
+    assert_restored(&again);
+    assert_eq!(again.emu().count("Leave it running"), 0, "not asked");
+}
+
+#[test]
+fn stop_and_leave_waits_for_the_stop_and_keeps_what_came_back_for_next_time() {
+    // L1 and L3: what a stop on the way out hands back goes to the history.
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let (holder, queued) = holder_and_queued(&backend);
+    backend.respond(
+        "POST",
+        STOP,
+        Reply::json(
+            200,
+            r#"{"ok": true, "status": "stopping", "restored_prompts": [
+                {"text": "for later", "prompt_id": "prompt-1"},
+                {"text": "from another client", "prompt_id": "other-1"}]}"#,
+        )
+        .delay(Duration::from_millis(300)),
+    );
+    let mut session = open("leave-stop", &backend);
+    a_turn_streaming(&mut session, &holder, "a long one", "still going");
+    sent_into_the_turn(&mut session, &backend, "for later");
+    queued.receipt(1);
+
+    session.send(b"\x04");
+    session.wait_for_text("Stop it and leave", WAIT);
+    session.send(b"\x1b[B\r");
+    session.wait_for_text("exit=0", WAIT);
+    assert_restored(&session);
+    assert_eq!(requests(&backend, "POST", STOP).len(), 1);
+    let lines = after_the_shell_line(&session);
+    let hint = lines
+        .iter()
+        .position(|line| line == "Resume with: nym -r thread-1")
+        .unwrap_or_else(|| panic!("no resume hint in {lines:#?}"));
+    assert_eq!(
+        lines[hint - 2..hint],
+        [
+            "The turn was stopped.",
+            "2 messages came back from the queue. Up recalls them in the next session."
+        ],
+        "{lines:#?}"
+    );
+    let saved =
+        std::fs::read_to_string(home("leave-stop").join("nym_history")).expect("the history file");
+    let entries: Vec<String> = saved
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON string a line"))
+        .collect();
+    assert_eq!(
+        entries[entries.len() - 2..],
+        ["for later", "from another client"],
+        "{saved}"
+    );
 }
 
 #[test]
@@ -1019,20 +1204,24 @@ fn clear_starts_again_from_the_welcome_and_what_was_cleared_stays_gone() {
 }
 
 #[test]
-fn leaving_with_messages_still_waiting_says_they_were_not_sent() {
+fn leaving_says_what_is_still_queued_on_the_server_and_what_was_not_sent() {
+    // L3, with "leave it running" kept as the answer.
     let backend = MockBackend::start();
     let _feed = serve(&backend);
-    let stream = LiveStream::new();
-    backend.respond("POST", CHAT, Reply::live(&stream));
-    let mut session = open("leave-queued", &backend);
-    session.send(b"a long one\r");
-    stream.send(started());
-    stream.send(text(2, "still going"));
-    session.wait_for_text("still going", WAIT);
-    session.send(b"follow-up one\r");
-    session.wait_for_text("queued 1", WAIT);
+    let (holder, _queued) = holder_and_queued(&backend);
+    let home = fresh_home("leave-queued");
+    std::fs::write(
+        home.join("cli.json"),
+        r#"{"nym_leave_during_turn": "running"}"#,
+    )
+    .expect("cli.json");
+    let mut session = start_connected("leave-queued", &backend, "-r thread-1", 80, 30);
+    session.wait_for_text(READY, WAIT);
+    a_turn_streaming(&mut session, &holder, "a long one", "still going");
+    sent_into_the_turn(&mut session, &backend, "follow-up one");
+    // Typed before the first one's receipt: it waits here.
     session.send(b"follow-up two\r");
-    session.wait_for_text("queued 2", WAIT);
+    session.wait_for_text("queued 2: follow-up two", WAIT);
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
     assert_restored(&session);
@@ -1042,14 +1231,15 @@ fn leaving_with_messages_still_waiting_says_they_were_not_sent() {
         .position(|line| line == "Resume with: nym -r thread-1")
         .unwrap_or_else(|| panic!("no resume hint in {lines:#?}"));
     assert_eq!(
-        lines[hint - 1],
-        "2 queued messages were not sent. Up recalls them in the next session."
-    );
-    assert!(
-        lines[hint - 2].starts_with("The turn is still running"),
+        lines[hint - 3..hint],
+        [
+            "The turn is still running on the server; its reply will be in the thread.",
+            "1 sent message is still queued on the server; the turn will pick it up.",
+            "1 queued message was not sent. Up recalls it in the next session.",
+        ],
         "{lines:#?}"
     );
-    assert_eq!(chat_messages(&backend), ["a long one"]);
+    assert_eq!(chat_messages(&backend), ["a long one", "follow-up one"]);
 }
 
 #[test]

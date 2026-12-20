@@ -13,8 +13,9 @@
 //! session writes nothing and wakes for nothing but the feed's keepalives.
 //!
 //! Leaving, by key or by signal, erases the live rows, so nothing of the
-//! footer stays in scrollback, and prints how to come back to the thread as
-//! the last line. Leaving never stops a running turn: the server owns it.
+//! footer stays in scrollback, and prints what is still running or queued
+//! and how to come back to the thread as the last line. A signal never stops
+//! a running turn: the server owns it; a key asks first (`model/leave.rs`).
 
 mod editor;
 mod escape;
@@ -28,14 +29,16 @@ mod loader;
 mod model;
 mod pager;
 mod screen;
+mod stream_io;
 
 use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use nym_core::composer::History;
+use nym_core::steering::{MessageId, Ticket};
 use nym_core::text::sanitize;
-use nym_protocol::{Client, CommandOutcome, Delivery, Health, StopOutcome, ThreadOverview};
+use nym_protocol::{Client, CommandOutcome, Health, StopOutcome, ThreadOverview, Withdrawal};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
@@ -50,6 +53,7 @@ use self::link_io::Here;
 use self::loader::Update;
 use self::model::{Chat, Effect, FeedItem, LinkOutcome, Opened};
 use self::screen::Screen;
+use self::stream_io::Streams;
 use crate::app::{self, Settings};
 use crate::args::Args;
 use crate::catalog_cache::{self, CatalogCache};
@@ -61,7 +65,7 @@ use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
 use crate::stdio;
 use crate::threads::{self, ThreadRef};
-use crate::turn_io::{self, TurnEnd, TurnHandle, TurnUpdate};
+use crate::turn_io::TurnUpdate;
 
 /// The signals a terminal sends to everything in the foreground: while
 /// another program has the terminal they are that program's to act on.
@@ -96,39 +100,8 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
     // lands where the footer was.
     match outcome {
         Ok(left) => {
-            if left.turn_running {
-                let _ = stdio::out(
-                    "The turn is still running on the server; its reply will be in the thread.\n",
-                );
-            }
-            if let Some(words) = &left.command_running {
-                // Sent, and the server finishes it: only its answer is lost.
-                let _ = stdio::out(&format!(
-                    "{words} is still running on the server; its result is not shown.\n"
-                ));
-            }
-            if left.commands_unsent > 0 {
-                let _ = stdio::out(&format!(
-                    "{} typed and not sent.\n",
-                    if left.commands_unsent == 1 {
-                        "1 command was".to_owned()
-                    } else {
-                        format!("{} commands were", left.commands_unsent)
-                    },
-                ));
-            }
-            if left.unsent > 0 {
-                // They were typed and never left this client: say so, and
-                // where they still are.
-                let _ = stdio::out(&format!(
-                    "{} not sent. Up recalls {} in the next session.\n",
-                    if left.unsent == 1 {
-                        "1 queued message was".to_owned()
-                    } else {
-                        format!("{} queued messages were", left.unsent)
-                    },
-                    if left.unsent == 1 { "it" } else { "them" },
-                ));
+            for line in &left.lines {
+                let _ = stdio::out(&format!("{line}\n"));
             }
             // The thread that was on screen, or the one that was asked for
             // and had not loaded yet, as it was typed.
@@ -151,14 +124,8 @@ struct Left {
     /// The thread to resume: the one on screen, else the new thread a
     /// command already changed on the server.
     thread_id: Option<String>,
-    /// A turn of this session had not ended.
-    turn_running: bool,
-    /// Messages typed and still waiting to be sent.
-    unsent: usize,
-    /// The words of a command the server had not answered.
-    command_running: Option<String>,
-    /// Commands typed and still waiting to be sent.
-    commands_unsent: usize,
+    /// What is still running or queued, and what came back.
+    lines: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -169,10 +136,15 @@ enum Ending {
 
 /// What the loop's own helpers report back to it.
 enum Report {
-    /// The answer to a stop asked for this thread.
+    /// The answer to a stop.
     Stopped {
-        thread_id: String,
+        ticket: Ticket,
         answer: Result<StopOutcome, String>,
+    },
+    /// The answer to a withdrawal of a queued message.
+    Withdrawn {
+        ticket: Ticket,
+        answer: Result<Withdrawal, String>,
     },
     /// The command catalog, fetched (`Err`: the fetch failed).
     Catalog(Result<Vec<serde_json::Value>, String>),
@@ -252,6 +224,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         .as_deref()
         .map(|path| sanitize(&path.display().to_string()).into_owned());
     chat.user_id.clone_from(&settings.connection.user_id.value);
+    chat.leave_default = settings
+        .cli_config
+        .as_deref()
+        .and_then(config::load_leave_choice);
     chat.terminal = model::Terminal {
         info: look.info.clone(),
         term: std::env::var("TERM").unwrap_or_default(),
@@ -310,7 +286,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let mut client: Option<Client> = None;
     // The token the client carries: a connection command reuses it.
     let mut token: Option<Secret> = None;
-    let mut turn: Option<TurnHandle> = None;
+    // Every chat request's stream, the turn on screen's and those sent
+    // into it.
+    let mut streams = Streams::new();
     // A program to hand the terminal to, once no frame is in flight.
     let mut handoff: Option<Handoff> = None;
     let mut loading = true;
@@ -395,10 +373,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     },
                     // The turn goes on meanwhile, on its own clock: what it
                     // asks for waits until the session has the terminal.
-                    update = next_update(&mut turn) => {
-                        for effect in turn_update(&mut chat, &mut turn, update, started.elapsed()) {
+                    Some((id, update)) = streams.next() => {
+                        for effect in stream_update(&mut chat, &mut streams, id, update, started.elapsed()) {
                             match effect {
-                                Effect::Detach => turn = None,
+                                Effect::Release(id) => streams.release(id),
                                 other => held.push(other),
                             }
                         }
@@ -485,7 +463,13 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                             false
                         }
                         Some(Update::Waiting(reason)) => chat.waiting(&reason),
-                        Some(Update::Stuck(reason)) => chat.stuck(&reason),
+                        Some(Update::Stuck(reason)) => match chat.stuck(&reason, started.elapsed()) {
+                            Some(more) => {
+                                effects = more;
+                                true
+                            }
+                            None => false,
+                        },
                         Some(Update::Fatal(reason)) => break Err(reason),
                         Some(Update::Ready(ready)) => {
                             let (live, secret, connected) = *ready;
@@ -500,13 +484,17 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         pump.changed();
                     }
                 },
-                update = next_update(&mut turn) => {
-                    effects = turn_update(&mut chat, &mut turn, update, started.elapsed());
+                Some((id, update)) = streams.next() => {
+                    effects = stream_update(&mut chat, &mut streams, id, update, started.elapsed());
                     pump.changed();
                 },
                 Some(report) = reports.recv() => match report {
-                    Report::Stopped { thread_id, answer } => {
-                        effects = chat.stopped(&thread_id, answer, started.elapsed());
+                    Report::Stopped { ticket, answer } => {
+                        effects = chat.stopped(ticket, answer, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::Withdrawn { ticket, answer } => {
+                        effects = chat.withdrawn(ticket, answer, started.elapsed());
                         pump.changed();
                     }
                     Report::Catalog(answer) => {
@@ -568,7 +556,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         pump.changed();
                     }
                     Report::Imported(result) => {
-                        effects = chat.imported(*result, started.elapsed());
+                        effects = chat.imported(*result);
                         pump.changed();
                     }
                     Report::Health(result) => {
@@ -613,12 +601,12 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         file.append(&line);
                     }
                 }
-                Effect::Send(request) => {
+                Effect::Send { id, request } => {
                     if let Some(client) = &client {
-                        turn = Some(turn_io::spawn(client.clone(), request));
+                        streams.start(id, client.clone(), request);
                     }
                 }
-                Effect::Stop { thread_id } => {
+                Effect::Stop { ticket, thread_id } => {
                     let reports = report_sender.clone();
                     match client.clone() {
                         Some(client) => {
@@ -627,16 +615,44 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                                     .stop(&thread_id)
                                     .await
                                     .map_err(|error| error.to_string());
-                                let _ = reports.send(Report::Stopped { thread_id, answer });
+                                let _ = reports.send(Report::Stopped { ticket, answer });
                             });
                         }
                         // Signed out: answered at once, so no stop is left
                         // waiting for an answer that cannot come.
                         None => {
                             let answer = Err(NOT_CONNECTED.to_owned());
-                            let _ = reports.send(Report::Stopped { thread_id, answer });
+                            let _ = reports.send(Report::Stopped { ticket, answer });
                         }
                     }
+                }
+                Effect::Withdraw {
+                    ticket,
+                    thread_id,
+                    prompt_id,
+                } => {
+                    let reports = report_sender.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = client
+                                    .withdraw(&thread_id, &prompt_id)
+                                    .await
+                                    .map_err(|error| error.to_string());
+                                let _ = reports.send(Report::Withdrawn { ticket, answer });
+                            });
+                        }
+                        None => {
+                            let answer = Err(NOT_CONNECTED.to_owned());
+                            let _ = reports.send(Report::Withdrawn { ticket, answer });
+                        }
+                    }
+                }
+                Effect::SaveLeaving(choice) => {
+                    let saved = settings.cli_config.as_deref().map(|path| {
+                        config::save_leave_choice(path, choice).map_err(|error| error.to_string())
+                    });
+                    chat.leave_choice_saved(choice, saved);
                 }
                 Effect::CliConfig {
                     command_id,
@@ -732,9 +748,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     screen.new_thread();
                     pump.redraw();
                 }
-                // The turn goes on on the server; this session stops
+                // The request goes on on the server; this session stops
                 // listening to it.
-                Effect::Detach => turn = None,
+                Effect::Release(id) => streams.release(id),
                 Effect::Link(link) => {
                     first_link = loading && link.first();
                     let here = Here {
@@ -841,10 +857,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     outcome.map(|ending| Left {
         ending,
         thread_id: chat.resume_thread().map(str::to_owned),
-        turn_running: chat.busy.is_some(),
-        unsent: chat.waiting_count(),
-        command_running: chat.command_running().map(str::to_owned),
-        commands_unsent: chat.commands_waiting(),
+        lines: chat.farewell(),
     })
 }
 
@@ -859,21 +872,18 @@ fn measure(chat: &mut Chat, screen: &Screen) {
     chat.terminal.rows = size.rows;
 }
 
-/// A turn's update taken: a driver gone without a word ends the turn with
-/// nothing known, and an ended turn is no longer listened to.
-fn turn_update(
+/// A stream's update taken: an ended stream is no longer listened to.
+fn stream_update(
     chat: &mut Chat,
-    turn: &mut Option<TurnHandle>,
-    update: Option<TurnUpdate>,
+    streams: &mut Streams,
+    id: MessageId,
+    update: TurnUpdate,
     now: Duration,
 ) -> Vec<Effect> {
-    let update = update.unwrap_or(TurnUpdate::Ended(TurnEnd {
-        delivery: Delivery::Unanswered,
-    }));
     if matches!(update, TurnUpdate::Ended(_)) {
-        *turn = None;
+        streams.ended(id);
     }
-    chat.turn(update, now)
+    chat.stream(id, update, now)
 }
 
 /// A look change: saved where both clients read it, and the look as saved;
@@ -943,14 +953,6 @@ async fn next_input(inputs: &mut Option<InputStream>) -> Option<Input> {
 async fn next_feed(feed: &mut Option<Feed>) -> Option<FeedItem> {
     match feed {
         Some(feed) => feed.next().await,
-        None => std::future::pending().await,
-    }
-}
-
-/// The running turn's next update; never, when no turn runs.
-async fn next_update(turn: &mut Option<TurnHandle>) -> Option<TurnUpdate> {
-    match turn {
-        Some(turn) => turn.next().await,
         None => std::future::pending().await,
     }
 }

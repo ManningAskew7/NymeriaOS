@@ -61,6 +61,9 @@ pub struct Context {
     /// Ctrl+R may search. Off for a form's text step, where a pasted
     /// single-use value must not be swapped for an old prompt.
     pub history: bool,
+    /// Messages are queued: Down past the newest entry recalls them
+    /// ([`Outcome::RecallQueued`]). Otherwise that Down does nothing.
+    pub queued: bool,
     /// Right and End may accept the ghost suggestion, and
     /// [`Composer::layout_request`] includes it. Off while a slash usage hint
     /// is shown in its place.
@@ -84,6 +87,7 @@ impl Default for Context {
         Self {
             busy: false,
             history: true,
+            queued: false,
             suggest: true,
             secret: false,
             width: 0,
@@ -120,7 +124,8 @@ pub enum Outcome {
     /// passes the result to [`Composer::set_text`] (strip the one trailing
     /// line feed editors add).
     OpenEditor,
-    /// Down on the last row with no newer history: take queued messages back.
+    /// Down on the last row with no newer history while messages are
+    /// queued ([`Context::queued`]): take them back.
     RecallQueued,
     /// A lone Escape the composer did not consume: cancel a form or stop a
     /// running turn.
@@ -297,6 +302,14 @@ impl Composer {
             self.load("");
         }
         recorded
+    }
+
+    /// Keeps `text` in the history as if submitted, the draft untouched:
+    /// what came back and cannot be sent in this session, so Up finds it in
+    /// the next. Returns whether it was recorded, as
+    /// [`Composer::finish_submit`] does.
+    pub fn remember(&mut self, text: &str) -> bool {
+        self.history.push(clean(text))
     }
 
     /// Replaces the text as one undoable edit, caret at the end: for the
@@ -606,7 +619,7 @@ impl Composer {
         }
         if up {
             self.history.older(&mut self.walk, &mut self.buffer);
-        } else if !self.history.newer(&mut self.walk, &mut self.buffer) {
+        } else if !self.history.newer(&mut self.walk, &mut self.buffer) && ctx.queued {
             return Outcome::RecallQueued;
         }
         Outcome::None

@@ -21,7 +21,7 @@ use nym_core::state::{CommandExchange, CommandLevel};
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
-use super::{Chat, Effect, KEY_HELP, Opened, Phase, StopState, keeps_running};
+use super::{Chat, Effect, KEY_HELP, Opened, Phase, keeps_running};
 use crate::chat::help;
 
 /// A failed catalog fetch is tried again when the slash panel next shows an
@@ -93,7 +93,7 @@ pub(super) enum Origin {
 /// A thread a command's result switched to, while it loads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::chat) struct Switching {
-    thread_id: String,
+    pub(super) thread_id: String,
     label: Option<String>,
     /// The result that asked for it, shown once the switch has happened (on
     /// the thread it leads to) or failed (on the thread it came from).
@@ -128,7 +128,7 @@ fn handler(command: Owned) -> Option<Handler> {
     match command {
         Owned::Help => Some(Chat::help),
         Owned::Cls => Some(Chat::cls),
-        Owned::Exit => Some(Chat::exit),
+        Owned::Exit => Some(Chat::exit_command),
         Owned::Redraw => Some(Chat::redraw),
         Owned::Verbose => Some(Chat::verbose),
         Owned::Details => Some(Chat::details),
@@ -162,7 +162,11 @@ impl Chat {
         let line = text.trim();
         match route(line, &self.catalog) {
             Route::Message => match line.to_ascii_lowercase().as_str() {
-                "exit" | "quit" | "q" => self.accepted(text, Effect::Quit),
+                "exit" | "quit" | "q" => {
+                    let mut effects = self.accept(text);
+                    effects.extend(self.leave(now));
+                    effects
+                }
                 "clear" => self.accepted(text, Effect::Clear),
                 "help" => {
                     let effects = self.accept(text);
@@ -328,8 +332,14 @@ impl Chat {
         self.without_arguments(Owned::Cls, args, text, now, Effect::Clear)
     }
 
-    fn exit(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
-        self.without_arguments(Owned::Exit, args, text, now, Effect::Quit)
+    fn exit_command(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        if !args.is_empty() {
+            self.warn(&format!("Usage: {}", Owned::Exit.spec().usage), now);
+            return Vec::new();
+        }
+        let mut effects = self.accept(text);
+        effects.extend(self.leave(now));
+        effects
     }
 
     fn redraw(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
@@ -484,9 +494,9 @@ impl Chat {
             // secret: a message is kept in the thread's history.
             Ok(outcome) if outcome.runs_as_chat() && !pending.line.secret => {
                 self.close_form_of(pending.origin);
-                self.send_or_queue(pending.line.text, now)
+                self.submit_message(&pending.line.text, now)
             }
-            Ok(outcome) => self.result(pending, &outcome, now),
+            Ok(outcome) => self.result(pending, &outcome),
         };
         effects.extend(self.next_command());
         effects
@@ -494,7 +504,7 @@ impl Chat {
 
     /// A result the server gave: its state hints, then its form, then its
     /// output as a transcript entry.
-    fn result(&mut self, pending: Pending, outcome: &CommandOutcome, now: Duration) -> Vec<Effect> {
+    fn result(&mut self, pending: Pending, outcome: &CommandOutcome) -> Vec<Effect> {
         let mut effects = Vec::new();
         let mut level = level(&outcome.level);
         if !outcome.success && level == CommandLevel::Info {
@@ -558,7 +568,7 @@ impl Chat {
         };
         match switch {
             Some((thread_id, label)) => {
-                effects.extend(self.switch_to(thread_id, label, exchange, now));
+                effects.extend(self.switch_to(thread_id, label, exchange));
             }
             None => {
                 self.session.command(exchange);
@@ -643,26 +653,15 @@ impl Chat {
         true
     }
 
-    /// A result asked to open another thread: what waited for this one goes
-    /// back to the composer, and the thread is read. Nothing else is sent
-    /// until it is open (or failed to open).
+    /// A result asked to open another thread: it is read. Nothing else is
+    /// sent until it is open (or failed to open), and nothing is typed for
+    /// it meanwhile; what waited for this one comes back once it is open.
     pub(super) fn switch_to(
         &mut self,
         thread_id: String,
         label: Option<String>,
         exchange: CommandExchange,
-        now: Duration,
     ) -> Vec<Effect> {
-        let count = self.recall_queue();
-        if count > 0 {
-            self.say(
-                &format!(
-                    "{count} queued message{} returned to the composer.",
-                    if count == 1 { "" } else { "s" }
-                ),
-                now,
-            );
-        }
         self.switching = Some(Switching {
             thread_id: thread_id.clone(),
             label,
@@ -676,8 +675,9 @@ impl Chat {
     /// bar, where the next message goes. A form open on the thread left
     /// closes. A turn this session was running there goes on on the server,
     /// let go at once when it has reached it, else once it does (nothing is
-    /// sent until then, so its request is never cut short). On failure the
-    /// session stays where it was and says why.
+    /// sent until then, so its request is never cut short); so do messages
+    /// sent into it (D106), and what waited for it comes back (D95). On
+    /// failure the session stays where it was and says why.
     pub fn thread_opened(&mut self, result: Result<Opened, String>, now: Duration) -> Vec<Effect> {
         let Some(switching) = self.switching.take() else {
             return Vec::new();
@@ -697,7 +697,7 @@ impl Chat {
                 self.title = None;
                 self.reasoning_hint = None;
                 self.claiming = None;
-                self.stop = StopState::default();
+                self.late_stop = false;
                 if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
                     self.notice = None;
                 }
@@ -705,15 +705,16 @@ impl Chat {
                 self.dismiss_form();
                 match left {
                     Some(left) if left.sent => {
-                        effects.push(Effect::Detach);
+                        effects.push(Effect::Release(left.id));
                         self.note_in_transcript(&keeps_running(&left.thread_id));
                     }
                     Some(left) => self.leaving = Some(left),
                     None => {}
                 }
                 effects.push(Effect::NewThread);
-                // Messages typed while it loaded were meant for it.
-                effects.extend(self.send_next(now));
+                let thread_id = self.command_thread();
+                effects
+                    .extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             }
             Err(reason) => {
                 self.session.command(switching.exchange);
@@ -725,9 +726,8 @@ impl Chat {
                     level: CommandLevel::Error,
                     ..CommandExchange::default()
                 });
-                // Typed for the thread that did not open: the user's to
-                // send again.
-                self.recall_queue();
+                // What waits was typed for this thread, which stays.
+                effects.extend(self.release(now));
             }
         }
         effects.extend(self.next_command());

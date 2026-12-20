@@ -7,6 +7,7 @@ use nym_core::state::{Artifact, CommandExchange, CommandLevel};
 use nym_protocol::Health;
 
 use super::super::link::Ask;
+use super::super::panels::Local;
 use super::commands::{catalog, entries, escape, exchanges, executes, key, run, typed};
 use super::*;
 use crate::export::Imported;
@@ -174,13 +175,13 @@ fn a_bare_login_asks_for_the_address_and_an_empty_one_is_the_sessions() {
     assert!(!chat.context().secret, "an address is not masked");
     assert!(matches!(
         chat.form.as_ref().and_then(|open| open.local.as_ref()),
-        Some(Ask::Address { .. })
+        Some(Local::Login(Ask::Address { .. }))
     ));
     let effects = key(&mut chat, KeyCode::Enter, at(2));
     assert!(links(&effects).is_empty());
     assert!(matches!(
         chat.form.as_ref().and_then(|open| open.local.as_ref()),
-        Some(Ask::Token { place, .. }) if place.api_url == "http://backend.test"
+        Some(Local::Login(Ask::Token { place, .. })) if place.api_url == "http://backend.test"
     ));
     // An empty token cancels.
     let effects = key(&mut chat, KeyCode::Enter, at(3));
@@ -500,7 +501,7 @@ fn an_account_switch_needs_a_user_and_a_connection() {
         }]
     );
     let mut chat = super::chat();
-    chat.stuck("Not signed in.");
+    chat.stuck("Not signed in.", at(0));
     let effects = run(&mut chat, "/account switch robin", at(1));
     assert!(links(&effects).is_empty());
     assert_eq!(
@@ -566,10 +567,11 @@ fn an_import_claims_a_thread_and_switches_to_it() {
         messages: 4,
         from_user: 2,
     };
-    let effects = chat.imported(
-        Ok(("0000abcd".to_owned(), imported, "trip.json".to_owned())),
-        at(3),
-    );
+    let effects = chat.imported(Ok((
+        "0000abcd".to_owned(),
+        imported,
+        "trip.json".to_owned(),
+    )));
     assert_eq!(
         effects,
         [Effect::OpenThread {
@@ -691,7 +693,7 @@ fn doctor_api_times_health_and_never_shows_the_token() {
     // Not connected: said, nothing asked.
     let mut chat = super::chat();
     chat.api_url = "http://sam:pw@backend.test/x".to_owned();
-    chat.stuck("Not signed in.");
+    chat.stuck("Not signed in.", at(0));
     let effects = run(&mut chat, "/doctor api", at(1));
     assert!(acts(effects).is_empty());
     let note = chat.notes().last().cloned().unwrap_or_default();
