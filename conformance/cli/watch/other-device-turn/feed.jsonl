@@ -1,0 +1,1 @@
+{"data":{"type": "message_added", "thread_id": "thread-1", "task_id": "", "timestamp": "2000-01-01T00:00:00.000000+00:00", "role": "user", "content": "Do not use any tools. Write the numbers 1 to 40, one per line, then a two sentence note about why counting is calming."}}

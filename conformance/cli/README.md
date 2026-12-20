@@ -33,6 +33,8 @@ conformance/cli/
     <id>.json              one script, <id> == its "id"
     tools/build.py         writes every script (`--check` compares)
   attachments/             `@file` rules: types, caps and parse vectors (Attachments below)
+  watch/<id>/              a turn this client did not start, opened mid-turn (Watch below)
+    tools/build.py         scrubs recordings in, writes expected.json (`--check` compares)
 ```
 
 Every file is UTF-8 with LF line endings and a trailing newline. JSON files
@@ -429,6 +431,63 @@ python3 conformance/cli/queues/tools/build.py --check    # exit 1 on a differenc
 | S2: a late turn after a stop | `late-turn-after-stop`, `late-turn-that-ran`, `typed-while-a-late-turn-shows` (`python`) |
 | S3, S4: Down | `recall-partial-failure`, `recall-racing-a-stop` |
 | S5: Ctrl+C on a request only queued | `queued-only-request-withdrawn` (Rust only, D107) |
+
+## Watch (`watch/`)
+
+A turn the client did not start (another device's message, a scheduled
+task) recorded by a second client on a dev stack, and what a client shows
+when it opens the thread while that turn runs (plan-m5 W3). Both readers
+reduce the same events: `Nymeria/tests/test_cli_watch_fixtures.py` through
+the Python reducer (the Python client does not attach, but after its two
+frames the attach stream is a chat stream), and
+`nymeria-cli/crates/nym-core/tests/watch_fixtures.rs` through the Rust watch
+machine (`nym-core` `watch/`), `turn::Rejoin::watch` and the reducer; the
+Rust test also feeds the recorded feed to a machine watching the thread and
+checks the turn is attached once, behind the right stand-in. The thread is
+`thread-1`, the user `user-1`.
+
+```
+watch/<id>/
+  meta.json      {id, description, thread_id, user_id, source}
+  status.json    GET /threads/{id}/status while the turn ran: turn.state "live"
+  history.json   GET /threads/{id}/history?include_hidden_anchors=true, recorded AFTER the turn
+  feed.jsonl     the account feed's events for the thread, as stream lines
+  attach.jsonl   GET /threads/{id}/turn/stream?from_seq=0&turn_id=..., as stream lines (no delays)
+  expected.json  what a client opening the thread mid-turn shows
+```
+
+Stream lines are `streams/` lines: the payload bytes last, `delay_ms` the
+gap since the previous line (feed only). The history holds the turn's own
+reply, so the cut matters: a client that drew the whole history and then
+the stream would show the reply twice.
+
+`expected.json`:
+
+| Key | Meaning |
+| --- | --- |
+| `trim_at` | The turn's anchor, `status.turn.user_message_id`. The history is drawn up to and including the entry holding it (a user entry's `message_id`, or one of a queued batch's inputs); an entry's `id` is positional (a hidden stub shifts it) and never an anchor. |
+| `stand_in` | `null`, or the `task_started` drawn before the stream for a turn held for a task (`holder_kind` `autonomous`): its `prompt` is `source_label`. A user's turn needs none: the cut history ends at its message. |
+| `start`, `start_digest` | The projection after the cut history (hidden stubs, `"hidden": true`, are never drawn) and the stand-in. |
+| `line_digests` | The digest after each attach line. `turn_attach` and `turn_started` are the stream's frames, not events: the digest does not move. |
+| `final`, `final_digest` | The projection after the last line. |
+| `projection_version` | As for `streams/`. |
+
+Recordings come from a capture script's layout (`feed.jsonl`,
+`status.jsonl`, `attach-1.sse`, `history-anchors.json` per scenario); the
+build scrubs each scenario with one `Scrubber` (status first, so the turn's
+ids are numbered 1), the recording thread's name as a literal. Never edit a
+fixture by hand:
+
+```bash
+python3 conformance/cli/watch/tools/build.py --import <capture dir>   # scrub a recording in
+python3 conformance/cli/watch/tools/build.py                          # rewrite every expected.json
+python3 conformance/cli/watch/tools/build.py --check                  # exit 1 on a difference
+```
+
+| Id | Turn | Anchor | Feed |
+| --- | --- | --- | --- |
+| `other-device-turn` | a message from another client (`holder_kind` `user`) | the message, in the default history | `message_added` only: an interactive turn's output is not mirrored |
+| `scheduled-task` | a TODO firing (`autonomous`) | a hidden wakeup, a stub only with `include_hidden_anchors=true` | `task_started` (no `source`, no turn id), mirrored events with `task_id` and buffer `seq` (not `turn_started`, `llm_call_started` or `done`), then `task_completed` |
 
 ## Regenerating expectations
 

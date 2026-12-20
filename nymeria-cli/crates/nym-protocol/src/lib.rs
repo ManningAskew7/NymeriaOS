@@ -13,8 +13,8 @@ mod wire;
 
 pub use client::{
     Client, ClientConfig, DEFAULT_CHAT_RESPONSE_WAIT, DEFAULT_CONNECT_TIMEOUT,
-    DEFAULT_REQUEST_DEADLINE, DEFAULT_REQUEST_IDLE, DEFAULT_STREAM_IDLE, Download, Withdrawal,
-    check_base_url, client_id, is_loopback_url,
+    DEFAULT_REQUEST_DEADLINE, DEFAULT_REQUEST_IDLE, DEFAULT_STREAM_IDLE, Download, Resolution,
+    Withdrawal, check_base_url, client_id, is_loopback_url,
 };
 pub use error::{Delivery, Error, Rejection};
 pub use stream::{EventStream, Payload, StreamItem};

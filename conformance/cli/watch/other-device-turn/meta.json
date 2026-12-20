@@ -1,0 +1,7 @@
+{
+  "description": "Another client sends a message to the thread: the feed shows only its message_added, the status a live turn held by a user, anchored on that message, which the default history shows.",
+  "id": "other-device-turn",
+  "source": "recorded on the dev stack by a second client, 2026-12-20",
+  "thread_id": "thread-1",
+  "user_id": "user-1"
+}

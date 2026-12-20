@@ -94,6 +94,16 @@ pub fn sanitize(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Server text as one clean line: [`sanitize`]d, every run of white space
+/// (line breaks and tabs included) one space, none at the ends.
+#[must_use]
+pub fn one_line(text: &str) -> String {
+    sanitize(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// [`sanitize`] for text that arrives in pieces: the pieces pushed one by one
 /// give exactly what sanitizing their concatenation gives, wherever the cuts
 /// fall. A sequence cut by a piece boundary is carried as parser state, never

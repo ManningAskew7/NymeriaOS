@@ -8,8 +8,13 @@
 //! turn protocol to a request's stream, `state` reduces events into a
 //! session and its transcript, `history` builds the same transcript from a
 //! thread's stored history, `oneshot` maps events to `--format json` lines,
-//! and `projection` is the conformance corpus contract.
+//! and `projection` is the conformance corpus contract. `watch` decides
+//! what becomes of a turn this client did not start, `anchor` finds where
+//! it begins in a loaded history, and `prompt` words the prompts a turn
+//! waits on and their answers. `script` is the pure half of the status
+//! bar's script segments.
 
+pub mod anchor;
 pub mod attach;
 pub mod command;
 pub mod composer;
@@ -19,9 +24,12 @@ pub mod hints;
 pub mod history;
 pub mod oneshot;
 pub mod projection;
+pub mod prompt;
 pub mod pyjson;
 pub mod row;
+pub mod script;
 pub mod state;
 pub mod steering;
 pub mod text;
 pub mod turn;
+pub mod watch;

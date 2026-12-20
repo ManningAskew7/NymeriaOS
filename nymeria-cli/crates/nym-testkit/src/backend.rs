@@ -317,6 +317,9 @@ impl Reply {
     /// `turn_attach` frame first, as the server does). Give it the whole
     /// turn: each request gets the part it asked for. The script's ending
     /// (`drop_after`, `hold_open`, ...) counts the payloads actually sent.
+    /// A request naming a `turn_id` other than the script's `turn_attach`
+    /// frame's gets the server's 404 `turn_not_found` (a frame without one
+    /// holds any turn).
     #[must_use]
     pub fn replay(script: EventScript) -> Self {
         Self::stream(Body::Replay(script))
@@ -572,6 +575,17 @@ impl EventScript {
         self
     }
 
+    /// The turn its `turn_attach` frame names, if it names one.
+    fn turn_id(&self) -> Option<String> {
+        self.lines.iter().find_map(|(_, payload)| {
+            let value = serde_json::from_str::<serde_json::Value>(payload).ok()?;
+            if value.get("type")? != "turn_attach" {
+                return None;
+            }
+            value.get("turn_id")?.as_str().map(str::to_owned)
+        })
+    }
+
     /// The part a rejoin from `from_seq` gets: the payloads with a greater
     /// `seq`, and those without one.
     fn after(&self, from_seq: u64) -> Self {
@@ -765,6 +779,11 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
             .and_then(|query| query_value(query, "from_seq"))
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        let turn_id = request
+            .query
+            .as_deref()
+            .and_then(|query| query_value(query, "turn_id"))
+            .map(form_decode);
         lock(&shared.requests).push(request);
         let reply = {
             let mut routes = lock(&shared.routes);
@@ -814,10 +833,19 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
             (Body::Events(script), _) => {
                 write_head(&mut stream, &reply, None).is_ok() && play(&mut stream, script, shared)
             }
-            (Body::Replay(script), _) => {
-                write_head(&mut stream, &reply, None).is_ok()
-                    && play(&mut stream, &script.after(from_seq), shared)
-            }
+            (Body::Replay(script), _) => match (script.turn_id(), &turn_id) {
+                (Some(held), Some(asked)) if held != *asked => {
+                    let body = TURN_NOT_FOUND.as_bytes();
+                    let refusal = Reply::json(404, TURN_NOT_FOUND);
+                    write_head(&mut stream, &refusal, Some(body.len()))
+                        .and_then(|()| stream.write_all(body))
+                        .is_ok()
+                }
+                _ => {
+                    write_head(&mut stream, &reply, None).is_ok()
+                        && play(&mut stream, &script.after(from_seq), shared)
+                }
+            },
             (Body::Live(live), _) => {
                 write_head(&mut stream, &reply, None).is_ok()
                     && play_live(&mut stream, live, shared)
@@ -1011,6 +1039,38 @@ fn play_live(stream: &mut TcpStream, live: &LiveStream, shared: &Shared) -> bool
 }
 
 /// The raw value of the first `name=value` pair of a query.
+/// The server's answer to a rejoin naming a turn it does not hold.
+const TURN_NOT_FOUND: &str =
+    r#"{"detail": {"code": "turn_not_found", "message": "No attachable turn for this thread."}}"#;
+
+/// A form-encoded query value as text: `+` is a space, `%XX` a byte.
+fn form_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match (bytes[index], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                index += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                index += 1;
+            }
+            (byte, _) => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query
         .split('&')

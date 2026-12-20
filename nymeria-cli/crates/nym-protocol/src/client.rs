@@ -774,6 +774,133 @@ impl Client {
         exchange(request, self.plain).await.map(drop)
     }
 
+    /// `GET /threads/{id}/history?include_internal=false&include_hidden_anchors=true`:
+    /// [`Client::history`] plus a stub (`{"role": "user", "hidden": true,
+    /// "content": "", "message_id": ...}`) for each user message the default
+    /// history hides, such as an autonomous turn's wakeup, so the message a
+    /// running turn answers can be found. A stub shifts the positional `id`
+    /// of every entry after it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::history`].
+    pub async fn history_with_anchors(&self, thread_id: &str) -> Result<History, Error> {
+        self.get_json(
+            &format!("{}/history", thread_path(thread_id)?),
+            &[
+                ("include_internal", "false"),
+                ("include_hidden_anchors", "true"),
+            ],
+        )
+        .await
+    }
+
+    /// `GET /hooks/approvals`: the tool calls held for a decision the caller
+    /// may give (an admin's include every account's). Each entry as the
+    /// server wrote it; entries that are not objects are left out.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn hook_approvals(&self) -> Result<Vec<Value>, Error> {
+        self.approvals("/hooks/approvals").await
+    }
+
+    /// `GET /llm/fallback-approvals`: the model swaps waiting for consent,
+    /// as [`Client::hook_approvals`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn fallback_approvals(&self) -> Result<Vec<Value>, Error> {
+        self.approvals("/llm/fallback-approvals").await
+    }
+
+    /// `POST /hooks/approvals/{record_id}/resolve` with `{"approved": ...}`
+    /// and `note` when given (at most 500 characters, or the server answers
+    /// 422).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an id the server could not address; otherwise
+    /// any [`Error`] but the two refusals [`Resolution`] names.
+    pub async fn resolve_hook_approval(
+        &self,
+        record_id: &str,
+        approved: bool,
+        note: Option<&str>,
+    ) -> Result<Resolution, Error> {
+        let path = format!(
+            "/hooks/approvals/{}/resolve",
+            segment("approval id", record_id)?
+        );
+        let mut body = serde_json::json!({ "approved": approved });
+        if let Some(note) = note {
+            body["note"] = Value::from(note);
+        }
+        self.resolve(&path, &body).await
+    }
+
+    /// `POST /llm/fallback-approvals/{record_id}/resolve`: swap (`approved`)
+    /// or not. `hold_seconds` is how long the fallback holds (the server's
+    /// default when `None`; at most 604,800), `hold_permanent` holds it
+    /// until reverted and wins over `hold_seconds`; both are ignored on a
+    /// decline. `note` as for [`Client::resolve_hook_approval`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::resolve_hook_approval`].
+    pub async fn resolve_fallback_approval(
+        &self,
+        record_id: &str,
+        approved: bool,
+        hold_seconds: Option<u64>,
+        hold_permanent: bool,
+        note: Option<&str>,
+    ) -> Result<Resolution, Error> {
+        let path = format!(
+            "/llm/fallback-approvals/{}/resolve",
+            segment("prompt id", record_id)?
+        );
+        let mut body = serde_json::json!({
+            "approved": approved,
+            "hold_permanent": hold_permanent,
+        });
+        if let Some(seconds) = hold_seconds {
+            body["hold_seconds"] = Value::from(seconds);
+        }
+        if let Some(note) = note {
+            body["note"] = Value::from(note);
+        }
+        self.resolve(&path, &body).await
+    }
+
+    async fn approvals(&self, path: &str) -> Result<Vec<Value>, Error> {
+        let body: Value = self.get_json(path, &[]).await?;
+        Ok(match body.get("approvals") {
+            Some(Value::Array(rows)) => {
+                rows.iter().filter(|row| row.is_object()).cloned().collect()
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    async fn resolve(&self, path: &str, body: &Value) -> Result<Resolution, Error> {
+        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
+        let request = self
+            .http
+            .post(self.url(path, &[]))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        match exchange(request, self.plain).await {
+            // The answer's body (record id, decision) adds nothing.
+            Ok(_) => Ok(Resolution::Resolved),
+            Err(Error::Rejected(rejection)) if rejection.status == 404 => Ok(Resolution::Gone),
+            Err(Error::Rejected(rejection)) if rejection.status == 409 => Ok(Resolution::Stale),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Sends a request whose success is an event stream and waits up to
     /// `wait` for its answer to begin. A refusal's body is read within the
     /// plain bounds.
@@ -825,6 +952,21 @@ pub enum Withdrawal {
     /// The server no longer queues it: a turn took it, or a stop or a
     /// failure removed it. Its own stream says which.
     NotQueued,
+}
+
+/// What answering a prompt ([`Client::resolve_hook_approval`],
+/// [`Client::resolve_fallback_approval`]) came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// The waiting turn took the answer.
+    Resolved,
+    /// 404: no such prompt for this caller: answered elsewhere, timed out,
+    /// or its turn ended (the server deletes it on each), or never theirs.
+    Gone,
+    /// 409: it was still on record but nothing waited on it any more (left
+    /// by a restart); the server dropped it and published the outcome
+    /// `stale`.
+    Stale,
 }
 
 /// A download whose answer has begun ([`Client::download`]).

@@ -340,6 +340,32 @@ impl Rejoin {
         (rejoin, step)
     }
 
+    /// Starts following a turn this client did not start, found live by the
+    /// thread's status (`watch`): its stream is opened at once from its
+    /// first payload, then the rules are a rejoin's, so a dropped stream is
+    /// joined again after the last payload shown and a turn the server no
+    /// longer holds ends with the same `turn_lost` error (D67 to D70).
+    /// `turn_id` names the turn (never empty: the stream of no turn id
+    /// follows whatever the thread runs).
+    #[must_use]
+    pub fn watch(thread_id: &str, turn_id: &str, api_url: &str) -> (Self, Step) {
+        debug_assert!(!turn_id.is_empty(), "a watched turn is named");
+        let rejoin = Self {
+            thread_id: thread_id.to_owned(),
+            turn_id: Some(turn_id.to_owned()),
+            last_seq: 0,
+            attempts: 0,
+            api_url: api_url.to_owned(),
+            cause: "following a turn this client did not start".to_owned(),
+            attached: Some(Attached::default()),
+        };
+        let step = Step::Attach {
+            turn_id: turn_id.to_owned(),
+            from_seq: 0,
+        };
+        (rejoin, step)
+    }
+
     /// What the status check of [`Step::CheckStatus`] found; `None` when it
     /// failed or could not be read.
     pub fn status(&mut self, report: Option<StatusReport<'_>>) -> Step {

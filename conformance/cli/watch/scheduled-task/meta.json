@@ -1,0 +1,7 @@
+{
+  "description": "A TODO fires on the thread: the feed shows task_started, the turn's mirrored chunks with their seq, and task_completed; the status a live turn held for a task, anchored on a hidden wakeup that only include_hidden_anchors=true lists.",
+  "id": "scheduled-task",
+  "source": "recorded on the dev stack by a second client, 2026-12-20",
+  "thread_id": "thread-1",
+  "user_id": "user-1"
+}

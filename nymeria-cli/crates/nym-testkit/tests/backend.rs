@@ -700,6 +700,46 @@ fn a_replay_sends_what_comes_after_the_requests_from_seq() {
 }
 
 #[test]
+fn a_replay_refuses_a_turn_id_other_than_its_own_as_the_server_does() {
+    let backend = MockBackend::start();
+    let turn = EventScript::new()
+        .payload(
+            Duration::ZERO,
+            r#"{"type":"turn_attach","turn_id":"turn 1/a","last_seq":1}"#,
+        )
+        .payload(Duration::ZERO, r#"{"seq":1,"type":"done"}"#);
+    backend.respond("GET", "/threads/t/turn/stream", Reply::replay(turn));
+    let mut connection = Connection::open(&backend);
+    let refused = attach(&mut connection, "?from_seq=0&turn_id=turn-2");
+    assert_eq!(refused.status, 404);
+    assert_eq!(
+        String::from_utf8(refused.body).unwrap(),
+        r#"{"detail": {"code": "turn_not_found", "message": "No attachable turn for this thread."}}"#
+    );
+    for query in [
+        "?from_seq=0&turn_id=turn+1%2Fa",
+        "?from_seq=0&turn_id=turn%201/a",
+        "?from_seq=0",
+    ] {
+        let held = attach(&mut connection, query);
+        assert_eq!(held.status, 200, "{query}");
+        assert!(
+            String::from_utf8(held.body).unwrap().contains("done"),
+            "{query}"
+        );
+    }
+    // A turn without its id in the frame holds any turn, as before.
+    let backend = MockBackend::start();
+    backend.respond(
+        "GET",
+        "/threads/t/turn/stream",
+        Reply::replay(buffered_turn()),
+    );
+    let mut connection = Connection::open(&backend);
+    assert_eq!(attach(&mut connection, "?turn_id=anything").status, 200);
+}
+
+#[test]
 fn a_replays_ending_counts_the_payloads_it_sends() {
     let backend = MockBackend::start();
     backend.respond(

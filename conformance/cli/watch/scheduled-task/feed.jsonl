@@ -1,0 +1,34 @@
+{"data":{"type": "task_started", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "1999-12-31T23:59:58.652580+00:00", "prompt": "Work on TODO fad484f3: Without using any tools, write a short four line poem about tide tables", "todo_id": "fad484f3"}}
+{"delay_ms":864,"data":{"type": "tool_call_delta", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "1999-12-31T23:59:59.520565+00:00", "seq": 3}}
+{"delay_ms":442,"data":{"type": "context_usage", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "1999-12-31T23:59:59.856912+00:00", "total_tokens": 48321, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "seq": 4}}
+{"delay_ms":137,"data":{"type": "tool_call", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:00.003598+00:00", "id": "00000000-0000-0000-0000-000000000003", "name": "nym_todo", "args": {"todo_id": "fad484f3", "status": "done"}, "started_at": "2000-01-01T00:00:00.000000+00:00", "timeout_seconds": 300, "seq": 5}}
+{"delay_ms":48,"data":{"type": "tool_result", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:00.145099+00:00", "id": "00000000-0000-0000-0000-000000000003", "name": "nym_todo", "result": "[Completed]: TODO fad484f3 - Without using any tools, write a short four line poem about tide tables", "started_at": "2000-01-01T00:00:00.000000+00:00", "duration_ms": 143, "seq": 6}}
+{"delay_ms":1880,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.014491+00:00", "content": "T", "seq": 8}}
+{"delay_ms":4,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.015712+00:00", "content": "ide", "seq": 9}}
+{"delay_ms":9,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.016546+00:00", "content": " Tables\n\nSmall printed num", "seq": 10}}
+{"delay_ms":5,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.017740+00:00", "content": "bers prom", "seq": 11}}
+{"delay_ms":4,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.018777+00:00", "content": "ise the sea's return", "seq": 12}}
+{"delay_ms":4,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.020181+00:00", "content": ",", "seq": 13}}
+{"delay_ms":4,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.021266+00:00", "content": "\nHigh", "seq": 14}}
+{"delay_ms":9,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.022239+00:00", "content": " and low in", "seq": 15}}
+{"delay_ms":6,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.026883+00:00", "content": " colum", "seq": 16}}
+{"delay_ms":4,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.031704+00:00", "content": "ns,", "seq": 17}}
+{"delay_ms":4,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.033448+00:00", "content": " neat and sp", "seq": 18}}
+{"delay_ms":3,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.036102+00:00", "content": "are.\nThe", "seq": 19}}
+{"delay_ms":3,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.043978+00:00", "content": " moon's old", "seq": 20}}
+{"delay_ms":6,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.046626+00:00", "content": " hab", "seq": 21}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.049802+00:00", "content": "its", "seq": 22}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.053336+00:00", "content": ",", "seq": 23}}
+{"delay_ms":3,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.055892+00:00", "content": " written", "seq": 24}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.058315+00:00", "content": " down", "seq": 25}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.061594+00:00", "content": " to", "seq": 26}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.064496+00:00", "content": " learn,\nSo", "seq": 27}}
+{"delay_ms":1,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.071449+00:00", "content": " bo", "seq": 28}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.076424+00:00", "content": "ats can le", "seq": 29}}
+{"delay_ms":8,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.078942+00:00", "content": "ave when water", "seq": 30}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.081373+00:00", "content": "'s", "seq": 31}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.083978+00:00", "content": " deep to", "seq": 32}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.086318+00:00", "content": " sp", "seq": 33}}
+{"delay_ms":2,"data":{"type": "response", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.088362+00:00", "content": "are.", "seq": 34}}
+{"delay_ms":4,"data":{"type": "context_usage", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.090819+00:00", "total_tokens": 48438, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "seq": 35}}
+{"delay_ms":42,"data":{"type": "task_completed", "thread_id": "thread-1", "task_id": "fad484f3", "timestamp": "2000-01-01T00:00:02.166729+00:00", "notify": false, "content": "Tide Tables\n\nSmall printed numbers promise the sea's return,\nHigh and low in columns, neat and spare.\nThe moon's old habits, written down to learn,\nSo boats can leave when water's deep to spare.", "todo_id": "fad484f3"}}

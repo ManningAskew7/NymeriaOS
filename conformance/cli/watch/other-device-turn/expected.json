@@ -1,0 +1,184 @@
+{
+  "final": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {
+      "compact_trigger_tokens": 300000,
+      "compaction_count": 0,
+      "context_limit": 1000000,
+      "context_management": "auto_compact",
+      "cost_unavailable": true,
+      "cost_usd_cumulative": 0.0,
+      "cost_usd_last": null,
+      "cumulative_tokens": 95333,
+      "input_tokens": 47640,
+      "last_compaction": null,
+      "model": "claude-sonnet-5-5",
+      "output_tokens": 143,
+      "thread_id": "thread-1",
+      "tokens_per_second": 95.0,
+      "total_tokens": 47640,
+      "turn_llm_seconds": 1.505,
+      "turn_recorded": true,
+      "usage_percentage": 4.8
+    },
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "claude-sonnet-5-5",
+    "session_usage": {
+      "input": 47640,
+      "output": 143,
+      "per_model": {
+        "claude-sonnet-5-5": [
+          47640,
+          143
+        ]
+      },
+      "turns": 1
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "This is a test thread named scrubbed-1. Do not use any tools. Reply with exactly: ready"
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "ready",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      },
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Do not use any tools. Write the numbers 1 to 40, one per line, then a two sentence note about why counting is calming."
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n\nCounting gives your mind one simple, predictable thing to hold, which crowds out racing thoughts. The steady rhythm also slows your breathing and attention, much like a gentle meditation.",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "complete",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "complete",
+      "tool_call_count": null
+    }
+  },
+  "final_digest": "8d44047d4af1f66c",
+  "line_digests": [
+    "5378a700d11015f6",
+    "5378a700d11015f6",
+    "5378a700d11015f6",
+    "6ebe79d0cf67f430",
+    "a812cccb7d80d2cd",
+    "39f3fbf8d6d3ce8c",
+    "1b10d17e93387db3",
+    "8caf5f379a073a2a",
+    "7243eb704a0148ec",
+    "1a75516ca3b0a0c2",
+    "3dd726150014a4ee",
+    "484392e6ccac62c4",
+    "e3f1174f689e41ac",
+    "864c5644b5f56209",
+    "59073f80140ee118",
+    "2ca07b94bdc85915",
+    "4267b9a896a27550",
+    "0c07ebea5bc240a6",
+    "1077c32bad6a243e",
+    "403494e74e1171fc",
+    "c8af7e25d6ef3b44",
+    "a9d357723f39e5a0",
+    "3c32108cc042fa1c",
+    "da1fbc141203abce",
+    "f6e158b98dd257e2",
+    "4c5b361646a79967",
+    "998e8ac7e3d51982",
+    "5ec823e542beac35",
+    "03d64d2eb75d3f73",
+    "5018c43aa9f87c2d",
+    "8d44047d4af1f66c"
+  ],
+  "projection_version": 1,
+  "stand_in": null,
+  "start": {
+    "artifacts": [],
+    "context_attached": null,
+    "context_stats": {},
+    "diagnostics": [],
+    "errors": [],
+    "last_compaction": null,
+    "model": "",
+    "session_usage": {
+      "input": 0,
+      "output": 0,
+      "per_model": {},
+      "turns": 0
+    },
+    "thread_id": "thread-1",
+    "transcript": [
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "This is a test thread named scrubbed-1. Do not use any tools. Reply with exactly: ready"
+      },
+      {
+        "activity": null,
+        "dispatch": null,
+        "kind": "assistant",
+        "status": "complete",
+        "steps": [
+          {
+            "kind": "response",
+            "text": "ready",
+            "update": false
+          }
+        ],
+        "tool_reload": null
+      },
+      {
+        "attachments": 0,
+        "context_summary": "",
+        "kind": "user",
+        "text": "Do not use any tools. Write the numbers 1 to 40, one per line, then a two sentence note about why counting is calming."
+      }
+    ],
+    "turn": {
+      "compacting": null,
+      "outcome": "",
+      "queue": null,
+      "queued": false,
+      "queued_request_ids": [],
+      "status": "idle",
+      "tool_call_count": null
+    }
+  },
+  "start_digest": "5378a700d11015f6",
+  "trim_at": "00000000-0000-0000-0000-000000000002"
+}

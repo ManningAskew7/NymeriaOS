@@ -1,0 +1,15 @@
+{
+  "processing": true,
+  "revision": "00000000-0000-0000-0000-000000000001",
+  "thread_id": "thread-1",
+  "turn": {
+    "holder_kind": "user",
+    "last_seq": 2,
+    "source_label": null,
+    "state": "live",
+    "truncated": false,
+    "turn_id": "00000000000000000000000000000001",
+    "user_message_id": "00000000-0000-0000-0000-000000000002",
+    "user_message_internal": false
+  }
+}

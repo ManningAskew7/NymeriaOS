@@ -1,0 +1,31 @@
+{"data":{"type": "turn_attach", "thread_id": "thread-1", "turn_id": "00000000000000000000000000000001", "state": "live", "last_seq": 2, "truncated": false, "user_message_id": "00000000-0000-0000-0000-000000000002", "holder_kind": "user", "source_label": null, "user_message_internal": false}}
+{"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"data":{"type": "llm_call_started", "model": "claude-sonnet-5-5", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"data":{"type": "response", "content": "1\n2\n3\n4", "thread_id": "thread-1", "seq": 3}}
+{"data":{"type": "response", "content": "\n5\n6\n7\n8", "thread_id": "thread-1", "seq": 4}}
+{"data":{"type": "response", "content": "\n9\n10\n11\n12", "thread_id": "thread-1", "seq": 5}}
+{"data":{"type": "response", "content": "\n13\n14\n15\n16", "thread_id": "thread-1", "seq": 6}}
+{"data":{"type": "response", "content": "\n17\n18\n19\n20", "thread_id": "thread-1", "seq": 7}}
+{"data":{"type": "response", "content": "\n21\n22\n23\n24", "thread_id": "thread-1", "seq": 8}}
+{"data":{"type": "response", "content": "\n25\n26\n27\n28", "thread_id": "thread-1", "seq": 9}}
+{"data":{"type": "response", "content": "\n29\n30\n31\n32", "thread_id": "thread-1", "seq": 10}}
+{"data":{"type": "response", "content": "\n33\n34\n35\n36", "thread_id": "thread-1", "seq": 11}}
+{"data":{"type": "response", "content": "\n37\n38\n39\n40", "thread_id": "thread-1", "seq": 12}}
+{"data":{"type": "response", "content": "\n\nCounting gives your", "thread_id": "thread-1", "seq": 13}}
+{"data":{"type": "response", "content": " mind one", "thread_id": "thread-1", "seq": 14}}
+{"data":{"type": "response", "content": " sim", "thread_id": "thread-1", "seq": 15}}
+{"data":{"type": "response", "content": "ple, pred", "thread_id": "thread-1", "seq": 16}}
+{"data":{"type": "response", "content": "ictable th", "thread_id": "thread-1", "seq": 17}}
+{"data":{"type": "response", "content": "ing to h", "thread_id": "thread-1", "seq": 18}}
+{"data":{"type": "response", "content": "old,", "thread_id": "thread-1", "seq": 19}}
+{"data":{"type": "response", "content": " which", "thread_id": "thread-1", "seq": 20}}
+{"data":{"type": "response", "content": " crowds out rac", "thread_id": "thread-1", "seq": 21}}
+{"data":{"type": "response", "content": "ing thoughts. The ste", "thread_id": "thread-1", "seq": 22}}
+{"data":{"type": "response", "content": "ady rhythm also", "thread_id": "thread-1", "seq": 23}}
+{"data":{"type": "response", "content": " slows your breathing and", "thread_id": "thread-1", "seq": 24}}
+{"data":{"type": "response", "content": " att", "thread_id": "thread-1", "seq": 25}}
+{"data":{"type": "response", "content": "ention, much", "thread_id": "thread-1", "seq": 26}}
+{"data":{"type": "response", "content": " like a g", "thread_id": "thread-1", "seq": 27}}
+{"data":{"type": "response", "content": "entle meditation.", "thread_id": "thread-1", "seq": 28}}
+{"data":{"total_tokens": 47640, "context_limit": 1000000, "usage_percentage": 4.8, "compact_trigger_tokens": 300000, "context_management": "auto_compact", "model": "claude-sonnet-5-5", "type": "context_usage", "thread_id": "thread-1", "seq": 29}}
+{"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-sonnet-5-5", "total_tokens": 47640, "input_tokens": 47640, "output_tokens": 143, "turn_recorded": true, "turn_llm_seconds": 1.505, "tokens_per_second": 95.0, "cumulative_tokens": 95333, "context_limit": 1000000, "usage_percentage": 4.8, "compaction_count": 0, "compact_trigger_tokens": 300000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": true}, "model": "claude-sonnet-5-5", "thread_id": "thread-1", "seq": 30}}

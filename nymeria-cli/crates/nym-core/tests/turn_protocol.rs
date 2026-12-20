@@ -635,3 +635,64 @@ fn payloads_are_read_only_while_a_rejoin_stream_is_open() {
     assert_eq!(rejoin.attach_ended(AttachEnd::Failed), check(0));
     assert!(feed(&mut rejoin, &[response(7)]).is_empty(), "closed again");
 }
+
+// Following a turn this client did not start (plan-m5 W3, W9).
+
+fn watching() -> (Rejoin, Step) {
+    Rejoin::watch("thread-1", "t1", "http://host:8000")
+}
+
+#[test]
+fn a_watched_turn_is_read_at_once_from_its_first_payload() {
+    let (mut rejoin, first) = watching();
+    assert_eq!(
+        first,
+        attach(0),
+        "no status check first: the watcher just read it"
+    );
+    let shown = feed(
+        &mut rejoin,
+        &[
+            json!({"type": "turn_attach", "turn_id": "t1", "state": "live", "last_seq": 3}),
+            json!({"type": "turn_started", "turn_id": "t1", "seq": 1}),
+            response(2),
+            json!({"type": "done", "status": "complete", "seq": 3}),
+        ],
+    );
+    assert_eq!(shown, [2, 3], "the stream's own frames are not events");
+    assert_eq!(rejoin.attach_ended(AttachEnd::Clean), Step::Finished);
+}
+
+#[test]
+fn a_watched_turn_dropped_mid_stream_is_joined_again_after_the_last_payload_shown() {
+    let (mut rejoin, _) = watching();
+    assert_eq!(feed(&mut rejoin, &[response(2), response(3)]), [2, 3]);
+    assert_eq!(rejoin.attach_ended(AttachEnd::Failed), check(0));
+    assert_eq!(rejoin.status(live()), attach(3));
+    assert_eq!(
+        feed(&mut rejoin, &[response(2), response(3), response(4)]),
+        [4],
+        "nothing shown twice"
+    );
+}
+
+#[test]
+fn a_watched_turn_the_server_no_longer_holds_ends_with_the_rejoin_line() {
+    for end in [AttachEnd::Gone, AttachEnd::Clean] {
+        let (mut rejoin, _) = watching();
+        let (content, details) = lost(rejoin.attach_ended(end));
+        assert_eq!(content, TURN_LOST_MESSAGE, "{end:?}");
+        assert_eq!(
+            details,
+            json!({"api_url": "http://host:8000",
+                "cause": "following a turn this client did not start"})
+        );
+    }
+    // A stream that never opened is tried again, as a rejoin's is.
+    let (mut rejoin, _) = watching();
+    assert_eq!(rejoin.attach_ended(AttachEnd::Failed), check(0));
+    assert_eq!(
+        lost(rejoin.status(report(false, None))).0,
+        TURN_LOST_MESSAGE
+    );
+}
