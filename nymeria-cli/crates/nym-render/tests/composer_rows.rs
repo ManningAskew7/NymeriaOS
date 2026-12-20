@@ -65,7 +65,7 @@ fn the_glyph_color_follows_the_prompt_state_and_stays_bold() {
     for (prompt, slot) in [
         (PromptState::Idle, "prompt"),
         (PromptState::Busy, "busy"),
-        (PromptState::Error, "error"),
+        (PromptState::Error, "perror"),
     ] {
         let rows = draw("hi", 2, 20, prompt).rows();
         assert_eq!(
@@ -74,6 +74,111 @@ fn the_glyph_color_follows_the_prompt_state_and_stays_bold() {
             "{prompt:?}"
         );
     }
+}
+
+#[test]
+fn a_text_step_shows_the_pen_and_names_its_field_on_the_top_rule() {
+    let field = PromptState::Form {
+        field: Some("API key"),
+        busy: false,
+    };
+    let rows = draw("hi", 2, 24, field).rows();
+    assert_eq!(
+        annotate(&rows[..2]),
+        "|[border:──] [accent,b:API key] [border:─────────────]\n|[accent,b:✎ ]hi\n"
+    );
+    let unnamed = PromptState::Form {
+        field: Some(" \n "),
+        busy: false,
+    };
+    assert_eq!(
+        draw("", 0, 24, unnamed).rows()[0].text(),
+        format!("── Input {}", "─".repeat(15)),
+        "a field with no label is the Input"
+    );
+    let busy = PromptState::Form {
+        field: Some("Code"),
+        busy: true,
+    };
+    assert_eq!(
+        annotate(&draw("hi", 2, 24, busy).rows()[..2]),
+        format!(
+            "|[border:──] [busy,b:Code] [border:{}]\n|[busy,b:✎ ]hi\n",
+            "─".repeat(16)
+        ),
+        "a submit in flight takes the busy color"
+    );
+}
+
+#[test]
+fn a_list_step_shows_the_dot_and_leaves_the_rule_plain() {
+    let list = PromptState::Form {
+        field: None,
+        busy: false,
+    };
+    let rows = draw("son", 3, 20, list).rows();
+    assert_eq!(
+        annotate(&rows[..2]),
+        format!("|{}\n|[accent,b:◉ ]son\n", rule(20))
+    );
+    assert_eq!(
+        draw("son", 3, 20, list).caret(),
+        (1, 5),
+        "the glyph is two columns"
+    );
+}
+
+#[test]
+fn form_glyphs_fall_back_to_ascii_and_the_label_is_cleaned() {
+    let theme = theme();
+    let draw = |field: Option<&str>| {
+        composer_rows(
+            &lay("x", 1, 30, 6, 0),
+            PromptState::Form { field, busy: false },
+            None,
+            &ctx(30, &theme, ASCII),
+        )
+        .rows()
+    };
+    let rows = draw(Some("to\u{1b}[2Jk\u{202e}en\tname"));
+    assert_eq!(rows[0].text(), format!("-- token name {}", "-".repeat(16)));
+    assert_eq!(rows[1].text(), "> x");
+    assert_eq!(draw(None)[1].text(), "> x");
+}
+
+#[test]
+fn a_secret_field_is_drawn_masked_and_a_search_still_wins_the_rule() {
+    let theme = theme();
+    let secret = "sk-live-0123456789abcdef";
+    let field = PromptState::Form {
+        field: Some("Token"),
+        busy: false,
+    };
+    let laid_out = layout(&LayoutRequest {
+        mask: true,
+        ..LayoutRequest::new(secret, secret.len(), composer_text_width(40))
+    });
+    let rows = composer_rows(&laid_out, field, None, &ctx(40, &theme, UNICODE)).rows();
+    let shown: String = rows.iter().map(Row::text).collect();
+    assert!(!shown.contains("0123"), "{shown}");
+    assert!(shown.contains("cdef"), "the last four show: {shown}");
+    assert!(
+        rows[0].text().contains(" Token "),
+        "the label is not masked"
+    );
+
+    let rows = composer_rows(
+        &laid_out,
+        field,
+        Some(SearchStatus {
+            query: "q",
+            failing: false,
+        }),
+        &ctx(40, &theme, UNICODE),
+    )
+    .rows();
+    assert!(rows[0].text().contains("(reverse-i-search)`q'"));
+    assert!(!rows[0].text().contains("Token"));
 }
 
 #[test]
@@ -274,12 +379,34 @@ fn piece() -> impl Strategy<Value = &'static str> {
     ])
 }
 
-fn prompt() -> impl Strategy<Value = PromptState> {
+fn prompt() -> impl Strategy<Value = PromptState<'static>> {
     prop::sample::select(vec![
         PromptState::Idle,
         PromptState::Busy,
         PromptState::Error,
+        PromptState::Form {
+            field: Some("API key"),
+            busy: false,
+        },
+        PromptState::Form {
+            field: Some("\u{1b}[2J\u{202e}"),
+            busy: true,
+        },
+        PromptState::Form {
+            field: None,
+            busy: false,
+        },
     ])
+}
+
+/// The glyph the first text row opens with.
+fn glyph_for(prompt: PromptState<'_>, unicode: bool) -> &'static str {
+    match (unicode, prompt) {
+        (false, _) => "> ",
+        (true, PromptState::Form { field: Some(_), .. }) => "✎ ",
+        (true, PromptState::Form { field: None, .. }) => "◉ ",
+        (true, _) => "› ",
+    }
 }
 
 proptest! {
@@ -339,7 +466,8 @@ proptest! {
         prop_assert!((1..=laid_out.rows.len()).contains(&row), "caret row {}", row);
         prop_assert!(column < width, "caret column {} at width {}", column, width);
 
-        let (rule, glyph) = if unicode { ("─", "› ") } else { ("-", "> ") };
+        let rule = if unicode { "─" } else { "-" };
+        let glyph = glyph_for(prompt, unicode);
         for border in [&rows[0], &rows[rows.len() - 1]] {
             let shown = border.text();
             prop_assert!(shown.starts_with(rule) && shown.ends_with(rule), "{:?}", shown);

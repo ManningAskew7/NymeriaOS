@@ -3,7 +3,10 @@
 //! gives way first (its last rows under an "N rows above" row), then the
 //! rows below from the bottom, then composer text rows down to the caret's;
 //! never more rows than the capacity, none wider than the width, the caret
-//! always on a returned row.
+//! always on a returned row. A panel under the composer (plan m3, lane R
+//! item 5) is rendered at `panel_room` rows: it gets what the composer and
+//! the under bar leave, gives way before them by its own order (the
+//! selected row last), and the tail gives way before it.
 //!
 //! Failures are not persisted: a real regression becomes a named test.
 
@@ -13,8 +16,9 @@ use nym_core::composer::{LayoutRequest, layout};
 use nym_core::row::{Row, Span, Style};
 use nym_render::composer::{ComposerRows, PromptState, composer_rows, composer_text_width};
 use nym_render::footer::{
-    FooterCtx, FooterParts, LiveRegion, composer_max_rows, footer_rows, live_region,
+    FooterCtx, FooterParts, LiveRegion, composer_max_rows, footer_rows, live_region, panel_room,
 };
+use nym_render::slash_panel::{MarkerKind, SlashPanelView, SlashRow, slash_panel_rows};
 use nym_render::{RenderCaps, Theme};
 use proptest::prelude::*;
 use transcript_support::{UNICODE, annotate, texts, theme};
@@ -314,6 +318,116 @@ fn rows_wider_than_the_width_are_cut_and_trailing_space_is_kept() {
     );
 }
 
+/// A slash panel of `count` rows (`/c00`, `/c01`, ...) with `selected`.
+fn slash_view(count: usize, selected: usize) -> SlashPanelView {
+    SlashPanelView {
+        rows: (0..count)
+            .map(|index| SlashRow {
+                command: format!("/c{index:02}"),
+                hint: String::new(),
+                marker: "shows".to_owned(),
+                kind: MarkerKind::Shows,
+                description: format!("row {index}"),
+                alias_of: None,
+            })
+            .collect(),
+        selected,
+    }
+}
+
+/// The region with `under` rows (`u0`, ...) under the composer and then
+/// the panel, rendered at the room [`panel_room`] leaves it.
+fn region_with_panel(
+    case: &Case,
+    under: usize,
+    view: &SlashPanelView,
+    capacity: usize,
+    width: usize,
+) -> (LiveRegion, usize) {
+    let theme = theme();
+    let ctx = FooterCtx {
+        width,
+        theme: &theme,
+        caps: UNICODE,
+    };
+    let composer = composer(case.lines, case.caret, width, &theme);
+    let room = panel_room(capacity, composer.text_rows(), under);
+    let mut below = labelled("u", under);
+    below.extend(slash_panel_rows(view, room, &ctx));
+    let region = live_region(
+        FooterParts {
+            tail: labelled("t", case.tail),
+            status: Row::plain("status"),
+            composer,
+            below,
+        },
+        capacity,
+        &ctx,
+    );
+    (region, room)
+}
+
+/// Whether a row is drawn on the selection color.
+fn highlighted(row: &Row) -> bool {
+    row.spans
+        .iter()
+        .any(|span| span.style.bg != nym_core::row::Color::Default)
+}
+
+#[test]
+fn a_panel_gets_the_room_the_composer_leaves_and_the_tail_goes_first() {
+    let case = Case {
+        tail: 3,
+        lines: 2,
+        caret: 1,
+        below: 0,
+    };
+    let view = slash_view(15, 7);
+    // Blank, status, two rules, two text rows and the under bar take
+    // seven rows; five are left for the panel and none for the tail.
+    let (got, room) = region_with_panel(&case, 1, &view, 12, 40);
+    assert_eq!(room, 5);
+    assert_eq!(
+        texts(&got.rows),
+        [
+            String::new(),
+            "status".into(),
+            rule(40),
+            "› l0".into(),
+            "  l1".into(),
+            rule(40),
+            "u0".into(),
+            "/c04              shows  row 4".into(),
+            "/c05              shows  row 5".into(),
+            "/c06              shows  row 6".into(),
+            "/c07              shows  row 7".into(),
+            "+11 more, keep typing to filter".into(),
+        ]
+    );
+    assert!(highlighted(&got.rows[10]), "the selected row");
+    assert_eq!(got.caret, Some((4, 4)));
+
+    // Three rows less: the panel narrows to its selected row and count,
+    // then to the selected row alone; the composer keeps every row.
+    let (got, _) = region_with_panel(&case, 1, &view, 9, 40);
+    assert_eq!(
+        texts(&got.rows[6..]),
+        [
+            "u0",
+            "/c07              shows  row 7",
+            "+14 more, keep typing to filter"
+        ]
+    );
+    let (got, _) = region_with_panel(&case, 1, &view, 8, 40);
+    assert_eq!(
+        texts(&got.rows[6..]),
+        ["u0", "/c07              shows  row 7"]
+    );
+    let (got, room) = region_with_panel(&case, 1, &view, 7, 40);
+    assert_eq!(room, 0);
+    assert_eq!(texts(&got.rows[3..]), ["› l0", "  l1", &rule(40), "u0"]);
+}
+
 /// The group each row of a region built by [`region`] at width 60 belongs
 /// to, in the order they must appear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -416,6 +530,56 @@ proptest! {
         }
     }
 
+    /// With a panel rendered at `panel_room`: never more rows than the
+    /// capacity; the tail goes before any panel row, the panel before the
+    /// under bar, and the under bar before any composer text row; the
+    /// selected row is the panel's last to go; the caret stays on its row.
+    #[test]
+    fn a_panel_gives_way_before_the_composer_and_keeps_its_selected_row(
+        tail in 0usize..20,
+        lines in 1usize..=6,
+        caret_pick in 0usize..6,
+        under in 0usize..3,
+        rows in 0usize..25,
+        selected in 0usize..30,
+        capacity in 0usize..45,
+    ) {
+        let case = Case { tail, lines, caret: caret_pick % lines, below: 0 };
+        let view = slash_view(rows, selected);
+        let (got, room) = region_with_panel(&case, under, &view, capacity, 60);
+        prop_assert!(got.rows.len() <= capacity);
+        let shown = |prefix: &[char]| got.rows.iter().filter(|row| row.text().starts_with(prefix)).count();
+        let panel_shown = shown(&['/', '+', 'N']);
+        let full = {
+            let theme = theme();
+            slash_panel_rows(&view, usize::MAX, &FooterCtx { width: 60, theme: &theme, caps: UNICODE }).len()
+        };
+        prop_assert_eq!(panel_shown, full.min(room));
+        let tail_shown = got.rows.iter().filter(|row| {
+            let shown = row.text();
+            shown.starts_with('t') || shown.starts_with("  ... ")
+        }).count();
+        if panel_shown < full {
+            prop_assert_eq!(tail_shown, 0, "the tail went before a panel row");
+        }
+        if shown(&['u']) < under {
+            prop_assert_eq!(panel_shown, 0, "the under bar went before a panel row");
+        }
+        if shown_text(&got.rows) < lines {
+            prop_assert_eq!(shown(&['u']) + panel_shown, 0, "rows below went before composer rows");
+        }
+        if panel_shown > 0 && rows > 0 {
+            prop_assert_eq!(got.rows.iter().filter(|row| highlighted(row)).count(), 1, "the selected row");
+        }
+        match got.caret {
+            None => prop_assert_eq!(capacity, 0),
+            Some((row, _)) => {
+                let shown = got.rows[row].text();
+                prop_assert_eq!(shown.trim_start_matches(['›', ' ']), format!("l{}", case.caret));
+            }
+        }
+    }
+
     /// At any width and capacity no row is wider than the width and the
     /// caret is left of the edge.
     #[test]
@@ -447,4 +611,16 @@ proptest! {
             prop_assert!(row < got.rows.len() && column < width);
         }
     }
+}
+
+/// Composer text rows in a region built by [`region_with_panel`] at width
+/// 60: they start with the glyph or the indent and hold `l<n>`.
+fn shown_text(rows: &[Row]) -> usize {
+    rows.iter()
+        .filter(|row| {
+            let shown = row.text();
+            shown.trim_start_matches(['›', ' ']).starts_with('l')
+                && (shown.starts_with("› ") || shown.starts_with("  "))
+        })
+        .count()
 }

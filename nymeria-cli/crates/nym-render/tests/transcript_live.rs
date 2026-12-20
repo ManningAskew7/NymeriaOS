@@ -233,6 +233,7 @@ fn a_resumed_stopped_turn_lacks_only_the_partial_reply_and_the_stop() {
                     Entry::Notice(_) => "notice",
                     Entry::TurnSummary(_) => "summary",
                     Entry::User(_) => "user",
+                    Entry::Command(_) => "command",
                 })
                 .collect();
             assert_eq!(kinds, ["reply", "notice", "summary"], "{what}");

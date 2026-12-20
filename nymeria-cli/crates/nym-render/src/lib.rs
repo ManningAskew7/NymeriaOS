@@ -3,24 +3,35 @@
 //! Everything here is pure: rows are a function of the source, the width,
 //! the [`Theme`], the [`RenderCaps`] and (for code) a [`Highlighter`].
 
+mod command_output;
 pub mod composer;
 pub mod footer;
+pub mod form_panel;
 pub mod highlight;
 pub mod markdown;
 pub mod overview;
 mod plain;
+pub mod slash_panel;
 pub mod status;
 pub mod theme;
 pub mod transcript;
 pub mod welcome;
 
 pub use composer::{ComposerRows, PromptState, composer_rows, composer_text_width};
-pub use footer::{FooterCtx, FooterParts, LiveRegion, composer_max_rows, footer_rows, live_region};
+pub use footer::{
+    FooterCtx, FooterParts, LiveRegion, composer_max_rows, footer_rows, live_region, panel_room,
+};
+pub use form_panel::{
+    FormBody, FormFilter, FormList, FormOptionView, FormText, FormView, form_panel_rows,
+};
 #[cfg(feature = "syntect")]
 pub use highlight::SyntectHighlighter;
 pub use highlight::{Highlighter, LineHighlighter, PlainCode};
 pub use markdown::{MarkdownStream, RenderCtx};
 pub use overview::OverviewSections;
+pub use slash_panel::{
+    Ghost, MarkerKind, SlashPanelView, SlashRow, marker_word, slash_panel_rows, usage_hint_ghost,
+};
 pub use status::{
     BarCtx, LayoutChange, StatusBarLayout, StatusInput, cli_config_command, cli_config_save_failed,
     status_bar, turn_summary,

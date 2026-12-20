@@ -12,7 +12,9 @@ use nym_core::history::session_from_history;
 use nym_core::oneshot::{OneShotJson, OneShotPlain, line};
 use nym_core::projection::{digest, project};
 use nym_core::pyjson;
-use nym_core::state::{Entry, Session, Step as Block, TranscriptChange};
+use nym_core::state::{
+    CommandExchange, CommandLevel, Entry, Session, Step as Block, TranscriptChange,
+};
 use nym_core::text::{is_unsafe_char, sanitize};
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
 use proptest::collection::{btree_map, vec};
@@ -237,6 +239,9 @@ fn payload() -> impl Strategy<Value = String> {
 enum Step {
     Payload(String),
     StartTurn(String),
+    /// A slash command run in the session: the echoed line, the output and
+    /// a note.
+    Command(String, String, String),
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -244,9 +249,19 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         prop_oneof![
             12 => payload().prop_map(Step::Payload),
             1 => text().prop_map(Step::StartTurn),
+            1 => (text(), text(), text()).prop_map(|(line, output, note)| Step::Command(line, output, note)),
         ],
         0..40,
     )
+}
+
+fn exchange(line: &str, output: &str, note: &str) -> CommandExchange {
+    CommandExchange {
+        line: line.to_owned(),
+        output: output.to_owned(),
+        level: CommandLevel::Error,
+        notes: vec![note.to_owned()],
+    }
 }
 
 /// Every string in the projected transcript, with the key it sits under
@@ -344,6 +359,10 @@ fn display_strings(session: &Session) -> Vec<String> {
             Entry::TurnSummary(summary) => {
                 out.push(summary.model.clone());
                 json(Value::Object(summary.context_stats.clone()), &mut out);
+            }
+            Entry::Command(exchange) => {
+                out.extend([exchange.line.clone(), exchange.output.clone()]);
+                out.extend(exchange.notes.iter().cloned());
             }
         }
     }
@@ -471,6 +490,9 @@ proptest! {
                         session.apply(&parsed, clock);
                     }
                 }
+                Step::Command(line, output, note) => {
+                    session.command(exchange(&line, &output, &note));
+                }
             }
             check_projection(&session)?;
         }
@@ -503,9 +525,44 @@ proptest! {
                     Some(parsed) => session.apply(&parsed, clock),
                     None => continue,
                 },
+                Step::Command(line, output, note) => session.command(exchange(&line, &output, &note)),
             };
             check_change(&before, settled, change, &session)?;
         }
+    }
+
+    /// The Python client keeps no command exchange in its state: whatever
+    /// commands run between the events, the projection after every event is
+    /// the one the same events give without them.
+    #[test]
+    fn command_exchanges_never_change_the_projection(steps in steps()) {
+        let run = |with_commands: bool| {
+            let mut session = Session::new(Some("t1".to_owned()));
+            let mut protocol = TurnStream::new("t1");
+            let mut projections = Vec::new();
+            for step in &steps {
+                match step {
+                    Step::StartTurn(message) => {
+                        protocol = TurnStream::new("t1");
+                        session.start_turn(message, Vec::new(), Duration::ZERO);
+                    }
+                    Step::Payload(payload) => {
+                        if let Some(parsed) = protocol.accept(payload) {
+                            session.apply(&parsed, Duration::ZERO);
+                        }
+                    }
+                    Step::Command(line, output, note) => {
+                        if with_commands {
+                            session.command(exchange(line, output, note));
+                        }
+                        continue;
+                    }
+                }
+                projections.push(project(&session));
+            }
+            projections
+        };
+        prop_assert_eq!(run(true), run(false));
     }
 
     #[test]
@@ -566,6 +623,9 @@ proptest! {
                     if let Some(parsed) = parse(&payload, Some("t1")) {
                         session.apply(&parsed, Duration::ZERO);
                     }
+                }
+                Step::Command(line, output, note) => {
+                    session.command(exchange(&line, &output, &note));
                 }
             }
         }

@@ -1,0 +1,243 @@
+//! The command exchange entry (m3 plan, lane R item 4; expected behaviors
+//! 7, 13 and 27): final when added, never changed, held behind a reply that
+//! is still open (D66) so that what is printed live is what a replay draws,
+//! cleaned on its way in, kept by a rewind when it was never printed, and
+//! left out of the corpus projection (the property test in `properties.rs`
+//! covers the projection over arbitrary streams).
+
+use std::time::Duration;
+
+use nym_core::event::parse;
+use nym_core::projection::project;
+use nym_core::state::{
+    CommandExchange, CommandLevel, Entry, Session, Step, TranscriptChange, TurnStatus,
+};
+use serde_json::{Value, json};
+
+fn feed(session: &mut Session, payload: Value) -> TranscriptChange {
+    let parsed = parse(&payload.to_string(), Some("thread-1")).expect("a payload");
+    session.apply(&parsed, Duration::ZERO)
+}
+
+fn exchange(line: &str, output: &str) -> CommandExchange {
+    CommandExchange {
+        line: line.to_owned(),
+        output: output.to_owned(),
+        level: CommandLevel::Info,
+        notes: Vec::new(),
+    }
+}
+
+fn kinds(session: &Session) -> Vec<&'static str> {
+    session
+        .transcript
+        .iter()
+        .map(|entry| match entry {
+            Entry::User(_) => "user",
+            Entry::Assistant(_) => "reply",
+            Entry::Notice(_) => "notice",
+            Entry::TurnSummary(_) => "summary",
+            Entry::Command(_) => "command",
+        })
+        .collect()
+}
+
+fn reply_text(session: &Session, index: usize) -> String {
+    match &session.transcript[index] {
+        Entry::Assistant(message) => message.response_text(),
+        other => panic!("not a reply: {other:?}"),
+    }
+}
+
+/// A finished turn: user message, reply, summary.
+fn finished_turn() -> Session {
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Hello."}),
+    );
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(kinds(&session), ["user", "reply", "summary"]);
+    session
+}
+
+#[test]
+fn a_command_with_no_reply_open_is_final_at_once() {
+    let mut session = finished_turn();
+    let change = session.command(exchange("/model show", "Model: x"));
+    assert_eq!(
+        change,
+        TranscriptChange {
+            first: Some(3),
+            removed: 0,
+            appended: 1,
+        }
+    );
+    assert_eq!(kinds(&session), ["user", "reply", "summary", "command"]);
+    assert_eq!(session.settled_len(), 4, "final the moment it is added");
+
+    let mut fresh = Session::new(None);
+    fresh.command(exchange("/help", "cards"));
+    assert_eq!(fresh.settled_len(), 1, "before any turn too");
+}
+
+#[test]
+fn a_command_run_during_a_turn_waits_behind_the_open_reply_which_keeps_its_output() {
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(&mut session, json!({"type": "response", "content": "Hel"}));
+    session.command(exchange("/model show", "Model: x"));
+    assert_eq!(kinds(&session), ["user", "reply", "command"]);
+    assert_eq!(
+        session.settled_len(),
+        0,
+        "held behind the reply that is still open"
+    );
+
+    // Output after the command goes on into the reply above it: no new
+    // reply opens, so a replay draws the reply whole and then the command,
+    // as the live view printed them.
+    let change = feed(&mut session, json!({"type": "response", "content": "lo."}));
+    assert_eq!(change.first, Some(1), "the reply changed, not the command");
+    assert_eq!(kinds(&session), ["user", "reply", "command"]);
+    assert_eq!(reply_text(&session, 1), "Hello.");
+    assert_eq!(session.turn.status, TurnStatus::Streaming);
+
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "command", "summary"],
+        "the summary line follows what the turn printed"
+    );
+    assert_eq!(session.settled_len(), 4);
+    assert_eq!(
+        session.transcript[2],
+        Entry::Command(exchange("/model show", "Model: x")),
+        "never changed"
+    );
+}
+
+#[test]
+fn command_text_is_cleaned_on_its_way_in() {
+    let mut session = Session::new(None);
+    session.command(CommandExchange {
+        line: "/x \u{1b}[2Jarg\u{202e}".to_owned(),
+        output: "**Done.** ok\r\n\u{1b}]0;title\u{7}line".to_owned(),
+        level: CommandLevel::Success,
+        notes: vec!["Model \u{9b}31m- dismissed".to_owned()],
+    });
+    assert_eq!(
+        session.transcript[0],
+        Entry::Command(CommandExchange {
+            line: "/x arg".to_owned(),
+            output: "**Done.** ok\nline".to_owned(),
+            level: CommandLevel::Success,
+            notes: vec!["Model - dismissed".to_owned()],
+        })
+    );
+}
+
+#[test]
+fn a_rewind_keeps_a_command_the_refused_turn_held_back() {
+    let mut session = finished_turn();
+    session.start_turn("again", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "partial"}),
+    );
+    session.command(exchange("/think high", "**Done.** Effort high."));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "summary", "user", "reply", "command"]
+    );
+
+    let change = feed(
+        &mut session,
+        json!({"type": "turn_rewound", "content": "Refused.", "autonomous": false}),
+    );
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "summary", "command", "notice"],
+        "the refused exchange goes, the command it held stays"
+    );
+    assert_eq!(
+        change,
+        TranscriptChange {
+            first: Some(3),
+            removed: 3,
+            appended: 2,
+        }
+    );
+    assert_eq!(
+        session.transcript[3],
+        Entry::Command(exchange("/think high", "**Done.** Effort high."))
+    );
+    assert_eq!(session.settled_len(), 5, "nothing is left open");
+}
+
+#[test]
+fn a_rewind_drops_a_command_that_was_already_printed_rather_than_print_it_twice() {
+    let mut session = finished_turn();
+    session.command(exchange("/model show", "Model: x"));
+    assert_eq!(session.settled_len(), 4, "printed");
+    feed(
+        &mut session,
+        json!({"type": "turn_rewound", "content": "Refused.", "autonomous": false}),
+    );
+    assert_eq!(
+        kinds(&session),
+        ["notice"],
+        "the cut took it with the exchange it followed"
+    );
+}
+
+#[test]
+fn a_command_changes_nothing_the_projection_shows() {
+    let mut with = finished_turn();
+    let without = finished_turn();
+    with.command(exchange("/model show", "Model: x"));
+    assert_eq!(project(&with), project(&without));
+}
+
+#[test]
+fn the_level_is_read_from_the_wire_case_folded() {
+    for (wire, level) in [
+        ("success", CommandLevel::Success),
+        ("SUCCESS", CommandLevel::Success),
+        ("Warning", CommandLevel::Warning),
+        ("error", CommandLevel::Error),
+        ("info", CommandLevel::Info),
+        ("warn", CommandLevel::Info),
+        ("", CommandLevel::Info),
+    ] {
+        assert_eq!(CommandLevel::from_wire(wire), level, "{wire:?}");
+    }
+}
+
+#[test]
+fn a_reply_step_is_never_split_by_a_command() {
+    // The model a renderer relies on: the reply's steps are those of the
+    // stream, whatever commands ran meanwhile.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(&mut session, json!({"type": "thinking", "content": "plan"}));
+    session.command(exchange("/a", "one"));
+    feed(
+        &mut session,
+        json!({"type": "thinking", "content": " more"}),
+    );
+    session.command(exchange("/b", "two"));
+    feed(&mut session, json!({"type": "response", "content": "done"}));
+    let Entry::Assistant(reply) = &session.transcript[1] else {
+        panic!("a reply");
+    };
+    assert_eq!(
+        reply.steps,
+        [
+            Step::Thinking("plan more".to_owned()),
+            Step::Text("done".to_owned())
+        ]
+    );
+    assert_eq!(kinds(&session), ["user", "reply", "command", "command"]);
+}

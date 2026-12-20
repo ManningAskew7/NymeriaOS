@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use nym_core::event::JsonMap;
 use nym_core::state::{
-    AssistantMessage, Attachment, Compaction, Dispatch, Entry, MessageStatus, Notice, NoticeKind,
-    Outcome, Phase, Step, ToolReload, ToolStatus, ToolStep, TurnSummary, UserMessage,
+    AssistantMessage, Attachment, CommandExchange, CommandLevel, Compaction, Dispatch, Entry,
+    MessageStatus, Notice, NoticeKind, Outcome, Phase, Step, ToolReload, ToolStatus, ToolStep,
+    TurnSummary, UserMessage,
 };
 use nym_render::status::{
     Activity, ActivityPhase, Connection, Cwd, NoticeLevel, StatusNotice, UsageFigures,
@@ -316,6 +317,57 @@ fn summary_entries() -> Vec<Entry> {
     ]
 }
 
+fn command(line: &str, output: &str, level: CommandLevel, notes: &[&str]) -> Entry {
+    Entry::Command(CommandExchange {
+        line: line.to_owned(),
+        output: output.to_owned(),
+        level,
+        notes: notes.iter().map(|note| (*note).to_owned()).collect(),
+    })
+}
+
+/// Command exchanges (D89, D90): after a turn's summary line, one after
+/// another, in each voice the output takes.
+fn command_entries() -> Vec<Entry> {
+    vec![
+        summary(
+            Some(1_000),
+            Outcome::Complete,
+            json!({"tokens_per_second": 42.0}),
+        ),
+        command(
+            "/model",
+            "Provider:  anthropic\nModel:     claude-opus-5\nEffort:    high",
+            CommandLevel::Info,
+            &[],
+        ),
+        command(
+            "/think high",
+            "**Done.** Reasoning set to high for this thread.",
+            CommandLevel::Success,
+            &[],
+        ),
+        command(
+            "/thread delete nope",
+            "**Error:** No thread named `nope`. Try `/thread list`.",
+            CommandLevel::Error,
+            &[],
+        ),
+        command(
+            "/tools",
+            "### Tools\n\n| Name | State |\n| --- | --- |\n| bash | on |\n| web_search | off |\n\n```\n/tools enable <name>\n```",
+            CommandLevel::Info,
+            &[],
+        ),
+        command(
+            "/provider",
+            "",
+            CommandLevel::Info,
+            &["Form closed, nothing sent."],
+        ),
+    ]
+}
+
 #[test]
 fn entry_kinds_render_as_reviewed() {
     let plain = TranscriptOptions::default();
@@ -325,7 +377,7 @@ fn entry_kinds_render_as_reviewed() {
     };
     // The streaming turn's reply is not settled: its running and pending
     // calls show live, with the running one's elapsed time.
-    let cases: [(&str, Vec<Entry>, usize, &TranscriptOptions); 7] = [
+    let cases: [(&str, Vec<Entry>, usize, &TranscriptOptions); 8] = [
         ("user_echo", user_entries(), usize::MAX, &plain),
         ("reply", reply_entries(), usize::MAX, &plain),
         ("streaming", streaming_entries(), 1, &plain),
@@ -338,6 +390,7 @@ fn entry_kinds_render_as_reviewed() {
         ),
         ("notices", notice_entries(), usize::MAX, &plain),
         ("turn_summaries", summary_entries(), usize::MAX, &plain),
+        ("command_exchanges", command_entries(), usize::MAX, &plain),
     ];
     for (name, entries, settled, options) in &cases {
         for caps in [UNICODE, ASCII] {

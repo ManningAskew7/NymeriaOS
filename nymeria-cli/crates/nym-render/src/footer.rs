@@ -9,10 +9,16 @@
 //!
 //! When the region does not fit, parts give way in a fixed order (PLAN 4.3):
 //! the tail first (its last rows under an "N rows above" row), then the rows
-//! under the composer (from the bottom), then composer text rows down to the
-//! one holding the caret. A terminal shorter than the rest then loses the
-//! blank row, the bottom rule, the top rule and the status bar, in that
-//! order; the caret's row goes last.
+//! under the composer (from the bottom, so a panel there goes before the
+//! under bar), then composer text rows down to the one holding the caret. A
+//! terminal shorter than the rest then loses the blank row, the bottom rule,
+//! the top rule and the status bar, in that order; the caret's row goes
+//! last.
+//!
+//! A panel (the slash panel or a form) is the last part of the rows under
+//! the composer. Render it at [`panel_room`] rows, so it gives way by its
+//! own order (the selected row survives longest) instead of being cut from
+//! the bottom.
 
 use nym_core::row::{Row, Span, Style};
 use nym_core::text;
@@ -38,7 +44,8 @@ pub struct FooterParts {
     pub status: Row,
     pub composer: ComposerRows,
     /// Rows under the composer, top to bottom: the under bar, a hint, the
-    /// queued line. They give way from the bottom.
+    /// queued line, then a panel rendered at [`panel_room`] rows. They give
+    /// way from the bottom.
     pub below: Vec<Row>,
 }
 
@@ -60,6 +67,21 @@ const FIXED_ROWS: usize = 4;
 #[must_use]
 pub const fn footer_rows(composer_rows: usize, below_rows: usize) -> usize {
     FIXED_ROWS + composer_rows + below_rows
+}
+
+/// The rows a panel under the composer may take in a live region of
+/// `capacity` rows: what is left after the blank row, the status bar, the
+/// composer (`composer_rows` text rows, [`ComposerRows::text_rows`]) and the
+/// `under_rows` rows above the panel. The tail gets none of it back: a panel
+/// shows before any provisional transcript row does.
+///
+/// ```ignore
+/// let room = panel_room(capacity, composer.text_rows(), below.len());
+/// below.extend(slash_panel_rows(&view, room, &ctx));
+/// ```
+#[must_use]
+pub const fn panel_room(capacity: usize, composer_rows: usize, under_rows: usize) -> usize {
+    capacity.saturating_sub(footer_rows(composer_rows, under_rows))
 }
 
 /// The most text rows the composer can show in a live region of `capacity`

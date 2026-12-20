@@ -21,11 +21,14 @@
 //! until the `done` that brings the summary's figures); a user echo and a notice
 //! draw nothing that can change, so they are final at once. Commit order is
 //! entry order: the first entry or block that can still change holds the
-//! frontier, and it and everything after it are provisional. The entry
+//! frontier, and it and everything after it are provisional. A command
+//! exchange is final when added; one added while a reply is still open
+//! sits after it and is held with it, like a notice (D66). The entry
 //! kinds render through one function each ([`user_echo`],
-//! [`assistant::render`], [`notice_rows`], [`summary_rows`]); spacing
-//! between them is one rule set, [`Sink::block`], applied in the same order
-//! whether the rows are final or not.
+//! [`assistant::render`], [`notice_rows`], [`summary_rows`],
+//! [`exchange_rows`]); spacing between them is one rule set,
+//! [`Sink::block`], applied in the same order whether the rows are final
+//! or not.
 //!
 //! The renderer cleans the text it draws again (a no-op on the clean text
 //! `nym-core`'s reducer and history loader hold), so no control or
@@ -38,10 +41,11 @@ mod tool_row;
 use std::time::Duration;
 
 use nym_core::row::{Attrs, Row, Span, Style};
-use nym_core::state::{Entry, Notice, NoticeKind, TurnSummary, UserMessage};
+use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind, TurnSummary, UserMessage};
 use nym_core::text;
 use serde_json::Value;
 
+use crate::command_output::{Output, output_rows};
 use crate::markdown::RenderCtx;
 use crate::plain::{collapse, expand_tabs, fit_row, indented_block, truncate, wrap};
 use crate::status::{BarCtx, SegmentRef, turn_summary};
@@ -225,13 +229,35 @@ impl TranscriptView {
                 }
                 Entry::TurnSummary(summary) => {
                     let rows = summary_rows(summary, ctx);
-                    sink.block(
-                        Kind::Summary,
-                        Lead::None,
-                        false,
+                    // Under a summary line, not a blank row.
+                    let after = if rows.len() > 1 {
+                        Spacing::Ended
+                    } else {
+                        Spacing::Resting
+                    };
+                    sink.block(Kind::Summary, Lead::None, false, rows, Vec::new(), after);
+                }
+                Entry::Command(exchange) => {
+                    let Output {
                         rows,
-                        Vec::new(),
-                        Spacing::Resting,
+                        settled,
+                        wants_highlighter,
+                    } = exchange_rows(exchange, ctx);
+                    sink.wants_highlighter |= wants_highlighter;
+                    // Drawn whole each pass until handed out, so its rows are
+                    // all final or all provisional, never split.
+                    let (final_rows, live_rows) = if settled {
+                        (rows, Vec::new())
+                    } else {
+                        (Vec::new(), rows)
+                    };
+                    sink.block(
+                        Kind::Command,
+                        Lead::Apart,
+                        false,
+                        final_rows,
+                        live_rows,
+                        Spacing::After(Kind::Command),
                     );
                 }
             }
@@ -264,6 +290,7 @@ enum EntryKind {
     Assistant,
     Notice,
     TurnSummary,
+    Command,
 }
 
 impl EntryKind {
@@ -273,6 +300,7 @@ impl EntryKind {
             Entry::Assistant(_) => Self::Assistant,
             Entry::Notice(_) => Self::Notice,
             Entry::TurnSummary(_) => Self::TurnSummary,
+            Entry::Command(_) => Self::Command,
         }
     }
 }
@@ -290,15 +318,18 @@ enum Kind {
     Update,
     Error,
     Reload,
+    Command,
 }
 
 /// What was printed last, for the blank row before the next block. The
 /// Python client's `_last_rendered_block`, with `Resting` for its `None`
-/// (after a user echo or a turn summary).
+/// (after a user echo or a turn summary that showed no line, both of which
+/// end in a blank row) and `Ended` after a summary line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Spacing {
     #[default]
     Resting,
+    Ended,
     After(Kind),
 }
 
@@ -307,6 +338,9 @@ enum Spacing {
 enum Lead {
     /// A user echo or a notice: after anything but a resting point.
     Entry,
+    /// A command exchange: after anything but a blank row, so its echo
+    /// never sits right under a summary line.
+    Apart,
     /// A block of a reply: the reply's first block after anything but a
     /// resting point, a later one when its kind differs from the block
     /// before.
@@ -374,7 +408,9 @@ impl Sink {
     fn wants_blank(&self, kind: Kind, lead: Lead) -> bool {
         match (self.spacing, lead) {
             (Spacing::Resting, _) | (_, Lead::None) => false,
-            (Spacing::After(_), Lead::Entry) => true,
+            (Spacing::Ended, Lead::Apart) => true,
+            (Spacing::Ended, _) => false,
+            (Spacing::After(_), Lead::Entry | Lead::Apart) => true,
             (Spacing::After(previous), Lead::Block { first_of_entry }) => {
                 first_of_entry || previous != kind
             }
@@ -398,37 +434,13 @@ impl Sink {
 fn user_echo(message: &UserMessage, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
     let width = ctx.render.width.max(1);
     let theme = ctx.render.theme;
-    let (rule, prompt) = if ctx.render.caps.unicode {
-        ('─', "› ")
-    } else {
-        ('-', "> ")
-    };
+    let rule = if ctx.render.caps.unicode { '─' } else { '-' };
     let border = Row::from_spans(vec![Span::styled(
         rule.to_string().repeat(width),
         Style::fg(theme.input_border),
     )]);
-    let text_style = Style::fg(theme.user_text);
-    let body = width.saturating_sub(2).max(1);
-    let source = text::sanitize(&message.text);
-    let mut lines: Vec<&str> = source.lines().collect();
-    if lines.is_empty() {
-        lines.push("");
-    }
     let mut rows = vec![border.clone()];
-    for line in lines {
-        let mut wrapped = wrap(&expand_tabs(line), body);
-        if wrapped.is_empty() {
-            wrapped.push(String::new());
-        }
-        for piece in wrapped {
-            let lead = if rows.len() == 1 {
-                Span::styled(prompt, Style::fg(theme.prompt))
-            } else {
-                Span::plain("  ")
-            };
-            rows.push(fit_row([lead, Span::styled(piece, text_style)], width));
-        }
-    }
+    rows.extend(prompted_rows(&message.text, ctx));
     if !message.attachments.is_empty() {
         let count = message.attachments.len();
         let label = if count == 1 {
@@ -447,6 +459,73 @@ fn user_echo(message: &UserMessage, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
     rows.push(border);
     rows.push(Row::blank());
     rows
+}
+
+/// `› ` and `text` wrapped with its whitespace kept, continuation rows
+/// indented by two: the body of a user echo and the echo of a command.
+fn prompted_rows(text: &str, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
+    let width = ctx.render.width.max(1);
+    let theme = ctx.render.theme;
+    let prompt = if ctx.render.caps.unicode {
+        "› "
+    } else {
+        "> "
+    };
+    let text_style = Style::fg(theme.user_text);
+    let body = width.saturating_sub(2).max(1);
+    let source = text::sanitize(text);
+    let mut lines: Vec<&str> = source.lines().collect();
+    if lines.is_empty() {
+        lines.push("");
+    }
+    let mut rows = Vec::new();
+    for line in lines {
+        let mut wrapped = wrap(&expand_tabs(line), body);
+        if wrapped.is_empty() {
+            wrapped.push(String::new());
+        }
+        for piece in wrapped {
+            let lead = if rows.is_empty() {
+                Span::styled(prompt, Style::fg(theme.prompt))
+            } else {
+                Span::plain("  ")
+            };
+            rows.push(fit_row([lead, Span::styled(piece, text_style)], width));
+        }
+    }
+    rows
+}
+
+/// A command exchange (D89): the line echoed as the composer showed it,
+/// without the rules that bound a turn; the output in the command voice;
+/// the client's notes, dim and in the gutter. The blank row after it is
+/// the next entry's (or, under the last one, the live region's), so a turn
+/// summary that follows it is not two blank rows away. An exchange with
+/// nothing to show draws nothing.
+fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
+    let render = RenderCtx {
+        width: ctx.render.width.max(1),
+        ..ctx.render
+    };
+    let mut rows = Vec::new();
+    if !exchange.line.trim().is_empty() {
+        rows.extend(prompted_rows(&exchange.line, ctx));
+    }
+    let output = output_rows(&exchange.output, exchange.level, &render);
+    rows.extend(output.rows);
+    let dim = Style::default().attr(Attrs::DIM);
+    for note in &exchange.notes {
+        let note = collapse(note);
+        if !note.is_empty() {
+            for piece in wrap(&note, render.width.saturating_sub(2).max(1)) {
+                rows.push(fit_row(
+                    [Span::plain("  "), Span::styled(piece, dim)],
+                    render.width,
+                ));
+            }
+        }
+    }
+    Output { rows, ..output }
 }
 
 /// A notice. An autonomous turn's start, a pickup mid-turn and a stop are

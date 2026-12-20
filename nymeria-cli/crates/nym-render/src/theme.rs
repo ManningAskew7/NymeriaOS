@@ -13,9 +13,12 @@ use nym_core::row::Color;
 /// slots as the Python client does: `diagnostic` for tool details, notices
 /// and the turn summary line, `thinking` for reasoning, `artifact` for
 /// artifact labels and turn markers, `separator` between status segments.
-/// Slots the Python client accepts but nothing here draws yet
-/// (`prompt_error`, `success`, `warning`, `status_bg`, `input_bg`,
-/// `code_block_border`) arrive with their first use.
+/// The slash and form panels use the status slots as the Python client's
+/// `slash-panel` and `form-panel` styles do (`repl_runtime.py`
+/// `_repl_prompt_style_dict`), plus two of their own for the tags that say
+/// a command opens a form or needs arguments. Slots the Python client
+/// accepts but draws nothing with (`status_bg`, `input_bg`,
+/// `code_block_border`) are left out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     /// Headings (h1 to h3 add bold) and table header cells.
@@ -30,9 +33,11 @@ pub struct Theme {
     pub thinking: Color,
     /// Links and the URL shown after a link.
     pub artifact: Color,
-    /// Status bar text.
+    /// Status bar text, panel rows.
     pub status_fg: Color,
-    /// Status bar activity label, reasoning label and plain notices.
+    /// Status bar activity label, reasoning label and plain notices; panel
+    /// command names, the form title, the active tab and a form step's
+    /// prompt.
     pub status_accent: Color,
     /// The status bar spinner.
     pub spinner: Color,
@@ -40,6 +45,8 @@ pub struct Theme {
     pub prompt: Color,
     /// Status bar warnings and context use from 80 percent.
     pub prompt_busy: Color,
+    /// The prompt glyph after a refused submit.
+    pub prompt_error: Color,
     /// The text of the user echo.
     pub user_text: Color,
     /// The line naming where a dispatched turn ran.
@@ -49,9 +56,18 @@ pub struct Theme {
     /// The tool row marker.
     pub tool_icon: Color,
     /// Errors: the error step, a failed tool, status bar errors, context use
-    /// from 95 percent.
+    /// from 95 percent, a command's error glyph and line.
     pub error: Color,
-    /// The rules around the user echo.
+    /// A command's success glyph.
+    pub success: Color,
+    /// A command's warning glyph and line.
+    pub warning: Color,
+    /// The tag of a slash panel row whose command opens a form.
+    pub tag_form: Color,
+    /// The tag of a slash panel row whose command needs arguments typed.
+    pub tag_args: Color,
+    /// The rules around the user echo and the composer; the background of
+    /// a panel's selected row and active tab.
     pub input_border: Color,
 }
 
@@ -69,11 +85,16 @@ impl Default for Theme {
             spinner: hex(0xD8_C8_FF),
             prompt: hex(0xBB_DD_FB),
             prompt_busy: hex(0xF7_C8_E0),
+            prompt_error: hex(0xFC_A5_A5),
             user_text: hex(0xE8_EA_ED),
             assistant_header: hex(0xBB_DD_FB),
             tool: hex(0xD8_C8_FF),
             tool_icon: hex(0xFF_FF_FF),
             error: hex(0xFC_A5_A5),
+            success: hex(0xA9_DC_B4),
+            warning: hex(0xF5_D0_8C),
+            tag_form: hex(0xC4_B5_FD),
+            tag_args: hex(0xFD_BA_74),
             input_border: hex(0x3A_42_51),
         }
     }

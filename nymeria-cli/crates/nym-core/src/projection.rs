@@ -110,10 +110,12 @@ fn python_working_set(session: &Session) -> &[Entry] {
     session.segment()
 }
 
-/// Filter: the turn summary is data the Python client prints at the end of
-/// a turn without keeping it in its state, so the projection cannot hold it.
+/// Filter: the turn summary and a command exchange are things the Python
+/// client prints (the summary line at the end of a turn, a command's output
+/// above the prompt) without keeping them in its state, so the projection
+/// cannot hold them.
 fn python_models(entry: &Entry) -> bool {
-    !matches!(entry, Entry::TurnSummary(_))
+    !matches!(entry, Entry::TurnSummary(_) | Entry::Command(_))
 }
 
 fn entry_value(entry: &Entry, refs: &mut Vec<String>) -> Value {
@@ -126,7 +128,7 @@ fn entry_value(entry: &Entry, refs: &mut Vec<String>) -> Value {
         }),
         Entry::Assistant(message) => assistant_value(message, refs),
         Entry::Notice(notice) => notice_value(notice),
-        Entry::TurnSummary(_) => Value::Null,
+        Entry::TurnSummary(_) | Entry::Command(_) => Value::Null,
     }
 }
 

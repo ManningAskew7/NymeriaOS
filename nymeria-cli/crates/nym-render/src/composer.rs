@@ -13,13 +13,21 @@
 //! The rules carry what the Python client has no room for: a reverse search
 //! names itself on the top rule, and text that scrolls says how many rows
 //! are out of view on the rule at that side.
+//!
+//! While a form step takes what is typed, the glyph says so (`✎` for a text
+//! field, `◉` for a list, as the Python client's prompt does) and a text
+//! field's label sits on the top rule, where the Python client puts it
+//! before the glyph (deviation D91): the glyph stays two columns wide, so
+//! the text is laid out at one width whatever the form. A secret field's
+//! text arrives masked from the layout (`LayoutRequest::mask`); nothing
+//! here can show it.
 
 use nym_core::composer::{Layout, SearchStatus};
 use nym_core::row::{Attrs, Row, Span, Style};
 use nym_core::text;
 
 use crate::footer::{FooterCtx, clip};
-use crate::plain::truncate;
+use crate::plain::{collapse, truncate};
 
 /// Columns the prompt glyph takes, and so the indent of every later row.
 const PROMPT_WIDTH: usize = 2;
@@ -27,15 +35,20 @@ const PROMPT_WIDTH: usize = 2;
 /// The composer's text rows at most (the Python client's `max_height`).
 pub const MAX_COMPOSER_ROWS: usize = 6;
 
-/// What the prompt glyph's color says.
+/// What the prompt glyph says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PromptState {
+pub enum PromptState<'a> {
     #[default]
     Idle,
     /// A turn is running.
     Busy,
     /// The last submit was refused (an unreadable `@file`).
     Error,
+    /// A form step takes what is typed. `field` is the label of its text
+    /// field (`Some("")` draws `Input`); `None` on a list or action step,
+    /// where typing filters the list. `busy` while a turn or the step's
+    /// submit runs.
+    Form { field: Option<&'a str>, busy: bool },
 }
 
 /// The composer as rows: the top rule, the text rows, the bottom rule.
@@ -94,19 +107,23 @@ pub const fn composer_text_width(width: usize) -> usize {
 #[must_use]
 pub fn composer_rows(
     layout: &Layout,
-    prompt: PromptState,
+    prompt: PromptState<'_>,
     search: Option<SearchStatus<'_>>,
     ctx: &FooterCtx<'_>,
 ) -> ComposerRows {
     let width = ctx.width.max(1);
     let theme = ctx.theme;
-    let glyph = if ctx.caps.unicode { "› " } else { "> " };
-    // The Python client's `prompt_error` slot has the same default as
-    // `error`; this theme has no separate slot for it.
+    let glyph = match (ctx.caps.unicode, prompt) {
+        (false, _) => "> ",
+        (true, PromptState::Form { field: Some(_), .. }) => "✎ ",
+        (true, PromptState::Form { field: None, .. }) => "◉ ",
+        (true, _) => "› ",
+    };
     let color = match prompt {
         PromptState::Idle => theme.prompt,
-        PromptState::Busy => theme.prompt_busy,
-        PromptState::Error => theme.error,
+        PromptState::Busy | PromptState::Form { busy: true, .. } => theme.prompt_busy,
+        PromptState::Error => theme.prompt_error,
+        PromptState::Form { busy: false, .. } => theme.status_accent,
     };
     let glyph_style = Style::fg(color).attr(Attrs::BOLD);
 
@@ -143,20 +160,37 @@ pub fn composer_rows(
         (count > 0)
             .then(|| Span::styled(format!("{arrow} {count} more"), Style::fg(theme.separator)))
     };
-    let label = search.map(|search| {
-        let query = text::sanitize(search.query);
-        if search.failing {
-            Span::styled(
-                format!("(failed reverse-i-search)`{query}'"),
-                Style::fg(theme.prompt_busy),
-            )
-        } else {
-            Span::styled(
-                format!("(reverse-i-search)`{query}'"),
-                Style::fg(theme.status_accent),
-            )
+    let field = match prompt {
+        PromptState::Form {
+            field: Some(label), ..
+        } => {
+            let label = collapse(label);
+            let label = if label.is_empty() {
+                "Input".to_owned()
+            } else {
+                label
+            };
+            Some(Span::styled(label, glyph_style))
         }
-    });
+        _ => None,
+    };
+    // A search in progress is what the keys act on, so it wins the place.
+    let label = search
+        .map(|search| {
+            let query = text::sanitize(search.query);
+            if search.failing {
+                Span::styled(
+                    format!("(failed reverse-i-search)`{query}'"),
+                    Style::fg(theme.prompt_busy),
+                )
+            } else {
+                Span::styled(
+                    format!("(reverse-i-search)`{query}'"),
+                    Style::fg(theme.status_accent),
+                )
+            }
+        })
+        .or(field);
 
     ComposerRows {
         top: rule(ctx, label, mark(up, above)),

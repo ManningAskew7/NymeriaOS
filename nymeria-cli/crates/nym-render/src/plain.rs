@@ -8,8 +8,9 @@
 //! terminal columns instead of characters.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
-use nym_core::row::{Row, Span, Style};
+use nym_core::row::{Attrs, Color, Row, Span, Style};
 use nym_core::text;
 
 pub(crate) const ELLIPSIS: &str = "...";
@@ -26,6 +27,17 @@ pub(crate) fn collapse(raw: &str) -> String {
         out.push_str(word);
     }
     out
+}
+
+/// One-row text that keeps its spacing: unsafe characters removed and each
+/// line break or tab turned into one space, nothing trimmed. For text whose
+/// leading space is part of the look, as an argument hint drawn right after
+/// the command (` <model-id>`).
+pub(crate) fn one_line(raw: &str) -> String {
+    text::sanitize(raw)
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect()
 }
 
 /// The longest prefix of `s` that fits in `width` columns.
@@ -54,68 +66,76 @@ pub(crate) fn truncate(s: &str, width: usize) -> String {
 /// of the current row and continues on the next. Whitespace alone wraps to
 /// no rows.
 pub(crate) fn wrap(line: &str, width: usize) -> Vec<String> {
+    wrap_ranges(line, width)
+        .into_iter()
+        .map(|range| line[range].to_owned())
+        .collect()
+}
+
+/// [`wrap`] as byte ranges of `line`: every row is a slice of it, so text
+/// laid out in styled spans can be cut along the same rows.
+pub(crate) fn wrap_ranges(line: &str, width: usize) -> Vec<Range<usize>> {
     let width = width.max(1);
-    let mut chunks: Vec<Cow<'_, str>> = Vec::new();
+    let mut chunks: Vec<Range<usize>> = Vec::new();
     let mut start = 0;
     let mut previous: Option<bool> = None;
     for (at, c) in line.char_indices() {
         let space = c.is_whitespace();
         if previous.is_some_and(|was| was != space) {
-            chunks.push(Cow::Borrowed(&line[start..at]));
+            chunks.push(start..at);
             start = at;
         }
         previous = Some(space);
     }
     if start < line.len() {
-        chunks.push(Cow::Borrowed(&line[start..]));
+        chunks.push(start..line.len());
     }
-    let blank = |chunk: &str| chunk.chars().all(char::is_whitespace);
+    let blank = |range: &Range<usize>| line[range.clone()].chars().all(char::is_whitespace);
 
-    let mut rows: Vec<String> = Vec::new();
+    let mut rows = Vec::new();
     let mut next = 0;
     while next < chunks.len() {
         if !rows.is_empty() && blank(&chunks[next]) {
             next += 1;
             continue;
         }
-        let mut row = String::new();
+        let row_start = chunks[next].start;
+        let mut end = row_start;
         let mut used = 0;
         let mut ends_blank = false;
         while next < chunks.len() {
-            let cells = text::width(&chunks[next]);
+            let cells = text::width(&line[chunks[next].clone()]);
             if used + cells > width {
                 break;
             }
-            row.push_str(&chunks[next]);
+            end = chunks[next].end;
             used += cells;
             ends_blank = blank(&chunks[next]);
             next += 1;
         }
-        if next < chunks.len() && text::width(&chunks[next]) > width {
-            let chunk = std::mem::take(&mut chunks[next]);
-            let (mut head, _) = text::prefix_fitting(&chunk, width - used);
-            if head.is_empty() && row.is_empty() {
+        if next < chunks.len() && text::width(&line[chunks[next].clone()]) > width {
+            let chunk = chunks[next].clone();
+            let (mut head, _) = text::prefix_fitting(&line[chunk.clone()], width - used);
+            if head.is_empty() && end == row_start {
                 // A wide character in a one-column row: it goes alone (the
                 // row is clipped later) rather than looping forever.
-                head = text::graphemes(&chunk).next().unwrap_or("");
+                head = text::graphemes(&line[chunk.clone()]).next().unwrap_or("");
             }
             if !head.is_empty() {
-                ends_blank = blank(head);
+                ends_blank = head.chars().all(char::is_whitespace);
             }
-            row.push_str(head);
-            let rest = &chunk[head.len()..];
-            if rest.is_empty() {
+            end = chunk.start + head.len();
+            if end == chunk.end {
                 next += 1;
             } else {
-                chunks[next] = Cow::Owned(rest.to_owned());
+                chunks[next] = end..chunk.end;
             }
         }
         if ends_blank {
-            let kept = row.trim_end().len();
-            row.truncate(kept);
+            end = row_start + line[row_start..end].trim_end().len();
         }
-        if !row.is_empty() {
-            rows.push(row);
+        if end > row_start {
+            rows.push(row_start..end);
         }
     }
     rows
@@ -146,6 +166,20 @@ pub(crate) fn expand_tabs(line: &str) -> Cow<'_, str> {
 /// whitespace and empty spans removed: the last step of every row this
 /// crate builds by hand.
 pub(crate) fn fit_row(spans: impl IntoIterator<Item = Span>, width: usize) -> Row {
+    let mut out = fit_spans(spans, width);
+    while let Some(last) = out.last_mut() {
+        let kept = last.text.trim_end().len();
+        if kept > 0 {
+            last.text.truncate(kept);
+            break;
+        }
+        out.pop();
+    }
+    Row::from_spans(out)
+}
+
+/// `spans` clipped to `width` columns, empty spans removed.
+fn fit_spans(spans: impl IntoIterator<Item = Span>, width: usize) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
     let mut room = width;
     for span in spans {
@@ -162,15 +196,35 @@ pub(crate) fn fit_row(spans: impl IntoIterator<Item = Span>, width: usize) -> Ro
             break;
         }
     }
-    while let Some(last) = out.last_mut() {
+    out
+}
+
+/// A row of the live region from `spans`: clipped to `width` columns, with
+/// trailing whitespace removed unless it shows (a background, reverse
+/// video or a line under or through it). A panel's selected row keeps its
+/// highlight to its last character and no further: no row is padded out
+/// to the width (D07).
+pub(crate) fn live_row(spans: impl IntoIterator<Item = Span>, width: usize) -> Row {
+    let mut row = fit_spans(spans, width);
+    while let Some(last) = row.last_mut() {
+        if shows_blank(last.style) {
+            break;
+        }
         let kept = last.text.trim_end().len();
         if kept > 0 {
             last.text.truncate(kept);
             break;
         }
-        out.pop();
+        row.pop();
     }
-    Row::from_spans(out)
+    Row::from_spans(row)
+}
+
+fn shows_blank(style: Style) -> bool {
+    style.bg != Color::Default
+        || style.attrs.contains(Attrs::REVERSE)
+        || style.attrs.contains(Attrs::UNDERLINE)
+        || style.attrs.contains(Attrs::STRIKE)
 }
 
 /// `text` as indented rows in `style`: each source line folded and wrapped

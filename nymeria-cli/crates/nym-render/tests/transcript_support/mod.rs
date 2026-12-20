@@ -30,23 +30,29 @@ pub fn theme() -> Theme {
         spinner: slot(108),
         prompt: slot(109),
         prompt_busy: slot(110),
+        prompt_error: slot(117),
         user_text: slot(111),
         assistant_header: slot(112),
         tool: slot(113),
         tool_icon: slot(114),
         error: slot(115),
+        success: slot(118),
+        warning: slot(119),
+        tag_form: slot(120),
+        tag_args: slot(121),
         input_border: slot(116),
     }
 }
 
-const SLOTS: [&str; 17] = [
+const SLOTS: [&str; 22] = [
     "heading", "sep", "code", "diag", "thinking", "artifact", "status", "accent", "spinner",
-    "prompt", "busy", "user", "header", "tool", "icon", "error", "border",
+    "prompt", "busy", "user", "header", "tool", "icon", "error", "border", "perror", "success",
+    "warning", "form", "args",
 ];
 
 fn color_name(color: Color) -> String {
     match color {
-        Color::Indexed(index @ 100..=116) => SLOTS[usize::from(index - 100)].to_owned(),
+        Color::Indexed(index @ 100..=121) => SLOTS[usize::from(index - 100)].to_owned(),
         // The welcome panel's fixed colors (Rich `white`, `grey37`, `grey70`).
         Color::Indexed(7) => "white".to_owned(),
         Color::Indexed(59) => "grey37".to_owned(),
@@ -73,6 +79,9 @@ fn style_tag(span: &Span) -> Option<String> {
             parts.push(name.to_owned());
         }
     }
+    if span.style.bg != Color::Default {
+        parts.push(format!("on {}", color_name(span.style.bg)));
+    }
     if let Some(link) = &span.link {
         parts.push(format!("->{link}"));
     }
@@ -81,14 +90,15 @@ fn style_tag(span: &Span) -> Option<String> {
 
 /// Rows as reviewable text: `|` starts a row that ends in a line break, `~`
 /// one that soft-wraps into the next. Styled runs show as `[style:text]`
-/// (slot names from [`theme`]); whitespace-only runs are left plain.
+/// (slot names from [`theme`], `on <slot>` for a background); whitespace-only
+/// runs are left plain unless a background shows them.
 pub fn annotate(rows: &[Row]) -> String {
     let mut out = String::new();
     for row in rows {
         out.push(if row.soft_wrap { '~' } else { '|' });
         for span in &row.spans {
             match style_tag(span) {
-                Some(tag) if !span.text.trim().is_empty() => {
+                Some(tag) if !span.text.trim().is_empty() || span.style.bg != Color::Default => {
                     let _ = write!(out, "[{tag}:{}]", span.text);
                 }
                 _ => out.push_str(&span.text),

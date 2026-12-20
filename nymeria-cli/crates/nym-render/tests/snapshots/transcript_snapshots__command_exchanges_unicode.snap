@@ -1,0 +1,89 @@
+---
+source: crates/nym-render/tests/transcript_snapshots.rs
+expression: "sections(entries, *settled, caps, options)"
+---
+== width 40 ==
+|
+|[diag:❋ 1.0s · 42 t/s]
+|
+|[prompt:› ][user:/model]
+|  Provider:  anthropic
+|  Model:     claude-opus-5
+|  Effort:    high
+|
+|[prompt:› ][user:/think high]
+|[success:✓ ]Reasoning set to high for this thread.
+|
+|[prompt:› ][user:/thread delete nope]
+|[error:✗ ][error:No thread named ][error:nope][error:. Try ][error:/thread]
+|  [error:list][error:.]
+|
+|[prompt:› ][user:/tools]
+|  [heading,b:Tools]
+|
+|  [heading,b:Name]        [heading,b:State]
+|  [sep:─────────────────]
+|  bash        on
+|  web_search  off
+|
+|[sep:code]
+|[diag:/tools enable <name>]
+|
+|[prompt:› ][user:/provider]
+|  [d:Form closed, nothing sent.]
+== width 80 ==
+|
+|[diag:❋ 1.0s · 42 t/s]
+|
+|[prompt:› ][user:/model]
+|  Provider:  anthropic
+|  Model:     claude-opus-5
+|  Effort:    high
+|
+|[prompt:› ][user:/think high]
+|[success:✓ ]Reasoning set to high for this thread.
+|
+|[prompt:› ][user:/thread delete nope]
+|[error:✗ ][error:No thread named ][error:nope][error:. Try ][error:/thread list][error:.]
+|
+|[prompt:› ][user:/tools]
+|  [heading,b:Tools]
+|
+|  [heading,b:Name]        [heading,b:State]
+|  [sep:─────────────────]
+|  bash        on
+|  web_search  off
+|
+|[sep:code]
+|[diag:/tools enable <name>]
+|
+|[prompt:› ][user:/provider]
+|  [d:Form closed, nothing sent.]
+== width 120 ==
+|
+|[diag:❋ 1.0s · 42 t/s]
+|
+|[prompt:› ][user:/model]
+|  Provider:  anthropic
+|  Model:     claude-opus-5
+|  Effort:    high
+|
+|[prompt:› ][user:/think high]
+|[success:✓ ]Reasoning set to high for this thread.
+|
+|[prompt:› ][user:/thread delete nope]
+|[error:✗ ][error:No thread named ][error:nope][error:. Try ][error:/thread list][error:.]
+|
+|[prompt:› ][user:/tools]
+|  [heading,b:Tools]
+|
+|  [heading,b:Name]        [heading,b:State]
+|  [sep:─────────────────]
+|  bash        on
+|  web_search  off
+|
+|[sep:code]
+|[diag:/tools enable <name>]
+|
+|[prompt:› ][user:/provider]
+|  [d:Form closed, nothing sent.]

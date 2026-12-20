@@ -2,8 +2,8 @@
 //! the registered EB19 exception (a running tool row committed early when
 //! the live region runs out of room), a landed row waiting for the
 //! artifacts the server sends after it, a call made again under its id, a
-//! tool reload during a reply, a rewound exchange, and a turn summary that
-//! waits for its `done`.
+//! tool reload during a reply, a rewound exchange, a turn summary that
+//! waits for its `done`, and a command run while a reply streams.
 
 mod transcript_support;
 
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use nym_core::history::session_from_history;
 use nym_core::row::Row;
-use nym_core::state::Session;
+use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::turn::TurnStream;
 use nym_render::{Frame, TranscriptOptions, TranscriptView, render_transcript};
 use serde_json::{Value, json};
@@ -599,4 +599,75 @@ fn tools_reloaded_during_a_reply_show_under_it_live_and_resumed() {
         &ctx,
     ));
     assert_eq!(resumed, printed[..printed.len() - 2], "all but the summary");
+}
+
+#[test]
+fn a_command_run_during_a_reply_prints_after_the_reply_and_once() {
+    // Plan m3 behavior 7: a command sent while a turn runs shows at once,
+    // without disturbing the reply's rows. Its exchange waits under the
+    // open reply (live), the reply keeps streaming into its own rows above
+    // it, and once the reply settles the exchange is printed after it,
+    // before the turn's summary (D66, D89).
+    let mut live = Live::start("Explain");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "First part.\n\n"}));
+    let mut printed = texts(&live.frame(&mut view, usize::MAX).committed);
+    let _ = live.session.command(CommandExchange {
+        line: "/model".to_owned(),
+        output: "Model:    claude-opus-5".to_owned(),
+        level: CommandLevel::Info,
+        notes: Vec::new(),
+    });
+    let frame = live.frame(&mut view, usize::MAX);
+    printed.extend(texts(&frame.committed));
+    let shown = texts(&frame.live);
+    let echo = shown
+        .iter()
+        .position(|row| row == "› /model")
+        .expect("the exchange shows at once, in the live rows");
+    assert_eq!(shown[echo + 1], "  Model:    claude-opus-5");
+    assert!(
+        !printed.iter().any(|row| row.contains("/model")),
+        "not printed while the reply above it is open"
+    );
+
+    live.send(json!({"type": "response", "content": "Second part."}));
+    let frame = live.frame(&mut view, usize::MAX);
+    printed.extend(texts(&frame.committed));
+    let shown = texts(&frame.live);
+    let second = shown.iter().position(|row| row.contains("Second part."));
+    let command = shown.iter().position(|row| row == "› /model");
+    assert!(
+        matches!((second, command), (Some(second), Some(command)) if second < command),
+        "the reply goes on above the exchange: {shown:?}"
+    );
+
+    live.send(done());
+    let frame = live.frame(&mut view, usize::MAX);
+    assert!(frame.live.is_empty(), "everything settled");
+    printed.extend(texts(&frame.committed));
+    assert_eq!(
+        printed,
+        live.rendered_from_data(),
+        "printed once, as from data"
+    );
+    let at = |needle: &str| printed.iter().position(|row| row.contains(needle));
+    assert_eq!(
+        printed
+            .iter()
+            .filter(|row| row.as_str() == "› /model")
+            .count(),
+        1
+    );
+    assert!(at("Second part.") < at("/model"), "{printed:?}");
+    assert!(
+        at("/model") < at("42 t/s"),
+        "before the summary: {printed:?}"
+    );
+    let summary = at("42 t/s").expect("a summary line");
+    assert_eq!(
+        printed[summary - 2..summary],
+        ["  Model:    claude-opus-5", ""],
+        "one blank row between the exchange and the summary"
+    );
 }

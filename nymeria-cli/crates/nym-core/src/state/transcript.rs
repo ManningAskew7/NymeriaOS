@@ -90,6 +90,56 @@ pub enum Entry {
     /// The Python client prints this line without modelling it; history
     /// never has one.
     TurnSummary(TurnSummary),
+    /// A slash command this client ran and what it printed
+    /// ([`super::Session::command`]). Only this session knows it: the
+    /// server keeps no record, so a loaded history never has one, and the
+    /// Python client prints command output without modelling it, so the
+    /// corpus projection leaves it out.
+    Command(CommandExchange),
+}
+
+/// One command exchange, final when it is added: the line echoed, then the
+/// output, then the notes. Every part may be empty; an exchange with
+/// nothing in it draws nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandExchange {
+    /// The line echoed above the output. The session chooses it: the line
+    /// as typed, or less of it (a line that may carry a secret must not
+    /// reach scrollback whole). Empty: no echo.
+    pub line: String,
+    /// What the command printed: the server's markdown, or a client-owned
+    /// command's text.
+    pub output: String,
+    pub level: CommandLevel,
+    /// The client's own lines about a form, drawn dim under the output
+    /// (`Model - dismissed`, a form error). A form step's `notes` from the
+    /// server are output, not notes: they replace the markdown, as in the
+    /// Python client.
+    pub notes: Vec<String>,
+}
+
+/// How a command result reads, from the result's `level`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommandLevel {
+    #[default]
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl CommandLevel {
+    /// The wire `level`, case folded; anything unknown is `Info` (the Python
+    /// client's `_message_level`).
+    #[must_use]
+    pub fn from_wire(level: &str) -> Self {
+        match level.to_lowercase().as_str() {
+            "success" => Self::Success,
+            "warning" => Self::Warning,
+            "error" => Self::Error,
+            _ => Self::Info,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

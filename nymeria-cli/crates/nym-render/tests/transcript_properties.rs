@@ -10,6 +10,7 @@
 //!   committed rows kept, always equals the render of the same entries from
 //!   data, and with a live region of a few rows differs only in tool rows;
 //!   once the reducer settled everything, nothing is left provisional.
+//!   Command exchanges added at any point (mid-reply included) keep both.
 //! - R2: the status bar fits by priority drop and keeps its notice.
 //! - R3: the welcome panel fits at every width, and so does one built
 //!   from any overview.
@@ -23,8 +24,9 @@ use std::time::Duration;
 use nym_core::event::JsonMap;
 use nym_core::row::Row;
 use nym_core::state::{
-    AssistantMessage, Attachment, Compaction, Dispatch, Entry, MessageStatus, Notice, NoticeKind,
-    Outcome, Phase, Session, Step, ToolStatus, ToolStep, TurnSummary, UserMessage,
+    AssistantMessage, Attachment, CommandExchange, CommandLevel, Compaction, Dispatch, Entry,
+    MessageStatus, Notice, NoticeKind, Outcome, Phase, Session, Step, ToolStatus, ToolStep,
+    TurnSummary, UserMessage,
 };
 use nym_core::turn::TurnStream;
 use nym_render::status::{
@@ -92,6 +94,64 @@ const HOSTILE: &[&str] = &[
 fn hostile() -> impl Strategy<Value = String> {
     prop::collection::vec(0..HOSTILE.len(), 0..6)
         .prop_map(|picks| picks.into_iter().map(|pick| HOSTILE[pick]).collect())
+}
+
+/// Command output: the shapes a command body takes (the outcome
+/// artifacts, aligned rows, tables, fences with and without a language,
+/// lists, headings, rules) mixed with hostile text.
+const COMMAND_PIECES: &[&str] = &[
+    "**Done.** ",
+    "**Error:** ",
+    "**Warning:**",
+    "Provider:   anthropic\n",
+    "    indented    row\n",
+    "| a | b |\n|---|:---:|\n| 1 | 2 |\n",
+    "```\ncode\tline\n```\n",
+    "```rust\nfn main() {}\n```\n",
+    "- item\n- other\n",
+    "1. first\n",
+    "### Heading\n",
+    "## Model   aligned\n",
+    "---\n",
+    "> quote\n",
+    "**bold** *it* `code` [link](https://x.example) <https://y.example>\n",
+    "\n",
+    "\n\n",
+];
+
+fn command_output() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop_oneof![
+            2 => (0..COMMAND_PIECES.len()).prop_map(|pick| COMMAND_PIECES[pick].to_owned()),
+            1 => hostile(),
+        ],
+        0..8,
+    )
+    .prop_map(|pieces| pieces.concat())
+}
+
+fn command_level() -> impl Strategy<Value = CommandLevel> {
+    prop_oneof![
+        Just(CommandLevel::Info),
+        Just(CommandLevel::Success),
+        Just(CommandLevel::Warning),
+        Just(CommandLevel::Error),
+    ]
+}
+
+fn exchange() -> impl Strategy<Value = CommandExchange> {
+    (
+        hostile(),
+        command_output(),
+        command_level(),
+        prop::collection::vec(hostile(), 0..2),
+    )
+        .prop_map(|(line, output, level, notes)| CommandExchange {
+            line: format!("/{line}"),
+            output,
+            level,
+            notes,
+        })
 }
 
 fn json_value() -> impl Strategy<Value = Value> {
@@ -263,6 +323,7 @@ fn entry() -> impl Strategy<Value = Entry> {
                     context_stats: stats,
                 })
             }),
+        exchange().prop_map(Entry::Command),
     ]
 }
 
@@ -337,6 +398,9 @@ enum Op {
     Dispatch(String),
     Done,
     Tick(u64),
+    /// A command's result added to the transcript (`Session::command`),
+    /// during a reply or between turns.
+    Command(CommandExchange),
 }
 
 const STATUSES: [&str; 6] = [
@@ -368,6 +432,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => hostile().prop_map(Op::Dispatch),
         1 => Just(Op::Done),
         1 => (1u64..5_000).prop_map(Op::Tick),
+        1 => exchange().prop_map(Op::Command),
     ]
 }
 
@@ -486,7 +551,7 @@ fn payload(op: &Op, calls: &mut Calls) -> Option<Value> {
         }
         Op::Done => json!({"type": "done", "context_stats": {
             "tokens_per_second": 42.0, "total_tokens": 1200, "context_limit": 200000}}),
-        Op::Start(_) | Op::Tick(_) | Op::Artifact(_) => return None,
+        Op::Start(_) | Op::Tick(_) | Op::Artifact(_) | Op::Command(_) => return None,
     })
 }
 
@@ -559,6 +624,9 @@ fn check_session(
                 calls.landed = None;
             }
             Op::Tick(more) => now += Duration::from_millis(*more),
+            Op::Command(exchange) => {
+                let _ = session.command(exchange.clone());
+            }
             // The dispatch event leads a dispatched turn's stream, before
             // any output.
             Op::Dispatch(_)

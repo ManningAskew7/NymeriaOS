@@ -291,6 +291,25 @@ impl Session {
         self.change
     }
 
+    /// A slash command this client ran, with what it printed: appended at
+    /// the end, its text cleaned (D54). Nothing changes it afterwards. With
+    /// no reply open it is final at once. Run while a reply is still open, it
+    /// lands after that reply and is final when the reply is (it then sits
+    /// before the turn's summary line), as a notice does (D66): the reply's
+    /// later output goes on into the reply above it, so the rows printed
+    /// live and the rows a replay draws stay the same.
+    pub fn command(&mut self, exchange: CommandExchange) -> TranscriptChange {
+        self.change = TranscriptChange::default();
+        self.push_entry(Entry::Command(CommandExchange {
+            line: clean(&exchange.line),
+            output: clean(&exchange.output),
+            level: exchange.level,
+            notes: exchange.notes.iter().map(|note| clean(note)).collect(),
+        }));
+        self.settle();
+        self.change
+    }
+
     /// A loaded history is final as a whole: what arrives later belongs to
     /// a new reply.
     pub(crate) fn settle_all(&mut self) {
@@ -1139,6 +1158,11 @@ impl Session {
     /// (extended left over a run of user messages, a queued batch) to the
     /// end. Stops at an autonomous or rewind notice, or anything else
     /// unexpected, before reaching one.
+    ///
+    /// A command run during the refused turn is not part of the refusal:
+    /// one not yet final (held behind the open reply, so never printed) is
+    /// appended again after the cut. One already final was printed, and a
+    /// copy would print it twice, so it goes with the cut.
     fn truncate_rewound_exchange(&mut self) {
         let start = self.segment_start;
         let mut cut = self.transcript.len();
@@ -1155,10 +1179,21 @@ impl Session {
                     kind: NoticeKind::Autonomous | NoticeKind::TurnRewound,
                     ..
                 }) => break,
-                Entry::Assistant(_) | Entry::Notice(_) | Entry::TurnSummary(_) => {}
+                Entry::Assistant(_)
+                | Entry::Notice(_)
+                | Entry::TurnSummary(_)
+                | Entry::Command(_) => {}
             }
         }
+        let held: Vec<Entry> = self.transcript[cut.max(self.settled)..]
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Command(_)))
+            .cloned()
+            .collect();
         self.truncate_entries(cut);
+        for entry in held {
+            self.push_entry(entry);
+        }
     }
 
     /// Closes everything still live before a compaction notice: a streaming
