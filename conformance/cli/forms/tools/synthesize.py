@@ -534,15 +534,18 @@ DERIVED_DEVIATIONS: list[dict[str, Any]] = [
         "sessions": [
             {
                 "description": "Python puts the cursor on the first row; the Rust client keeps it.",
+                # Up to "low", then a filter that keeps it as the second of
+                # two rows: both clients agree until the tab is entered again.
                 "steps": [
-                    {"do": "type", "text": "h\ni"},
+                    {"do": "move", "delta": -2},
+                    {"do": "type", "text": "l\no"},
                     {"do": "tab", "delta": 1},
                     {"do": "tab", "delta": -1},
                 ],
                 "deviation": "D86",
                 "rust": {
-                    "dispatch": "/think xhigh thread",
-                    "steps": {"2": {"cursor": 1, "visible": ["high", "xhigh"], "checked": []}},
+                    "dispatch": "/think low thread",
+                    "steps": {"3": {"cursor": 1, "visible": ["off", "low"], "checked": []}},
                 },
             }
         ],

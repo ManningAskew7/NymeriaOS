@@ -117,8 +117,10 @@ closes without sending (every value the command needs is blank). Values
 with white space inside are quoted as Python's `shlex.quote` quotes them.
 
 Typing filters the list of any tab that has one, with or without a filter
-line, and the cursor keeps its row number, held inside the rows left: that
-is the Python panel's behavior, and the sessions pin it.
+line. A changed filter leaves the cursor on the row it was on while that row
+is still listed, and otherwise puts it on the first row left (never on a row
+number carried over from the longer list): the sessions pin it for both
+clients.
 
 ## Deviations
 

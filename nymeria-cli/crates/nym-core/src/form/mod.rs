@@ -345,8 +345,16 @@ impl Form {
         if self.busy {
             return;
         }
-        self.input = one_line(composer);
-        self.clamp();
+        let typed = one_line(composer);
+        if typed == self.input {
+            return;
+        }
+        let held = self
+            .visible()
+            .get(self.cursor())
+            .map(|choice| choice.id.clone());
+        self.input = typed;
+        self.follow(held.as_deref());
     }
 
     /// Moves the list's cursor by `delta` rows, wrapping at both ends.
@@ -505,6 +513,21 @@ impl Form {
         let count = self.visible().len();
         let stored = self.cursors.get(key).copied().unwrap_or(0);
         stored.min(count.saturating_sub(1))
+    }
+
+    /// Puts the cursor where a changed filter leaves it: on the row it was
+    /// on when that row is still listed, else on the first row. Both clients
+    /// do this (`conformance/cli/forms/README.md`): a row number carried
+    /// over from the longer list lands on an unrelated row, usually the last.
+    fn follow(&mut self, held: Option<&str>) {
+        let Some((key, _, _)) = self.list_field() else {
+            return;
+        };
+        let key = key.to_owned();
+        let row = held
+            .and_then(|id| self.visible().iter().position(|choice| choice.id == id))
+            .unwrap_or(0);
+        self.cursors.insert(key, row);
     }
 
     /// Pulls the stored cursor back inside the rows the filter leaves.

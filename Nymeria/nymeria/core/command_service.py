@@ -12,6 +12,7 @@ import asyncio
 import difflib
 import json
 import logging
+import textwrap
 import time
 import uuid
 import dataclasses
@@ -922,7 +923,11 @@ def _render_result_markdown(
 
     lines = stripped.splitlines()
     if len(lines) > 1 and lines[0] and not lines[0].startswith(("-", "*", "#", "`")):
-        return True, "info", "### " + lines[0] + "\n\n" + "\n".join(lines[1:]).strip()
+        # The body loses its shared indent as a block. Stripping the joined
+        # text instead took the indent off its first row alone and left a
+        # label/value listing visibly out of line.
+        body = textwrap.dedent("\n".join(lines[1:])).strip("\n")
+        return True, "info", "### " + lines[0] + "\n\n" + body
     return True, "info", stripped
 
 

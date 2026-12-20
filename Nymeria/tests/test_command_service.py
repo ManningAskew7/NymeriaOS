@@ -5676,6 +5676,27 @@ def test_plain_string_return_is_an_info_readout(
     assert result.markdown.startswith("### Status")
 
 
+def test_a_promoted_heading_keeps_the_listing_under_it_in_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A handler writes its rows indented under the title. The rows lose that
+    # indent together, so the first one lines up with the rest.
+    result = _run_level(
+        monkeypatch,
+        "Thread Info\n  Thread ID  abc\n  Title      Notes\n    nested  kept",
+    )
+    assert result.markdown == (
+        "### Thread Info\n\nThread ID  abc\nTitle      Notes\n  nested  kept"
+    )
+
+
+def test_a_promoted_heading_leaves_an_unindented_body_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _run_level(monkeypatch, "Usage\n\n/x <name>\n  the name to use  \n")
+    assert result.markdown == "### Usage\n\n/x <name>\n  the name to use"
+
+
 def test_legacy_sentinel_still_wins_over_authored_level(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

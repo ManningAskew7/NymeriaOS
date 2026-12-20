@@ -297,18 +297,34 @@ def clamp_selection(spec: FormSpec, state: FormState) -> None:
 
 
 def sync_filter(spec: FormSpec, state: FormState, text: str) -> None:
-    """Update the filter from the composer buffer and reclamp the cursor.
+    """Update the filter from the composer buffer and place the cursor.
 
     Newlines are stripped: the filter is a single-line search, and a stray
     newline (Ctrl+J, or a paste with a trailing newline) would otherwise render
     a multi-row search line that ``form_panel_height`` does not account for,
     clipping the fixed-height footer panel.
+
+    A changed filter keeps the cursor on the option it was on while that
+    option is still listed, and otherwise puts it on the first match. Keeping
+    the row NUMBER instead (the old rule) left the cursor on an unrelated
+    option, usually the last one: filtering ``/think`` by "hig" from "high"
+    put Enter on "xhigh".
     """
 
     cleaned = str(text or "").replace("\r", "").replace("\n", "")
-    if cleaned != state.filter_text:
-        state.filter_text = cleaned
-    clamp_selection(spec, state)
+    if cleaned == state.filter_text:
+        clamp_selection(spec, state)
+        return
+    key = _selected_key(spec, state)
+    before = visible_options(spec, state)
+    held = before[selected_index(spec, state)].id if before else None
+    state.filter_text = cleaned
+    if key is None:
+        return
+    after = [option.id for option in visible_options(spec, state)]
+    state.selected_index[key] = (
+        after.index(held) if held is not None and held in after else 0
+    )
 
 
 def move_selection(spec: FormSpec, state: FormState, delta: int) -> bool:

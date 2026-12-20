@@ -298,25 +298,46 @@
     {
       "description": "Python puts the cursor on the first row; the Rust client keeps it.",
       "deviation": "D86",
-      "dispatch": "/think high thread",
+      "dispatch": "/think off thread",
       "rust": {
-        "dispatch": "/think xhigh thread"
+        "dispatch": "/think low thread"
       },
       "steps": [
         {
+          "delta": -2,
+          "do": "move",
+          "view": {
+            "list": {
+              "checked": [],
+              "cursor": 2,
+              "visible": [
+                "off",
+                "on",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "tab": 0,
+            "text": ""
+          }
+        },
+        {
           "do": "type",
-          "text": "h\ni",
+          "text": "l\no",
           "view": {
             "list": {
               "checked": [],
               "cursor": 1,
               "visible": [
-                "high",
-                "xhigh"
+                "off",
+                "low"
               ]
             },
             "tab": 0,
-            "text": "hi"
+            "text": "lo"
           }
         },
         {
@@ -345,19 +366,19 @@
           "delta": -1,
           "deviation": "D86",
           "do": "tab",
-          "draft": "h\ni",
+          "draft": "l\no",
           "rust": {
             "view": {
               "list": {
                 "checked": [],
                 "cursor": 1,
                 "visible": [
-                  "high",
-                  "xhigh"
+                  "off",
+                  "low"
                 ]
               },
               "tab": 0,
-              "text": "hi"
+              "text": "lo"
             }
           },
           "view": {
@@ -365,12 +386,12 @@
               "checked": [],
               "cursor": 0,
               "visible": [
-                "high",
-                "xhigh"
+                "off",
+                "low"
               ]
             },
             "tab": 0,
-            "text": "hi"
+            "text": "lo"
           }
         }
       ]

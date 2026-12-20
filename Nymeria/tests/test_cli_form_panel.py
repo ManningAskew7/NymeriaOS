@@ -401,6 +401,36 @@ def test_sync_filter_clamps_selection() -> None:
     assert result.radio_value == "alpha"
 
 
+def test_a_narrowed_filter_puts_the_cursor_on_the_first_match() -> None:
+    # The cursor opens on the current option, low in the list. Filtering it
+    # away must not leave Enter on whichever match shares its old row number.
+    spec = _radio_spec(["opus-1", "opus-2", "opus-3", "sonnet"], current="sonnet")
+    state = init_state(spec)
+    sync_filter(spec, state, "opus")
+    assert build_result(spec, state).radio_value == "opus-1"
+
+
+def test_a_narrowed_filter_keeps_the_cursor_on_an_option_still_listed() -> None:
+    spec = _radio_spec(["low", "medium", "high", "xhigh"], current="high")
+    state = init_state(spec)
+    sync_filter(spec, state, "hig")
+    assert build_result(spec, state).radio_value == "high"
+    # Widening the filter again follows the same option back to its row.
+    move_selection(spec, state, 1)
+    sync_filter(spec, state, "")
+    assert build_result(spec, state).radio_value == "xhigh"
+
+
+def test_an_unchanged_filter_leaves_a_moved_cursor_alone() -> None:
+    # The runtime syncs the composer before every key, changed or not.
+    spec = _radio_spec(["opus-1", "opus-2", "opus-3", "sonnet"], current="sonnet")
+    state = init_state(spec)
+    sync_filter(spec, state, "opus")
+    move_selection(spec, state, 2)
+    sync_filter(spec, state, "opus\n")
+    assert build_result(spec, state).radio_value == "opus-3"
+
+
 def test_fragments_render_markers_caret_and_pad_to_width() -> None:
     spec = _radio_spec(["one", "two", "three"], current="two")
     state = init_state(spec)  # cursor on "two"

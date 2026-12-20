@@ -360,7 +360,7 @@
     },
     {
       "description": "Typing filters a list that has no filter line; the match is applied.",
-      "dispatch": "/think xhigh thread",
+      "dispatch": "/think high thread",
       "steps": [
         {
           "do": "type",
@@ -368,7 +368,7 @@
           "view": {
             "list": {
               "checked": [],
-              "cursor": 1,
+              "cursor": 0,
               "visible": [
                 "high",
                 "xhigh"
@@ -427,7 +427,7 @@
           "view": {
             "list": {
               "checked": [],
-              "cursor": 1,
+              "cursor": 0,
               "visible": [
                 "off",
                 "low"

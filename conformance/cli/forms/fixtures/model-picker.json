@@ -619,7 +619,7 @@
     },
     {
       "description": "A filter narrows the list; the second match is applied.",
-      "dispatch": "/model claude-opus-4-1-20250805 thread",
+      "dispatch": "/model claude-opus-4-20250514 thread",
       "steps": [
         {
           "do": "type",
@@ -627,7 +627,7 @@
           "view": {
             "list": {
               "checked": [],
-              "cursor": 7,
+              "cursor": 0,
               "visible": [
                 "claude-opus-4-1-20250805",
                 "claude-opus-4-20250514",
@@ -649,7 +649,7 @@
           "view": {
             "list": {
               "checked": [],
-              "cursor": 0,
+              "cursor": 1,
               "visible": [
                 "claude-opus-4-1-20250805",
                 "claude-opus-4-20250514",

@@ -74,6 +74,43 @@ fn arrows_move_the_selection_typing_filters_and_enter_sends_the_row_under_the_cu
 }
 
 #[test]
+fn a_narrowed_filter_puts_the_cursor_on_the_first_match() {
+    // The cursor opens on the current model, low in the list. Filtering it
+    // away must not leave Enter on the match that shares its old row number.
+    let mut form = recorded("model-picker");
+    form.set_input("opus");
+    let list = form.list().expect("a list");
+    assert!(
+        list.rows.len() > 1,
+        "the recording lists several opus models"
+    );
+    assert_eq!(list.cursor, 0);
+}
+
+#[test]
+fn a_narrowed_filter_keeps_the_cursor_on_a_row_still_listed() {
+    let mut form = recorded("think-picker");
+    assert_eq!(cursor_id(&form), "high");
+    form.set_input("hig");
+    assert_eq!(cursor_id(&form), "high", "not xhigh, the row number it had");
+    // Widening the filter again follows the same row back to its place.
+    assert!(form.move_selection(1));
+    form.set_input("");
+    assert_eq!(cursor_id(&form), "xhigh");
+}
+
+#[test]
+fn an_unchanged_filter_leaves_a_moved_cursor_alone() {
+    // The session tells the form the composer's text on every key.
+    let mut form = recorded("model-picker");
+    form.set_input("opus");
+    assert!(form.move_selection(2));
+    let moved_to = cursor_id(&form);
+    form.set_input("opus\n");
+    assert_eq!(cursor_id(&form), moved_to);
+}
+
+#[test]
 fn a_cursor_moved_past_either_end_wraps_around() {
     let mut form = recorded("family-menu");
     let rows = form.list().expect("a list").rows.len();

@@ -569,9 +569,10 @@ fn a_form_filters_submits_its_line_and_closes_on_the_answer() {
             .iter()
             .any(|row| row.contains("Select model"))
     });
+    // The filter put the cursor on the first match; Down is the second.
     assert_eq!(
         executed(&backend),
-        ["/model", "/model claude-opus-4-1-20250805 thread"]
+        ["/model", "/model claude-opus-4-20250514 thread"]
     );
     session.wait_for("the model in the bar", WAIT, |emu| {
         emu.screen_text()
