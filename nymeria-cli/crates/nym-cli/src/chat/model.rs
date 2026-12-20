@@ -20,9 +20,12 @@
 //! commands, forwards the rest one at a time and applies what comes back
 //! (output, state hints, forms, a thread switch); `model/panels.rs` is the
 //! slash panel and an open form, the two panels under the composer that
-//! take some of its keys.
+//! take some of its keys. The client's own commands that are more than a
+//! line have files of their own: `model/appearance.rs` (`/theme`,
+//! `/toolicon`, `/statusbar`), `model/inspect.rs` (`/details`, `/copy`,
+//! `/transcript`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use nym_core::command::{Catalog, SlashPanel};
@@ -31,20 +34,25 @@ use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{Entry, MessageStatus, Outcome, Phase as ReplyPhase, Session, TurnStatus};
 use nym_core::text::sanitize;
 use nym_protocol::{Delivery, Identity, StopOutcome, StopStatus, ThreadOverview};
-use nym_render::TranscriptOptions;
 use nym_render::status::{
     Activity, ActivityPhase, Connection as Link, LayoutChange, NoticeLevel, StatusBarLayout,
     StatusNotice,
 };
+use nym_render::theme::DEFAULT_TOOL_ICON;
+use nym_render::{Theme, TranscriptOptions};
+use nym_term::caps::Clipboard;
 use serde_json::Value;
 
 use self::commands::{CatalogState, CommandLine, Pending, Switching};
 use self::panels::OpenForm;
 use super::escape::{EscapeFilter, Filtered};
+use crate::look::{Appearance, AppearanceEdit};
 use crate::threads::ThreadRef;
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
+mod appearance;
 mod commands;
+mod inspect;
 mod panels;
 
 /// How long a status notice shows.
@@ -87,6 +95,17 @@ pub enum Effect {
     Quit,
     /// Run the external editor on this text.
     OpenEditor(String),
+    /// Hand the terminal to a pager on the whole transcript, and report
+    /// with [`Chat::paged`].
+    OpenPager,
+    /// Save a look change in `cli.json` (read again first) and report with
+    /// [`Chat::customized`]. `line` is the command as echoed, `done` what
+    /// it did.
+    Customize {
+        line: String,
+        edit: AppearanceEdit,
+        done: String,
+    },
     /// Append a line to the history file.
     Remember(String),
     /// An agent's tool asked to read or change this client's status bar:
@@ -222,6 +241,17 @@ pub struct Chat {
     leaving: Option<Busy>,
     pub options: TranscriptOptions,
     pub layout: StatusBarLayout,
+    /// The colors in use, and the overrides they come from (`cli.json`
+    /// `theme`).
+    pub theme: Theme,
+    colors: BTreeMap<String, String>,
+    /// `cli.json` as the look commands name it; `None` without a home
+    /// directory, when a change lasts for the session only.
+    pub config_path: Option<String>,
+    /// What becomes of a clipboard write here.
+    pub clipboard: Clipboard,
+    /// The clipboard write `/copy` asked for, for the next frame.
+    clipboard_out: Option<String>,
     /// The feed's state once connected; the launch's before.
     pub feed_down: bool,
     /// The feed's last error line that was about no thread, so that a
@@ -273,11 +303,11 @@ impl Chat {
     pub fn new(
         api_url: String,
         history: History,
-        layout: StatusBarLayout,
+        appearance: Appearance,
         animation: bool,
         new_id: fn() -> String,
     ) -> Self {
-        Self {
+        let mut chat = Self {
             phase: Phase::Connecting,
             api_url,
             identity: None,
@@ -290,11 +320,13 @@ impl Chat {
             queue: VecDeque::new(),
             busy: None,
             leaving: None,
-            options: TranscriptOptions {
-                turn_layout: layout.turn.clone(),
-                ..TranscriptOptions::default()
-            },
-            layout,
+            options: TranscriptOptions::default(),
+            layout: StatusBarLayout::default(),
+            theme: Theme::default(),
+            colors: BTreeMap::new(),
+            config_path: None,
+            clipboard: Clipboard::Unknown,
+            clipboard_out: None,
             feed_down: false,
             feed_error: None,
             notes: Vec::new(),
@@ -318,7 +350,9 @@ impl Chat {
             command_out: None,
             switching: None,
             reasoning_hint: None,
-        }
+        };
+        chat.set_appearance(appearance);
+        chat
     }
 
     // ----- what the screen reads -------------------------------------------
@@ -1129,6 +1163,30 @@ impl Chat {
     fn set_layout(&mut self, layout: StatusBarLayout) {
         self.options.turn_layout.clone_from(&layout.turn);
         self.layout = layout;
+    }
+
+    /// The look the user chose, as the session uses it now.
+    pub fn appearance(&self) -> Appearance {
+        Appearance {
+            colors: self.colors.clone(),
+            tool_icon: (self.options.tool_icon != DEFAULT_TOOL_ICON)
+                .then(|| self.options.tool_icon.clone()),
+            layout: self.layout.clone(),
+        }
+    }
+
+    /// Uses `appearance` from the next frame on: the live region at once,
+    /// rows printed from then on, and every row on the next replay.
+    fn set_appearance(&mut self, appearance: Appearance) {
+        self.theme = appearance.theme();
+        self.options.tool_icon = appearance.icon().to_owned();
+        self.colors = appearance.colors;
+        self.set_layout(appearance.layout);
+    }
+
+    /// The clipboard write for the next frame, once.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard_out.take()
     }
 
     // ----- small helpers ---------------------------------------------------

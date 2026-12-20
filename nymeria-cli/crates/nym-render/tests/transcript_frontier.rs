@@ -10,10 +10,10 @@ mod transcript_support;
 use std::time::Duration;
 
 use nym_core::history::session_from_history;
-use nym_core::row::Row;
+use nym_core::row::{Color, Row};
 use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::turn::TurnStream;
-use nym_render::{Frame, TranscriptOptions, TranscriptView, render_transcript};
+use nym_render::{Frame, Theme, TranscriptOptions, TranscriptView, render_transcript};
 use serde_json::{Value, json};
 use transcript_support::{UNICODE, texts, theme, transcript_ctx};
 
@@ -777,6 +777,41 @@ fn a_long_result_held_behind_an_open_reply_is_drawn_collapsed_until_it_prints_wh
             .all(|row| !row.contains("more rows print when")),
         "{printed:#?}"
     );
+}
+
+#[test]
+fn a_held_result_draws_again_in_a_new_look() {
+    // `/theme set` while a reply streams: the collapsed result held under
+    // the reply takes the new colors in the next frame, as the rest of the
+    // live region does.
+    let mut live = Live::start("Explain");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "Still writing"}));
+    let _ = live.session.command(CommandExchange {
+        line: "/oops".to_owned(),
+        output: "It failed.".to_owned(),
+        level: CommandLevel::Error,
+        notes: Vec::new(),
+    });
+    let options = TranscriptOptions::default();
+    let glyph = |look: &Theme, view: &mut TranscriptView| {
+        let ctx = transcript_ctx(80, look, UNICODE, &options, Some(live.now));
+        let frame = view.frame(&live.session.transcript, live.session.settled_len(), &ctx);
+        frame
+            .live
+            .iter()
+            .flat_map(|row| &row.spans)
+            .find(|span| span.text.starts_with('✗'))
+            .map(|span| span.style.fg)
+            .expect("the error glyph, held under the reply")
+    };
+    let before = theme();
+    assert_eq!(glyph(&before, &mut view), before.error);
+    let after = Theme {
+        error: Color::Rgb(255, 0, 0),
+        ..theme()
+    };
+    assert_eq!(glyph(&after, &mut view), Color::Rgb(255, 0, 0));
 }
 
 #[test]

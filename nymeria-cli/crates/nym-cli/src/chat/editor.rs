@@ -12,11 +12,13 @@
 //! The setting is a command line, not a path (`code -w`, `emacs -nw`), so a
 //! shell runs it with the file as one argument that the shell never parses.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
+use super::handoff::TempFile;
+
+/// The file the draft is written to.
+pub const DRAFT_FILE: &str = "message.md";
 /// The most text read back: a draft is a message, not a document.
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -48,9 +50,25 @@ pub fn run(file: &Path, editor: Option<&str>) -> Result<(), String> {
 /// The whole round in one call.
 #[cfg(test)]
 fn edit(draft: &str, editor: Option<&str>) -> Result<String, String> {
-    let file = TempFile::create(draft)?;
+    let file = TempFile::create(DRAFT_FILE, draft)?;
     run(file.path(), editor)?;
-    file.read()
+    read(&file)
+}
+
+/// The text as the editor left it. `Err` is a sentence for the user.
+pub fn read(file: &TempFile) -> Result<String, String> {
+    let path = file.path();
+    let size = std::fs::metadata(path)
+        .map_err(|error| format!("could not read the edited text ({error})"))?
+        .len();
+    if size > MAX_BYTES {
+        return Err(
+            "the edited text is too large for a message; the draft is unchanged".to_owned(),
+        );
+    }
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("could not read the edited text ({error})"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(unix)]
@@ -97,93 +115,10 @@ fn command(editor: &str, file: &Path) -> Command {
     command
 }
 
-/// The draft in a file, in a directory only this user can enter. Both are
-/// removed when this is dropped, with whatever else the editor left in the
-/// directory (a backup copy of the draft, a swap file).
-pub struct TempFile {
-    directory: PathBuf,
-    path: PathBuf,
-}
-
-impl TempFile {
-    /// `Err` is a sentence for the user.
-    pub fn create(text: &str) -> Result<Self, String> {
-        let prepared = (|| {
-            let directory = private_directory()?;
-            let path = directory.join("message.md");
-            // From here on the directory is removed on failure too.
-            let file = Self { directory, path };
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            options.open(&file.path)?.write_all(text.as_bytes())?;
-            Ok::<_, std::io::Error>(file)
-        })();
-        prepared.map_err(|error| format!("could not prepare a file ({error})"))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The text as the editor left it. `Err` is a sentence for the user.
-    pub fn read(&self) -> Result<String, String> {
-        let size = fs::metadata(&self.path)
-            .map_err(|error| format!("could not read the edited text ({error})"))?
-            .len();
-        if size > MAX_BYTES {
-            return Err(
-                "the edited text is too large for a message; the draft is unchanged".to_owned(),
-            );
-        }
-        let bytes = fs::read(&self.path)
-            .map_err(|error| format!("could not read the edited text ({error})"))?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        // The directory was made here, for this file, under a name nobody
-        // else had: all of it is this client's to remove.
-        let _ = fs::remove_dir_all(&self.directory);
-    }
-}
-
-/// A new directory under the system's temporary one, for its owner only.
-/// `create_dir` fails when the name exists, so a directory someone else
-/// prepared is never used.
-fn private_directory() -> std::io::Result<PathBuf> {
-    use std::hash::{BuildHasher as _, RandomState};
-    let base = std::env::temp_dir();
-    let mut last = None;
-    for attempt in 0..8_u32 {
-        // The standard library seeds each `RandomState` from the system's
-        // random source.
-        let random = RandomState::new().hash_one((std::process::id(), attempt));
-        let directory = base.join(format!("nym-edit-{random:016x}"));
-        // Only the Unix build changes it.
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        match builder.create(&directory) {
-            Ok(()) => return Ok(directory),
-            Err(error) => last = Some(error),
-        }
-    }
-    Err(last.unwrap_or_else(|| std::io::Error::other("no temporary directory")))
-}
-
 #[cfg(all(test, unix))]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -295,7 +230,7 @@ mod tests {
     fn what_the_editor_left_beside_the_file_goes_with_it() {
         // emacs, and vim with backups on, write a copy of the draft beside
         // the file.
-        let file = TempFile::create("private draft").expect("a file");
+        let file = TempFile::create(DRAFT_FILE, "private draft").expect("a file");
         let directory = file.path().parent().expect("a directory").to_owned();
         run(file.path(), Some("sh -c 'cp \"$0\" \"$0~\"'")).expect("ran");
         assert!(directory.join("message.md~").exists());
@@ -306,7 +241,7 @@ mod tests {
     #[test]
     fn the_file_goes_when_it_is_let_go_while_the_editor_still_runs() {
         // The session ended (a signal) with the editor open.
-        let file = TempFile::create("private draft").expect("a file");
+        let file = TempFile::create(DRAFT_FILE, "private draft").expect("a file");
         let path = file.path().to_owned();
         assert!(path.exists());
         drop(file);

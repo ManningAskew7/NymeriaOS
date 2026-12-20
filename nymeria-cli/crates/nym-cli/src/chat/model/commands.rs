@@ -12,7 +12,9 @@
 
 use std::time::Duration;
 
-use nym_core::command::{Catalog, MAX_CATALOG_ENTRIES, Owned, Route, may_carry_secret, route};
+use nym_core::command::{
+    Catalog, MAX_CATALOG_ENTRIES, Owned, Route, may_carry_secret, route, split_words,
+};
 use nym_core::form::Form;
 use nym_core::hints::{self, Hint};
 use nym_core::state::{CommandExchange, CommandLevel};
@@ -126,16 +128,16 @@ fn handler(command: Owned) -> Option<Handler> {
         Owned::Exit => Some(Chat::exit),
         Owned::Redraw => Some(Chat::redraw),
         Owned::Verbose => Some(Chat::verbose),
-        Owned::Details
-        | Owned::Transcript
-        | Owned::Theme
-        | Owned::Toolicon
-        | Owned::Statusbar
-        | Owned::Login
+        Owned::Details => Some(Chat::details),
+        Owned::Transcript => Some(Chat::transcript),
+        Owned::Theme => Some(Chat::theme_command),
+        Owned::Toolicon => Some(Chat::toolicon),
+        Owned::Statusbar => Some(Chat::statusbar),
+        Owned::Copy => Some(Chat::copy),
+        Owned::Login
         | Owned::Logout
         | Owned::Reconnect
         | Owned::AccountSwitch
-        | Owned::Copy
         | Owned::Export
         | Owned::Import
         | Owned::ArtifactsOpen
@@ -210,6 +212,49 @@ impl Chat {
         }
     }
 
+    /// A command of this client's answered on the spot: the line leaves the
+    /// composer and `output` shows under its echo ([`Self::show_answer`]).
+    pub(super) fn answer(
+        &mut self,
+        text: &str,
+        output: String,
+        level: CommandLevel,
+    ) -> Vec<Effect> {
+        let effects = self.accept(text);
+        self.show_answer(text.trim(), output, level);
+        effects
+    }
+
+    /// A command exchange in the transcript; before the connection, the
+    /// output alone as a launch note, printed above the welcome and outside
+    /// the transcript (which the thread's history replaces once connected).
+    pub(super) fn show_answer(&mut self, line: &str, output: String, level: CommandLevel) {
+        if self.phase == Phase::Ready {
+            self.session.command(CommandExchange {
+                line: line.to_owned(),
+                output,
+                level,
+                notes: Vec::new(),
+            });
+        } else {
+            self.add_note(output);
+        }
+    }
+
+    /// The arguments of a command of this client's as words, read as the
+    /// Python client reads its own commands (`shlex.split`, so quotes group
+    /// words). Arguments that cannot be read are answered here: `Err`
+    /// carries what the submit did.
+    pub(super) fn words(&mut self, args: &str, text: &str) -> Result<Vec<String>, Vec<Effect>> {
+        split_words(args).map_err(|error| {
+            self.answer(
+                text,
+                format!("Could not parse command: {error}"),
+                CommandLevel::Error,
+            )
+        })
+    }
+
     /// A command of this client's that this build does not run. Kept in
     /// the composer: nothing was done with it.
     fn later(&mut self, command: Owned, now: Duration) -> Vec<Effect> {
@@ -226,18 +271,8 @@ impl Chat {
     fn help(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
         let line = text.trim();
         if let Some(command) = self.owned_named(args) {
-            let effects = self.accept(text);
             let card = help::card(command, built(command));
-            if self.phase == Phase::Ready {
-                self.session.command(CommandExchange {
-                    line: line.to_owned(),
-                    output: card,
-                    ..CommandExchange::default()
-                });
-            } else {
-                self.add_note(card);
-            }
-            return effects;
+            return self.answer(text, card, CommandLevel::Info);
         }
         if self.phase == Phase::Stuck {
             // The server's cards cannot be had: the keys at least.

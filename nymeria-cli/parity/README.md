@@ -47,7 +47,7 @@ is judged.
 | [D24](deviations/D24-no-setext-headings.md) | Rendering | Not recognized; `---` is a rule |
 | [D25](deviations/D25-background-turns-update-usage.md) | State | They do |
 | [D26](deviations/D26-no-upward-root-search.md) | Files | `--root`, the environment variable, or `~/.nymeria` only |
-| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | Also the local clipboard over SSH (OSC 52) |
+| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment, the size bounded |
 | [D28](deviations/D28-path-completion-menu-and-history-search.md) | Input | Completion menu; real history search |
 | [D29](deviations/D29-large-paste-placeholder.md) | Input | Collapsed to a placeholder (optional) |
 | [D30](deviations/D30-status-labels-from-overview.md) | Status bar | Overview only |
@@ -114,6 +114,9 @@ is judged.
 | [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; an open form closes; a running turn is left running once its message reached the server |
 | [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
 | [D97](deviations/D97-small-differences-of-commands-in-the-session.md) | Commands | A command before the first message uses the id that message claims; bare `help` shows the keys |
+| [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json`; `script:` segments refused |
+| [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
+| [D100](deviations/D100-transcript-in-a-pager.md) | Commands | `/transcript` (new) hands the whole transcript to `$PAGER` or `less` |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -122,9 +125,9 @@ milestone that brings them. These are not deviations: each is to be built.
 
 | Gap | Milestone |
 | --- | --- |
-| The client's own commands other than `/exit`, `/redraw`, `/verbose`, `/help`, `/stop` and `/cls` are listed and say they arrive in a later build (D93): `/theme`, `/toolicon`, `/statusbar`, `/details`, `/transcript`, `/login`, `/logout`, `/reconnect`, `/account switch`, `/copy`, `/export`, `/import`, `/artifacts open` and `download`, `/doctor terminal` and `api`, `/retry`, `/undo` | 3 (3b) |
-| The terminal window title is never set; theme overrides and the tool icon in `cli.json` are not read; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
+| The client's own commands still listed as arriving in a later build (D93): `/login`, `/logout`, `/reconnect`, `/account switch`, `/export`, `/import`, `/artifacts open` and `download`, `/doctor terminal` and `api`, `/retry`, `/undo` | 3 (3b) |
+| The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
 | A message typed during a turn waits in this client instead of reaching the running turn (steering); the queued panel; withdrawing a queued message (Ctrl+C while a message is only queued behind another client's turn stops that turn, as in Python) | 4 |
 | Leaving during a turn does not ask first (D16) | 4 |
-| Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing | 5 |
-| Windows input and the release builds | 6 |
+| Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing, and `/statusbar set` refuses them (D98) | 5 |
+| Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |

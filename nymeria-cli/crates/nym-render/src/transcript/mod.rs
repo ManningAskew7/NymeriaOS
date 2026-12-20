@@ -45,9 +45,7 @@ mod tool_row;
 use std::time::Duration;
 
 use nym_core::row::{Attrs, Row, Span, Style};
-use nym_core::state::{
-    CommandExchange, CommandLevel, Entry, Notice, NoticeKind, TurnSummary, UserMessage,
-};
+use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind, TurnSummary, UserMessage};
 use nym_core::text;
 use serde_json::Value;
 
@@ -55,6 +53,7 @@ use crate::command_output::{Output, output_rows};
 use crate::markdown::RenderCtx;
 use crate::plain::{collapse, expand_tabs, fit_row, indented_block, truncate, wrap};
 use crate::status::{BarCtx, SegmentRef, turn_summary};
+use crate::theme::{RenderCaps, Theme};
 use assistant::AssistantCursor;
 
 /// Rendering choices that are the user's, not the terminal's.
@@ -75,7 +74,7 @@ impl Default for TranscriptOptions {
     fn default() -> Self {
         Self {
             verbose: false,
-            tool_icon: "❖".to_owned(),
+            tool_icon: crate::theme::DEFAULT_TOOL_ICON.to_owned(),
             turn_layout: None,
         }
     }
@@ -130,14 +129,12 @@ const HELD_ROWS: usize = 4;
 /// An exchange held behind an open reply, rendered once and drawn from
 /// here on every frame until the reply settles.
 struct Held {
-    /// Which exchange: where its output is stored and how long it is (no
-    /// two exchanges of a transcript share that storage), and the parts
-    /// that tell apart two whose output is empty.
-    output: (usize, usize),
-    line: String,
-    notes: Vec<String>,
-    level: CommandLevel,
+    /// What its rows were drawn from: the exchange (two equal exchanges
+    /// draw the same rows) and the look (a theme change draws it anew).
+    exchange: CommandExchange,
     width: usize,
+    theme: Theme,
+    caps: RenderCaps,
     rows: Vec<Row>,
     wants_highlighter: bool,
     /// Drawn by the last pass: one that was not is no longer held.
@@ -145,12 +142,11 @@ struct Held {
 }
 
 impl Held {
-    fn draws(&self, exchange: &CommandExchange, width: usize) -> bool {
-        self.output == (exchange.output.as_ptr().addr(), exchange.output.len())
-            && self.width == width
-            && self.line == exchange.line
-            && self.notes == exchange.notes
-            && self.level == exchange.level
+    fn draws(&self, exchange: &CommandExchange, ctx: &RenderCtx<'_>) -> bool {
+        self.width == ctx.width
+            && self.caps == ctx.caps
+            && self.theme == *ctx.theme
+            && self.exchange == *exchange
     }
 }
 
@@ -351,11 +347,10 @@ impl TranscriptView {
     /// A held exchange's collapsed rows: from the last pass that drew it, or
     /// rendered now.
     fn held_rows(&mut self, exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
-        let width = ctx.render.width;
         let at = match self
             .held
             .iter()
-            .position(|held| held.draws(exchange, width))
+            .position(|held| held.draws(exchange, &ctx.render))
         {
             Some(at) => at,
             None => {
@@ -365,11 +360,10 @@ impl TranscriptView {
                     ..
                 } = collapsed_rows(exchange, ctx);
                 self.held.push(Held {
-                    output: (exchange.output.as_ptr().addr(), exchange.output.len()),
-                    line: exchange.line.clone(),
-                    notes: exchange.notes.clone(),
-                    level: exchange.level,
-                    width,
+                    exchange: exchange.clone(),
+                    width: ctx.render.width,
+                    theme: ctx.render.theme.clone(),
+                    caps: ctx.render.caps,
                     rows,
                     wants_highlighter,
                     seen: false,

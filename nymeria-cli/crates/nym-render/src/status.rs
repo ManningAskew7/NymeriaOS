@@ -247,7 +247,7 @@ fn all_ref_names() -> Vec<&'static str> {
 
 /// Python's `str.strip()`: Unicode whitespace plus the four information
 /// separators Python also counts as space.
-fn py_strip(text: &str) -> &str {
+pub(crate) fn py_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
@@ -265,22 +265,37 @@ pub struct StatusBarLayout {
     pub turn: Option<Vec<SegmentRef>>,
 }
 
-/// The bars a `statusbar_set` names, under any of the Python client's
-/// spellings.
+/// The bars a layout change names (`/statusbar`, `statusbar_set`), under
+/// any of the Python client's spellings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Bar {
+pub enum Bar {
     Top,
     Under,
     Turn,
 }
 
 impl Bar {
-    fn parse(raw: &str) -> Result<Self, String> {
+    /// A bar name as typed, as the Python client's `normalize_bar_name`
+    /// reads it.
+    ///
+    /// # Errors
+    /// An unknown name, with the Python client's message.
+    pub fn parse(raw: &str) -> Result<Self, String> {
         match py_strip(raw).to_lowercase().as_str() {
             "top" => Ok(Self::Top),
             "under" | "under_prompt" | "bottom" => Ok(Self::Under),
             "turn" | "summary" => Ok(Self::Turn),
             _ => Err(format!("Unknown bar: {raw}. Use one of: top, under, turn")),
+        }
+    }
+
+    /// How a message names it: `top bar`, `under bar`, `turn summary line`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Top => "top bar",
+            Self::Under => "under bar",
+            Self::Turn => "turn summary line",
         }
     }
 }
@@ -340,7 +355,9 @@ impl StatusBarLayout {
         self.top.is_none() && self.under.is_empty() && self.turn.is_none()
     }
 
-    fn set(&mut self, bar: Bar, refs: Vec<SegmentRef>) {
+    /// Pins `bar` to `refs`; an empty list hides the under bar and the
+    /// summary line (and would blank the top bar, which callers refuse).
+    pub fn set(&mut self, bar: Bar, refs: Vec<SegmentRef>) {
         match bar {
             Bar::Top => self.top = Some(refs),
             Bar::Under => self.under = refs,
@@ -348,12 +365,67 @@ impl StatusBarLayout {
         }
     }
 
-    fn reset(&mut self, bar: Bar) {
+    /// Puts `bar` back to its default (the under bar's is hidden).
+    pub fn reset(&mut self, bar: Bar) {
         match bar {
             Bar::Top => self.top = None,
             Bar::Under => self.under.clear(),
             Bar::Turn => self.turn = None,
         }
+    }
+
+    /// The layout for `/statusbar show`, the Python client's
+    /// `format_statusbar_show`, but for the line on custom refs: this client
+    /// does not run `script:` segments yet.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let names = |keys: &[SegmentKey]| keys.iter().map(|key| key.name()).collect::<Vec<_>>();
+        let refs = |refs: &[SegmentRef]| {
+            refs.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let top = self.top.as_deref().map_or_else(
+            || format!("(default) {}", names(&DEFAULT_TOP).join(" ")),
+            refs,
+        );
+        let under = if self.under.is_empty() {
+            "(hidden)".to_owned()
+        } else {
+            refs(&self.under)
+        };
+        let turn = match self.turn.as_deref() {
+            None => format!("(default) {}", names(&DEFAULT_TURN).join(" ")),
+            Some([]) => "(hidden)".to_owned(),
+            Some(pinned) => refs(pinned),
+        };
+        let group = SegmentGroup::Context;
+        [
+            "Status Bars".to_owned(),
+            format!("  top    {top}"),
+            format!("  under  {under}"),
+            format!("  turn   {turn}  (end-of-turn summary line)"),
+            String::new(),
+            "Order is priority: leftmost matters most, and a narrow terminal".to_owned(),
+            "drops whole segments from the right first.".to_owned(),
+            format!("Default segments: {}", names(&DEFAULT_TOP).join(", ")),
+            format!(
+                "Extra segments (pinned layouts only): {}",
+                names(&EXTRA_SEGMENTS).join(", ")
+            ),
+            format!(
+                "Groups (expand in place): {} = {}",
+                group.name(),
+                names(group.members()).join(" ")
+            ),
+            "Custom refs: text:<literal>. This client does not run script:<command>".to_owned(),
+            "segments yet: they show nothing here, and /statusbar set refuses them.".to_owned(),
+            "Hide the under or turn bar: /statusbar set <under|turn> off; reset any: \
+             /statusbar reset <bar>"
+                .to_owned(),
+        ]
+        .join("\n")
     }
 }
 
@@ -465,11 +537,7 @@ fn statusbar_set(args: &JsonMap, current: &StatusBarLayout) -> Result<LayoutChan
     } else {
         layout.set(bar, refs);
     }
-    let label = match bar {
-        Bar::Top => "top bar",
-        Bar::Under => "under bar",
-        Bar::Turn => "turn summary line",
-    };
+    let label = bar.label();
     let summary = if segments.is_empty() {
         "defaults".to_owned()
     } else {

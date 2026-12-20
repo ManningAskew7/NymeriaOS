@@ -23,7 +23,7 @@ fn chat() -> Chat {
     Chat::new(
         "http://backend.test".to_owned(),
         History::default(),
-        StatusBarLayout::default(),
+        crate::look::Appearance::default(),
         true,
         fresh_id,
     )
@@ -1497,7 +1497,7 @@ fn a_session_at_rest_has_nothing_to_wake_for() {
     let mut still = Chat::new(
         String::new(),
         History::default(),
-        StatusBarLayout::default(),
+        crate::look::Appearance::default(),
         false,
         fresh_id,
     );
@@ -1542,3 +1542,4 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
 
 mod commands;
 mod crossings;
+mod own;

@@ -174,7 +174,7 @@ pub const OWNED: &[OwnedCommand] = &[
         Owned::Details,
         "details",
         &[],
-        "/details [tool|thinking|artifact|error] [id-or-index]",
+        "/details [tool|thinking|artifact|error|diagnostic] [id-or-index] [--full]",
         "Show the hidden details of recent transcript entries",
         OnEnter::View,
         PERSONAL,

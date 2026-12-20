@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use nym_core::row::{Attrs, Color, Row, Span, Style};
 use nym_core::text;
 
-use crate::caps::{ColorDepth, TerminalInfo};
+use crate::caps::{Clipboard, ColorDepth, TerminalInfo};
 
 /// Resets colors and attributes.
 pub const SGR_RESET: &str = "\x1b[0m";
@@ -129,6 +129,43 @@ fn clean(text: &str) -> std::borrow::Cow<'_, str> {
     } else {
         text.into()
     }
+}
+
+/// The bytes that put `text` on the clipboard (OSC 52, the `c` selection,
+/// base64), for the route the environment named: plain, or inside tmux
+/// plain and then wrapped for its passthrough (every escape doubled), so
+/// either of tmux's settings lets it through. `None` for a refused route.
+/// Neither form moves the cursor or prints anything.
+#[must_use]
+pub fn clipboard_write(text: &str, route: Clipboard) -> Option<String> {
+    let sequence = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+    match route {
+        Clipboard::Accepts | Clipboard::Unknown => Some(sequence),
+        Clipboard::Tmux => Some(format!(
+            "{sequence}\x1bPtmux;{}\x1b\\",
+            sequence.replace('\x1b', "\x1b\x1b")
+        )),
+        Clipboard::Refused(_) => None,
+    }
+}
+
+/// Standard base64 with padding (RFC 4648), which OSC 52 carries.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0_u32, |group, (at, byte)| {
+            group | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= chunk.len() {
+                out.push(char::from(ALPHABET[(group >> (18 - 6 * at)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// Writes the full style as one sequence, starting from a reset. Emitting the
@@ -280,6 +317,40 @@ fn indexed_to_rgb(index: u8) -> (u8, u8, u8) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded, "{plain}");
+        }
+        assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
+    }
+
+    #[test]
+    fn a_clipboard_write_follows_its_route() {
+        let plain = "\x1b]52;c;aMOp\x07";
+        assert_eq!(
+            clipboard_write("hé", Clipboard::Accepts).as_deref(),
+            Some(plain)
+        );
+        assert_eq!(
+            clipboard_write("hé", Clipboard::Unknown).as_deref(),
+            Some(plain)
+        );
+        assert_eq!(
+            clipboard_write("hé", Clipboard::Tmux).as_deref(),
+            Some("\x1b]52;c;aMOp\x07\x1bPtmux;\x1b\x1b]52;c;aMOp\x07\x1b\\")
+        );
+        assert_eq!(clipboard_write("hé", Clipboard::Refused("no")), None);
+    }
     use std::sync::Arc;
 
     use super::*;

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nym_core::command::Catalog;
+use nym_core::command::{Catalog, Route, route};
 use nym_core::state::{CommandExchange, CommandLevel};
 use nym_protocol::CommandOutcome;
 use nym_testkit::backend::corpus_commands_dir;
@@ -166,9 +166,19 @@ fn every_recorded_exchange_leaves_the_client_by_its_route_and_as_typed() {
                 assert_eq!(executes(&effects), [(typed, THREAD)], "{id}");
             }
             "owned" => {
-                // Not built yet: nothing leaves, the text stays.
+                // Run here: nothing leaves. A built command takes the line
+                // (`/theme set accent ...` answers that there is no such
+                // slot); one this build does not run leaves it in place.
                 assert!(executes(&effects).is_empty() && sends(&effects).is_empty());
-                assert_eq!(chat.composer.text(), typed, "{id}");
+                let Route::Owned { command, .. } = route(typed, &chat.catalog) else {
+                    panic!("{id}: not routed as the client's own");
+                };
+                let left = if super::super::commands::built(command) {
+                    ""
+                } else {
+                    typed
+                };
+                assert_eq!(chat.composer.text(), left, "{id}");
             }
             "message" => {
                 assert_eq!(sends(&effects).len(), 1, "{id}");
@@ -472,7 +482,7 @@ fn a_command_before_the_first_message_runs_on_the_thread_that_message_will_claim
     let mut chat = Chat::new(
         "http://backend.test".to_owned(),
         History::default(),
-        StatusBarLayout::default(),
+        crate::look::Appearance::default(),
         true,
         counted_id,
     );
@@ -818,11 +828,21 @@ fn the_rows_say_what_enter_does_in_words_and_what_this_build_does_not_run() {
     assert_eq!(tag("/status").0, "shows");
     assert_eq!(tag("/cls").0, "runs");
     assert!(
-        tag("/theme").1.ends_with("(later build)"),
+        tag("/login").1.ends_with("(later build)"),
         "{}",
-        tag("/theme").1
+        tag("/login").1
     );
-    assert!(!tag("/cls").1.contains("later"));
+    for built in [
+        "/cls",
+        "/theme",
+        "/toolicon",
+        "/statusbar",
+        "/details",
+        "/transcript",
+        "/copy",
+    ] {
+        assert!(!tag(built).1.contains("later"), "{built}: {}", tag(built).1);
+    }
 }
 
 #[test]
@@ -917,14 +937,14 @@ fn a_usage_hint_follows_an_exact_spelling_and_no_key_takes_it() {
 #[test]
 fn a_command_of_this_client_not_built_yet_stays_in_the_composer() {
     let mut chat = admin();
-    let effects = run(&mut chat, "/theme set accent #ffffff", at(1));
+    let effects = run(&mut chat, "/export md --output notes.md", at(1));
     assert_eq!(effects, []);
-    assert_eq!(chat.composer.text(), "/theme set accent #ffffff");
+    assert_eq!(chat.composer.text(), "/export md --output notes.md");
     let notice = chat.notice(at(2)).expect("a notice");
     assert_eq!(notice.level, NoticeLevel::Warning);
     assert_eq!(
         notice.text,
-        "/theme arrives in a later build of this client."
+        "/export arrives in a later build of this client."
     );
     // `/cls` is built: the bare word's twin.
     assert_eq!(acts(run(&mut chat, "/cls", at(3))), [Effect::Clear]);
@@ -990,7 +1010,11 @@ fn help_listings_are_the_servers_with_this_clients_commands_added() {
         let output = &exchanges(&chat)[0].output;
         assert!(output.contains("`/cls`"), "{line}: {output}");
         assert!(
-            output.contains("`/copy` (in a later build"),
+            output.contains("`/export` (in a later build"),
+            "{line}: {output}"
+        );
+        assert!(
+            output.contains("`/copy`") && !output.contains("`/copy` (in a later build"),
             "{line}: {output}"
         );
     }
@@ -1007,12 +1031,24 @@ fn help_listings_are_the_servers_with_this_clients_commands_added() {
 #[test]
 fn help_for_this_clients_own_command_is_answered_here() {
     let mut chat = admin();
-    let effects = run(&mut chat, "/help theme", at(1));
+    let effects = run(&mut chat, "/help login", at(1));
     assert!(executes(&effects).is_empty());
     let card = &exchanges(&chat)[0];
-    assert_eq!(card.line, "/help theme");
-    assert!(card.output.starts_with("## /theme"), "{}", card.output);
+    assert_eq!(card.line, "/help login");
+    assert!(card.output.starts_with("## /login"), "{}", card.output);
     assert!(card.output.contains("later build"), "{}", card.output);
+    for built in [
+        "theme",
+        "toolicon",
+        "statusbar",
+        "details",
+        "transcript",
+        "copy",
+    ] {
+        run(&mut chat, &format!("/help {built}"), at(1));
+        let card = &exchanges(&chat).last().expect("a card").output;
+        assert!(card.ends_with("runs it itself."), "{built}: {card}");
+    }
     let effects = run(&mut chat, "/h /exit", at(2));
     assert!(executes(&effects).is_empty());
     assert!(exchanges(&chat)[1].output.ends_with("runs it itself."));

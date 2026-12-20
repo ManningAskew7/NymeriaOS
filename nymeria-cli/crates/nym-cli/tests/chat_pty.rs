@@ -403,9 +403,9 @@ fn a_command_of_this_client_not_built_yet_is_not_sent_and_stays_in_the_composer(
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     let mut session = open("command", &backend);
-    session.send(b"/theme set accent #ffffff\r");
+    session.send(b"/export md --output notes.md\r");
     session.wait_for_text("arrives in a later build", WAIT);
-    assert_eq!(composer_text(&session), "› /theme set accent #ffffff");
+    assert_eq!(composer_text(&session), "› /export md --output notes.md");
     assert!(
         support::writes(&backend).is_empty(),
         "{:?}",

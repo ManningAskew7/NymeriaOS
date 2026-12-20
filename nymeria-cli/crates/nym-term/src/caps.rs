@@ -37,8 +37,8 @@ pub struct TerminalInfo {
     pub hyperlinks: bool,
     /// Wrap frames in synchronized-update brackets (DEC mode 2026).
     pub synchronized_output: bool,
-    /// The terminal passes OSC 52 clipboard writes to the local clipboard.
-    pub osc52_clipboard: bool,
+    /// What becomes of a clipboard write (OSC 52).
+    pub clipboard: Clipboard,
     pub reflow: Reflow,
     /// The clear-scrollback sequence (`CSI 3 J`) is honored. When false a
     /// replay clears the screen only, and a resize never replays on its own.
@@ -58,7 +58,7 @@ impl TerminalInfo {
             unicode: true,
             hyperlinks: false,
             synchronized_output: true,
-            osc52_clipboard: false,
+            clipboard: Clipboard::Unknown,
             reflow: Reflow::Truncates,
             clears_scrollback: false,
             multiplexer: false,
@@ -74,7 +74,7 @@ impl TerminalInfo {
             unicode: true,
             hyperlinks: true,
             synchronized_output: true,
-            osc52_clipboard: true,
+            clipboard: Clipboard::Accepts,
             reflow: Reflow::Rewraps,
             clears_scrollback: true,
             multiplexer: false,
@@ -123,18 +123,34 @@ impl TerminalInfo {
                     | Brand::Konsole
             );
         info.hyperlinks = modern;
-        // Terminals that accept a clipboard write without the user switching
-        // it on first. iTerm2 and VTE ship it off; tmux drops it by default.
-        info.osc52_clipboard = modern
-            && matches!(
-                brand,
+        let gnu_screen = (term.starts_with("screen") || get("STY").is_some()) && !tmux;
+        info.clipboard = if term == "dumb" {
+            Clipboard::Refused("TERM is dumb")
+        } else if tmux {
+            Clipboard::Tmux
+        } else if gnu_screen {
+            Clipboard::Refused("GNU screen drops clipboard writes")
+        } else if multiplexer {
+            Clipboard::Unknown
+        } else {
+            match brand {
+                // They accept one without the user switching it on first.
+                // iTerm2 ships it off, and xterm's depends on its settings.
                 Brand::Kitty
-                    | Brand::Ghostty
-                    | Brand::WezTerm
-                    | Brand::Alacritty
-                    | Brand::WindowsTerminal
-                    | Brand::VsCode
-            );
+                | Brand::Ghostty
+                | Brand::WezTerm
+                | Brand::Alacritty
+                | Brand::WindowsTerminal
+                | Brand::VsCode => Clipboard::Accepts,
+                Brand::Vte => Clipboard::Refused(
+                    "GNOME Terminal and the other VTE terminals do not take clipboard writes",
+                ),
+                Brand::AppleTerminal => {
+                    Clipboard::Refused("Apple Terminal does not take clipboard writes")
+                }
+                _ => Clipboard::Unknown,
+            }
+        };
         info.reflow = if modern || multiplexer || brand == Brand::AppleTerminal {
             Reflow::Rewraps
         } else {
@@ -145,10 +161,28 @@ impl TerminalInfo {
         // and nearly all of them honor the sequence. The exceptions matter:
         // a replay on a terminal that keeps its scrollback prints the
         // transcript a second time.
-        let gnu_screen = term.starts_with("screen") && !tmux;
         info.clears_scrollback = !zellij && !gnu_screen && term != "dumb";
         info
     }
+}
+
+/// What becomes of a clipboard write (OSC 52), as far as the environment
+/// tells. Over SSH the brand variables do not arrive, so a remote session
+/// is usually [`Clipboard::Unknown`]: the write still travels back to the
+/// terminal the user sits at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clipboard {
+    /// The terminal is known to take it.
+    Accepts,
+    /// Inside tmux, which takes it only with `set-clipboard on`, and passes
+    /// it on to the outer terminal wrapped only with `allow-passthrough on`:
+    /// it is sent both ways.
+    Tmux,
+    /// Nothing is known: it is sent without a promise.
+    Unknown,
+    /// Known to be dropped (or shown as text): it is not sent. The reason,
+    /// for the user.
+    Refused(&'static str),
 }
 
 /// The terminal program, as far as the environment reveals it.
@@ -262,7 +296,8 @@ mod tests {
     fn unknown_terminal_gets_the_conservative_answers() {
         let info = detect(&[("TERM", "xterm")]);
         assert_eq!(info.color, ColorDepth::Ansi16);
-        assert!(!info.hyperlinks && !info.osc52_clipboard);
+        assert!(!info.hyperlinks);
+        assert_eq!(info.clipboard, Clipboard::Unknown);
         assert_eq!(info.reflow, Reflow::Truncates);
     }
 
@@ -324,7 +359,8 @@ mod tests {
     #[test]
     fn known_brands_get_links_clipboard_and_reflow() {
         let kitty = detect(&[("KITTY_WINDOW_ID", "1"), ("TERM", "xterm-kitty")]);
-        assert!(kitty.hyperlinks && kitty.osc52_clipboard && kitty.clears_scrollback);
+        assert!(kitty.hyperlinks && kitty.clears_scrollback);
+        assert_eq!(kitty.clipboard, Clipboard::Accepts);
         assert_eq!(kitty.reflow, Reflow::Rewraps);
         assert_eq!(kitty.color, ColorDepth::TrueColor);
 
@@ -332,12 +368,14 @@ mod tests {
         assert!(code.hyperlinks && code.clears_scrollback);
 
         let alacritty = detect(&[("TERM", "alacritty")]);
-        assert!(alacritty.hyperlinks && alacritty.osc52_clipboard);
+        assert!(alacritty.hyperlinks);
+        assert_eq!(alacritty.clipboard, Clipboard::Accepts);
 
         let iterm = detect(&[("TERM_PROGRAM", "iTerm.app")]);
         assert!(iterm.hyperlinks);
-        assert!(
-            !iterm.osc52_clipboard,
+        assert_eq!(
+            iterm.clipboard,
+            Clipboard::Unknown,
             "iTerm2 ships clipboard access switched off"
         );
 
@@ -356,12 +394,46 @@ mod tests {
         // A tmux server started from kitty still has kitty's variables, even
         // when it is attached from another terminal later.
         let stale = detect(&[("TMUX", "/tmp/t,1,0"), ("KITTY_WINDOW_ID", "1")]);
-        assert!(!stale.hyperlinks && !stale.osc52_clipboard);
+        assert!(!stale.hyperlinks);
+        assert_eq!(stale.clipboard, Clipboard::Tmux, "tmux decides, not kitty");
         assert_eq!(stale.reflow, Reflow::Rewraps, "tmux re-wraps its own panes");
 
         let zellij = detect(&[("ZELLIJ", "0"), ("KITTY_WINDOW_ID", "1")]);
         assert!(zellij.multiplexer);
-        assert!(!zellij.hyperlinks && !zellij.osc52_clipboard && !zellij.clears_scrollback);
+        assert!(!zellij.hyperlinks && !zellij.clears_scrollback);
+        assert_eq!(zellij.clipboard, Clipboard::Unknown);
+    }
+
+    #[test]
+    fn the_clipboard_route_is_decided_from_the_environment() {
+        let refused =
+            |vars: &[(&str, &str)]| matches!(detect(vars).clipboard, Clipboard::Refused(_));
+        assert!(refused(&[("TERM", "dumb")]));
+        assert!(refused(&[("TERM", "screen-256color")]));
+        assert!(refused(&[("STY", "1234.pts-0.host"), ("TERM", "xterm")]));
+        assert!(refused(&[
+            ("VTE_VERSION", "7600"),
+            ("TERM", "xterm-256color")
+        ]));
+        assert!(refused(&[("TERM_PROGRAM", "Apple_Terminal")]));
+        assert_eq!(
+            detect(&[("TMUX", "/tmp/t,1,0"), ("TERM", "screen-256color")]).clipboard,
+            Clipboard::Tmux,
+            "tmux calls itself screen"
+        );
+        assert_eq!(
+            detect(&[("TERM", "dumb"), ("TMUX", "/tmp/t,1,0")]).clipboard,
+            Clipboard::Refused("TERM is dumb")
+        );
+        assert_eq!(
+            detect(&[("TERM_PROGRAM", "WezTerm"), ("SSH_TTY", "/dev/pts/1")]).clipboard,
+            Clipboard::Accepts
+        );
+        assert_eq!(
+            detect(&[("TERM", "xterm-256color"), ("SSH_TTY", "/dev/pts/1")]).clipboard,
+            Clipboard::Unknown,
+            "over SSH nothing names the terminal"
+        );
     }
 
     #[test]

@@ -9,7 +9,8 @@
 //! - [`SlashPanel`]: the rows under the draft, the selection, Tab, Enter and
 //!   Escape; [`usage_hint`] is the ghost text after an exact spelling.
 //! - [`may_carry_secret`]: the history rule.
-//! - [`OWNED`]: the commands this client runs itself.
+//! - [`OWNED`]: the commands this client runs itself; [`split_words`]
+//!   reads their arguments.
 //!
 //! Catalog text is server text: it is cleaned once, when the catalog is
 //! built (control sequences removed, line breaks made spaces). A renderer
@@ -21,6 +22,7 @@ mod owned;
 mod panel;
 mod route;
 mod secret;
+mod words;
 
 pub use catalog::{
     Catalog, Command, ExecutionKind, ListedAlias, MAX_CATALOG_ENTRIES, OnEnter, Row, Tier,
@@ -29,3 +31,4 @@ pub use owned::{OWNED, Owned, OwnedCommand, OwnedSubcommand};
 pub use panel::{Enter, MAX_ROWS, PanelView, SlashPanel, usage_hint};
 pub use route::{Route, route};
 pub use secret::may_carry_secret;
+pub use words::split_words;

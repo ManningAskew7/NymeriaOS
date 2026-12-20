@@ -23,9 +23,12 @@ use nym_render::form_panel::form_panel_rows;
 use nym_render::slash_panel::{slash_panel_rows, usage_hint_ghost};
 use nym_render::status::{Cwd, LastTurn, UsageFigures};
 use nym_render::{
-    BarCtx, OverviewSections, RenderCtx, StatusInput, SyntectHighlighter, TranscriptCtx,
-    TranscriptView, WelcomeInfo, render_transcript, status_bar, welcome_panel,
+    BarCtx, OverviewSections, RenderCaps, RenderCtx, StatusInput, SyntectHighlighter,
+    TranscriptCtx, TranscriptOptions, TranscriptView, WelcomeInfo, render_transcript, status_bar,
+    welcome_panel,
 };
+use nym_term::caps::TerminalInfo;
+use nym_term::encode::encode_row;
 use nym_term::engine::{Caret, Engine, Frame};
 
 use super::model::{Chat, Phase, SPINNER_TICK};
@@ -88,7 +91,7 @@ impl Screen {
         TranscriptCtx {
             render: RenderCtx {
                 width: self.width(),
-                theme: &self.look.theme,
+                theme: &chat.theme,
                 caps: self.look.caps,
                 highlighter: &SyntectHighlighter,
             },
@@ -127,7 +130,8 @@ impl Screen {
         let mut commits = std::mem::take(&mut self.pending);
         let (committed, live, caret) = self.build(chat, now);
         commits.extend(committed);
-        self.engine.frame(&commits, &live, caret)
+        let frame = self.engine.frame(&commits, &live, caret);
+        with_clipboard(chat, frame)
     }
 
     /// Everything printed so far again, at the current width.
@@ -152,7 +156,8 @@ impl Screen {
             // rows cut here are not above: say where they are.
             rows.insert(0, Row::plain(REPLAY_CUT_MARK));
         }
-        self.engine.replay(&rows, &live, caret)
+        let frame = self.engine.replay(&rows, &live, caret);
+        with_clipboard(chat, frame)
     }
 
     /// The last frame: the footer is erased, and what was on screen of a
@@ -171,7 +176,7 @@ impl Screen {
         let ctx = TranscriptCtx {
             render: RenderCtx {
                 width: self.width(),
-                theme: &self.look.theme,
+                theme: &chat.theme,
                 caps: self.look.caps,
                 highlighter: &SyntectHighlighter,
             },
@@ -182,15 +187,53 @@ impl Screen {
         rows.extend(frame.committed);
         rows.extend(frame.live);
         if rows.is_empty() {
-            return self.engine.erase_live();
+            let erase = self.engine.erase_live();
+            return with_clipboard(chat, erase);
         }
         let mut last = self.engine.frame(&rows, &[], None);
         let mut erase = self.engine.erase_live();
         last.bytes.append(&mut erase.bytes);
-        Frame {
-            bytes: last.bytes,
-            cursor_row: erase.cursor_row,
+        with_clipboard(
+            chat,
+            Frame {
+                bytes: last.bytes,
+                cursor_row: erase.cursor_row,
+            },
+        )
+    }
+
+    /// The whole transcript as text for a pager: every entry (also those
+    /// `clear` hid), thinking in full, the session's colors, the window's
+    /// width, links as text (a pager would show their escapes).
+    pub fn transcript_text(&self, chat: &Chat) -> String {
+        let options = TranscriptOptions {
+            verbose: true,
+            ..chat.options.clone()
+        };
+        let ctx = TranscriptCtx {
+            render: RenderCtx {
+                width: self.width(),
+                theme: &chat.theme,
+                caps: RenderCaps {
+                    hyperlinks: false,
+                    ..self.look.caps
+                },
+                highlighter: &SyntectHighlighter,
+            },
+            options: &options,
+            now: None,
+        };
+        let session = &chat.session;
+        let info = TerminalInfo {
+            hyperlinks: false,
+            ..self.look.info.clone()
+        };
+        let mut text = String::new();
+        for row in render_transcript(&session.transcript, session.settled_len(), &ctx) {
+            text.push_str(&encode_row(&row, None, &info).text);
+            text.push('\n');
         }
+        text
     }
 
     /// `clear`: what was settled is hidden from now on, and the next replay
@@ -213,9 +256,11 @@ impl Screen {
     fn build(&mut self, chat: &mut Chat, now: Duration) -> (Vec<Row>, Vec<Row>, Option<Caret>) {
         let width = self.width();
         let capacity = self.engine.live_capacity();
+        // A copy: the panels below borrow the session mutably.
+        let theme = chat.theme.clone();
         let footer_ctx = FooterCtx {
             width,
-            theme: &self.look.theme,
+            theme: &theme,
             caps: self.look.caps,
         };
         // The panel under the composer, if one is up: a form, else the
@@ -230,7 +275,7 @@ impl Screen {
         // The composer first: its height decides how much room the reply's
         // unsettled rows get.
         let context = chat.context();
-        let ghost = usage_hint_ghost(chat.usage_hint(), &self.look.theme);
+        let ghost = usage_hint_ghost(chat.usage_hint(), &theme);
         let mut request = chat.composer.layout_request(&context);
         if let Some(ghost) = &ghost {
             // In place of a history suggestion, which the context turned
@@ -262,7 +307,7 @@ impl Screen {
 
         let bar_ctx = BarCtx {
             width,
-            theme: &self.look.theme,
+            theme: &theme,
             caps: self.look.caps,
             spinner: chat.animates().then(|| spinner_frame(now)),
         };
@@ -292,7 +337,7 @@ impl Screen {
         let ctx = TranscriptCtx {
             render: RenderCtx {
                 width,
-                theme: &self.look.theme,
+                theme: &theme,
                 caps: self.look.caps,
                 highlighter: &SyntectHighlighter,
             },
@@ -314,6 +359,17 @@ impl Screen {
         let caret = region.caret.map(|(row, column)| Caret { row, column });
         (frame.committed, region.rows, caret)
     }
+}
+
+/// `frame` with the clipboard write `/copy` asked for in front of it: in
+/// the same write, and moving nothing on screen.
+fn with_clipboard(chat: &mut Chat, mut frame: Frame) -> Frame {
+    if let Some(write) = chat.take_clipboard() {
+        let mut bytes = write.into_bytes();
+        bytes.append(&mut frame.bytes);
+        frame.bytes = bytes;
+    }
+    frame
 }
 
 /// The spinner's frame for a moment of the session clock.
@@ -430,8 +486,8 @@ mod tests {
     use nym_core::row::Color;
     use nym_protocol::{Delivery, Identity};
     use nym_render::Theme;
-    use nym_render::status::{StatusBarLayout, cli_config_command};
-    use nym_term::caps::TerminalInfo;
+    use nym_render::status::cli_config_command;
+    use nym_term::caps::{Clipboard, TerminalInfo};
     use nym_term::engine::Size;
     use nym_testkit::emu::Emu;
     use serde_json::json;
@@ -451,7 +507,6 @@ mod tests {
                 unicode: true,
                 hyperlinks: false,
             },
-            theme: nym_render::Theme::default(),
             info: info.clone(),
         };
         let size = Size {
@@ -462,7 +517,7 @@ mod tests {
         let mut chat = Chat::new(
             "http://backend.test".to_owned(),
             History::default(),
-            StatusBarLayout::default(),
+            crate::look::Appearance::default(),
             animation,
             || "id".to_owned(),
         );
@@ -1125,5 +1180,142 @@ mod tests {
         );
         assert!(!bytes.contains("Ready |"), "the footer is not");
         assert_eq!(screen.engine.live_height(), 0);
+    }
+
+    /// A clean turn for `message` that answers `reply`.
+    fn answered_turn(chat: &mut Chat, message: &str, reply: &str) {
+        send(chat, message, ms(1));
+        chat.turn(event(&json!({"type": "response", "content": reply})), ms(2));
+        chat.turn(event(&json!({"type": "done", "model": "m"})), ms(3));
+        chat.turn(
+            TurnUpdate::Ended(TurnEnd {
+                delivery: Delivery::Answered,
+            }),
+            ms(4),
+        );
+    }
+
+    #[test]
+    fn a_new_look_shows_in_the_live_region_at_once_and_in_scrollback_on_a_replay() {
+        // F5.
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        answered_turn(&mut chat, "hello", "Hi.");
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        let echo = |emu: &Emu| {
+            emu.screen_text()
+                .iter()
+                .position(|row| row.starts_with("› hello"))
+                .expect("the echo")
+        };
+        let default = rgb(Theme::default().prompt);
+        assert_eq!(emu.cell_colors(echo(&emu), 0).0, default);
+        assert_eq!(emu.cell_colors(prompt_row(&emu), 0).0, default);
+
+        let mut look = crate::look::Appearance::default();
+        look.colors
+            .insert("prompt".to_owned(), "#FF0000".to_owned());
+        chat.customized(
+            "/theme set prompt #ff0000",
+            "Set prompt to #FF0000.",
+            Ok(look),
+        );
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        let red = rgb(Color::Rgb(255, 0, 0));
+        assert_eq!(
+            emu.cell_colors(prompt_row(&emu), 0).0,
+            red,
+            "the composer at once"
+        );
+        assert_eq!(
+            emu.cell_colors(echo(&emu), 0).0,
+            default,
+            "a printed row is never rewritten"
+        );
+        emu.feed(&screen.replay(&mut chat, Duration::from_secs(60)).bytes);
+        assert_eq!(
+            emu.cell_colors(echo(&emu), 0).0,
+            red,
+            "a replay draws it anew"
+        );
+    }
+
+    #[test]
+    fn a_copy_goes_out_with_the_next_frame_and_leaves_nothing_on_screen() {
+        // C1.
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.clipboard = Clipboard::Unknown;
+        answered_turn(&mut chat, "hello", "Copy *this* reply.");
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        for character in "/copy".chars() {
+            chat.key(Key::char(character), ms(10));
+        }
+        chat.key(Key::plain(KeyCode::Enter), ms(10));
+        let frame = screen.frame(&mut chat, Duration::from_secs(60));
+        assert!(
+            frame.bytes.starts_with(b"\x1b]52;c;"),
+            "first, in the same write"
+        );
+        emu.feed(&frame.bytes);
+        assert_eq!(emu.clipboard_writes(), ["Copy *this* reply."]);
+        assert_eq!(emu.count("52;c"), 0);
+        assert_eq!(
+            emu.count("Sent response to the terminal's clipboard (18 chars)."),
+            1
+        );
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(61)).bytes);
+        assert_eq!(emu.clipboard_writes().len(), 1, "once");
+    }
+
+    #[test]
+    fn the_transcript_for_a_pager_is_every_row_in_full_with_colors_and_no_link_escapes() {
+        // X1.
+        let info = TerminalInfo::modern();
+        let look = Look {
+            caps: nym_render::RenderCaps {
+                unicode: true,
+                hyperlinks: true,
+            },
+            info: info.clone(),
+        };
+        let size = Size {
+            columns: 60,
+            rows: 20,
+        };
+        let mut screen = Screen::new(Engine::new(info, size), look);
+        let (_, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        let thought = "a long line of reasoning that a preview would cut short ".repeat(3);
+        send(&mut chat, "hello", ms(1));
+        chat.turn(
+            event(&json!({"type": "thinking", "content": thought})),
+            ms(2),
+        );
+        chat.turn(
+            event(&json!({"type": "response", "content": "See [the site](https://example.com)."})),
+            ms(3),
+        );
+        let _ = screen.frame(&mut chat, ms(4));
+        let text = screen.transcript_text(&chat);
+        assert!(
+            !text.contains("\x1b]8;"),
+            "no hyperlink escapes for a pager"
+        );
+        assert!(text.contains("https://example.com"), "the address as text");
+        assert!(text.contains("\x1b["), "colors");
+        let mut plain = Emu::new(60, 200);
+        plain.feed(text.replace('\n', "\r\n").as_bytes());
+        let shown = plain
+            .copy_text()
+            .split_whitespace()
+            .filter(|word| *word != "│")
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(shown.contains(thought.trim()), "thinking in full: {shown}");
+        assert!(shown.contains("› hello"), "{shown}");
+        assert!(text.ends_with('\n'));
     }
 }

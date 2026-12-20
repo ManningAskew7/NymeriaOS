@@ -1,6 +1,6 @@
 //! Where the client connects and as whom: flags, the environment, the
-//! install's env files, and the saved profile in `cli.json`; and the status
-//! bar layout saved in the same file.
+//! install's env files, and the saved profile in `cli.json`; and the look
+//! the user chose (colors, tool icon, status bars), saved in the same file.
 //!
 //! Everything here is a pure function of an [`Ambient`] (environment
 //! variables and the home directory) and of files read from paths that the
@@ -19,6 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nym_render::StatusBarLayout;
 use serde_json::{Map, Value};
+
+use crate::look::{Appearance, AppearanceEdit, STATUS_BAR_KEY};
 
 /// Token variables, in the order they are tried.
 pub const TOKEN_VARS: [&str; 3] = [
@@ -463,31 +465,51 @@ fn save_active_profile_at(
     write_private(path, text.as_bytes()).map_err(|error| SaveError::Io(path.to_path_buf(), error))
 }
 
-const STATUS_BAR_KEY: &str = "status_bar";
-
 /// The status bar layout in `cli.json`, read as the Python client's
-/// `load_statusbar_layout` reads it: the `status_bar` section of any JSON
-/// object, whatever its `version`. A missing or unreadable file, or one that
-/// is not a JSON object, is the default layout; malformed refs are dropped
-/// ([`StatusBarLayout::from_section`]). The file is never modified.
+/// `load_statusbar_layout` reads it ([`load_appearance`]).
 pub fn load_status_bar(path: &Path) -> StatusBarLayout {
-    match read_object(path) {
-        Ok(Some(document)) => document
-            .get(STATUS_BAR_KEY)
-            .map_or_else(StatusBarLayout::default, StatusBarLayout::from_section),
-        Ok(None) | Err(_) => StatusBarLayout::default(),
-    }
+    load_appearance(path).layout
 }
 
 /// Saves `layout` as the `status_bar` section (the default layout removes
-/// it), in the Python client's shape so both clients share it.
-///
-/// The file is read again first and every other key is kept. A file without
-/// a `version` (the Python client's theme and status bar savers write none)
-/// is version 1 from then on, so a login can be saved into it later. A file
-/// of another version, or one that is not a JSON object, is left alone. The
-/// write is atomic and owner-only, as for a login.
+/// it), in the Python client's shape so both clients share it ([`update`]).
 pub fn save_status_bar(path: &Path, layout: &StatusBarLayout) -> Result<(), SaveError> {
+    update(path, |document| {
+        replace_section(document, STATUS_BAR_KEY, layout.to_section());
+    })
+}
+
+/// The look the user chose (colors, tool icon, status bars), read as the
+/// Python client reads each part: from any JSON object, whatever its
+/// `version`. A missing or unreadable file, or one that is not a JSON
+/// object, is the default look. The file is never modified.
+pub fn load_appearance(path: &Path) -> Appearance {
+    match read_object(path) {
+        Ok(Some(document)) => Appearance::from_document(&document),
+        Ok(None) | Err(_) => Appearance::default(),
+    }
+}
+
+/// Applies `edit` to the look as the file holds it now (the other client
+/// may have changed it since launch), saves the one section the edit
+/// changes ([`update`]), and returns the look as saved.
+pub fn save_appearance(path: &Path, edit: &AppearanceEdit) -> Result<Appearance, SaveError> {
+    update(path, |document| {
+        let mut appearance = Appearance::from_document(document);
+        edit.apply(&mut appearance);
+        replace_section(document, edit.key(), appearance.section(edit.key()));
+        appearance
+    })
+}
+
+/// Rewrites `cli.json` through `edit`, which changes the file's object in
+/// place. The file is read again first and every key `edit` leaves alone
+/// is kept. A file without a `version` (the Python client's theme and
+/// status bar savers write none) is version 1 from then on, so a login can
+/// be saved into it later. A file of another version, or one that is not a
+/// JSON object, is left alone and nothing is written. The write is atomic
+/// and owner-only, as for a login.
+fn update<T>(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, SaveError> {
     let mut document = read_object(path)?.unwrap_or_default();
     match document.get("version") {
         None => {
@@ -496,18 +518,25 @@ pub fn save_status_bar(path: &Path, layout: &StatusBarLayout) -> Result<(), Save
         Some(version) if version.as_u64() == Some(CONFIG_VERSION) => {}
         Some(_) => return Err(SaveError::UnknownFormat(path.to_path_buf())),
     }
-    match layout.to_section() {
-        Some(section) => {
-            document.insert(STATUS_BAR_KEY.into(), section);
-        }
-        None => {
-            document.remove(STATUS_BAR_KEY);
-        }
-    }
+    let result = edit(&mut document);
     let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
         .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
     text.push('\n');
-    write_private(path, text.as_bytes()).map_err(|error| SaveError::Io(path.to_path_buf(), error))
+    write_private(path, text.as_bytes())
+        .map_err(|error| SaveError::Io(path.to_path_buf(), error))?;
+    Ok(result)
+}
+
+/// Sets `key` to `section`, or removes it for `None`.
+fn replace_section(document: &mut Map<String, Value>, key: &str, section: Option<Value>) {
+    match section {
+        Some(section) => {
+            document.insert(key.to_owned(), section);
+        }
+        None => {
+            document.remove(key);
+        }
+    }
 }
 
 /// The file as a JSON object of any version: `Ok(None)` when it does not
@@ -528,7 +557,7 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>, SaveError> {
 /// Python client writes the file. Stated here, not left to the JSON
 /// library: its map keeps insertion order when another crate turns that
 /// feature on.
-fn sorted(value: Value) -> Value {
+pub(crate) fn sorted(value: Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut entries: Vec<(String, Value)> = map.into_iter().collect();
@@ -1486,6 +1515,164 @@ mod tests {
             load_status_bar(&dir.path().join("missing.json")),
             StatusBarLayout::default()
         );
+    }
+
+    const PYTHON_LOOK: &str = r##"{
+  "profiles": {"default": {"api_url": "http://localhost:8010", "api_key": "nym_old"}},
+  "status_bar": {"under_prompt": ["model", "script:~/bin/line.sh"]},
+  "theme": {"Prompt": "#ff0000", "accent": "#88c0d0", "error": "red", "tool": "#d8c8ff"},
+  "tool_icon": " \u2726 ",
+  "an_unknown_key": [1, 2],
+  "version": 1
+}
+"##;
+
+    fn written(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_look_reads_what_the_python_client_wrote() {
+        // F1.
+        let dir = TempDir::new("look-load");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_LOOK).unwrap();
+        let look = load_appearance(&path);
+        assert_eq!(
+            look.colors,
+            BTreeMap::from([("prompt".to_owned(), "#FF0000".to_owned())]),
+            "slots in any case, colors upper-cased, unknown slots, bad colors and defaults dropped"
+        );
+        assert_eq!(look.tool_icon.as_deref(), Some("✦"));
+        assert_eq!(
+            look.layout,
+            layout_of(None, &["model", "script:~/bin/line.sh"], None)
+        );
+        for (text, icon) in [
+            (r#"{"tool_icon": "ab"}"#, None),
+            (r#"{"tool_icon": "❖"}"#, None),
+            (r#"{"tool_icon": 7}"#, None),
+            (r#"{"version": 9, "tool_icon": "*"}"#, Some("*")),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(load_appearance(&path).tool_icon.as_deref(), icon, "{text}");
+        }
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(load_appearance(&path), Appearance::default());
+    }
+
+    #[test]
+    fn a_look_change_rewrites_its_own_section_and_keeps_the_rest() {
+        // F2.
+        let dir = TempDir::new("look-save");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, PYTHON_LOOK).unwrap();
+        let saved = save_appearance(
+            &path,
+            &AppearanceEdit::SetColor {
+                slot: "error",
+                color: "#00FF00".to_owned(),
+            },
+        )
+        .unwrap();
+        let file = written(&path);
+        assert_eq!(
+            file["theme"],
+            serde_json::json!({"error": "#00FF00", "prompt": "#FF0000"}),
+            "the Python client's shape: valid overrides only"
+        );
+        assert_eq!(
+            file["tool_icon"], " \u{2726} ",
+            "another section is left as written"
+        );
+        assert_eq!(
+            file["status_bar"],
+            serde_json::json!({"under_prompt": ["model", "script:~/bin/line.sh"]})
+        );
+        assert_eq!(file["an_unknown_key"], serde_json::json!([1, 2]));
+        assert_eq!(file["profiles"]["default"]["api_key"], "nym_old");
+        assert_eq!(file["version"], 1);
+        assert_eq!(
+            saved,
+            load_appearance(&path),
+            "what is applied is what was saved"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        save_appearance(&path, &AppearanceEdit::SetToolIcon("⊛".to_owned())).unwrap();
+        assert_eq!(written(&path)["tool_icon"], "⊛");
+        save_appearance(&path, &AppearanceEdit::ResetToolIcon).unwrap();
+        save_appearance(&path, &AppearanceEdit::ResetColors).unwrap();
+        let file = written(&path);
+        assert!(
+            file.get("tool_icon").is_none() && file.get("theme").is_none(),
+            "{file}"
+        );
+        assert_eq!(file["an_unknown_key"], serde_json::json!([1, 2]));
+        let bar = nym_render::status::Bar::Turn;
+        save_appearance(&path, &AppearanceEdit::ResetBar(bar)).unwrap();
+        assert_eq!(
+            written(&path)["status_bar"],
+            serde_json::json!({"under_prompt": ["model", "script:~/bin/line.sh"]}),
+            "a script segment the Python client set survives a change here"
+        );
+    }
+
+    #[test]
+    fn a_look_change_starts_from_the_file_as_it_is_now() {
+        // F2: what the other client saved since launch is kept.
+        let dir = TempDir::new("look-reread");
+        let path = dir.path().join("cli.json");
+        std::fs::write(
+            &path,
+            r##"{"tool_icon": "⊛", "theme": {"tool": "#010203"}}"##,
+        )
+        .unwrap();
+        let saved = save_appearance(
+            &path,
+            &AppearanceEdit::SetColor {
+                slot: "prompt",
+                color: "#FF0000".to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.tool_icon.as_deref(), Some("⊛"));
+        assert_eq!(saved.colors.len(), 2, "{saved:?}");
+        assert_eq!(written(&path)["version"], 1);
+
+        let fresh = dir.path().join("new").join("cli.json");
+        save_appearance(&fresh, &AppearanceEdit::SetToolIcon("✦".to_owned())).unwrap();
+        assert_eq!(
+            written(&fresh),
+            serde_json::json!({"tool_icon": "✦", "version": 1})
+        );
+    }
+
+    #[test]
+    fn a_look_change_refuses_a_file_it_does_not_understand() {
+        // F3.
+        let dir = TempDir::new("look-refuse");
+        let path = dir.path().join("cli.json");
+        for text in [
+            "not json",
+            "[]",
+            r#"{"version": 2, "theme": {}}"#,
+            r#"{"version": "1"}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let error = save_appearance(&path, &AppearanceEdit::ResetColors).unwrap_err();
+            assert!(matches!(error, SaveError::UnknownFormat(_)), "{text}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                text,
+                "left unchanged"
+            );
+        }
     }
 
     #[test]

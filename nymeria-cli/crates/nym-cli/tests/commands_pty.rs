@@ -799,7 +799,7 @@ fn help_lists_the_servers_commands_with_this_clients_own() {
     backend.respond("POST", EXECUTE, reply(&said(index)));
     let mut session = open_with("cmd-help", &backend, "-r thread-1", 160, 30);
     session.send(b"/help\r");
-    session.wait_for_text("/copy (in a later build of this client)", WAIT);
+    session.wait_for_text("/export (in a later build of this client)", WAIT);
     session.wait_for_text("/cls", WAIT);
     // A command of this client's is answered here.
     session.send(b"/help theme\r");

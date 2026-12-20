@@ -4,8 +4,9 @@
 //! Three parts. [`model`] is the session as a state machine with no I/O;
 //! [`screen`] turns it into rows; this module is the loop that joins them to
 //! the world: the terminal, the loader, the running turn, the account's
-//! feed, the stop request, the commands sent to the server, the external
-//! editor, and time.
+//! feed, the stop request, the commands sent to the server, the programs it
+//! hands the terminal to (the external editor, the pager), `cli.json`, and
+//! time.
 //!
 //! The first frame is painted before anything touches the network, and
 //! what is typed before the backend answers is sent once it does. An idle
@@ -18,10 +19,12 @@
 mod editor;
 mod escape;
 mod feed;
+mod handoff;
 mod help;
 mod history_file;
 mod loader;
 mod model;
+mod pager;
 mod screen;
 
 use std::io::IsTerminal as _;
@@ -39,6 +42,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
+use self::handoff::TempFile;
 use self::history_file::HistoryFile;
 use self::loader::Update;
 use self::model::{Chat, Effect, FeedItem, Opened};
@@ -54,10 +58,20 @@ use crate::stdio;
 use crate::threads::{self, ThreadRef};
 use crate::turn_io::{self, TurnEnd, TurnHandle, TurnUpdate};
 
-/// The signals a terminal sends to everything in the foreground: while the
-/// editor has the terminal they are the editor's to act on.
+/// The signals a terminal sends to everything in the foreground: while
+/// another program has the terminal they are that program's to act on.
 const INTERRUPT: u8 = 2;
 const QUIT_SIGNAL: u8 = 3;
+/// How long a pager asked to end is given to put the terminal back.
+const PAGER_GRACE: Duration = Duration::from_secs(1);
+
+/// A program to hand the terminal to, once no frame is in flight.
+enum Handoff {
+    /// The external editor, on this draft.
+    Editor(String),
+    /// A pager, on the whole transcript.
+    Pager,
+}
 
 /// Runs the session until the user leaves.
 pub fn run(args: &Args, settings: Settings) -> ExitCode {
@@ -203,18 +217,23 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             .map(HistoryFile::load)
             .unwrap_or_default(),
     );
-    let layout = settings
+    let appearance = settings
         .cli_config
         .as_deref()
-        .map(config::load_status_bar)
+        .map(config::load_appearance)
         .unwrap_or_default();
     let mut chat = Chat::new(
         sanitize(&settings.connection.api_url.value).into_owned(),
         history,
-        layout,
+        appearance,
         !args.no_animation,
         threads::new_id,
     );
+    chat.config_path = settings
+        .cli_config
+        .as_deref()
+        .map(|path| sanitize(&path.display().to_string()).into_owned());
+    chat.clipboard = look.info.clipboard;
     // The catalog this address and user had last time, so the slash panel
     // works before the backend answers. Checked against who and which
     // backend it is once connected.
@@ -253,46 +272,76 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let mut feed_task: Option<JoinHandle<()>> = None;
     let mut client: Option<Client> = None;
     let mut turn: Option<TurnHandle> = None;
-    // The draft the external editor is to be run on, once no frame is in
-    // flight.
-    let mut editing: Option<String> = None;
+    // A program to hand the terminal to, once no frame is in flight.
+    let mut handoff: Option<Handoff> = None;
     let mut loading = true;
 
     let outcome = 'session: loop {
-        if editing.is_some() && pump.idle() {
-            let draft = editing.take().unwrap_or_default();
-            // Kept here, not in the blocking task: it is removed on every
-            // way out of this loop, also when a signal ends the session
-            // with the editor still open.
-            let file = match editor::TempFile::create(&draft) {
-                Ok(file) => file,
+        if let Some(next) = handoff.take_if(|_| pump.idle()) {
+            // The file is kept here, not in the blocking task: it is removed
+            // on every way out of this loop, also when a signal ends the
+            // session with the program still open.
+            let prepared = match &next {
+                Handoff::Editor(draft) => {
+                    TempFile::create(editor::DRAFT_FILE, draft).map(|file| (file, None))
+                }
+                Handoff::Pager => match pager::choose(|name| std::env::var(name).ok()) {
+                    Some(chosen) => TempFile::create(pager::FILE, &screen.transcript_text(&chat))
+                        .map(|file| (file, Some(chosen))),
+                    None => Err(pager::NO_PAGER.to_owned()),
+                },
+            };
+            let (file, chosen) = match prepared {
+                Ok(prepared) => prepared,
                 Err(reason) => {
                     // No handoff: say why, in a frame of its own (no frame
                     // is in flight here).
                     let now = started.elapsed();
-                    chat.edited(Err(reason), now);
+                    match next {
+                        Handoff::Editor(_) => chat.edited(Err(reason), now),
+                        Handoff::Pager => chat.paged(Err(reason)),
+                    }
                     terminal.write(screen.frame(&mut chat, now));
                     pump.sent();
                     continue;
                 }
             };
-            // Nothing may read the terminal while the editor has it.
+            // Nothing may read the terminal while the program has it.
             inputs = None;
             terminal.suspend(screen.engine.erase_live());
-            let command = editor::configured(|name| std::env::var(name).ok());
             let path = file.path().to_owned();
-            let mut work =
-                tokio::task::spawn_blocking(move || editor::run(&path, command.as_deref()));
-            let edited = loop {
+            // The pager's process id, to ask it to end if the session must.
+            let (pid_sender, mut pid) = tokio::sync::oneshot::channel::<u32>();
+            let mut work = match chosen {
+                None => {
+                    let command = editor::configured(|name| std::env::var(name).ok());
+                    tokio::task::spawn_blocking(move || editor::run(&path, command.as_deref()))
+                }
+                Some(chosen) => tokio::task::spawn_blocking(move || {
+                    let child = pager::spawn(&chosen, &path)?;
+                    let _ = pid_sender.send(child.id());
+                    pager::wait(child, &chosen)
+                }),
+            };
+            let ran = loop {
                 tokio::select! {
-                    done = &mut work => break done.unwrap_or_else(|_| Err("the editor could not be run".to_owned())),
-                    // The terminal sent these to the editor too.
+                    done = &mut work => break done.unwrap_or_else(|_| Err("the program could not be run".to_owned())),
+                    // The terminal sent these to the program too.
                     number = signals.next() => if !matches!(number, INTERRUPT | QUIT_SIGNAL) {
+                        // A pager is asked to end and given a moment, so it
+                        // puts back its own screen; the editor is left as
+                        // it was. (A pager still starting is waited for.)
+                        if matches!(next, Handoff::Pager)
+                            && let Ok(Ok(pid)) = tokio::time::timeout(PAGER_GRACE, &mut pid).await
+                        {
+                            let _ = pager::end(pid);
+                            let _ = tokio::time::timeout(PAGER_GRACE, &mut work).await;
+                        }
                         break 'session Ok(Ending::Signal(number));
                     },
                     // The feed is answered meanwhile: an agent's request to
                     // this client has ten seconds, and what the feed says
-                    // for the transcript is shown when the editor closes.
+                    // for the transcript is shown when the program ends.
                     // Nothing here touches the terminal.
                     Some(item) = feed_items.recv() => {
                         for effect in chat.feed(item).unwrap_or_default() {
@@ -320,9 +369,12 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             }
             let now = started.elapsed();
             chat.composer_width = screen.composer_width();
-            chat.edited(edited.and_then(|()| file.read()), now);
+            match next {
+                Handoff::Editor(_) => chat.edited(ran.and_then(|()| editor::read(&file)), now),
+                Handoff::Pager => chat.paged(ran),
+            }
             drop(file);
-            // The editor may have left the cursor anywhere on its line.
+            // The program may have left the cursor anywhere on its line.
             let mut frame = screen.frame(&mut chat, now);
             let mut bytes = fresh_line(size.columns);
             bytes.append(&mut frame.bytes);
@@ -438,7 +490,23 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     screen.clear(&mut chat);
                     pump.redraw();
                 }
-                Effect::OpenEditor(draft) => editing = Some(draft),
+                Effect::OpenEditor(draft) => handoff = Some(Handoff::Editor(draft)),
+                Effect::OpenPager => handoff = Some(Handoff::Pager),
+                Effect::Customize { line, edit, done } => {
+                    let saved = match settings.cli_config.as_deref() {
+                        Some(path) => {
+                            config::save_appearance(path, &edit).map_err(|error| error.to_string())
+                        }
+                        // Nowhere to keep it: for this session.
+                        None => {
+                            let mut appearance = chat.appearance();
+                            edit.apply(&mut appearance);
+                            Ok(appearance)
+                        }
+                    };
+                    chat.customized(&line, &done, saved);
+                    pump.changed();
+                }
                 Effect::Remember(line) => {
                     if let Some(file) = &history_file {
                         file.append(&line);
@@ -661,7 +729,6 @@ fn shell_word(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use nym_render::status::StatusBarLayout;
     use serde_json::json;
 
     use super::*;
@@ -678,7 +745,7 @@ mod tests {
         let mut chat = Chat::new(
             String::new(),
             History::default(),
-            StatusBarLayout::default(),
+            crate::look::Appearance::default(),
             false,
             || "id".to_owned(),
         );
