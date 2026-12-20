@@ -44,8 +44,8 @@ pub struct FooterParts {
     pub status: Row,
     pub composer: ComposerRows,
     /// Rows under the composer, top to bottom: the under bar, a hint, the
-    /// queued line, then a panel rendered at [`panel_room`] rows. They give
-    /// way from the bottom.
+    /// queued panel (`queued_panel_rows`), then a slash or form panel
+    /// rendered at [`panel_room`] rows. They give way from the bottom.
     pub below: Vec<Row>,
 }
 

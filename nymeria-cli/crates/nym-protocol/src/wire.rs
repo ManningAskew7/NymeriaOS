@@ -8,7 +8,10 @@
 //! closed set of values (a turn state) keeps an unknown value as `Other`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -364,6 +367,62 @@ pub struct RestoredPrompt {
     pub prompt_id: Option<String>,
     #[serde(deserialize_with = "lenient")]
     pub source_label: Option<String>,
+    /// The account that queued it: a stop hands back every user's queued
+    /// messages, not only this client's.
+    #[serde(deserialize_with = "lenient")]
+    pub user_id: Option<String>,
+}
+
+/// `POST /threads/{id}/rewind`: the one field the client reads.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Rewound {
+    /// Stored messages removed (a user message and every message answering
+    /// it, per exchange).
+    #[serde(deserialize_with = "lenient")]
+    pub(crate) removed: u64,
+}
+
+/// One file sent with a message: an entry of `POST /chat` `attachments`
+/// (the server's `FileData`). The file travels as a base64 data URL, which
+/// `Debug` never shows: it prints the file's name, type and size only.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    file_type: String,
+    data_url: String,
+    mime_type: String,
+    file_name: String,
+    #[serde(skip)]
+    size: usize,
+}
+
+impl Attachment {
+    /// The entry for a file's `bytes`. `file_type` (`image` or `document`)
+    /// and `mime_type` are the attachment rules' answer for it
+    /// (`nym_core::attach::check`); nothing is checked here.
+    #[must_use]
+    pub fn new(file_type: &str, mime_type: &str, file_name: &str, bytes: &[u8]) -> Self {
+        let mut data_url = format!("data:{mime_type};base64,");
+        STANDARD.encode_string(bytes, &mut data_url);
+        Self {
+            file_type: file_type.to_owned(),
+            data_url,
+            mime_type: mime_type.to_owned(),
+            file_name: file_name.to_owned(),
+            size: bytes.len(),
+        }
+    }
+}
+
+impl fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Attachment")
+            .field("file_type", &self.file_type)
+            .field("mime_type", &self.mime_type)
+            .field("file_name", &self.file_name)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reads `success`: true when absent, as the Python client reads it
@@ -467,6 +526,9 @@ pub(crate) struct CommandRequest<'a> {
 pub(crate) struct ChatRequest<'a> {
     pub(crate) message: &'a str,
     pub(crate) thread_id: &'a str,
+    /// Sent only when there are any, as Python does.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub(crate) attachments: &'a [Attachment],
     /// This client can show a fallback hold's reclaim offer (backlog #439).
     pub(crate) supports_reclaim_offers: bool,
 }
@@ -488,6 +550,29 @@ mod tests {
         assert!(health(r#"{"status": "ok"}"#));
         for body in [r#"{"status": "starting"}"#, r#"{"status": "OK "}"#, "{}"] {
             assert!(!health(body), "{body}");
+        }
+    }
+
+    #[test]
+    fn an_attachment_is_the_servers_file_data_with_standard_padded_base64() {
+        let cases: [(&[u8], &str); 5] = [
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"\xff\xfe\x00", "//4A"),
+        ];
+        for (bytes, encoded) in cases {
+            let attachment = Attachment::new("image", "image/png", "a b.png", bytes);
+            assert_eq!(
+                serde_json::to_value(&attachment).unwrap(),
+                serde_json::json!({
+                    "file_type": "image",
+                    "data_url": format!("data:image/png;base64,{encoded}"),
+                    "mime_type": "image/png",
+                    "file_name": "a b.png",
+                }),
+            );
         }
     }
 

@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod markdown;
 pub mod overview;
 mod plain;
+pub mod queued_panel;
 pub mod slash_panel;
 pub mod status;
 pub mod theme;
@@ -29,6 +30,7 @@ pub use highlight::SyntectHighlighter;
 pub use highlight::{Highlighter, LineHighlighter, PlainCode};
 pub use markdown::{MarkdownStream, RenderCtx};
 pub use overview::OverviewSections;
+pub use queued_panel::{queued_panel_height, queued_panel_rows};
 pub use slash_panel::{
     Ghost, MarkerKind, SlashPanelView, SlashRow, marker_word, slash_panel_rows, usage_hint_ghost,
 };

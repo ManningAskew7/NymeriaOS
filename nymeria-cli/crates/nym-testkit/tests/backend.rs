@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use nym_testkit::backend::{
-    EventScript, LiveStream, MockBackend, Reply, corpus_stream, corpus_streams_dir,
+    EventScript, LiveStream, MockBackend, OMITTED, Reply, corpus_stream, corpus_streams_dir,
 };
 
 struct Connection {
@@ -235,6 +235,75 @@ fn every_request_is_recorded_with_method_path_query_headers_and_body() {
         ("GET", "/health")
     );
     assert_eq!(requests[1].query, None);
+}
+
+#[test]
+fn a_bodys_files_are_summed_up_and_never_logged_whatever_their_shape() {
+    let backend = MockBackend::start();
+    let mut connection = Connection::open(&backend);
+    let body = serde_json::json!({
+        "message": "m",
+        "attachments": [
+            {"file_type": "image", "data_url": "data:image/png;base64,c2VjcmV0", "mime_type": "image/png", "file_name": "a.png"},
+            {"file_type": "document", "data_url": "data:text/plain;base64,c2VjcmV0!!", "mime_type": "text/plain", "file_name": "b.txt"},
+            {"file_type": "document", "data_url": "c2VjcmV0 as plain text"},
+            {"file_type": "image", "data_url": 7},
+            {"file_type": "image"},
+            "c2VjcmV0",
+        ],
+        "thread_id": "t",
+    });
+    connection.send("POST", "/chat", &[], body.to_string().as_bytes());
+    assert_eq!(connection.response().status, 404);
+
+    let request = &backend.requests()[0];
+    let summary: Vec<(&str, &str, &str, &str, Option<usize>)> = request
+        .attachments
+        .iter()
+        .map(|a| {
+            (
+                a.file_type.as_str(),
+                a.mime_type.as_str(),
+                a.file_name.as_str(),
+                a.data_type.as_str(),
+                a.bytes,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("image", "image/png", "a.png", "image/png", Some(6)),
+            ("document", "text/plain", "b.txt", "text/plain", None),
+            ("document", "", "", "", None),
+            ("image", "", "", "", None),
+            ("image", "", "", "", None),
+        ]
+    );
+    let logged: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    let urls: Vec<&serde_json::Value> = logged["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["data_url"])
+        .collect();
+    let omitted = serde_json::Value::from(OMITTED);
+    assert_eq!(
+        urls,
+        [
+            &omitted,
+            &omitted,
+            &omitted,
+            &omitted,
+            &serde_json::Value::Null,
+            &serde_json::Value::Null
+        ],
+        "every data URL is gone and none was added"
+    );
+    assert_eq!(logged["message"], "m");
+    // Only a bare string that is not an attachment object stays as sent.
+    let text = format!("{request:?} {}", String::from_utf8_lossy(&request.body));
+    assert_eq!(text.matches("c2VjcmV0").count(), 1, "{text}");
 }
 
 #[test]

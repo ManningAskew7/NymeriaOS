@@ -1,0 +1,480 @@
+{
+  "vectors": [
+    {
+      "description": "No token: the text, trimmed.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "hello there"
+      },
+      "files": {},
+      "id": "plain",
+      "text": "  hello there \n"
+    },
+    {
+      "description": "No file token: inner runs of spaces are kept.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "keep  two\t\tgaps"
+      },
+      "files": {},
+      "id": "spacing-kept-without-tokens",
+      "text": "keep  two\t\tgaps"
+    },
+    {
+      "description": "One file mid-sentence: it leaves the text.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "photo.png",
+            "file_type": "image",
+            "mime_type": "image/png",
+            "size": 3
+          }
+        ],
+        "errors": [],
+        "message": "describe please"
+      },
+      "files": {
+        "photo.png": 3
+      },
+      "id": "one-file",
+      "text": "describe @photo.png please"
+    },
+    {
+      "description": "Two files: the text left folds runs of spaces and tabs to one space.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 5
+          },
+          {
+            "file_name": "b.md",
+            "file_type": "document",
+            "mime_type": "text/markdown",
+            "size": 7
+          }
+        ],
+        "errors": [],
+        "message": "compare and now"
+      },
+      "files": {
+        "a.txt": 5,
+        "b.md": 7
+      },
+      "id": "two-files-folded-spacing",
+      "text": "compare  @a.txt and\t@b.md\tnow"
+    },
+    {
+      "description": "The same file twice is attached twice.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 2
+          },
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 2
+          }
+        ],
+        "errors": [],
+        "message": "twice"
+      },
+      "files": {
+        "a.txt": 2
+      },
+      "id": "duplicate-file",
+      "text": "twice @a.txt @a.txt"
+    },
+    {
+      "description": "The first token is a thread mention, never a file.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 1
+          }
+        ],
+        "errors": [],
+        "message": "@thread-2 summarise"
+      },
+      "files": {
+        "a.txt": 1
+      },
+      "id": "leading-mention",
+      "text": "@thread-2 summarise @a.txt"
+    },
+    {
+      "description": "A message of one token is a mention too, even when it names a file.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "@notes.md"
+      },
+      "files": {
+        "notes.md": 4
+      },
+      "id": "lone-leading-token",
+      "text": "@notes.md"
+    },
+    {
+      "description": "Leading white space does not stop the first token being a mention.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "x.pdf",
+            "file_type": "document",
+            "mime_type": "application/pdf",
+            "size": 10
+          }
+        ],
+        "errors": [],
+        "message": "@bob hi"
+      },
+      "files": {
+        "x.pdf": 10
+      },
+      "id": "indented-mention",
+      "text": "  @bob hi @x.pdf"
+    },
+    {
+      "description": "A command line is never read for files.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "/skill run @a.txt"
+      },
+      "files": {
+        "a.txt": 1
+      },
+      "id": "slash-command",
+      "text": " /skill run @a.txt"
+    },
+    {
+      "description": "An @ inside a word starts no token.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "mail me at a@b.com"
+      },
+      "files": {},
+      "id": "mid-word-at",
+      "text": "mail me at a@b.com"
+    },
+    {
+      "description": "An @ followed by white space starts no token.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "hello @ world"
+      },
+      "files": {},
+      "id": "lone-at",
+      "text": "hello @ world"
+    },
+    {
+      "description": "A token can start a line.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 2
+          }
+        ],
+        "errors": [],
+        "message": "look at this"
+      },
+      "files": {
+        "a.txt": 2
+      },
+      "id": "token-after-line-break",
+      "text": "look at this\n@a.txt"
+    },
+    {
+      "description": "Unicode white space (here a no-break space) starts a token.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 1
+          }
+        ],
+        "errors": [],
+        "message": "x"
+      },
+      "files": {
+        "a.txt": 1
+      },
+      "id": "token-after-unicode-space",
+      "text": "x @a.txt"
+    },
+    {
+      "description": "A leading ~ is the home directory.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "notes.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 4
+          }
+        ],
+        "errors": [],
+        "message": "read"
+      },
+      "files": {
+        "~/notes.txt": 4
+      },
+      "id": "home-directory",
+      "text": "read @~/notes.txt"
+    },
+    {
+      "description": "A path that names nothing: refused, the draft stays.",
+      "expected": {
+        "attachments": [],
+        "errors": [
+          "Attachment not found: {cwd}/missing.txt"
+        ],
+        "message": "see"
+      },
+      "files": {},
+      "id": "missing-file",
+      "text": "see @missing.txt"
+    },
+    {
+      "description": "A leading dot reads as a path, so a missing one is refused.",
+      "expected": {
+        "attachments": [],
+        "errors": [
+          "Attachment not found: {cwd}/.env"
+        ],
+        "message": "load"
+      },
+      "files": {},
+      "id": "missing-dotfile",
+      "text": "load @.env"
+    },
+    {
+      "description": "A directory is not a file.",
+      "expected": {
+        "attachments": [],
+        "errors": [
+          "Attachment is not a file: {cwd}/sub"
+        ],
+        "message": "list"
+      },
+      "files": {
+        "sub": "dir"
+      },
+      "id": "directory",
+      "text": "list @sub"
+    },
+    {
+      "description": "A plain word naming a file on disk is that file (here of no supported type).",
+      "expected": {
+        "attachments": [],
+        "errors": [
+          "Unsupported file type unknown (README). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+        ],
+        "message": "read now"
+      },
+      "files": {
+        "README": 6
+      },
+      "id": "word-that-exists",
+      "text": "read @README now"
+    },
+    {
+      "description": "A type outside the lists, as neither client's table knows it.",
+      "expected": {
+        "attachments": [],
+        "errors": [
+          "Unsupported file type unknown (data.nymx). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+        ],
+        "message": "open"
+      },
+      "files": {
+        "data.nymx": 3
+      },
+      "id": "unsupported-type",
+      "text": "open @data.nymx"
+    },
+    {
+      "description": "An image over its cap.",
+      "expected": {
+        "attachments": [],
+        "errors": [
+          "Image big.png is too large (10 MB; max 10 MB)."
+        ],
+        "message": "check"
+      },
+      "files": {
+        "big.png": 10485761
+      },
+      "id": "too-large",
+      "text": "check @big.png"
+    },
+    {
+      "description": "Every problem is reported in token order; the first is the one shown.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "ok.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 1
+          }
+        ],
+        "errors": [
+          "Attachment not found: {cwd}/missing.md",
+          "Attachment is not a file: {cwd}/sub",
+          "Image big.png is too large (10 MB; max 10 MB)."
+        ],
+        "message": "a"
+      },
+      "files": {
+        "big.png": 10485761,
+        "ok.txt": 1,
+        "sub": "dir"
+      },
+      "id": "errors-in-order",
+      "text": "a @missing.md @sub @big.png @ok.txt"
+    },
+    {
+      "description": "A path with a space, quoted.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D120",
+        "errors": [
+          "Attachment not found: {cwd}/\"my"
+        ],
+        "message": "send report.pdf\" now",
+        "rust": {
+          "attachments": [
+            {
+              "file_name": "my report.pdf",
+              "file_type": "document",
+              "mime_type": "application/pdf",
+              "size": 9
+            }
+          ],
+          "errors": [],
+          "message": "send now"
+        }
+      },
+      "files": {
+        "my report.pdf": 9
+      },
+      "id": "quoted-path",
+      "text": "send @\"my report.pdf\" now"
+    },
+    {
+      "description": "An unclosed quote is no quoted token, and the word left stays text.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D120",
+        "errors": [
+          "Attachment not found: {cwd}/\"my"
+        ],
+        "message": "x file",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@\"my"
+          ],
+          "message": "x @\"my file"
+        }
+      },
+      "files": {},
+      "id": "unclosed-quote",
+      "text": "x @\"my file"
+    },
+    {
+      "description": "A word that names nothing and does not look like a path is text.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D120",
+        "errors": [
+          "Attachment not found: {cwd}/bob"
+        ],
+        "message": "ping about lunch",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@bob"
+          ],
+          "message": "ping @bob about lunch"
+        }
+      },
+      "files": {},
+      "id": "plain-word-stays-text",
+      "text": "ping @bob about lunch"
+    },
+    {
+      "description": "A trailing dot is no extension: the word is text.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D120",
+        "errors": [
+          "Attachment not found: {cwd}/bob."
+        ],
+        "message": "thanks",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@bob."
+          ],
+          "message": "thanks @bob."
+        }
+      },
+      "files": {},
+      "id": "word-with-trailing-dot",
+      "text": "thanks @bob."
+    },
+    {
+      "description": "A text word and a file in one message: only the file leaves the text.",
+      "expected": {
+        "attachments": [
+          {
+            "file_name": "a.txt",
+            "file_type": "document",
+            "mime_type": "text/plain",
+            "size": 3
+          }
+        ],
+        "deviation": "D120",
+        "errors": [
+          "Attachment not found: {cwd}/carol"
+        ],
+        "message": "ask about",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@carol"
+          ],
+          "message": "ask @carol about"
+        }
+      },
+      "files": {
+        "a.txt": 3
+      },
+      "id": "word-beside-a-file",
+      "text": "ask @carol  about @a.txt"
+    }
+  ]
+}

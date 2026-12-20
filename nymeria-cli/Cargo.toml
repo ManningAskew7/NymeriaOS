@@ -37,6 +37,10 @@ clap = { version = "=4.6.10", default-features = false, features = ["std", "deri
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] } # HTTP/1.1 only; the crypto provider is the rustls line below
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] } # ring, not aws-lc-rs (PLAN 4.8)
 sha2 = { version = "=0.11.3", default-features = false }
+# The data URLs of `POST /chat` attachments (nym-protocol) and their check in
+# the mock backend. Already in the build through reqwest and hyper-util, at
+# this version and these features, so it adds no crate.
+base64 = "=0.23.1"
 # NFKC for the command reading of the secret rule (nym-core `command`). Already
 # in the build through reqwest's URL parsing (idna), so it adds no crate.
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }

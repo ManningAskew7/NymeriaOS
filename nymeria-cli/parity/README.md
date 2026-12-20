@@ -122,6 +122,9 @@ is judged.
 | [D103](deviations/D103-artifact-download-saves-the-file.md) | Commands | `/artifacts download` saves the file (`--output`, `--force`) under a safe name, capped and never over a file |
 | [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
 | [D105](deviations/D105-doctor-rows.md) | Commands | `/doctor terminal` and `api` show this client's rows; `api` times the health call |
+| [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token; an `@word` that names nothing and does not look like a path stays text |
+| [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
+| [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; above a slash or form panel |
 
 ## Open gaps (until `MATRIX.md` exists)
 

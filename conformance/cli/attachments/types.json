@@ -1,0 +1,284 @@
+{
+  "check_vectors": [
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "image",
+        "mime_type": "image/png"
+      },
+      "file_name": "photo.png",
+      "size": 3
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "document",
+        "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      },
+      "file_name": "Letter.DOCX",
+      "size": 4
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "document",
+        "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      },
+      "file_name": "book.xlsx",
+      "size": 4
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "document",
+        "mime_type": "text/markdown"
+      },
+      "file_name": "notes.markdown",
+      "size": 2
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "document",
+        "mime_type": "text/csv"
+      },
+      "file_name": "table.csv",
+      "size": 2
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "image",
+        "mime_type": "image/jpeg"
+      },
+      "file_name": "scan.JPEG",
+      "size": 2
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "image",
+        "mime_type": "image/png"
+      },
+      "file_name": ".png",
+      "size": 1
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Unsupported file type unknown (a.tar.gz). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "a.tar.gz",
+      "size": 1
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Unsupported file type unknown (archive.zip). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "archive.zip",
+      "size": 4
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Unsupported file type unknown (README). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "README",
+      "size": 4
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Unsupported file type unknown (dot.). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "dot.",
+      "size": 1
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Unsupported file type unknown. Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "",
+      "size": 1
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "image",
+        "mime_type": "image/png"
+      },
+      "file_name": "edge.png",
+      "size": 10485760
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Image big.png is too large (10 MB; max 10 MB)."
+      },
+      "file_name": "big.png",
+      "size": 10485761
+    },
+    {
+      "declared": null,
+      "expected": {
+        "file_type": "document",
+        "mime_type": "application/pdf"
+      },
+      "file_name": "edge.pdf",
+      "size": 20971520
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Document big.pdf is too large (20 MB; max 20 MB)."
+      },
+      "file_name": "big.pdf",
+      "size": 20971521
+    },
+    {
+      "declared": null,
+      "expected": {
+        "error": "Document huge.txt is too large (31 MB; max 20 MB)."
+      },
+      "file_name": "huge.txt",
+      "size": 32505863
+    },
+    {
+      "declared": "image/png",
+      "expected": {
+        "error": "Image  is too large (10 MB; max 10 MB)."
+      },
+      "file_name": "",
+      "size": 10485761
+    },
+    {
+      "declared": "text/markdown; charset=utf-8",
+      "expected": {
+        "file_type": "document",
+        "mime_type": "text/markdown"
+      },
+      "file_name": "handoff.md",
+      "size": 2
+    },
+    {
+      "declared": "application/octet-stream",
+      "expected": {
+        "file_type": "document",
+        "mime_type": "text/markdown"
+      },
+      "file_name": "notes.md",
+      "size": 2
+    },
+    {
+      "declared": "Application/Octet-Stream; charset=binary",
+      "expected": {
+        "file_type": "document",
+        "mime_type": "text/markdown"
+      },
+      "file_name": "notes.md",
+      "size": 2
+    },
+    {
+      "declared": "IMAGE/PNG",
+      "expected": {
+        "file_type": "image",
+        "mime_type": "image/png"
+      },
+      "file_name": "x.bin",
+      "size": 2
+    },
+    {
+      "declared": " ; x",
+      "expected": {
+        "file_type": "document",
+        "mime_type": "text/plain"
+      },
+      "file_name": "a.txt",
+      "size": 2
+    },
+    {
+      "declared": "application/zip",
+      "expected": {
+        "error": "Unsupported file type application/zip (a.zip). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "a.zip",
+      "size": 2
+    },
+    {
+      "declared": "application/zip; charset=binary",
+      "expected": {
+        "error": "Unsupported file type application/zip (a.png). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "a.png",
+      "size": 2
+    },
+    {
+      "declared": "application/octet-stream",
+      "expected": {
+        "error": "Unsupported file type application/octet-stream (a.zip). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "a.zip",
+      "size": 2
+    },
+    {
+      "declared": "Binary/Octet-Stream; x=1",
+      "expected": {
+        "error": "Unsupported file type binary/octet-stream; x=1 (a.zip). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "a.zip",
+      "size": 2
+    },
+    {
+      "declared": "",
+      "expected": {
+        "error": "Unsupported file type unknown (a.zip). Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV)."
+      },
+      "file_name": "a.zip",
+      "size": 2
+    }
+  ],
+  "document_types": [
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/csv",
+    "text/markdown",
+    "text/plain"
+  ],
+  "extension_types": {
+    ".csv": "text/csv",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".gif": "image/gif",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".markdown": "text/markdown",
+    ".md": "text/markdown",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".txt": "text/plain",
+    ".webp": "image/webp",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  },
+  "generic_types": [
+    "application/octet-stream",
+    "binary/octet-stream"
+  ],
+  "image_types": [
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+  ],
+  "max_document_bytes": 20971520,
+  "max_image_bytes": 10485760,
+  "supported": "Supported: images (JPEG, PNG, GIF, WebP) and documents (PDF, DOCX, XLSX, TXT, MD, CSV).",
+  "unreadable_vectors": [
+    {
+      "expected": "Could not read attachment {cwd}/locked.txt: Permission denied",
+      "file_name": "locked.txt",
+      "reason": "Permission denied"
+    }
+  ]
+}

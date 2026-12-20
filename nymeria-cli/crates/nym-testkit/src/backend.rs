@@ -53,6 +53,11 @@
 //! feed.send(r#"{"type": "thread_updated", "thread_id": "t", "title": "New"}"#);
 //! feed.cut(); // the connection drops; `feed.end()` would end it cleanly
 //! ```
+//!
+//! A message sent while a turn holds the thread gets a [`QueuedStream`]: its
+//! receipt, then what became of it (read by the turn, withdrawn, handed back
+//! by a stop, or a turn of its own). Request bodies are logged without their
+//! files: [`RecordedRequest::attachments`] says what each attachment was.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -63,7 +68,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::value::RawValue;
+use serde_json::{Map, Value};
+
+mod queued;
+
+pub use queued::QueuedStream;
 
 /// How often a waiting connection thread checks for shutdown and for the
 /// client hanging up.
@@ -126,7 +138,10 @@ impl Shared {
     }
 }
 
-/// One request as it arrived.
+/// One request as it arrived, except that the log never keeps a file: in a
+/// JSON body with an `attachments` list (`POST /chat`), each entry's
+/// `data_url` is replaced by [`OMITTED`] and what it held is summed up in
+/// [`RecordedRequest::attachments`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedRequest {
     pub method: String,
@@ -136,7 +151,73 @@ pub struct RecordedRequest {
     pub query: Option<String>,
     /// In arrival order, names lowercased.
     pub headers: Vec<(String, String)>,
+    /// As sent, but for the data URLs of attachments (the body is then
+    /// written again, compact, in its own key order).
     pub body: Vec<u8>,
+    /// The body's attachments, in order, without their files.
+    pub attachments: Vec<RecordedAttachment>,
+}
+
+/// What the request log keeps in place of an attachment's data URL.
+pub const OMITTED: &str = "<file omitted from the log>";
+
+/// One attachment of a request body: what was said about the file, and how
+/// long it was, never the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedAttachment {
+    pub file_type: String,
+    pub mime_type: String,
+    pub file_name: String,
+    /// The type the data URL names (`data:<type>;base64,...`); empty when it
+    /// is not a base64 data URL.
+    pub data_type: String,
+    /// The file's length, its base64 decoded; `None` when the data URL is
+    /// not base64 that decodes.
+    pub bytes: Option<usize>,
+}
+
+/// Takes the files out of a JSON body's `attachments`, for the log.
+fn take_attachments(body: &mut Vec<u8>) -> Vec<RecordedAttachment> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(Value::Array(items)) = fields.get_mut("attachments") else {
+        return Vec::new();
+    };
+    let text = |item: &Map<String, Value>, key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut recorded = Vec::new();
+    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+        let (data_type, bytes) = match item.get("data_url").and_then(Value::as_str) {
+            Some(data_url) => match data_url
+                .strip_prefix("data:")
+                .and_then(|rest| rest.split_once(";base64,"))
+            {
+                Some((data_type, data)) => (
+                    data_type.to_owned(),
+                    STANDARD.decode(data).ok().map(|file| file.len()),
+                ),
+                None => (String::new(), None),
+            },
+            None => (String::new(), None),
+        };
+        recorded.push(RecordedAttachment {
+            file_type: text(item, "file_type"),
+            mime_type: text(item, "mime_type"),
+            file_name: text(item, "file_name"),
+            data_type,
+            bytes,
+        });
+        if let Some(data_url) = item.get_mut("data_url") {
+            *data_url = Value::from(OMITTED);
+        }
+    }
+    *body = serde_json::to_vec(&fields).unwrap_or_default();
+    recorded
 }
 
 impl RecordedRequest {
@@ -161,6 +242,9 @@ pub struct Reply {
     delay: Duration,
     /// Send a plain body chunked: this many bytes per chunk, this far apart.
     chunks: Option<(usize, Duration)>,
+    /// Given to live streams just before this reply is written, as when the
+    /// server's answer to one request ends another request's stream.
+    effects: Vec<(LiveStream, Vec<LiveItem>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +274,7 @@ impl Reply {
             body: Body::Bytes(body.into()),
             delay: Duration::ZERO,
             chunks: None,
+            effects: Vec::new(),
         }
     }
 
@@ -203,6 +288,7 @@ impl Reply {
             body: Body::HangUp,
             delay: Duration::ZERO,
             chunks: None,
+            effects: Vec::new(),
         }
     }
 
@@ -257,6 +343,7 @@ impl Reply {
             body,
             delay: Duration::ZERO,
             chunks: None,
+            effects: Vec::new(),
         }
     }
 
@@ -289,6 +376,67 @@ impl Reply {
         assert!(size > 0, "a chunk holds at least one byte");
         self.chunks = Some((size, every));
         self
+    }
+
+    /// `DELETE /threads/<id>/queue/<prompt_id>` for a prompt still queued:
+    /// `200 {"withdrawn": true}` (`api/routers/thread_operations.py`). To
+    /// end that prompt's own stream as the server does, answer with
+    /// [`QueuedStream::withdrawal`] instead. The other answers of the route:
+    /// [`Reply::not_queued`]; a backend without the route gives the unknown
+    /// route's 404 (`{"detail": "Not Found"}`), which is not "not queued".
+    #[must_use]
+    pub fn withdrawn() -> Self {
+        Self::json(200, r#"{"withdrawn": true}"#)
+    }
+
+    /// The withdraw route's own 404: the prompt is no longer queued.
+    #[must_use]
+    pub fn not_queued() -> Self {
+        Self::json(
+            404,
+            r#"{"detail": {"code": "prompt_not_queued", "message": "This prompt is no longer queued."}}"#,
+        )
+    }
+
+    /// `POST /threads/<id>/rewind` that removed `removed` stored messages.
+    #[must_use]
+    pub fn rewound(thread_id: &str, steps: u32, removed: u64) -> Self {
+        let body = serde_json::json!({
+            "status": "ok", "thread_id": thread_id, "steps": steps, "removed": removed,
+        });
+        Self::json(200, body.to_string())
+    }
+
+    /// The rewind route's 409 while a turn holds the thread, in its words.
+    #[must_use]
+    pub fn rewind_busy(holder: &str, held_seconds: u64) -> Self {
+        let detail = format!(
+            "Thread is busy (held by '{holder}' for {held_seconds}s). \
+             Stop the current turn before rewinding."
+        );
+        Self::json(409, serde_json::json!({ "detail": detail }).to_string())
+    }
+
+    /// The rewind route's 404 when the exchange is no longer in the thread's
+    /// state, in its words.
+    #[must_use]
+    pub fn rewind_target_gone() -> Self {
+        Self::json(
+            404,
+            r#"{"detail": "Rewind target not found in thread state. It may have been removed by compaction; refresh the conversation and try again."}"#,
+        )
+    }
+
+    /// `POST /chat` refused for one image over the model's cap: the 413 of
+    /// `_enforce_attachment_caps` (`api/routers/chat.py`), whose detail has
+    /// a code and limits but no message.
+    #[must_use]
+    pub fn attachment_too_large(file_name: &str, limit_bytes: u64, model: &str) -> Self {
+        let body = serde_json::json!({"detail": {
+            "code": "attachment_too_large", "limit_bytes": limit_bytes,
+            "model": model, "file_name": file_name,
+        }});
+        Self::json(413, body.to_string())
     }
 }
 
@@ -450,7 +598,7 @@ pub struct LiveStream {
     queue: Arc<Mutex<VecDeque<LiveItem>>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum LiveItem {
     Payload(String),
     End,
@@ -643,6 +791,9 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
         ) {
             return;
         }
+        for (live, items) in &reply.effects {
+            lock(&live.queue).extend(items.iter().cloned());
+        }
         let keep_open = match (&reply.body, reply.chunks) {
             (Body::Bytes(body), None) => write_head(&mut stream, &reply, Some(body.len()))
                 .and_then(|()| stream.write_all(body))
@@ -719,14 +870,16 @@ fn read_request(
             return None;
         }
     }
-    let body = buffer[body_start..body_start + length].to_vec();
+    let mut body = buffer[body_start..body_start + length].to_vec();
     buffer.drain(..body_start + length);
+    let attachments = take_attachments(&mut body);
     Some(RecordedRequest {
         method: method.to_owned(),
         path: path.to_owned(),
         query,
         headers,
         body,
+        attachments,
     })
 }
 

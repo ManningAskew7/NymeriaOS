@@ -1032,6 +1032,7 @@ dependencies = [
 name = "nym-protocol"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "nym-testkit",
  "proptest",
  "reqwest",
@@ -1071,6 +1072,7 @@ name = "nym-testkit"
 version = "0.0.1"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.23.1",
  "portable-pty",
  "serde_json",
 ]

@@ -416,3 +416,52 @@ Not yet covered: provider fallback, a refused turn rewound
 own turn, autonomous and background turns, hook approvals, and the
 re-attach stream (`GET /threads/{id}/turn/stream`). The queuer fixture is
 reduced as a plain chat stream from a fresh state.
+
+## Attachments (`attachments/`)
+
+The `@file` rules every terminal client follows: which files may be sent and
+why one is refused, and how a typed message's `@` tokens become files, text
+and errors. Not a stream contract: client inputs and the Python client's
+answers. Tests: `Nymeria/tests/test_cli_attachment_fixtures.py` (holds every
+file to `triggers/attachment_helpers.py` and `triggers/cli/input.py`
+`parse_composer_submission`, on real files in a temporary directory) and
+`nymeria-cli/crates/nym-core/tests/attach_fixtures.rs` (the Rust rules,
+`nym-core` `attach.rs`). Same file format as the rest of the corpus.
+
+```
+attachments/
+  types.json   the lists, the extension table, the caps, and per-file decisions
+  parse.json   typed messages with what exists on disk, and what is sent
+```
+
+`types.json`: `image_types`, `document_types` (sorted), `extension_types`
+(lower-case extension with its dot, to its type), `generic_types` (declared
+types that defer to the extension), `max_image_bytes`, `max_document_bytes`,
+and `supported` (the end of the unsupported-type refusal). Then
+`check_vectors`, each `{declared, file_name, size, expected}`: `build_attachment`
+on `size` bytes, where `expected` is `{file_type, mime_type}` or `{error}`;
+and `unreadable_vectors`, `{file_name, reason, expected}` with the file under
+`{cwd}`, the reason being the read error's text.
+
+`parse.json` `vectors`, each:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `description` | A name and one sentence. |
+| `text` | The composer's text as submitted. |
+| `files` | What exists, by path: under the working directory, or under the home directory for `~/...`; a size in bytes for a file, `"dir"` for a directory. Nothing else exists. |
+| `expected.message` | The message sent (with errors, nothing is sent; the text is still Python's). |
+| `expected.attachments` | `{file_name, file_type, mime_type, size}` per file sent, in order. |
+| `expected.errors` | Every problem in token order, `{cwd}` and `{home}` standing for the two directories; the first is the one shown. |
+
+Where the Rust client differs on purpose, `expected` carries `"rust": {...}`
+and `"deviation": "Dnn"` (as in `forms/`): each key under `rust` replaces
+that key for the Rust client, and `kept` (the `@` words the Rust client
+leaves in the text, as typed) is the Rust client's alone, empty unless
+given. The Python test fails an override equal to Python's value or one
+naming no file in `nymeria-cli/parity/deviations/`.
+
+Pick extensions no MIME database names for unsupported-type vectors (the
+Python client asks the machine's database first: on the reference host
+`.xyz` is `chemical/x-xyz`), and keep big sizes to the vectors that need
+them: the Python test writes sparse files and reads them whole.

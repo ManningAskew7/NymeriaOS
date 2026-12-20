@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use nym_protocol::{
     Client, ClientConfig, CommandLevel, Delivery, Error, EventStream, Identity,
-    MIN_BACKEND_VERSION, Payload, StopStatus, StreamItem, TurnState, VersionWarning, client_id,
+    MIN_BACKEND_VERSION, Payload, StopStatus, StreamItem, TurnState, VersionWarning, Withdrawal,
+    client_id,
 };
 use nym_testkit::backend::{
     EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_stream, corpus_streams_dir,
@@ -100,6 +101,8 @@ fn serve_everything(backend: &MockBackend, thread_path: &str) {
             "stop",
             r#"{"status": "idle", "restored_prompts": []}"#,
         ),
+        ("POST", "rewind", r#"{"status": "ok", "removed": 2}"#),
+        ("DELETE", "queue/p%2F1%20x", r#"{"withdrawn": true}"#),
     ] {
         backend.respond(
             method,
@@ -133,6 +136,11 @@ async fn call_everything(client: &Client, thread_id: &str) {
     );
     let (_, end) = drain(&mut client.chat(thread_id, "hi").await.unwrap()).await;
     end.unwrap();
+    assert_eq!(client.rewind(thread_id, 1).await.unwrap(), 2);
+    assert_eq!(
+        client.withdraw(thread_id, "p/1 x").await.unwrap(),
+        Withdrawal::Withdrawn
+    );
     client.me().await.unwrap();
     assert!(
         client
@@ -159,7 +167,7 @@ async fn every_request_carries_token_client_id_user_agent_and_act_as() {
     call_everything(&client(&backend), "t").await;
 
     let requests = backend.requests();
-    assert_eq!(requests.len(), 10, "{:?}", routes(&requests));
+    assert_eq!(requests.len(), 12, "{:?}", routes(&requests));
     for request in &requests {
         let route = (&request.method, &request.path);
         assert_eq!(
@@ -263,16 +271,28 @@ async fn a_hostile_thread_id_reaches_the_server_as_one_segment_that_decodes_to_i
         .iter()
         .filter(|request| request.path.starts_with("/threads/"))
         .collect();
-    assert_eq!(threads.len(), 4, "history, overview, status, stop");
+    assert_eq!(
+        threads.len(),
+        6,
+        "history, overview, status, stop, rewind, withdraw"
+    );
     for request in threads {
         let segments: Vec<&str> = request.path.split('/').collect();
+        let queue = segments[3] == "queue";
         assert_eq!(
             segments.len(),
-            4,
+            if queue { 5 } else { 4 },
             "one segment for the id: {}",
             request.path
         );
         assert_eq!(percent_decode(segments[2]), id);
+        if queue {
+            assert_eq!(
+                percent_decode(segments[4]),
+                "p/1 x",
+                "so does the prompt id"
+            );
+        }
         let expected_query = (segments[3] == "history").then_some("include_internal=false");
         assert_eq!(request.query.as_deref(), expected_query, "{}", request.path);
     }
@@ -316,6 +336,19 @@ async fn dot_segment_and_empty_thread_ids_are_refused_before_anything_is_sent() 
         assert_eq!(chat.err().unwrap().delivery(), Delivery::NotSent);
         let command = client.execute_command("/x", Some(id), false).await;
         assert!(matches!(command, Err(Error::Invalid(_))), "{id:?}");
+        assert!(
+            matches!(client.rewind(id, 1).await, Err(Error::Invalid(_))),
+            "{id:?}"
+        );
+        for (thread, prompt) in [(id, "p"), ("t", id)] {
+            assert!(
+                matches!(
+                    client.withdraw(thread, prompt).await,
+                    Err(Error::Invalid(_))
+                ),
+                "{thread:?} {prompt:?}"
+            );
+        }
     }
     assert!(backend.requests().is_empty());
 }

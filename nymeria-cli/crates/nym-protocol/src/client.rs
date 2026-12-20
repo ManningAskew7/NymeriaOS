@@ -31,9 +31,9 @@ use crate::error::{Error, Rejection};
 use crate::sse::DEFAULT_MAX_LINE;
 use crate::stream::EventStream;
 use crate::wire::{
-    ChatRequest, CommandOutcome, CommandRequest, Health, History, Identity, IssuedToken,
-    StopOutcome, ThreadList, ThreadOverview, ThreadStatus, ThreadSummary, ThreadTeam, ThreadTeams,
-    TokenInfo,
+    Attachment, ChatRequest, CommandOutcome, CommandRequest, Health, History, Identity,
+    IssuedToken, Rewound, StopOutcome, ThreadList, ThreadOverview, ThreadStatus, ThreadSummary,
+    ThreadTeam, ThreadTeams, TokenInfo,
 };
 
 /// Python's client allows 10 s to connect.
@@ -366,6 +366,67 @@ impl Client {
         decode("POST stop", &body)
     }
 
+    /// `DELETE /threads/{queue_thread_id}/queue/{prompt_id}`: take a queued
+    /// message back before a turn reads it, without stopping the turn. Name
+    /// the thread its `prompt_queued` receipt named (`queue_thread_id`),
+    /// which is another thread when a mention routed the message there. The
+    /// server decides atomically against the turn taking it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for an id the server could not address; otherwise
+    /// any [`Error`]. Only the route's own 404 (detail code
+    /// `prompt_not_queued`) means "not queued": any other 404 (an unknown
+    /// user, a backend without the route) is an error, and so the message
+    /// may still be queued.
+    pub async fn withdraw(
+        &self,
+        queue_thread_id: &str,
+        prompt_id: &str,
+    ) -> Result<Withdrawal, Error> {
+        let path = format!(
+            "{}/queue/{}",
+            thread_path(queue_thread_id)?,
+            segment("prompt id", prompt_id)?
+        );
+        match exchange(self.http.delete(self.url(&path, &[])), self.plain).await {
+            // The receipt's body (`{"withdrawn": true}`) adds nothing to the
+            // status, and Python does not read it either.
+            Ok(_) => Ok(Withdrawal::Withdrawn),
+            Err(Error::Rejected(rejection))
+                if rejection.status == 404 && rejection.code.as_deref() == Some(NOT_QUEUED) =>
+            {
+                Ok(Withdrawal::NotQueued)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `POST /threads/{id}/rewind` with `{"steps": steps}`: removes the
+    /// thread's last `steps` exchanges (a user message and everything that
+    /// answered it) from its stored state. Returns how many stored messages
+    /// went; 0 when there was nothing to remove.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a thread id the server could not address;
+    /// otherwise any [`Error`]. The server refuses while a turn holds the
+    /// thread (409) and when the exchange is no longer in the thread's
+    /// state (404); [`Rejection::message`](crate::Rejection::message) is its
+    /// own sentence for either.
+    pub async fn rewind(&self, thread_id: &str, steps: u32) -> Result<u64, Error> {
+        let url = self.url(&format!("{}/rewind", thread_path(thread_id)?), &[]);
+        let body = serde_json::to_vec(&serde_json::json!({ "steps": steps }))
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        let request = self
+            .http
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        let rewound: Rewound = decode("POST rewind", &exchange(request, self.plain).await?)?;
+        Ok(rewound.removed)
+    }
+
     /// `POST /threads/{id}/claim`: make a thread this client just named the
     /// caller's own, marked as a terminal thread, before its first message.
     /// Without it the first caller to send to the id would own it. The
@@ -589,6 +650,12 @@ impl Client {
     /// 422, 429) is [`Error::Rejected`] with the server's message and, for
     /// 429, its retry delay.
     ///
+    /// A message sent while a turn holds the thread is this same request,
+    /// on a connection of its own beside the turn's stream: the server
+    /// queues it, and its own stream says so (`prompt_queued`, then what
+    /// became of it). The payloads come out as they are; which of them
+    /// count is the state core's to decide.
+    ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a thread id the server could not address;
@@ -596,10 +663,31 @@ impl Client {
     /// any [`Error`]. Check [`Error::delivery`] before sending the message
     /// again.
     pub async fn chat(&self, thread_id: &str, message: &str) -> Result<EventStream, Error> {
+        self.chat_with_attachments(thread_id, message, &[]).await
+    }
+
+    /// [`Client::chat`] with files. The body carries `attachments` only
+    /// when there are any. A message the server refuses for its files is
+    /// [`Error::Rejected`] with status 413 and the server's `detail.code`
+    /// (`attachment_too_large`, `too_many_images`,
+    /// `attachments_total_too_large`); those details carry no `message`, so
+    /// the rejection's message is the detail object as JSON, limits
+    /// included.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::chat`].
+    pub async fn chat_with_attachments(
+        &self,
+        thread_id: &str,
+        message: &str,
+        attachments: &[Attachment],
+    ) -> Result<EventStream, Error> {
         check_id("thread id", thread_id)?;
         let body = serde_json::to_vec(&ChatRequest {
             message,
             thread_id,
+            attachments,
             supports_reclaim_offers: true,
         })
         .map_err(|error| Error::Invalid(error.to_string()))?;
@@ -723,6 +811,20 @@ impl Client {
         let body = exchange(request, self.plain).await?;
         decode(&format!("GET {path}"), &body)
     }
+}
+
+/// The detail code of the withdraw route's own 404.
+const NOT_QUEUED: &str = "prompt_not_queued";
+
+/// What [`Client::withdraw`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Withdrawal {
+    /// It was still queued and now no turn will read it. Its own stream
+    /// ends with error `withdrawn`.
+    Withdrawn,
+    /// The server no longer queues it: a turn took it, or a stop or a
+    /// failure removed it. Its own stream says which.
+    NotQueued,
 }
 
 /// A download whose answer has begun ([`Client::download`]).
