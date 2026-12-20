@@ -1,0 +1,715 @@
+//! Slash commands in the session: where a submitted line goes (PLAN 4.12),
+//! the client's own commands, the forwarded ones, and what their results
+//! bring.
+//!
+//! A forwarded line is sent exactly as typed (its ends trimmed), with the
+//! thread it runs on. Commands run one at a time in the order they were
+//! typed, also while a turn streams: a command does not go through the turn.
+//! Its result becomes one transcript entry (the line, the output, the
+//! level), after the state hints it carries are applied and before a form
+//! it carries opens. A line that may carry a secret is echoed, named on the
+//! bar and kept out of the history by its command words only.
+
+use std::time::Duration;
+
+use nym_core::command::{Catalog, Owned, Route, may_carry_secret, route};
+use nym_core::form::Form;
+use nym_core::hints::{self, Hint};
+use nym_core::state::{CommandExchange, CommandLevel};
+use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
+use serde_json::Value;
+
+use super::{Chat, Effect, KEY_HELP, Opened, Phase, StopState};
+use crate::chat::help;
+
+/// A command on its way: waiting, or out on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::chat) struct Pending {
+    /// Sent exactly as is.
+    line: String,
+    /// What the transcript echoes above the output.
+    echo: String,
+    /// The words that name the command, never an argument: for the bar
+    /// and the exit lines.
+    pub(super) words: String,
+    pub(super) origin: Origin,
+    /// The line may hold a secret: echoed by its words only, and never sent
+    /// again as a chat message.
+    secret: bool,
+}
+
+/// Where a command line came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Origin {
+    Typed,
+    /// `/help` or `/help all ...`: this client's own commands are added to
+    /// the server's listing.
+    Help,
+    /// The submit of the form with this number.
+    Form(u64),
+}
+
+/// A thread a command's result switched to, while it loads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::chat) struct Switching {
+    thread_id: String,
+    label: Option<String>,
+    /// The result that asked for it, shown once the switch has happened (on
+    /// the thread it leads to) or failed (on the thread it came from).
+    exchange: CommandExchange,
+}
+
+/// Where the catalog stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::chat) struct CatalogState {
+    /// The identity and backend version of a catalog read from the disk
+    /// cache at launch, to check once the backend has said who and which.
+    cached: Option<(String, String)>,
+    fetching: bool,
+    /// Something changed the catalog while a fetch was out: fetch again
+    /// once it answers.
+    again: bool,
+}
+
+type Handler = fn(&mut Chat, &str, &str, Duration) -> Vec<Effect>;
+
+/// The handler of each command this client owns, or `None` for one this
+/// build does not run yet. Giving a command a handler here is all it takes
+/// to build it: routing, the panel's mark and `/help` follow.
+fn handler(command: Owned) -> Option<Handler> {
+    match command {
+        Owned::Help => Some(Chat::help),
+        Owned::Cls => Some(Chat::cls),
+        Owned::Exit => Some(Chat::exit),
+        Owned::Redraw => Some(Chat::redraw),
+        Owned::Verbose => Some(Chat::verbose),
+        Owned::Details
+        | Owned::Transcript
+        | Owned::Theme
+        | Owned::Toolicon
+        | Owned::Statusbar
+        | Owned::Login
+        | Owned::Logout
+        | Owned::Reconnect
+        | Owned::AccountSwitch
+        | Owned::Copy
+        | Owned::Export
+        | Owned::Import
+        | Owned::ArtifactsOpen
+        | Owned::ArtifactsDownload
+        | Owned::Retry
+        | Owned::Undo
+        | Owned::DoctorTerminal
+        | Owned::DoctorApi => None,
+    }
+}
+
+/// Whether this build runs the command.
+pub(super) fn built(command: Owned) -> bool {
+    handler(command).is_some()
+}
+
+impl Chat {
+    /// A line the composer submitted (`text`, as typed).
+    pub(super) fn submit(&mut self, text: &str, now: Duration) -> Vec<Effect> {
+        let line = text.trim();
+        match route(line, &self.catalog) {
+            Route::Message => match line.to_ascii_lowercase().as_str() {
+                "exit" | "quit" | "q" => self.accepted(text, Effect::Quit),
+                "clear" => self.accepted(text, Effect::Clear),
+                "help" => {
+                    let effects = self.accept(text);
+                    self.key_help();
+                    effects
+                }
+                _ => self.message(text, line, now),
+            },
+            Route::ChatStream => self.message(text, line, now),
+            Route::Stop => {
+                let mut effects = self.accept(text);
+                effects.extend(self.request_stop(now));
+                effects
+            }
+            Route::Owned { command, args } => match handler(command) {
+                Some(run) => run(self, args, text, now),
+                None => self.later(command, now),
+            },
+            Route::Forward => self.forward(text, line, Origin::Typed, now),
+        }
+    }
+
+    /// The submit is taken: the composer lets the text go, and keeps it for
+    /// Up and the history file unless it may carry a secret.
+    pub(super) fn accept(&mut self, text: &str) -> Vec<Effect> {
+        let remember = !may_carry_secret(text, &self.catalog);
+        if self.composer.finish_submit(text, remember) {
+            vec![Effect::Remember(text.to_owned())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn accepted(&mut self, text: &str, effect: Effect) -> Vec<Effect> {
+        let mut effects = self.accept(text);
+        effects.push(effect);
+        effects
+    }
+
+    /// The keys, for the bare word `help`.
+    fn key_help(&mut self) {
+        if self.phase == Phase::Ready {
+            self.note_in_transcript(KEY_HELP);
+        } else {
+            // The transcript is replaced by the thread's history once
+            // connected: until then this is a launch note, printed above
+            // the welcome and outside the transcript.
+            self.add_note(KEY_HELP.to_owned());
+        }
+    }
+
+    /// A command of this client's that this build does not run. Kept in
+    /// the composer: nothing was done with it.
+    fn later(&mut self, command: Owned, now: Duration) -> Vec<Effect> {
+        let name = command.spec().name;
+        self.warn(
+            &format!("/{name} arrives in a later build of this client."),
+            now,
+        );
+        Vec::new()
+    }
+
+    /// `/help`: this client's card for one of its own commands; else the
+    /// server's cards, with this client's commands added to the listings.
+    fn help(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        let line = text.trim();
+        if let Some(command) = self.owned_named(args) {
+            let effects = self.accept(text);
+            let card = help::card(command, built(command));
+            if self.phase == Phase::Ready {
+                self.session.command(CommandExchange {
+                    line: line.to_owned(),
+                    output: card,
+                    ..CommandExchange::default()
+                });
+            } else {
+                self.add_note(card);
+            }
+            return effects;
+        }
+        if self.phase == Phase::Stuck {
+            // The server's cards cannot be had: the keys at least.
+            let effects = self.accept(text);
+            self.key_help();
+            return effects;
+        }
+        let listing = args
+            .split_whitespace()
+            .next()
+            .is_none_or(|word| word.eq_ignore_ascii_case("all"));
+        let origin = if listing { Origin::Help } else { Origin::Typed };
+        self.forward(text, line, origin, now)
+    }
+
+    /// The command of this client's that `/help`'s arguments name (`theme`,
+    /// `/theme set`, `acct su`). `/help` itself is the server's.
+    fn owned_named(&self, args: &str) -> Option<Owned> {
+        let name = args.trim().trim_start_matches('/');
+        if name.is_empty() {
+            return None;
+        }
+        match route(&format!("/{name}"), &self.catalog) {
+            Route::Owned { command, .. } if command != Owned::Help => Some(command),
+            _ => None,
+        }
+    }
+
+    fn cls(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        self.without_arguments(Owned::Cls, args, text, now, Effect::Clear)
+    }
+
+    fn exit(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        self.without_arguments(Owned::Exit, args, text, now, Effect::Quit)
+    }
+
+    fn redraw(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        self.without_arguments(Owned::Redraw, args, text, now, Effect::Replay)
+    }
+
+    /// A command that takes no arguments; with some it is a usage error and
+    /// the text stays for correcting.
+    fn without_arguments(
+        &mut self,
+        command: Owned,
+        args: &str,
+        text: &str,
+        now: Duration,
+        effect: Effect,
+    ) -> Vec<Effect> {
+        if !args.is_empty() {
+            self.warn(&format!("Usage: {}", command.spec().usage), now);
+            return Vec::new();
+        }
+        self.accepted(text, effect)
+    }
+
+    /// `/verbose [on|off|status]`.
+    fn verbose(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        let choice = match args.to_ascii_lowercase().as_str() {
+            "" | "status" => None,
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => {
+                self.warn("Usage: /verbose [on|off|status]", now);
+                return Vec::new();
+            }
+        };
+        let effects = self.accept(text);
+        let said = match (choice, self.options.verbose) {
+            (Some(true), _) => "Verbose on: reasoning is shown in full.",
+            (Some(false), _) => "Verbose off: reasoning is shown as a preview.",
+            // Asked how it stands, as the Python client answers.
+            (None, true) => "Verbose is on: reasoning is shown in full.",
+            (None, false) => "Verbose is off: reasoning is shown as a preview.",
+        };
+        if let Some(verbose) = choice {
+            self.options.verbose = verbose;
+        }
+        self.say(said, now);
+        effects
+    }
+
+    /// A line for the server: it runs once nothing else is out.
+    pub(super) fn forward(
+        &mut self,
+        text: &str,
+        line: &str,
+        origin: Origin,
+        now: Duration,
+    ) -> Vec<Effect> {
+        if self.phase == Phase::Stuck {
+            self.warn(
+                "Not connected, so this cannot be sent. The reason is above.",
+                now,
+            );
+            return Vec::new();
+        }
+        let mut effects = self.accept(text);
+        let pending = self.pending(line, origin, false);
+        self.commands.push_back(pending);
+        effects.extend(self.next_command());
+        effects
+    }
+
+    /// `line` as a command on its way. `secret`: it holds a value typed in
+    /// a secret form step.
+    pub(super) fn pending(&self, line: &str, origin: Origin, secret: bool) -> Pending {
+        let secret = secret || may_carry_secret(line, &self.catalog);
+        let words = command_words(line, &self.catalog);
+        Pending {
+            echo: if secret {
+                words.clone()
+            } else {
+                line.to_owned()
+            },
+            line: line.to_owned(),
+            words,
+            origin,
+            secret,
+        }
+    }
+
+    /// Sends the oldest waiting command when nothing stands in the way:
+    /// connected, no command out, no thread switch loading.
+    pub(super) fn next_command(&mut self) -> Vec<Effect> {
+        if self.phase != Phase::Ready || self.command_out.is_some() || self.switching.is_some() {
+            return Vec::new();
+        }
+        let Some(pending) = self.commands.pop_front() else {
+            return Vec::new();
+        };
+        let thread_id = self.command_thread();
+        let line = pending.line.clone();
+        self.command_out = Some(pending);
+        vec![Effect::Execute { line, thread_id }]
+    }
+
+    /// Typed commands that waited go back into the composer (a launch that
+    /// cannot connect); returns how many. A form's lines are not typed text
+    /// and are dropped.
+    pub(super) fn recall_commands(&mut self) -> usize {
+        let lines: Vec<String> = self
+            .commands
+            .drain(..)
+            .filter(|pending| !matches!(pending.origin, Origin::Form(_)))
+            .map(|pending| pending.line)
+            .collect();
+        self.composer.restore(&lines)
+    }
+
+    /// The words of the command the server is running, if one is out.
+    pub fn command_running(&self) -> Option<&str> {
+        self.command_out.as_ref().map(|out| out.words.as_str())
+    }
+
+    /// Commands typed and not yet sent.
+    pub fn commands_waiting(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// The server answered the command that was out (`Err`: the call
+    /// itself failed, with why).
+    pub fn command_done(
+        &mut self,
+        result: Result<CommandOutcome, String>,
+        now: Duration,
+    ) -> Vec<Effect> {
+        let Some(pending) = self.command_out.take() else {
+            return Vec::new();
+        };
+        let mut effects = match result {
+            Err(reason) => {
+                self.close_form_of(pending.origin);
+                self.session.command(CommandExchange {
+                    line: pending.echo,
+                    output: format!("The command could not be run: {reason}"),
+                    level: CommandLevel::Error,
+                    notes: Vec::new(),
+                });
+                Vec::new()
+            }
+            // The server says the line runs inside a turn (D79): it goes
+            // again as a chat message, once. Never one that may hold a
+            // secret: a message is kept in the thread's history.
+            Ok(outcome) if outcome.runs_as_chat() && !pending.secret => {
+                self.close_form_of(pending.origin);
+                self.send_or_queue(pending.line, now)
+            }
+            Ok(outcome) => self.result(pending, &outcome, now),
+        };
+        effects.extend(self.next_command());
+        effects
+    }
+
+    /// A result the server gave: its state hints, then its form, then its
+    /// output as a transcript entry.
+    fn result(&mut self, pending: Pending, outcome: &CommandOutcome, now: Duration) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let mut level = level(&outcome.level);
+        if !outcome.success && level == CommandLevel::Info {
+            level = CommandLevel::Error;
+        }
+        let mut output = outcome.markdown.trim().to_owned();
+        if output.is_empty() {
+            output = if outcome.success {
+                "Done."
+            } else {
+                "Command returned no output."
+            }
+            .to_owned();
+        } else if pending.origin == Origin::Help && outcome.success {
+            output = help::merge(&output, built);
+        }
+        let mut switch = None;
+        let mut form = None;
+        // A result's data is read only when it succeeded, as the Python
+        // client reads it.
+        if outcome.success {
+            let state = outcome.data.get("state").unwrap_or(&Value::Null);
+            for hint in hints::from_state(state) {
+                if let Some(target) = self.hint(hint, &mut effects) {
+                    switch = Some(target);
+                }
+            }
+            form = outcome.data.get("form").and_then(Form::from_payload);
+            if outcome.command.trim().to_lowercase().starts_with("alias") {
+                // The user's aliases changed: the panel and the routing
+                // learn them now, not at the next launch.
+                effects.extend(self.fetch_catalog());
+            }
+        }
+        let answers_open_form = matches!(
+            pending.origin,
+            Origin::Form(id) if self.form.as_ref().is_some_and(|open| open.id == id)
+        );
+        match form {
+            // A chain goes on only while its form is open: one closed while
+            // its step was out stays closed, and the output says the rest.
+            Some(_) if matches!(pending.origin, Origin::Form(_)) && !answers_open_form => {}
+            Some(form) => {
+                // A step's notes say what it did; the markdown repeats the
+                // rail the panel shows.
+                if !form.notes().is_empty() {
+                    output = form.notes().join("\n");
+                }
+                self.open_form(form);
+            }
+            None if answers_open_form => {
+                self.close_form();
+            }
+            None => {}
+        }
+        let exchange = CommandExchange {
+            line: pending.echo,
+            output,
+            level,
+            notes: Vec::new(),
+        };
+        match switch {
+            Some((thread_id, label)) => {
+                effects.extend(self.switch_to(thread_id, label, exchange, now));
+            }
+            None => {
+                self.session.command(exchange);
+            }
+        }
+        effects
+    }
+
+    /// Applies one state hint; a thread switch is handed back to the caller.
+    fn hint(&mut self, hint: Hint, effects: &mut Vec<Effect>) -> Option<(String, Option<String>)> {
+        match hint {
+            Hint::Model(model) => self.session.model = model,
+            Hint::Reasoning { enabled, effort } => {
+                // As `/think` labels the setting in the bar.
+                let effort = effort.trim();
+                self.reasoning_hint = Some(enabled.then(|| {
+                    if effort.is_empty() {
+                        "think on".to_owned()
+                    } else {
+                        format!("think {effort}")
+                    }
+                }));
+            }
+            Hint::ThreadLabel(label) => self.title = Some(label),
+            Hint::ThreadMetadataUpdated => self.refresh_overview(false, effects),
+            Hint::ThreadContextUpdated => self.refresh_overview(true, effects),
+            Hint::SwitchThread { thread_id, label } => return Some((thread_id, label)),
+        }
+        None
+    }
+
+    /// Asks for the open thread's overview again; one read serves both
+    /// refresh hints.
+    fn refresh_overview(&self, context: bool, effects: &mut Vec<Effect>) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        for effect in effects.iter_mut() {
+            if let Effect::RefreshOverview {
+                context: wanted, ..
+            } = effect
+            {
+                *wanted |= context;
+                return;
+            }
+        }
+        effects.push(Effect::RefreshOverview {
+            thread_id: thread.id.clone(),
+            context,
+        });
+    }
+
+    /// The overview asked for by a refresh hint arrived. True when the
+    /// screen changed.
+    pub fn overview_refreshed(
+        &mut self,
+        thread_id: &str,
+        context: bool,
+        result: Result<ThreadOverview, String>,
+    ) -> bool {
+        let open = self.thread.as_ref().map(|thread| thread.id.as_str());
+        let Ok(overview) = result else {
+            return false;
+        };
+        if open != Some(thread_id) {
+            return false;
+        }
+        self.overview = Some(Ok(overview));
+        if context {
+            // The figures the last turn reported are stale now (a clear, a
+            // prune): the overview's are the thread's.
+            self.session.context_stats.clear();
+        }
+        true
+    }
+
+    /// A result asked to open another thread: what waited for this one goes
+    /// back to the composer, and the thread is read. Nothing else is sent
+    /// until it is open (or failed to open).
+    fn switch_to(
+        &mut self,
+        thread_id: String,
+        label: Option<String>,
+        exchange: CommandExchange,
+        now: Duration,
+    ) -> Vec<Effect> {
+        let count = self.recall_queue();
+        if count > 0 {
+            self.say(
+                &format!(
+                    "{count} queued message{} returned to the composer.",
+                    if count == 1 { "" } else { "s" }
+                ),
+                now,
+            );
+        }
+        self.switching = Some(Switching {
+            thread_id: thread_id.clone(),
+            label,
+            exchange,
+        });
+        vec![Effect::OpenThread { thread_id }]
+    }
+
+    /// The thread a switch asked for was read (`Err`: why not). On success
+    /// it is the session's thread: its history on screen, named in the
+    /// bar, where the next message goes. A turn this session was running on
+    /// the thread it left goes on on the server. On failure the session
+    /// stays where it was and says why.
+    pub fn thread_opened(&mut self, result: Result<Opened, String>, now: Duration) -> Vec<Effect> {
+        let Some(switching) = self.switching.take() else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        match result {
+            Ok(mut opened) => {
+                let left_running = self.busy.take().is_some();
+                if left_running {
+                    effects.push(Effect::Detach);
+                }
+                if opened.thread.title.trim().is_empty()
+                    && let Some(label) = &switching.label
+                {
+                    opened.thread.title.clone_from(label);
+                }
+                self.thread = Some(opened.thread);
+                self.session = opened.session;
+                self.overview = Some(opened.overview);
+                self.title = None;
+                self.reasoning_hint = None;
+                self.claiming = None;
+                self.new_thread = None;
+                self.stop = StopState::default();
+                if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
+                    self.notice = None;
+                }
+                self.session.command(switching.exchange);
+                if left_running {
+                    self.note_in_transcript(
+                        "The turn on the thread left keeps running on the server; its reply will \
+                         be in that thread's history.",
+                    );
+                }
+                effects.push(Effect::NewThread);
+                // Messages typed while it loaded were meant for it.
+                effects.extend(self.send_next(now));
+            }
+            Err(reason) => {
+                self.session.command(switching.exchange);
+                self.session.command(CommandExchange {
+                    output: format!(
+                        "Could not switch to thread {}, so this one stays open: {reason}",
+                        switching.thread_id
+                    ),
+                    level: CommandLevel::Error,
+                    ..CommandExchange::default()
+                });
+                // Typed for the thread that did not open: the user's to
+                // send again.
+                self.recall_queue();
+            }
+        }
+        effects.extend(self.next_command());
+        effects
+    }
+
+    /// The catalog read from the disk cache at launch, fetched as
+    /// `identity` from a backend at `version`.
+    pub fn use_cached_catalog(&mut self, catalog: Catalog, identity: &str, version: &str) {
+        self.catalog = catalog;
+        self.catalog_state.cached = Some((identity.to_owned(), version.to_owned()));
+    }
+
+    /// Connected as `identity` to a backend at `version`: a cached catalog
+    /// of another identity or version is not this session's (it could list
+    /// commands this account may not run).
+    pub(super) fn catalog_connected(&mut self, identity: &str, version: &str) {
+        if let Some((cached_identity, cached_version)) = self.catalog_state.cached.take()
+            && (cached_identity != identity || cached_version != version)
+        {
+            self.catalog = Catalog::default();
+        }
+    }
+
+    /// Asks for the catalog, or for another fetch after the one out.
+    pub(super) fn fetch_catalog(&mut self) -> Vec<Effect> {
+        if self.catalog_state.fetching {
+            self.catalog_state.again = true;
+            return Vec::new();
+        }
+        self.catalog_state.fetching = true;
+        vec![Effect::FetchCatalog]
+    }
+
+    /// The fetch answered (`None`: it failed, and the catalog held stays).
+    /// Returns what to do next and whether the screen changed: only an open
+    /// slash panel shows the catalog, so an idle session repaints nothing.
+    pub fn catalog_fetched(&mut self, catalog: Option<Catalog>) -> (Vec<Effect>, bool) {
+        self.catalog_state.fetching = false;
+        let shown =
+            catalog.is_some() && self.form.is_none() && self.composer.text().starts_with('/');
+        if let Some(catalog) = catalog {
+            self.catalog = catalog;
+        }
+        let effects = if std::mem::take(&mut self.catalog_state.again) {
+            self.fetch_catalog()
+        } else {
+            Vec::new()
+        };
+        (effects, shown)
+    }
+}
+
+/// The result's level as the transcript draws it.
+fn level(level: &WireLevel) -> CommandLevel {
+    match level {
+        WireLevel::Info => CommandLevel::Info,
+        WireLevel::Success => CommandLevel::Success,
+        WireLevel::Warning => CommandLevel::Warning,
+        WireLevel::Error => CommandLevel::Error,
+        WireLevel::Other(text) => CommandLevel::from_wire(text),
+    }
+}
+
+/// The words of `line` that name its command, as typed: the first word,
+/// and the subcommand words after it that the catalog resolves. Never an
+/// argument: `/auth set K7Q2 value` gives `/auth set`, `/title new name`
+/// gives `/title`, a word the catalog does not know gives that word.
+pub(super) fn command_words(line: &str, catalog: &Catalog) -> String {
+    let line = line.trim();
+    let mut ends = Vec::new();
+    let mut in_word = false;
+    for (index, character) in line.char_indices() {
+        let space = character.is_whitespace();
+        if in_word && space {
+            ends.push(index);
+        }
+        in_word = !space;
+    }
+    if in_word {
+        ends.push(line.len());
+    }
+    let first = ends.first().map_or(line, |&end| &line[..end]);
+    let Some(target) = catalog.lookup(line) else {
+        return first.to_owned();
+    };
+    ends.iter()
+        .map(|&end| &line[..end])
+        .find(|prefix| {
+            catalog
+                .lookup(prefix)
+                .is_some_and(|found| std::ptr::eq(found, target))
+        })
+        .unwrap_or(first)
+        .to_owned()
+}

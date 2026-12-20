@@ -87,17 +87,19 @@ fn a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is() {
     let mut session = start_connected("bare", &backend, "", 80, 24);
     session.wait_for_text(READY, WAIT);
     assert!(session.emu().screen_text().join("\n").contains("Owner"));
-    // The feed is opened beside the launch: let it reach the backend before
-    // leaving, or the list below is one short.
+    // The feed and the command catalog are asked for beside the launch: let
+    // both reach the backend before leaving, or the list below is short.
     let deadline = std::time::Instant::now() + WAIT;
-    while !backend
-        .requests()
-        .iter()
-        .any(|request| request.path == "/autonomous/stream")
-    {
+    let asked = |path: &str| {
+        backend
+            .requests()
+            .iter()
+            .any(|request| request.path == path)
+    };
+    while !(asked("/autonomous/stream") && asked("/commands")) {
         assert!(
             std::time::Instant::now() < deadline,
-            "the feed was never asked for"
+            "the feed or the catalog was never asked for"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -107,10 +109,11 @@ fn a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is() {
     // No thread was on screen, so there is nothing to resume.
     assert_eq!(session.emu().count("Resume with"), 0);
 
-    let paths: Vec<String> = backend.requests().into_iter().map(|r| r.path).collect();
-    // It asks who it is and listens to the account's feed; it creates
-    // nothing (EB5).
-    assert_eq!(paths, ["/health", "/me", "/autonomous/stream"]);
+    let mut paths: Vec<String> = backend.requests().into_iter().map(|r| r.path).collect();
+    // It asks who it is, then reads the command catalog and listens to the
+    // account's feed, in either order; it creates nothing (EB5).
+    paths[2..].sort();
+    assert_eq!(paths, ["/health", "/me", "/autonomous/stream", "/commands"]);
     assert!(writes(&backend).is_empty(), "{:?}", writes(&backend));
 }
 

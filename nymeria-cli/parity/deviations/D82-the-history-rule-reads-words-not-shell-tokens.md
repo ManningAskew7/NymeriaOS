@@ -1,8 +1,8 @@
 # D82: the history rule reads words, not shell tokens
 
 - **Area:** Commands
-- **Status:** planned
-- **State:** Rule built, session wiring not (milestone 3, session lane). `nym-core` `command/secret.rs` (`may_carry_secret`, with `command/entities.rs` generated from Python's entity table). Tests: `nym-core/tests/command_secret.rs` and `Nymeria/tests/test_cli_command_corpus.py` on the shared vectors `conformance/cli/commands/secrets.json`.
+- **Status:** implemented
+- **State:** Milestone 3. `nym-core` `command/secret.rs` (`may_carry_secret`, with `command/entities.rs` generated from Python's entity table); the session applies it to every submitted line (`nym-cli` `chat/model/commands.rs` `accept`, `pending`: such a line is echoed and named on the bar by its command words only). Tests: `nym-core/tests/command_secret.rs` and `Nymeria/tests/test_cli_command_corpus.py` on the shared vectors `conformance/cli/commands/secrets.json`, `nym-cli` `chat/model/tests/commands.rs` (`the_secret_vectors_decide_what_the_session_remembers`, `a_line_that_may_carry_a_secret_is_sent_whole_and_echoed_by_its_words`), `tests/commands_pty.rs` (`secrets_typed_in_a_form_step_or_a_command_line_are_nowhere_on_screen_or_on_disk`).
 
 ## Python client
 

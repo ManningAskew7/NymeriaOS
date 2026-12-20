@@ -6,10 +6,9 @@
 //! client keeps its history elsewhere, in another format, and neither reads
 //! the other's.
 //!
-//! Prompts are private: the file is created for its owner only. Nothing that
-//! starts with `/` is ever written (the caller's rule): a command line can
-//! carry a token, and the rule that tells which ones do arrives with the
-//! commands.
+//! Prompts are private: the file is created for its owner only. A line the
+//! secret rule flags (`nym_core::command::may_carry_secret`) is never written,
+//! and nothing typed into a form step is (the caller's rule, D21).
 //!
 //! History is a convenience. Every failure here is silent: a session works
 //! the same without the file.

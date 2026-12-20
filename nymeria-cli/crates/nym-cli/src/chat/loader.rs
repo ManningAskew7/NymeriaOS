@@ -3,6 +3,9 @@
 //! the window stay responsive while a backend is slow or absent. A backend
 //! that is not there yet is waited for (when the address was not chosen for
 //! this run) and connected to when it appears.
+//!
+//! [`open`] reads one thread (its history and overview); the launch uses it,
+//! and so does a thread switch a command asks for.
 
 use std::time::Duration;
 
@@ -18,6 +21,7 @@ use crate::args::Args;
 use crate::config::Connection;
 use crate::connect::{ProblemKind, connect};
 use crate::local_signin::LocalSignIn;
+use crate::threads::ThreadRef;
 
 /// How often a backend that is not there yet is tried again.
 const RETRY_EVERY: Duration = Duration::from_secs(2);
@@ -74,40 +78,44 @@ pub async fn load(
     let syntaxes = tokio::task::spawn_blocking(nym_render::highlight::load_syntaxes);
     let opened = match target {
         Target::New => None,
-        Target::Existing(thread) => {
-            let (history, overview) = tokio::join!(
-                live.client.history(&thread.id, false),
-                live.client.overview(&thread.id)
-            );
-            let history = match history {
-                Ok(history) => history,
-                Err(error) => {
-                    let _ = updates.send(Update::Fatal(format!(
-                        "Cannot open thread '{}': {error}",
-                        sanitize(&thread.id)
-                    )));
-                    return;
-                }
-            };
-            let messages: Vec<Value> = history
-                .messages
-                .iter()
-                .filter_map(|raw| serde_json::from_str(raw.get()).ok())
-                .collect();
-            let session = session_from_history(&Value::Array(messages), Some(&thread.id));
-            Some(Opened {
-                thread,
-                session,
-                overview: overview.map_err(|error| error.to_string()),
-            })
-        }
+        Target::Existing(thread) => match open(&live.client, thread).await {
+            Ok(opened) => Some(opened),
+            Err(reason) => {
+                let _ = updates.send(Update::Fatal(reason));
+                return;
+            }
+        },
     };
     let _ = syntaxes.await;
     let connected = Connected {
         identity: live.identity,
         latency_ms: live.latency_ms,
         warnings: live.warnings,
+        backend_version: live.backend_version,
         opened,
     };
     let _ = updates.send(Update::Ready(Box::new((live.client, connected))));
+}
+
+/// Reads `thread`: its history as the session's state, and its overview. A
+/// history that cannot be read fails the whole; an overview that cannot is
+/// carried as its reason (the welcome panel says so).
+pub async fn open(client: &Client, thread: ThreadRef) -> Result<Opened, String> {
+    let (history, overview) = tokio::join!(
+        client.history(&thread.id, false),
+        client.overview(&thread.id)
+    );
+    let history = history
+        .map_err(|error| format!("Cannot open thread '{}': {error}", sanitize(&thread.id)))?;
+    let messages: Vec<Value> = history
+        .messages
+        .iter()
+        .filter_map(|raw| serde_json::from_str(raw.get()).ok())
+        .collect();
+    let session = session_from_history(&Value::Array(messages), Some(&thread.id));
+    Ok(Opened {
+        thread,
+        session,
+        overview: overview.map_err(|error| error.to_string()),
+    })
 }

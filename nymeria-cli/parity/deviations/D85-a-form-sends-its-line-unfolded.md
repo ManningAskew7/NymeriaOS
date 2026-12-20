@@ -1,8 +1,8 @@
 # D85: a form sends its command line without folding its spaces
 
 - **Area:** Forms
-- **Status:** planned
-- **State:** Built and tested in `nym-core` `form/mod.rs` (`Form::submit`); fixtures `conformance/cli/forms/fixtures/deviation-folded-spaces.json` and `chain-later-step.json` (session "A value with a run of spaces keeps it"), held by `nym-core/tests/form_fixtures.rs` and `Nymeria/tests/test_cli_form_fixtures.py`. User-facing once the session wires forms (milestone 3).
+- **Status:** implemented
+- **State:** Built and tested in `nym-core` `form/mod.rs` (`Form::submit`); fixtures `conformance/cli/forms/fixtures/deviation-folded-spaces.json` and `chain-later-step.json` (session "A value with a run of spaces keeps it"), held by `nym-core/tests/form_fixtures.rs` and `Nymeria/tests/test_cli_form_fixtures.py`. The session wires it (`nym-cli` `chat/model/panels.rs`); `nym-cli` `chat/model/tests/commands.rs` (`every_recorded_form_session_typed_into_the_session_sends_its_line`) runs the same sessions as keys.
 
 ## Python client
 

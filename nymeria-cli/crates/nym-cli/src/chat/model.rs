@@ -11,10 +11,18 @@
 //! here, in [`Chat::queue`], and is sent when the turn completes. A stop or a
 //! failed turn hands waiting messages back to the composer and sends none
 //! (backlog #16). Sending into the running turn arrives with milestone 4.
+//!
+//! Slash commands (milestone 3) are in two parts of their own:
+//! `model/commands.rs` routes a submitted line, runs the client's own
+//! commands, forwards the rest one at a time and applies what comes back
+//! (output, state hints, forms, a thread switch); `model/panels.rs` is the
+//! slash panel and an open form, the two panels under the composer that
+//! take some of its keys.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use nym_core::command::{Catalog, SlashPanel};
 use nym_core::composer::{Composer, Context, History, Key, Outcome as KeyOutcome};
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{Entry, MessageStatus, Outcome, Phase as ReplyPhase, Session, TurnStatus};
@@ -27,9 +35,14 @@ use nym_render::status::{
 };
 use serde_json::Value;
 
+use self::commands::{CatalogState, Pending, Switching};
+use self::panels::OpenForm;
 use super::escape::{EscapeFilter, Filtered};
 use crate::threads::ThreadRef;
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
+
+mod commands;
+mod panels;
 
 /// How long a status notice shows.
 pub const NOTICE_TTL: Duration = Duration::from_secs(6);
@@ -81,6 +94,31 @@ pub enum Effect {
         command_type: String,
         args: JsonMap,
     },
+    /// Run a slash command on the server (`POST /commands/execute`), the
+    /// line exactly as given, and report with [`Chat::command_done`].
+    Execute {
+        line: String,
+        thread_id: String,
+    },
+    /// Fetch the command catalog (`GET /commands`), keep it on disk, and
+    /// report with [`Chat::catalog_fetched`].
+    FetchCatalog,
+    /// Read this thread (history and overview) and report with
+    /// [`Chat::thread_opened`].
+    OpenThread {
+        thread_id: String,
+    },
+    /// Read the thread's overview again and report with
+    /// [`Chat::overview_refreshed`]. `context`: its context figures changed.
+    RefreshOverview {
+        thread_id: String,
+        context: bool,
+    },
+    /// Another thread is on screen: reprint from the welcome panel.
+    NewThread,
+    /// Stop reading the running turn's stream. The turn goes on running on
+    /// the server.
+    Detach,
 }
 
 /// What the loader, the feed and the stop request report, as the model
@@ -112,6 +150,8 @@ pub struct Connected {
     pub identity: Identity,
     pub latency_ms: u64,
     pub warnings: Vec<String>,
+    /// As `GET /health` reported it; empty when it did not.
+    pub backend_version: String,
     pub opened: Option<Opened>,
 }
 
@@ -186,6 +226,30 @@ pub struct Chat {
     new_id: fn() -> String,
     /// The id a new thread is being claimed under.
     claiming: Option<String>,
+    /// The id of the thread this session will claim with its first message
+    /// while it has none: chosen once, and also the thread a command run
+    /// before then is sent with.
+    new_thread: Option<String>,
+    /// The commands this session knows; empty (only the client's own) until
+    /// one is cached or fetched.
+    pub catalog: Catalog,
+    catalog_state: CatalogState,
+    /// What `GET /health` said the backend's version is.
+    pub backend_version: String,
+    panel: SlashPanel,
+    form: Option<OpenForm>,
+    /// Numbers the forms opened, so a result knows whether the form it
+    /// answers is still the one on screen.
+    forms_opened: u64,
+    /// Commands typed and not yet run, oldest first. They run one at a time.
+    commands: VecDeque<Pending>,
+    /// The command the server is running for this session.
+    command_out: Option<Pending>,
+    /// A thread a command switched to, while it loads.
+    switching: Option<Switching>,
+    /// The reasoning label a command's state hint set (`None` inside: off),
+    /// over what the overview said.
+    pub reasoning_hint: Option<Option<String>>,
 }
 
 impl Chat {
@@ -224,6 +288,17 @@ impl Chat {
             animation,
             new_id,
             claiming: None,
+            new_thread: None,
+            catalog: Catalog::default(),
+            catalog_state: CatalogState::default(),
+            backend_version: String::new(),
+            panel: SlashPanel::default(),
+            form: None,
+            forms_opened: 0,
+            commands: VecDeque::new(),
+            command_out: None,
+            switching: None,
+            reasoning_hint: None,
         }
     }
 
@@ -241,12 +316,17 @@ impl Chat {
         &self.notes
     }
 
-    /// The composer's context right now.
+    /// The composer's context right now. A form's step takes no history
+    /// and no suggestion, and masks a secret; a usage hint shown after a
+    /// command takes the suggestion's place, and no key accepts it.
     pub fn context(&self) -> Context {
+        let form = self.form.as_ref().map(|open| &open.form);
         Context {
             busy: self.busy.is_some(),
+            history: form.is_none(),
+            suggest: form.is_none() && self.usage_hint().is_empty(),
+            secret: form.is_some_and(nym_core::form::Form::is_secret),
             width: self.composer_width,
-            ..Context::default()
         }
     }
 
@@ -256,6 +336,15 @@ impl Chat {
             && timed.until.is_none_or(|until| now < until)
         {
             return Some(timed.notice.clone());
+        }
+        if let Some(out) = &self.command_out {
+            // The command's words only: an argument may be a secret.
+            let waiting = self.commands.len();
+            return Some(info(&if waiting == 0 {
+                format!("Running {}...", out.words)
+            } else {
+                format!("Running {} ({waiting} more waiting)...", out.words)
+            }));
         }
         match self.phase {
             Phase::Connecting => Some(info(&format!("Connecting to {}...", self.api_url))),
@@ -384,13 +473,35 @@ impl Chat {
 
     fn handle_key(&mut self, key: Key, now: Duration) -> Vec<Effect> {
         let context = self.context();
-        match self.composer.handle(key, &context) {
+        // Every key is mapped, also one a panel takes: that ends a pending
+        // Ctrl+X chord.
+        let action = self.composer.map(key);
+        if self.form.is_some() {
+            return self.form_key(action, &context, now);
+        }
+        if let Some(effects) = self.panel_key(&action, now) {
+            return effects;
+        }
+        let outcome = self.composer.apply(action, &context);
+        self.outcome(outcome, now)
+    }
+
+    /// What the composer's answer to a key means for the session.
+    fn outcome(&mut self, outcome: KeyOutcome, now: Duration) -> Vec<Effect> {
+        match outcome {
             KeyOutcome::None | KeyOutcome::Abort | KeyOutcome::Complete(_) => Vec::new(),
             KeyOutcome::Submit(text) => self.submit(&text, now),
             KeyOutcome::Interrupt | KeyOutcome::Escape => {
                 if self.busy.is_some() {
                     self.request_stop(now)
                 } else {
+                    if let Some(out) = &self.command_out {
+                        // Nothing can be asked: the server has no way to
+                        // stop a command. Said rather than pretended.
+                        let text =
+                            format!("{} cannot be stopped: the server finishes it.", out.words);
+                        self.say(&text, now);
+                    }
                     Vec::new()
                 }
             }
@@ -398,7 +509,11 @@ impl Chat {
             KeyOutcome::Redraw => vec![Effect::Replay],
             KeyOutcome::OpenEditor => vec![Effect::OpenEditor(self.composer.text().to_owned())],
             KeyOutcome::RecallQueued => {
-                self.recall_queue();
+                // While the slash panel is up, Down is the panel's, also
+                // when it has no row to move to.
+                if !self.panel_open() {
+                    self.recall_queue();
+                }
                 Vec::new()
             }
         }
@@ -418,96 +533,39 @@ impl Chat {
         }
     }
 
-    fn submit(&mut self, text: &str, now: Duration) -> Vec<Effect> {
-        let line = text.trim();
-        match Line::of(line) {
-            Line::Exit => {
-                self.composer.finish_submit(text, false);
-                vec![Effect::Quit]
-            }
-            Line::Clear => {
-                self.composer.finish_submit(text, false);
-                vec![Effect::Clear]
-            }
-            Line::Redraw => {
-                self.composer.finish_submit(text, false);
-                vec![Effect::Replay]
-            }
-            Line::Stop => {
-                self.composer.finish_submit(text, false);
-                self.request_stop(now)
-            }
-            Line::Verbose(choice) => {
-                self.composer.finish_submit(text, false);
-                let text = match (choice, self.options.verbose) {
-                    (Some(true), _) => "Verbose on: reasoning is shown in full.",
-                    (Some(false), _) => "Verbose off: reasoning is shown as a preview.",
-                    // Asked how it stands, as the Python client answers.
-                    (None, true) => "Verbose is on: reasoning is shown in full.",
-                    (None, false) => "Verbose is off: reasoning is shown as a preview.",
-                };
-                if let Some(verbose) = choice {
-                    self.options.verbose = verbose;
-                }
-                self.say(text, now);
-                Vec::new()
-            }
-            Line::Help => {
-                self.composer.finish_submit(text, false);
-                if self.phase == Phase::Ready {
-                    self.note_in_transcript(HELP);
-                } else {
-                    // The transcript is replaced by the thread's history
-                    // once connected: until then this is a launch note,
-                    // printed above the welcome and outside the transcript.
-                    self.add_note(HELP.to_owned());
-                }
-                Vec::new()
-            }
-            Line::BadUsage(usage) => {
-                self.warn(usage, now);
-                Vec::new()
-            }
-            Line::OtherCommand => {
-                // Kept in the composer: nothing was done with it.
-                self.warn(
-                    "Commands arrive in the next milestone. Here: /help /stop /redraw /verbose /exit",
-                    now,
-                );
-                Vec::new()
-            }
-            Line::Message if self.phase == Phase::Stuck => {
-                // Nothing can be sent in this session: the text stays where
-                // it can be copied, and is not promised a send.
-                self.warn(
-                    "Not connected, so this cannot be sent. The reason is above.",
-                    now,
-                );
-                Vec::new()
-            }
-            Line::Message => {
-                let mut effects = Vec::new();
-                if self.composer.finish_submit(text, true) {
-                    effects.push(Effect::Remember(text.to_owned()));
-                }
-                if self.can_send() {
-                    effects.extend(self.start(line.to_owned(), now));
-                } else {
-                    self.queue.push_back(line.to_owned());
-                    if self.busy.is_some() {
-                        // Said here too: a pinned bar may not show the count.
-                        self.say(
-                            &format!(
-                                "Queued ({} waiting): sent when this turn ends.",
-                                self.queue.len()
-                            ),
-                            now,
-                        );
-                    }
-                }
-                effects
-            }
+    /// A chat message: sent now, or queued behind what runs or waits.
+    fn message(&mut self, text: &str, line: &str, now: Duration) -> Vec<Effect> {
+        if self.phase == Phase::Stuck {
+            // Nothing can be sent in this session: the text stays where
+            // it can be copied, and is not promised a send.
+            self.warn(
+                "Not connected, so this cannot be sent. The reason is above.",
+                now,
+            );
+            return Vec::new();
         }
+        let mut effects = self.accept(text);
+        effects.extend(self.send_or_queue(line.to_owned(), now));
+        effects
+    }
+
+    /// Starts a turn for `message`, or queues it.
+    fn send_or_queue(&mut self, message: String, now: Duration) -> Vec<Effect> {
+        if self.can_send() {
+            return self.start(message, now);
+        }
+        self.queue.push_back(message);
+        if self.busy.is_some() {
+            // Said here too: a pinned bar may not show the count.
+            self.say(
+                &format!(
+                    "Queued ({} waiting): sent when this turn ends.",
+                    self.queue.len()
+                ),
+                now,
+            );
+        }
+        Vec::new()
     }
 
     /// Messages typed and not sent yet.
@@ -520,6 +578,7 @@ impl Chat {
             && self.busy.is_none()
             && self.queue.is_empty()
             && !self.stop.in_flight
+            && self.switching.is_none()
     }
 
     /// Echoes the message, opens its reply and starts the driver.
@@ -527,7 +586,7 @@ impl Chat {
         let (thread_id, claim_first) = match &self.thread {
             Some(thread) => (thread.id.clone(), false),
             None => {
-                let id = (self.new_id)();
+                let id = self.new_thread_id();
                 self.claiming = Some(id.clone());
                 (id, true)
             }
@@ -548,9 +607,31 @@ impl Chat {
         })]
     }
 
+    /// The id the session claims its new thread under, chosen once.
+    fn new_thread_id(&mut self) -> String {
+        let new_id = self.new_id;
+        self.new_thread.get_or_insert_with(new_id).clone()
+    }
+
+    /// The thread a command runs on: the open one, else the new thread this
+    /// session will claim. The server reads that id without registering it
+    /// (a read gate, `command_service.py` `execute`), and a command that
+    /// writes to the thread claims it for this user, so the first message
+    /// later goes to the same thread.
+    fn command_thread(&mut self) -> String {
+        match &self.thread {
+            Some(thread) => thread.id.clone(),
+            None => self.new_thread_id(),
+        }
+    }
+
     /// Sends the oldest waiting message when nothing stands in the way.
     fn send_next(&mut self, now: Duration) -> Vec<Effect> {
-        if !matches!(self.phase, Phase::Ready) || self.busy.is_some() || self.stop.in_flight {
+        if !matches!(self.phase, Phase::Ready)
+            || self.busy.is_some()
+            || self.stop.in_flight
+            || self.switching.is_some()
+        {
             return Vec::new();
         }
         match self.queue.pop_front() {
@@ -662,7 +743,8 @@ impl Chat {
         // What waited cannot be sent in this session: back where it can be
         // read and copied.
         let returned = self.recall_queue() > 0;
-        noted || returned || phase != Phase::Stuck
+        let commands = self.recall_commands() > 0;
+        noted || returned || commands || phase != Phase::Stuck
     }
 
     /// Connected, and the thread (if one was asked for) is loaded. Messages
@@ -672,6 +754,8 @@ impl Chat {
         for warning in connected.warnings {
             self.add_note(warning);
         }
+        self.catalog_connected(&connected.identity.id, &connected.backend_version);
+        self.backend_version = connected.backend_version;
         self.identity = Some(connected.identity);
         self.latency_ms = Some(connected.latency_ms);
         if let Some(opened) = connected.opened {
@@ -679,7 +763,10 @@ impl Chat {
             self.session = opened.session;
             self.overview = Some(opened.overview);
         }
-        self.send_next(now)
+        let mut effects = self.fetch_catalog();
+        effects.extend(self.send_next(now));
+        effects.extend(self.next_command());
+        effects
     }
 
     /// The running turn reports.
@@ -687,6 +774,7 @@ impl Chat {
         match update {
             TurnUpdate::Claimed => {
                 if let Some(id) = self.claiming.take() {
+                    self.new_thread = None;
                     self.session.thread_id = Some(id.clone());
                     self.thread = Some(ThreadRef {
                         id,
@@ -1062,61 +1150,12 @@ fn waiting_line(kind: InteractiveKind, payload: &JsonMap) -> Option<String> {
     }
 }
 
-const HELP: &str = "Enter sends; Ctrl+J or Alt+Enter starts a new line. Ctrl+C clears the draft, or stops a \
-                    running turn (so does Esc). Ctrl+D on an empty draft leaves. Up and Down walk the \
-                    history, Ctrl+R searches it, Ctrl+X Ctrl+E opens $EDITOR, Ctrl+L redraws. Commands in \
-                    this build: /help /stop /redraw /verbose [on|off] /exit, and the bare words exit, \
-                    quit, q and clear. Other commands arrive with the next milestone.";
-
-/// What a submitted line is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Line {
-    Message,
-    Exit,
-    Clear,
-    Redraw,
-    Stop,
-    Help,
-    /// `/verbose`, with the state asked for; `None` asks how it stands.
-    Verbose(Option<bool>),
-    /// A command of this client used wrongly: the usage to show.
-    BadUsage(&'static str),
-    /// A command this client does not own.
-    OtherCommand,
-}
-
-impl Line {
-    /// `line` is trimmed and not empty.
-    fn of(line: &str) -> Self {
-        let lowered = line.to_ascii_lowercase();
-        if !line.starts_with('/') {
-            return match lowered.as_str() {
-                "exit" | "quit" | "q" => Self::Exit,
-                "clear" => Self::Clear,
-                "help" => Self::Help,
-                _ => Self::Message,
-            };
-        }
-        let mut words = lowered.split_whitespace();
-        let command = words.next().unwrap_or_default();
-        let argument = words.next();
-        let more = words.next().is_some();
-        match (command, argument) {
-            ("/exit" | "/quit" | "/q", None) => Self::Exit,
-            ("/redraw", None) => Self::Redraw,
-            // Never forwarded, whatever follows it: forwarded, it would
-            // stop the turn behind this client's back.
-            ("/stop", _) => Self::Stop,
-            ("/help" | "/h", None) => Self::Help,
-            ("/verbose", None) => Self::Verbose(None),
-            ("/verbose", Some("status")) if !more => Self::Verbose(None),
-            ("/verbose", Some("on")) if !more => Self::Verbose(Some(true)),
-            ("/verbose", Some("off")) if !more => Self::Verbose(Some(false)),
-            ("/verbose", _) => Self::BadUsage("Usage: /verbose [on|off|status]"),
-            _ => Self::OtherCommand,
-        }
-    }
-}
+/// The bare word `help`: the keys. `/help` lists the commands.
+const KEY_HELP: &str = "Enter sends; Ctrl+J or Alt+Enter starts a new line. Ctrl+C clears the draft, or \
+                        stops a running turn (so does Esc). Ctrl+D on an empty draft leaves. Up and Down \
+                        walk the history, Ctrl+R searches it, Ctrl+X Ctrl+E opens $EDITOR, Ctrl+L redraws. \
+                        Type / for the commands (Tab completes, Enter runs, Esc closes the list); /help \
+                        lists them all. The bare words exit, quit, q and clear work too.";
 
 #[cfg(test)]
 mod tests;

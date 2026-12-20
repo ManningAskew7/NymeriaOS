@@ -4,29 +4,20 @@
 //! One file of this client's own beside `cli.json` (so `NYMERIA_CLI_CONFIG`
 //! moves it too), `nym_catalog.json`, written for its owner only: the last
 //! catalog of each of a few backend and user pairs, newest first, each with
-//! the backend version it came from. A catalog is used only for the same
-//! backend address, acting user and backend version; saving one for a pair
-//! replaces that pair's older one, whatever its version.
+//! the backend version it came from. Saving a catalog for a pair replaces
+//! that pair's older one, whatever its version.
+//!
+//! A pair is the backend's address and the user the session acts as (the
+//! `--user-id` setting, `default` when acting as nobody else): what the
+//! launch knows. The launch reads the pair's catalog before the backend has
+//! answered, so before its version is known and before it has said whose
+//! token this is: [`CatalogCache::load`] hands back the version and the
+//! identity with the entries, and the session drops the catalog once the
+//! backend names another version or another identity.
 //!
 //! The cache is a convenience. Every failure here is silent, and a file
 //! that cannot be read whole, or holds anything unexpected, is a miss: the
 //! session then works without a catalog until the fetch answers.
-//!
-//! ```ignore
-//! let cache = CatalogCache::beside(cli_config_path(&ambient).as_deref());
-//! let key = Key { api_url: &url, user: &identity.user_id, backend_version: &version };
-//! let cached = cache.as_ref().and_then(|cache| cache.load(&key)); // Vec<Value>
-//! // ... once `client.commands()` answers:
-//! if let Some(cache) = &cache { cache.save(&key, &entries); }
-//! ```
-
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the session lane of milestone 3 wires the cache in"
-    )
-)]
 
 use std::fs::File;
 use std::io::Read as _;
@@ -43,25 +34,30 @@ const KEEP: usize = 4;
 /// A larger file is not read (a catalog is a few hundred KiB).
 const MAX_BYTES: u64 = 16 << 20;
 
-/// Which catalog: the backend's address, the user the session acts as, and
-/// the backend's version (`GET /health`).
+/// Which catalog: the backend's address, the user the session acts as,
+/// who the backend said the session is (`GET /me`), and the backend's
+/// version (`GET /health`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key<'a> {
     pub api_url: &'a str,
     pub user: &'a str,
+    pub identity: &'a str,
     pub backend_version: &'a str,
 }
 
-impl Key<'_> {
-    /// Whether a stored entry is this key's pair (`same_version`: and its
-    /// version).
-    fn matches(&self, entry: &Value, same_version: bool) -> bool {
-        entry.get("api_url").and_then(Value::as_str) == Some(address(self.api_url))
-            && entry.get("user").and_then(Value::as_str) == Some(self.user)
-            && (!same_version
-                || entry.get("backend_version").and_then(Value::as_str)
-                    == Some(self.backend_version))
-    }
+/// A stored catalog, with the identity and backend version it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cached {
+    pub identity: String,
+    pub backend_version: String,
+    /// The entries of `GET /commands` as the server sent them.
+    pub commands: Vec<Value>,
+}
+
+/// Whether a stored entry is the pair's.
+fn is_pair(entry: &Value, api_url: &str, user: &str) -> bool {
+    entry.get("api_url").and_then(Value::as_str) == Some(address(api_url))
+        && entry.get("user").and_then(Value::as_str) == Some(user)
 }
 
 /// The address as stored: without a trailing slash.
@@ -84,13 +80,23 @@ impl CatalogCache {
         })
     }
 
-    /// The entries of `GET /commands` saved for `key`, as the server sent
-    /// them (`nym_core::command::Catalog::new` reads them).
-    pub fn load(&self, key: &Key<'_>) -> Option<Vec<Value>> {
+    /// The catalog saved for this backend address and user, with the
+    /// identity and version it came from (`nym_core::command::Catalog::new`
+    /// reads the entries).
+    pub fn load(&self, api_url: &str, user: &str) -> Option<Cached> {
         let entries = self.read()?;
-        let entry = entries.into_iter().find(|entry| key.matches(entry, true))?;
+        let entry = entries
+            .into_iter()
+            .find(|entry| is_pair(entry, api_url, user))?;
+        let text = |name: &str| entry.get(name)?.as_str().map(str::to_owned);
+        let identity = text("identity")?;
+        let backend_version = text("backend_version")?;
         match entry.get("commands") {
-            Some(Value::Array(commands)) => Some(commands.clone()),
+            Some(Value::Array(commands)) => Some(Cached {
+                identity,
+                backend_version,
+                commands: commands.clone(),
+            }),
             _ => None,
         }
     }
@@ -99,12 +105,13 @@ impl CatalogCache {
     /// had, and drops the oldest pairs past a few.
     pub fn save(&self, key: &Key<'_>, commands: &[Value]) {
         let mut entries = self.read().unwrap_or_default();
-        entries.retain(|entry| !key.matches(entry, false));
+        entries.retain(|entry| !is_pair(entry, key.api_url, key.user));
         entries.insert(
             0,
             json!({
                 "api_url": address(key.api_url),
                 "user": key.user,
+                "identity": key.identity,
                 "backend_version": key.backend_version,
                 "commands": commands,
             }),
@@ -155,8 +162,20 @@ mod tests {
     const KEY: Key<'static> = Key {
         api_url: "http://localhost:8000",
         user: "user-1",
+        identity: "owner",
         backend_version: "0.2.0-beta.8",
     };
+
+    /// The catalog for `key`'s pair, when it came from `key`'s identity and
+    /// version.
+    fn exact(cache: &CatalogCache, key: &Key<'_>) -> Option<Vec<Value>> {
+        cache
+            .load(key.api_url, key.user)
+            .filter(|cached| {
+                cached.identity == key.identity && cached.backend_version == key.backend_version
+            })
+            .map(|cached| cached.commands)
+    }
 
     fn catalog(word: &str) -> Vec<Value> {
         vec![json!({"path": [word], "description": format!("the {word} command")})]
@@ -173,14 +192,14 @@ mod tests {
     #[test]
     fn a_saved_catalog_comes_back_for_the_same_backend_user_and_version() {
         let cache = cache_in(&scratch("round-trip"));
-        assert_eq!(cache.load(&KEY), None, "no file yet");
+        assert_eq!(exact(&cache, &KEY), None, "no file yet");
         cache.save(&KEY, &catalog("thread"));
-        assert_eq!(cache.load(&KEY), Some(catalog("thread")));
+        assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
         let slash = Key {
             api_url: "http://localhost:8000/",
             ..KEY
         };
-        assert_eq!(cache.load(&slash), Some(catalog("thread")));
+        assert_eq!(exact(&cache, &slash), Some(catalog("thread")));
         for other in [
             Key {
                 api_url: "http://localhost:8010",
@@ -195,8 +214,24 @@ mod tests {
                 ..KEY
             },
         ] {
-            assert_eq!(cache.load(&other), None, "{other:?}");
+            assert_eq!(exact(&cache, &other), None, "{other:?}");
         }
+    }
+
+    #[test]
+    fn the_launch_reads_the_pairs_catalog_before_it_knows_the_version() {
+        let cache = cache_in(&scratch("launch"));
+        cache.save(&KEY, &catalog("thread"));
+        let cached = cache
+            .load("http://localhost:8000/", "user-1")
+            .expect("the pair's catalog");
+        // Its identity and version come with it, for the session to check
+        // once the backend has said its own.
+        assert_eq!(cached.identity, "owner");
+        assert_eq!(cached.backend_version, "0.2.0-beta.8");
+        assert_eq!(cached.commands, catalog("thread"));
+        assert_eq!(cache.load("http://localhost:8000", "user-2"), None);
+        assert_eq!(cache.load("http://localhost:8010", "user-1"), None);
     }
 
     #[test]
@@ -211,16 +246,16 @@ mod tests {
             ..user("a")
         };
         cache.save(&upgraded, &catalog("a2"));
-        assert_eq!(cache.load(&user("a")), None);
-        assert_eq!(cache.load(&upgraded), Some(catalog("a2")));
-        assert_eq!(cache.load(&user("b")), Some(catalog("b")));
+        assert_eq!(exact(&cache, &user("a")), None);
+        assert_eq!(exact(&cache, &upgraded), Some(catalog("a2")));
+        assert_eq!(exact(&cache, &user("b")), Some(catalog("b")));
         for name in ["c", "d", "e"] {
             cache.save(&user(name), &catalog(name));
         }
         // Four pairs at most: "b" was the oldest.
-        assert_eq!(cache.load(&user("b")), None);
-        assert_eq!(cache.load(&upgraded), Some(catalog("a2")));
-        assert_eq!(cache.load(&user("e")), Some(catalog("e")));
+        assert_eq!(exact(&cache, &user("b")), None);
+        assert_eq!(exact(&cache, &upgraded), Some(catalog("a2")));
+        assert_eq!(exact(&cache, &user("e")), Some(catalog("e")));
     }
 
     #[test]
@@ -230,13 +265,14 @@ mod tests {
         let good = |commands: &str| {
             format!(
                 r#"{{"version": 1, "catalogs": [{{"api_url": "http://localhost:8000",
-                    "user": "user-1", "backend_version": "0.2.0-beta.8", "commands": {commands}}}]}}"#
+                    "user": "user-1", "identity": "owner", "backend_version": "0.2.0-beta.8",
+                    "commands": {commands}}}]}}"#
             )
         };
-        assert!(cache.load(&KEY).is_none());
+        assert!(exact(&cache, &KEY).is_none());
         std::fs::write(&cache.path, good("[]")).expect("write");
         assert_eq!(
-            cache.load(&KEY),
+            exact(&cache, &KEY),
             Some(Vec::new()),
             "the shape the tests below break"
         );
@@ -246,14 +282,15 @@ mod tests {
             good("[]").replace("\"version\": 1", "\"version\": 2"),
             good("[]").replace("\"catalogs\"", "\"other\""),
             good("{}"),
+            good("[]").replace(r#""identity": "owner","#, ""),
             good("[]")[..40].to_owned(),
             String::from_utf8_lossy(b"\xff\xfe").into_owned(),
         ] {
             std::fs::write(&cache.path, &damaged).expect("write");
-            assert_eq!(cache.load(&KEY), None, "{damaged}");
+            assert_eq!(exact(&cache, &KEY), None, "{damaged}");
         }
         cache.save(&KEY, &catalog("thread"));
-        assert_eq!(cache.load(&KEY), Some(catalog("thread")));
+        assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
     }
 
     #[test]
@@ -264,14 +301,14 @@ mod tests {
         let limit = usize::try_from(MAX_BYTES).expect("fits");
         // A whole document, then white space past the limit: still too large.
         std::fs::write(&cache.path, format!("{small}{}", " ".repeat(limit))).expect("write");
-        assert_eq!(cache.load(&KEY), None);
+        assert_eq!(exact(&cache, &KEY), None);
         // One that fits is read.
         std::fs::write(
             &cache.path,
             format!("{small}{}", " ".repeat(limit - small.len())),
         )
         .expect("write");
-        assert_eq!(cache.load(&KEY), Some(catalog("thread")));
+        assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
     }
 
     #[cfg(unix)]

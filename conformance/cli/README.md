@@ -27,6 +27,8 @@ conformance/cli/
     exporter.py            replays fixtures through the Python client
     record.py              records a live fixture
     scrub.py               the placeholder scheme
+  commands/                command catalogs, typed lines and their exchanges, secret vectors (its README.md)
+  forms/                   command results with forms and state hints, and panel sessions (its README.md)
 ```
 
 Every file is UTF-8 with LF line endings and a trailing newline. JSON files

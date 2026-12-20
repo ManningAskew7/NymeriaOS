@@ -35,6 +35,7 @@ fn connection(opened: Option<Opened>) -> Connected {
         latency_ms: 12,
         warnings: Vec::new(),
         opened,
+        backend_version: "1.0.0".to_owned(),
     }
 }
 
@@ -51,13 +52,15 @@ fn opened(title: &str) -> Opened {
     }
 }
 
-/// A session connected to an existing thread.
+/// A session connected to an existing thread, with no catalog: the fetch
+/// it asked for failed.
 fn ready() -> Chat {
     let mut chat = chat();
     assert_eq!(
         chat.connected(connection(Some(opened("A title"))), at(0)),
-        vec![]
+        vec![Effect::FetchCatalog]
     );
+    assert_eq!(chat.catalog_fetched(None), (vec![], false));
     chat
 }
 
@@ -69,6 +72,14 @@ fn submit(chat: &mut Chat, text: &str, now: Duration) -> Vec<Effect> {
     }
     effects.extend(chat.key(Key::plain(KeyCode::Enter), now));
     effects
+}
+
+/// The effects other than keeping the line in the history.
+fn acts(effects: Vec<Effect>) -> Vec<Effect> {
+    effects
+        .into_iter()
+        .filter(|effect| !matches!(effect, Effect::Remember(_)))
+        .collect()
 }
 
 fn sends(effects: &[Effect]) -> Vec<&TurnRequest> {
@@ -749,7 +760,11 @@ fn a_lost_stream_shows_until_it_is_rejoined() {
 fn leaving_words_and_keys() {
     for word in ["exit", "quit", "q", "EXIT", "/exit", "/quit"] {
         let mut chat = ready();
-        assert_eq!(submit(&mut chat, word, at(1)), vec![Effect::Quit], "{word}");
+        assert_eq!(
+            acts(submit(&mut chat, word, at(1))),
+            vec![Effect::Quit],
+            "{word}"
+        );
     }
     let mut chat = ready();
     assert_eq!(chat.key(Key::ctrl('d'), at(1)), vec![Effect::Quit]);
@@ -768,8 +783,12 @@ fn leaving_words_and_keys() {
 #[test]
 fn clear_and_redraw() {
     let mut chat = ready();
-    assert_eq!(submit(&mut chat, "clear", at(1)), vec![Effect::Clear]);
-    assert_eq!(submit(&mut chat, "/redraw", at(2)), vec![Effect::Replay]);
+    assert_eq!(acts(submit(&mut chat, "clear", at(1))), vec![Effect::Clear]);
+    assert_eq!(
+        acts(submit(&mut chat, "/redraw", at(2))),
+        vec![Effect::Replay]
+    );
+    assert_eq!(acts(submit(&mut chat, "/cls", at(3))), vec![Effect::Clear]);
     assert_eq!(chat.key(Key::ctrl('l'), at(3)), vec![Effect::Replay]);
     assert_eq!(chat.composer.text(), "");
 }
@@ -788,7 +807,7 @@ fn the_clients_own_commands() {
     // With no thread there is nothing to ask the backend about.
     let mut chat = chat();
     chat.connected(connection(None), at(0));
-    assert_eq!(submit(&mut chat, "/stop", at(1)), vec![]);
+    assert_eq!(acts(submit(&mut chat, "/stop", at(1))), vec![]);
     assert_eq!(notice_text(&chat, at(2)), "Nothing is running.");
 
     let mut chat = ready();
@@ -819,13 +838,11 @@ fn the_clients_own_commands() {
     assert_eq!(notice_text(&chat, at(7)), "Usage: /verbose [on|off|status]");
     assert_eq!(chat.composer.text(), "/verbose loud", "kept for correcting");
 
+    // The bare word is the keys; `/help` is the server's (its own tests).
     let mut chat = ready();
-    submit(&mut chat, "/help", at(1));
-    assert!(notices(&chat).iter().any(|text| text.contains("Ctrl+D")));
     submit(&mut chat, "help", at(2));
-    submit(&mut chat, "/h", at(3));
-    assert_eq!(notices(&chat).len(), 3);
-    assert_eq!(submit(&mut chat, "/q", at(4)), vec![Effect::Quit]);
+    assert!(notices(&chat).iter().any(|text| text.contains("Ctrl+D")));
+    assert_eq!(acts(submit(&mut chat, "/q", at(4))), vec![Effect::Quit]);
 }
 
 #[test]
@@ -834,14 +851,14 @@ fn stop_at_rest_asks_the_backend_about_the_open_thread() {
     // build does not draw it, but it can be stopped.
     let mut chat = ready();
     assert_eq!(
-        submit(&mut chat, "/stop", at(1)),
+        acts(submit(&mut chat, "/stop", at(1))),
         vec![Effect::Stop {
             thread_id: THREAD.to_owned()
         }]
     );
     assert_eq!(notice_text(&chat, at(2)), "Stopping...");
     // Asked once while the answer is out.
-    assert_eq!(submit(&mut chat, "/stop", at(3)), vec![]);
+    assert_eq!(acts(submit(&mut chat, "/stop", at(3))), vec![]);
     let stopping = StopOutcome {
         status: StopStatus::Stopping,
         ..StopOutcome::default()
@@ -896,20 +913,7 @@ fn an_error_on_the_feed_about_no_thread_is_said_once() {
 }
 
 #[test]
-fn a_command_this_client_does_not_own_is_not_sent_and_stays_in_the_composer() {
-    let mut chat = ready();
-    let effects = submit(&mut chat, "/model set gpt", at(1));
-    assert_eq!(effects, vec![]);
-    assert_eq!(chat.composer.text(), "/model set gpt");
-    assert!(chat.busy.is_none());
-    assert_eq!(user_messages(&chat), Vec::<String>::new());
-    let notice = chat.notice(at(2)).expect("a notice");
-    assert_eq!(notice.level, NoticeLevel::Warning);
-    assert!(notice.text.contains("next milestone"), "{}", notice.text);
-}
-
-#[test]
-fn messages_are_remembered_and_command_lines_never_are() {
+fn messages_and_commands_are_remembered_unless_they_may_carry_a_secret() {
     let mut chat = ready();
     let effects = submit(&mut chat, "remember me", at(1));
     assert!(
@@ -926,7 +930,22 @@ fn messages_are_remembered_and_command_lines_never_are() {
     );
     complete_turn(&mut chat, at(4));
 
-    for line in ["/login secret-token", "/verbose", "/exit", "clear", "/stop"] {
+    for line in ["/verbose", "/exit", "clear", "/stop", "/model"] {
+        let mut chat = ready();
+        let effects = submit(&mut chat, line, at(1));
+        assert!(
+            effects.contains(&Effect::Remember(line.to_owned())),
+            "{line}: {effects:?}"
+        );
+        chat.key(Key::plain(KeyCode::Up), at(2));
+        assert_eq!(chat.composer.text(), line, "Up recalls it");
+    }
+    // With no catalog, any command word with words after it may be one
+    // that takes a secret.
+    for line in [
+        "/auth set KEY TYPED-SECRET-VALUE",
+        "/nosuch TYPED-SECRET-VALUE",
+    ] {
         let mut chat = ready();
         let effects = submit(&mut chat, line, at(1));
         assert!(
@@ -935,6 +954,8 @@ fn messages_are_remembered_and_command_lines_never_are() {
                 .any(|effect| matches!(effect, Effect::Remember(_))),
             "{line}: {effects:?}"
         );
+        chat.key(Key::plain(KeyCode::Up), at(2));
+        assert_eq!(chat.composer.text(), "", "{line}: Up has nothing to recall");
     }
 }
 
@@ -1514,3 +1535,5 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
         "the backend is stopping it already"
     );
 }
+
+mod commands;

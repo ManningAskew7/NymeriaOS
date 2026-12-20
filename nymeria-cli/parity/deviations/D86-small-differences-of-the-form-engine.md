@@ -1,8 +1,8 @@
 # D86: small differences of the form engine
 
 - **Area:** Forms
-- **Status:** planned
-- **State:** Built and tested in `nym-core` `form/` (`adapt.rs`, `mod.rs`) and `hints.rs`; fixtures `conformance/cli/forms/fixtures/deviation-case-folding.json`, `deviation-duplicate-labels.json`, `deviation-non-text-values.json`, `deviation-draft-line-break.json`, held by `nym-core/tests/form_fixtures.rs`, `nym-core/tests/hints.rs` and `Nymeria/tests/test_cli_form_fixtures.py`. User-facing once the session wires forms (milestone 3).
+- **Status:** implemented
+- **State:** Built and tested in `nym-core` `form/` (`adapt.rs`, `mod.rs`) and `hints.rs`; fixtures `conformance/cli/forms/fixtures/deviation-case-folding.json`, `deviation-duplicate-labels.json`, `deviation-non-text-values.json`, `deviation-draft-line-break.json`, held by `nym-core/tests/form_fixtures.rs`, `nym-core/tests/hints.rs` and `Nymeria/tests/test_cli_form_fixtures.py`. The session wires it (`nym-cli` `chat/model/panels.rs`); `nym-cli` `chat/model/tests/commands.rs` (`every_recorded_form_session_typed_into_the_session_sends_its_line`) runs the same sessions as keys.
 
 ## Python client
 

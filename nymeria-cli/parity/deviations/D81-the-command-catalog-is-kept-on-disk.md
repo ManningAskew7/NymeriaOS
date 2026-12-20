@@ -1,8 +1,8 @@
 # D81: the command catalog is kept on disk
 
 - **Area:** Catalog
-- **Status:** planned
-- **State:** Cache built, session wiring not (milestone 3, session lane). `nym-cli` `catalog_cache.rs` (`CatalogCache`, `Key`). Tests: its unit tests (round trip, key mismatch, pairs kept, damaged and oversized files, owner-only mode).
+- **Status:** implemented
+- **State:** Milestone 3. `nym-cli` `catalog_cache.rs` (`CatalogCache`, `Key`), `chat/mod.rs` (read before the first frame, saved after each fetch), `chat/model/commands.rs` (`use_cached_catalog`, `catalog_connected`). Tests: its unit tests (round trip, key mismatch, pairs kept, damaged and oversized files, owner-only mode), `chat/model/tests/commands.rs` (`a_cached_catalog_works_before_the_connection_and_the_fetched_one_replaces_it`, `a_cached_catalog_of_another_user_or_backend_version_is_dropped`), `tests/commands_pty.rs` (`a_cached_catalog_opens_the_panel_before_the_backend_answers`).
 
 ## Python client
 
@@ -10,7 +10,7 @@ Reads the catalog at every launch, before the prompt opens (in process, or one r
 
 ## Rust client
 
-Fetches the catalog in the background and keeps the last one for each backend address, acting user and backend version in `nym_catalog.json` beside `cli.json`, owner-only (up to four pairs, newest first). A launch with a cached catalog for the same three has a working slash panel before the backend answers; the fetched catalog replaces it. A damaged or unexpected file is a miss.
+Fetches the catalog in the background and keeps the last one for each backend address and acting user (`--user-id`, `default` when acting as nobody else), with the identity the backend named and its version, in `nym_catalog.json` beside `cli.json`, owner-only (up to four pairs, newest first). A launch reads the pair's catalog before the backend answers, so the slash panel works at once; once connected it is dropped if the backend names another identity or version, and the fetched catalog replaces it in any case. An idle session repaints nothing for a fetch. A damaged or unexpected file is a miss.
 
 ## Why
 

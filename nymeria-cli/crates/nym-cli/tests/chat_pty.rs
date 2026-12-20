@@ -399,13 +399,13 @@ fn ctrl_c_at_rest_clears_the_draft_and_a_paste_is_one_draft_that_enter_sends() {
 }
 
 #[test]
-fn a_command_this_build_does_not_own_is_not_sent_and_stays_in_the_composer() {
+fn a_command_of_this_client_not_built_yet_is_not_sent_and_stays_in_the_composer() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     let mut session = open("command", &backend);
-    session.send(b"/model set something\r");
-    session.wait_for_text("Commands arrive in the next milestone", WAIT);
-    assert_eq!(composer_text(&session), "› /model set something");
+    session.send(b"/theme set accent #ffffff\r");
+    session.wait_for_text("arrives in a later build", WAIT);
+    assert_eq!(composer_text(&session), "› /theme set accent #ffffff");
     assert!(
         support::writes(&backend).is_empty(),
         "{:?}",
@@ -838,21 +838,20 @@ fn a_resize_during_a_stream_prints_nothing_twice() {
 }
 
 #[test]
-fn sent_messages_are_remembered_for_the_next_session_and_command_lines_are_not() {
+fn sent_messages_and_commands_are_remembered_for_the_next_session() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     backend.respond("POST", CHAT, turn("Noted."));
     let mut session = open("history", &backend);
     session.send(b"remember this line\r");
     session.wait_for_text("Noted.", WAIT);
-    session.send(b"/model secret-token\r");
-    session.wait_for_text("Commands arrive", WAIT);
-    session.send(b"\x15");
+    session.send(b"/verbose on\r");
+    session.wait_for_text("Verbose on", WAIT);
     leave(session);
 
     let file = home("history").join("nym_history");
     let saved = std::fs::read_to_string(&file).expect("the history file");
-    assert_eq!(saved, "\"remember this line\"\n");
+    assert_eq!(saved, "\"remember this line\"\n\"/verbose on\"\n");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -867,6 +866,12 @@ fn sent_messages_are_remembered_for_the_next_session_and_command_lines_are_not()
     // the home.)
     let mut again = start_connected("history", &backend, "-r thread-1", 80, 30);
     again.wait_for_text(READY, WAIT);
+    again.send(b"\x1b[A");
+    again.wait_for("the newest line", WAIT, |emu| {
+        emu.screen_text()
+            .iter()
+            .any(|row| row.trim_end() == "› /verbose on")
+    });
     again.send(b"\x1b[A");
     again.wait_for("the recalled line", WAIT, |emu| {
         emu.screen_text()

@@ -23,6 +23,9 @@ pub struct Live {
     pub warnings: Vec<String>,
     /// How long the health check took, in milliseconds.
     pub latency_ms: u64,
+    /// The version the backend reported (`GET /health`), as sent; empty
+    /// when it reported none. Part of the command catalog cache's key.
+    pub backend_version: String,
 }
 
 /// Why the launch is not connected.
@@ -103,6 +106,7 @@ pub async fn connect(
             },
         });
     }
+    let backend_version = health.version.clone().unwrap_or_default();
     let mut warnings = Vec::new();
     match health.version_warning() {
         Some(VersionWarning::Older { backend, minimum }) => warnings.push(format!(
@@ -119,8 +123,15 @@ pub async fn connect(
     let client = match (configured, local) {
         (Some(_), _) => client,
         (None, Some(local)) => {
-            if let Some(live) =
-                saved_meanwhile(connection, local, None, &warnings, latency_ms).await
+            if let Some(live) = saved_meanwhile(
+                connection,
+                local,
+                None,
+                &warnings,
+                latency_ms,
+                &backend_version,
+            )
+            .await
             {
                 return Ok(live);
             }
@@ -138,8 +149,15 @@ pub async fn connect(
             let Some(local) = local.filter(|_| saved_login_refused(connection, &error)) else {
                 return Err(rejected_problem(connection, &error));
             };
-            if let Some(live) =
-                saved_meanwhile(connection, local, configured, &warnings, latency_ms).await
+            if let Some(live) = saved_meanwhile(
+                connection,
+                local,
+                configured,
+                &warnings,
+                latency_ms,
+                &backend_version,
+            )
+            .await
             {
                 return Ok(live);
             }
@@ -156,6 +174,7 @@ pub async fn connect(
         identity,
         warnings,
         latency_ms,
+        backend_version,
     })
 }
 
@@ -169,6 +188,7 @@ async fn saved_meanwhile(
     refused: Option<&str>,
     warnings: &[String],
     latency_ms: u64,
+    backend_version: &str,
 ) -> Option<Live> {
     let config = CliConfig::load(&local.cli_config);
     let saved = config.active()?;
@@ -184,6 +204,7 @@ async fn saved_meanwhile(
         identity,
         warnings: warnings.to_vec(),
         latency_ms,
+        backend_version: backend_version.to_owned(),
     })
 }
 
@@ -411,6 +432,8 @@ mod tests {
         assert_eq!(live.identity.id, "sam");
         assert_eq!(live.client.base_url(), backend.base_url());
         assert!(live.warnings.is_empty(), "{:?}", live.warnings);
+        // The command catalog cache is kept per backend version.
+        assert_eq!(live.backend_version, "0.2.0-beta.8");
 
         let requests = backend.requests();
         let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();

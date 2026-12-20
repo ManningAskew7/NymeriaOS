@@ -99,6 +99,21 @@ is judged.
 | [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn and unsent messages; no farewell |
 | [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
 | [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, background turns announced, feed errors noted once |
+| [D79](deviations/D79-a-chat-stream-answer-is-sent-again-as-chat.md) | Commands | A line the server says runs in a turn is sent again as chat, once; every spelling of `/stop` stops locally |
+| [D80](deviations/D80-the-slash-panel-closes-and-sends-what-was-typed.md) | Input | Escape closes the panel; Enter sends the user's own spelling |
+| [D81](deviations/D81-the-command-catalog-is-kept-on-disk.md) | Catalog | Kept on disk per address and acting user; the panel works before the backend answers |
+| [D82](deviations/D82-the-history-rule-reads-words-not-shell-tokens.md) | Commands | The secret rule splits at white space; with no catalog, any unknown command with arguments is kept out |
+| [D85](deviations/D85-a-form-sends-its-line-unfolded.md) | Forms | The substituted line keeps its runs of spaces |
+| [D86](deviations/D86-small-differences-of-the-form-engine.md) | Forms | Non-text values, the submitted tab, case folding, kept drafts |
+| [D89](deviations/D89-command-exchanges-live-in-the-transcript.md) | Rendering | A command's line and result are a transcript entry |
+| [D90](deviations/D90-command-output-look.md) | Rendering | Small differences in how command output is drawn |
+| [D91](deviations/D91-form-field-label-on-the-composer-rule.md) | Rendering | A form step's field label sits on the composer's top rule |
+| [D92](deviations/D92-panels-in-the-live-region.md) | Rendering | Panels give way by their own order and tag what Enter does |
+| [D93](deviations/D93-slash-panel-tags-are-five-words.md) | Input | Tags `form`, `args`, `asks`, `runs`, `shows`; unbuilt commands listed and marked |
+| [D94](deviations/D94-commands-run-one-at-a-time-beside-the-turn.md) | Commands | One command out at a time, in order; the bar names it; leaving says it |
+| [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; a running turn is left running |
+| [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
+| [D97](deviations/D97-small-differences-of-commands-in-the-session.md) | Commands | A command before the first message uses the id that message claims; bare `help` shows the keys |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -107,7 +122,7 @@ milestone that brings them. These are not deviations: each is to be built.
 
 | Gap | Milestone |
 | --- | --- |
-| Slash commands are not forwarded (D01); the slash panel, so Escape and Down still act while the draft starts with `/` | 3 |
+| The client's own commands other than `/exit`, `/redraw`, `/verbose`, `/help`, `/stop` and `/cls` are listed and say they arrive in a later build (D93): `/theme`, `/toolicon`, `/statusbar`, `/details`, `/transcript`, `/login`, `/logout`, `/reconnect`, `/account switch`, `/copy`, `/export`, `/import`, `/artifacts open` and `download`, `/doctor terminal` and `api`, `/retry`, `/undo` | 3 (3b) |
 | The terminal window title is never set; theme overrides and the tool icon in `cli.json` are not read; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
 | A message typed during a turn waits in this client instead of reaching the running turn (steering); the queued panel; withdrawing a queued message (Ctrl+C while a message is only queued behind another client's turn stops that turn, as in Python) | 4 |
 | Leaving during a turn does not ask first (D16) | 4 |

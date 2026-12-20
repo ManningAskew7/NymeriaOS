@@ -125,15 +125,25 @@ impl SlashPanel {
     pub fn enter(&mut self, draft: &str, catalog: &Catalog) -> Option<Enter> {
         let rows = self.rows(draft, catalog)?;
         let row = rows.get(self.selected)?;
-        let fill = filled(row);
-        if row.on_enter == Some(OnEnter::Args) && fill != draft {
-            return Some(Enter::Fill(fill));
-        }
         let typed = draft.trim_end();
-        if row.key == typed.to_lowercase() {
-            return Some(Enter::Send(typed.to_owned()));
+        let folded = typed.to_lowercase();
+        // The draft spells the row: as its own text, or with a root alias
+        // the rows were found through (`/config get` for `/settings get`).
+        // Then the user's spelling is what is written in or sent.
+        let spelled = row.key == folded
+            || (folded.contains(' ') && with_canonical_root(&folded, catalog) == row.key);
+        let text = if spelled { typed } else { row.text.as_str() };
+        if row.on_enter == Some(OnEnter::Args) {
+            let fill = if row.takes_input {
+                format!("{text} ")
+            } else {
+                text.to_owned()
+            };
+            if fill != draft {
+                return Some(Enter::Fill(fill));
+            }
         }
-        Some(Enter::Send(row.text.clone()))
+        Some(Enter::Send(text.to_owned()))
     }
 
     /// Escape: closes the panel until the draft changes; the draft stays.

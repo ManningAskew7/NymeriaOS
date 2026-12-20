@@ -1,8 +1,8 @@
 # D80: the slash panel closes and sends what was typed
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Panel logic built, drawing and keys not (milestone 3, rendering and session lanes). `nym-core` `command/panel.rs` (`SlashPanel`, `usage_hint`), `command/catalog.rs` (rows), `command/owned.rs` (the client's own rows). Tests: `nym-core/tests/command_panel.rs`, which pins the Python panel's row lists on the recorded catalog.
+- **Status:** implemented
+- **State:** Milestone 3. `nym-core` `command/panel.rs` (`SlashPanel`, `usage_hint`), `command/catalog.rs` (rows), `command/owned.rs` (the client's own rows); keys in `nym-cli` `chat/model/panels.rs` (`panel_key`), drawn by `nym-render` `slash_panel.rs`. Tests: `nym-core/tests/command_panel.rs`, which pins the Python panel's row lists on the recorded catalog, `nym-cli` `chat/model/tests/commands.rs` (`escape_closes_the_panel_keeps_the_text_and_stops_no_turn`, `tab_writes_the_selected_row_and_enter_runs_the_spelling_or_the_selected_row`), `tests/commands_pty.rs` (`escape_closes_the_panel_and_stops_no_turn`, `the_panel_opens_under_a_slash_and_tab_and_enter_run_its_row`).
 
 ## Python client
 
@@ -13,7 +13,8 @@
 ## Rust client
 
 - Escape closes the panel until the draft changes; it does not stop the turn either.
-- Enter on a row that is the draft's own spelling sends the draft as typed, case included; on any other row it sends that row (or writes it in and waits, for a command that needs input, as Python does).
+- Enter on a row that is the draft's own spelling sends the draft as typed, case included, also when the draft reaches the row through a root alias (`/config get` for `/settings get`, `/hook list` for `/hooks list`); on any other row it sends that row (or writes it in and waits, for a command that needs input, as Python does, keeping the user's spelling).
+- While the panel is up, Up and Down move its selection (Down never takes queued messages back); a recalled history entry that spells a command shows the panel but the arrows keep walking the history.
 - The client's own rows are PLAN 4.12's list (`/transcript` is new; the endpoint wrappers are server commands, D03), in this client's words; `/help` shows the server's usage, `/help [command|all [category]]` (D04).
 - Catalog text is cleaned once, when the catalog is read (the D54 rule, with line breaks and tabs made spaces).
 

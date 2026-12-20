@@ -11,11 +11,16 @@ use std::time::Duration;
 
 use nym_core::composer::layout;
 use nym_core::event::JsonMap;
+use nym_core::form::Input;
 use nym_core::row::Row;
 use nym_core::state::{Entry, Notice, NoticeKind};
 use nym_protocol::ThreadOverview;
 use nym_render::composer::{PromptState, composer_rows, composer_text_width};
-use nym_render::footer::{FooterCtx, FooterParts, composer_max_rows, footer_rows, live_region};
+use nym_render::footer::{
+    FooterCtx, FooterParts, composer_max_rows, footer_rows, live_region, panel_room,
+};
+use nym_render::form_panel::form_panel_rows;
+use nym_render::slash_panel::{slash_panel_rows, usage_hint_ghost};
 use nym_render::status::{Cwd, LastTurn, UsageFigures};
 use nym_render::{
     BarCtx, OverviewSections, RenderCtx, StatusInput, SyntectHighlighter, TranscriptCtx,
@@ -194,8 +199,15 @@ impl Screen {
         self.hidden = chat.session.settled_len();
     }
 
+    /// Another thread is the session's: its whole transcript is shown from
+    /// the next replay on, under its own welcome panel.
+    pub fn new_thread(&mut self) {
+        self.hidden = 0;
+        self.composer_top = 0;
+    }
+
     /// The transcript rows that became final and the live region.
-    fn build(&mut self, chat: &Chat, now: Duration) -> (Vec<Row>, Vec<Row>, Option<Caret>) {
+    fn build(&mut self, chat: &mut Chat, now: Duration) -> (Vec<Row>, Vec<Row>, Option<Caret>) {
         let width = self.width();
         let capacity = self.engine.live_capacity();
         let footer_ctx = FooterCtx {
@@ -203,18 +215,40 @@ impl Screen {
             theme: &self.look.theme,
             caps: self.look.caps,
         };
+        // The panel under the composer, if one is up: a form, else the
+        // slash panel.
+        let form = chat.form_view();
+        let slash = if form.is_none() {
+            chat.slash_panel()
+        } else {
+            None
+        };
+        let chat: &Chat = chat;
         // The composer first: its height decides how much room the reply's
         // unsettled rows get.
         let context = chat.context();
+        let ghost = usage_hint_ghost(chat.usage_hint(), &self.look.theme);
         let mut request = chat.composer.layout_request(&context);
+        if let Some(ghost) = &ghost {
+            // In place of a history suggestion, which the context turned
+            // off: no key accepts it.
+            request.ghost = Some(&ghost.text);
+            request.ghost_style = ghost.style;
+        }
         request.max_rows = composer_max_rows(capacity);
         request.top = self.composer_top;
         let laid_out = layout(&request);
         self.composer_top = laid_out.top;
-        let prompt = if chat.busy.is_some() {
-            PromptState::Busy
-        } else {
-            PromptState::Idle
+        let prompt = match chat.form() {
+            Some(open) => PromptState::Form {
+                field: match open.input() {
+                    Some(Input::Text { label, .. }) => Some(label),
+                    _ => None,
+                },
+                busy: open.is_busy() || chat.busy.is_some(),
+            },
+            None if chat.busy.is_some() => PromptState::Busy,
+            None => PromptState::Idle,
         };
         let composer = composer_rows(
             &laid_out,
@@ -231,13 +265,23 @@ impl Screen {
         };
         let input = status_input(chat, self.cwd.clone(), now);
         let status = status_bar(&input, chat.layout.top.as_deref(), &bar_ctx);
-        let below = if chat.layout.under.is_empty() {
+        let mut below = if chat.layout.under.is_empty() {
             Vec::new()
         } else {
             vec![status_bar(&input, Some(&chat.layout.under), &bar_ctx)]
         };
 
+        // The tail's budget leaves the panel out: a panel is only ever
+        // live, and counting it here would force a running row into
+        // scrollback in its running form. With a panel up the tail is cut
+        // under a count of rows above instead, which a later frame undoes.
         let budget = capacity.saturating_sub(footer_rows(composer.text_rows(), below.len()));
+        let room = panel_room(capacity, composer.text_rows(), below.len());
+        if let Some(form) = &form {
+            below.extend(form_panel_rows(form, room, &footer_ctx));
+        } else if let Some(slash) = &slash {
+            below.extend(slash_panel_rows(slash, room, &footer_ctx));
+        }
         let hidden = self.hidden.min(chat.session.transcript.len());
         let entries = &chat.session.transcript[hidden..];
         let settled = chat.session.settled_len().saturating_sub(hidden);
@@ -289,6 +333,9 @@ fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
         && let Some(thread) = &chat.thread
     {
         input.thread = Some(thread.display_title().to_owned());
+    }
+    if let Some(reasoning) = &chat.reasoning_hint {
+        input.reasoning.clone_from(reasoning);
     }
     let session = &chat.session;
     if !session.model.is_empty() {
@@ -386,7 +433,7 @@ mod tests {
     use nym_testkit::emu::Emu;
     use serde_json::json;
 
-    use super::super::model::Connected;
+    use super::super::model::{Connected, Effect};
     use super::*;
     use crate::turn_io::{TurnEnd, TurnUpdate};
 
@@ -433,10 +480,11 @@ mod tests {
                 latency_ms: 1,
                 warnings: warnings.iter().map(|text| (*text).to_owned()).collect(),
                 opened: None,
+                backend_version: String::new(),
             },
             Duration::ZERO,
         );
-        assert_eq!(effects, vec![]);
+        assert_eq!(effects, vec![Effect::FetchCatalog]);
     }
 
     /// Types `text` and presses Enter: a turn starts.
@@ -676,6 +724,132 @@ mod tests {
         let bytes = String::from_utf8_lossy(&frame.bytes);
         assert!(!bytes.contains(REPLAY_CUT_MARK));
         assert!(bytes.contains("line number 0 here"));
+    }
+
+    fn admin_catalog() -> nym_core::command::Catalog {
+        let path = nym_testkit::backend::corpus_commands_dir().join("catalog-admin.json");
+        let text = std::fs::read_to_string(path).expect("the recorded catalog");
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&text).expect("a list");
+        nym_core::command::Catalog::new(&entries)
+    }
+
+    fn form_response(id: &str) -> nym_protocol::CommandOutcome {
+        let path = nym_testkit::backend::corpus_commands_dir()
+            .join("../forms/fixtures")
+            .join(format!("{id}.json"));
+        let text = std::fs::read_to_string(path).expect("the fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        serde_json::from_value(fixture["response"].clone()).expect("a command result")
+    }
+
+    fn type_text(chat: &mut Chat, text: &str) {
+        for character in text.chars() {
+            chat.key(Key::char(character), Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn the_slash_panel_is_drawn_under_the_composer_and_never_reaches_scrollback() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.catalog = admin_catalog();
+        // A short window: the panel gets what is left under the composer.
+        let size = Size {
+            columns: 80,
+            rows: 12,
+        };
+        screen.engine.resize(size, false);
+        chat.composer_width = screen.composer_width();
+        let mut emu = Emu::new(80, 12);
+        for index in 0..30 {
+            chat.session.note(&format!("earlier line {index}"));
+        }
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        type_text(&mut chat, "/");
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let rows = emu.screen_text();
+        let help = rows
+            .iter()
+            .position(|row| row.contains("/help"))
+            .unwrap_or_else(|| panic!("no panel in {rows:#?}"));
+        assert!(help > prompt_row(&emu), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.contains("more, keep typing")));
+        // Narrowed, then closed: nothing of it is left anywhere.
+        type_text(&mut chat, "thread re");
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(emu.count("/thread rename"), 1, "{:#?}", emu.screen_text());
+        chat.key(Key::plain(KeyCode::Escape), Duration::ZERO);
+        chat.tick(Duration::from_millis(100));
+        emu.feed(&screen.frame(&mut chat, Duration::from_millis(100)).bytes);
+        assert_eq!(emu.count("/thread rename"), 0, "{:#?}", emu.all_text());
+        assert_eq!(emu.count("/help"), 0, "{:#?}", emu.all_text());
+        assert_eq!(emu.count("earlier line 29"), 1);
+    }
+
+    #[test]
+    fn a_usage_hint_is_drawn_after_an_exact_spelling() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.catalog = admin_catalog();
+        chat.composer_width = screen.composer_width();
+        type_text(&mut chat, "/thread rename");
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let row = &emu.screen_text()[prompt_row(&emu)];
+        assert!(row.contains("/thread rename <title>"), "{row:?}");
+    }
+
+    #[test]
+    fn a_form_is_drawn_under_the_composer_and_its_secret_step_is_masked() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.catalog = admin_catalog();
+        chat.composer_width = screen.composer_width();
+        type_text(&mut chat, "/provider setup mistral");
+        chat.key(Key::plain(KeyCode::Enter), Duration::ZERO);
+        chat.command_done(Ok(form_response("chain-first-step")), Duration::ZERO);
+        type_text(&mut chat, "sk-SCREEN-SECRET-9876");
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let rows = emu.screen_text();
+        let title = rows
+            .iter()
+            .position(|row| row.contains("Setup: Mistral AI"))
+            .unwrap_or_else(|| panic!("no form in {rows:#?}"));
+        // The composer holds the value, masked; the form is under it.
+        let composer = rows
+            .iter()
+            .position(|row| row.contains('\u{2022}'))
+            .unwrap_or_else(|| panic!("no masked value in {rows:#?}"));
+        assert!(title > composer, "under the composer: {rows:#?}");
+        assert_eq!(emu.count("SCREEN-SECRET"), 0, "{rows:#?}");
+    }
+
+    #[test]
+    fn a_hint_from_a_command_is_in_the_bar_at_once() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.catalog = admin_catalog();
+        type_text(&mut chat, "/think high");
+        chat.key(Key::plain(KeyCode::Enter), Duration::ZERO);
+        chat.command_done(Ok(form_response("hint-reasoning")), Duration::ZERO);
+        type_text(&mut chat, "/model claude-sonnet-5-5");
+        chat.key(Key::plain(KeyCode::Enter), Duration::ZERO);
+        chat.command_done(Ok(form_response("hint-model")), Duration::ZERO);
+        let mut emu = Emu::new(120, 30);
+        let size = Size {
+            columns: 120,
+            rows: 30,
+        };
+        screen.engine.resize(size, false);
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        let bar = emu
+            .screen_text()
+            .into_iter()
+            .find(|row| row.contains("Ready"))
+            .expect("the bar");
+        assert!(bar.contains("claude-sonnet-5-5"), "{bar}");
+        assert!(bar.contains("think high"), "{bar}");
     }
 
     #[test]

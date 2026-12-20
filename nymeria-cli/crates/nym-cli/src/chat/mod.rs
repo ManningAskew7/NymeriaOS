@@ -4,7 +4,8 @@
 //! Three parts. [`model`] is the session as a state machine with no I/O;
 //! [`screen`] turns it into rows; this module is the loop that joins them to
 //! the world: the terminal, the loader, the running turn, the account's
-//! feed, the stop request, the external editor, and time.
+//! feed, the stop request, the commands sent to the server, the external
+//! editor, and time.
 //!
 //! The first frame is painted before anything touches the network, and
 //! what is typed before the backend answers is sent once it does. An idle
@@ -17,6 +18,7 @@
 mod editor;
 mod escape;
 mod feed;
+mod help;
 mod history_file;
 mod loader;
 mod model;
@@ -26,9 +28,10 @@ use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use nym_core::command::Catalog;
 use nym_core::composer::History;
 use nym_core::text::sanitize;
-use nym_protocol::{Client, Delivery, StopOutcome};
+use nym_protocol::{Client, CommandOutcome, Delivery, StopOutcome, ThreadOverview};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
@@ -39,16 +42,18 @@ use tokio::time::{Instant, sleep_until};
 
 use self::history_file::HistoryFile;
 use self::loader::Update;
-use self::model::{Chat, Effect, FeedItem};
+use self::model::{Chat, Effect, FeedItem, Opened};
 use self::screen::Screen;
 use crate::app::{self, Settings};
 use crate::args::Args;
+use crate::catalog_cache::{self, CatalogCache};
 use crate::config;
 use crate::look::Look;
 use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
+use crate::stdio;
+use crate::threads::{self, ThreadRef};
 use crate::turn_io::{self, TurnEnd, TurnHandle, TurnUpdate};
-use crate::{stdio, threads};
 
 /// The signals a terminal sends to everything in the foreground: while the
 /// editor has the terminal they are the editor's to act on.
@@ -77,6 +82,22 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
                 let _ = stdio::out(
                     "The turn is still running on the server; its reply will be in the thread.\n",
                 );
+            }
+            if let Some(words) = &left.command_running {
+                // Sent, and the server finishes it: only its answer is lost.
+                let _ = stdio::out(&format!(
+                    "{words} is still running on the server; its result is not shown.\n"
+                ));
+            }
+            if left.commands_unsent > 0 {
+                let _ = stdio::out(&format!(
+                    "{} typed and not sent.\n",
+                    if left.commands_unsent == 1 {
+                        "1 command was".to_owned()
+                    } else {
+                        format!("{} commands were", left.commands_unsent)
+                    },
+                ));
             }
             if left.unsent > 0 {
                 // They were typed and never left this client: say so, and
@@ -115,6 +136,10 @@ struct Left {
     turn_running: bool,
     /// Messages typed and still waiting to be sent.
     unsent: usize,
+    /// The words of a command the server had not answered.
+    command_running: Option<String>,
+    /// Commands typed and still waiting to be sent.
+    commands_unsent: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -126,6 +151,18 @@ enum Ending {
 /// What the loop's own helpers report back to it.
 enum Report {
     Stopped(Result<StopOutcome, String>),
+    /// The command catalog, fetched (`Err`: the fetch failed).
+    Catalog(Result<Vec<serde_json::Value>, String>),
+    /// The command that was out, answered.
+    Command(Result<CommandOutcome, String>),
+    /// The thread a command switched to, read.
+    Opened(Box<Result<Opened, String>>),
+    /// A thread's overview, read again after a command changed it.
+    Overview {
+        thread_id: String,
+        context: bool,
+        result: Box<Result<ThreadOverview, String>>,
+    },
 }
 
 #[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
@@ -174,6 +211,21 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         !args.no_animation,
         threads::new_id,
     );
+    // The catalog this address and user had last time, so the slash panel
+    // works before the backend answers. Checked against who and which
+    // backend it is once connected.
+    let catalog_cache = CatalogCache::beside(settings.cli_config.as_deref());
+    let api_url = settings.connection.api_url.value.clone();
+    if let Some(cached) = catalog_cache
+        .as_ref()
+        .and_then(|cache| cache.load(&api_url, &settings.connection.user_id.value))
+    {
+        chat.use_cached_catalog(
+            Catalog::new(&cached.commands),
+            &cached.identity,
+            &cached.backend_version,
+        );
+    }
     let mut screen = Screen::new(Engine::new(look.info.clone(), size), look);
     chat.composer_width = screen.composer_width();
     let started = Instant::now();
@@ -340,6 +392,46 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     effects = chat.stopped(answer, started.elapsed());
                     pump.changed();
                 }
+                Report::Catalog(answer) => {
+                    let catalog = match answer {
+                        Ok(entries) => {
+                            if let (Some(cache), Some(identity)) = (&catalog_cache, &chat.identity) {
+                                cache.save(
+                                    &catalog_cache::Key {
+                                        api_url: &api_url,
+                                        user: &settings.connection.user_id.value,
+                                        identity: &identity.id,
+                                        backend_version: &chat.backend_version,
+                                    },
+                                    &entries,
+                                );
+                            }
+                            Some(Catalog::new(&entries))
+                        }
+                        // The catalog held stays: the next launch or alias
+                        // change asks again.
+                        Err(_) => None,
+                    };
+                    let (more, shown) = chat.catalog_fetched(catalog);
+                    effects = more;
+                    // An idle session paints nothing for it.
+                    if shown {
+                        pump.changed();
+                    }
+                }
+                Report::Command(answer) => {
+                    effects = chat.command_done(answer, started.elapsed());
+                    pump.changed();
+                }
+                Report::Opened(answer) => {
+                    effects = chat.thread_opened(*answer, started.elapsed());
+                    pump.changed();
+                }
+                Report::Overview { thread_id, context, result } => {
+                    if chat.overview_refreshed(&thread_id, context, *result) {
+                        pump.changed();
+                    }
+                }
             },
             Some(item) = feed_items.recv() => {
                 if let Some(changed) = chat.feed(item) {
@@ -406,6 +498,65 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     );
                     pump.changed();
                 }
+                Effect::Execute { line, thread_id } => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let answer = client
+                                .execute_command(&line, Some(&thread_id), true)
+                                .await
+                                .map_err(|error| error.to_string());
+                            let _ = reports.send(Report::Command(answer));
+                        });
+                    }
+                }
+                Effect::FetchCatalog => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let answer = client.commands().await.map_err(|error| error.to_string());
+                            let _ = reports.send(Report::Catalog(answer));
+                        });
+                    }
+                }
+                Effect::OpenThread { thread_id } => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let thread = ThreadRef {
+                                id: thread_id,
+                                title: String::new(),
+                                updated_at: String::new(),
+                                created_at: String::new(),
+                            };
+                            let answer = loader::open(&client, thread).await;
+                            let _ = reports.send(Report::Opened(Box::new(answer)));
+                        });
+                    }
+                }
+                Effect::RefreshOverview { thread_id, context } => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let result = client
+                                .overview(&thread_id)
+                                .await
+                                .map_err(|error| error.to_string());
+                            let _ = reports.send(Report::Overview {
+                                thread_id,
+                                context,
+                                result: Box::new(result),
+                            });
+                        });
+                    }
+                }
+                Effect::NewThread => {
+                    screen.new_thread();
+                    pump.redraw();
+                }
+                // The turn goes on on the server; this session stops
+                // listening to it.
+                Effect::Detach => turn = None,
             }
         }
 
@@ -429,6 +580,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         thread_id: chat.thread.as_ref().map(|thread| thread.id.clone()),
         turn_running: chat.busy.is_some(),
         unsent: chat.waiting_count(),
+        command_running: chat.command_running().map(str::to_owned),
+        commands_unsent: chat.commands_waiting(),
     })
 }
 

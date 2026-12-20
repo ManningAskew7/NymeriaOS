@@ -255,6 +255,28 @@ fn enter_sends_an_exact_spelling_as_typed_else_the_selected_row() {
 }
 
 #[test]
+fn enter_keeps_a_spelling_that_reaches_the_row_through_a_root_alias() {
+    // `/config get` shows the row `/settings get`; Enter writes in the
+    // user's spelling, and the next Enter sends it as typed.
+    assert_eq!(rows("/config get", &ADMIN), ["/settings get"]);
+    let mut panel = SlashPanel::default();
+    assert_eq!(
+        panel.enter("/config get", &ADMIN),
+        Some(Enter::Fill("/config get ".to_owned()))
+    );
+    assert_eq!(panel.enter("/config get ", &ADMIN), None);
+    assert_eq!(
+        panel.enter("/Hook List", &ADMIN),
+        Some(Enter::Send("/Hook List".to_owned()))
+    );
+    // Only a whole spelling: a prefix still takes the selected row.
+    assert_eq!(
+        panel.enter("/hook li", &ADMIN),
+        Some(Enter::Send("/hooks list".to_owned()))
+    );
+}
+
+#[test]
 fn escape_closes_the_panel_until_the_draft_changes() {
     let mut panel = SlashPanel::default();
     assert!(panel.view("/th", &ADMIN).is_some());
