@@ -19,9 +19,11 @@
 mod editor;
 mod escape;
 mod feed;
+mod file_io;
 mod handoff;
 mod help;
 mod history_file;
+mod link_io;
 mod loader;
 mod model;
 mod pager;
@@ -33,7 +35,7 @@ use std::time::Duration;
 
 use nym_core::composer::History;
 use nym_core::text::sanitize;
-use nym_protocol::{Client, CommandOutcome, Delivery, StopOutcome, ThreadOverview};
+use nym_protocol::{Client, CommandOutcome, Delivery, Health, StopOutcome, ThreadOverview};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
@@ -44,13 +46,16 @@ use tokio::time::{Instant, sleep_until};
 
 use self::handoff::TempFile;
 use self::history_file::HistoryFile;
+use self::link_io::Here;
 use self::loader::Update;
-use self::model::{Chat, Effect, FeedItem, Opened};
+use self::model::{Chat, Effect, FeedItem, LinkOutcome, Opened};
 use self::screen::Screen;
 use crate::app::{self, Settings};
 use crate::args::Args;
 use crate::catalog_cache::{self, CatalogCache};
-use crate::config;
+use crate::config::{self, Ambient};
+use crate::export::Imported;
+use crate::login::{Place, Secret};
 use crate::look::Look;
 use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
@@ -181,6 +186,16 @@ enum Report {
         context: bool,
         result: Box<Result<ThreadOverview, String>>,
     },
+    /// A connection change made, and the connection to use when it held.
+    Linked(Box<link_io::Done>),
+    /// `/logout`'s write.
+    SignedOut(Result<String, String>),
+    /// A file command's answer.
+    Local(Result<String, String>),
+    /// `/import`'s new thread, or why not.
+    Imported(Box<Result<(String, Imported, String), String>>),
+    /// `/doctor api`'s health call and its time in milliseconds.
+    Health(Result<(Health, u64), String>),
 }
 
 #[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
@@ -233,20 +248,34 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         .cli_config
         .as_deref()
         .map(|path| sanitize(&path.display().to_string()).into_owned());
-    chat.clipboard = look.info.clipboard;
+    chat.user_id.clone_from(&settings.connection.user_id.value);
+    chat.terminal = model::Terminal {
+        info: look.info.clone(),
+        term: std::env::var("TERM").unwrap_or_default(),
+        program: nym_term::caps::program_name(|name| std::env::var(name).ok()),
+        columns: size.columns,
+        rows: size.rows,
+    };
+    // Where `~` in a file command's path leads.
+    let home = Ambient::from_process().home;
     // The catalog this address and user had last time, so the slash panel
     // works before the backend answers. Checked against who and which
     // backend it is once connected.
     let catalog_cache = CatalogCache::beside(settings.cli_config.as_deref());
-    let api_url = settings.connection.api_url.value.clone();
+    // Where the session connects and as whom: the launch's, until a
+    // connection command changes it.
+    let mut place = Place {
+        api_url: settings.connection.api_url.value.clone(),
+        user_id: settings.connection.user_id.value.clone(),
+    };
     if let Some(cached) = catalog_cache
         .as_ref()
-        .and_then(|cache| cache.load(&api_url, &settings.connection.user_id.value))
+        .and_then(|cache| cache.load(&place.api_url, &place.user_id))
     {
         chat.use_cached_catalog(&cached.commands, &cached.identity, &cached.backend_version);
     }
     let mut screen = Screen::new(Engine::new(look.info.clone(), size), look);
-    chat.composer_width = screen.composer_width();
+    measure(&mut chat, &screen);
     let started = Instant::now();
 
     // The first frame, before any request is made.
@@ -271,6 +300,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let (feed_sender, mut feed_items) = mpsc::unbounded_channel::<FeedItem>();
     let mut feed_task: Option<JoinHandle<()>> = None;
     let mut client: Option<Client> = None;
+    // The token the client carries: a connection command reuses it.
+    let mut token: Option<Secret> = None;
     let mut turn: Option<TurnHandle> = None;
     // A program to hand the terminal to, once no frame is in flight.
     let mut handoff: Option<Handoff> = None;
@@ -368,7 +399,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 screen.engine.resize(size, false);
             }
             let now = started.elapsed();
-            chat.composer_width = screen.composer_width();
+            measure(&mut chat, &screen);
             match next {
                 Handoff::Editor(_) => chat.edited(ran.and_then(|()| editor::read(&file)), now),
                 Handoff::Pager => chat.paged(ran),
@@ -417,9 +448,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     Some(Update::Stuck(reason)) => chat.stuck(&reason),
                     Some(Update::Fatal(reason)) => break Err(reason),
                     Some(Update::Ready(ready)) => {
-                        let (live, connected) = *ready;
+                        let (live, secret, connected) = *ready;
                         feed_task = Some(tokio::spawn(feed::listen(live.clone(), feed_sender.clone())));
                         client = Some(live);
+                        token = Some(secret);
                         effects = chat.connected(connected, started.elapsed());
                         true
                     }
@@ -465,6 +497,55 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         pump.changed();
                     }
                 }
+                Report::Linked(done) => {
+                    let (outcome, proven) = *done;
+                    if let Some((live, secret)) = proven {
+                        // The new connection replaces the old one whole: its
+                        // feed, and the launch's loader if it still runs.
+                        if let Some(task) = feed_task.take() {
+                            task.abort();
+                        }
+                        if loading {
+                            loader.abort();
+                            loading = false;
+                        }
+                        feed_task = Some(tokio::spawn(feed::listen(live.clone(), feed_sender.clone())));
+                        client = Some(live);
+                        token = Some(secret);
+                    }
+                    if let LinkOutcome::Linked(linked) = &outcome {
+                        place = linked.place.clone();
+                    }
+                    effects = chat.linked(outcome, started.elapsed());
+                    pump.changed();
+                }
+                Report::SignedOut(result) => {
+                    if result.is_ok() {
+                        if let Some(task) = feed_task.take() {
+                            task.abort();
+                        }
+                        if loading {
+                            loader.abort();
+                            loading = false;
+                        }
+                        client = None;
+                        token = None;
+                    }
+                    effects = chat.signed_out(result, started.elapsed());
+                    pump.changed();
+                }
+                Report::Local(result) => {
+                    chat.local_done(result);
+                    pump.changed();
+                }
+                Report::Imported(result) => {
+                    effects = chat.imported(*result, started.elapsed());
+                    pump.changed();
+                }
+                Report::Health(result) => {
+                    chat.health_checked(result);
+                    pump.changed();
+                }
             },
             Some(item) = feed_items.recv() => {
                 if let Some(changed) = chat.feed(item) {
@@ -474,7 +555,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             },
             () = sleep_until(resize_due.unwrap_or_else(Instant::now)), if resize_due.is_some() => {
                 pump.settle_resize(&mut screen.engine);
-                chat.composer_width = screen.composer_width();
+                measure(&mut chat, &screen);
             },
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 effects = chat.tick(started.elapsed());
@@ -518,15 +599,23 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     }
                 }
                 Effect::Stop { thread_id } => {
-                    if let Some(client) = client.clone() {
-                        let reports = report_sender.clone();
-                        tokio::spawn(async move {
-                            let answer = client
-                                .stop(&thread_id)
-                                .await
-                                .map_err(|error| error.to_string());
+                    let reports = report_sender.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = client
+                                    .stop(&thread_id)
+                                    .await
+                                    .map_err(|error| error.to_string());
+                                let _ = reports.send(Report::Stopped { thread_id, answer });
+                            });
+                        }
+                        // Signed out: answered at once, so no stop is left
+                        // waiting for an answer that cannot come.
+                        None => {
+                            let answer = Err(NOT_CONNECTED.to_owned());
                             let _ = reports.send(Report::Stopped { thread_id, answer });
-                        });
+                        }
                     }
                 }
                 Effect::CliConfig {
@@ -563,8 +652,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     if let (Some(cache), Some(identity)) = (&catalog_cache, &chat.identity) {
                         cache.save(
                             &catalog_cache::Key {
-                                api_url: &api_url,
-                                user: &settings.connection.user_id.value,
+                                api_url: &place.api_url,
+                                user: &place.user_id,
                                 identity: &identity.id,
                                 backend_version: &chat.backend_version,
                             },
@@ -573,12 +662,19 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     }
                 }
                 Effect::FetchCatalog => {
-                    if let Some(client) = client.clone() {
-                        let reports = report_sender.clone();
-                        tokio::spawn(async move {
-                            let answer = client.commands().await.map_err(|error| error.to_string());
-                            let _ = reports.send(Report::Catalog(answer));
-                        });
+                    let reports = report_sender.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer =
+                                    client.commands().await.map_err(|error| error.to_string());
+                                let _ = reports.send(Report::Catalog(answer));
+                            });
+                        }
+                        // Signed out: a failed fetch, tried again later.
+                        None => {
+                            let _ = reports.send(Report::Catalog(Err(NOT_CONNECTED.to_owned())));
+                        }
                     }
                 }
                 Effect::OpenThread { thread_id } => {
@@ -619,6 +715,92 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 // The turn goes on on the server; this session stops
                 // listening to it.
                 Effect::Detach => turn = None,
+                Effect::Link(link) => {
+                    let here = Here {
+                        cli_config: settings.cli_config.clone(),
+                        local: settings.local.clone(),
+                        args: args.clone(),
+                        place: place.clone(),
+                        token: token.clone(),
+                    };
+                    let reports = report_sender.clone();
+                    tokio::spawn(async move {
+                        let done = link_io::run(link, here).await;
+                        let _ = reports.send(Report::Linked(Box::new(done)));
+                    });
+                }
+                Effect::Logout => {
+                    let path = settings.cli_config.clone();
+                    let reports = report_sender.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = reports.send(Report::SignedOut(link_io::logout(path.as_deref())));
+                    });
+                }
+                Effect::Export(request) => {
+                    let reports = report_sender.clone();
+                    let home = home.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = file_io::export(client, request, home).await;
+                                let _ = reports.send(Report::Local(answer));
+                            });
+                        }
+                        None => {
+                            let _ = reports.send(Report::Local(Err(NOT_CONNECTED.to_owned())));
+                        }
+                    }
+                }
+                Effect::Download(request) => {
+                    let reports = report_sender.clone();
+                    let home = home.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = file_io::download(client, request, home).await;
+                                let _ = reports.send(Report::Local(answer));
+                            });
+                        }
+                        None => {
+                            let _ = reports.send(Report::Local(Err(NOT_CONNECTED.to_owned())));
+                        }
+                    }
+                }
+                Effect::Import { path, thread_id } => {
+                    let reports = report_sender.clone();
+                    let home = home.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = file_io::import(client, path, thread_id, home).await;
+                                let _ = reports.send(Report::Imported(Box::new(answer)));
+                            });
+                        }
+                        None => {
+                            let answer = Err(NOT_CONNECTED.to_owned());
+                            let _ = reports.send(Report::Imported(Box::new(answer)));
+                        }
+                    }
+                }
+                Effect::Health => {
+                    let reports = report_sender.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let asked = std::time::Instant::now();
+                                let answer =
+                                    client.health().await.map_err(|error| error.to_string());
+                                let took =
+                                    u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+                                let _ = reports
+                                    .send(Report::Health(answer.map(|health| (health, took))));
+                            });
+                        }
+                        None => {
+                            let _ = reports.send(Report::Health(Err(NOT_CONNECTED.to_owned())));
+                        }
+                    }
+                }
             }
         }
 
@@ -645,6 +827,17 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         command_running: chat.command_running().map(str::to_owned),
         commands_unsent: chat.commands_waiting(),
     })
+}
+
+/// What a command that needs the backend says when there is none.
+const NOT_CONNECTED: &str = "Not connected to the backend.";
+
+/// Tells the model the window's size and the composer's width.
+fn measure(chat: &mut Chat, screen: &Screen) {
+    chat.composer_width = screen.composer_width();
+    let size = screen.engine.size();
+    chat.terminal.columns = size.columns;
+    chat.terminal.rows = size.rows;
 }
 
 /// An agent's request to read or change this client's status bar.

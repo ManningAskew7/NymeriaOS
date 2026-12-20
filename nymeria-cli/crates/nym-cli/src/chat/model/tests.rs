@@ -1282,18 +1282,18 @@ fn the_feeds_state_is_the_connection_shown() {
     let mut chat = ready();
     assert_eq!(
         chat.connection(),
-        Link::Ok {
+        LinkState::Ok {
             latency_ms: Some(12)
         }
     );
     assert_eq!(chat.feed(FeedItem::Up), None, "already up");
     assert_eq!(chat.feed(FeedItem::Down), Some(vec![]));
-    assert_eq!(chat.connection(), Link::Disconnected);
+    assert_eq!(chat.connection(), LinkState::Disconnected);
     assert_eq!(chat.feed(FeedItem::Down), None);
     assert_eq!(chat.feed(FeedItem::Up), Some(vec![]));
     assert_eq!(
         chat.connection(),
-        Link::Ok {
+        LinkState::Ok {
             latency_ms: Some(12)
         }
     );
@@ -1308,7 +1308,7 @@ fn the_launch_says_where_it_stands() {
         notice_text(&chat, at(0)),
         "Connecting to http://backend.test..."
     );
-    assert_eq!(chat.connection(), Link::Unknown);
+    assert_eq!(chat.connection(), LinkState::Unknown);
     // Typed while the backend is awaited: it waits for the connection.
     submit(&mut chat, "early", at(0));
     assert_eq!(chat.waiting_count(), 1);
@@ -1316,7 +1316,7 @@ fn the_launch_says_where_it_stands() {
     // The loader repeats itself at every retry: that is not news.
     assert!(!chat.waiting("Nothing answers at http://backend.test."));
     assert_eq!(notice_text(&chat, at(1)), "Waiting for the backend");
-    assert_eq!(chat.connection(), Link::Disconnected);
+    assert_eq!(chat.connection(), LinkState::Disconnected);
     assert_eq!(
         chat.take_notes(),
         ["Nothing answers at http://backend.test. Waiting for it."],
@@ -1542,4 +1542,5 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
 
 mod commands;
 mod crossings;
+mod lane;
 mod own;

@@ -13,8 +13,11 @@ mod chat;
 mod config;
 mod connect;
 mod demo;
+mod export;
+mod files;
 mod list;
 mod local_signin;
+mod login;
 mod look;
 mod oneshot;
 mod pump;
@@ -22,6 +25,7 @@ mod signals;
 mod stdio;
 mod threads;
 mod turn_io;
+mod utc;
 
 fn main() -> ExitCode {
     let arguments = match args::Args::from_command_line() {

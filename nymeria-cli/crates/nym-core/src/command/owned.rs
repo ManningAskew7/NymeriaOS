@@ -331,7 +331,9 @@ pub const OWNED: &[OwnedCommand] = &[
         Owned::Export,
         "export",
         &[],
-        "/export [json|md|jsonl] [--output PATH] [--sanitize]",
+        // `--force` is this client's (D104): it never writes over a file
+        // unasked.
+        "/export [json|md|jsonl] [--output PATH] [--sanitize] [--force]",
         "Export this thread to a file",
         OnEnter::Acts,
         THREAD,
@@ -358,7 +360,8 @@ pub const OWNED: &[OwnedCommand] = &[
         Owned::ArtifactsDownload,
         "artifacts download",
         &["get"],
-        "/artifacts download <index-or-path>",
+        // This client saves the file, so it takes where (D103).
+        "/artifacts download <index-or-path> [--output PATH] [--force]",
         "Save a workspace artifact to this machine",
         OnEnter::Args,
         PERSONAL,

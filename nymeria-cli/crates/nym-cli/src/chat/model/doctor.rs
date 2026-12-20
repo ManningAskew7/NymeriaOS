@@ -1,0 +1,181 @@
+//! `/doctor terminal` and `/doctor api`: what this client found out about
+//! the terminal, and how the backend answers. The Python client's
+//! `commands/doctor.py` shows other rows (D105). Neither ever shows the token.
+
+use std::time::Duration;
+
+use nym_core::command::Owned;
+use nym_core::state::CommandLevel;
+use nym_core::text::sanitize;
+use nym_protocol::Health;
+use nym_term::caps::{Clipboard, ColorDepth, Reflow};
+
+use super::inspect::{aligned, fenced};
+use super::link::running;
+use super::{Chat, Effect, Phase, Terminal};
+
+impl Chat {
+    /// `/doctor terminal`: nothing is asked of the terminal, nothing sent.
+    pub(super) fn doctor_terminal(
+        &mut self,
+        args: &str,
+        text: &str,
+        _now: Duration,
+    ) -> Vec<Effect> {
+        if !args.is_empty() {
+            let output = "Usage: /doctor terminal".to_owned();
+            return self.answer(text, output, CommandLevel::Error);
+        }
+        let output = terminal_report(&self.terminal, self.animation);
+        self.answer(text, output, CommandLevel::Info)
+    }
+
+    /// `/doctor api`: a timed `GET /health`, answered by
+    /// [`Self::health_checked`].
+    pub(super) fn doctor_api(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
+        if !args.is_empty() {
+            let output = "Usage: /doctor api".to_owned();
+            return self.answer(text, output, CommandLevel::Error);
+        }
+        if self.phase != Phase::Ready {
+            let rows = [
+                ("Address", address(&self.api_url)),
+                ("Connection", "not connected".to_owned()),
+            ];
+            let output = format!("Backend\n{}", fenced(&aligned(&rows)));
+            return self.answer(text, output, CommandLevel::Warning);
+        }
+        if let Some(effects) = self.local_refused(Owned::DoctorApi, text, now) {
+            return effects;
+        }
+        let mut effects = self.accept(text);
+        self.local = Some(running(Owned::DoctorApi, text.trim()));
+        effects.push(Effect::Health);
+        effects
+    }
+
+    /// The health call answered: what it said and how long it took, in
+    /// milliseconds, or why it failed.
+    pub fn health_checked(&mut self, result: Result<(Health, u64), String>) {
+        let Some(running) = self.local.take() else {
+            return;
+        };
+        let mut rows = vec![("Address", address(&self.api_url))];
+        let level = match result {
+            Ok((health, took)) => {
+                rows.push(("Status", sanitize(&health.status).into_owned()));
+                rows.push((
+                    "Version",
+                    health.version.as_deref().map_or_else(
+                        || "(not reported)".to_owned(),
+                        |version| sanitize(version).into_owned(),
+                    ),
+                ));
+                rows.push(("Health call", format!("{took} ms")));
+                if health.is_ok() {
+                    CommandLevel::Success
+                } else {
+                    CommandLevel::Warning
+                }
+            }
+            Err(reason) => {
+                rows.push(("Health call", format!("failed: {reason}")));
+                CommandLevel::Error
+            }
+        };
+        if let Some(identity) = &self.identity {
+            let mut who = sanitize(&identity.id).into_owned();
+            let named: Vec<String> = [&identity.display_name, &identity.role]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .map(|part| sanitize(part).into_owned())
+                .collect();
+            if !named.is_empty() {
+                who.push_str(&format!(" ({})", named.join(", ")));
+            }
+            rows.push(("Token of", who));
+        }
+        rows.push(("Acting as", sanitize(&self.user_id).into_owned()));
+        rows.push((
+            "Event feed",
+            if self.feed_down { "down" } else { "connected" }.to_owned(),
+        ));
+        let output = format!("Backend\n{}", fenced(&aligned(&rows)));
+        self.show_answer(&running.echo, output, level);
+    }
+}
+
+/// The address without user information, should it hold any.
+fn address(url: &str) -> String {
+    let url = sanitize(url);
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (authority, path) = rest.split_at(authority_end);
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("{scheme}://{host}{path}")
+        }
+        None => url.into_owned(),
+    }
+}
+
+/// `/doctor terminal`'s rows.
+fn terminal_report(terminal: &Terminal, animation: bool) -> String {
+    let info = &terminal.info;
+    let yes = |value: bool| if value { "yes" } else { "no" }.to_owned();
+    let rows = [
+        (
+            "TERM",
+            if terminal.term.is_empty() {
+                "(not set)".to_owned()
+            } else {
+                sanitize(&terminal.term).into_owned()
+            },
+        ),
+        (
+            "Program",
+            terminal.program.unwrap_or("(not named)").to_owned(),
+        ),
+        (
+            "Colors",
+            match info.color {
+                ColorDepth::None => "none",
+                ColorDepth::Ansi16 => "16",
+                ColorDepth::Ansi256 => "256",
+                ColorDepth::TrueColor => "24-bit",
+            }
+            .to_owned(),
+        ),
+        ("Unicode", yes(info.unicode)),
+        ("Hyperlinks", yes(info.hyperlinks)),
+        ("Synchronized output", yes(info.synchronized_output)),
+        (
+            "Clipboard (/copy)",
+            match info.clipboard {
+                Clipboard::Accepts => "taken by the terminal".to_owned(),
+                Clipboard::Tmux => "through tmux".to_owned(),
+                Clipboard::Unknown => "sent, not known to arrive".to_owned(),
+                Clipboard::Refused(reason) => format!("not sent: {reason}"),
+            },
+        ),
+        (
+            "Narrowed rows",
+            match info.reflow {
+                Reflow::Rewraps => "re-wrapped",
+                Reflow::Truncates => "cut",
+            }
+            .to_owned(),
+        ),
+        ("Clears scrollback", yes(info.clears_scrollback)),
+        ("Multiplexer", yes(info.multiplexer)),
+        ("Over SSH", yes(info.remote)),
+        ("Animation", if animation { "on" } else { "off" }.to_owned()),
+        (
+            "Window",
+            format!("{} columns, {} rows", terminal.columns, terminal.rows),
+        ),
+    ];
+    format!("Terminal\n{}", fenced(&aligned(&rows)))
+}

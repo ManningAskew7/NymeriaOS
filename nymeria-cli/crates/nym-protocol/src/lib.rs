@@ -13,12 +13,14 @@ mod wire;
 
 pub use client::{
     Client, ClientConfig, DEFAULT_CHAT_RESPONSE_WAIT, DEFAULT_CONNECT_TIMEOUT,
-    DEFAULT_REQUEST_DEADLINE, DEFAULT_REQUEST_IDLE, DEFAULT_STREAM_IDLE, client_id,
+    DEFAULT_REQUEST_DEADLINE, DEFAULT_REQUEST_IDLE, DEFAULT_STREAM_IDLE, Download, check_base_url,
+    client_id, is_loopback_url,
 };
 pub use error::{Delivery, Error, Rejection};
 pub use stream::{EventStream, Payload, StreamItem};
 pub use version::{MIN_BACKEND_VERSION, VersionWarning, version_warning};
 pub use wire::{
-    CommandLevel, CommandOutcome, Health, History, Identity, RestoredPrompt, Section, StopOutcome,
-    StopStatus, ThreadOverview, ThreadStatus, ThreadSummary, ThreadTeam, TurnState, TurnStatus,
+    CommandLevel, CommandOutcome, Health, History, Identity, IssuedToken, RestoredPrompt, Section,
+    StopOutcome, StopStatus, ThreadOverview, ThreadStatus, ThreadSummary, ThreadTeam, TokenInfo,
+    TurnState, TurnStatus,
 };

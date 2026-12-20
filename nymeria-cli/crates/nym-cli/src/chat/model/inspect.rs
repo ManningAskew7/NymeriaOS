@@ -1,9 +1,10 @@
 //! The commands that look back at the session: `/details` (the Python
 //! client's `commands/doctor.py` `_handle_details` and
-//! `rendering/details.py`), `/copy` (`commands/clipboard.py`) and
-//! `/transcript` (this client's own: the whole transcript in a pager).
-//! Differences: D99 (`/details`), D27 (`/copy` through the terminal),
-//! D100 (`/transcript`).
+//! `rendering/details.py`), `/copy` (`commands/clipboard.py`),
+//! `/transcript` (this client's own: the whole transcript in a pager) and
+//! `/artifacts open` (`commands/artifacts.py`). Differences: D99
+//! (`/details`), D27 (`/copy` through the terminal), D100 (`/transcript`),
+//! D103 (`/artifacts`).
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -65,7 +66,7 @@ impl Chat {
                 CommandLevel::Error,
             );
         }
-        let route = self.clipboard;
+        let route = self.terminal.info.clipboard;
         if let Clipboard::Refused(reason) = route {
             return (
                 format!(
@@ -109,6 +110,61 @@ impl Chat {
         let mut effects = self.accept(text);
         effects.push(Effect::OpenPager);
         effects
+    }
+
+    /// `/artifacts open <index-or-path>`: the artifact's details, as the
+    /// Python client shows them. Nothing is sent and nothing is run.
+    pub(super) fn artifacts_open(&mut self, args: &str, text: &str, _now: Duration) -> Vec<Effect> {
+        let words = match self.words(args, text) {
+            Ok(words) => words,
+            Err(effects) => return effects,
+        };
+        let reference = words.join(" ");
+        let (output, level) = if reference.is_empty() {
+            (
+                "Usage: /artifacts open <index-or-path>".to_owned(),
+                CommandLevel::Error,
+            )
+        } else {
+            let all = artifacts(&self.session);
+            let found = select(&all, &reference, |artifact| {
+                artifact_key(artifact).to_owned()
+            })
+            .cloned()
+            .or_else(|| reference.starts_with('/').then(|| by_path(&reference)));
+            match found {
+                Some(artifact) => {
+                    let (heading, body) = artifact_detail(&artifact);
+                    (format!("{heading}\n{}", fenced(&body)), CommandLevel::Info)
+                }
+                None => (
+                    format!("No artifact matching '{reference}'."),
+                    CommandLevel::Error,
+                ),
+            }
+        };
+        self.answer(text, output, level)
+    }
+
+    /// The workspace path and name of the artifact `reference` names, as
+    /// `/artifacts` resolves it: among the session's artifacts, else a
+    /// reference starting with `/` as the path itself.
+    pub(super) fn artifact_named(&self, reference: &str) -> Option<(String, String)> {
+        if reference.is_empty() {
+            return None;
+        }
+        let all = artifacts(&self.session);
+        let artifact = select(&all, reference, |artifact| {
+            artifact_key(artifact).to_owned()
+        })
+        .cloned()
+        .or_else(|| reference.starts_with('/').then(|| by_path(reference)))?;
+        let name = if artifact.name.is_empty() {
+            last_segment(&artifact.path)
+        } else {
+            artifact.name.clone()
+        };
+        Some((artifact.path, name))
     }
 
     /// The pager closed (`Ok`), or there was none or it failed (`Err`:
@@ -328,6 +384,22 @@ fn artifacts(session: &Session) -> Vec<&Artifact> {
     newest_first
 }
 
+/// An artifact known by its path only.
+fn by_path(path: &str) -> Artifact {
+    Artifact {
+        path: path.to_owned(),
+        name: last_segment(path),
+        ..Artifact::default()
+    }
+}
+
+fn last_segment(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn artifact_key(artifact: &Artifact) -> &str {
     if artifact.path.is_empty() {
         &artifact.name
@@ -468,7 +540,7 @@ fn size(bytes: i64) -> String {
 
 /// `label  value` rows aligned on the widest label; a value of several
 /// lines keeps its later lines under its first.
-fn aligned(rows: &[(&str, String)]) -> String {
+pub(super) fn aligned(rows: &[(&str, String)]) -> String {
     let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
     let indent = " ".repeat(width + 4);
     rows.iter()
@@ -507,7 +579,7 @@ fn bounded(text: &str, limit: Option<usize>) -> String {
 
 /// The body in a fence longer than any run of backticks in it, so nothing
 /// in a payload is read as markdown.
-fn fenced(body: &str) -> String {
+pub(super) fn fenced(body: &str) -> String {
     let longest = body
         .split(|character| character != '`')
         .map(str::len)

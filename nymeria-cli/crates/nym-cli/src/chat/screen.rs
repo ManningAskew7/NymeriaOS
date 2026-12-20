@@ -1246,7 +1246,7 @@ mod tests {
         // C1.
         let (mut screen, mut chat) = screen_and_chat();
         connect(&mut chat, &[]);
-        chat.clipboard = Clipboard::Unknown;
+        chat.terminal.info.clipboard = Clipboard::Unknown;
         answered_turn(&mut chat, "hello", "Copy *this* reply.");
         let mut emu = Emu::new(80, 30);
         emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);

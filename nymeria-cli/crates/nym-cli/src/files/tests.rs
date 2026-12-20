@@ -1,0 +1,195 @@
+//! Saving and reading files the user asked for (behaviors E3, A3, A4, I1,
+//! I2): never over a file or through a link unasked, nothing left behind.
+
+use super::*;
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("nym-files-{label}-{}-{unique}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("scratch directory");
+        Self(path)
+    }
+
+    /// The names in the directory, sorted.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .expect("listed")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_server_name_becomes_one_safe_component() {
+    let cases = [
+        ("report.pdf", "report.pdf"),
+        ("/workspace/out/report.pdf", "report.pdf"),
+        ("..\\..\\windows\\evil.exe", "evil.exe"),
+        ("../../.bashrc", "bashrc"),
+        ("..", "artifact"),
+        (".", "artifact"),
+        ("", "artifact"),
+        ("dir/", "artifact"),
+        ("a\u{1b}[31mb\nc.txt", "a_[31mb_c.txt"),
+        ("what?<is>:this|*\".txt", "what__is__this___.txt"),
+        ("trailing. . ", "trailing"),
+        ("CON", "_CON"),
+        ("nul.txt", "_nul.txt"),
+        ("lpt9.tar.gz", "_lpt9.tar.gz"),
+        ("console.txt", "console.txt"),
+    ];
+    for (raw, safe) in cases {
+        assert_eq!(safe_name(raw), safe, "{raw:?}");
+    }
+    let long = format!("{}.txt", "é".repeat(150));
+    let cut = safe_name(&long);
+    assert!(cut.len() <= NAME_LIMIT, "{}", cut.len());
+    assert!(
+        cut.chars().all(|character| character == 'é'),
+        "cut at a character boundary"
+    );
+}
+
+#[test]
+fn the_destination_is_the_output_given_or_the_name_here() {
+    let scratch = Scratch::new("dest");
+    let home = scratch.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    assert_eq!(destination(None, "a.json", None), PathBuf::from("a.json"));
+    assert_eq!(
+        destination(Some("  "), "a.json", None),
+        PathBuf::from("a.json")
+    );
+    assert_eq!(
+        destination(Some("~/notes.md"), "a.json", Some(&home)),
+        home.join("notes.md")
+    );
+    let directory = scratch.0.to_string_lossy().into_owned();
+    assert_eq!(
+        destination(Some(&directory), "a.json", None),
+        scratch.0.join("a.json"),
+        "an existing directory takes the name inside it"
+    );
+    assert_eq!(
+        destination(Some("new-dir/"), "a.json", None),
+        PathBuf::from("new-dir/").join("a.json"),
+        "so does a path ending with a separator"
+    );
+}
+
+#[test]
+fn a_save_never_replaces_a_file_unasked_and_leaves_nothing_behind() {
+    let scratch = Scratch::new("save");
+    let dest = scratch.0.join("deep").join("er").join("out.json");
+    let placed = save(&dest, "first", false).expect("saved, parents made");
+    assert_eq!(placed, dest);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "first");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "owner-only");
+    }
+    let refused = save(&dest, "second", false).unwrap_err();
+    assert!(matches!(refused, SaveError::Exists(_)), "{refused:?}");
+    assert!(
+        refused
+            .to_string()
+            .ends_with("already exists; add --force to replace it")
+    );
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "first");
+    save(&dest, "second", true).expect("--force replaces it");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "second");
+    let directory = dest.parent().unwrap();
+    let left: Vec<_> = std::fs::read_dir(directory).unwrap().collect();
+    assert_eq!(left.len(), 1, "no temporary file stays");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_file_goes_is_never_followed() {
+    let scratch = Scratch::new("link");
+    let target = scratch.0.join("target.txt");
+    std::fs::write(&target, "precious").unwrap();
+    let link = scratch.0.join("out.txt");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(matches!(save(&link, "x", false), Err(SaveError::Exists(_))));
+    // A dangling link counts as something there.
+    let dangling = scratch.0.join("dangling.txt");
+    std::os::unix::fs::symlink(scratch.0.join("nowhere"), &dangling).unwrap();
+    assert!(matches!(
+        save(&dangling, "x", false),
+        Err(SaveError::Exists(_))
+    ));
+    assert!(!scratch.0.join("nowhere").exists());
+    // Asked to replace, the link itself is replaced, not what it points at.
+    save(&link, "new", true).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
+    assert!(
+        !std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+}
+
+#[test]
+fn a_file_over_its_limit_is_refused_and_removed() {
+    let scratch = Scratch::new("limit");
+    let dest = scratch.0.join("big.bin");
+    let mut pending = Pending::create(&dest, 10).unwrap();
+    pending.write(b"12345").unwrap();
+    assert_eq!(pending.size(), 5);
+    let error = pending.write(b"678901").unwrap_err();
+    assert!(matches!(error, SaveError::TooLarge(10)), "{error:?}");
+    drop(pending);
+    assert_eq!(scratch.names(), Vec::<String>::new(), "nothing left behind");
+    // A write never placed goes too.
+    let mut pending = Pending::create(&dest, 10).unwrap();
+    pending.write(b"1").unwrap();
+    drop(pending);
+    assert_eq!(scratch.names(), Vec::<String>::new());
+}
+
+#[test]
+fn a_named_file_is_read_within_its_bound() {
+    let scratch = Scratch::new("read");
+    let path = scratch.0.join("thread.json");
+    assert_eq!(
+        read_text(&path, 100),
+        Err(format!("File not found: {}", path.display()))
+    );
+    assert_eq!(
+        read_text(&scratch.0, 100),
+        Err(format!("File not found: {}", scratch.0.display())),
+        "a directory is not a file"
+    );
+    std::fs::write(&path, "{\"messages\": []}").unwrap();
+    assert_eq!(read_text(&path, 100).as_deref(), Ok("{\"messages\": []}"));
+    let refused = read_text(&path, 5).unwrap_err();
+    assert!(refused.contains("is larger than"), "{refused}");
+    std::fs::write(&path, [0xff, 0xfe]).unwrap();
+    assert!(read_text(&path, 100).unwrap_err().contains("not UTF-8"));
+}

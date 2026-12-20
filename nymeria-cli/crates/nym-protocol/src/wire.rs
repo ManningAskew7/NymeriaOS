@@ -85,6 +85,40 @@ pub struct Identity {
     pub role: String,
 }
 
+/// One row of `GET /me/tokens`. The server never lists a token itself, only
+/// the leading characters of its sha256 hash, by which it also addresses it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TokenInfo {
+    #[serde(deserialize_with = "lenient")]
+    pub token_hash_prefix: String,
+    #[serde(deserialize_with = "lenient")]
+    pub label: String,
+    /// ISO 8601 text as the server wrote it.
+    #[serde(deserialize_with = "lenient")]
+    pub expires_at: String,
+}
+
+/// `POST /me/tokens`: a new token, the one time the server shows it. Its
+/// `Debug` leaves the token out.
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct IssuedToken {
+    #[serde(deserialize_with = "lenient")]
+    pub raw_token: String,
+    #[serde(deserialize_with = "lenient")]
+    pub metadata: TokenInfo,
+}
+
+impl std::fmt::Debug for IssuedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedToken")
+            .field("raw_token", &"<hidden>")
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
 /// One row of `GET /threads`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]

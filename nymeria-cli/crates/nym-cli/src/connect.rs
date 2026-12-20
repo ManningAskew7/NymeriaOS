@@ -9,15 +9,19 @@
 //! the launch signs itself in through the install's own command (D20).
 
 use nym_core::text::sanitize;
-use nym_protocol::{Client, ClientConfig, Error, Identity, VersionWarning};
+use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning};
 
 use crate::config::{CliConfig, Connection, Profile, Source, save_active_profile};
 use crate::local_signin::{LocalSignIn, SignIn};
+use crate::login::Secret;
 
 /// A backend that answered and accepted the token.
 #[derive(Debug)]
 pub struct Live {
     pub client: Client,
+    /// The token the client carries, for a later `/account switch` or token
+    /// exchange. Never shown: its `Debug` is hidden.
+    pub token: Secret,
     pub identity: Identity,
     /// Things to tell the user once (an old backend, for one).
     pub warnings: Vec<String>,
@@ -107,19 +111,9 @@ pub async fn connect(
         });
     }
     let backend_version = health.version.clone().unwrap_or_default();
-    let mut warnings = Vec::new();
-    match health.version_warning() {
-        Some(VersionWarning::Older { backend, minimum }) => warnings.push(format!(
-            "The backend runs {}, older than {minimum}, the oldest this client was built for. Some things may not work.",
-            sanitize(&backend)
-        )),
-        Some(VersionWarning::Unreadable { .. }) => warnings.push(
-            "The backend did not report a version this client can read. Some things may not work."
-                .to_owned(),
-        ),
-        None => {}
-    }
+    let mut warnings = version_warnings(&health);
 
+    let mut token = configured.map(str::to_owned).unwrap_or_default();
     let client = match (configured, local) {
         (Some(_), _) => client,
         (None, Some(local)) => {
@@ -135,7 +129,7 @@ pub async fn connect(
             {
                 return Ok(live);
             }
-            let token = sign_in(connection, local, false, &mut warnings).await?;
+            token = sign_in(connection, local, false, &mut warnings).await?;
             client_for(connection, Some(&token))?
         }
         // Ruled out above.
@@ -161,7 +155,7 @@ pub async fn connect(
             {
                 return Ok(live);
             }
-            let token = sign_in(connection, local, true, &mut warnings).await?;
+            token = sign_in(connection, local, true, &mut warnings).await?;
             let client = client_for(connection, Some(&token))?;
             match client.me().await {
                 Ok(identity) => (client, identity),
@@ -171,11 +165,27 @@ pub async fn connect(
     };
     Ok(Live {
         client,
+        token: Secret::new(token),
         identity,
         warnings,
         latency_ms,
         backend_version,
     })
+}
+
+/// What to tell the user once about the backend's version.
+pub fn version_warnings(health: &Health) -> Vec<String> {
+    match health.version_warning() {
+        Some(VersionWarning::Older { backend, minimum }) => vec![format!(
+            "The backend runs {}, older than {minimum}, the oldest this client was built for. Some things may not work.",
+            sanitize(&backend)
+        )],
+        Some(VersionWarning::Unreadable { .. }) => vec![
+            "The backend did not report a version this client can read. Some things may not work."
+                .to_owned(),
+        ],
+        None => Vec::new(),
+    }
 }
 
 /// Connects with a token another terminal saved since this launch read its
@@ -201,6 +211,7 @@ async fn saved_meanwhile(
     let identity = client.me().await.ok()?;
     Some(Live {
         client,
+        token: Secret::new(saved.api_key.clone()),
         identity,
         warnings: warnings.to_vec(),
         latency_ms,

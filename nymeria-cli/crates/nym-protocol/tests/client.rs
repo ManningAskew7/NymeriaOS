@@ -1920,3 +1920,201 @@ async fn a_cli_config_answer_is_posted_as_given_to_the_commands_own_route() {
     }
     assert_eq!(backend.requests().len(), 3, "nothing sent for a bad id");
 }
+
+// Milestone 3b: the calls of the client's own connection and file commands.
+
+#[tokio::test]
+async fn a_titled_claim_names_the_new_thread() {
+    // `/import` (I3): only the title and the platform go.
+    let backend = MockBackend::start();
+    backend.respond("POST", "/threads/*/claim", Reply::json(200, "{}"));
+    client(&backend)
+        .claim_titled("n-1", "Notes \"from\" June")
+        .await
+        .unwrap();
+    let requests = backend.requests();
+    assert_eq!(requests[0].path, "/threads/n-1/claim");
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"title": "Notes \"from\" June", "platform": "cli"})
+    );
+}
+
+#[tokio::test]
+async fn thread_rows_are_kept_whole() {
+    // `/export` (E2) writes the open thread's row as the server sent it.
+    let backend = MockBackend::start();
+    backend.respond(
+        "GET",
+        "/threads",
+        Reply::json(
+            200,
+            r#"{"threads": [{"thread_id": "t", "title": "T", "extra": {"x": [1]}}, 7, "no"]}"#,
+        ),
+    );
+    let rows = client(&backend).thread_rows().await.unwrap();
+    assert_eq!(
+        rows,
+        [serde_json::json!({"thread_id": "t", "title": "T", "extra": {"x": [1]}})]
+    );
+    backend.respond("GET", "/threads", Reply::json(200, "[]"));
+    assert!(client(&backend).thread_rows().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_token_calls_reach_their_routes_and_a_new_token_stays_out_of_debug() {
+    // `/login` (L6): list, issue, revoke.
+    let backend = MockBackend::start();
+    let listed = r#"[{"token_hash_prefix": "ab12cd34", "label": "x", "created_at": "c", "expires_at": "2026-12-21T00:00:00+00:00", "last_used_at": null, "revoked_at": null}, 5]"#;
+    backend.respond("GET", "/me/tokens", Reply::json(200, listed));
+    let tokens = client(&backend).my_tokens().await.unwrap();
+    assert_eq!(tokens.len(), 1, "a row that is not an object is skipped");
+    assert_eq!(tokens[0].token_hash_prefix, "ab12cd34");
+    assert_eq!(tokens[0].expires_at, "2026-12-21T00:00:00+00:00");
+    backend.respond(
+        "GET",
+        "/me/tokens",
+        Reply::json(200, r#"{"tokens": [{"token_hash_prefix": "ff"}]}"#),
+    );
+    assert_eq!(
+        client(&backend).my_tokens().await.unwrap()[0].token_hash_prefix,
+        "ff"
+    );
+
+    backend.respond(
+        "POST",
+        "/me/tokens",
+        Reply::json(
+            200,
+            r#"{"raw_token": "nym_fresh_secret", "metadata": {"token_hash_prefix": "9f8e", "expires_at": "2027-06-01T00:00:00+00:00"}}"#,
+        ),
+    );
+    let issued = client(&backend)
+        .issue_token("nymeria-cli box")
+        .await
+        .unwrap();
+    assert_eq!(issued.raw_token, "nym_fresh_secret");
+    assert_eq!(issued.metadata.token_hash_prefix, "9f8e");
+    let shown = format!("{issued:?}");
+    assert!(!shown.contains("nym_fresh_secret"), "{shown}");
+    assert!(shown.contains("9f8e"), "{shown}");
+
+    backend.respond(
+        "DELETE",
+        "/me/tokens/*",
+        Reply::json(200, r#"{"revoked": true}"#),
+    );
+    client(&backend).revoke_token("9f/8e").await.unwrap();
+    let requests = backend.requests();
+    let posted = requests.iter().find(|r| r.method == "POST").unwrap();
+    let body: Value = serde_json::from_slice(&posted.body).unwrap();
+    assert_eq!(body, serde_json::json!({"label": "nymeria-cli box"}));
+    let deleted = requests.iter().find(|r| r.method == "DELETE").unwrap();
+    assert_eq!(deleted.path, "/me/tokens/9f%2F8e", "one escaped segment");
+    assert!(matches!(
+        client(&backend).revoke_token("..").await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+/// Reads a download to its end: the bytes, then how it ended.
+async fn read_all(download: &mut nym_protocol::Download) -> (Vec<u8>, Result<(), Error>) {
+    let mut bytes = Vec::new();
+    loop {
+        match download.chunk().await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(None) => return (bytes, Ok(())),
+            Err(error) => return (bytes, Err(error)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_download_arrives_in_parts_and_stops_at_its_limit() {
+    // `/artifacts download` (A2).
+    let backend = MockBackend::start();
+    let body = vec![b'x'; 300];
+    backend.respond(
+        "GET",
+        "/workspace/download",
+        Reply::raw(200, "text/plain", body.clone()).chunked(64, Duration::ZERO),
+    );
+    let mut download = client(&backend)
+        .download("/workspace/a b&c.txt", 1000)
+        .await
+        .unwrap();
+    assert_eq!(download.content_type, "text/plain");
+    let (bytes, end) = read_all(&mut download).await;
+    assert!(end.is_ok(), "{end:?}");
+    assert_eq!(bytes, body);
+    let request = backend.requests().pop().unwrap();
+    assert_eq!(
+        request.query.as_deref(),
+        Some("path=%2Fworkspace%2Fa+b%26c.txt")
+    );
+
+    // A body that grows past the limit stops there.
+    let mut download = client(&backend).download("/w/f", 100).await.unwrap();
+    let (bytes, end) = read_all(&mut download).await;
+    assert!(bytes.len() <= 100, "{}", bytes.len());
+    assert!(
+        matches!(&end, Err(Error::Protocol(reason)) if reason == "the file is larger than 100 bytes"),
+        "{end:?}"
+    );
+
+    // An announced length past it is refused before any of the body.
+    backend.respond(
+        "GET",
+        "/workspace/download",
+        Reply::raw(200, "text/plain", vec![b'y'; 3 << 20]),
+    );
+    let refused = client(&backend).download("/w/f", 2 << 20).await;
+    assert!(
+        matches!(&refused, Err(Error::Protocol(reason)) if reason == "the file is larger than 2 MiB"),
+        "{refused:?}"
+    );
+
+    // A refusal is the server's.
+    backend.respond(
+        "GET",
+        "/workspace/download",
+        Reply::json(403, r#"{"detail": "Not permitted"}"#),
+    );
+    let refused = client(&backend).download("/w/f", 100).await;
+    assert!(
+        matches!(&refused, Err(Error::Rejected(rejection)) if rejection.status == 403),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_address_is_checked_without_building_a_client() {
+    // `/login` (L1): the address rules of `Client::new`, before anything is
+    // sent.
+    assert_eq!(
+        nym_protocol::check_base_url(" http://localhost:8000/ ").unwrap(),
+        "http://localhost:8000"
+    );
+    assert_eq!(
+        nym_protocol::check_base_url("https://example.invalid/prefix/").unwrap(),
+        "https://example.invalid/prefix"
+    );
+    for bad in [
+        "localhost:8000",
+        "ftp://host",
+        "http://host/?a=1",
+        "http://host/#x",
+        "http://user:pw@host",
+        "http://user@host",
+        "",
+    ] {
+        let refused = nym_protocol::check_base_url(bad);
+        assert!(matches!(refused, Err(Error::Invalid(_))), "{bad:?}");
+        assert!(!format!("{refused:?}").contains("pw"), "{bad:?}");
+    }
+    assert!(nym_protocol::is_loopback_url("http://127.0.0.1:8010"));
+    assert!(nym_protocol::is_loopback_url("http://[::1]:8000/x"));
+    assert!(!nym_protocol::is_loopback_url("https://example.invalid"));
+    assert!(!nym_protocol::is_loopback_url("not a url"));
+}

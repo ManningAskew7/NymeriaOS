@@ -31,8 +31,9 @@ use crate::error::{Error, Rejection};
 use crate::sse::DEFAULT_MAX_LINE;
 use crate::stream::EventStream;
 use crate::wire::{
-    ChatRequest, CommandOutcome, CommandRequest, Health, History, Identity, StopOutcome,
-    ThreadList, ThreadOverview, ThreadStatus, ThreadSummary, ThreadTeam, ThreadTeams,
+    ChatRequest, CommandOutcome, CommandRequest, Health, History, Identity, IssuedToken,
+    StopOutcome, ThreadList, ThreadOverview, ThreadStatus, ThreadSummary, ThreadTeam, ThreadTeams,
+    TokenInfo,
 };
 
 /// Python's client allows 10 s to connect.
@@ -56,6 +57,9 @@ pub const DEFAULT_STREAM_IDLE: Duration = Duration::from_secs(60);
 /// `POST /commands/execute` runs any slash command, some of them long:
 /// Python gives it 300 s, to begin and in all.
 const COMMAND_WAIT: Duration = Duration::from_secs(300);
+/// A workspace download may take this long in all; the plain wait still
+/// bounds each silence.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(600);
 /// Any longer bound (`Duration::MAX` for "no bound") is taken as this, so
 /// deadline arithmetic cannot overflow.
 const LONGEST_BOUND: Duration = Duration::from_secs(365 * 24 * 3600);
@@ -372,13 +376,147 @@ impl Client {
     ///
     /// As [`Client::history`].
     pub async fn claim(&self, thread_id: &str) -> Result<(), Error> {
+        self.claim_with(thread_id, &serde_json::json!({"platform": "cli"}))
+            .await
+    }
+
+    /// [`Client::claim`] with a title for the new thread, as the Python
+    /// client's `/import` names the thread it makes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::history`].
+    pub async fn claim_titled(&self, thread_id: &str, title: &str) -> Result<(), Error> {
+        self.claim_with(
+            thread_id,
+            &serde_json::json!({"title": title, "platform": "cli"}),
+        )
+        .await
+    }
+
+    async fn claim_with(&self, thread_id: &str, body: &Value) -> Result<(), Error> {
         let url = self.url(&format!("{}/claim", thread_path(thread_id)?), &[]);
+        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
         let request = self
             .http
             .post(url)
             .header(CONTENT_TYPE, "application/json")
-            .body(r#"{"platform":"cli"}"#);
+            .body(body);
         exchange(request, self.plain).await.map(drop)
+    }
+
+    /// `GET /threads` as the server wrote each row, for a caller that keeps
+    /// a row whole (`/export` writes it into the file). Rows that are not
+    /// objects are left out.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn thread_rows(&self) -> Result<Vec<Value>, Error> {
+        let body: Value = self.get_json("/threads", &[]).await?;
+        Ok(match body.get("threads") {
+            Some(Value::Array(rows)) => {
+                rows.iter().filter(|row| row.is_object()).cloned().collect()
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    /// `GET /me/tokens`: the tokens of the token's own account (never the
+    /// act-as user's: build the client without one to ask). A bare list or
+    /// one under `tokens`, as the Python client reads it.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`].
+    pub async fn my_tokens(&self) -> Result<Vec<TokenInfo>, Error> {
+        let body: Value = self.get_json("/me/tokens", &[]).await?;
+        let rows = match body {
+            Value::Array(rows) => rows,
+            Value::Object(mut map) => match map.remove("tokens") {
+                Some(Value::Array(rows)) => rows,
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .collect())
+    }
+
+    /// `POST /me/tokens`: a new token for the account, labelled `label`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`]; an account at its token limit is [`Error::Rejected`]
+    /// with status 409.
+    pub async fn issue_token(&self, label: &str) -> Result<IssuedToken, Error> {
+        let body = serde_json::to_vec(&serde_json::json!({"label": label}))
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        let request = self
+            .http
+            .post(self.url("/me/tokens", &[]))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        decode("POST /me/tokens", &exchange(request, self.plain).await?)
+    }
+
+    /// `DELETE /me/tokens/{prefix}`: revokes the account's token whose hash
+    /// starts with `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a prefix the server could not address;
+    /// otherwise any [`Error`].
+    pub async fn revoke_token(&self, prefix: &str) -> Result<(), Error> {
+        let path = format!("/me/tokens/{}", segment("token prefix", prefix)?);
+        exchange(self.http.delete(self.url(&path, &[])), self.plain)
+            .await
+            .map(drop)
+    }
+
+    /// `GET /workspace/download?path=...`: a workspace file, read in parts
+    /// with [`Download::chunk`] so the caller can write it as it comes. The
+    /// file may be at most `limit` bytes: a larger announced length is
+    /// refused at once, and a body that grows past it stops there. Each
+    /// silence is bounded by the plain wait, the whole by ten minutes.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`]; a file the account may not read is
+    /// [`Error::Rejected`] (403), a missing one 404.
+    pub async fn download(&self, path: &str, limit: u64) -> Result<Download, Error> {
+        let clock = Clock::start(Bounds {
+            wait: self.plain.wait,
+            total: DOWNLOAD_DEADLINE,
+        });
+        let request = self
+            .http
+            .get(self.url("/workspace/download", &[("path", path)]));
+        let response = begin(request, clock.next()).await?;
+        if !response.status().is_success() {
+            return Err(reject(response, &clock).await);
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > limit)
+        {
+            return Err(too_large(limit));
+        }
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        Ok(Download {
+            response,
+            clock,
+            limit,
+            read: 0,
+            content_type,
+        })
     }
 
     /// `GET /commands?actor=user&surface=cli&supports_forms=true`: the
@@ -587,6 +725,55 @@ impl Client {
     }
 }
 
+/// A download whose answer has begun ([`Client::download`]).
+pub struct Download {
+    response: reqwest::Response,
+    clock: Clock,
+    limit: u64,
+    read: u64,
+    /// As the server named it, else `application/octet-stream`. Unsanitized.
+    pub content_type: String,
+}
+
+impl fmt::Debug for Download {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Download")
+            .field("read", &self.read)
+            .field("limit", &self.limit)
+            .field("content_type", &self.content_type)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Download {
+    /// The next part of the file; `None` at its end.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] once the file passes the limit; a bound running
+    /// out or the connection failing as for any request.
+    pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let Some(chunk) = next_chunk(&mut self.response, &self.clock).await? else {
+            return Ok(None);
+        };
+        let chunk = chunk.as_ref();
+        self.read = self.read.saturating_add(chunk.len() as u64);
+        if self.read > self.limit {
+            return Err(too_large(self.limit));
+        }
+        Ok(Some(chunk.to_vec()))
+    }
+}
+
+fn too_large(limit: u64) -> Error {
+    let bound = if limit >= 1 << 20 && limit.is_multiple_of(1 << 20) {
+        format!("{} MiB", limit >> 20)
+    } else {
+        format!("{limit} bytes")
+    };
+    Error::Protocol(format!("the file is larger than {bound}"))
+}
+
 /// Sends a request and reads its whole answer within `bounds`. A non-success
 /// status becomes [`Error::Rejected`].
 async fn exchange(request: reqwest::RequestBuilder, bounds: Bounds) -> Result<Vec<u8>, Error> {
@@ -679,6 +866,24 @@ fn decode<T: DeserializeOwned>(request: &str, body: &[u8]) -> Result<T, Error> {
 
 fn bounded(bound: Duration) -> Duration {
     bound.min(LONGEST_BOUND)
+}
+
+/// `text` checked as a [`Client`] checks its base URL, normalized as
+/// [`Client::base_url`] gives it, without building a client: for an address
+/// the user types, before anything is sent there.
+///
+/// # Errors
+///
+/// [`Error::Invalid`], as [`Client::new`] refuses the address.
+pub fn check_base_url(text: &str) -> Result<String, Error> {
+    Ok(base_url(text)?.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Whether `text` is an address on this machine, as [`Client::is_local`]
+/// decides it; false for an address [`check_base_url`] refuses.
+#[must_use]
+pub fn is_loopback_url(text: &str) -> bool {
+    base_url(text).is_ok_and(|url| is_loopback(&url))
 }
 
 /// The base URL, checked. Its text is never echoed: it could hold a

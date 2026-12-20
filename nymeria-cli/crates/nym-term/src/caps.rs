@@ -166,6 +166,29 @@ impl TerminalInfo {
     }
 }
 
+/// The terminal program the environment names, for a diagnostic; `None`
+/// when it names none this crate knows. Inside a multiplexer this is the
+/// terminal its server was started from, which may be gone.
+#[must_use]
+pub fn program_name(env: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let get = |name: &str| env(name).filter(|value| !value.is_empty());
+    let term = get("TERM").unwrap_or_default();
+    match Brand::detect(&get, &term) {
+        Brand::Kitty => Some("kitty"),
+        Brand::Ghostty => Some("Ghostty"),
+        Brand::WezTerm => Some("WezTerm"),
+        Brand::Iterm => Some("iTerm2"),
+        Brand::Alacritty => Some("Alacritty"),
+        Brand::Vte => Some("a VTE terminal (GNOME Terminal and others)"),
+        Brand::WindowsTerminal => Some("Windows Terminal"),
+        Brand::VsCode => Some("the VS Code terminal"),
+        Brand::Konsole => Some("Konsole"),
+        Brand::AppleTerminal => Some("Apple Terminal"),
+        Brand::Xterm => Some("xterm"),
+        Brand::Unknown => None,
+    }
+}
+
 /// What becomes of a clipboard write (OSC 52), as far as the environment
 /// tells. Over SSH the brand variables do not arrive, so a remote session
 /// is usually [`Clipboard::Unknown`]: the write still travels back to the
@@ -290,6 +313,29 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_string())
         })
+    }
+
+    #[test]
+    fn the_program_is_named_from_the_environment() {
+        let named = |vars: &[(&str, &str)]| {
+            program_name(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_string())
+            })
+        };
+        assert_eq!(named(&[("TERM", "xterm-kitty")]), Some("kitty"));
+        assert_eq!(
+            named(&[("TERM_PROGRAM", "WezTerm"), ("TERM", "xterm-256color")]),
+            Some("WezTerm")
+        );
+        assert_eq!(named(&[("WT_SESSION", "x")]), Some("Windows Terminal"));
+        assert_eq!(named(&[("TERM", "xterm-256color")]), None);
+        assert_eq!(
+            named(&[("TERM_PROGRAM", "")]),
+            None,
+            "a blank one names none"
+        );
     }
 
     #[test]

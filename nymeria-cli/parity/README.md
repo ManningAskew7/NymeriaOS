@@ -117,6 +117,11 @@ is judged.
 | [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json`; `script:` segments refused |
 | [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
 | [D100](deviations/D100-transcript-in-a-pager.md) | Commands | `/transcript` (new) hands the whole transcript to `$PAGER` or `less` |
+| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread |
+| [D102](deviations/D102-logout-says-what-it-removed.md) | Commands | `/logout` says what it removed, refuses an unreadable `cli.json`, leaves the session signed out |
+| [D103](deviations/D103-artifact-download-saves-the-file.md) | Commands | `/artifacts download` saves the file (`--output`, `--force`) under a safe name, capped and never over a file |
+| [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
+| [D105](deviations/D105-doctor-rows.md) | Commands | `/doctor terminal` and `api` show this client's rows; `api` times the health call |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -125,8 +130,9 @@ milestone that brings them. These are not deviations: each is to be built.
 
 | Gap | Milestone |
 | --- | --- |
-| The client's own commands still listed as arriving in a later build (D93): `/login`, `/logout`, `/reconnect`, `/account switch`, `/export`, `/import`, `/artifacts open` and `download`, `/doctor terminal` and `api`, `/retry`, `/undo` | 3 (3b) |
+| After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
+| The client's own commands still listed as arriving in a later build (D93): `/retry`, `/undo` | 4 |
 | A message typed during a turn waits in this client instead of reaching the running turn (steering); the queued panel; withdrawing a queued message (Ctrl+C while a message is only queued behind another client's turn stops that turn, as in Python) | 4 |
 | Leaving during a turn does not ask first (D16) | 4 |
 | Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing, and `/statusbar set` refuses them (D98) | 5 |

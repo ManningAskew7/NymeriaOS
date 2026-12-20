@@ -21,6 +21,7 @@ use crate::args::Args;
 use crate::config::Connection;
 use crate::connect::{ProblemKind, connect};
 use crate::local_signin::LocalSignIn;
+use crate::login::Secret;
 use crate::threads::ThreadRef;
 
 /// How often a backend that is not there yet is tried again.
@@ -34,7 +35,9 @@ pub enum Update {
     Stuck(String),
     /// The launch cannot go on.
     Fatal(String),
-    Ready(Box<(Client, Connected)>),
+    /// Connected: the client, the token it carries, and what the model
+    /// takes.
+    Ready(Box<(Client, Secret, Connected)>),
 }
 
 /// Connects (waiting for a backend that is not there yet), resolves the
@@ -94,7 +97,11 @@ pub async fn load(
         backend_version: live.backend_version,
         opened,
     };
-    let _ = updates.send(Update::Ready(Box::new((live.client, connected))));
+    let _ = updates.send(Update::Ready(Box::new((
+        live.client,
+        live.token,
+        connected,
+    ))));
 }
 
 /// Reads `thread`: its history as the session's state, and its overview. A

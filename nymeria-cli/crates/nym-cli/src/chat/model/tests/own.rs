@@ -685,7 +685,7 @@ fn details_are_bounded_unless_asked_for_in_full() {
 /// code blocks, a thinking step and an error at its end.
 fn copyable(route: Clipboard) -> Chat {
     let mut chat = session();
-    chat.clipboard = route;
+    chat.terminal.info.clipboard = route;
     chat.session
         .transcript
         .push(reply_of(vec![Step::Text("The older reply.".to_owned())]));

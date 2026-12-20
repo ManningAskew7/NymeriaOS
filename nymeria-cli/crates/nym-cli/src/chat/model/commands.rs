@@ -134,18 +134,17 @@ fn handler(command: Owned) -> Option<Handler> {
         Owned::Toolicon => Some(Chat::toolicon),
         Owned::Statusbar => Some(Chat::statusbar),
         Owned::Copy => Some(Chat::copy),
-        Owned::Login
-        | Owned::Logout
-        | Owned::Reconnect
-        | Owned::AccountSwitch
-        | Owned::Export
-        | Owned::Import
-        | Owned::ArtifactsOpen
-        | Owned::ArtifactsDownload
-        | Owned::Retry
-        | Owned::Undo
-        | Owned::DoctorTerminal
-        | Owned::DoctorApi => None,
+        Owned::Login => Some(Chat::login),
+        Owned::Logout => Some(Chat::logout),
+        Owned::Reconnect => Some(Chat::reconnect),
+        Owned::AccountSwitch => Some(Chat::account_switch),
+        Owned::Export => Some(Chat::export),
+        Owned::Import => Some(Chat::import),
+        Owned::ArtifactsOpen => Some(Chat::artifacts_open),
+        Owned::ArtifactsDownload => Some(Chat::artifacts_download),
+        Owned::DoctorTerminal => Some(Chat::doctor_terminal),
+        Owned::DoctorApi => Some(Chat::doctor_api),
+        Owned::Retry | Owned::Undo => None,
     }
 }
 
@@ -202,7 +201,7 @@ impl Chat {
 
     /// The keys, for the bare word `help`.
     fn key_help(&mut self) {
-        if self.phase == Phase::Ready {
+        if self.shows_transcript() {
             self.note_in_transcript(KEY_HELP);
         } else {
             // The transcript is replaced by the thread's history once
@@ -225,11 +224,32 @@ impl Chat {
         effects
     }
 
+    /// As [`Self::answer`], for a line that may hold what should not be
+    /// kept (a token typed in the wrong place): it is not remembered, and
+    /// the transcript echoes `echo` in its place.
+    pub(super) fn answer_unkept(
+        &mut self,
+        text: &str,
+        echo: &str,
+        output: String,
+        level: CommandLevel,
+    ) -> Vec<Effect> {
+        self.composer.finish_submit(text, false);
+        self.show_answer(echo, output, level);
+        Vec::new()
+    }
+
+    /// Whether this session's transcript is on screen: connected, or
+    /// signed out after it was.
+    pub(super) fn shows_transcript(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::SignedOut)
+    }
+
     /// A command exchange in the transcript; before the connection, the
     /// output alone as a launch note, printed above the welcome and outside
     /// the transcript (which the thread's history replaces once connected).
     pub(super) fn show_answer(&mut self, line: &str, output: String, level: CommandLevel) {
-        if self.phase == Phase::Ready {
+        if self.shows_transcript() {
             self.session.command(CommandExchange {
                 line: line.to_owned(),
                 output,
@@ -274,7 +294,7 @@ impl Chat {
             let card = help::card(command, built(command));
             return self.answer(text, card, CommandLevel::Info);
         }
-        if self.phase == Phase::Stuck {
+        if matches!(self.phase, Phase::Stuck | Phase::SignedOut) {
             // The server's cards cannot be had: the keys at least.
             let effects = self.accept(text);
             self.key_help();
@@ -364,11 +384,7 @@ impl Chat {
         origin: Origin,
         now: Duration,
     ) -> Vec<Effect> {
-        if self.phase == Phase::Stuck {
-            self.warn(
-                "Not connected, so this cannot be sent. The reason is above.",
-                now,
-            );
+        if self.cannot_send(now) {
             return Vec::new();
         }
         let mut effects = self.accept(text);
@@ -401,7 +417,12 @@ impl Chat {
     /// Sends the oldest waiting command when nothing stands in the way:
     /// connected, no command out, no thread switch loading.
     pub(super) fn next_command(&mut self) -> Vec<Effect> {
-        if self.phase != Phase::Ready || self.command_out.is_some() || self.switching.is_some() {
+        if self.phase != Phase::Ready
+            || self.command_out.is_some()
+            || self.switching.is_some()
+            || self.linking.is_some()
+            || self.asking()
+        {
             return Vec::new();
         }
         let Some(pending) = self.commands.pop_front() else {
@@ -622,7 +643,7 @@ impl Chat {
     /// A result asked to open another thread: what waited for this one goes
     /// back to the composer, and the thread is read. Nothing else is sent
     /// until it is open (or failed to open).
-    fn switch_to(
+    pub(super) fn switch_to(
         &mut self,
         thread_id: String,
         label: Option<String>,

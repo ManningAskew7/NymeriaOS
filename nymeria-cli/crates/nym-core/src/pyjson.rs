@@ -28,6 +28,53 @@ pub fn dumps(value: &Value) -> String {
     out
 }
 
+/// `json.dumps(value, indent=indent, ensure_ascii=False)`: keys in the
+/// map's own order, each item on a line of its own indented `indent`
+/// spaces a level, `": "` after a key, empty lists and objects as `[]` and
+/// `{}`.
+#[must_use]
+pub fn dumps_indented(value: &Value, indent: usize) -> String {
+    let mut out = String::new();
+    write_indented(&mut out, value, indent, 0);
+    out
+}
+
+fn write_indented(out: &mut String, value: &Value, indent: usize, depth: usize) {
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.push_str(&" ".repeat(indent * depth));
+    };
+    match value {
+        Value::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                newline(out, depth + 1);
+                write_indented(out, item, indent, depth + 1);
+            }
+            newline(out, depth);
+            out.push(']');
+        }
+        Value::Object(map) if !map.is_empty() => {
+            out.push('{');
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                newline(out, depth + 1);
+                write_str(out, key);
+                out.push_str(": ");
+                write_indented(out, item, indent, depth + 1);
+            }
+            newline(out, depth);
+            out.push('}');
+        }
+        other => write(out, other, false),
+    }
+}
+
 fn write(out: &mut String, value: &Value, canonical: bool) {
     let (comma, colon) = if canonical { (",", ":") } else { (", ", ": ") };
     match value {
@@ -188,6 +235,21 @@ mod tests {
             canonical(&value),
             "{\"Z\":[],\"a\":\"q\\\"\\\\\\n\\t\\u0001\u{7f}é\u{2028}\",\"b\":[1,2.0,null,true],\"é\":{}}"
         );
+    }
+
+    #[test]
+    fn indented_dumps_write_what_python_writes() {
+        let value: Value = serde_json::from_str(
+            r#"{"version": 1, "x": {"b": [1.0, "日本", {}], "a": []}, "e": {}, "n": null}"#,
+        )
+        .expect("valid JSON");
+        // json.dumps(v, indent=2, ensure_ascii=False)
+        assert_eq!(
+            dumps_indented(&value, 2),
+            "{\n  \"version\": 1,\n  \"x\": {\n    \"b\": [\n      1.0,\n      \"日本\",\n      {}\n    ],\n    \"a\": []\n  },\n  \"e\": {},\n  \"n\": null\n}"
+        );
+        assert_eq!(dumps_indented(&json!([]), 2), "[]");
+        assert_eq!(dumps_indented(&json!("a\"b"), 2), "\"a\\\"b\"");
     }
 
     #[test]

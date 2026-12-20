@@ -1,0 +1,666 @@
+//! Milestone 3b lane B in the session: `/login`, `/logout`, `/reconnect`,
+//! `/account switch`, `/export`, `/import`, `/artifacts open|download`,
+//! `/doctor terminal|api`. The ids are the lane report's behaviors.
+
+use nym_core::form::Form;
+use nym_core::state::{Artifact, CommandExchange, CommandLevel};
+use nym_protocol::Health;
+
+use super::super::link::Ask;
+use super::commands::{escape, exchanges, executes, key, run, typed};
+use super::*;
+use crate::export::Imported;
+use crate::login::{Place, Secret};
+
+const TOKEN: &str = "nym_typed_secret_token";
+
+fn links(effects: &[Effect]) -> Vec<&Link> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Link(link) => Some(link),
+            _ => None,
+        })
+        .collect()
+}
+
+fn remembered(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Remember(line) => Some(line.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last(chat: &Chat) -> CommandExchange {
+    (*exchanges(chat).last().expect("an exchange")).clone()
+}
+
+fn place(url: &str, user: &str) -> Place {
+    Place {
+        api_url: url.to_owned(),
+        user_id: user.to_owned(),
+    }
+}
+
+fn identity(id: &str) -> Identity {
+    Identity {
+        id: id.to_owned(),
+        display_name: format!("{id} name"),
+        ..Identity::default()
+    }
+}
+
+/// What the loop reports for a proven connection.
+fn proven(url: &str, user: &str, id: &str, opened: Option<Opened>) -> LinkOutcome {
+    LinkOutcome::Linked(Box::new(Linked {
+        place: place(url, user),
+        connected: Connected {
+            identity: identity(id),
+            ..connection(opened)
+        },
+        said: vec![(format!("Connected to {url} as {user}."), false)],
+    }))
+}
+
+/// `ready()` with the identity `sam`.
+fn signed_in() -> Chat {
+    let mut chat = ready();
+    chat.identity = Some(identity("sam"));
+    chat
+}
+
+/// Answers the token step with `token`.
+fn enter_token(chat: &mut Chat, token: &str, now: Duration) -> Vec<Effect> {
+    let mut effects = typed(chat, token, now);
+    effects.extend(key(chat, KeyCode::Enter, now));
+    effects
+}
+
+// ----- /login ---------------------------------------------------------------
+
+#[test]
+fn a_login_elsewhere_asks_for_the_token_in_a_masked_step_that_keeps_nothing() {
+    // L3, L4.
+    let mut chat = signed_in();
+    chat.composer.load("");
+    let effects = run(
+        &mut chat,
+        "/login https://remote.example/ --user-id robin",
+        at(1),
+    );
+    assert!(links(&effects).is_empty(), "nothing sent before a token");
+    assert_eq!(
+        remembered(&effects),
+        ["/login https://remote.example/ --user-id robin"]
+    );
+    assert!(chat.context().secret, "the step is masked");
+    assert_eq!(chat.form().map(Form::title), Some("Login"));
+    let effects = enter_token(&mut chat, TOKEN, at(2));
+    assert_eq!(
+        links(&effects),
+        [&Link::Login {
+            place: place("https://remote.example", "robin"),
+            token: Some(Secret::new(TOKEN.to_owned())),
+            first: false,
+        }]
+    );
+    assert!(remembered(&effects).is_empty());
+    assert!(chat.form().is_none());
+    assert_eq!(
+        chat.composer.text(),
+        "",
+        "the draft is back, the token gone"
+    );
+    assert!(!format!("{effects:?}").contains(TOKEN));
+    assert_eq!(notice_text(&chat, at(3)), "Running /login...");
+    // Up walks the history: the login line, never the token.
+    key(&mut chat, KeyCode::Up, at(4));
+    assert_eq!(
+        chat.composer.text(),
+        "/login https://remote.example/ --user-id robin"
+    );
+    let transcript = format!("{:?}", chat.session.transcript);
+    assert!(!transcript.contains(TOKEN), "{transcript}");
+}
+
+#[test]
+fn a_login_on_this_machine_tries_the_saved_token_first() {
+    // L2.
+    let mut chat = signed_in();
+    let effects = run(&mut chat, "/login http://127.0.0.1:8010", at(1));
+    assert_eq!(
+        links(&effects),
+        [&Link::Login {
+            place: place("http://127.0.0.1:8010", "default"),
+            token: None,
+            first: false,
+        }]
+    );
+    assert!(chat.form().is_none());
+    // Refused there: why, then the token step.
+    let refused = LinkOutcome::AskToken {
+        place: place("http://127.0.0.1:8010", "default"),
+        refused: Some((401, "Token expired".to_owned())),
+    };
+    assert_eq!(chat.linked(refused, at(2)), []);
+    assert!(chat.context().secret);
+    let note = &last(&chat).notes[0];
+    assert!(
+        note.starts_with("The saved token was rejected by http://127.0.0.1:8010 (Token expired)"),
+        "{note}"
+    );
+    // Escape cancels, with Python's note about the saved token.
+    escape(&mut chat, at(3));
+    let cancelled = last(&chat);
+    assert_eq!(cancelled.line, "/login http://127.0.0.1:8010");
+    assert_eq!(cancelled.level, CommandLevel::Error);
+    assert!(
+        cancelled
+            .output
+            .starts_with("Login cancelled. The saved token no longer works"),
+        "{}",
+        cancelled.output
+    );
+}
+
+#[test]
+fn a_bare_login_asks_for_the_address_and_an_empty_one_is_the_sessions() {
+    // L3.
+    let mut chat = signed_in();
+    run(&mut chat, "/login", at(1));
+    assert!(!chat.context().secret, "an address is not masked");
+    assert!(matches!(
+        chat.form.as_ref().and_then(|open| open.local.as_ref()),
+        Some(Ask::Address { .. })
+    ));
+    let effects = key(&mut chat, KeyCode::Enter, at(2));
+    assert!(links(&effects).is_empty());
+    assert!(matches!(
+        chat.form.as_ref().and_then(|open| open.local.as_ref()),
+        Some(Ask::Token { place, .. }) if place.api_url == "http://backend.test"
+    ));
+    // An empty token cancels.
+    let effects = key(&mut chat, KeyCode::Enter, at(3));
+    assert!(links(&effects).is_empty());
+    assert_eq!(
+        last(&chat).output,
+        "Login cancelled: API token is required."
+    );
+}
+
+#[test]
+fn an_address_or_option_login_cannot_use_is_refused_and_not_kept() {
+    // L1, L10.
+    for (line, said) in [
+        ("/login ftp://host", "Cannot use that address: "),
+        (
+            "/login http://sam:hunter2@host",
+            "Cannot use that address: ",
+        ),
+        ("/login http://host?token=x", "Cannot use that address: "),
+        ("/login --token nym_x", "Unknown login option: --token"),
+        (
+            "/login http://a http://b",
+            "Usage: /login [api-url] [--user-id <id>]",
+        ),
+        (
+            "/login http://a --user-id",
+            "Usage: /login [api-url] [--user-id <id>]",
+        ),
+        ("/login 'unclosed", "Could not parse command: "),
+    ] {
+        let mut chat = signed_in();
+        let effects = run(&mut chat, line, at(1));
+        assert!(acts(effects.clone()).is_empty(), "{line}: {effects:?}");
+        assert!(remembered(&effects).is_empty(), "{line}");
+        let answer = last(&chat);
+        assert_eq!(answer.line, "/login", "{line}");
+        assert!(answer.output.starts_with(said), "{line}: {}", answer.output);
+        assert!(!answer.output.contains("hunter2") && !answer.output.contains("nym_x"));
+        assert_eq!(chat.composer.text(), "");
+        key(&mut chat, KeyCode::Up, at(2));
+        assert_eq!(chat.composer.text(), "", "{line} is not in the history");
+    }
+}
+
+#[test]
+fn a_connection_change_waits_for_what_is_running_and_keeps_the_line() {
+    // B4.
+    let mut chat = signed_in();
+    submit(&mut chat, "hello", at(1));
+    assert!(chat.busy.is_some());
+    for line in [
+        "/login http://localhost:8000",
+        "/logout",
+        "/reconnect",
+        "/account switch robin",
+    ] {
+        let effects = run(&mut chat, line, at(2));
+        assert!(
+            links(&effects).is_empty() && !effects.contains(&Effect::Logout),
+            "{line}"
+        );
+        assert_eq!(chat.composer.text(), line);
+        assert!(
+            notice_text(&chat, at(3)).ends_with("has to wait: a reply is streaming."),
+            "{line}"
+        );
+    }
+    // One change at a time.
+    let mut chat = signed_in();
+    run(&mut chat, "/reconnect", at(1));
+    run(&mut chat, "/logout", at(2));
+    assert_eq!(
+        notice_text(&chat, at(3)),
+        "/logout has to wait: /reconnect is running."
+    );
+}
+
+#[test]
+fn a_failed_change_leaves_the_session_as_it_was_and_what_waited_goes_on() {
+    // L5, R3, W2.
+    let mut chat = signed_in();
+    run(&mut chat, "/account switch robin", at(1));
+    // Typed meanwhile: it waits for the answer.
+    let effects = submit(&mut chat, "hello", at(2));
+    assert!(sends(&effects).is_empty());
+    assert!(notice_text(&chat, at(2)).contains("sent once /account switch has answered"));
+    let refused = LinkOutcome::Failed("Could not switch to robin: refused".to_owned());
+    let effects = chat.linked(refused, at(3));
+    assert_eq!(sends(&effects).len(), 1, "the message goes out now");
+    assert_eq!(
+        chat.thread.as_ref().map(|thread| thread.id.as_str()),
+        Some(THREAD)
+    );
+    assert_eq!(
+        chat.identity.as_ref().map(|who| who.id.as_str()),
+        Some("sam")
+    );
+    assert_eq!(chat.user_id, "default");
+    let answer = last(&chat);
+    assert_eq!(
+        (answer.line.as_str(), answer.level),
+        ("/account switch robin", CommandLevel::Error)
+    );
+}
+
+#[test]
+fn the_same_backend_and_identity_keep_the_thread() {
+    // L7, L8.
+    let mut chat = signed_in();
+    run(&mut chat, "/login http://backend.test", at(1));
+    enter_token(&mut chat, TOKEN, at(1));
+    let effects = chat.linked(proven("http://backend.test", "default", "sam", None), at(2));
+    assert!(!effects.contains(&Effect::NewThread), "{effects:?}");
+    assert_eq!(
+        chat.thread.as_ref().map(|thread| thread.id.as_str()),
+        Some(THREAD)
+    );
+    let answer = last(&chat);
+    assert_eq!(
+        answer.output,
+        "Connected to http://backend.test as default."
+    );
+    assert_eq!(answer.level, CommandLevel::Success);
+}
+
+#[test]
+fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() {
+    // L8, W1, W3.
+    let mut chat = signed_in();
+    run(&mut chat, "/account switch robin", at(1));
+    run(&mut chat, "/status", at(2));
+    let effects = chat.linked(proven("http://backend.test", "robin", "robin", None), at(3));
+    assert!(effects.contains(&Effect::NewThread));
+    assert!(
+        effects.contains(&Effect::FetchCatalog),
+        "the catalog is this identity's"
+    );
+    assert!(
+        executes(&effects).is_empty(),
+        "the waiting command is not run as robin"
+    );
+    assert_eq!(chat.composer.text(), "/status");
+    assert!(chat.thread.is_none());
+    assert_eq!(chat.user_id, "robin");
+    assert_eq!(
+        chat.identity.as_ref().map(|who| who.id.as_str()),
+        Some("robin")
+    );
+    assert_eq!(chat.phase, Phase::Ready);
+}
+
+#[test]
+fn a_first_connection_is_the_launchs_and_sends_what_was_typed() {
+    // L9.
+    let mut chat = chat();
+    chat.waiting("Cannot reach http://backend.test.");
+    submit(&mut chat, "hello", at(1));
+    let effects = run(&mut chat, "/login http://localhost:8000", at(2));
+    assert_eq!(
+        links(&effects),
+        [&Link::Login {
+            place: place("http://localhost:8000", "default"),
+            token: None,
+            first: true,
+        }]
+    );
+    let effects = chat.linked(
+        proven(
+            "http://localhost:8000",
+            "default",
+            "sam",
+            Some(opened("Kept")),
+        ),
+        at(3),
+    );
+    assert_eq!(chat.phase, Phase::Ready);
+    assert_eq!(
+        chat.thread.as_ref().map(|thread| thread.id.as_str()),
+        Some(THREAD)
+    );
+    assert_eq!(
+        sends(&effects).len(),
+        1,
+        "what was typed meanwhile goes out"
+    );
+    assert!(effects.contains(&Effect::FetchCatalog));
+    assert!(!effects.contains(&Effect::NewThread));
+    assert_eq!(chat.api_url, "http://localhost:8000");
+}
+
+// ----- /logout and /reconnect ------------------------------------------------
+
+#[test]
+fn a_logout_disconnects_after_the_write_and_nothing_can_be_sent_until_a_login() {
+    // O1, O2, O5.
+    let mut chat = signed_in();
+    assert!(acts(run(&mut chat, "/logout now", at(1))).is_empty());
+    assert_eq!(notice_text(&chat, at(1)), "Usage: /logout");
+    let effects = run(&mut chat, "/logout", at(2));
+    assert_eq!(acts(effects), [Effect::Logout]);
+    assert_eq!(chat.phase, Phase::Ready, "nothing changes before the write");
+    chat.signed_out(Ok("Logged out: removed.".to_owned()), at(3));
+    assert_eq!(chat.phase, Phase::SignedOut);
+    assert_eq!(chat.connection(), LinkState::Disconnected);
+    assert_eq!(last(&chat).output, "Logged out: removed.");
+    for line in ["hello", "/status"] {
+        let effects = submit(&mut chat, line, at(4));
+        assert!(acts(effects).is_empty(), "{line}");
+        assert_eq!(chat.composer.text(), line, "kept, not promised a send");
+        assert_eq!(
+            notice_text(&chat, at(4)),
+            "Not connected: /login or /reconnect first."
+        );
+        chat.composer.load("");
+    }
+    // `/reconnect` from there is a change like any other.
+    let effects = run(&mut chat, "/reconnect", at(5));
+    assert_eq!(links(&effects), [&Link::Reconnect { first: false }]);
+    chat.linked(proven("http://backend.test", "default", "sam", None), at(6));
+    assert_eq!(chat.phase, Phase::Ready);
+    assert_eq!(
+        chat.thread.as_ref().map(|thread| thread.id.as_str()),
+        Some(THREAD)
+    );
+}
+
+#[test]
+fn a_logout_that_could_not_write_leaves_the_session_connected() {
+    // O3.
+    let mut chat = signed_in();
+    run(&mut chat, "/logout", at(1));
+    chat.signed_out(
+        Err("Not logged out, nothing changed: bad file.".to_owned()),
+        at(2),
+    );
+    assert_eq!(chat.phase, Phase::Ready);
+    assert_eq!(last(&chat).level, CommandLevel::Error);
+}
+
+#[test]
+fn an_account_switch_needs_a_user_and_a_connection() {
+    // W4.
+    let mut chat = signed_in();
+    run(&mut chat, "/account switch", at(1));
+    assert_eq!(last(&chat).output, "Usage: /account switch <user-id>");
+    let effects = run(&mut chat, "/account su robin", at(2));
+    assert_eq!(
+        links(&effects),
+        [&Link::Switch {
+            user_id: "robin".to_owned()
+        }]
+    );
+    let mut chat = super::chat();
+    chat.stuck("Not signed in.");
+    let effects = run(&mut chat, "/account switch robin", at(1));
+    assert!(links(&effects).is_empty());
+    assert_eq!(
+        chat.notes().last().map(String::as_str),
+        Some("Not connected: /login connects first.")
+    );
+}
+
+// ----- /export, /import, /artifacts --------------------------------------------
+
+#[test]
+fn an_export_needs_a_thread_and_runs_one_at_a_time() {
+    // E1, E2, E4.
+    let mut chat = chat();
+    chat.connected(connection(None), at(0));
+    run(&mut chat, "/export", at(1));
+    assert_eq!(last(&chat).output, "No active thread is selected.");
+    let mut chat = signed_in();
+    run(&mut chat, "/export pdf", at(1));
+    assert_eq!(
+        last(&chat).output,
+        "Unknown format 'pdf'. Supported: json, md, jsonl"
+    );
+    let effects = acts(run(
+        &mut chat,
+        "/export md -o '~/my notes.md' --force",
+        at(2),
+    ));
+    let [Effect::Export(request)] = effects.as_slice() else {
+        panic!("one export");
+    };
+    assert_eq!(request.thread_id, THREAD);
+    assert_eq!(request.args.output.as_deref(), Some("~/my notes.md"));
+    assert!(request.args.force);
+    assert_eq!(notice_text(&chat, at(2)), "Running /export...");
+    let effects = run(&mut chat, "/export", at(3));
+    assert!(acts(effects).is_empty());
+    assert_eq!(chat.composer.text(), "/export");
+    chat.local_done(Ok(
+        "Exported 3 messages to /tmp/x.md (md, 10 bytes)".to_owned()
+    ));
+    let answer = last(&chat);
+    assert_eq!(answer.line, "/export md -o '~/my notes.md' --force");
+    assert_eq!(answer.level, CommandLevel::Success);
+}
+
+#[test]
+fn an_import_claims_a_thread_and_switches_to_it() {
+    // I1, I3.
+    let mut chat = signed_in();
+    run(&mut chat, "/import", at(1));
+    assert_eq!(last(&chat).output, "Usage: /import <file>");
+    let effects = run(&mut chat, "/import trip.json", at(2));
+    assert_eq!(
+        acts(effects),
+        [Effect::Import {
+            path: "trip.json".to_owned(),
+            thread_id: "0000abcd".to_owned()
+        }]
+    );
+    let imported = Imported {
+        title: "Trip".to_owned(),
+        messages: 4,
+        from_user: 2,
+    };
+    let effects = chat.imported(
+        Ok(("0000abcd".to_owned(), imported, "trip.json".to_owned())),
+        at(3),
+    );
+    assert_eq!(
+        effects,
+        [Effect::OpenThread {
+            thread_id: "0000abcd".to_owned()
+        }]
+    );
+    let mut new = opened("");
+    new.thread.id = "0000abcd".to_owned();
+    let effects = chat.thread_opened(Ok(new), at(4));
+    assert!(effects.contains(&Effect::NewThread));
+    assert_eq!(
+        chat.thread.as_ref().map(|thread| thread.display_title()),
+        Some("Trip")
+    );
+    assert_eq!(
+        last(&chat).output,
+        "Imported into new thread 0000abcd \"Trip\" (4 messages, 2 user). Note: message \
+         history was not replayed; send a message to start the conversation."
+    );
+}
+
+#[test]
+fn an_artifact_is_named_by_index_name_or_path() {
+    // A1, A2.
+    let mut chat = signed_in();
+    chat.session.artifacts.push(Artifact {
+        path: "/workspace/out/report.pdf".to_owned(),
+        name: "report.pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        size_bytes: Some(2048),
+    });
+    let effects = run(&mut chat, "/artifacts open 1", at(1));
+    assert!(acts(effects).is_empty(), "nothing sent, nothing run");
+    let shown = last(&chat).output;
+    assert!(shown.starts_with("Artifact Details\n"), "{shown}");
+    assert!(
+        shown.contains("application/pdf") && shown.contains("2.0KB"),
+        "{shown}"
+    );
+    run(&mut chat, "/artifacts open nope", at(2));
+    assert_eq!(last(&chat).output, "No artifact matching 'nope'.");
+    run(&mut chat, "/artifacts open /workspace/other.txt", at(3));
+    assert!(last(&chat).output.contains("other.txt"));
+    let effects = run(
+        &mut chat,
+        "/artifacts get REPORT --output out/ --force",
+        at(4),
+    );
+    assert_eq!(
+        acts(effects),
+        [Effect::Download(DownloadRequest {
+            path: "/workspace/out/report.pdf".to_owned(),
+            name: "report.pdf".to_owned(),
+            output: Some("out/".to_owned()),
+            force: true,
+        })]
+    );
+    chat.local_done(Err("Could not download artifact: 404".to_owned()));
+    assert_eq!(last(&chat).level, CommandLevel::Error);
+    run(&mut chat, "/artifacts download", at(5));
+    assert_eq!(
+        last(&chat).output,
+        "Usage: /artifacts download <index-or-path> [--output PATH] [--force]"
+    );
+}
+
+// ----- /doctor ------------------------------------------------------------------
+
+#[test]
+fn doctor_terminal_says_what_was_detected_and_asks_nothing() {
+    // D1.
+    let mut chat = signed_in();
+    chat.terminal.term = "xterm-256color".to_owned();
+    chat.terminal.program = Some("kitty");
+    chat.terminal.columns = 120;
+    chat.terminal.rows = 40;
+    let effects = run(&mut chat, "/doctor terminal", at(1));
+    assert!(acts(effects).is_empty());
+    let shown = last(&chat).output;
+    for row in [
+        "TERM",
+        "xterm-256color",
+        "kitty",
+        "Colors",
+        "120 columns, 40 rows",
+        "Animation",
+    ] {
+        assert!(shown.contains(row), "{row}: {shown}");
+    }
+}
+
+#[test]
+fn doctor_api_times_health_and_never_shows_the_token() {
+    // D2, D3.
+    let mut chat = signed_in();
+    let effects = run(&mut chat, "/doctor api", at(1));
+    assert_eq!(acts(effects), [Effect::Health]);
+    let health = Health {
+        status: "ok".to_owned(),
+        version: Some("0.2.0".to_owned()),
+        configured: true,
+    };
+    chat.health_checked(Ok((health, 42)));
+    let shown = last(&chat).output;
+    for row in [
+        "http://backend.test",
+        "0.2.0",
+        "42 ms",
+        "sam (sam name)",
+        "Acting as",
+        "default",
+    ] {
+        assert!(shown.contains(row), "{row}: {shown}");
+    }
+    run(&mut chat, "/doctor api", at(2));
+    chat.health_checked(Err("connection refused".to_owned()));
+    assert_eq!(last(&chat).level, CommandLevel::Error);
+    assert!(last(&chat).output.contains("failed: connection refused"));
+    // Not connected: said, nothing asked.
+    let mut chat = super::chat();
+    chat.api_url = "http://sam:pw@backend.test/x".to_owned();
+    chat.stuck("Not signed in.");
+    let effects = run(&mut chat, "/doctor api", at(1));
+    assert!(acts(effects).is_empty());
+    let note = chat.notes().last().cloned().unwrap_or_default();
+    assert!(
+        note.contains("http://backend.test/x") && !note.contains("pw"),
+        "{note}"
+    );
+}
+
+#[test]
+fn what_waited_stays_while_the_token_step_is_open_and_goes_on_after_it() {
+    // L2, L4: nothing is sent past the question.
+    let mut chat = signed_in();
+    run(&mut chat, "/login http://localhost:8000", at(1));
+    submit(&mut chat, "hello", at(2));
+    let asked = LinkOutcome::AskToken {
+        place: place("http://localhost:8000", "default"),
+        refused: None,
+    };
+    assert_eq!(chat.linked(asked, at(3)), []);
+    assert!(chat.context().secret);
+    let effects = escape(&mut chat, at(4));
+    assert_eq!(sends(&effects).len(), 1, "closed: the message goes");
+    assert_eq!(last(&chat).output, "Login cancelled.");
+    // Answered with a token instead: it waits for that change too.
+    let mut chat = signed_in();
+    run(&mut chat, "/login http://localhost:8000", at(1));
+    submit(&mut chat, "hello", at(2));
+    let asked = LinkOutcome::AskToken {
+        place: place("http://localhost:8000", "default"),
+        refused: None,
+    };
+    chat.linked(asked, at(3));
+    let effects = enter_token(&mut chat, TOKEN, at(4));
+    assert!(sends(&effects).is_empty());
+    assert_eq!(links(&effects).len(), 1);
+}

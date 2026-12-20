@@ -23,6 +23,7 @@ use nym_render::form_panel::{FormBody, FormFilter, FormList, FormOptionView, For
 use nym_render::slash_panel::{MarkerKind, SlashPanelView, SlashRow};
 
 use super::commands::{Origin, built};
+use super::link::Ask;
 use super::{Chat, Effect};
 
 /// A form on screen.
@@ -34,6 +35,9 @@ pub(in crate::chat) struct OpenForm {
     /// The chat draft put aside when the form (or the chain it belongs to)
     /// opened.
     stash: String,
+    /// A question of this client's own (`/login`'s address or token):
+    /// what is typed never goes to the server as a command.
+    pub(super) local: Option<Ask>,
 }
 
 impl OpenForm {
@@ -125,8 +129,12 @@ impl Chat {
             return Vec::new();
         };
         if matches!(action, Action::Escape | Action::Abort) {
+            let local = open.local.is_some();
             self.dismiss_form();
-            return Vec::new();
+            return if local { self.resume(now) } else { Vec::new() };
+        }
+        if open.local.is_some() && action == Action::Enter {
+            return self.answer_ask(now);
         }
         if open.form.is_busy() {
             // Frozen until the step's answer arrives: only leaving,
@@ -208,6 +216,10 @@ impl Chat {
         let Some(open) = self.close_form() else {
             return;
         };
+        if let Some(ask) = open.local {
+            self.ask_cancelled(&ask);
+            return;
+        }
         let origin = Origin::Form(open.id);
         self.commands.retain(|pending| pending.origin != origin);
         let sent = self
@@ -229,6 +241,11 @@ impl Chat {
     /// Opens `form`, or puts it in place of the open one (a chain's next
     /// step, which keeps the chat draft the chain put aside).
     pub(super) fn open_form(&mut self, form: Form) {
+        self.open_form_asking(form, None);
+    }
+
+    /// Opens `form`, for a question of this client's own when `local`.
+    pub(super) fn open_form_asking(&mut self, form: Form, local: Option<Ask>) {
         let stash = match self.form.take() {
             Some(open) => open.stash,
             None => self.composer.text().to_owned(),
@@ -239,6 +256,7 @@ impl Chat {
             form,
             id: self.forms_opened,
             stash,
+            local,
         });
     }
 

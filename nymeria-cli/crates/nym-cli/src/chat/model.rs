@@ -23,7 +23,10 @@
 //! take some of its keys. The client's own commands that are more than a
 //! line have files of their own: `model/appearance.rs` (`/theme`,
 //! `/toolicon`, `/statusbar`), `model/inspect.rs` (`/details`, `/copy`,
-//! `/transcript`).
+//! `/transcript`, `/artifacts open`), `model/link.rs` (`/login`,
+//! `/logout`, `/reconnect`, `/account switch`), `model/files.rs`
+//! (`/export`, `/import`, `/artifacts download`), `model/doctor.rs`
+//! (`/doctor terminal`, `/doctor api`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -35,15 +38,17 @@ use nym_core::state::{Entry, MessageStatus, Outcome, Phase as ReplyPhase, Sessio
 use nym_core::text::sanitize;
 use nym_protocol::{Delivery, Identity, StopOutcome, StopStatus, ThreadOverview};
 use nym_render::status::{
-    Activity, ActivityPhase, Connection as Link, LayoutChange, NoticeLevel, StatusBarLayout,
+    Activity, ActivityPhase, Connection as LinkState, LayoutChange, NoticeLevel, StatusBarLayout,
     StatusNotice,
 };
 use nym_render::theme::DEFAULT_TOOL_ICON;
 use nym_render::{Theme, TranscriptOptions};
-use nym_term::caps::Clipboard;
+use nym_term::caps::TerminalInfo;
 use serde_json::Value;
 
 use self::commands::{CatalogState, CommandLine, Pending, Switching};
+pub use self::files::{DownloadRequest, ExportRequest};
+pub use self::link::{Link, LinkOutcome, Linked};
 use self::panels::OpenForm;
 use super::escape::{EscapeFilter, Filtered};
 use crate::look::{Appearance, AppearanceEdit};
@@ -52,7 +57,10 @@ use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
 mod appearance;
 mod commands;
+mod doctor;
+mod files;
 mod inspect;
+mod link;
 mod panels;
 
 /// How long a status notice shows.
@@ -77,6 +85,9 @@ pub enum Phase {
     /// Not connected, and only the user can change that.
     Stuck,
     Ready,
+    /// Connected once, then `/logout`: the transcript stays, nothing can be
+    /// sent until `/login` or `/reconnect`.
+    SignedOut,
 }
 
 /// What the loop must do for the session.
@@ -144,6 +155,26 @@ pub enum Effect {
     /// switch left that has now reached the server. The turn goes on
     /// running on the server.
     Detach,
+    /// Change the connection (`/login`, `/reconnect`, `/account switch`):
+    /// prove the new one, and report with [`Chat::linked`]. Until then the
+    /// session goes on as it is.
+    Link(Link),
+    /// `/logout`: forget the saved login, then disconnect, and report with
+    /// [`Chat::signed_out`].
+    Logout,
+    /// Write the thread to a file and report with [`Chat::local_done`].
+    Export(ExportRequest),
+    /// Read an exported file, claim a new thread under its title, and
+    /// report with [`Chat::imported`].
+    Import {
+        path: String,
+        thread_id: String,
+    },
+    /// Save a workspace artifact here and report with
+    /// [`Chat::local_done`].
+    Download(DownloadRequest),
+    /// Time `GET /health` and report with [`Chat::health_checked`].
+    Health,
 }
 
 /// What the loader, the feed and the stop request report, as the model
@@ -178,6 +209,41 @@ pub struct Connected {
     /// As `GET /health` reported it; empty when it did not.
     pub backend_version: String,
     pub opened: Option<Opened>,
+}
+
+/// A command of this client's out on work of its own: a connection change,
+/// a file, a health check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Running {
+    /// What the transcript echoes above its answer.
+    echo: String,
+    /// The words that name it, for the bar.
+    words: String,
+}
+
+/// The terminal as the launch found it, for `/copy` and `/doctor
+/// terminal`. Nothing here was asked of the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    pub info: TerminalInfo,
+    /// `TERM`, as set.
+    pub term: String,
+    /// The terminal program the environment names.
+    pub program: Option<&'static str>,
+    pub columns: u16,
+    pub rows: u16,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            info: TerminalInfo::conservative(),
+            term: String::new(),
+            program: None,
+            columns: 0,
+            rows: 0,
+        }
+    }
 }
 
 /// The turn this client is running.
@@ -218,6 +284,8 @@ pub struct Chat {
     pub phase: Phase,
     /// The backend address as the user gave or saved it, cleaned.
     pub api_url: String,
+    /// The user the session acts as (`default`: the token's own).
+    pub user_id: String,
     /// Who the backend said this is, and how fast it answered.
     pub identity: Option<Identity>,
     pub latency_ms: Option<u64>,
@@ -248,8 +316,9 @@ pub struct Chat {
     /// `cli.json` as the look commands name it; `None` without a home
     /// directory, when a change lasts for the session only.
     pub config_path: Option<String>,
-    /// What becomes of a clipboard write here.
-    pub clipboard: Clipboard,
+    /// The terminal, as detected (what becomes of a clipboard write here,
+    /// among the rest).
+    pub terminal: Terminal,
     /// The clipboard write `/copy` asked for, for the next frame.
     clipboard_out: Option<String>,
     /// The feed's state once connected; the launch's before.
@@ -297,6 +366,10 @@ pub struct Chat {
     /// The reasoning label a command's state hint set (`None` inside: off),
     /// over what the overview said.
     pub reasoning_hint: Option<Option<String>>,
+    /// A connection change on its way: nothing is sent until it answers.
+    linking: Option<Running>,
+    /// A file or health command of this client's on its way.
+    local: Option<Running>,
 }
 
 impl Chat {
@@ -310,6 +383,7 @@ impl Chat {
         let mut chat = Self {
             phase: Phase::Connecting,
             api_url,
+            user_id: "default".to_owned(),
             identity: None,
             latency_ms: None,
             thread: None,
@@ -325,7 +399,7 @@ impl Chat {
             theme: Theme::default(),
             colors: BTreeMap::new(),
             config_path: None,
-            clipboard: Clipboard::Unknown,
+            terminal: Terminal::default(),
             clipboard_out: None,
             feed_down: false,
             feed_error: None,
@@ -350,6 +424,8 @@ impl Chat {
             command_out: None,
             switching: None,
             reasoning_hint: None,
+            linking: None,
+            local: None,
         };
         chat.set_appearance(appearance);
         chat
@@ -399,19 +475,22 @@ impl Chat {
                 format!("Running {} ({waiting} more waiting)...", out.words)
             }));
         }
+        if let Some(running) = self.linking.as_ref().or(self.local.as_ref()) {
+            return Some(info(&format!("Running {}...", running.words)));
+        }
         match self.phase {
             Phase::Connecting => Some(info(&format!("Connecting to {}...", self.api_url))),
             Phase::Waiting => Some(info("Waiting for the backend")),
-            Phase::Stuck | Phase::Ready => None,
+            Phase::Stuck | Phase::Ready | Phase::SignedOut => None,
         }
     }
 
-    pub fn connection(&self) -> Link {
+    pub fn connection(&self) -> LinkState {
         match self.phase {
-            Phase::Connecting => Link::Unknown,
-            Phase::Waiting | Phase::Stuck => Link::Disconnected,
-            Phase::Ready if self.feed_down => Link::Disconnected,
-            Phase::Ready => Link::Ok {
+            Phase::Connecting => LinkState::Unknown,
+            Phase::Waiting | Phase::Stuck | Phase::SignedOut => LinkState::Disconnected,
+            Phase::Ready if self.feed_down => LinkState::Disconnected,
+            Phase::Ready => LinkState::Ok {
                 latency_ms: self.latency_ms,
             },
         }
@@ -589,18 +668,24 @@ impl Chat {
 
     /// A chat message: sent now, or queued behind what runs or waits.
     fn message(&mut self, text: &str, line: &str, now: Duration) -> Vec<Effect> {
-        if self.phase == Phase::Stuck {
-            // Nothing can be sent in this session: the text stays where
-            // it can be copied, and is not promised a send.
-            self.warn(
-                "Not connected, so this cannot be sent. The reason is above.",
-                now,
-            );
+        if self.cannot_send(now) {
             return Vec::new();
         }
         let mut effects = self.accept(text);
         effects.extend(self.send_or_queue(line.to_owned(), now));
         effects
+    }
+
+    /// Nothing can be sent in this session as it is: said, and the text
+    /// stays where it can be copied, not promised a send.
+    pub(super) fn cannot_send(&mut self, now: Duration) -> bool {
+        let why = match self.phase {
+            Phase::Stuck => "Not connected, so this cannot be sent. The reason is above.",
+            Phase::SignedOut => "Not connected: /login or /reconnect first.",
+            Phase::Connecting | Phase::Waiting | Phase::Ready => return false,
+        };
+        self.warn(why, now);
+        true
     }
 
     /// Starts a turn for `message`, or queues it.
@@ -621,6 +706,12 @@ impl Chat {
                 "Queued ({waiting} waiting): sent once the message for thread {} has reached \
                  the server.",
                 sanitize(&left.thread_id)
+            );
+            self.say(&text, now);
+        } else if let Some(linking) = &self.linking {
+            let text = format!(
+                "Queued ({waiting} waiting): sent once {} has answered.",
+                linking.words
             );
             self.say(&text, now);
         }
@@ -644,6 +735,21 @@ impl Chat {
             && self.leaving.is_none()
             && self.stop.asked.is_none()
             && self.switching.is_none()
+            && self.linking.is_none()
+            && !self.asking()
+    }
+
+    /// One of `/login`'s own steps is open: what waits goes on once it is
+    /// answered or closed.
+    fn asking(&self) -> bool {
+        self.form.as_ref().is_some_and(|open| open.local.is_some())
+    }
+
+    /// What waited goes on, now that nothing stands in its way.
+    fn resume(&mut self, now: Duration) -> Vec<Effect> {
+        let mut effects = self.send_next(now);
+        effects.extend(self.next_command());
+        effects
     }
 
     /// Echoes the message, opens its reply and starts the driver.

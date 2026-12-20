@@ -15,12 +15,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use nym_render::StatusBarLayout;
 use serde_json::{Map, Value};
 
 use crate::look::{Appearance, AppearanceEdit, STATUS_BAR_KEY};
+use crate::utc::Civil;
 
 /// Token variables, in the order they are tried.
 pub const TOKEN_VARS: [&str; 3] = [
@@ -402,7 +403,8 @@ fn read_document(path: &Path) -> Result<Option<Map<String, Value>>, SaveError> {
     }
 }
 
-/// Saves `profile` as the active login and turns local sign-in back on.
+/// Saves `profile` as the active login and turns local sign-in back on
+/// ([`update`]).
 ///
 /// The file is read again first, so a login the other client saved in the
 /// meantime survives, as does every key this client does not know (inside
@@ -417,52 +419,64 @@ fn save_active_profile_at(
     profile: &Profile,
     now: SystemTime,
 ) -> Result<(), SaveError> {
-    let mut document = read_document(path)?.unwrap_or_default();
-    document
-        .entry("version")
-        .or_insert_with(|| Value::from(CONFIG_VERSION));
-    let stamp = Value::from(iso_utc_seconds(now));
+    update(path, |document| {
+        let stamp = Value::from(Civil::of(now).iso());
+        let profiles = document
+            .entry("profiles")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !profiles.is_object() {
+            *profiles = Value::Object(Map::new());
+        }
+        let Some(profiles) = profiles.as_object_mut() else {
+            unreachable!("set to an object just above");
+        };
+        let entry = profiles
+            .entry(DEFAULT_PROFILE)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(Map::new());
+        }
+        let Some(entry) = entry.as_object_mut() else {
+            unreachable!("set to an object just above");
+        };
+        entry.insert(
+            "api_url".into(),
+            Value::from(profile.api_url.trim().trim_end_matches('/')),
+        );
+        entry.insert("api_key".into(), Value::from(profile.api_key.trim()));
+        entry.insert(
+            "user_id".into(),
+            Value::from(non_blank(&profile.user_id).unwrap_or(DEFAULT_USER)),
+        );
+        if clean(entry.get("created_at")).is_none() {
+            entry.insert("created_at".into(), stamp.clone());
+        }
+        entry.insert("updated_at".into(), stamp);
 
-    let profiles = document
-        .entry("profiles")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !profiles.is_object() {
-        *profiles = Value::Object(Map::new());
-    }
-    let Some(profiles) = profiles.as_object_mut() else {
-        unreachable!("set to an object just above");
-    };
-    let entry = profiles
-        .entry(DEFAULT_PROFILE)
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !entry.is_object() {
-        *entry = Value::Object(Map::new());
-    }
-    let Some(entry) = entry.as_object_mut() else {
-        unreachable!("set to an object just above");
-    };
-    entry.insert(
-        "api_url".into(),
-        Value::from(profile.api_url.trim().trim_end_matches('/')),
-    );
-    entry.insert("api_key".into(), Value::from(profile.api_key.trim()));
-    entry.insert(
-        "user_id".into(),
-        Value::from(non_blank(&profile.user_id).unwrap_or(DEFAULT_USER)),
-    );
-    if clean(entry.get("created_at")).is_none() {
-        entry.insert("created_at".into(), stamp.clone());
-    }
-    entry.insert("updated_at".into(), stamp);
+        document.insert("active_profile".into(), Value::from(DEFAULT_PROFILE));
+        // Present only as `false`, after a logout. A fresh login clears it.
+        document.remove("local_auto_login");
+    })
+}
 
-    document.insert("active_profile".into(), Value::from(DEFAULT_PROFILE));
-    // Present only as `false`, after a logout. A fresh login clears it.
-    document.remove("local_auto_login");
-
-    let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
-        .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
-    text.push('\n');
-    write_private(path, text.as_bytes()).map_err(|error| SaveError::Io(path.to_path_buf(), error))
+/// `/logout`: removes the active login from `cli.json` as the Python
+/// client's `remove_active_profile_token` does (the whole profile entry,
+/// `active_profile` null, the other profiles kept) and turns local sign-in
+/// off (`local_auto_login` false, as its `set_local_auto_login`), in one
+/// write ([`update`]). Returns the login removed, `None` when no active one
+/// was saved.
+pub fn sign_out(path: &Path) -> Result<Option<Profile>, SaveError> {
+    update(path, |document| {
+        let removed = CliConfig::from_document(document).active().cloned();
+        if let Some(Value::String(name)) = document.get("active_profile").cloned()
+            && let Some(Value::Object(profiles)) = document.get_mut("profiles")
+        {
+            profiles.remove(&name);
+        }
+        document.insert("active_profile".into(), Value::Null);
+        document.insert("local_auto_login".into(), Value::Bool(false));
+        removed
+    })
 }
 
 /// The status bar layout in `cli.json`, read as the Python client's
@@ -509,7 +523,10 @@ pub fn save_appearance(path: &Path, edit: &AppearanceEdit) -> Result<Appearance,
 /// be saved into it later. A file of another version, or one that is not a
 /// JSON object, is left alone and nothing is written. The write is atomic
 /// and owner-only, as for a login.
-fn update<T>(path: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, SaveError> {
+pub(crate) fn update<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>) -> T,
+) -> Result<T, SaveError> {
     let mut document = read_object(path)?.unwrap_or_default();
     match document.get("version") {
         None => {
@@ -617,35 +634,6 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// `2026-12-19T07:20:00+00:00`, the form the Python client writes.
-fn iso_utc_seconds(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    )
-}
-
 /// Resolves the connection. First non-blank wins, per value:
 ///
 /// - URL: `--api-url`, `NYMERIA_API_URL`, the saved login, then
@@ -703,7 +691,7 @@ pub fn resolve(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
 
@@ -1313,6 +1301,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_login_saves_into_a_file_the_python_look_savers_wrote_without_a_version() {
+        let dir = TempDir::new("versionless");
+        let path = dir.path().join("cli.json");
+        std::fs::write(&path, r##"{"theme": {"accent": "#88c0d0"}}"##).unwrap();
+        save_active_profile(&path, &new_profile()).expect("saved");
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["version"], 1);
+        assert_eq!(written["theme"]["accent"], "#88c0d0");
+        let saved = CliConfig::load(&path).active().cloned().expect("the login");
+        assert_eq!(saved.api_key, "nym_new");
+    }
+
+    #[test]
+    fn sign_out_removes_the_active_login_and_local_sign_in_and_keeps_the_rest() {
+        // O1, O3.
+        let dir = TempDir::new("sign-out");
+        let path = dir.path().join("cli.json");
+        std::fs::write(
+            &path,
+            r##"{"version": 1, "active_profile": "work", "profiles": {"work": {"api_url": "https://w.example", "api_key": "nym_work", "user_id": "sam"}, "home": {"api_url": "http://localhost:8000", "api_key": "nym_home"}}, "theme": {"accent": "#88c0d0"}}"##,
+        )
+        .unwrap();
+        let removed = sign_out(&path).expect("written").expect("the active login");
+        assert_eq!(
+            (removed.api_url.as_str(), removed.user_id.as_str()),
+            ("https://w.example", "sam")
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("nym_work"), "{text}");
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "active_profile": null,
+                "local_auto_login": false,
+                "profiles": {"home": {"api_url": "http://localhost:8000", "api_key": "nym_home"}},
+                "theme": {"accent": "#88c0d0"},
+                "version": 1,
+            })
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let config = CliConfig::load(&path);
+        assert_eq!(config.active(), None);
+        assert!(!config.local_auto_login, "the next launch does not sign in");
+        assert_eq!(sign_out(&path).expect("written"), None, "nothing active");
+        // A login turns local sign-in back on.
+        save_active_profile(&path, &new_profile()).unwrap();
+        assert!(CliConfig::load(&path).local_auto_login);
+        // A file this client does not understand is left as it is.
+        for text in ["not json", r#"{"version": 2, "active_profile": "x"}"#] {
+            std::fs::write(&path, text).unwrap();
+            assert!(matches!(sign_out(&path), Err(SaveError::UnknownFormat(_))));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
     // K3: the status bar section, shared with the Python client's
     // `statusbar_config.py`.
 
@@ -1677,7 +1728,7 @@ mod tests {
 
     #[test]
     fn iso_timestamps() {
-        let at = |seconds| iso_utc_seconds(UNIX_EPOCH + Duration::from_secs(seconds));
+        let at = |seconds| Civil::of(UNIX_EPOCH + Duration::from_secs(seconds)).iso();
         assert_eq!(at(0), "1970-01-01T00:00:00+00:00");
         assert_eq!(at(951_782_399), "2000-02-28T23:59:59+00:00");
         assert_eq!(at(951_782_400), "2000-02-29T00:00:00+00:00");
