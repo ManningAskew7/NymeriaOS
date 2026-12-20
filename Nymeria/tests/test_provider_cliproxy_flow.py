@@ -21,6 +21,7 @@ import pytest
 from cli_fixtures import run
 from nymeria.core import command_executor_cliproxy as chain_module
 from nymeria.core import provider_setup
+from nymeria.core.command_forms import chain_footer
 from nymeria.core.command_service import CommandContext, CommandService
 
 
@@ -413,9 +414,17 @@ def test_login_renders_rail_with_url_and_tunnel_hint() -> None:
     # flag would have shipped a plaintext code on screen.
     assert tab["fields"][0]["secret"] is True
     assert tab["submit"] == {"command": "provider cliproxy paste {callback}"}
-    # On a text step the arrows edit the value and only cross steps from the
-    # ends, so the rail advertises Tab as the reliable step key.
-    assert form["footer_hint"] == "←→ move · Tab step · Enter submit · Esc close"
+    # This rail mixes a typed step with list steps, and the hint is one
+    # string a client shows on every tab: the text step's wording ("Enter
+    # submit", arrows move the caret) would be wrong on Target and Status. So
+    # none is sent and the client words each tab's keys itself.
+    assert form["footer_hint"] == ""
+    assert {
+        chain_footer(rail_tab, len(form["tabs"])) for rail_tab in form["tabs"]
+    } == {
+        "←→ move · Tab step · Enter submit · Esc close",
+        "←→ step · Enter apply · Esc close",
+    }
     target_tab = form["tabs"][0]
     assert target_tab["submit"] == {"command": "provider cliproxy {action}"}
     assert [o["id"] for o in target_tab["fields"][0]["options"]] == [

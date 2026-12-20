@@ -9,7 +9,7 @@
         {
           "label": "API key",
           "view": {
-            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "footer": "←→ step · ↑↓ move · Enter set · Esc close",
             "input": null,
             "list": {
               "cursor": 0,
@@ -58,7 +58,7 @@
     "command": "provider setup",
     "data": {
       "form": {
-        "footer_hint": "←→ move · Tab step · Enter submit · Esc close",
+        "footer_hint": "",
         "submit": {
           "command": "provider setup model {model}"
         },

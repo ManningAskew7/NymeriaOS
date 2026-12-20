@@ -153,6 +153,11 @@ pub enum Submit {
 const FOOTER_BUSY: &str = "Working… · Esc dismiss";
 const FOOTER_CHECKBOX: &str = "↑↓ move · Space toggle · Enter set · Esc close";
 const FOOTER_RADIO: &str = "↑↓ move · Enter set · Esc close";
+// A list tab on a rail names the keys that step between tabs, as the text
+// and action tabs do. A rail that mixes typed and list steps sends no hint
+// of its own, so these are the only words its list tabs get.
+const FOOTER_CHECKBOX_RAIL: &str = "←→ step · ↑↓ move · Space toggle · Enter set · Esc close";
+const FOOTER_RADIO_RAIL: &str = "←→ step · ↑↓ move · Enter set · Esc close";
 const FOOTER_TEXT: &str = "←→ move · Tab step · Enter submit · Esc close";
 const FOOTER_TEXT_ONE_TAB: &str = "Enter submit · Esc close";
 const FOOTER_ACTION: &str = "←→ step · Enter run · Esc close";
@@ -326,8 +331,10 @@ impl Form {
             None if self.tab().fields.is_empty() => FOOTER_ACTION,
             None if one_tab => FOOTER_TEXT_ONE_TAB,
             None => FOOTER_TEXT,
-            Some((_, true, _)) => FOOTER_CHECKBOX,
-            Some((_, false, _)) => FOOTER_RADIO,
+            Some((_, true, _)) if one_tab => FOOTER_CHECKBOX,
+            Some((_, false, _)) if one_tab => FOOTER_RADIO,
+            Some((_, true, _)) => FOOTER_CHECKBOX_RAIL,
+            Some((_, false, _)) => FOOTER_RADIO_RAIL,
         }
     }
 

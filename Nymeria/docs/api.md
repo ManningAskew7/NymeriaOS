@@ -2159,8 +2159,11 @@ Rich CLI's composer) must not let step navigation swallow text editing: there,
 Left/Right cross steps only from the value's start/end boundary, Tab/Shift-Tab
 always cross, and each step keeps its own draft so navigating the rail cannot
 destroy a typed value. `footer_hint` is advisory copy for exactly this reason:
-the server words it for the active step's field kind, and the client owns the
-actual key map. Chained steps may carry `notes` on the form (the step's
+the server words it for the step's field kind, and the client owns the
+actual key map. It is one string for the whole form, shown on whichever tab
+is on screen, so a rail sends it only when the same words fit every tab; a
+rail that mixes typed and list steps sends `""` and the client words each
+tab's keys itself. Chained steps may carry `notes` on the form (the step's
 delta lines: "Callback delivered", "Login failed: ..."); a form-rendering
 client may print only the notes and let its panel carry the static rail
 instead of reprinting the full markdown every step. Because printing notes

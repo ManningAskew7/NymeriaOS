@@ -500,11 +500,16 @@ def chain_form_output(
 
     active_tab["active"] = True
     submit = active_tab.get("submit") or {}
+    # The hint is one string for the whole form, and a client shows it on
+    # whichever tab is on screen. It is sent only when it is true of every
+    # tab; a rail that mixes typed and list steps sends none, and the client
+    # words each tab's keys itself (as it does for /provider's own form).
+    footers = {chain_footer(tab, len(tabs)) for tab in tabs}
     form = form_payload(
         title,
         tabs,
         submit_command=str(submit.get("command") or ""),
-        footer_hint=chain_footer(active_tab, len(tabs)),
+        footer_hint=footers.pop() if len(footers) == 1 else "",
     )
     cleaned_notes = [note for note in (notes or []) if note]
     if cleaned_notes:

@@ -39,6 +39,7 @@ FieldKind = Literal["search", "text", "radio", "checkbox"]
 
 _DEFAULT_FOOTER = "↑↓ move · Space toggle · Enter set · Esc close"
 _RADIO_FOOTER = "↑↓ move · Enter set · Esc close"
+_STEP_KEYS = "←→ step"
 _TEXT_FOOTER = "←→ move · Tab step · Enter submit · Esc close"
 _TEXT_FOOTER_SINGLE_TAB = "Enter submit · Esc close"
 _ACTION_FOOTER = "←→ step · Enter run · Esc close"
@@ -428,7 +429,11 @@ def _footer_hint(spec: FormSpec, state: FormState) -> str:
         if len(spec.tabs) <= 1:
             return _TEXT_FOOTER_SINGLE_TAB
         return _TEXT_FOOTER
-    return _DEFAULT_FOOTER if active_field_is_checkbox(spec, state) else _RADIO_FOOTER
+    footer = _DEFAULT_FOOTER if active_field_is_checkbox(spec, state) else _RADIO_FOOTER
+    # A list tab on a rail: the arrows that step between tabs are named, as
+    # they are on a text and an action tab (a mixed rail sends no hint of
+    # its own, so this is the only place the step keys can come from).
+    return footer if len(spec.tabs) <= 1 else f"{_STEP_KEYS} · {footer}"
 
 
 def form_panel_height(

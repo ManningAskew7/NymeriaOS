@@ -308,6 +308,21 @@ def test_server_and_client_text_footers_agree() -> None:
     assert chain_footer(text_tab, 1) == _TEXT_FOOTER_SINGLE_TAB
 
 
+def test_a_list_tab_on_a_rail_names_the_step_keys_and_a_lone_list_does_not() -> None:
+    # No server hint: the client words the keys. A rail that mixes typed and
+    # list steps sends none, so this is where its list tabs get them.
+    rail = _multi_tab_spec()
+    lone = _radio_spec(["a", "b"])
+    rail_footer = _rendered(
+        form_panel_fragments(rail, init_state(rail), width=80)
+    ).splitlines()[-1]
+    lone_footer = _rendered(
+        form_panel_fragments(lone, init_state(lone), width=80)
+    ).splitlines()[-1]
+    assert rail_footer.strip() == "←→ step · ↑↓ move · Enter set · Esc close"
+    assert lone_footer.strip() == "↑↓ move · Enter set · Esc close"
+
+
 def test_move_tab_switches_and_is_noop_for_single_tab() -> None:
     multi = _multi_tab_spec()
     multi_state = init_state(multi)

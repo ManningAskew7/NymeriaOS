@@ -11,7 +11,7 @@
         {
           "label": "Target",
           "view": {
-            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "footer": "←→ step · ↑↓ move · Enter set · Esc close",
             "input": null,
             "list": {
               "cursor": 0,
@@ -53,7 +53,7 @@
         {
           "label": "Status",
           "view": {
-            "footer": "←→ move · Tab step · Enter submit · Esc close",
+            "footer": "←→ step · ↑↓ move · Enter set · Esc close",
             "input": null,
             "list": {
               "cursor": 0,
@@ -97,7 +97,7 @@
     "command": "provider cliproxy",
     "data": {
       "form": {
-        "footer_hint": "←→ move · Tab step · Enter submit · Esc close",
+        "footer_hint": "",
         "notes": [
           "Callback delivered; waiting for the proxy to confirm the login."
         ],
