@@ -81,6 +81,15 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+const fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// An ISO 8601 stamp as Python's `datetime.fromisoformat` takes the
 /// server's (`2026-12-19T07:20:00`, with fractions, `Z` or an offset; no
 /// offset is UTC, as the Python client reads it), as seconds since 1970.
@@ -99,7 +108,13 @@ pub fn parse_iso(text: &str) -> Option<i64> {
         digits(parts.next()?)?,
         digits(parts.next()?)?,
     );
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    // The years and dates Python's `datetime` holds, which also keeps the
+    // arithmetic below far from overflowing.
+    if parts.next().is_some()
+        || !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+    {
         return None;
     }
     // The offset: `Z`, `+HH:MM` or `-HH:MM` after the time, else none.
@@ -111,7 +126,11 @@ pub fn parse_iso(text: &str) -> Option<i64> {
                 _ => {
                     let sign = if zone.starts_with('-') { -1 } else { 1 };
                     let (hours, minutes) = zone[1..].split_once(':').unwrap_or((&zone[1..], "00"));
-                    sign * (digits(hours)? * 3_600 + digits(minutes)? * 60)
+                    let (hours, minutes) = (digits(hours)?, digits(minutes)?);
+                    if hours > 23 || minutes > 59 {
+                        return None;
+                    }
+                    sign * (hours * 3_600 + minutes * 60)
                 }
             };
             (clock, offset)
@@ -176,6 +195,28 @@ mod tests {
             "2025-13-01T00:00:00",
             "2025-12-19T25:00:00",
             "12/19/2025",
+        ] {
+            assert_eq!(parse_iso(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_stamp_outside_pythons_calendar_is_refused_never_a_panic() {
+        // Python's `datetime` holds years 1 to 9999 and real dates only.
+        assert_eq!(parse_iso("9999-12-31T23:59:59Z"), Some(253_402_300_799));
+        assert_eq!(parse_iso("0001-01-01T00:00:00Z"), Some(-62_135_596_800));
+        assert_eq!(parse_iso("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        for bad in [
+            "999999999999999999-01-01T00:00:00",
+            "9223372036854775807-12-31",
+            "10000-01-01",
+            "0000-12-31",
+            "2025-02-29",
+            "2025-02-31",
+            "2025-04-31",
+            "2025-12-19T07:20:00+24:00",
+            "2025-12-19T07:20:00+99999999999999:00",
+            "2025-12-19T07:20:00+05:60",
         ] {
             assert_eq!(parse_iso(bad), None, "{bad}");
         }

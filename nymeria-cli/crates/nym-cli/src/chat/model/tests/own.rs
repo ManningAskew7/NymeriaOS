@@ -545,7 +545,7 @@ fn details_shows_the_newest_hidden_part_by_default() {
     let output = details_of(&mut chat, "/details");
     assert_eq!(
         output,
-        "Tool Details: bash (success)\n````\n  ID         call_b2\n  Name       bash\n  \
+        "Tool Details: `bash` (success)\n````\n  ID         call_b2\n  Name       bash\n  \
          Status     success\n  Arguments  {\n               \"command\": \"ls\"\n             \
          }\n  Result     # not a heading\n             **not bold** ```\n````"
     );
@@ -580,12 +580,18 @@ fn details_finds_a_tool_call_by_index_or_by_name() {
     let mut chat = inspected();
     let heading = |output: String| output.lines().next().unwrap_or_default().to_owned();
     for (line, expected) in [
-        ("/details tool 1", "Tool Details: read_file (success)"),
-        ("/details tools -1", "Tool Details: bash (success)"),
-        ("/details tool_call -2", "Tool Details: read_file (success)"),
-        ("/details tool CALL_A", "Tool Details: read_file (success)"),
+        ("/details tool 1", "Tool Details: `read_file` (success)"),
+        ("/details tools -1", "Tool Details: `bash` (success)"),
+        (
+            "/details tool_call -2",
+            "Tool Details: `read_file` (success)",
+        ),
+        (
+            "/details tool CALL_A",
+            "Tool Details: `read_file` (success)",
+        ),
         // By its id when it has one, as the Python client finds it.
-        ("/details tool B2", "Tool Details: bash (success)"),
+        ("/details tool B2", "Tool Details: `bash` (success)"),
     ] {
         assert_eq!(heading(details_of(&mut chat, line)), expected, "{line}");
     }
@@ -604,6 +610,32 @@ fn details_finds_a_tool_call_by_index_or_by_name() {
     assert!(
         args.contains("  Arguments  {\n               \"lines\": 3,\n               \"path\""),
         "sorted keys, kept under their column: {args}"
+    );
+}
+
+#[test]
+fn a_tool_name_that_reads_like_markdown_is_shown_as_written() {
+    // D2, D99: the heading is read as markdown, so the name sits in a code
+    // span, whose text is taken as written up to the next backtick.
+    let mut chat = session();
+    for name in ["[read](https://x)", "**x**", "a`b"] {
+        chat.session
+            .transcript
+            .push(reply_of(vec![tool("call_1", name, json!({}), json!("ok"))]));
+    }
+    let heading = |output: String| output.lines().next().unwrap_or_default().to_owned();
+    assert_eq!(
+        heading(details_of(&mut chat, "/details tool 1")),
+        "Tool Details: `[read](https://x)` (success)"
+    );
+    assert_eq!(
+        heading(details_of(&mut chat, "/details tool 2")),
+        "Tool Details: `**x**` (success)"
+    );
+    assert_eq!(
+        heading(details_of(&mut chat, "/details tool 3")),
+        "Tool Details: `ab` (success)",
+        "a backtick would end the span early"
     );
 }
 
@@ -677,6 +709,39 @@ fn details_are_bounded_unless_asked_for_in_full() {
     );
     let unreadable = body(&details_of(&mut chat, "/details thinking --limit=lots"));
     assert_eq!(unreadable, bounded);
+    // As Python's `max(100, int(value))` reads it.
+    let at_least = format!("{}\n... truncated ...", "x".repeat(100 - 24));
+    for word in [
+        "--limit=-5",
+        "--limit=+10",
+        "--limit=-99999999999999999999999",
+    ] {
+        let line = format!("/details thinking {word}");
+        assert_eq!(body(&details_of(&mut chat, &line)), at_least, "{word}");
+    }
+    let one_thousand = format!("{}\n... truncated ...", "x".repeat(1000 - 24));
+    assert_eq!(
+        body(&details_of(&mut chat, "/details thinking --limit=1_000")),
+        one_thousand
+    );
+    assert_eq!(
+        body(&details_of(
+            &mut chat,
+            "/details thinking --limit=99999999999999999999999"
+        )),
+        long,
+        "too large to read is no limit"
+    );
+    for word in [
+        "--limit=1__000",
+        "--limit=_1",
+        "--limit=1_",
+        "--limit=",
+        "--limit=-",
+    ] {
+        let line = format!("/details thinking {word}");
+        assert_eq!(body(&details_of(&mut chat, &line)), bounded, "{word}");
+    }
 }
 
 // ----- /copy ----------------------------------------------------------------
@@ -854,6 +919,49 @@ fn copy_follows_the_route_the_environment_named() {
          here, so nothing was copied."
     );
     assert_eq!(chat.take_clipboard(), None);
+}
+
+#[test]
+fn copy_sends_exactly_the_limit_and_refuses_one_byte_more() {
+    // C4: 75,000 bytes encode to exactly 100,000 bytes of base64.
+    let mut chat = copyable(Clipboard::Accepts);
+    chat.session
+        .transcript
+        .push(reply_of(vec![Step::Text("x".repeat(75_000))]));
+    let (output, level, _) = answered(&mut chat, "/copy");
+    assert_eq!(
+        (output.as_str(), level),
+        (
+            "Copied response to clipboard (75000 chars)",
+            CommandLevel::Success
+        )
+    );
+    let write = chat.take_clipboard().expect("a write");
+    let start = write.find("52;c;").expect("an OSC 52 write") + 5;
+    let end = write[start..].find('\u{7}').expect("its end") + start;
+    assert_eq!(end - start, 100_000, "the base64 form is at most 100,000");
+
+    chat.session
+        .transcript
+        .push(reply_of(vec![Step::Text("x".repeat(75_001))]));
+    let (output, level, _) = answered(&mut chat, "/copy");
+    assert_eq!(level, CommandLevel::Error);
+    assert!(
+        output.starts_with("The response is 75001 bytes"),
+        "{output}"
+    );
+    assert_eq!(chat.take_clipboard(), None);
+}
+
+#[test]
+fn a_refused_copy_names_the_setting_that_sends_it_anyway() {
+    // C5, D27.
+    let mut chat = copyable(Clipboard::Refused("GNU screen drops clipboard writes"));
+    let (output, _, _) = answered(&mut chat, "/copy");
+    assert!(
+        output.ends_with("NYM_CLIPBOARD=osc52 sends them anyway."),
+        "{output}"
+    );
 }
 
 // ----- /transcript ----------------------------------------------------------

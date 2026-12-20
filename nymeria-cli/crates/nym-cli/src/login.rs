@@ -107,7 +107,9 @@ pub async fn prove(place: &Place, token: &Secret) -> Result<Live, Refusal> {
     }
     let identity = match client.me().await {
         Ok(identity) => identity,
-        Err(Error::Rejected(rejection)) if rejection.is_auth() => {
+        // 404: the user acted as is not there, as the Python client's
+        // `_is_auth_error` reads it. Another token or user can help.
+        Err(Error::Rejected(rejection)) if rejection.is_auth() || rejection.status == 404 => {
             let user = sanitize(&place.user_id);
             return Err(Refusal::Token {
                 status: rejection.status,
@@ -153,39 +155,104 @@ fn host_name() -> String {
         .unwrap_or_else(|| "unknown-host".to_owned())
 }
 
-/// Keeps a typed token only when it lives long: one expiring within seven
+/// Settles which token a proven login keeps, and keeps it with `keep` (the
+/// save; its error is the sentence to show). The typed token is kept when
+/// it lives long, or when `swap` is false (the login cannot be saved, so a
+/// new token would be left live and unsaved). One expiring within seven
 /// days, or whose expiry cannot be read, is swapped for a new token
-/// (`label`) proven at `place`, which is kept instead. The exchange runs as
-/// the token's owner, never acting as another user. Any step failing keeps
-/// the typed token, with Python's warning, and revokes a token issued on
-/// the way. Returns the connection to use and what to say about it.
-pub async fn durable(place: &Place, live: Live, label: &str, now: i64) -> (Live, Option<Said>) {
+/// (`label`) proven at `place`, kept instead. The exchange runs as the
+/// token's owner, never acting as another user. Any step failing keeps the
+/// typed token, with Python's warning. A token issued on the way is either
+/// kept or revoked: if keeping it fails, the typed token lasts for the
+/// session. Returns the connection to use and what to say about it.
+pub async fn durable(
+    place: &Place,
+    live: Live,
+    label: &str,
+    now: i64,
+    swap: bool,
+    keep: impl FnOnce(&Secret) -> Result<(), String>,
+) -> (Live, Vec<Said>) {
+    let exchanged = if swap {
+        exchange(place, &live, label, now).await
+    } else {
+        Exchanged::Kept(None)
+    };
+    match exchanged {
+        Exchanged::Kept(note) => {
+            let mut said: Vec<Said> = note.into_iter().collect();
+            if let Err(why) = keep(&live.token) {
+                said.push((why, true));
+            }
+            (live, said)
+        }
+        Exchanged::Issued(issued) => {
+            let Issued {
+                durable,
+                owner,
+                prefix,
+                note,
+            } = *issued;
+            match keep(&durable.token) {
+                Ok(()) => (durable, vec![(note, false)]),
+                Err(why) => {
+                    let after = if owner.revoke_token(&prefix).await.is_ok() {
+                        "The long-lived token issued for it was revoked.".to_owned()
+                    } else {
+                        format!(
+                            "A long-lived token (label {label}) was issued for it and could not \
+                             be revoked: run /account tokens revoke {prefix}."
+                        )
+                    };
+                    (live, vec![(format!("{why} {after}"), true)])
+                }
+            }
+        }
+    }
+}
+
+/// How the exchange went: the typed token stays (with a warning when the
+/// exchange failed), or a new one was issued and proven.
+enum Exchanged {
+    Kept(Option<Said>),
+    Issued(Box<Issued>),
+}
+
+/// A token issued and proven, not yet kept: revoked with `owner` by
+/// `prefix` if it cannot be.
+struct Issued {
+    durable: Live,
+    owner: Client,
+    prefix: String,
+    /// What to say once it is kept.
+    note: String,
+}
+
+async fn exchange(place: &Place, live: &Live, label: &str, now: i64) -> Exchanged {
     let mut config = ClientConfig::new(place.api_url.clone());
     config.token = Some(live.token.expose().to_owned());
     let owner = match Client::new(config) {
         Ok(owner) => owner,
-        Err(error) => return (live, Some(not_swapped(&describe(&error)))),
+        Err(error) => return Exchanged::Kept(Some(not_swapped(&describe(&error)))),
     };
     let record = match owner.my_tokens().await {
         Ok(records) => own_record(&records, live.token.expose()).cloned(),
-        Err(error) => return (live, Some(not_swapped(&describe(&error)))),
+        Err(error) => return Exchanged::Kept(Some(not_swapped(&describe(&error)))),
     };
     let Some(record) = record else {
-        return (
-            live,
-            Some(not_swapped(
-                "this token is missing from the account's token list",
-            )),
-        );
+        return Exchanged::Kept(Some(not_swapped(
+            "this token is missing from the account's token list",
+        )));
     };
     let expires = utc::parse_iso(&record.expires_at);
     if expires.is_some_and(|at| at - now > SHORT_LIVED) {
-        return (live, None);
+        return Exchanged::Kept(None);
     }
     let issued = match owner.issue_token(label).await {
         Ok(issued) => issued,
-        Err(error) => return (live, Some(not_swapped(&describe(&error)))),
+        Err(error) => return Exchanged::Kept(Some(not_swapped(&describe(&error)))),
     };
+    let prefix = issued_prefix(&issued);
     let raw = Secret::new(issued.raw_token.trim().to_owned());
     let failure = if raw.is_empty() {
         "the token exchange returned no token".to_owned()
@@ -208,14 +275,19 @@ pub async fn durable(place: &Place, live: Live, label: &str, now: i64) -> (Live,
                     "The token you entered {when}, so a long-lived CLI token (label {label}) was \
                      issued and saved instead."
                 );
-                return (durable, Some((note, false)));
+                return Exchanged::Issued(Box::new(Issued {
+                    durable,
+                    owner,
+                    prefix,
+                    note,
+                }));
             }
             Err(refusal) => refusal.message().to_owned(),
         }
     };
     // Best effort: the warning about the token kept is what matters.
-    let _ = owner.revoke_token(&issued_prefix(&issued)).await;
-    (live, Some(not_swapped(&failure)))
+    let _ = owner.revoke_token(&prefix).await;
+    Exchanged::Kept(Some(not_swapped(&failure)))
 }
 
 fn not_swapped(why: &str) -> Said {

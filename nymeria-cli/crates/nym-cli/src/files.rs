@@ -16,10 +16,42 @@ use std::path::{Path, PathBuf};
 pub const FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// A name longer than this, in bytes, is cut (most file systems take 255).
 const NAME_LIMIT: usize = 200;
-/// Names Windows keeps for devices, whatever the extension.
-const DEVICE_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+/// Names Windows keeps for devices, whatever the extension: its list on
+/// "Naming Files, Paths, and Namespaces", superscript digits included, and
+/// the console's two.
+const DEVICE_NAMES: [&str; 32] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM0",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT0",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
+    "CONIN$",
+    "CONOUT$",
 ];
 
 /// A server-given name as one path component that is safe to create: its

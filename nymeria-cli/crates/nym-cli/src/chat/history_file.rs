@@ -139,12 +139,9 @@ fn open(path: &Path) -> std::io::Result<File> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("nym-history-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("scratch directory");
-        directory
+    /// Removed when the test lets go of it, also when it fails.
+    fn scratch(name: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("history-test-{name}"))
     }
 
     fn history_in(directory: &Path) -> HistoryFile {

@@ -80,7 +80,26 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
         }
         Err(refusal) => return (LinkOutcome::Failed(refusal.message().to_owned()), None),
     };
-    let (live, note) = login::durable(&place, live, &login::token_label(), utc::now_unix()).await;
+    // A new token is issued only for a login that can be saved: one never
+    // saved is never left live.
+    let path = here.cli_config.as_deref();
+    let swap = path.is_some_and(|path| config::check_writable(path).is_ok());
+    let profile = |token: &Secret| Profile {
+        api_url: place.api_url.clone(),
+        api_key: token.expose().to_owned(),
+        user_id: place.user_id.clone(),
+    };
+    let keep = |token: &Secret| match path {
+        Some(path) => config::save_active_profile(path, &profile(token)).map_err(|error| {
+            format!("The login could not be saved ({error}), so it lasts for this session.")
+        }),
+        None => Err(
+            "There is no home directory to save the login in, so it lasts for this session."
+                .to_owned(),
+        ),
+    };
+    let label = login::token_label();
+    let (live, notes) = login::durable(&place, live, &label, utc::now_unix(), swap, keep).await;
     let mut said = vec![(
         format!(
             "Connected to {} as {}.",
@@ -89,29 +108,7 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
         ),
         false,
     )];
-    said.extend(note);
-    match &here.cli_config {
-        Some(path) => {
-            let profile = Profile {
-                api_url: place.api_url.clone(),
-                api_key: live.token.expose().to_owned(),
-                user_id: place.user_id.clone(),
-            };
-            if let Err(error) = config::save_active_profile(path, &profile) {
-                said.push((
-                    format!(
-                        "The login could not be saved ({error}), so it lasts for this session."
-                    ),
-                    true,
-                ));
-            }
-        }
-        None => said.push((
-            "There is no home directory to save the login in, so it lasts for this session."
-                .to_owned(),
-            true,
-        )),
-    }
+    said.extend(notes);
     finish(place, live, said, first, here).await
 }
 

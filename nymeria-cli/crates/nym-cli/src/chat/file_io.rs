@@ -29,46 +29,51 @@ pub async fn export(
     let (history, rows) = tokio::join!(client.history(&thread_id, true), client.thread_rows());
     let history =
         history.map_err(|error| format!("Could not read the thread's history: {error}"))?;
-    let mut messages: Vec<Value> = history
-        .messages
-        .iter()
-        .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
-        .filter(Value::is_object)
-        .collect();
-    if args.sanitize {
-        messages = export::sanitize_messages(messages);
-    }
-    // The row is only the title and metadata: a list that cannot be read
-    // leaves them out, as in the Python client.
-    let row = rows.ok().and_then(|rows| {
-        rows.into_iter().find(|row| {
-            ["thread_id", "id"]
-                .iter()
-                .filter_map(|key| row.get(*key).and_then(Value::as_str))
-                .find(|id| !id.is_empty())
-                == Some(thread_id.as_str())
-        })
-    });
-    let title = export::title(row.as_ref());
-    let text = export::render(
-        &Export {
-            thread_id: &thread_id,
-            title: &title,
-            messages: &messages,
-            row: row.as_ref(),
-            now,
-        },
-        args.format,
-    );
-    let path = files::save(&dest, &text, args.force)
-        .map_err(|error| format!("Failed to write export: {error}."))?;
-    Ok(format!(
-        "Exported {} messages to {} ({}, {} bytes)",
-        messages.len(),
-        files::shown(&path),
-        args.format.word(),
-        text.len()
-    ))
+    // The rest is work on the whole thread and a file write: off the
+    // session's thread, which draws and reads keys meanwhile.
+    blocking(move || {
+        let mut messages: Vec<Value> = history
+            .messages
+            .iter()
+            .filter_map(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+            .filter(Value::is_object)
+            .collect();
+        if args.sanitize {
+            messages = export::sanitize_messages(messages);
+        }
+        // The row is only the title and metadata: a list that cannot be
+        // read leaves them out, as in the Python client.
+        let row = rows.ok().and_then(|rows| {
+            rows.into_iter().find(|row| {
+                ["thread_id", "id"]
+                    .iter()
+                    .filter_map(|key| row.get(*key).and_then(Value::as_str))
+                    .find(|id| !id.is_empty())
+                    == Some(thread_id.as_str())
+            })
+        });
+        let title = export::title(row.as_ref());
+        let text = export::render(
+            &Export {
+                thread_id: &thread_id,
+                title: &title,
+                messages: &messages,
+                row: row.as_ref(),
+                now,
+            },
+            args.format,
+        );
+        let path = files::save(&dest, &text, args.force)
+            .map_err(|error| format!("Failed to write export: {error}."))?;
+        Ok(format!(
+            "Exported {} messages to {} ({}, {} bytes)",
+            messages.len(),
+            files::shown(&path),
+            args.format.word(),
+            text.len()
+        ))
+    })
+    .await
 }
 
 /// `/import`: the named file read (at most [`FILE_LIMIT`]), then a new
@@ -117,13 +122,24 @@ pub async fn download(
         .download(&request.path, FILE_LIMIT)
         .await
         .map_err(|error| failed(&error))?;
-    let mut pending = Pending::create(&dest, FILE_LIMIT).map_err(|error| failed(&error))?;
+    // Every file step runs off the session's thread; a failed one drops
+    // the pending file there, which removes it.
+    let mut pending =
+        blocking(move || Pending::create(&dest, FILE_LIMIT).map_err(|error| error.to_string()))
+            .await
+            .map_err(|error| failed(&error))?;
     while let Some(chunk) = download.chunk().await.map_err(|error| failed(&error))? {
-        pending.write(&chunk).map_err(|error| failed(&error))?;
+        pending = blocking(move || {
+            pending.write(&chunk).map_err(|error| error.to_string())?;
+            Ok(pending)
+        })
+        .await
+        .map_err(|error| failed(&error))?;
     }
     let size = pending.size();
-    let path = pending
-        .place(request.force)
+    let force = request.force;
+    let path = blocking(move || pending.place(force).map_err(|error| error.to_string()))
+        .await
         .map_err(|error| failed(&error))?;
     Ok(format!(
         "Downloaded artifact: {} ({size} bytes, {}) to {}",
@@ -131,6 +147,16 @@ pub async fn download(
         sanitize(&download.content_type),
         files::shown(&path)
     ))
+}
+
+/// `work` on a thread for blocking work. Its answer, or a sentence when the
+/// thread was lost.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err("the file work stopped unexpectedly".to_owned()))
 }
 
 /// A save refusal as a sentence of its own.

@@ -165,6 +165,51 @@ pub fn restore() {
         }
     }
     let _ = crossterm::terminal::disable_raw_mode();
+    launch::put_back();
+}
+
+/// The terminal's settings when the session began. Raw mode is undone to
+/// whatever it was entered from, and after a handoff that is what the
+/// program left: one killed with echo off would leave it off for the next
+/// program and then the shell. So these are put back whenever the terminal
+/// is handed back.
+mod launch {
+    #[cfg(unix)]
+    static SETTINGS: std::sync::OnceLock<rustix::termios::Termios> = std::sync::OnceLock::new();
+
+    /// Keeps the settings as they are now, the first time only.
+    pub fn remember() {
+        #[cfg(unix)]
+        with_terminal(|fd| {
+            if let Ok(settings) = rustix::termios::tcgetattr(fd) {
+                let _ = SETTINGS.set(settings);
+            }
+        });
+    }
+
+    pub fn put_back() {
+        #[cfg(unix)]
+        if let Some(settings) = SETTINGS.get() {
+            with_terminal(|fd| {
+                let _ =
+                    rustix::termios::tcsetattr(fd, rustix::termios::OptionalActions::Now, settings);
+            });
+        }
+    }
+
+    /// The terminal raw mode works on: standard input when it is one, else
+    /// the controlling terminal, as `crossterm` chooses.
+    #[cfg(unix)]
+    fn with_terminal(work: impl FnOnce(std::os::fd::BorrowedFd<'_>)) {
+        use std::io::IsTerminal as _;
+        use std::os::fd::AsFd as _;
+        let stdin = std::io::stdin();
+        if stdin.is_terminal() {
+            work(stdin.as_fd());
+        } else if let Ok(tty) = std::fs::File::open("/dev/tty") {
+            work(tty.as_fd());
+        }
+    }
 }
 
 /// Makes every panic fatal, after restoring the terminal.
@@ -218,6 +263,7 @@ impl Terminal {
     /// Fails when standard input is not a terminal or raw mode is refused.
     pub fn enter(modes: Modes, on_written: impl Fn(bool) + Send + 'static) -> io::Result<Self> {
         install_panic_hook();
+        launch::remember();
         let (sender, receiver) = mpsc::channel::<Message>();
         let thread = std::thread::Builder::new()
             .name("terminal-writer".to_string())
@@ -246,6 +292,15 @@ impl Terminal {
         self.send(Message::Quiet(erase));
         self.drain();
         restore();
+        write_now(modes::SAVE_CURSOR);
+    }
+
+    /// While the terminal is handed out: switches off what a program that
+    /// did not end on its own terms may have left on ([`modes::RECLAIM`]).
+    /// For a program that ended normally there is nothing to do: it put back
+    /// what it changed.
+    pub fn reclaim(&self) {
+        write_now(modes::RECLAIM);
     }
 
     /// Takes the terminal again after [`Self::suspend`].
@@ -314,6 +369,16 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         restore();
+    }
+}
+
+/// Writes `bytes` at once, outside a session's frames (the terminal is
+/// handed out). Skipped when a stuck write holds the terminal.
+fn write_now(bytes: &str) {
+    if let Some(mut state) = shared_with_patience()
+        && let Some(file) = state.out.as_mut()
+    {
+        let _ = file.write_all(bytes.as_bytes());
     }
 }
 

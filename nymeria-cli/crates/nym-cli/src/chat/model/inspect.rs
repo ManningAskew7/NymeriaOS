@@ -23,8 +23,8 @@ use super::{Chat, Effect};
 const DETAILS_LIMIT: usize = 4000;
 /// The least `--limit=` takes.
 const DETAILS_MIN_LIMIT: usize = 100;
-/// The most text `/copy` sends through the terminal: its base64 form stays
-/// under 100,000 bytes, which terminals and tmux take.
+/// The most text `/copy` sends through the terminal: its base64 form is at
+/// most 100,000 bytes, which terminals and tmux take.
 pub const COPY_LIMIT: usize = 75_000;
 const DETAILS_USAGE: &str =
     "Usage: /details [tool|thinking|artifact|error|diagnostic] [id-or-index] [--full]";
@@ -71,7 +71,8 @@ impl Chat {
             return (
                 format!(
                     "Nothing was copied: {reason}. This client copies through the terminal \
-                     (OSC 52); use one that takes it, or select the text in scrollback."
+                     (OSC 52); use one that takes it, or select the text in scrollback. If \
+                     yours does take them, NYM_CLIPBOARD=osc52 sends them anyway."
                 ),
                 CommandLevel::Error,
             );
@@ -257,11 +258,9 @@ fn details(session: &Session, words: &[String]) -> (String, CommandLevel) {
         if word == "--full" {
             limit = None;
         } else if let Some(number) = word.strip_prefix("--limit=") {
-            limit = Some(
-                number
-                    .parse::<usize>()
-                    .map_or(DETAILS_LIMIT, |number| number.max(DETAILS_MIN_LIMIT)),
-            );
+            limit = Some(python_int(number).map_or(DETAILS_LIMIT, |number| {
+                usize::try_from(number).map_or(DETAILS_MIN_LIMIT, |n| n.max(DETAILS_MIN_LIMIT))
+            }));
         } else {
             rest.push(word.as_str());
         }
@@ -315,6 +314,33 @@ fn details(session: &Session, words: &[String]) -> (String, CommandLevel) {
             CommandLevel::Info,
         ),
     }
+}
+
+/// A number as Python's `int()` reads one: blanks around it, a sign, single
+/// underscores between digits. Too large saturates.
+fn python_int(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let well_formed = !digits.is_empty()
+        && !digits.starts_with('_')
+        && !digits.ends_with('_')
+        && !digits.contains("__")
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '_');
+    if !well_formed {
+        return None;
+    }
+    let value = digits
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .fold(0_i64, |value, digit| {
+            value
+                .saturating_mul(10)
+                .saturating_add(i64::from(digit - b'0'))
+        });
+    Some(if negative { -value } else { value })
 }
 
 /// The newest of: an error notice; an artifact; a tool call or thinking
@@ -462,7 +488,10 @@ fn tool_detail(tool: &ToolStep) -> (String, String) {
         let listed: Vec<&str> = tool.artifacts.iter().map(artifact_key).collect();
         rows.push(("Artifacts", listed.join(", ")));
     }
-    (format!("Tool Details: {name} ({status})"), aligned(&rows))
+    // The heading is read as markdown: the name goes in a code span, which
+    // takes everything up to the next backtick as written.
+    let name = name.replace('`', "");
+    (format!("Tool Details: `{name}` ({status})"), aligned(&rows))
 }
 
 /// The wire word for a tool call's status, as the Python client keeps it.

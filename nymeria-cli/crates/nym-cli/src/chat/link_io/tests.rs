@@ -5,6 +5,7 @@
 
 use clap::Parser as _;
 use nym_testkit::backend::{MockBackend, Reply};
+use sha2::Digest as _;
 
 use super::*;
 
@@ -178,6 +179,161 @@ async fn on_this_machine_the_saved_token_is_tried_and_a_refusal_asks_for_one() {
     let dead = "http://127.0.0.1:1";
     let done = run(login_to(dead, None), here(&scratch, dead, None)).await;
     assert!(matches!(done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
+}
+
+#[tokio::test]
+async fn a_saved_token_for_a_user_the_backend_does_not_know_asks_for_another() {
+    // L2: as the Python client's `_is_auth_error`, a 404 on `/me` (the user
+    // acted as was not found) is the token's refusal, not the backend's.
+    let backend = backend();
+    backend.respond(
+        "GET",
+        "/me",
+        Reply::json(404, r#"{"detail": "user not found"}"#),
+    );
+    let scratch = Scratch::new("not-found");
+    save(&scratch, "http://elsewhere.example", "nym_saved");
+    let url = backend.base_url();
+    let done = run(login_to(&url, None), here(&scratch, &url, None)).await;
+    assert!(
+        matches!(&done.0, LinkOutcome::AskToken { refused: Some((404, detail)), .. } if detail == "user not found"),
+        "{:?}",
+        done.0
+    );
+}
+
+/// A backend where the token typed is a short-lived one: the exchange
+/// issues `nym_issued_token`, which proves, and can be revoked.
+fn swapping_backend() -> MockBackend {
+    let backend = MockBackend::start();
+    backend.respond("GET", "/health", Reply::json(200, HEALTH));
+    backend.respond("GET", "/me", Reply::json(200, ME));
+    let digest: String = sha2::Sha256::digest(TOKEN.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    backend.respond(
+        "GET",
+        "/me/tokens",
+        Reply::json(
+            200,
+            format!(
+                r#"[{{"token_hash_prefix": "{}", "expires_at": "2000-01-01T00:00:00Z"}}]"#,
+                &digest[..12]
+            ),
+        ),
+    );
+    backend.respond(
+        "POST",
+        "/me/tokens",
+        Reply::json(
+            200,
+            r#"{"raw_token": "nym_issued_token", "metadata": {"token_hash_prefix": "1551ed"}}"#,
+        ),
+    );
+    backend.respond("DELETE", "/me/tokens/*", Reply::json(200, "{}"));
+    backend
+}
+
+fn asked(backend: &MockBackend, method: &str) -> Vec<String> {
+    backend
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == method)
+        .map(|request| request.path)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_login_that_cannot_be_saved_issues_no_token() {
+    // L6: a file this client will not write, or no home: the typed
+    // token is used for the session and nothing is issued, however often.
+    let backend = swapping_backend();
+    let scratch = Scratch::new("unsavable");
+    std::fs::write(scratch.config(), r#"{"version": 2}"#).unwrap();
+    let url = backend.base_url();
+    for _ in 0..2 {
+        let done = run(login_to(&url, Some(TOKEN)), here(&scratch, &url, None)).await;
+        let said: Vec<&str> = linked(&done)
+            .said
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[1].starts_with("The login could not be saved (")
+                && said[1].ends_with("so it lasts for this session."),
+            "{said:?}"
+        );
+        assert_eq!(
+            done.1.as_ref().map(|(_, token)| token.expose()),
+            Some(TOKEN)
+        );
+    }
+    let mut no_home = here(&scratch, &url, None);
+    no_home.cli_config = None;
+    let done = run(login_to(&url, Some(TOKEN)), no_home).await;
+    assert_eq!(
+        linked(&done).said[1].0,
+        "There is no home directory to save the login in, so it lasts for this session."
+    );
+    assert_eq!(
+        asked(&backend, "POST"),
+        Vec::<String>::new(),
+        "nothing issued"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.config()).unwrap(),
+        r#"{"version": 2}"#
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_issued_for_a_login_whose_save_fails_is_revoked() {
+    // L6: the file looked writable, the write failed after the swap.
+    use std::os::unix::fs::PermissionsExt as _;
+    let backend = swapping_backend();
+    let scratch = Scratch::new("save-fails");
+    let locked = scratch.0.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(locked.join("probe"), "").is_ok() {
+        // Permissions do not bind this user (root): nothing to test here.
+        return;
+    }
+    let url = backend.base_url();
+    let mut at = here(&scratch, &url, None);
+    at.cli_config = Some(locked.join("cli.json"));
+    let done = run(login_to(&url, Some(TOKEN)), at).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(asked(&backend, "POST"), ["/me/tokens"]);
+    assert_eq!(
+        asked(&backend, "DELETE"),
+        ["/me/tokens/1551ed"],
+        "the issued token is not left live"
+    );
+    assert_eq!(
+        done.1.as_ref().map(|(_, token)| token.expose()),
+        Some(TOKEN),
+        "the typed token lasts for the session"
+    );
+    let said: Vec<&str> = linked(&done)
+        .said
+        .iter()
+        .map(|(line, _)| line.as_str())
+        .collect();
+    assert!(
+        !said.iter().any(|line| line.contains("saved instead")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("The login could not be saved (")
+                && line.ends_with("The long-lived token issued for it was revoked.")),
+        "{said:?}"
+    );
+    assert!(!format!("{said:?}").contains("nym_issued_token"));
 }
 
 #[tokio::test]

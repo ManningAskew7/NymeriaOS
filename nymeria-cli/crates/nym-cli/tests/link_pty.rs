@@ -106,6 +106,56 @@ fn a_typed_token_connects_and_is_kept_only_in_the_saved_login() {
 }
 
 #[test]
+fn a_first_login_takes_over_from_the_launchs_connection_attempt() {
+    // L9: the launch is still connecting to one backend when
+    // a /login to another starts. The launch's answer, arriving meanwhile,
+    // is not taken: no feed, no connection to it.
+    let launch = MockBackend::start();
+    let _launch_feed = serve(&launch);
+    launch.respond(
+        "GET",
+        "/me",
+        Reply::json(200, support::ME).delay(std::time::Duration::from_millis(1500)),
+    );
+    let other = MockBackend::start();
+    let _other_feed = serve(&other);
+    other.respond(
+        "GET",
+        "/me",
+        Reply::json(200, support::ME).delay(std::time::Duration::from_millis(3500)),
+    );
+    other.respond("GET", "/me/tokens", Reply::json(200, "[]"));
+    fresh_home("login-takes-over");
+    let mut session = support::start_connected("login-takes-over", &launch, "", 100, 30);
+    session.wait_for_text("Connecting to", WAIT);
+    let url = other.base_url();
+    session.send(format!("/login {url}\r").as_bytes());
+    session.wait_for_text("API token", WAIT);
+    session.send(format!("{TYPED}\r").as_bytes());
+    session.wait_for_text(&format!("Connected to {url} as default."), WAIT);
+    session.wait_for_text(IDLE_BAR, WAIT);
+    // Long enough for anything the launch would still do.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let feeds = |backend: &MockBackend| {
+        backend
+            .requests()
+            .into_iter()
+            .filter(|request| request.path == "/autonomous/stream")
+            .count()
+    };
+    assert!(
+        launch
+            .requests()
+            .iter()
+            .any(|request| request.path == "/me"),
+        "the launch was connecting"
+    );
+    assert_eq!(feeds(&launch), 0, "the launch's connection was not used");
+    assert_eq!(feeds(&other), 1, "the login's feed");
+    leave(session);
+}
+
+#[test]
 fn an_export_is_written_where_asked_and_never_over_a_file() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);

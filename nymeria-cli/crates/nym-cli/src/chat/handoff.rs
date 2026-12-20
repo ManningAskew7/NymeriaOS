@@ -1,15 +1,86 @@
 //! What a program the session hands the terminal to (the editor, the
-//! pager) works on: a private temporary file ([`TempFile`]).
+//! pager) works on: a private temporary file ([`TempFile`]), and how the
+//! program ended ([`Ran`]).
 //!
 //! The handoff itself is the loop's (`chat/mod.rs`): stop reading input,
 //! suspend the terminal, run the program on the blocking pool, and
 //! afterwards the reverse. The loop keeps the file while the program runs,
 //! so it is removed on every way out, also when a signal ends the session
-//! with the program still open.
+//! with the program still open, and when a panic does ([`remove_on_panic`]).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::sync::{Mutex, Once, PoisonError};
+
+/// How a program the terminal was handed to ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ran {
+    /// `Err` is a sentence for the user.
+    pub result: Result<(), String>,
+    /// It did not end on its own terms (a signal ended it, or the shell it
+    /// ran in reports one as 128 plus its number), so whatever it switched
+    /// on in the terminal may still be on.
+    pub abandoned: bool,
+}
+
+impl Ran {
+    /// It could not be started or waited for: it changed nothing.
+    pub const fn failed(reason: String) -> Self {
+        Self {
+            result: Err(reason),
+            abandoned: false,
+        }
+    }
+
+    /// It ended with `status`; `failure` says a status that is not success.
+    pub fn ended(status: ExitStatus, failure: impl FnOnce(ExitStatus) -> String) -> Self {
+        Self {
+            result: if status.success() {
+                Ok(())
+            } else {
+                Err(failure(status))
+            },
+            abandoned: status.code().is_none_or(|code| code > 128),
+        }
+    }
+}
+
+/// The directories of the files alive now. A panic ends the process
+/// without running destructors (the terminal's panic hook exits), so the
+/// hook [`remove_on_panic`] installs removes these.
+static LIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Has a panic remove every [`TempFile`] alive, before the hooks installed
+/// earlier run (the terminal's restores it and ends the process).
+pub fn remove_on_panic() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let earlier = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            remove_all(&LIVE);
+            earlier(info);
+        }));
+    });
+}
+
+/// Removes every directory listed. Never waits: a panic while the list is
+/// held must not hang the process.
+fn remove_all(live: &Mutex<Vec<PathBuf>>) {
+    let directories = match live.try_lock() {
+        Ok(directories) => directories,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    for directory in directories.iter() {
+        let _ = fs::remove_dir_all(directory);
+    }
+}
+
+fn live() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Text in a file, in a directory only this user can enter. Both are
 /// removed when this is dropped, with whatever else the program left in the
@@ -24,6 +95,7 @@ impl TempFile {
     pub fn create(name: &str, text: &str) -> Result<Self, String> {
         let prepared = (|| {
             let directory = private_directory()?;
+            live().push(directory.clone());
             let path = directory.join(name);
             // From here on the directory is removed on failure too.
             let file = Self { directory, path };
@@ -50,6 +122,7 @@ impl Drop for TempFile {
         // The directory was made here, for this file, under a name nobody
         // else had: all of it is this client's to remove.
         let _ = fs::remove_dir_all(&self.directory);
+        live().retain(|directory| *directory != self.directory);
     }
 }
 
@@ -79,4 +152,93 @@ fn private_directory() -> std::io::Result<PathBuf> {
         }
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("no temporary directory")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_file_is_listed_for_a_panic_until_it_is_dropped() {
+        let file = TempFile::create("listed.txt", "text").expect("created");
+        let directory = file.path().parent().expect("its directory").to_owned();
+        assert!(live().contains(&directory));
+        drop(file);
+        assert!(!live().contains(&directory) && !directory.exists());
+    }
+
+    #[test]
+    fn the_listed_directories_are_removed_even_from_a_poisoned_list() {
+        let first = TempFile::create("one.txt", "1").expect("created");
+        let second = TempFile::create("two.txt", "2").expect("created");
+        let list = std::sync::Arc::new(Mutex::new(
+            [&first, &second]
+                .iter()
+                .map(|file| file.path().parent().expect("a directory").to_owned())
+                .collect::<Vec<_>>(),
+        ));
+        let poisoner = std::sync::Arc::clone(&list);
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.lock();
+            panic!("poisons the list");
+        })
+        .join();
+        remove_all(&list);
+        assert!(!first.path().exists() && !second.path().exists());
+        // A list another thread holds is left: a panic never waits.
+        let held = list.lock().unwrap_or_else(PoisonError::into_inner);
+        let (done, finished) = std::sync::mpsc::channel();
+        let other = std::sync::Arc::clone(&list);
+        std::thread::spawn(move || {
+            remove_all(&other);
+            let _ = done.send(());
+        });
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "it did not wait for the list"
+        );
+        drop(held);
+    }
+
+    /// Run alone in a child process by the test below: a panic with a file
+    /// alive.
+    #[test]
+    #[ignore = "run by a_panic_removes_the_files_of_a_handoff"]
+    fn panics_with_a_file_alive() {
+        let Some(report) = std::env::var_os("NYM_HANDOFF_PANIC_REPORT") else {
+            return;
+        };
+        // As the terminal's hook does: the process ends, nothing unwinds.
+        std::panic::set_hook(Box::new(|_| std::process::exit(101)));
+        remove_on_panic();
+        let file = TempFile::create("transcript.txt", "the whole conversation").expect("created");
+        fs::write(report, file.path().to_string_lossy().as_bytes()).expect("reported");
+        panic!("a panic during the handoff");
+    }
+
+    #[test]
+    fn a_panic_removes_the_files_of_a_handoff() {
+        let report =
+            std::env::temp_dir().join(format!("nym-handoff-panic-report-{}", std::process::id()));
+        let run = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                "chat::handoff::tests::panics_with_a_file_alive",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("NYM_HANDOFF_PANIC_REPORT", &report)
+            .output()
+            .expect("ran");
+        let path = PathBuf::from(fs::read_to_string(&report).expect("the file's path"));
+        let _ = fs::remove_file(&report);
+        assert!(!run.status.success(), "it panicked");
+        assert!(path.ends_with("transcript.txt"), "{}", path.display());
+        assert!(
+            !path.parent().expect("its directory").exists(),
+            "removed by the panic"
+        );
+    }
 }

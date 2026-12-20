@@ -7,7 +7,7 @@ use nym_core::state::{Artifact, CommandExchange, CommandLevel};
 use nym_protocol::Health;
 
 use super::super::link::Ask;
-use super::commands::{escape, exchanges, executes, key, run, typed};
+use super::commands::{catalog, entries, escape, exchanges, executes, key, run, typed};
 use super::*;
 use crate::export::Imported;
 use crate::login::{Place, Secret};
@@ -202,6 +202,11 @@ fn an_address_or_option_login_cannot_use_is_refused_and_not_kept() {
         ),
         ("/login http://host?token=x", "Cannot use that address: "),
         ("/login --token nym_x", "Unknown login option: --token"),
+        ("/login --token=nym_x", "Unknown login option: --token"),
+        (
+            "/login http://host --api-key=nym_x",
+            "Unknown login option: --api-key",
+        ),
         (
             "/login http://a http://b",
             "Usage: /login [api-url] [--user-id <id>]",
@@ -257,6 +262,23 @@ fn a_connection_change_waits_for_what_is_running_and_keeps_the_line() {
         notice_text(&chat, at(3)),
         "/logout has to wait: /reconnect is running."
     );
+    // A file command works with the connection it started on.
+    let mut chat = signed_in();
+    assert!(matches!(
+        acts(run(&mut chat, "/export", at(1))).as_slice(),
+        [Effect::Export(_)]
+    ));
+    let effects = run(&mut chat, "/login http://localhost:8000", at(2));
+    assert!(links(&effects).is_empty(), "{effects:?}");
+    assert_eq!(chat.composer.text(), "/login http://localhost:8000");
+    assert_eq!(
+        notice_text(&chat, at(3)),
+        "/login has to wait: /export is running."
+    );
+    chat.local_done(Ok("Exported 0 messages".to_owned()));
+    chat.composer.load("");
+    let effects = run(&mut chat, "/login http://localhost:8000", at(4));
+    assert_eq!(links(&effects).len(), 1, "it goes once the export answered");
 }
 
 #[test]
@@ -331,6 +353,49 @@ fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() 
         Some("robin")
     );
     assert_eq!(chat.phase, Phase::Ready);
+}
+
+#[test]
+fn a_catalog_asked_for_by_the_connection_before_is_dropped_after_a_move() {
+    // L8: the catalog lists what an identity may run, so the old one goes
+    // at once and an answer to a fetch the old connection sent is neither
+    // taken nor saved under the new one.
+    let mut chat = signed_in();
+    chat.catalog = catalog("admin");
+    assert_eq!(chat.fetch_catalog(), [Effect::FetchCatalog], "out for sam");
+    run(&mut chat, "/account switch robin", at(1));
+    let effects = chat.linked(proven("http://backend.test", "robin", "robin", None), at(2));
+    assert_eq!(chat.catalog, Catalog::default(), "sam's catalog is gone");
+    assert!(
+        !effects.contains(&Effect::FetchCatalog),
+        "robin's fetch waits for sam's to answer: {effects:?}"
+    );
+    let (effects, _) = chat.catalog_fetched(Ok(entries("admin")), at(3));
+    assert_eq!(
+        effects,
+        [Effect::FetchCatalog],
+        "sam's answer dropped, robin's asked"
+    );
+    assert_eq!(chat.catalog, Catalog::default());
+    let (effects, _) = chat.catalog_fetched(Ok(entries("user")), at(4));
+    assert_eq!(effects, [Effect::SaveCatalog(entries("user"))]);
+    assert_eq!(chat.catalog, catalog("user"));
+
+    // A failed fetch for sam is dropped too: it says nothing of robin's.
+    let mut chat = signed_in();
+    assert_eq!(chat.fetch_catalog(), [Effect::FetchCatalog]);
+    run(&mut chat, "/account switch robin", at(1));
+    chat.linked(proven("http://backend.test", "robin", "robin", None), at(2));
+    let (effects, _) = chat.catalog_fetched(Err("gone".to_owned()), at(3));
+    assert_eq!(effects, [Effect::FetchCatalog]);
+
+    // With no fetch out, the move asks at once.
+    let mut chat = signed_in();
+    chat.catalog = catalog("admin");
+    run(&mut chat, "/account switch robin", at(1));
+    let effects = chat.linked(proven("http://backend.test", "robin", "robin", None), at(2));
+    assert!(effects.contains(&Effect::FetchCatalog), "{effects:?}");
+    assert_eq!(chat.catalog, Catalog::default());
 }
 
 #[test]

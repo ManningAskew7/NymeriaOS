@@ -23,6 +23,8 @@ mod oneshot;
 mod pump;
 mod signals;
 mod stdio;
+#[cfg(test)]
+mod test_dir;
 mod threads;
 mod turn_io;
 mod utc;

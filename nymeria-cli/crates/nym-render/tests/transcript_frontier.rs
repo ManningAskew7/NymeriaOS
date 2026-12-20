@@ -15,7 +15,7 @@ use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::turn::TurnStream;
 use nym_render::{Frame, Theme, TranscriptOptions, TranscriptView, render_transcript};
 use serde_json::{Value, json};
-use transcript_support::{UNICODE, texts, theme, transcript_ctx};
+use transcript_support::{ASCII, UNICODE, texts, theme, transcript_ctx};
 
 const THREAD: &str = "thread-1";
 
@@ -834,4 +834,33 @@ fn the_last_frame_of_a_session_draws_a_held_result_whole() {
         rows.iter().all(|row| !row.contains("more rows print when")),
         "{rows:#?}"
     );
+}
+
+#[test]
+fn a_held_result_draws_again_with_other_capabilities() {
+    // The held rows were drawn for one set of capabilities: a view asked
+    // to draw with others (ASCII glyphs) does not hand back the old rows.
+    let mut live = Live::start("Explain");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "Still writing"}));
+    let _ = live.session.command(CommandExchange {
+        line: "/oops".to_owned(),
+        output: "It failed.".to_owned(),
+        level: CommandLevel::Error,
+        notes: Vec::new(),
+    });
+    let options = TranscriptOptions::default();
+    let look = theme();
+    let held = |caps, view: &mut TranscriptView| {
+        let ctx = transcript_ctx(80, &look, caps, &options, Some(live.now));
+        let frame = view.frame(&live.session.transcript, live.session.settled_len(), &ctx);
+        texts(&frame.live)
+            .into_iter()
+            .find(|row| row.contains("/oops"))
+            .expect("the result, held under the reply")
+    };
+    let unicode = held(UNICODE, &mut view);
+    let ascii = held(ASCII, &mut view);
+    assert_ne!(unicode, ascii, "drawn again: {unicode:?} {ascii:?}");
+    assert!(ascii.is_ascii(), "{ascii:?}");
 }

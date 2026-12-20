@@ -47,7 +47,7 @@ is judged.
 | [D24](deviations/D24-no-setext-headings.md) | Rendering | Not recognized; `---` is a rule |
 | [D25](deviations/D25-background-turns-update-usage.md) | State | They do |
 | [D26](deviations/D26-no-upward-root-search.md) | Files | `--root`, the environment variable, or `~/.nymeria` only |
-| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment, the size bounded |
+| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded |
 | [D28](deviations/D28-path-completion-menu-and-history-search.md) | Input | Completion menu; real history search |
 | [D29](deviations/D29-large-paste-placeholder.md) | Input | Collapsed to a placeholder (optional) |
 | [D30](deviations/D30-status-labels-from-overview.md) | Status bar | Overview only |

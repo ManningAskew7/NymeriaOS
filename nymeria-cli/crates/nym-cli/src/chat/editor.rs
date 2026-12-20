@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use super::handoff::TempFile;
+use super::handoff::{Ran, TempFile};
 
 /// The file the draft is written to.
 pub const DRAFT_FILE: &str = "message.md";
@@ -31,19 +31,15 @@ pub fn configured(var: impl Fn(&str) -> Option<String>) -> Option<String> {
         .find(|value| !value.is_empty())
 }
 
-/// Runs the editor on the file and waits for it. `Err` is a sentence for
-/// the user; the draft then stays as it was.
-pub fn run(file: &Path, editor: Option<&str>) -> Result<(), String> {
+/// Runs the editor on the file and waits for it. An `Err` result is a
+/// sentence for the user; the draft then stays as it was.
+pub fn run(file: &Path, editor: Option<&str>) -> Ran {
     let editor = editor.unwrap_or(DEFAULT_EDITOR);
-    let status = command(editor, file)
-        .status()
-        .map_err(|error| format!("could not run `{editor}` ({error})"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "`{editor}` ended with {status}; the draft is unchanged"
-        ))
+    match command(editor, file).status() {
+        Ok(status) => Ran::ended(status, |status| {
+            format!("`{editor}` ended with {status}; the draft is unchanged")
+        }),
+        Err(error) => Ran::failed(format!("could not run `{editor}` ({error})")),
     }
 }
 
@@ -51,7 +47,7 @@ pub fn run(file: &Path, editor: Option<&str>) -> Result<(), String> {
 #[cfg(test)]
 fn edit(draft: &str, editor: Option<&str>) -> Result<String, String> {
     let file = TempFile::create(DRAFT_FILE, draft)?;
-    run(file.path(), editor)?;
+    run(file.path(), editor).result?;
     read(&file)
 }
 
@@ -172,18 +168,15 @@ mod tests {
     #[test]
     fn a_file_whose_path_has_spaces_reaches_the_editor_whole() {
         // The system's temporary directory may have spaces in its path.
-        let directory = std::env::temp_dir().join(format!("nym edit test {}", std::process::id()));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).expect("a directory");
+        let directory = crate::test_dir::TestDir::new("edit test with spaces");
         let path = directory.join("the draft.md");
         fs::write(&path, "before").expect("write");
         let ran = run(
             &path,
             Some("sh -c 'test -f \"$0\" && printf after > \"$0\"'"),
         );
-        assert_eq!(ran, Ok(()));
+        assert_eq!(ran.result, Ok(()));
         assert_eq!(fs::read_to_string(&path).expect("the file"), "after");
-        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]
@@ -192,6 +185,25 @@ mod tests {
         assert!(failed.contains("`false` ended with"), "{failed}");
         let missing = edit("draft", Some("/nonexistent/editor")).expect_err("no such editor");
         assert!(missing.contains("/nonexistent/editor"), "{missing}");
+    }
+
+    #[test]
+    fn an_editor_ended_by_a_signal_is_known_to_have_left_the_terminal_as_it_was() {
+        // The session then switches off what the editor may have left on.
+        let file = TempFile::create(DRAFT_FILE, "draft").expect("created");
+        let killed = run(file.path(), Some("sh -c 'kill -KILL $$'"));
+        assert!(killed.abandoned && killed.result.is_err(), "{killed:?}");
+        let failed = run(file.path(), Some("sh -c 'exit 3'"));
+        assert!(!failed.abandoned && failed.result.is_err(), "{failed:?}");
+        let missing = run(file.path(), Some("/nonexistent/editor"));
+        assert!(!missing.abandoned, "{missing:?}");
+        assert_eq!(
+            run(file.path(), Some("true")),
+            Ran {
+                result: Ok(()),
+                abandoned: false
+            }
+        );
     }
 
     #[test]
@@ -232,7 +244,9 @@ mod tests {
         // the file.
         let file = TempFile::create(DRAFT_FILE, "private draft").expect("a file");
         let directory = file.path().parent().expect("a directory").to_owned();
-        run(file.path(), Some("sh -c 'cp \"$0\" \"$0~\"'")).expect("ran");
+        run(file.path(), Some("sh -c 'cp \"$0\" \"$0~\"'"))
+            .result
+            .expect("ran");
         assert!(directory.join("message.md~").exists());
         drop(file);
         assert!(!directory.exists(), "{}", directory.display());

@@ -40,6 +40,11 @@ fn listed(expires_at: &str) -> String {
     )
 }
 
+/// A save that succeeds.
+fn kept(_: &Secret) -> Result<(), String> {
+    Ok(())
+}
+
 fn bearer(request: &nym_testkit::backend::RecordedRequest) -> &str {
     request.header("authorization").unwrap_or_default()
 }
@@ -91,6 +96,26 @@ async fn a_refused_token_says_why_and_never_the_token() {
     );
     assert!(!format!("{refusal:?}").contains(TYPED));
 
+    // The user acted as is not there: the token's refusal too (Python's
+    // `_is_auth_error`), so `/login` asks for another.
+    backend.respond(
+        "GET",
+        "/me",
+        Reply::json(404, r#"{"detail": "user not found"}"#),
+    );
+    let refusal = prove(&place(&backend, "robin"), &typed())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refusal, Refusal::Token { status: 404, .. }),
+        "{refusal:?}"
+    );
+    backend.respond("GET", "/me", Reply::json(500, r#"{"detail": "boom"}"#));
+    let refusal = prove(&place(&backend, "robin"), &typed())
+        .await
+        .unwrap_err();
+    assert!(matches!(&refusal, Refusal::Unreachable(_)), "{refusal:?}");
+
     // Not a Nymeria backend, or none: another token would not help.
     backend.respond("GET", "/health", Reply::json(200, r#"{"hello": 1}"#));
     let refusal = prove(&place(&backend, "default"), &typed())
@@ -117,9 +142,17 @@ async fn a_long_lived_token_is_kept_and_nothing_is_issued() {
         Reply::json(200, listed("2027-03-01T00:00:00+00:00")),
     );
     let live = prove(&place(&backend, "default"), &typed()).await.unwrap();
-    let (live, said) = durable(&place(&backend, "default"), live, "nymeria-cli box", NOW).await;
+    let (live, said) = durable(
+        &place(&backend, "default"),
+        live,
+        "nymeria-cli box",
+        NOW,
+        true,
+        kept,
+    )
+    .await;
     assert_eq!(live.token, typed());
-    assert_eq!(said, None);
+    assert_eq!(said, []);
     assert!(
         backend
             .requests()
@@ -147,9 +180,11 @@ async fn a_short_lived_token_is_swapped_for_a_proven_new_one_as_its_owner() {
     // An admin acting as robin: the exchange is the token owner's.
     let at = place(&backend, "robin");
     let live = prove(&at, &typed()).await.unwrap();
-    let (live, said) = durable(&at, live, "nymeria-cli box", NOW).await;
+    let (live, said) = durable(&at, live, "nymeria-cli box", NOW, true, kept).await;
     assert_eq!(live.token, Secret::new(FRESH.to_owned()));
-    let (note, warns) = said.unwrap();
+    let [(note, warns)] = said.as_slice() else {
+        panic!("{said:?}");
+    };
     assert!(!warns);
     assert_eq!(
         note,
@@ -191,13 +226,9 @@ async fn an_unreadable_expiry_counts_as_short_lived() {
     );
     let at = place(&backend, "default");
     let live = prove(&at, &typed()).await.unwrap();
-    let (live, said) = durable(&at, live, "nymeria-cli box", NOW).await;
+    let (live, said) = durable(&at, live, "nymeria-cli box", NOW, true, kept).await;
     assert_eq!(live.token, Secret::new(FRESH.to_owned()));
-    assert!(
-        said.unwrap()
-            .0
-            .contains("has an expiry this CLI could not read")
-    );
+    assert!(said[0].0.contains("has an expiry this CLI could not read"));
 }
 
 #[tokio::test]
@@ -225,9 +256,11 @@ async fn a_swap_that_fails_keeps_the_typed_token_warns_and_revokes_what_it_issue
     );
     let at = place(&backend, "default");
     let live = prove(&at, &typed()).await.unwrap();
-    let (live, said) = durable(&at, live, "nymeria-cli box", NOW).await;
+    let (live, said) = durable(&at, live, "nymeria-cli box", NOW, true, kept).await;
     assert_eq!(live.token, typed());
-    let (warning, warns) = said.unwrap();
+    let [(warning, warns)] = said.as_slice() else {
+        panic!("{said:?}");
+    };
     assert!(warns);
     assert!(
         warning.starts_with("Could not swap this token for a long-lived one (")
@@ -250,6 +283,102 @@ async fn a_swap_that_fails_keeps_the_typed_token_warns_and_revokes_what_it_issue
     assert_eq!(revoked.path, format!("/me/tokens/{}", sha256_hex(FRESH)));
 }
 
+/// The backend of [`a_short_lived_token_is_swapped_for_a_proven_new_one_as_its_owner`],
+/// revoking as `revoke` answers.
+fn swapping(revoke: u16) -> MockBackend {
+    let backend = backend();
+    backend.respond(
+        "GET",
+        "/me/tokens",
+        Reply::json(200, listed("2026-12-21T09:30:00")),
+    );
+    backend.respond(
+        "POST",
+        "/me/tokens",
+        Reply::json(
+            200,
+            format!(r#"{{"raw_token": "{FRESH}", "metadata": {{"token_hash_prefix": "77aa"}}}}"#),
+        ),
+    );
+    backend.respond("DELETE", "/me/tokens/*", Reply::json(revoke, "{}"));
+    backend
+}
+
+#[tokio::test]
+async fn a_swapped_token_is_kept_or_revoked_never_left_live() {
+    // The token kept is the one handed to `keep`; a keep that fails
+    // revokes the issued one and the typed token lasts for the session.
+    let backend = swapping(200);
+    let at = place(&backend, "default");
+    let live = prove(&at, &typed()).await.unwrap();
+    let mut handed = Vec::new();
+    let (live, said) = durable(&at, live, "box", NOW, true, |token: &Secret| {
+        handed.push(token.clone());
+        Err("The login could not be saved (disk full), so it lasts for this session.".to_owned())
+    })
+    .await;
+    assert_eq!(handed, [Secret::new(FRESH.to_owned())], "the issued one");
+    assert_eq!(live.token, typed());
+    assert_eq!(
+        said,
+        [(
+            "The login could not be saved (disk full), so it lasts for this session. The \
+             long-lived token issued for it was revoked."
+                .to_owned(),
+            true
+        )]
+    );
+    let revoked: Vec<_> = backend
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE")
+        .map(|request| (request.path.clone(), bearer(&request).to_owned()))
+        .collect();
+    assert_eq!(
+        revoked,
+        [("/me/tokens/77aa".to_owned(), format!("Bearer {TYPED}"))],
+        "revoked as its owner"
+    );
+
+    // A revoke that fails says how to do it by hand, never the token.
+    let backend = swapping(500);
+    let at = place(&backend, "default");
+    let live = prove(&at, &typed()).await.unwrap();
+    let (_, said) = durable(&at, live, "box", NOW, true, |_: &Secret| {
+        Err("Not saved.".to_owned())
+    })
+    .await;
+    assert_eq!(
+        said,
+        [(
+            "Not saved. A long-lived token (label box) was issued for it and could not be \
+             revoked: run /account tokens revoke 77aa."
+                .to_owned(),
+            true
+        )]
+    );
+    assert!(!format!("{said:?}").contains(FRESH));
+}
+
+#[tokio::test]
+async fn a_login_that_cannot_be_kept_is_not_swapped_and_says_why() {
+    // `swap` false asks the backend nothing; the typed token is handed
+    // to `keep`, whose refusal is said.
+    let backend = swapping(200);
+    let at = place(&backend, "default");
+    let live = prove(&at, &typed()).await.unwrap();
+    let asked = backend.requests().len();
+    let mut handed = Vec::new();
+    let (live, said) = durable(&at, live, "box", NOW, false, |token: &Secret| {
+        handed.push(token.clone());
+        Err("No home.".to_owned())
+    })
+    .await;
+    assert_eq!((live.token, handed), (typed(), vec![typed()]));
+    assert_eq!(said, [("No home.".to_owned(), true)]);
+    assert_eq!(backend.requests().len(), asked, "nothing asked");
+}
+
 #[tokio::test]
 async fn a_token_missing_from_the_list_or_a_list_that_fails_is_kept_with_the_warning() {
     let backend = backend();
@@ -260,18 +389,18 @@ async fn a_token_missing_from_the_list_or_a_list_that_fails_is_kept_with_the_war
     );
     let at = place(&backend, "default");
     let live = prove(&at, &typed()).await.unwrap();
-    let (live, said) = durable(&at, live, "label", NOW).await;
+    let (live, said) = durable(&at, live, "label", NOW, true, kept).await;
     assert_eq!(live.token, typed());
     assert!(
-        said.unwrap()
+        said[0]
             .0
             .contains("(this token is missing from the account's token list)")
     );
 
     backend.respond("GET", "/me/tokens", Reply::json(500, "{}"));
     let live = prove(&at, &typed()).await.unwrap();
-    let (_, said) = durable(&at, live, "label", NOW).await;
-    assert!(said.unwrap().0.contains("(HTTP 500)"));
+    let (_, said) = durable(&at, live, "label", NOW, true, kept).await;
+    assert!(said[0].0.contains("(HTTP 500)"));
     assert!(
         !backend
             .requests()

@@ -107,6 +107,9 @@ pub(in crate::chat) struct CatalogState {
     /// cache at launch, to check once the backend has said who and which.
     cached: Option<(String, String)>,
     fetching: bool,
+    /// The fetch out was sent for the connection before: its answer is
+    /// dropped.
+    stale: bool,
     /// Something changed the catalog while a fetch was out: fetch again
     /// once it answers.
     again: bool,
@@ -754,6 +757,18 @@ impl Chat {
         }
     }
 
+    /// The connection moved: the catalog held was another identity's, and
+    /// a fetch still out answers for it.
+    pub(super) fn catalog_moved(&mut self) {
+        self.catalog = Catalog::default();
+        let fetching = self.catalog_state.fetching;
+        self.catalog_state = CatalogState {
+            fetching,
+            stale: fetching,
+            ..CatalogState::default()
+        };
+    }
+
     /// Asks for the catalog, or for another fetch after the one out.
     pub(super) fn fetch_catalog(&mut self) -> Vec<Effect> {
         if self.catalog_state.fetching {
@@ -779,6 +794,7 @@ impl Chat {
         let mut effects = Vec::new();
         let mut shown = false;
         match answer {
+            _ if std::mem::take(&mut self.catalog_state.stale) => {}
             Ok(entries) if entries.len() > MAX_CATALOG_ENTRIES => {
                 self.catalog_state.failed_at = None;
                 if !std::mem::replace(&mut self.catalog_state.refused, true) {

@@ -2,10 +2,12 @@
 
 - **Area:** Commands
 - **Status:** implemented
-- **State:** Milestone 3b, lane B. `nym-cli` `chat/model/link.rs` (the commands, the local forms, what a change does to the session), `chat/link_io.rs` (the work: proving, saving, opening the launch's thread), `login.rs` (`prove`, `durable`, `Secret`, the refusal texts), `config.rs` (`save_active_profile`, through `update`). Tests: `chat/model/tests/lane.rs` (the login, wait, failure, same-place, moved, first-connection and switch tests), `chat/link_io/tests.rs`, `login/tests.rs`, `config.rs` (`a_login_saves_into_a_file_the_python_look_savers_wrote_without_a_version`), `tests/link_pty.rs` (`a_typed_token_connects_and_is_kept_only_in_the_saved_login`).
+- **State:** Milestone 3b, lane B. `nym-cli` `chat/model/link.rs` (the commands, the local forms, what a change does to the session), `chat/link_io.rs` (the work: proving, saving, opening the launch's thread), `login.rs` (`prove`, `durable`, `Secret`, the refusal texts), `config.rs` (`save_active_profile`, through `update`). Tests: `chat/model/tests/lane.rs` (the login, wait, failure, same-place, moved, first-connection and switch tests), `chat/link_io/tests.rs` (`a_login_that_cannot_be_saved_issues_no_token`, `a_token_issued_for_a_login_whose_save_fails_is_revoked`, `a_saved_token_for_a_user_the_backend_does_not_know_asks_for_another`), `login/tests.rs` (`a_swapped_token_is_kept_or_revoked_never_left_live`), `config.rs` (`a_login_saves_into_a_file_the_python_look_savers_wrote_without_a_version`), `tests/link_pty.rs` (`a_typed_token_connects_and_is_kept_only_in_the_saved_login`).
 
 ## Python client
 
+- `/login` asks for a token when the saved one is refused with 401, 403 or 404 (`transport/api.py`); `LOOPBACK_HOSTS` (`127.0.0.1`, `localhost`, `::1`, `0.0.0.0`) are the addresses where the saved token is tried unasked.
+- A short-lived token is swapped before the save; a save that fails after the swap leaves the long-lived token issued.
 - `/login` prompts inline (`API URL [default]:`, then a secret `API token (empty to cancel):` prompt), tries the saved token first on a loopback address, proves the token, swaps a short-lived one for a personal token, saves, turns local sign-in back on and swaps the client in (`commands/connection.py`). The thread stays the one it was, whatever backend or identity the new client reaches.
 - `/account switch <user-id>` asks `/me` as that user, then switches the user and keeps the thread id (`account.py`, `app.py` `switch_user`).
 - A failed connection may add "A Nymeria backend is running at ...: Run /login ... to switch to it." (`suggest_reachable_backend`).
@@ -19,6 +21,8 @@
 - `/account switch` proves the user (`/health`, then `/me` acting as them) before anything changes; offline it says `Not connected: /login connects first.`
 - `/reconnect` follows the launch's own policy: the saved login, else this machine's sign-in when the session's address is this machine and local sign-in is on.
 - A failure changes nothing: no byte of `cli.json`, not the client, not the thread.
+- This machine is `localhost`, the whole `127.0.0.0/8` range (every address in it is this machine) and `::1`; `0.0.0.0` is not, since what it reaches depends on the system and this decides where a saved token goes unasked. A 401, 403 or 404 for the saved token asks for another, as in Python.
+- A short-lived token is swapped for a long-lived one only when `cli.json` can be written (a file this client understands, or none yet); otherwise the login lasts for the session, the typed token is kept as it is, and the answer says why. A save that still fails after the swap revokes the issued token (or, if the revoke fails too, names it: `run /account tokens revoke <prefix>`). `Saved` is said only after the save.
 - The token travels in `Secret` (hidden `Debug`, no `Display`) and is written only into `cli.json`, through `config::update`.
 - The "a backend is running at ..." hint is not ported (open gap).
 

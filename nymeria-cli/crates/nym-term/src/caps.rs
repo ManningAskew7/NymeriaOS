@@ -123,8 +123,18 @@ impl TerminalInfo {
                     | Brand::Konsole
             );
         info.hyperlinks = modern;
-        let gnu_screen = (term.starts_with("screen") || get("STY").is_some()) && !tmux;
-        info.clipboard = if term == "dumb" {
+        // A refusal needs both signs: a tmux over SSH also calls itself
+        // `screen`, and a terminal started from inside screen inherits STY.
+        let gnu_screen = term.starts_with("screen") && get("STY").is_some() && !tmux;
+        info.clipboard = if get("NYM_CLIPBOARD").as_deref() == Some("osc52") {
+            // The user's word that the terminal takes them; tmux still needs
+            // its own route.
+            if tmux {
+                Clipboard::Tmux
+            } else {
+                Clipboard::Accepts
+            }
+        } else if term == "dumb" {
             Clipboard::Refused("TERM is dumb")
         } else if tmux {
             Clipboard::Tmux
@@ -142,9 +152,13 @@ impl TerminalInfo {
                 | Brand::Alacritty
                 | Brand::WindowsTerminal
                 | Brand::VsCode => Clipboard::Accepts,
-                Brand::Vte => Clipboard::Refused(
-                    "GNOME Terminal and the other VTE terminals do not take clipboard writes",
-                ),
+                // VTE_VERSION is inherited by any terminal opened from a VTE
+                // shell; VTE itself only ever sets this TERM.
+                Brand::Vte if term == "xterm-256color" && get("XTERM_VERSION").is_none() => {
+                    Clipboard::Refused(
+                        "GNOME Terminal and the other VTE terminals do not take clipboard writes",
+                    )
+                }
                 Brand::AppleTerminal => {
                     Clipboard::Refused("Apple Terminal does not take clipboard writes")
                 }
@@ -160,8 +174,10 @@ impl TerminalInfo {
         // brand variables arrive, so "unknown" is usually a modern terminal,
         // and nearly all of them honor the sequence. The exceptions matter:
         // a replay on a terminal that keeps its scrollback prints the
-        // transcript a second time.
-        info.clears_scrollback = !zellij && !gnu_screen && term != "dumb";
+        // transcript a second time, so here either sign of GNU screen is
+        // enough: a wrong guess only costs a replay.
+        let maybe_screen = (term.starts_with("screen") || get("STY").is_some()) && !tmux;
+        info.clears_scrollback = !zellij && !maybe_screen && term != "dumb";
         info
     }
 }
@@ -352,6 +368,11 @@ mod tests {
         assert!(detect(&[("TERM", "xterm-256color")]).clears_scrollback);
         assert!(!detect(&[("TERM", "screen-256color")]).clears_scrollback);
         assert!(
+            !detect(&[("STY", "1234.pts-0.host"), ("TERM", "xterm")]).clears_scrollback,
+            "a hint of GNU screen is enough to keep the scrollback: a wrong guess only costs a \
+             replay"
+        );
+        assert!(
             detect(&[("TERM", "screen-256color"), ("TMUX", "/tmp/t,1,0")]).clears_scrollback,
             "tmux also calls itself screen, and does clear"
         );
@@ -454,14 +475,62 @@ mod tests {
     fn the_clipboard_route_is_decided_from_the_environment() {
         let refused =
             |vars: &[(&str, &str)]| matches!(detect(vars).clipboard, Clipboard::Refused(_));
+        let route = |vars: &[(&str, &str)]| detect(vars).clipboard;
         assert!(refused(&[("TERM", "dumb")]));
-        assert!(refused(&[("TERM", "screen-256color")]));
-        assert!(refused(&[("STY", "1234.pts-0.host"), ("TERM", "xterm")]));
+        assert_eq!(
+            route(&[("STY", "1234.pts-0.host"), ("TERM", "screen-256color")]),
+            Clipboard::Refused("GNU screen drops clipboard writes"),
+            "GNU screen on this machine"
+        );
+        assert_eq!(
+            route(&[("TERM", "screen-256color"), ("SSH_TTY", "/dev/pts/1")]),
+            Clipboard::Unknown,
+            "over SSH from a local tmux, which calls itself screen: the write reaches it"
+        );
+        assert_eq!(
+            route(&[("STY", "1234.pts-0.host"), ("TERM", "xterm")]),
+            Clipboard::Unknown,
+            "an xterm started from inside screen inherits STY"
+        );
         assert!(refused(&[
             ("VTE_VERSION", "7600"),
             ("TERM", "xterm-256color")
         ]));
+        assert_eq!(
+            route(&[
+                ("VTE_VERSION", "7600"),
+                ("XTERM_VERSION", "XTerm(390)"),
+                ("TERM", "xterm-256color")
+            ]),
+            Clipboard::Unknown,
+            "an xterm opened from a GNOME Terminal shell inherits VTE_VERSION"
+        );
+        assert_eq!(
+            route(&[("VTE_VERSION", "7600"), ("TERM", "st-256color")]),
+            Clipboard::Unknown,
+            "so does any terminal without a variable of its own"
+        );
         assert!(refused(&[("TERM_PROGRAM", "Apple_Terminal")]));
+        // The user's word wins over a refusal; tmux keeps its own route.
+        for vars in [
+            &[("VTE_VERSION", "7600"), ("TERM", "xterm-256color")][..],
+            &[("STY", "1234.pts-0.host"), ("TERM", "screen")][..],
+            &[("TERM_PROGRAM", "Apple_Terminal")][..],
+            &[("TERM", "dumb")][..],
+        ] {
+            let mut vars = vars.to_vec();
+            vars.push(("NYM_CLIPBOARD", "osc52"));
+            assert_eq!(route(&vars), Clipboard::Accepts, "{vars:?}");
+        }
+        assert_eq!(
+            route(&[("TMUX", "/tmp/t,1,0"), ("NYM_CLIPBOARD", "osc52")]),
+            Clipboard::Tmux
+        );
+        assert_eq!(
+            route(&[("TERM", "xterm"), ("NYM_CLIPBOARD", "yes")]),
+            Clipboard::Unknown,
+            "another value is no setting"
+        );
         assert_eq!(
             detect(&[("TMUX", "/tmp/t,1,0"), ("TERM", "screen-256color")]).clipboard,
             Clipboard::Tmux,

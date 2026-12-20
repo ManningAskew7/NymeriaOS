@@ -20,6 +20,10 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 
+# Signals to the pager it runs (already in the build through crossterm).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "process"] }
+
 [dev-dependencies]
 nym-testkit.workspace = true
 

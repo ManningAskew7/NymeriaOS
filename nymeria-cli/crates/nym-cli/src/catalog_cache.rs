@@ -149,12 +149,9 @@ impl CatalogCache {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("nym-catalog-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("scratch directory");
-        directory
+    /// Removed when the test lets go of it, also when it fails.
+    fn scratch(name: &str) -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new(&format!("catalog-test-{name}"))
     }
 
     fn cache_in(directory: &Path) -> CatalogCache {
@@ -193,7 +190,8 @@ mod tests {
 
     #[test]
     fn a_saved_catalog_comes_back_for_the_same_backend_user_and_version() {
-        let cache = cache_in(&scratch("round-trip"));
+        let directory = scratch("round-trip");
+        let cache = cache_in(&directory);
         assert_eq!(exact(&cache, &KEY), None, "no file yet");
         cache.save(&KEY, &catalog("thread"));
         assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
@@ -222,7 +220,8 @@ mod tests {
 
     #[test]
     fn the_launch_reads_the_pairs_catalog_before_it_knows_the_version() {
-        let cache = cache_in(&scratch("launch"));
+        let directory = scratch("launch");
+        let cache = cache_in(&directory);
         cache.save(&KEY, &catalog("thread"));
         let cached = cache
             .load("http://localhost:8000/", "user-1")
@@ -238,7 +237,8 @@ mod tests {
 
     #[test]
     fn each_pair_keeps_its_newest_catalog_and_old_pairs_drop_off() {
-        let cache = cache_in(&scratch("pairs"));
+        let directory = scratch("pairs");
+        let cache = cache_in(&directory);
         let user = |user| Key { user, ..KEY };
         cache.save(&user("a"), &catalog("a"));
         cache.save(&user("b"), &catalog("b"));
@@ -297,7 +297,8 @@ mod tests {
 
     #[test]
     fn a_file_past_the_size_limit_is_not_read() {
-        let cache = cache_in(&scratch("large"));
+        let directory = scratch("large");
+        let cache = cache_in(&directory);
         cache.save(&KEY, &catalog("thread"));
         let small = std::fs::read_to_string(&cache.path).expect("the file");
         let limit = usize::try_from(MAX_BYTES).expect("fits");
@@ -317,7 +318,8 @@ mod tests {
     #[test]
     fn saving_what_the_file_already_holds_writes_nothing() {
         use std::os::unix::fs::MetadataExt as _;
-        let cache = cache_in(&scratch("unchanged"));
+        let directory = scratch("unchanged");
+        let cache = cache_in(&directory);
         // Every write replaces the file by a rename: a new inode.
         let inode = || std::fs::metadata(&cache.path).expect("the file").ino();
         cache.save(&KEY, &catalog("thread"));
@@ -341,7 +343,8 @@ mod tests {
     #[test]
     fn the_file_is_the_owners_alone() {
         use std::os::unix::fs::PermissionsExt as _;
-        let directory = scratch("mode").join("fresh");
+        let scratch = scratch("mode");
+        let directory = scratch.join("fresh");
         let cache = cache_in(&directory);
         cache.save(&KEY, &catalog("thread"));
         let mode = |path: &Path| {

@@ -59,11 +59,16 @@ impl Appearance {
         }
         Self {
             colors,
-            tool_icon: document
-                .get(TOOL_ICON_KEY)
-                .and_then(Value::as_str)
-                .and_then(|icon| theme::tool_icon(icon).ok())
-                .filter(|icon| icon != DEFAULT_TOOL_ICON),
+            tool_icon: match document.get(TOOL_ICON_KEY) {
+                Some(Value::String(icon)) => theme::tool_icon(icon).ok(),
+                // Python reads it as `str(value or "")`, so 1 to 9 are digits
+                // and 0 is no icon.
+                Some(Value::Number(number)) if number.as_u64() != Some(0) => {
+                    theme::tool_icon(&number.to_string()).ok()
+                }
+                _ => None,
+            }
+            .filter(|icon| icon != DEFAULT_TOOL_ICON),
             layout: document
                 .get(STATUS_BAR_KEY)
                 .map_or_else(StatusBarLayout::default, StatusBarLayout::from_section),

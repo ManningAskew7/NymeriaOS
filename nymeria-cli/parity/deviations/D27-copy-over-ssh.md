@@ -2,7 +2,7 @@
 
 - **Area:** Clipboard
 - **Status:** implemented
-- **State:** Milestone 3b, lane A: `/copy` through the terminal (OSC 52). `nym-term` `caps.rs` (`Clipboard`, decided from the environment only), `encode.rs` (`clipboard_write`), `nym-cli` `chat/model/inspect.rs` (`copy`, `COPY_LIMIT`), `chat/screen.rs` (the write rides the next frame). Tests: `caps.rs` (`the_clipboard_route_is_decided_from_the_environment`), `encode.rs` (`a_clipboard_write_follows_its_route`), `chat/model/tests/own.rs` (`copy_*`), `chat/screen.rs` (`a_copy_goes_out_with_the_next_frame_and_leaves_nothing_on_screen`), `tests/own_pty.rs` (`copy_puts_the_reply_on_the_terminals_clipboard_and_says_how_much`). The native clipboard tools are an open gap (milestone 6).
+- **State:** Milestone 3b, lane A: `/copy` through the terminal (OSC 52). `nym-term` `caps.rs` (`Clipboard`, decided from the environment only), `encode.rs` (`clipboard_write`), `nym-cli` `chat/model/inspect.rs` (`copy`, `COPY_LIMIT`), `chat/screen.rs` (the write rides the next frame). Tests: `caps.rs` (`the_clipboard_route_is_decided_from_the_environment`), `encode.rs` (`a_clipboard_write_follows_its_route`), `chat/model/tests/own.rs` (`copy_*`, `a_refused_copy_names_the_setting_that_sends_it_anyway`), `chat/screen.rs` (`a_copy_goes_out_with_the_next_frame_and_leaves_nothing_on_screen`), `tests/own_pty.rs` (`copy_puts_the_reply_on_the_terminals_clipboard_and_says_how_much`). The native clipboard tools are an open gap (milestone 6).
 
 ## Python client
 
@@ -17,7 +17,9 @@
 - an unknown terminal: the write, and the answer says it may not have arrived;
 - `TERM=dumb`, GNU screen, Apple Terminal and VTE terminals (GNOME Terminal and its kin), which do not take it: nothing is written, and an error says why and to select the text in scrollback instead.
 
-The text is bounded (75,000 bytes); a longer one is refused with its size. The answer never repeats the text.
+A refusal needs a sure sign, since a wrong one costs a working `/copy` while a write that is not taken costs nothing: GNU screen is `TERM=screen*` with `STY` set (a tmux over SSH also calls itself `screen`, and a terminal started inside screen inherits `STY`), and a VTE terminal is `VTE_VERSION` with `TERM=xterm-256color` and no `XTERM_VERSION` (any terminal opened from a VTE shell inherits `VTE_VERSION`). Anything less is an unknown terminal. `NYM_CLIPBOARD=osc52` says the terminal takes it, whatever the environment suggests (inside tmux the tmux route stays); a refusal names that setting. The scrollback rule is decided apart and stays cautious: either sign of GNU screen keeps a replay from clearing scrollback.
+
+The text is bounded (75,000 bytes, whose base64 form is at most 100,000 bytes); a longer one is refused with its size. The answer never repeats the text.
 
 ## Why
 

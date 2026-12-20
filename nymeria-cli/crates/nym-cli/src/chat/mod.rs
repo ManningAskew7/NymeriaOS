@@ -41,10 +41,10 @@ use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
 use nym_term::modes::Modes;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
 
-use self::handoff::TempFile;
+use self::feed::Feed;
+use self::handoff::{Ran, TempFile};
 use self::history_file::HistoryFile;
 use self::link_io::Here;
 use self::loader::Update;
@@ -56,7 +56,7 @@ use crate::catalog_cache::{self, CatalogCache};
 use crate::config::{self, Ambient};
 use crate::export::Imported;
 use crate::login::{Place, Secret};
-use crate::look::Look;
+use crate::look::{Appearance, AppearanceEdit, Look};
 use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
 use crate::stdio;
@@ -221,6 +221,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     .map_err(|error| {
         format!("the interactive session needs a terminal ({error}); use -m to send one message")
     })?;
+    // After the terminal's own hook, so a panic removes a handoff's file
+    // before that hook ends the process.
+    handoff::remove_on_panic();
     let size = nym_term::io::size();
     let look = Look::detect(args);
 
@@ -297,8 +300,13 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         update_sender,
     ));
     let (report_sender, mut reports) = mpsc::unbounded_channel::<Report>();
-    let (feed_sender, mut feed_items) = mpsc::unbounded_channel::<FeedItem>();
-    let mut feed_task: Option<JoinHandle<()>> = None;
+    // The connection's feed; a new connection gets a new one.
+    let mut feed: Option<Feed> = None;
+    // A first connection asked for by a command while the launch's is still
+    // being tried: the launch's answer waits, and is dropped if it holds.
+    let mut first_link = false;
+    // What the turn asked for while another program had the terminal.
+    let mut held: Vec<Effect> = Vec::new();
     let mut client: Option<Client> = None;
     // The token the client carries: a connection command reuses it.
     let mut token: Option<Secret> = None;
@@ -316,11 +324,12 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 Handoff::Editor(draft) => {
                     TempFile::create(editor::DRAFT_FILE, draft).map(|file| (file, None))
                 }
-                Handoff::Pager => match pager::choose(|name| std::env::var(name).ok()) {
-                    Some(chosen) => TempFile::create(pager::FILE, &screen.transcript_text(&chat))
-                        .map(|file| (file, Some(chosen))),
-                    None => Err(pager::NO_PAGER.to_owned()),
-                },
+                Handoff::Pager => {
+                    pager::choose(|name| std::env::var(name).ok()).and_then(|chosen| {
+                        TempFile::create(pager::FILE, &screen.transcript_text(&chat))
+                            .map(|file| (file, Some(chosen)))
+                    })
+                }
             };
             let (file, chosen) = match prepared {
                 Ok(prepared) => prepared,
@@ -341,40 +350,64 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             inputs = None;
             terminal.suspend(screen.engine.erase_live());
             let path = file.path().to_owned();
-            // The pager's process id, to ask it to end if the session must.
-            let (pid_sender, mut pid) = tokio::sync::oneshot::channel::<u32>();
+            // What the session asks of the pager while it runs.
+            let (asks, asked) = std::sync::mpsc::channel();
             let mut work = match chosen {
                 None => {
                     let command = editor::configured(|name| std::env::var(name).ok());
                     tokio::task::spawn_blocking(move || editor::run(&path, command.as_deref()))
                 }
-                Some(chosen) => tokio::task::spawn_blocking(move || {
-                    let child = pager::spawn(&chosen, &path)?;
-                    let _ = pid_sender.send(child.id());
-                    pager::wait(child, &chosen)
-                }),
+                Some(chosen) => {
+                    tokio::task::spawn_blocking(move || pager::run(&chosen, &path, &asked))
+                }
             };
+            let lost = || Ran::failed("the program could not be run".to_owned());
             let ran = loop {
                 tokio::select! {
-                    done = &mut work => break done.unwrap_or_else(|_| Err("the program could not be run".to_owned())),
+                    done = &mut work => break done.unwrap_or_else(|_| lost()),
                     // The terminal sent these to the program too.
                     number = signals.next() => if !matches!(number, INTERRUPT | QUIT_SIGNAL) {
-                        // A pager is asked to end and given a moment, so it
-                        // puts back its own screen; the editor is left as
-                        // it was. (A pager still starting is waited for.)
-                        if matches!(next, Handoff::Pager)
-                            && let Ok(Ok(pid)) = tokio::time::timeout(PAGER_GRACE, &mut pid).await
-                        {
-                            let _ = pager::end(pid);
-                            let _ = tokio::time::timeout(PAGER_GRACE, &mut work).await;
+                        // A pager is asked to end and given a moment to put
+                        // back its own screen, then ended; the editor is
+                        // left as it was.
+                        let mut ended = None;
+                        if matches!(next, Handoff::Pager) {
+                            for ask in [pager::Ask::End, pager::Ask::Kill] {
+                                if work.is_finished() {
+                                    break;
+                                }
+                                let _ = asks.send(ask);
+                                if let Ok(done) = tokio::time::timeout(PAGER_GRACE, &mut work).await {
+                                    ended = Some(done.unwrap_or_else(|_| lost()));
+                                    break;
+                                }
+                            }
+                        }
+                        if work.is_finished() && ended.is_none() {
+                            ended = Some((&mut work).await.unwrap_or_else(|_| lost()));
+                        }
+                        // One that is gone without cleaning up leaves its
+                        // modes to the session to switch off.
+                        if ended.is_some_and(|ran| ran.abandoned) {
+                            terminal.reclaim();
                         }
                         break 'session Ok(Ending::Signal(number));
+                    },
+                    // The turn goes on meanwhile, on its own clock: what it
+                    // asks for waits until the session has the terminal.
+                    update = next_update(&mut turn) => {
+                        for effect in turn_update(&mut chat, &mut turn, update, started.elapsed()) {
+                            match effect {
+                                Effect::Detach => turn = None,
+                                other => held.push(other),
+                            }
+                        }
                     },
                     // The feed is answered meanwhile: an agent's request to
                     // this client has ten seconds, and what the feed says
                     // for the transcript is shown when the program ends.
                     // Nothing here touches the terminal.
-                    Some(item) = feed_items.recv() => {
+                    Some(item) = next_feed(&mut feed) => {
                         for effect in chat.feed(item).unwrap_or_default() {
                             if let Effect::CliConfig { command_id, command_type, args } = effect {
                                 cli_config(
@@ -389,6 +422,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     },
                 }
             };
+            if ran.abandoned {
+                terminal.reclaim();
+            }
             if let Err(error) = terminal.resume() {
                 break Err(format!("could not take the terminal back: {error}"));
             }
@@ -401,8 +437,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             let now = started.elapsed();
             measure(&mut chat, &screen);
             match next {
-                Handoff::Editor(_) => chat.edited(ran.and_then(|()| editor::read(&file)), now),
-                Handoff::Pager => chat.paged(ran),
+                Handoff::Editor(_) => {
+                    chat.edited(ran.result.and_then(|()| editor::read(&file)), now);
+                }
+                Handoff::Pager => chat.paged(ran.result),
             }
             drop(file);
             // The program may have left the cursor anywhere on its line.
@@ -418,149 +456,141 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
 
         let resize_due = pump.resize_due();
         let deadline = chat.deadline(started.elapsed()).map(|at| started + at);
-        let mut effects = Vec::new();
-        tokio::select! {
-            number = signals.next() => break Ok(Ending::Signal(number)),
-            ok = written.recv() => {
-                if ok != Some(true) {
-                    break Err("the terminal went away".to_owned());
-                }
-                pump.written();
-            },
-            input = next_input(&mut inputs) => match input {
-                None => break Ok(Ending::Quit),
-                Some(Input::Resize(new)) => pump.resized(new),
-                Some(Input::Key(key)) => {
-                    effects = chat.key(key, started.elapsed());
-                    pump.changed();
-                }
-            },
-            update = updates.recv(), if loading => {
-                // A loader that waits says so again at every retry: only
-                // news is a reason to paint.
-                let changed = match update {
-                    // The loader ended: nothing more will come.
-                    None => {
-                        loading = false;
-                        false
+        // What waited for a handoff to end goes first.
+        let mut effects = std::mem::take(&mut held);
+        if effects.is_empty() {
+            tokio::select! {
+                number = signals.next() => break Ok(Ending::Signal(number)),
+                ok = written.recv() => {
+                    if ok != Some(true) {
+                        break Err("the terminal went away".to_owned());
                     }
-                    Some(Update::Waiting(reason)) => chat.waiting(&reason),
-                    Some(Update::Stuck(reason)) => chat.stuck(&reason),
-                    Some(Update::Fatal(reason)) => break Err(reason),
-                    Some(Update::Ready(ready)) => {
-                        let (live, secret, connected) = *ready;
-                        feed_task = Some(tokio::spawn(feed::listen(live.clone(), feed_sender.clone())));
-                        client = Some(live);
-                        token = Some(secret);
-                        effects = chat.connected(connected, started.elapsed());
-                        true
-                    }
-                };
-                if changed {
-                    pump.changed();
-                }
-            },
-            update = next_update(&mut turn) => {
-                let update = update.unwrap_or(TurnUpdate::Ended(TurnEnd {
-                    // The driver went away without a word: nothing is known.
-                    delivery: Delivery::Unanswered,
-                }));
-                if matches!(update, TurnUpdate::Ended(_)) {
-                    turn = None;
-                }
-                effects = chat.turn(update, started.elapsed());
-                pump.changed();
-            },
-            Some(report) = reports.recv() => match report {
-                Report::Stopped { thread_id, answer } => {
-                    effects = chat.stopped(&thread_id, answer, started.elapsed());
-                    pump.changed();
-                }
-                Report::Catalog(answer) => {
-                    let (more, shown) = chat.catalog_fetched(answer, started.elapsed());
-                    effects = more;
-                    // An idle session paints nothing for it.
-                    if shown {
+                    pump.written();
+                },
+                input = next_input(&mut inputs) => match input {
+                    None => break Ok(Ending::Quit),
+                    Some(Input::Resize(new)) => pump.resized(new),
+                    Some(Input::Key(key)) => {
+                        effects = chat.key(key, started.elapsed());
                         pump.changed();
                     }
-                }
-                Report::Command(answer) => {
-                    effects = chat.command_done(answer, started.elapsed());
-                    pump.changed();
-                }
-                Report::Opened(answer) => {
-                    effects = chat.thread_opened(*answer, started.elapsed());
-                    pump.changed();
-                }
-                Report::Overview { thread_id, context, result } => {
-                    if chat.overview_refreshed(&thread_id, context, *result) {
+                },
+                update = updates.recv(), if loading && !first_link => {
+                    // A loader that waits says so again at every retry: only
+                    // news is a reason to paint.
+                    let changed = match update {
+                        // The loader ended: nothing more will come.
+                        None => {
+                            loading = false;
+                            false
+                        }
+                        Some(Update::Waiting(reason)) => chat.waiting(&reason),
+                        Some(Update::Stuck(reason)) => chat.stuck(&reason),
+                        Some(Update::Fatal(reason)) => break Err(reason),
+                        Some(Update::Ready(ready)) => {
+                            let (live, secret, connected) = *ready;
+                            feed = Some(Feed::start(live.clone()));
+                            client = Some(live);
+                            token = Some(secret);
+                            effects = chat.connected(connected, started.elapsed());
+                            true
+                        }
+                    };
+                    if changed {
                         pump.changed();
                     }
-                }
-                Report::Linked(done) => {
-                    let (outcome, proven) = *done;
-                    if let Some((live, secret)) = proven {
-                        // The new connection replaces the old one whole: its
-                        // feed, and the launch's loader if it still runs.
-                        if let Some(task) = feed_task.take() {
-                            task.abort();
-                        }
-                        if loading {
-                            loader.abort();
-                            loading = false;
-                        }
-                        feed_task = Some(tokio::spawn(feed::listen(live.clone(), feed_sender.clone())));
-                        client = Some(live);
-                        token = Some(secret);
+                },
+                update = next_update(&mut turn) => {
+                    effects = turn_update(&mut chat, &mut turn, update, started.elapsed());
+                    pump.changed();
+                },
+                Some(report) = reports.recv() => match report {
+                    Report::Stopped { thread_id, answer } => {
+                        effects = chat.stopped(&thread_id, answer, started.elapsed());
+                        pump.changed();
                     }
-                    if let LinkOutcome::Linked(linked) = &outcome {
-                        place = linked.place.clone();
-                    }
-                    effects = chat.linked(outcome, started.elapsed());
-                    pump.changed();
-                }
-                Report::SignedOut(result) => {
-                    if result.is_ok() {
-                        if let Some(task) = feed_task.take() {
-                            task.abort();
+                    Report::Catalog(answer) => {
+                        let (more, shown) = chat.catalog_fetched(answer, started.elapsed());
+                        effects = more;
+                        // An idle session paints nothing for it.
+                        if shown {
+                            pump.changed();
                         }
-                        if loading {
-                            loader.abort();
-                            loading = false;
-                        }
-                        client = None;
-                        token = None;
                     }
-                    effects = chat.signed_out(result, started.elapsed());
+                    Report::Command(answer) => {
+                        effects = chat.command_done(answer, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::Opened(answer) => {
+                        effects = chat.thread_opened(*answer, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::Overview { thread_id, context, result } => {
+                        if chat.overview_refreshed(&thread_id, context, *result) {
+                            pump.changed();
+                        }
+                    }
+                    Report::Linked(done) => {
+                        first_link = false;
+                        let (outcome, proven) = *done;
+                        if let Some((live, secret)) = proven {
+                            // The new connection replaces the old one whole: its
+                            // feed, and the launch's loader if it still runs.
+                            if loading {
+                                loader.abort();
+                                loading = false;
+                            }
+                            feed = Some(Feed::start(live.clone()));
+                            client = Some(live);
+                            token = Some(secret);
+                        }
+                        if let LinkOutcome::Linked(linked) = &outcome {
+                            place = linked.place.clone();
+                        }
+                        effects = chat.linked(outcome, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::SignedOut(result) => {
+                        if result.is_ok() {
+                            feed = None;
+                            if loading {
+                                loader.abort();
+                                loading = false;
+                            }
+                            client = None;
+                            token = None;
+                        }
+                        effects = chat.signed_out(result, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::Local(result) => {
+                        chat.local_done(result);
+                        pump.changed();
+                    }
+                    Report::Imported(result) => {
+                        effects = chat.imported(*result, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::Health(result) => {
+                        chat.health_checked(result);
+                        pump.changed();
+                    }
+                },
+                Some(item) = next_feed(&mut feed) => {
+                    if let Some(changed) = chat.feed(item) {
+                        effects = changed;
+                        pump.changed();
+                    }
+                },
+                () = sleep_until(resize_due.unwrap_or_else(Instant::now)), if resize_due.is_some() => {
+                    pump.settle_resize(&mut screen.engine);
+                    measure(&mut chat, &screen);
+                },
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    effects = chat.tick(started.elapsed());
                     pump.changed();
-                }
-                Report::Local(result) => {
-                    chat.local_done(result);
-                    pump.changed();
-                }
-                Report::Imported(result) => {
-                    effects = chat.imported(*result, started.elapsed());
-                    pump.changed();
-                }
-                Report::Health(result) => {
-                    chat.health_checked(result);
-                    pump.changed();
-                }
-            },
-            Some(item) = feed_items.recv() => {
-                if let Some(changed) = chat.feed(item) {
-                    effects = changed;
-                    pump.changed();
-                }
-            },
-            () = sleep_until(resize_due.unwrap_or_else(Instant::now)), if resize_due.is_some() => {
-                pump.settle_resize(&mut screen.engine);
-                measure(&mut chat, &screen);
-            },
-            () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                effects = chat.tick(started.elapsed());
-                pump.changed();
-            },
+                },
+            }
         }
 
         for effect in effects {
@@ -574,17 +604,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 Effect::OpenEditor(draft) => handoff = Some(Handoff::Editor(draft)),
                 Effect::OpenPager => handoff = Some(Handoff::Pager),
                 Effect::Customize { line, edit, done } => {
-                    let saved = match settings.cli_config.as_deref() {
-                        Some(path) => {
-                            config::save_appearance(path, &edit).map_err(|error| error.to_string())
-                        }
-                        // Nowhere to keep it: for this session.
-                        None => {
-                            let mut appearance = chat.appearance();
-                            edit.apply(&mut appearance);
-                            Ok(appearance)
-                        }
-                    };
+                    let saved = customize(settings.cli_config.as_deref(), &edit, chat.appearance());
                     chat.customized(&line, &done, saved);
                     pump.changed();
                 }
@@ -716,6 +736,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 // listening to it.
                 Effect::Detach => turn = None,
                 Effect::Link(link) => {
+                    first_link = loading && link.first();
                     let here = Here {
                         cli_config: settings.cli_config.clone(),
                         local: settings.local.clone(),
@@ -813,9 +834,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     };
 
     loader.abort();
-    if let Some(task) = feed_task {
-        task.abort();
-    }
+    drop(feed);
     pump.leave(&mut screen.engine);
     drop(inputs);
     terminal.leave(screen.leave(&mut chat, started.elapsed()));
@@ -838,6 +857,40 @@ fn measure(chat: &mut Chat, screen: &Screen) {
     let size = screen.engine.size();
     chat.terminal.columns = size.columns;
     chat.terminal.rows = size.rows;
+}
+
+/// A turn's update taken: a driver gone without a word ends the turn with
+/// nothing known, and an ended turn is no longer listened to.
+fn turn_update(
+    chat: &mut Chat,
+    turn: &mut Option<TurnHandle>,
+    update: Option<TurnUpdate>,
+    now: Duration,
+) -> Vec<Effect> {
+    let update = update.unwrap_or(TurnUpdate::Ended(TurnEnd {
+        delivery: Delivery::Unanswered,
+    }));
+    if matches!(update, TurnUpdate::Ended(_)) {
+        *turn = None;
+    }
+    chat.turn(update, now)
+}
+
+/// A look change: saved where both clients read it, and the look as saved;
+/// with nowhere to keep it, `current` changed for this session.
+fn customize(
+    path: Option<&std::path::Path>,
+    edit: &AppearanceEdit,
+    current: Appearance,
+) -> Result<Appearance, String> {
+    match path {
+        Some(path) => config::save_appearance(path, edit).map_err(|error| error.to_string()),
+        None => {
+            let mut appearance = current;
+            edit.apply(&mut appearance);
+            Ok(appearance)
+        }
+    }
 }
 
 /// An agent's request to read or change this client's status bar.
@@ -886,6 +939,14 @@ async fn next_input(inputs: &mut Option<InputStream>) -> Option<Input> {
     }
 }
 
+/// The feed's next item; never, when there is no connection.
+async fn next_feed(feed: &mut Option<Feed>) -> Option<FeedItem> {
+    match feed {
+        Some(feed) => feed.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The running turn's next update; never, when no turn runs.
 async fn next_update(turn: &mut Option<TurnHandle>) -> Option<TurnUpdate> {
     match turn {
@@ -928,10 +989,7 @@ mod tests {
 
     #[test]
     fn an_agents_bar_command_is_decided_against_the_layout_as_saved_now() {
-        let directory =
-            std::env::temp_dir().join(format!("nym-chat-test-{}-saved", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("scratch directory");
+        let directory = crate::test_dir::TestDir::new("chat-saved");
         let path = directory.join("cli.json");
         // Launched with the default layout. Since then another client of the
         // account pinned the top bar.
@@ -968,7 +1026,43 @@ mod tests {
         assert_eq!(saved.top, pinned.top, "the other client's top bar is kept");
         assert!(!saved.under.is_empty(), "the agent's bar is saved");
         assert_eq!(chat.layout, saved, "and the session shows what was saved");
-        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_look_change_with_nowhere_to_keep_it_lasts_for_the_session() {
+        // No home directory, so no `cli.json`.
+        let current = crate::look::Appearance {
+            tool_icon: Some("+".to_owned()),
+            ..crate::look::Appearance::default()
+        };
+        let changed = customize(
+            None,
+            &AppearanceEdit::SetToolIcon("*".to_owned()),
+            current.clone(),
+        );
+        assert_eq!(
+            changed,
+            Ok(crate::look::Appearance {
+                tool_icon: Some("*".to_owned()),
+                ..current
+            })
+        );
+        // With a file, the look as saved there, which keeps the rest of it.
+        let directory = crate::test_dir::TestDir::new("chat-look");
+        let path = directory.join("cli.json");
+        std::fs::write(&path, r##"{"theme": {"prompt": "#123456"}}"##).expect("seeded");
+        let saved = customize(
+            Some(&path),
+            &AppearanceEdit::SetToolIcon("*".to_owned()),
+            crate::look::Appearance::default(),
+        )
+        .expect("saved");
+        assert_eq!(saved, config::load_appearance(&path));
+        assert_eq!(saved.tool_icon.as_deref(), Some("*"));
+        assert!(
+            !saved.colors.is_empty(),
+            "the file's colors, not the session's"
+        );
     }
 
     #[test]

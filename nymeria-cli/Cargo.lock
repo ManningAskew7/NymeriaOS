@@ -1011,6 +1011,7 @@ dependencies = [
  "nym-render",
  "nym-term",
  "nym-testkit",
+ "rustix",
  "serde_json",
  "sha2",
  "tokio",
@@ -1065,6 +1066,7 @@ dependencies = [
  "nym-core",
  "nym-testkit",
  "proptest",
+ "rustix",
 ]
 
 [[package]]

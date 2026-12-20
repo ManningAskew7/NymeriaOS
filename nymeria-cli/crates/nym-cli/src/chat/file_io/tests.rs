@@ -272,7 +272,8 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
         request.query.as_deref(),
         Some("path=%2Fworkspace%2Fout%2Freport.pdf")
     );
-    // Not over what is there, unless asked.
+    // Not over what is there, unless asked: refused before any request.
+    let asked = backend.requests().len();
     let refused = download(
         client(&backend),
         download_to(&scratch.0, "profile", false),
@@ -281,6 +282,7 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
     .await
     .unwrap_err();
     assert!(refused.contains("already exists; add --force"), "{refused}");
+    assert_eq!(backend.requests().len(), asked, "nothing was asked for");
     download(
         client(&backend),
         download_to(&scratch.0, "profile", true),
@@ -334,5 +336,74 @@ async fn a_refused_or_oversized_download_leaves_nothing_behind() {
         scratch.names(),
         Vec::<String>::new(),
         "the partial file is gone"
+    );
+}
+
+/// Bytes this thread has written so far, by the kernel's count.
+#[cfg(target_os = "linux")]
+fn written_by_this_thread() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/io")
+        .expect("the thread's I/O counters")
+        .lines()
+        .find_map(|line| line.strip_prefix("wchar:"))
+        .and_then(|count| count.trim().parse().ok())
+        .expect("a write count")
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_files_are_written_off_the_sessions_thread() {
+    // The session's loop runs on one thread: a slow disk must not stall
+    // its keys and frames. The test's runtime is that one thread too.
+    const BIG: usize = 4 << 20;
+    const SPARE: u64 = 256 << 10;
+    let scratch = Scratch::new("off-thread");
+    let backend = MockBackend::start();
+    let message = json!({"role": "user", "content": "x".repeat(BIG)});
+    backend.respond(
+        "GET",
+        "/threads/thread-1/history",
+        Reply::json(
+            200,
+            json!({"thread_id": "thread-1", "messages": [message]}).to_string(),
+        ),
+    );
+    backend.respond("GET", "/threads", Reply::json(200, r#"{"threads": []}"#));
+    backend.respond(
+        "GET",
+        "/workspace/download",
+        Reply::raw(200, "application/octet-stream", vec![b'x'; BIG])
+            .chunked(64 << 10, std::time::Duration::ZERO),
+    );
+
+    let before = written_by_this_thread();
+    let dest = scratch.0.join("big.json");
+    export(
+        client(&backend),
+        export_to(&dest, Format::Json, false),
+        None,
+    )
+    .await
+    .expect("exported");
+    let by_export = written_by_this_thread() - before;
+    assert!(std::fs::metadata(&dest).unwrap().len() > BIG as u64);
+    assert!(by_export < SPARE, "the export wrote {by_export} bytes here");
+
+    let before = written_by_this_thread();
+    download(
+        client(&backend),
+        download_to(&scratch.0, "big.bin", false),
+        None,
+    )
+    .await
+    .expect("downloaded");
+    let by_download = written_by_this_thread() - before;
+    assert_eq!(
+        std::fs::metadata(scratch.0.join("big.bin")).unwrap().len(),
+        BIG as u64
+    );
+    assert!(
+        by_download < SPARE,
+        "the download wrote {by_download} bytes here"
     );
 }

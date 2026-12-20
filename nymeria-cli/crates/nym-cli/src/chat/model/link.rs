@@ -11,14 +11,13 @@
 
 use std::time::Duration;
 
-use nym_core::command::{Catalog, Owned, split_words};
+use nym_core::command::{Owned, split_words};
 use nym_core::form::Form;
 use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::text::sanitize;
 use nym_protocol::{check_base_url, is_loopback_url};
 use serde_json::json;
 
-use super::commands::CatalogState;
 use super::{Chat, Connected, Effect, Phase, Running};
 use crate::login::{Place, Said, Secret, saved_token_cancel_note, saved_token_refused};
 
@@ -39,6 +38,17 @@ pub enum Link {
     Reconnect { first: bool },
     /// `/account switch`: the same backend and token, acting as `user_id`.
     Switch { user_id: String },
+}
+
+impl Link {
+    /// Asked for before the session's first connection: the launch's own
+    /// attempt gives way to it.
+    pub const fn first(&self) -> bool {
+        match self {
+            Self::Login { first, .. } | Self::Reconnect { first } => *first,
+            Self::Switch { .. } => false,
+        }
+    }
 }
 
 /// How a connection change went.
@@ -417,8 +427,7 @@ impl Chat {
             self.new_thread_written = false;
             self.claiming = None;
             self.reasoning_hint = None;
-            self.catalog = Catalog::default();
-            self.catalog_state = CatalogState::default();
+            self.catalog_moved();
             effects.push(Effect::NewThread);
         }
         if first {
@@ -504,7 +513,9 @@ fn login_args(words: &[String]) -> Result<(Option<String>, Option<String>), Stri
         if let Some(value) = word.strip_prefix("--user-id=") {
             user = Some(value.to_owned());
         } else if word.starts_with("--") {
-            return Err(format!("Unknown login option: {word}"));
+            // The option's name only: its value may be a token.
+            let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
+            return Err(format!("Unknown login option: {name}"));
         } else if url.is_some() {
             return Err(LOGIN_USAGE.to_owned());
         } else {

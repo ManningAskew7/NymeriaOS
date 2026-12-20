@@ -58,6 +58,17 @@ fn a_server_name_becomes_one_safe_component() {
         ("nul.txt", "_nul.txt"),
         ("lpt9.tar.gz", "_lpt9.tar.gz"),
         ("console.txt", "console.txt"),
+        // Every name Windows keeps (its naming-files page): 0 and the
+        // superscript digits too, and the console's own two.
+        ("COM0", "_COM0"),
+        ("lpt0.log", "_lpt0.log"),
+        ("COM\u{b9}.txt", "_COM\u{b9}.txt"),
+        ("com\u{b2}", "_com\u{b2}"),
+        ("LPT\u{b3}", "_LPT\u{b3}"),
+        ("CONIN$", "_CONIN$"),
+        ("conout$.txt", "_conout$.txt"),
+        ("COM10", "COM10"),
+        ("LPT\u{b4}", "LPT\u{b4}"),
     ];
     for (raw, safe) in cases {
         assert_eq!(safe_name(raw), safe, "{raw:?}");
@@ -153,6 +164,44 @@ fn a_link_where_the_file_goes_is_never_followed() {
             .is_symlink()
     );
     assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+}
+
+#[test]
+fn placing_never_replaces_what_arrived_after_the_check_unless_forced() {
+    // The pre-check passed, then something appeared where the file goes
+    // (another program, a second save): placing refuses and keeps it.
+    let scratch = Scratch::new("place");
+    let dest = scratch.0.join("out.json");
+    check_free(&dest, false).expect("free at first");
+    let mut pending = Pending::create(&dest, 100).unwrap();
+    pending.write(b"mine").unwrap();
+    std::fs::write(&dest, "arrived meanwhile").unwrap();
+    let refused = pending.place(false).unwrap_err();
+    assert!(matches!(refused, SaveError::Exists(_)), "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "arrived meanwhile");
+    assert_eq!(scratch.names(), ["out.json"], "the temporary file went");
+    // Forced, it is replaced.
+    let mut pending = Pending::create(&dest, 100).unwrap();
+    pending.write(b"mine").unwrap();
+    pending.place(true).expect("replaced");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "mine");
+    assert_eq!(scratch.names(), ["out.json"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_pre_check_counts_a_link_as_there_without_following_it() {
+    // A link to nothing is something there; a link to a file is not
+    // judged by that file.
+    let scratch = Scratch::new("check");
+    let dangling = scratch.0.join("dangling");
+    std::os::unix::fs::symlink(scratch.0.join("nowhere"), &dangling).unwrap();
+    assert!(matches!(
+        check_free(&dangling, false),
+        Err(SaveError::Exists(_))
+    ));
+    assert!(check_free(&dangling, true).is_ok(), "forced, anything goes");
+    assert!(check_free(&scratch.0.join("free"), false).is_ok());
 }
 
 #[test]

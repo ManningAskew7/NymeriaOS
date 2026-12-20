@@ -7,7 +7,7 @@
 ## Python client
 
 - `/export [json|md|jsonl] [--output PATH] [--sanitize]` writes with `write_text`: over any file there, through a link, with the default file mode. It answers `Exported <n> messages to <path> (<format>)`, the path as typed. A non-text content block in Markdown is printed as Python prints it (`commands/export.py`).
-- `/import <file>` reads the whole file, of any size.
+- `/import <file>` reads the whole file, of any size; `/export` reads the whole history, of any size.
 
 ## Rust client
 
@@ -15,6 +15,7 @@
 - An `--output` naming a directory, or ending in a separator, takes the default name inside it.
 - The answer gives the absolute path and the size: `Exported <n> messages to <path> (<format>, <bytes> bytes)`.
 - The formats are byte-compatible with Python's (JSON as `json.dumps(indent=2, ensure_ascii=False)` writes it), except that a non-text content block in Markdown is printed as JSON.
+- `/export` reads the history within the client's 32 MiB bound on a plain answer; a longer one fails and writes nothing.
 - `/import` reads at most 50 MiB of UTF-8 text; the JSON error after `Invalid JSON:` is the Rust parser's wording.
 
 ## Why

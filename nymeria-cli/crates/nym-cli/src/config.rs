@@ -468,7 +468,8 @@ fn save_active_profile_at(
 pub fn sign_out(path: &Path) -> Result<Option<Profile>, SaveError> {
     update(path, |document| {
         let removed = CliConfig::from_document(document).active().cloned();
-        if let Some(Value::String(name)) = document.get("active_profile").cloned()
+        // The name as the login was found under: blanks around it trimmed.
+        if let Some(name) = clean(document.get("active_profile")).map(str::to_owned)
             && let Some(Value::Object(profiles)) = document.get_mut("profiles")
         {
             profiles.remove(&name);
@@ -527,6 +528,32 @@ pub(crate) fn update<T>(
     path: &Path,
     edit: impl FnOnce(&mut Map<String, Value>) -> T,
 ) -> Result<T, SaveError> {
+    // One rewrite at a time in this process (`/logout` runs on its own
+    // thread): two at once would each write back what they read, and the
+    // later would undo the earlier.
+    static REWRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _alone = REWRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut document = writable_document(path)?;
+    let result = edit(&mut document);
+    let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
+        .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
+    text.push('\n');
+    write_private(path, text.as_bytes())
+        .map_err(|error| SaveError::Io(path.to_path_buf(), error))?;
+    Ok(result)
+}
+
+/// Whether [`update`] would rewrite the file as it is now: an error says
+/// why not. Nothing is written.
+pub fn check_writable(path: &Path) -> Result<(), SaveError> {
+    writable_document(path).map(drop)
+}
+
+/// The file's object as [`update`] starts from it: missing is empty, no
+/// `version` is version 1 from now on, another version is refused.
+fn writable_document(path: &Path) -> Result<Map<String, Value>, SaveError> {
     let mut document = read_object(path)?.unwrap_or_default();
     match document.get("version") {
         None => {
@@ -535,13 +562,7 @@ pub(crate) fn update<T>(
         Some(version) if version.as_u64() == Some(CONFIG_VERSION) => {}
         Some(_) => return Err(SaveError::UnknownFormat(path.to_path_buf())),
     }
-    let result = edit(&mut document);
-    let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
-        .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
-    text.push('\n');
-    write_private(path, text.as_bytes())
-        .map_err(|error| SaveError::Io(path.to_path_buf(), error))?;
-    Ok(result)
+    Ok(document)
 }
 
 /// Sets `key` to `section`, or removes it for `None`.
@@ -595,8 +616,10 @@ pub(crate) fn sorted(value: Value) -> Value {
 /// directory, then renames it into place. The temporary file is created
 /// owner-only, so the token is never readable by others, not even briefly.
 /// A directory this call creates is owner-only too; an existing one keeps
-/// its permissions.
+/// its permissions. A `path` that is a symbolic link stays one: the file it
+/// names is replaced, as the Python client's write in place changes it.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = &link_target(path)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -611,19 +634,34 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = parent.join(temp_name);
-
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    // A crashed earlier run of this same process id may have left one.
-    let _ = std::fs::remove_file(&temp);
+    // A name no other write has: another thread may be writing beside it,
+    // and a file a crash left behind is never taken over.
+    let mut opened = None;
+    for attempt in 0..100_u32 {
+        let mut temp_name = std::ffi::OsString::from(".");
+        temp_name.push(name);
+        temp_name.push(format!(".{}-{attempt}.tmp", std::process::id()));
+        let temp = parent.join(temp_name);
+        match options.open(&temp) {
+            Ok(file) => {
+                opened = Some((file, temp));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let (mut file, temp) = opened.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free temporary name beside it",
+        )
+    })?;
     let result = (|| {
-        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&temp, path)
@@ -632,6 +670,26 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+/// The file `path` names once every symbolic link is followed; `path`
+/// itself when it is no link or does not exist.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // The kernel's own limit on links in one lookup.
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other("too many levels of symbolic links"))
 }
 
 /// Resolves the connection. First non-blank wins, per value:
@@ -1364,6 +1422,146 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sign_out_removes_the_login_it_names_when_the_active_name_is_padded() {
+        // O1: the active name is read trimmed, as the Python client's
+        // `remove_active_profile_token` pops it.
+        let dir = TempDir::new("sign-out-padded");
+        let path = dir.path().join("cli.json");
+        std::fs::write(
+            &path,
+            r#"{"version": 1, "active_profile": " work ", "profiles": {"work": {"api_url": "https://w.example", "api_key": "nym_work"}}}"#,
+        )
+        .unwrap();
+        let removed = sign_out(&path).expect("written").expect("the active login");
+        assert_eq!(removed.api_url, "https://w.example");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("nym_work"),
+            "the login said removed is gone: {text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_stays_a_link_and_its_target_is_written() {
+        // A `cli.json` kept elsewhere (dotfiles) and linked in.
+        let dir = TempDir::new("linked");
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let target = dotfiles.join("cli.json");
+        std::fs::write(&target, r##"{"theme": {"accent": "#88c0d0"}}"##).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        // A relative link to a relative link: both are followed.
+        std::os::unix::fs::symlink("../dotfiles/cli.json", home.join("real.json")).unwrap();
+        let path = home.join("cli.json");
+        std::os::unix::fs::symlink("real.json", &path).unwrap();
+
+        save_active_profile(&path, &new_profile()).expect("saved");
+        let kind = |p: &Path| std::fs::symlink_metadata(p).unwrap().file_type();
+        assert!(kind(&path).is_symlink() && kind(&home.join("real.json")).is_symlink());
+        let written = std::fs::read_to_string(&target).unwrap();
+        assert!(
+            written.contains("nym_new") && written.contains("#88c0d0"),
+            "{written}"
+        );
+        let beside: Vec<_> = std::fs::read_dir(&dotfiles)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["cli.json"], "no temporary file is left");
+        assert_eq!(CliConfig::load(&path).active().unwrap().api_key, "nym_new");
+
+        // A link to nothing yet: the file is made where it points.
+        let fresh = dir.path().join("fresh.json");
+        std::os::unix::fs::symlink(dotfiles.join("new.json"), &fresh).unwrap();
+        save_status_bar(&fresh, &layout_of(None, &["model"], None)).expect("saved");
+        assert!(kind(&fresh).is_symlink());
+        assert!(dotfiles.join("new.json").is_file());
+
+        // A loop is an error, not a hang, and nothing is written.
+        let looped = dir.path().join("loop.json");
+        std::os::unix::fs::symlink("loop.json", &looped).unwrap();
+        assert!(matches!(
+            save_active_profile(&looped, &new_profile()),
+            Err(SaveError::Io(..))
+        ));
+    }
+
+    #[test]
+    fn a_write_never_takes_over_a_temporary_file_it_did_not_make() {
+        // A crash can leave `.cli.json.<pid>-0.tmp`; a later write in a
+        // process with the same id must not unlink or reuse it.
+        let dir = TempDir::new("leftover");
+        let path = dir.path().join("cli.json");
+        let pid = std::process::id();
+        let others = [
+            format!(".cli.json.{pid}.tmp"),
+            format!(".cli.json.{pid}-0.tmp"),
+        ];
+        for name in &others {
+            std::fs::write(dir.path().join(name), "another writer's").unwrap();
+        }
+        save_active_profile(&path, &new_profile()).expect("saved");
+        for name in &others {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                "another writer's",
+                "{name}"
+            );
+        }
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut expected = vec!["cli.json".to_owned()];
+        expected.extend(others.iter().cloned());
+        expected.sort();
+        assert_eq!(names, expected, "this write left nothing of its own");
+        // A failed rename removes the write's own temporary file.
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir_all(blocked.join("full")).unwrap();
+        assert!(write_private(&blocked, b"{}").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn a_look_change_racing_a_logout_never_undoes_it_or_misreports() {
+        // `/logout` writes on its own thread while the loop may save a
+        // look change. Every answer must match the file.
+        let dir = TempDir::new("race");
+        let path = dir.path().join("cli.json");
+        for round in 0..300 {
+            save_active_profile(&path, &new_profile()).expect("a fresh login");
+            let barrier = std::sync::Barrier::new(2);
+            let (logout, look) = std::thread::scope(|scope| {
+                let logout = scope.spawn(|| {
+                    barrier.wait();
+                    sign_out(&path)
+                });
+                barrier.wait();
+                let icon = if round % 2 == 0 { "*" } else { "+" };
+                let look = save_appearance(&path, &AppearanceEdit::SetToolIcon(icon.to_owned()));
+                (logout.join().expect("no panic"), look)
+            });
+            let logout = logout.unwrap_or_else(|error| panic!("round {round}: logout {error}"));
+            let look = look.unwrap_or_else(|error| panic!("round {round}: look {error}"));
+            assert!(logout.is_some(), "round {round}: the login was there");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("nym_new"),
+                "round {round}: logout said removed, the file still has it: {text}"
+            );
+            assert_eq!(
+                load_appearance(&path).tool_icon,
+                look.tool_icon,
+                "round {round}: the look said saved is in the file"
+            );
+        }
+    }
+
     // K3: the status bar section, shared with the Python client's
     // `statusbar_config.py`.
 
@@ -1602,7 +1800,12 @@ mod tests {
         for (text, icon) in [
             (r#"{"tool_icon": "ab"}"#, None),
             (r#"{"tool_icon": "❖"}"#, None),
-            (r#"{"tool_icon": 7}"#, None),
+            // Python's `str(value or "")`: a digit is a glyph, 0 is none.
+            (r#"{"tool_icon": 7}"#, Some("7")),
+            (r#"{"tool_icon": 0}"#, None),
+            (r#"{"tool_icon": 12}"#, None),
+            (r#"{"tool_icon": 7.5}"#, None),
+            (r#"{"tool_icon": true}"#, None),
             (r#"{"version": 9, "tool_icon": "*"}"#, Some("*")),
         ] {
             std::fs::write(&path, text).unwrap();

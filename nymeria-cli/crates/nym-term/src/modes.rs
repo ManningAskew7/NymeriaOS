@@ -27,6 +27,19 @@ const KEYBOARD_POP: &str = "\x1b[<u";
 const TITLE_PUSH: &str = "\x1b[22;0t";
 const TITLE_POP: &str = "\x1b[23;0t";
 
+/// Save the cursor (DECSC), written as the terminal is handed out. xterm
+/// restores the cursor on leaving the alternate screen even when it was
+/// never entered ([`RECLAIM`] after a program killed before entering it),
+/// and with nothing saved that is the top left corner, where the next frame
+/// would overwrite what is on screen.
+pub const SAVE_CURSOR: &str = "\x1b7";
+/// What a program that ended without cleaning up (killed by a signal) may
+/// have left on: its own screen, mouse reporting, application cursor and
+/// keypad keys, odd colors, autowrap off, a hidden cursor. Written before
+/// the session's own modes, which a terminal keeps per screen.
+pub const RECLAIM: &str =
+    "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[0m\x1b[?7h\x1b[?25h";
+
 /// Which optional modes the client turns on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modes {

@@ -12,6 +12,9 @@
 //!
 //! An idle session wakes for nothing but this stream's keepalives, which
 //! end inside the stream reader and never reach the session loop.
+//!
+//! Each connection has its own [`Feed`]: what an old connection sent and
+//! the session had not read yet goes with it, never taken for the new one's.
 
 use std::time::Duration;
 
@@ -29,8 +32,36 @@ const MAX_DELAY: Duration = Duration::from_secs(30);
 /// attempt starts over at the first delay.
 const HEALTHY_AFTER: Duration = Duration::from_secs(10);
 
+/// One connection's feed: its listener, and what it sent that the session
+/// has not read yet. Dropping it ends the listener and drops those.
+pub struct Feed {
+    listener: tokio::task::JoinHandle<()>,
+    items: mpsc::UnboundedReceiver<FeedItem>,
+}
+
+impl Feed {
+    pub fn start(client: Client) -> Self {
+        let (sender, items) = mpsc::unbounded_channel();
+        Self {
+            listener: tokio::spawn(listen(client, sender)),
+            items,
+        }
+    }
+
+    /// The next item; `None` once the listener has ended.
+    pub async fn next(&mut self) -> Option<FeedItem> {
+        self.items.recv().await
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
 /// Listens until the receiver goes away.
-pub async fn listen(client: Client, items: mpsc::UnboundedSender<FeedItem>) {
+async fn listen(client: Client, items: mpsc::UnboundedSender<FeedItem>) {
     let mut delay = FIRST_DELAY;
     // Said only when it changes: a backend that stays away is one piece of
     // news, not one per attempt.
@@ -194,6 +225,50 @@ mod tests {
             .await
             .expect("the listener ended")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_connections_feed_never_carries_what_the_old_one_sent() {
+        // The old feed's unread items go with it.
+        use nym_protocol::ClientConfig;
+        use nym_testkit::backend::{LiveStream, MockBackend, Reply};
+
+        let start = |backend: &MockBackend, stream: &LiveStream| {
+            backend.respond("GET", "/autonomous/stream", Reply::live(stream));
+            Feed::start(
+                Client::new(ClientConfig {
+                    token: Some("token-1".to_owned()),
+                    ..ClientConfig::new(backend.base_url())
+                })
+                .unwrap(),
+            )
+        };
+        let soon = Duration::from_secs(5);
+        let next = async |feed: &mut Feed| {
+            tokio::time::timeout(soon, feed.next())
+                .await
+                .expect("an item in time")
+                .expect("the listener is alive")
+        };
+        let (old_backend, old_stream) = (MockBackend::start(), LiveStream::new());
+        let mut feed = start(&old_backend, &old_stream);
+        assert_eq!(next(&mut feed).await, FeedItem::Up);
+        old_stream.send(r#"{"type":"thread_updated","thread_id":"t1","title":"Old"}"#);
+        // Arrived, not read.
+        let deadline = Instant::now() + soon;
+        while feed.items.is_empty() {
+            assert!(Instant::now() < deadline, "the old item arrives");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let (new_backend, new_stream) = (MockBackend::start(), LiveStream::new());
+        feed = start(&new_backend, &new_stream);
+        assert_eq!(next(&mut feed).await, FeedItem::Up);
+        new_stream.send(r#"{"type":"thread_updated","thread_id":"t1","title":"New"}"#);
+        let FeedItem::Event { parsed, .. } = next(&mut feed).await else {
+            panic!("the new connection's event");
+        };
+        assert!(format!("{parsed:?}").contains("New"), "{parsed:?}");
     }
 
     #[test]
