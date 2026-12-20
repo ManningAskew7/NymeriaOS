@@ -23,7 +23,8 @@
 //! entry order: the first entry or block that can still change holds the
 //! frontier, and it and everything after it are provisional. A command
 //! exchange is final when added; one added while a reply is still open
-//! sits after it and is held with it, like a notice (D66). The entry
+//! sits after it and is held with it, like a notice (D66), and the turn's
+//! summary line is put above it by the reducer. The entry
 //! kinds render through one function each ([`user_echo`],
 //! [`assistant::render`], [`notice_rows`], [`summary_rows`],
 //! [`exchange_rows`]); spacing between them is one rule set,

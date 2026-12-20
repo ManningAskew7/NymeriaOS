@@ -104,18 +104,52 @@ fn a_command_run_during_a_turn_waits_behind_the_open_reply_which_keeps_its_outpu
     assert_eq!(reply_text(&session, 1), "Hello.");
     assert_eq!(session.turn.status, TurnStatus::Streaming);
 
-    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    let change = feed(&mut session, json!({"type": "done", "status": "complete"}));
     assert_eq!(
         kinds(&session),
-        ["user", "reply", "command", "summary"],
-        "the summary line follows what the turn printed"
+        ["user", "reply", "summary", "command"],
+        "the summary line stays under the reply it sums up"
     );
+    assert_eq!(
+        (change.removed, change.appended),
+        (0, 1),
+        "one entry more, none taken away"
+    );
+    assert!(change.first.is_some_and(|first| first <= 2));
     assert_eq!(session.settled_len(), 4);
     assert_eq!(
-        session.transcript[2],
+        session.transcript[3],
         Entry::Command(exchange("/model show", "Model: x")),
         "never changed"
     );
+}
+
+#[test]
+fn the_summary_goes_above_every_held_command_and_below_the_turns_own_notices() {
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(&mut session, json!({"type": "response", "content": "Hel"}));
+    session.command(exchange("/a", "one"));
+    feed(
+        &mut session,
+        json!({"type": "provider_retry", "content": "Retrying."}),
+    );
+    session.command(exchange("/b", "two"));
+    feed(&mut session, json!({"type": "response", "content": "lo."}));
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "summary", "command", "command"]
+    );
+    assert_eq!(
+        session.transcript[4..],
+        [
+            Entry::Command(exchange("/a", "one")),
+            Entry::Command(exchange("/b", "two")),
+        ],
+        "in the order they were run"
+    );
+    assert_eq!(session.settled_len(), 6);
 }
 
 #[test]

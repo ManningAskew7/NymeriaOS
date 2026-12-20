@@ -606,8 +606,8 @@ fn a_command_run_during_a_reply_prints_after_the_reply_and_once() {
     // Plan m3 behavior 7: a command sent while a turn runs shows at once,
     // without disturbing the reply's rows. Its exchange waits under the
     // open reply (live), the reply keeps streaming into its own rows above
-    // it, and once the reply settles the exchange is printed after it,
-    // before the turn's summary (D66, D89).
+    // it, and once the reply settles the exchange is printed after it and
+    // after the turn's summary line, which stays under the reply (D89).
     let mut live = Live::start("Explain");
     let mut view = TranscriptView::new();
     live.send(json!({"type": "response", "content": "First part.\n\n"}));
@@ -661,13 +661,13 @@ fn a_command_run_during_a_reply_prints_after_the_reply_and_once() {
     );
     assert!(at("Second part.") < at("/model"), "{printed:?}");
     assert!(
-        at("/model") < at("42 t/s"),
-        "before the summary: {printed:?}"
+        at("Second part.") < at("42 t/s") && at("42 t/s") < at("/model"),
+        "the summary line is under the reply, above the exchange: {printed:?}"
     );
     let summary = at("42 t/s").expect("a summary line");
     assert_eq!(
-        printed[summary - 2..summary],
-        ["  Model:    claude-opus-5", ""],
-        "one blank row between the exchange and the summary"
+        printed[summary + 1..summary + 3],
+        ["", "› /model"],
+        "one blank row between the summary and the exchange"
     );
 }

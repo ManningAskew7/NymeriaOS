@@ -294,10 +294,10 @@ impl Session {
     /// A slash command this client ran, with what it printed: appended at
     /// the end, its text cleaned (D54). Nothing changes it afterwards. With
     /// no reply open it is final at once. Run while a reply is still open, it
-    /// lands after that reply and is final when the reply is (it then sits
-    /// before the turn's summary line), as a notice does (D66): the reply's
-    /// later output goes on into the reply above it, so the rows printed
-    /// live and the rows a replay draws stay the same.
+    /// lands after that reply and is final when the reply is, as a notice
+    /// is (D66): the reply's later output goes on into the reply above it,
+    /// so the rows printed live and the rows a replay draws stay the same.
+    /// The turn's summary line is then put above it, under the reply.
     pub fn command(&mut self, exchange: CommandExchange) -> TranscriptChange {
         self.change = TranscriptChange::default();
         self.push_entry(Entry::Command(CommandExchange {
@@ -1112,15 +1112,44 @@ impl Session {
         {
             return;
         }
-        self.push_entry(Entry::TurnSummary(TurnSummary {
+        let summary = Entry::TurnSummary(TurnSummary {
             duration: self.turn.last_duration,
             outcome: self.turn.outcome,
             model: self.model.clone(),
             context_stats: self.context_stats.clone(),
-        }));
+        });
+        let at = self.insert_under_reply(index, summary);
         if !at_done {
-            self.open_summary = Some(self.transcript.len() - 1);
+            self.open_summary = Some(at);
         }
+    }
+
+    /// Puts the summary line under the open reply at `reply` and returns
+    /// its index: after the reply and the turn's notices, above any command
+    /// run meanwhile. Such a command is no part of the turn, and a summary
+    /// under its output would read as the command's own time. The commands
+    /// are still held behind the open reply, never printed, so moving them
+    /// rewrites no printed row.
+    fn insert_under_reply(&mut self, reply: usize, summary: Entry) -> usize {
+        let is_command = |entry: &Entry| matches!(entry, Entry::Command(_));
+        let Some(first) = self.transcript[reply + 1..]
+            .iter()
+            .position(is_command)
+            .map(|offset| reply + 1 + offset)
+        else {
+            self.push_entry(summary);
+            return self.transcript.len() - 1;
+        };
+        debug_assert!(self.settled <= first, "a held command is not final");
+        self.touch(first);
+        let (commands, turn): (Vec<Entry>, Vec<Entry>) =
+            self.transcript.drain(first..).partition(is_command);
+        self.transcript.extend(turn);
+        let at = self.transcript.len();
+        self.transcript.push(summary);
+        self.transcript.extend(commands);
+        self.change.appended += 1;
+        at
     }
 
     /// Moves the settled prefix up to the first entry an event can still
