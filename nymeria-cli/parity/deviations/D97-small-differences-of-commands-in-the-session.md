@@ -12,7 +12,7 @@
 
 ## Rust client
 
-- Before the first message, a command runs with the id the first message will claim, chosen once at the first need; the server reads that id without registering it (`core/command_service.py` `execute`, `gate_thread`), and a command that writes to it claims it for this user, so the first message's claim then succeeds and what the command set applies to the conversation. No thread is created for a command that only reads.
+- Before the first message, a command runs with the id the first message will claim, chosen once at the first need; the server reads that id without registering it (`core/command_service.py` `execute`, `gate_thread`), and a command that writes to it claims it for this user, so the first message's claim then succeeds and what the command set applies to the conversation. No thread is created for a command that only reads. Leaving after one that changed it offers that thread to resume (D76).
 - The bare word `help` shows the keys and points to `/help`, which lists the commands (both work before the connection; the keys are a launch note until then).
 - The two refresh hints read the open thread's overview again, once for both, and the context figures of the last turn give way to the overview's after a context change. A `reasoning` hint shows on the bar as `think on`, `think <effort>`, or nothing when off.
 

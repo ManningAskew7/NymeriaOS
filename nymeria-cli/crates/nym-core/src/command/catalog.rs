@@ -162,6 +162,10 @@ pub(crate) enum Root {
     },
 }
 
+/// The most entries a catalog may list. A real one lists a few hundred (the
+/// recorded admin catalog, 162); a session refuses a longer list as a miss.
+pub const MAX_CATALOG_ENTRIES: usize = 2_000;
+
 /// The catalog of one account on one backend, with the rows the slash panel
 /// offers. [`Catalog::default`] is the state before any catalog arrived:
 /// only the client's own commands are known.
@@ -548,26 +552,29 @@ fn build_rows(commands: &[Command], roots: &BTreeMap<String, Root>) -> Vec<Row> 
         nodes.insert(path, Node::Owned(owned));
     }
 
+    // Each node's children, by its path, in one pass: the words that can
+    // follow it (each child's own and its aliases).
+    let mut child_words: BTreeMap<&[String], Vec<String>> = BTreeMap::new();
+    for (path, node) in &nodes {
+        if let Some((word, parent)) = path.split_last() {
+            let words = child_words.entry(parent).or_default();
+            words.push(word.clone());
+            if let Node::Owned(owned) = node {
+                words.extend(owned.aliases.iter().map(|alias| fold(alias)));
+            }
+        }
+    }
     let mut rows = Vec::new();
     for (path, node) in &nodes {
-        let children: Vec<&Node<'_>> = nodes
-            .iter()
-            .filter(|(key, _)| key.len() == path.len() + 1 && key.starts_with(path))
-            .map(|(_, child)| child)
-            .collect();
-        let child_words: Vec<String> = nodes
-            .iter()
-            .filter(|(key, _)| key.len() == path.len() + 1 && key.starts_with(path))
-            .flat_map(|(key, child)| {
-                let own = key.last().cloned().into_iter();
-                let aliases = match child {
-                    Node::Owned(owned) => owned.aliases.iter().map(|alias| fold(alias)).collect(),
-                    _ => Vec::new(),
-                };
-                own.chain(aliases)
-            })
-            .collect();
-        node_rows(path, *node, !children.is_empty(), &child_words, &mut rows);
+        let words = child_words.get(path.as_slice());
+        let has_children = words.is_some();
+        node_rows(
+            path,
+            *node,
+            has_children,
+            words.map_or(&[], Vec::as_slice),
+            &mut rows,
+        );
     }
     for root in roots.values() {
         if let Root::Alias {

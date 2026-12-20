@@ -22,7 +22,9 @@ mod panel;
 mod route;
 mod secret;
 
-pub use catalog::{Catalog, Command, ExecutionKind, ListedAlias, OnEnter, Row, Tier};
+pub use catalog::{
+    Catalog, Command, ExecutionKind, ListedAlias, MAX_CATALOG_ENTRIES, OnEnter, Row, Tier,
+};
 pub use owned::{OWNED, Owned, OwnedCommand, OwnedSubcommand};
 pub use panel::{Enter, MAX_ROWS, PanelView, SlashPanel, usage_hint};
 pub use route::{Route, route};

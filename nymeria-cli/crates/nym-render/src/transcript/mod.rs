@@ -24,7 +24,10 @@
 //! frontier, and it and everything after it are provisional. A command
 //! exchange is final when added; one added while a reply is still open
 //! sits after it and is held with it, like a notice (D66), and the turn's
-//! summary line is put above it by the reducer. The entry
+//! summary line is put above it by the reducer. Held, it is drawn
+//! collapsed (its echo, its first rows, a count of the rest), rendered once
+//! and kept, so a long result costs a frame little and leaves the reply in
+//! view; it is printed whole when the reply settles. The entry
 //! kinds render through one function each ([`user_echo`],
 //! [`assistant::render`], [`notice_rows`], [`summary_rows`],
 //! [`exchange_rows`]); spacing between them is one rule set,
@@ -42,7 +45,9 @@ mod tool_row;
 use std::time::Duration;
 
 use nym_core::row::{Attrs, Row, Span, Style};
-use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind, TurnSummary, UserMessage};
+use nym_core::state::{
+    CommandExchange, CommandLevel, Entry, Notice, NoticeKind, TurnSummary, UserMessage,
+};
 use nym_core::text;
 use serde_json::Value;
 
@@ -114,6 +119,48 @@ pub struct TranscriptView {
     active: Option<AssistantCursor>,
     /// The spacing after the last row handed out.
     spacing: Spacing,
+    /// Exchanges held behind an open reply, as their collapsed rows.
+    held: Vec<Held>,
+}
+
+/// The most rows of a held exchange's output drawn while the reply above it
+/// is open.
+const HELD_ROWS: usize = 4;
+
+/// An exchange held behind an open reply, rendered once and drawn from
+/// here on every frame until the reply settles.
+struct Held {
+    /// Which exchange: where its output is stored and how long it is (no
+    /// two exchanges of a transcript share that storage), and the parts
+    /// that tell apart two whose output is empty.
+    output: (usize, usize),
+    line: String,
+    notes: Vec<String>,
+    level: CommandLevel,
+    width: usize,
+    rows: Vec<Row>,
+    wants_highlighter: bool,
+    /// Drawn by the last pass: one that was not is no longer held.
+    seen: bool,
+}
+
+impl Held {
+    fn draws(&self, exchange: &CommandExchange, width: usize) -> bool {
+        self.output == (exchange.output.as_ptr().addr(), exchange.output.len())
+            && self.width == width
+            && self.line == exchange.line
+            && self.notes == exchange.notes
+            && self.level == exchange.level
+    }
+}
+
+/// What a pass does with an exchange held behind an open reply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldDraw {
+    /// Collapsed, as a frame draws it.
+    Collapsed,
+    /// Whole: nothing later will print it.
+    Whole,
 }
 
 /// A transcript rendered from data: the final rows followed by the
@@ -140,13 +187,14 @@ impl TranscriptView {
     }
 
     /// One frame whose provisional rows should fit in `tail_budget` rows.
-    /// While they do not and the frontier waits on a tool row, that row is
-    /// committed as it stands: a running row in its running form, its
-    /// finished form following at the next block boundary after the call
-    /// lands (PLAN 4.3, "Commit frontier"); a landed row before artifacts
-    /// still to come. That is the one place live rows differ from a later
-    /// render from data, which shows the finished row alone, artifacts
-    /// included.
+    /// While the rows of the entry at the frontier do not and it waits on a
+    /// tool row, that row is committed as it stands: a running row in its
+    /// running form, its finished form following at the next block boundary
+    /// after the call lands (PLAN 4.3, "Commit frontier"); a landed row
+    /// before artifacts still to come. That is the one place live rows
+    /// differ from a later render from data, which shows the finished row
+    /// alone, artifacts included. Rows held after that entry (a notice, a
+    /// command's result) are not counted: no commit can make room for them.
     pub fn frame_within(
         &mut self,
         entries: &[Entry],
@@ -157,15 +205,32 @@ impl TranscriptView {
         self.forget_removed(entries);
         let mut committed = Vec::new();
         loop {
-            let sink = self.pass(entries, settled, ctx);
+            let sink = self.pass(entries, settled, ctx, HeldDraw::Collapsed);
             committed.extend(sink.committed);
-            if sink.live.len() <= tail_budget || !self.force_running_tool(entries) {
+            if sink.relievable <= tail_budget || !self.force_running_tool(entries) {
                 return Frame {
                     committed,
                     live: sink.live,
                     wants_highlighter: sink.wants_highlighter,
                 };
             }
+        }
+    }
+
+    /// The last frame of a session: [`Self::frame`], with exchanges held
+    /// behind an open reply drawn whole, since no later frame prints them.
+    pub fn last_frame(
+        &mut self,
+        entries: &[Entry],
+        settled: usize,
+        ctx: &TranscriptCtx<'_>,
+    ) -> Frame {
+        self.forget_removed(entries);
+        let sink = self.pass(entries, settled, ctx, HeldDraw::Whole);
+        Frame {
+            committed: sink.committed,
+            live: sink.live,
+            wants_highlighter: sink.wants_highlighter,
         }
     }
 
@@ -191,7 +256,13 @@ impl TranscriptView {
         }
     }
 
-    fn pass(&mut self, entries: &[Entry], settled: usize, ctx: &TranscriptCtx<'_>) -> Sink {
+    fn pass(
+        &mut self,
+        entries: &[Entry],
+        settled: usize,
+        ctx: &TranscriptCtx<'_>,
+        held: HeldDraw,
+    ) -> Sink {
         let mut sink = Sink::new(self.spacing);
         for (index, entry) in entries.iter().enumerate().skip(self.done) {
             let frontier = !sink.blocked;
@@ -203,6 +274,8 @@ impl TranscriptView {
                         if assistant::render(message, live, cursor, &mut sink, ctx) {
                             self.active = None;
                             self.advance(entry);
+                        } else {
+                            sink.relievable = sink.live.len();
                         }
                     } else {
                         let mut scratch = AssistantCursor::default();
@@ -243,7 +316,11 @@ impl TranscriptView {
                         rows,
                         settled,
                         wants_highlighter,
-                    } = exchange_rows(exchange, ctx);
+                    } = if frontier || held == HeldDraw::Whole {
+                        exchange_rows(exchange, ctx)
+                    } else {
+                        self.held_rows(exchange, ctx)
+                    };
                     sink.wants_highlighter |= wants_highlighter;
                     // Drawn whole each pass until handed out, so its rows are
                     // all final or all provisional, never split.
@@ -267,7 +344,46 @@ impl TranscriptView {
             }
         }
         self.spacing = sink.committed_spacing;
+        self.held.retain_mut(|held| std::mem::take(&mut held.seen));
         sink
+    }
+
+    /// A held exchange's collapsed rows: from the last pass that drew it, or
+    /// rendered now.
+    fn held_rows(&mut self, exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
+        let width = ctx.render.width;
+        let at = match self
+            .held
+            .iter()
+            .position(|held| held.draws(exchange, width))
+        {
+            Some(at) => at,
+            None => {
+                let Output {
+                    rows,
+                    wants_highlighter,
+                    ..
+                } = collapsed_rows(exchange, ctx);
+                self.held.push(Held {
+                    output: (exchange.output.as_ptr().addr(), exchange.output.len()),
+                    line: exchange.line.clone(),
+                    notes: exchange.notes.clone(),
+                    level: exchange.level,
+                    width,
+                    rows,
+                    wants_highlighter,
+                    seen: false,
+                });
+                self.held.len() - 1
+            }
+        };
+        let held = &mut self.held[at];
+        held.seen = true;
+        Output {
+            rows: held.rows.clone(),
+            settled: false,
+            wants_highlighter: held.wants_highlighter,
+        }
     }
 
     fn advance(&mut self, entry: &Entry) {
@@ -355,6 +471,9 @@ enum Lead {
 struct Sink {
     committed: Vec<Row>,
     live: Vec<Row>,
+    /// Of `live`, the rows of the entry that holds the frontier: the ones a
+    /// commit of its tool row can make room for.
+    relievable: usize,
     /// A provisional row was added, or an entry that can still change was
     /// reached: everything from here on is provisional.
     blocked: bool,
@@ -368,6 +487,7 @@ impl Sink {
         Self {
             committed: Vec::new(),
             live: Vec::new(),
+            relievable: 0,
             blocked: false,
             spacing,
             committed_spacing: spacing,
@@ -527,6 +647,35 @@ fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output 
         }
     }
     Output { rows, ..output }
+}
+
+/// An exchange held behind an open reply (D89): its echo, the first
+/// [`HELD_ROWS`] rows of what follows, and one dim row saying how many more
+/// print once the reply ends. One that fits in that is drawn whole.
+fn collapsed_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
+    let echo = if exchange.line.trim().is_empty() {
+        0
+    } else {
+        prompted_rows(&exchange.line, ctx).len()
+    };
+    let mut output = exchange_rows(exchange, ctx);
+    let keep = echo + HELD_ROWS;
+    if output.rows.len() > keep + 1 {
+        let more = output.rows.len() - keep;
+        let width = ctx.render.width.max(1);
+        output.rows.truncate(keep);
+        output.rows.push(fit_row(
+            [
+                Span::plain("  "),
+                Span::styled(
+                    format!("... {more} more rows print when the reply ends"),
+                    Style::default().attr(Attrs::DIM),
+                ),
+            ],
+            width,
+        ));
+    }
+    output
 }
 
 /// A notice. An autonomous turn's start, a pickup mid-turn and a stop are

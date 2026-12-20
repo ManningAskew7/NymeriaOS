@@ -255,6 +255,33 @@ fn enter_sends_an_exact_spelling_as_typed_else_the_selected_row() {
 }
 
 #[test]
+fn with_no_server_catalog_enter_leaves_a_typed_word_to_the_composer() {
+    // The panel then lists the client's own commands only, so a server
+    // command typed whole (`/status`) matches a client row by prefix
+    // (`/statusbar`). Unless the draft spells the row or the user picked it
+    // with the arrows, Enter is the composer's: the line goes as typed.
+    let none = Catalog::default();
+    let send = |text: &str| Some(Enter::Send(text.to_owned()));
+    let mut panel = SlashPanel::default();
+    for draft in ["/status", "/log", "/exp", "/cl"] {
+        assert!(panel.view(draft, &none).is_some(), "{draft}: rows show");
+        assert_eq!(panel.enter(draft, &none), None, "{draft}");
+    }
+    // A client command spelled whole is the panel's, as with a catalog.
+    assert_eq!(panel.enter("/cls", &none), send("/cls"));
+    assert_eq!(panel.enter("/CLS", &none), send("/CLS"));
+    // So is a row picked with the arrows, until the draft changes.
+    assert!(panel.step("/ex", &none, 1));
+    assert!(panel.step("/ex", &none, -1));
+    assert_eq!(panel.enter("/ex", &none), send("/exit"));
+    assert_eq!(panel.enter("/exp", &none), None, "typing again unpicks it");
+    // The bare slash is no word: Enter there is still help.
+    assert_eq!(panel.enter("/", &none), send("/help"));
+    // With a server catalog the selected row is taken, as before.
+    assert_eq!(panel.enter("/cl", &ADMIN), send("/clear"));
+}
+
+#[test]
 fn enter_keeps_a_spelling_that_reaches_the_row_through_a_root_alias() {
     // `/config get` shows the row `/settings get`; Enter writes in the
     // user's spelling, and the next Enter sends it as typed.

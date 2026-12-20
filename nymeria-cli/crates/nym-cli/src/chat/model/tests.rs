@@ -60,7 +60,10 @@ fn ready() -> Chat {
         chat.connected(connection(Some(opened("A title"))), at(0)),
         vec![Effect::FetchCatalog]
     );
-    assert_eq!(chat.catalog_fetched(None), (vec![], false));
+    assert_eq!(
+        chat.catalog_fetched(Err("refused".to_owned()), at(0)),
+        (vec![], false)
+    );
     chat
 }
 
@@ -293,6 +296,7 @@ fn ctrl_c_during_a_turn_asks_to_stop_once() {
     assert_eq!(notice_text(&chat, at(30_000)), "Stopping...");
 
     chat.stopped(
+        THREAD,
         Ok(StopOutcome {
             status: StopStatus::Stopping,
             ..StopOutcome::default()
@@ -370,7 +374,7 @@ fn a_stop_hands_waiting_messages_back_and_sends_none() {
         }],
         ..StopOutcome::default()
     };
-    assert_eq!(chat.stopped(Ok(answer), at(40)), vec![]);
+    assert_eq!(chat.stopped(THREAD, Ok(answer), at(40)), vec![]);
     assert!(chat.queue.is_empty());
     assert_eq!(
         chat.composer.text(),
@@ -399,7 +403,7 @@ fn a_turn_that_completes_while_the_stop_is_in_flight_sends_nothing_after_it() {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    assert_eq!(chat.stopped(Ok(idle), at(50)), vec![]);
+    assert_eq!(chat.stopped(THREAD, Ok(idle), at(50)), vec![]);
     assert_eq!(chat.composer.text(), "two");
     assert_eq!(
         notice_text(&chat, at(51)),
@@ -416,7 +420,7 @@ fn a_stop_that_came_before_the_turn_began_is_sent_again_when_it_begins() {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(idle), at(30));
+    chat.stopped(THREAD, Ok(idle), at(30));
     // The request became a turn after all.
     assert_eq!(stops(&chat.turn(reply("started"), at(40))), 1);
     // Once only, and not while that second request is in flight.
@@ -427,7 +431,7 @@ fn a_stop_that_came_before_the_turn_began_is_sent_again_when_it_begins() {
         status: StopStatus::Stopping,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(stopping), at(45));
+    chat.stopped(THREAD, Ok(stopping), at(45));
     assert_eq!(stops(&chat.turn(reply(" still"), at(46))), 0);
 }
 
@@ -440,7 +444,7 @@ fn a_late_stop_is_not_sent_again_while_another_stop_is_on_its_way() {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(idle), at(30));
+    chat.stopped(THREAD, Ok(idle), at(30));
     // Pressed again before the turn showed itself: a second request is out.
     assert_eq!(stops(&chat.key(Key::ctrl('c'), at(35))), 1);
     // The turn shows itself: the request already out covers it.
@@ -462,7 +466,7 @@ fn a_message_submitted_while_a_stop_is_still_being_asked_waits_for_its_answer() 
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    assert_eq!(chat.stopped(Ok(idle), at(50)), vec![]);
+    assert_eq!(chat.stopped(THREAD, Ok(idle), at(50)), vec![]);
     assert_eq!(chat.composer.text(), "two");
     assert!(chat.queue.is_empty());
 }
@@ -477,7 +481,7 @@ fn a_stop_answered_idle_after_the_turn_showed_itself_is_not_repeated() {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(idle), at(30));
+    chat.stopped(THREAD, Ok(idle), at(30));
     assert_eq!(stops(&chat.turn(reply(" more"), at(40))), 0);
 }
 
@@ -486,7 +490,7 @@ fn a_stop_that_could_not_be_asked_says_so() {
     let mut chat = ready();
     submit(&mut chat, "one", at(10));
     chat.key(Key::ctrl('c'), at(20));
-    chat.stopped(Err("connection refused".to_owned()), at(30));
+    chat.stopped(THREAD, Err("connection refused".to_owned()), at(30));
     let notice = chat.notice(at(31)).expect("a notice");
     assert_eq!(notice.text, "Could not reach the backend to stop the turn.");
     assert_eq!(notice.level, NoticeLevel::Warning);
@@ -863,7 +867,7 @@ fn stop_at_rest_asks_the_backend_about_the_open_thread() {
         status: StopStatus::Stopping,
         ..StopOutcome::default()
     };
-    assert_eq!(chat.stopped(Ok(stopping), at(10)), vec![]);
+    assert_eq!(chat.stopped(THREAD, Ok(stopping), at(10)), vec![]);
     assert_eq!(notice_text(&chat, at(11)), "Stop requested.");
 
     assert_eq!(stops(&submit(&mut chat, "/stop", at(20))), 1);
@@ -871,14 +875,14 @@ fn stop_at_rest_asks_the_backend_about_the_open_thread() {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(idle), at(30));
+    chat.stopped(THREAD, Ok(idle), at(30));
     assert_eq!(
         notice_text(&chat, at(31)),
         "Nothing is running on this thread."
     );
     // The keys still only clear the draft at rest.
     assert_eq!(chat.key(Key::ctrl('c'), at(40)), vec![]);
-    assert!(!chat.stop.in_flight);
+    assert_eq!(chat.stop.asked, None);
 }
 
 #[test]
@@ -1521,14 +1525,14 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(idle), at(30));
+    chat.stopped(THREAD, Ok(idle), at(30));
     // A second press reaches the turn.
     assert_eq!(stops(&chat.key(Key::ctrl('c'), at(35))), 1);
     let stopping = StopOutcome {
         status: StopStatus::Stopping,
         ..StopOutcome::default()
     };
-    chat.stopped(Ok(stopping), at(38));
+    chat.stopped(THREAD, Ok(stopping), at(38));
     assert_eq!(
         stops(&chat.turn(reply("started"), at(40))),
         0,
@@ -1537,3 +1541,4 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
 }
 
 mod commands;
+mod crossings;

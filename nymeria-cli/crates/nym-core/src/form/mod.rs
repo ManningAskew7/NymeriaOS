@@ -27,8 +27,8 @@ pub(crate) use adapt::{text, truthy};
 pub(crate) use quote::py_strip;
 
 /// An open form: what the server asked for and what the user has done with
-/// it so far.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// it so far. Its `Debug` leaves out what was typed: a step may be secret.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Form {
     title: String,
     footer_hint: String,
@@ -45,6 +45,18 @@ pub struct Form {
     /// The composer's text as it was when each tab was left.
     drafts: Vec<String>,
     busy: bool,
+}
+
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("title", &self.title)
+            .field("tabs", &self.tabs)
+            .field("active", &self.active)
+            .field("busy", &self.busy)
+            .field("typed_chars", &self.input.chars().count())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

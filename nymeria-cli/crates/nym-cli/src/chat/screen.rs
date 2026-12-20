@@ -156,9 +156,10 @@ impl Screen {
     }
 
     /// The last frame: the footer is erased, and what was on screen of a
-    /// reply still streaming is printed where it stood. Its rows were only
-    /// ever in the live region, so erasing that alone would take text the
-    /// user was reading out of the terminal.
+    /// reply still streaming is printed where it stood, a command result
+    /// held under it printed whole. Its rows were only ever in the live
+    /// region, so erasing that alone would take text the user was reading
+    /// out of the terminal.
     pub fn leave(&mut self, chat: &mut Chat, now: Duration) -> Frame {
         let mut rows = std::mem::take(&mut self.pending);
         for note in chat.take_notes() {
@@ -177,7 +178,7 @@ impl Screen {
             options: &chat.options,
             now: Some(now),
         };
-        let frame = self.view.frame(entries, settled, &ctx);
+        let frame = self.view.last_frame(entries, settled, &ctx);
         rows.extend(frame.committed);
         rows.extend(frame.live);
         if rows.is_empty() {
@@ -199,9 +200,11 @@ impl Screen {
         self.hidden = chat.session.settled_len();
     }
 
-    /// Another thread is the session's: its whole transcript is shown from
-    /// the next replay on, under its own welcome panel.
+    /// Another thread is the session's: its transcript is drawn from its
+    /// first entry, and shown whole from the next replay on, under its own
+    /// welcome panel.
     pub fn new_thread(&mut self) {
+        self.view = TranscriptView::new();
         self.hidden = 0;
         self.composer_top = 0;
     }
@@ -850,6 +853,252 @@ mod tests {
             .expect("the bar");
         assert!(bar.contains("claude-sonnet-5-5"), "{bar}");
         assert!(bar.contains("think high"), "{bar}");
+    }
+
+    fn said(text: &str) -> nym_protocol::CommandOutcome {
+        serde_json::from_value(
+            json!({"success": true, "level": "info", "markdown": text, "command": "x"}),
+        )
+        .expect("a command result")
+    }
+
+    /// Connected in a window of `columns` by `rows`, holding the recorded
+    /// catalog, with the first frame painted.
+    fn window(columns: u16, rows: u16) -> (Screen, Chat, Emu) {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.catalog = admin_catalog();
+        screen.engine.resize(Size { columns, rows }, false);
+        chat.composer_width = screen.composer_width();
+        let mut emu = Emu::new(usize::from(columns), usize::from(rows));
+        emu.feed(&screen.frame(&mut chat, ms(0)).bytes);
+        (screen, chat, emu)
+    }
+
+    /// `/status` typed and run, answered with `text`.
+    fn status_answered(chat: &mut Chat, text: &str, now: Duration) {
+        type_text(chat, "/status");
+        chat.key(Key::plain(KeyCode::Enter), now);
+        assert_eq!(
+            chat.command_running(),
+            Some("/status"),
+            "the command is out"
+        );
+        chat.command_done(Ok(said(text)), now);
+    }
+
+    fn running_bash() -> TurnUpdate {
+        event(&json!({"type": "tool_call", "id": "a", "name": "bash",
+            "args": {"command": "sleep 5"}}))
+    }
+
+    /// The running call lands, the reply says one more thing and the turn
+    /// ends; the last frame is painted.
+    fn bash_lands_and_the_turn_ends(screen: &mut Screen, chat: &mut Chat, emu: &mut Emu) {
+        chat.turn(
+            event(&json!({"type": "tool_result", "id": "a", "name": "bash",
+                "result": "done", "duration_ms": 5000})),
+            ms(700),
+        );
+        chat.turn(
+            event(&json!({"type": "response", "content": "All done."})),
+            ms(800),
+        );
+        chat.turn(event(&json!({"type": "done", "model": "m"})), ms(900));
+        chat.turn(
+            TurnUpdate::Ended(TurnEnd {
+                delivery: Delivery::Answered,
+            }),
+            ms(901),
+        );
+        emu.feed(&screen.frame(chat, Duration::from_secs(60)).bytes);
+    }
+
+    fn paragraphs(prefix: &str, count: usize) -> String {
+        (0..count)
+            .map(|index| format!("{prefix} {index}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn tool_rows(emu: &Emu) -> Vec<String> {
+        emu.all_text()
+            .into_iter()
+            .filter(|row| row.contains("bash(command="))
+            .collect()
+    }
+
+    #[test]
+    fn a_long_result_under_a_running_tool_call_never_prints_the_call_twice() {
+        for count in [0, 40] {
+            let (mut screen, mut chat, mut emu) = window(80, 24);
+            send(&mut chat, "run it", ms(1));
+            chat.turn(running_bash(), ms(2));
+            emu.feed(&screen.frame(&mut chat, ms(3)).bytes);
+            if count > 0 {
+                status_answered(&mut chat, &paragraphs("status line", count), ms(4));
+                emu.feed(&screen.frame(&mut chat, ms(5)).bytes);
+                emu.feed(&screen.frame(&mut chat, ms(600)).bytes);
+            }
+            bash_lands_and_the_turn_ends(&mut screen, &mut chat, &mut emu);
+            let rows = tool_rows(&emu);
+            assert_eq!(rows.len(), 1, "{count} paragraphs: {rows:#?}");
+            assert!(rows[0].contains("5.0s"), "in its final form: {rows:#?}");
+            if count > 0 {
+                // The result is printed whole, once, after the reply.
+                assert_eq!(emu.count("status line 39"), 1);
+                assert_eq!(emu.count("status line 0"), 1);
+                assert!(row_of(&emu, "All done.") < row_of(&emu, "status line 0"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_result_under_an_open_reply_is_drawn_collapsed_and_the_reply_stays_in_view() {
+        let (mut screen, mut chat, mut emu) = window(80, 24);
+        send(&mut chat, "write", ms(1));
+        chat.turn(
+            event(&json!({"type": "response", "content": "The reply is being written"})),
+            ms(2),
+        );
+        emu.feed(&screen.frame(&mut chat, ms(3)).bytes);
+        status_answered(&mut chat, &paragraphs("help row", 40), ms(4));
+        chat.turn(
+            event(&json!({"type": "response", "content": " and goes on."})),
+            ms(5),
+        );
+        emu.feed(&screen.frame(&mut chat, ms(6)).bytes);
+        let rows = emu.screen_text();
+        let shown = |needle: &str| rows.iter().any(|row| row.contains(needle));
+        assert!(shown("and goes on."), "the reply is in view: {rows:#?}");
+        assert!(shown("› /status"), "{rows:#?}");
+        assert!(shown("help row 0"), "{rows:#?}");
+        assert!(!shown("help row 39"), "{rows:#?}");
+        assert!(shown("more rows print when the reply ends"), "{rows:#?}");
+        // When the reply ends the result is printed whole, once.
+        chat.turn(event(&json!({"type": "done", "model": "m"})), ms(7));
+        chat.turn(
+            TurnUpdate::Ended(TurnEnd {
+                delivery: Delivery::Answered,
+            }),
+            ms(8),
+        );
+        emu.feed(&screen.frame(&mut chat, Duration::from_secs(60)).bytes);
+        for needle in ["help row 0", "help row 20", "help row 39", "› /status"] {
+            assert_eq!(emu.count(needle), 1, "{needle}: {:#?}", emu.all_text());
+        }
+        assert_eq!(emu.count("more rows print when the reply ends"), 0);
+        assert!(row_of(&emu, "and goes on.") < row_of(&emu, "help row 0"));
+    }
+
+    #[test]
+    fn leaving_while_the_reply_is_open_prints_a_held_result_whole() {
+        let (mut screen, mut chat, mut emu) = window(80, 24);
+        send(&mut chat, "write", ms(1));
+        chat.turn(
+            event(&json!({"type": "response", "content": "Still writing"})),
+            ms(2),
+        );
+        status_answered(&mut chat, &paragraphs("kept row", 30), ms(3));
+        emu.feed(&screen.frame(&mut chat, ms(4)).bytes);
+        assert_eq!(emu.count("more rows print when the reply ends"), 1);
+        emu.feed(&screen.leave(&mut chat, ms(5)).bytes);
+        assert_eq!(emu.count("more rows print when the reply ends"), 0);
+        for needle in ["Still writing", "kept row 0", "kept row 29"] {
+            assert_eq!(emu.count(needle), 1, "{needle}: {:#?}", emu.all_text());
+        }
+        assert!(row_of(&emu, "Still writing") < row_of(&emu, "kept row 0"));
+    }
+
+    #[test]
+    fn a_large_result_under_an_open_reply_is_rendered_once_not_on_every_frame() {
+        let (mut screen, mut chat, _) = window(120, 40);
+        send(&mut chat, "work", ms(1));
+        let line = "x".repeat(99);
+        let big = vec![line; 10_000].join("\n");
+        status_answered(&mut chat, &big, ms(2));
+        let mut time = |at: u64| {
+            let start = std::time::Instant::now();
+            let frame = screen.frame(&mut chat, ms(at));
+            (start.elapsed(), frame.bytes.len())
+        };
+        // The first frame renders the result; later ones draw what it kept.
+        let (first, _) = time(100);
+        let later: Vec<_> = (2..6).map(|tick| time(tick * 100)).collect();
+        assert!(
+            later.iter().all(|(took, _)| *took * 10 < first),
+            "first {first:?}, later {later:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_panel_never_forces_a_running_tool_row_into_scrollback() {
+        // A short window: the running call fits above the composer, not
+        // above the panel too.
+        let (mut screen, mut chat, mut emu) = window(80, 12);
+        send(&mut chat, "run it", ms(1));
+        chat.turn(
+            event(&json!({"type": "response", "content": "Let me check.\n\n"})),
+            ms(2),
+        );
+        chat.turn(running_bash(), ms(3));
+        emu.feed(&screen.frame(&mut chat, ms(4)).bytes);
+        type_text(&mut chat, "/");
+        emu.feed(&screen.frame(&mut chat, ms(5)).bytes);
+        assert!(
+            emu.screen_text().iter().any(|row| row.contains("/help")),
+            "the panel is up: {:#?}",
+            emu.screen_text()
+        );
+        emu.feed(&screen.frame(&mut chat, ms(600)).bytes);
+        chat.key(Key::ctrl('u'), ms(601));
+        bash_lands_and_the_turn_ends(&mut screen, &mut chat, &mut emu);
+        let rows = tool_rows(&emu);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert!(rows[0].contains("5.0s"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_new_thread_is_drawn_from_its_start_even_before_its_replay() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        let mut emu = Emu::new(80, 30);
+        send(&mut chat, "old question", ms(1));
+        chat.turn(
+            event(&json!({"type": "response", "content": "Old answer."})),
+            ms(2),
+        );
+        chat.turn(event(&json!({"type": "done", "model": "m"})), ms(3));
+        chat.turn(
+            TurnUpdate::Ended(TurnEnd {
+                delivery: Delivery::Answered,
+            }),
+            ms(4),
+        );
+        emu.feed(&screen.frame(&mut chat, ms(5)).bytes);
+        assert_eq!(emu.count("Old answer."), 1);
+        // Another thread of the same shape is the session's now, and a
+        // frame is painted before the replay that switch asks for.
+        let mut session = nym_core::state::Session::new(Some("thread-2".to_owned()));
+        session.start_turn("new question", Vec::new(), ms(6));
+        session.apply(
+            &nym_core::event::parse(
+                r#"{"type": "response", "content": "New answer."}"#,
+                Some("thread-2"),
+            )
+            .expect("an event"),
+            ms(7),
+        );
+        session.apply(
+            &nym_core::event::parse(r#"{"type": "done", "model": "m"}"#, Some("thread-2"))
+                .expect("an event"),
+            ms(8),
+        );
+        chat.session = session;
+        screen.new_thread();
+        emu.feed(&screen.frame(&mut chat, ms(9)).bytes);
+        assert_eq!(emu.count("new question"), 1, "{:#?}", emu.all_text());
+        assert_eq!(emu.count("New answer."), 1, "{:#?}", emu.all_text());
     }
 
     #[test]

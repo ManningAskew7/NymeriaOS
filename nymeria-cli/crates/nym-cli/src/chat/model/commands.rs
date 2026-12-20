@@ -12,30 +12,69 @@
 
 use std::time::Duration;
 
-use nym_core::command::{Catalog, Owned, Route, may_carry_secret, route};
+use nym_core::command::{Catalog, MAX_CATALOG_ENTRIES, Owned, Route, may_carry_secret, route};
 use nym_core::form::Form;
 use nym_core::hints::{self, Hint};
 use nym_core::state::{CommandExchange, CommandLevel};
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
-use super::{Chat, Effect, KEY_HELP, Opened, Phase, StopState};
+use super::{Chat, Effect, KEY_HELP, Opened, Phase, StopState, keeps_running};
 use crate::chat::help;
 
+/// A failed catalog fetch is tried again when the slash panel next shows an
+/// empty catalog, at most this often.
+const CATALOG_RETRY: Duration = Duration::from_secs(5);
+
+/// A command line for the server. Its `Debug` leaves out a line that may
+/// hold a secret, so no log or failed test prints one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommandLine {
+    text: String,
+    /// The line may hold a secret: echoed by its words only, and never sent
+    /// again as a chat message.
+    secret: bool,
+}
+
+impl CommandLine {
+    /// The line exactly as it is sent.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Debug for CommandLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.secret {
+            f.write_str("CommandLine(<may hold a secret>)")
+        } else {
+            f.debug_tuple("CommandLine").field(&self.text).finish()
+        }
+    }
+}
+
 /// A command on its way: waiting, or out on the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::chat) struct Pending {
     /// Sent exactly as is.
-    line: String,
+    line: CommandLine,
     /// What the transcript echoes above the output.
     echo: String,
     /// The words that name the command, never an argument: for the bar
     /// and the exit lines.
     pub(super) words: String,
     pub(super) origin: Origin,
-    /// The line may hold a secret: echoed by its words only, and never sent
-    /// again as a chat message.
-    secret: bool,
+}
+
+/// The line as its own `Debug` shows it: never one that may hold a secret.
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("line", &self.line)
+            .field("echo", &self.echo)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where a command line came from.
@@ -69,6 +108,10 @@ pub(in crate::chat) struct CatalogState {
     /// Something changed the catalog while a fetch was out: fetch again
     /// once it answers.
     again: bool,
+    /// When the last fetch failed, while no catalog has arrived since.
+    failed_at: Option<Duration>,
+    /// A catalog over [`MAX_CATALOG_ENTRIES`] was refused, and said so.
+    refused: bool,
 }
 
 type Handler = fn(&mut Chat, &str, &str, Duration) -> Vec<Effect>;
@@ -311,10 +354,12 @@ impl Chat {
             } else {
                 line.to_owned()
             },
-            line: line.to_owned(),
+            line: CommandLine {
+                text: line.to_owned(),
+                secret,
+            },
             words,
             origin,
-            secret,
         }
     }
 
@@ -334,16 +379,14 @@ impl Chat {
     }
 
     /// Typed commands that waited go back into the composer (a launch that
-    /// cannot connect); returns how many. A form's lines are not typed text
-    /// and are dropped.
+    /// cannot connect, before any form could open); returns how many.
     pub(super) fn recall_commands(&mut self) -> usize {
         let lines: Vec<String> = self
             .commands
             .drain(..)
-            .filter(|pending| !matches!(pending.origin, Origin::Form(_)))
-            .map(|pending| pending.line)
+            .map(|pending| pending.line.text)
             .collect();
-        self.composer.restore(&lines)
+        self.hand_back(&lines)
     }
 
     /// The words of the command the server is running, if one is out.
@@ -380,9 +423,9 @@ impl Chat {
             // The server says the line runs inside a turn (D79): it goes
             // again as a chat message, once. Never one that may hold a
             // secret: a message is kept in the thread's history.
-            Ok(outcome) if outcome.runs_as_chat() && !pending.secret => {
+            Ok(outcome) if outcome.runs_as_chat() && !pending.line.secret => {
                 self.close_form_of(pending.origin);
-                self.send_or_queue(pending.line, now)
+                self.send_or_queue(pending.line.text, now)
             }
             Ok(outcome) => self.result(pending, &outcome, now),
         };
@@ -466,8 +509,17 @@ impl Chat {
     }
 
     /// Applies one state hint; a thread switch is handed back to the caller.
+    /// Every other hint says the result changed the thread it ran on:
+    /// before the first message, the one this session will claim.
     fn hint(&mut self, hint: Hint, effects: &mut Vec<Effect>) -> Option<(String, Option<String>)> {
+        if let Hint::SwitchThread { thread_id, label } = hint {
+            return Some((thread_id, label));
+        }
+        if self.thread.is_none() {
+            self.new_thread_written = true;
+        }
         match hint {
+            Hint::SwitchThread { .. } => {}
             Hint::Model(model) => self.session.model = model,
             Hint::Reasoning { enabled, effort } => {
                 // As `/think` labels the setting in the bar.
@@ -483,7 +535,6 @@ impl Chat {
             Hint::ThreadLabel(label) => self.title = Some(label),
             Hint::ThreadMetadataUpdated => self.refresh_overview(false, effects),
             Hint::ThreadContextUpdated => self.refresh_overview(true, effects),
-            Hint::SwitchThread { thread_id, label } => return Some((thread_id, label)),
         }
         None
     }
@@ -563,9 +614,11 @@ impl Chat {
 
     /// The thread a switch asked for was read (`Err`: why not). On success
     /// it is the session's thread: its history on screen, named in the
-    /// bar, where the next message goes. A turn this session was running on
-    /// the thread it left goes on on the server. On failure the session
-    /// stays where it was and says why.
+    /// bar, where the next message goes. A form open on the thread left
+    /// closes. A turn this session was running there goes on on the server,
+    /// let go at once when it has reached it, else once it does (nothing is
+    /// sent until then, so its request is never cut short). On failure the
+    /// session stays where it was and says why.
     pub fn thread_opened(&mut self, result: Result<Opened, String>, now: Duration) -> Vec<Effect> {
         let Some(switching) = self.switching.take() else {
             return Vec::new();
@@ -573,10 +626,7 @@ impl Chat {
         let mut effects = Vec::new();
         match result {
             Ok(mut opened) => {
-                let left_running = self.busy.take().is_some();
-                if left_running {
-                    effects.push(Effect::Detach);
-                }
+                let left = self.busy.take();
                 if opened.thread.title.trim().is_empty()
                     && let Some(label) = &switching.label
                 {
@@ -588,17 +638,19 @@ impl Chat {
                 self.title = None;
                 self.reasoning_hint = None;
                 self.claiming = None;
-                self.new_thread = None;
                 self.stop = StopState::default();
                 if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
                     self.notice = None;
                 }
                 self.session.command(switching.exchange);
-                if left_running {
-                    self.note_in_transcript(
-                        "The turn on the thread left keeps running on the server; its reply will \
-                         be in that thread's history.",
-                    );
+                self.dismiss_form();
+                match left {
+                    Some(left) if left.sent => {
+                        effects.push(Effect::Detach);
+                        self.note_in_transcript(&keeps_running(&left.thread_id));
+                    }
+                    Some(left) => self.leaving = Some(left),
+                    None => {}
                 }
                 effects.push(Effect::NewThread);
                 // Messages typed while it loaded were meant for it.
@@ -623,10 +675,15 @@ impl Chat {
         effects
     }
 
-    /// The catalog read from the disk cache at launch, fetched as
-    /// `identity` from a backend at `version`.
-    pub fn use_cached_catalog(&mut self, catalog: Catalog, identity: &str, version: &str) {
-        self.catalog = catalog;
+    /// The catalog entries read from the disk cache at launch, fetched as
+    /// `identity` from a backend at `version`. More than
+    /// [`MAX_CATALOG_ENTRIES`] are left unread, as a fetched catalog that
+    /// large is.
+    pub fn use_cached_catalog(&mut self, entries: &[Value], identity: &str, version: &str) {
+        if entries.len() > MAX_CATALOG_ENTRIES {
+            return;
+        }
+        self.catalog = Catalog::new(entries);
         self.catalog_state.cached = Some((identity.to_owned(), version.to_owned()));
     }
 
@@ -651,22 +708,61 @@ impl Chat {
         vec![Effect::FetchCatalog]
     }
 
-    /// The fetch answered (`None`: it failed, and the catalog held stays).
-    /// Returns what to do next and whether the screen changed: only an open
-    /// slash panel shows the catalog, so an idle session repaints nothing.
-    pub fn catalog_fetched(&mut self, catalog: Option<Catalog>) -> (Vec<Effect>, bool) {
+    /// The fetch answered with the catalog's entries (`Err`: it failed, the
+    /// catalog held stays, and the slash panel asks again later). A catalog
+    /// of more than [`MAX_CATALOG_ENTRIES`] entries is refused as a failure
+    /// would be, said once, and not asked for again. Returns what to do
+    /// next and whether the screen changed: only an open slash panel shows
+    /// the catalog, so an idle session repaints nothing.
+    pub fn catalog_fetched(
+        &mut self,
+        answer: Result<Vec<Value>, String>,
+        now: Duration,
+    ) -> (Vec<Effect>, bool) {
         self.catalog_state.fetching = false;
-        let shown =
-            catalog.is_some() && self.form.is_none() && self.composer.text().starts_with('/');
-        if let Some(catalog) = catalog {
-            self.catalog = catalog;
+        let mut effects = Vec::new();
+        let mut shown = false;
+        match answer {
+            Ok(entries) if entries.len() > MAX_CATALOG_ENTRIES => {
+                self.catalog_state.failed_at = None;
+                if !std::mem::replace(&mut self.catalog_state.refused, true) {
+                    self.warn(
+                        &format!(
+                            "The server listed {} commands, more than this client reads \
+                             ({MAX_CATALOG_ENTRIES}); the slash panel offers this client's own.",
+                            entries.len()
+                        ),
+                        now,
+                    );
+                    shown = true;
+                }
+            }
+            Ok(entries) => {
+                self.catalog_state.failed_at = None;
+                self.catalog = Catalog::new(&entries);
+                shown = self.form.is_none() && self.composer.text().starts_with('/');
+                effects.push(Effect::SaveCatalog(entries));
+            }
+            Err(_) => self.catalog_state.failed_at = Some(now),
         }
-        let effects = if std::mem::take(&mut self.catalog_state.again) {
-            self.fetch_catalog()
-        } else {
-            Vec::new()
-        };
+        if std::mem::take(&mut self.catalog_state.again) {
+            effects.extend(self.fetch_catalog());
+        }
         (effects, shown)
+    }
+
+    /// A fetch that failed is asked again once the slash panel shows an
+    /// empty catalog, at most every [`CATALOG_RETRY`].
+    pub(super) fn retry_catalog(&mut self, now: Duration) -> Vec<Effect> {
+        let state = &self.catalog_state;
+        let due = state
+            .failed_at
+            .is_some_and(|failed| now.saturating_sub(failed) >= CATALOG_RETRY);
+        if !due || state.fetching || !self.catalog.is_empty() || !self.panel_open() {
+            return Vec::new();
+        }
+        self.catalog_state.failed_at = Some(now);
+        self.fetch_catalog()
     }
 }
 

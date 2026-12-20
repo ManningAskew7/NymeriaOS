@@ -28,7 +28,6 @@ use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nym_core::command::Catalog;
 use nym_core::composer::History;
 use nym_core::text::sanitize;
 use nym_protocol::{Client, CommandOutcome, Delivery, StopOutcome, ThreadOverview};
@@ -130,7 +129,8 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
 /// How the session was left.
 struct Left {
     ending: Ending,
-    /// The thread on screen, when there was one.
+    /// The thread to resume: the one on screen, else the new thread a
+    /// command already changed on the server.
     thread_id: Option<String>,
     /// A turn of this session had not ended.
     turn_running: bool,
@@ -150,7 +150,11 @@ enum Ending {
 
 /// What the loop's own helpers report back to it.
 enum Report {
-    Stopped(Result<StopOutcome, String>),
+    /// The answer to a stop asked for this thread.
+    Stopped {
+        thread_id: String,
+        answer: Result<StopOutcome, String>,
+    },
     /// The command catalog, fetched (`Err`: the fetch failed).
     Catalog(Result<Vec<serde_json::Value>, String>),
     /// The command that was out, answered.
@@ -220,11 +224,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         .as_ref()
         .and_then(|cache| cache.load(&api_url, &settings.connection.user_id.value))
     {
-        chat.use_cached_catalog(
-            Catalog::new(&cached.commands),
-            &cached.identity,
-            &cached.backend_version,
-        );
+        chat.use_cached_catalog(&cached.commands, &cached.identity, &cached.backend_version);
     }
     let mut screen = Screen::new(Engine::new(look.info.clone(), size), look);
     chat.composer_width = screen.composer_width();
@@ -388,31 +388,12 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 pump.changed();
             },
             Some(report) = reports.recv() => match report {
-                Report::Stopped(answer) => {
-                    effects = chat.stopped(answer, started.elapsed());
+                Report::Stopped { thread_id, answer } => {
+                    effects = chat.stopped(&thread_id, answer, started.elapsed());
                     pump.changed();
                 }
                 Report::Catalog(answer) => {
-                    let catalog = match answer {
-                        Ok(entries) => {
-                            if let (Some(cache), Some(identity)) = (&catalog_cache, &chat.identity) {
-                                cache.save(
-                                    &catalog_cache::Key {
-                                        api_url: &api_url,
-                                        user: &settings.connection.user_id.value,
-                                        identity: &identity.id,
-                                        backend_version: &chat.backend_version,
-                                    },
-                                    &entries,
-                                );
-                            }
-                            Some(Catalog::new(&entries))
-                        }
-                        // The catalog held stays: the next launch or alias
-                        // change asks again.
-                        Err(_) => None,
-                    };
-                    let (more, shown) = chat.catalog_fetched(catalog);
+                    let (more, shown) = chat.catalog_fetched(answer, started.elapsed());
                     effects = more;
                     // An idle session paints nothing for it.
                     if shown {
@@ -476,7 +457,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                                 .stop(&thread_id)
                                 .await
                                 .map_err(|error| error.to_string());
-                            let _ = reports.send(Report::Stopped(answer));
+                            let _ = reports.send(Report::Stopped { thread_id, answer });
                         });
                     }
                 }
@@ -503,11 +484,24 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         let reports = report_sender.clone();
                         tokio::spawn(async move {
                             let answer = client
-                                .execute_command(&line, Some(&thread_id), true)
+                                .execute_command(line.as_str(), Some(&thread_id), true)
                                 .await
                                 .map_err(|error| error.to_string());
                             let _ = reports.send(Report::Command(answer));
                         });
+                    }
+                }
+                Effect::SaveCatalog(entries) => {
+                    if let (Some(cache), Some(identity)) = (&catalog_cache, &chat.identity) {
+                        cache.save(
+                            &catalog_cache::Key {
+                                api_url: &api_url,
+                                user: &settings.connection.user_id.value,
+                                identity: &identity.id,
+                                backend_version: &chat.backend_version,
+                            },
+                            &entries,
+                        );
                     }
                 }
                 Effect::FetchCatalog => {
@@ -577,7 +571,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     terminal.leave(screen.leave(&mut chat, started.elapsed()));
     outcome.map(|ending| Left {
         ending,
-        thread_id: chat.thread.as_ref().map(|thread| thread.id.clone()),
+        thread_id: chat.resume_thread().map(str::to_owned),
         turn_running: chat.busy.is_some(),
         unsent: chat.waiting_count(),
         command_running: chat.command_running().map(str::to_owned),

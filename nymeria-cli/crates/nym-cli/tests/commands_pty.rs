@@ -235,12 +235,10 @@ fn a_typed_command_reaches_the_server_as_typed_and_its_result_is_printed_once() 
     session.send(b"/redraw\r");
     session.wait_for("the replay", WAIT, |emu| clears(emu) > before);
     session.wait_for_text(IDLE_BAR, WAIT);
-    assert_eq!(
-        session.emu().count(echo),
-        1,
-        "{:#?}",
-        session.emu().all_text()
-    );
+    {
+        let emu = session.emu();
+        assert_eq!(emu.count(echo), 1, "{:#?}", emu.all_text());
+    }
     assert_eq!(session.emu().count("Renamed to"), 1);
     leave(session);
 }
@@ -708,12 +706,10 @@ fn a_switch_opens_the_other_thread_and_the_next_message_goes_there() {
             .any(|row| row.contains("Ready") && row.contains("Second thread"))
     });
     // The screen started again from the new thread.
-    assert_eq!(
-        session.emu().count(REPLY),
-        0,
-        "{:#?}",
-        session.emu().all_text()
-    );
+    {
+        let emu = session.emu();
+        assert_eq!(emu.count(REPLY), 0, "{:#?}", emu.all_text());
+    }
     session.send(b"hello two\r");
     session.wait_for_text("Answered on thread two.", WAIT);
     let sent = bodies(&backend, "POST", CHAT);
@@ -721,6 +717,76 @@ fn a_switch_opens_the_other_thread_and_the_next_message_goes_there() {
     assert_eq!(sent[0]["thread_id"], "thread-2");
     let session = leave(session);
     assert_eq!(session.emu().count("Resume with: nym -r thread-2"), 1);
+}
+
+/// The backend of `serve_commands`, with a second thread to switch to and
+/// the switch's result.
+fn serve_a_second_thread(backend: &MockBackend) {
+    backend.respond(
+        "GET",
+        "/threads/thread-2/history",
+        Reply::history_fixture(corpus_stream("resume-stopped")).expect("the history fixture"),
+    );
+    backend.respond(
+        "GET",
+        "/threads/thread-2/overview",
+        Reply::json(200, r#"{"thread": {"title": "Second thread"}}"#),
+    );
+    backend.respond("POST", EXECUTE, reply(&form_result("hint-switch-thread")));
+}
+
+#[test]
+fn a_turn_left_by_a_switch_feeds_nothing_to_the_new_thread() {
+    let backend = MockBackend::start();
+    let _feed = serve_commands(&backend);
+    serve_a_second_thread(&backend);
+    let stream = LiveStream::new();
+    backend.respond("POST", CHAT, Reply::live(&stream));
+    let mut session = open("cmd-switch-streaming", &backend);
+    session.send(b"long work\r");
+    stream.send(
+        json!({"type": "turn_started", "turn_id": "turn-1", "thread_id": "thread-1", "seq": 1})
+            .to_string(),
+    );
+    stream.send(
+        json!({"type": "response", "content": "STILL-ON-ONE ", "thread_id": "thread-1", "seq": 2})
+            .to_string(),
+    );
+    session.wait_for_text("STILL-ON-ONE", WAIT);
+    session.send(b"/thread switch thread-2\r");
+    session.wait_for_text("Switched to thread-2", WAIT);
+    session.wait_for_text("keeps running on the server", WAIT);
+    // The turn left goes on, on its own thread.
+    stream.send(
+        json!({"type": "response", "content": "LATE-FROM-ONE", "thread_id": "thread-1", "seq": 3})
+            .to_string(),
+    );
+    stream.send(
+        json!({"type": "done", "thread_id": "thread-1", "model": "model-x", "seq": 4}).to_string(),
+    );
+    stream.end();
+    std::thread::sleep(Duration::from_millis(800));
+    session.wait_for_text(IDLE_BAR, WAIT);
+    {
+        let emu = session.emu();
+        assert_eq!(emu.count("LATE-FROM-ONE"), 0, "{:#?}", emu.all_text());
+    }
+    leave(session);
+}
+
+#[test]
+fn clear_then_a_switch_shows_the_new_threads_history() {
+    let backend = MockBackend::start();
+    let _feed = serve_commands(&backend);
+    serve_a_second_thread(&backend);
+    let mut session = open("cmd-clear-switch", &backend);
+    session.wait_for_text(REPLY, WAIT);
+    session.send(b"clear\r");
+    session.wait_for("the clear", WAIT, |emu| emu.count(REPLY) == 0);
+    session.send(b"/thread switch thread-2\r");
+    session.wait_for_text("Switched to thread-2", WAIT);
+    session.wait_for_text("Count from one to three hundred", WAIT);
+    leave(session);
 }
 
 #[test]
@@ -777,6 +843,27 @@ fn a_command_before_the_first_message_runs_on_the_thread_that_message_claims() {
         json!(command_thread)
     );
     leave(session);
+}
+
+#[test]
+fn a_command_that_changed_the_new_thread_leaves_a_resume_line_for_it() {
+    // F9: the thread is the server's now, though no message claimed it.
+    let backend = MockBackend::start();
+    let _feed = serve_commands(&backend);
+    backend.respond("POST", EXECUTE, reply(&form_result("hint-thread-label")));
+    let mut session = open_with("cmd-resume-new", &backend, "", 80, 30);
+    session.send(b"/thread rename scrubbed-1\r");
+    session.wait_for_text("Renamed to: scrubbed-1", WAIT);
+    let thread = bodies(&backend, "POST", EXECUTE)[0]["thread_id"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let session = leave(session);
+    let lines = after_the_shell_line(&session);
+    assert!(
+        lines.contains(&format!("Resume with: nym -r {thread}")),
+        "{lines:#?}"
+    );
 }
 
 #[test]
@@ -846,15 +933,18 @@ fn panels_in_a_short_window_never_reach_scrollback() {
         emu.count("keep typing to filter") == 0
     });
     session.send(b"/model\r");
-    session.wait_for_text("Select model", WAIT);
+    // Its option rows and its key row, on screen while it is open.
+    session.wait_for_text("anthropic · 1.0M ctx", WAIT);
+    session.wait_for_text("Enter apply · Esc cancel", WAIT);
     escape(&mut session);
     session.wait_for_text("closed, nothing sent", WAIT);
     {
         let emu = session.emu();
         let all = emu.all_text().join("\n");
-        assert_eq!(emu.count("anthropic · 128.0k ctx"), 0, "{all}");
+        // Gone with the panels, from the screen and from scrollback.
+        assert_eq!(emu.count("anthropic · 1.0M ctx"), 0, "{all}");
+        assert_eq!(emu.count("Enter apply · Esc cancel"), 0, "{all}");
         assert_eq!(emu.count("/compact"), 0, "{all}");
-        assert!(emu.screen_text().len() <= 14);
     }
     leave(session);
 }

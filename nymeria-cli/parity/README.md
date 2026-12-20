@@ -25,7 +25,7 @@ is judged.
 | [D02](deviations/D02-no-json-token-stripping.md) | Commands | No token scanning; `--command --json` runner |
 | [D03](deviations/D03-endpoint-wrappers-are-server-commands.md) | Commands | Server commands |
 | [D04](deviations/D04-help-shows-server-cards.md) | Commands | Server cards plus local entries |
-| [D05](deviations/D05-catalog-over-http.md) | Catalog | HTTP, role-aware |
+| [D05](deviations/D05-catalog-over-http.md) | Catalog | HTTP, role-aware; a failed fetch is tried again, an oversized catalog refused |
 | [D06](deviations/D06-background-turns-attach.md) | Background turns | Attach to the turn stream; feed rendering only as a scoped fallback |
 | [D07](deviations/D07-no-row-padding.md) | Rendering | No padding |
 | [D08](deviations/D08-code-blocks-flush-left.md) | Rendering | Flush-left, soft-wrapped, delimited by a label row |
@@ -111,7 +111,7 @@ is judged.
 | [D92](deviations/D92-panels-in-the-live-region.md) | Rendering | Panels give way by their own order and tag what Enter does |
 | [D93](deviations/D93-slash-panel-tags-are-five-words.md) | Input | Tags `form`, `args`, `asks`, `runs`, `shows`; unbuilt commands listed and marked |
 | [D94](deviations/D94-commands-run-one-at-a-time-beside-the-turn.md) | Commands | One command out at a time, in order; the bar names it; leaving says it |
-| [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; a running turn is left running |
+| [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; an open form closes; a running turn is left running once its message reached the server |
 | [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
 | [D97](deviations/D97-small-differences-of-commands-in-the-session.md) | Commands | A command before the first message uses the id that message claims; bare `help` shows the keys |
 

@@ -102,20 +102,22 @@ impl CatalogCache {
     }
 
     /// Keeps `commands` for `key`, in place of what this backend and user
-    /// had, and drops the oldest pairs past a few.
+    /// had, and drops the oldest pairs past a few. Writes nothing when the
+    /// file already leads with exactly this.
     pub fn save(&self, key: &Key<'_>, commands: &[Value]) {
+        let entry = json!({
+            "api_url": address(key.api_url),
+            "user": key.user,
+            "identity": key.identity,
+            "backend_version": key.backend_version,
+            "commands": commands,
+        });
         let mut entries = self.read().unwrap_or_default();
+        if entries.first() == Some(&entry) {
+            return;
+        }
         entries.retain(|entry| !is_pair(entry, key.api_url, key.user));
-        entries.insert(
-            0,
-            json!({
-                "api_url": address(key.api_url),
-                "user": key.user,
-                "identity": key.identity,
-                "backend_version": key.backend_version,
-                "commands": commands,
-            }),
-        );
+        entries.insert(0, entry);
         entries.truncate(KEEP);
         let document = json!({"version": FORMAT, "catalogs": entries});
         if let Ok(bytes) = serde_json::to_vec(&document) {
@@ -309,6 +311,30 @@ mod tests {
         )
         .expect("write");
         assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_what_the_file_already_holds_writes_nothing() {
+        use std::os::unix::fs::MetadataExt as _;
+        let cache = cache_in(&scratch("unchanged"));
+        // Every write replaces the file by a rename: a new inode.
+        let inode = || std::fs::metadata(&cache.path).expect("the file").ino();
+        cache.save(&KEY, &catalog("thread"));
+        let first = inode();
+        cache.save(&KEY, &catalog("thread"));
+        assert_eq!(inode(), first, "the same catalog is not written again");
+        assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
+        cache.save(&KEY, &catalog("other"));
+        assert_ne!(inode(), first, "a changed one is");
+        let upgraded = Key {
+            backend_version: "0.3.0",
+            ..KEY
+        };
+        let second = inode();
+        cache.save(&upgraded, &catalog("other"));
+        assert_ne!(inode(), second, "so is the same one from another version");
+        assert_eq!(exact(&cache, &upgraded), Some(catalog("other")));
     }
 
     #[cfg(unix)]

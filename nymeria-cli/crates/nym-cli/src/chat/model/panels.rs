@@ -9,13 +9,14 @@
 //! the selected row, or writes in one that needs arguments), and Escape
 //! closes it until the draft changes. With a form open the composer's text
 //! is the form's filter or value: the chat draft is put aside when the form
-//! opens and comes back when it closes, a secret step is masked, and
-//! nothing typed in any step reaches the history.
+//! opens and comes back when it closes, with whatever was handed back while
+//! it was open, a secret step is masked, and nothing typed in any step
+//! reaches the history.
 
 use std::time::Duration;
 
 use nym_core::command::{Enter, OnEnter, Route, route, usage_hint};
-use nym_core::composer::{Action, Context, Outcome as KeyOutcome};
+use nym_core::composer::{Action, Context, Outcome as KeyOutcome, restored};
 use nym_core::form::{Form, Input, Submit};
 use nym_core::state::CommandExchange;
 use nym_render::form_panel::{FormBody, FormFilter, FormList, FormOptionView, FormText, FormView};
@@ -33,6 +34,16 @@ pub(in crate::chat) struct OpenForm {
     /// The chat draft put aside when the form (or the chain it belongs to)
     /// opened.
     stash: String,
+}
+
+impl OpenForm {
+    /// `texts` join the chat draft put aside, as the composer joins what it
+    /// is handed back; returns how many.
+    pub(super) fn hand_back(&mut self, texts: &[String]) -> usize {
+        let (draft, count) = restored(&self.stash, texts);
+        self.stash = draft;
+        count
+    }
 }
 
 impl Chat {
@@ -190,10 +201,10 @@ impl Chat {
         }
     }
 
-    /// Escape or Ctrl+G: the form closes, nothing more is sent, and the
-    /// transcript says so. A step waiting behind another command is
-    /// dropped; one the server has goes on there.
-    fn dismiss_form(&mut self) {
+    /// Escape or Ctrl+G (or a switch to another thread): the form closes,
+    /// nothing more is sent, and the transcript says so. A step waiting
+    /// behind another command is dropped; one the server has goes on there.
+    pub(super) fn dismiss_form(&mut self) {
         let Some(open) = self.close_form() else {
             return;
         };

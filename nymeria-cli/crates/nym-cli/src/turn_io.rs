@@ -45,6 +45,10 @@ pub struct TurnRequest {
 pub enum TurnUpdate {
     /// The new thread id was claimed (only with `claim_first`).
     Claimed,
+    /// The backend took the message: its stream opened. Before this, the
+    /// request is still on its way, and dropping the handle could cut it
+    /// short.
+    Sent,
     /// Reduce this.
     Event(Parsed),
     /// An event too large to read was skipped.
@@ -134,6 +138,7 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
             return delivery(&error);
         }
     };
+    out.send(TurnUpdate::Sent);
     let mut protocol = TurnStream::new(thread_id);
     let (end, cause) = read_chat(stream, &mut protocol, out).await;
     match protocol.finish(end) {
@@ -394,6 +399,7 @@ mod tests {
             .iter()
             .map(|update| match update {
                 TurnUpdate::Claimed => "claimed".to_owned(),
+                TurnUpdate::Sent => "sent".to_owned(),
                 TurnUpdate::Event(Parsed {
                     event: Event::Error { code, .. },
                     ..
@@ -444,7 +450,7 @@ mod tests {
         assert_eq!(events(&updates), uninterrupted(&turn()));
         assert_eq!(
             outline(&updates),
-            ["2", "3", "4", "5", "6", "7", "8", "ended Answered"]
+            ["sent", "2", "3", "4", "5", "6", "7", "8", "ended Answered"]
         );
         let requests = backend.requests();
         assert_eq!(requests.len(), 1, "nothing but the message: {requests:?}");
@@ -543,6 +549,7 @@ mod tests {
         assert_eq!(
             outline(&updates),
             [
+                "sent",
                 "2",
                 "3",
                 "4",
@@ -555,7 +562,7 @@ mod tests {
                 "ended Answered"
             ]
         );
-        let TurnUpdate::Rejoining { cause } = &updates[4] else {
+        let TurnUpdate::Rejoining { cause } = &updates[5] else {
             panic!("rejoining")
         };
         assert!(cause.starts_with("connection lost"), "{cause}");
@@ -598,6 +605,7 @@ mod tests {
         assert_eq!(
             outline(&updates),
             [
+                "sent",
                 "2",
                 "3",
                 "4",
@@ -650,7 +658,7 @@ mod tests {
         let updates = run(backend.base_url(), request(false)).await;
         assert_eq!(
             outline(&updates),
-            ["2", "3", "turn_replay_gap", "ended Answered"]
+            ["sent", "2", "3", "turn_replay_gap", "ended Answered"]
         );
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -685,7 +693,7 @@ mod tests {
 
         assert_eq!(
             outline(&updates),
-            ["2", "3", "rejoining", "turn_lost", "ended Answered"]
+            ["sent", "2", "3", "rejoining", "turn_lost", "ended Answered"]
         );
         let found = events(&updates);
         let (content, _, details) = error(&found[2]);
@@ -718,7 +726,10 @@ mod tests {
         backend.respond("GET", ATTACH, Reply::replay(buffer(&turn())));
         let updates = run(backend.base_url(), request(false)).await;
 
-        assert_eq!(outline(&updates), ["-1", "turn_lost", "ended Answered"]);
+        assert_eq!(
+            outline(&updates),
+            ["sent", "-1", "turn_lost", "ended Answered"]
+        );
         let found = events(&updates);
         let (content, code, details) = error(&found[1]);
         assert_eq!((content, code), (TURN_UNCONFIRMED_MESSAGE, "turn_lost"));
@@ -751,7 +762,10 @@ mod tests {
         let updates = run(backend.base_url(), request(false)).await;
 
         // The server keeps the queued message: nothing says it was lost.
-        assert_eq!(outline(&updates), ["-1", "-1", "-1", "ended Answered"]);
+        assert_eq!(
+            outline(&updates),
+            ["sent", "-1", "-1", "-1", "ended Answered"]
+        );
         let requests = backend.requests();
         assert!(sent(&requests, "GET", STATUS).is_empty(), "{requests:?}");
         assert!(sent(&requests, "GET", ATTACH).is_empty(), "{requests:?}");
@@ -782,7 +796,7 @@ mod tests {
 
         assert_eq!(
             outline(&updates),
-            ["2", "3", "rejoining", "turn_lost", "ended Answered"]
+            ["sent", "2", "3", "rejoining", "turn_lost", "ended Answered"]
         );
         // No waiting on a turn that can no longer be read.
         assert!(
@@ -860,7 +874,7 @@ mod tests {
             Reply::json(200, r#"{"owner": "default"}"#),
         );
         let claimed = run(backend.base_url(), request(true)).await;
-        assert_eq!(outline(&claimed)[0], "claimed");
+        assert_eq!(outline(&claimed)[..2], ["claimed", "sent"]);
         assert_eq!(events(&claimed), uninterrupted(&turn()));
         let order: Vec<String> = backend
             .requests()
@@ -878,7 +892,7 @@ mod tests {
 
         // Without `claim_first`, nothing is claimed.
         let plain = run(backend.base_url(), request(false)).await;
-        assert_eq!(outline(&plain)[0], "2");
+        assert_eq!(outline(&plain)[..2], ["sent", "2"]);
         assert_eq!(
             sent(&backend.requests(), "POST", "/threads/thread-1/claim").len(),
             2
@@ -923,6 +937,7 @@ mod tests {
         assert_eq!(
             outline(&updates),
             [
+                "sent",
                 "2",
                 "3",
                 "4",
@@ -955,6 +970,7 @@ mod tests {
             assert_eq!(
                 outline(&updates),
                 [
+                    "sent",
                     "2",
                     "3",
                     "4",
@@ -993,7 +1009,7 @@ mod tests {
         let updates = run(backend.base_url(), request(false)).await;
         assert_eq!(
             outline(&updates),
-            ["2", "3", "rejoining", "turn_lost", "ended Answered"]
+            ["sent", "2", "3", "rejoining", "turn_lost", "ended Answered"]
         );
         assert!(sent(&backend.requests(), "GET", ATTACH).is_empty());
     }
@@ -1020,6 +1036,7 @@ mod tests {
         assert_eq!(
             outline(&updates),
             [
+                "sent",
                 "2",
                 "3",
                 "4",
@@ -1050,6 +1067,8 @@ mod tests {
         for payload in &turn()[..3] {
             stream.send(payload.clone());
         }
+        let sent = tokio::time::timeout(Duration::from_secs(10), handle.next()).await;
+        assert!(matches!(sent, Ok(Some(TurnUpdate::Sent))), "{sent:?}");
         let first = tokio::time::timeout(Duration::from_secs(10), handle.next()).await;
         assert!(matches!(first, Ok(Some(TurnUpdate::Event(_)))), "{first:?}");
         drop(handle);

@@ -24,22 +24,23 @@ const TABLE_HEADER: &str = "| Command | Usage | Description |";
 const TABLE_RULE: &str = "| --- | --- | --- |";
 const CATEGORY_TITLE: &str = "## Nymeria Slash Commands: ";
 
-/// The server's `/help` listing with the client's own commands added.
-/// `built` says which ones this build runs.
+/// The server's `/help` listing with the client's own commands added: a
+/// category's listing gets that category's only. `built` says which ones
+/// this build runs.
 pub fn merge(markdown: &str, built: impl Fn(Owned) -> bool) -> String {
     let mut lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
-    let listed: Vec<&OwnedCommand> = OWNED
+    let mut listed: Vec<&OwnedCommand> = OWNED
         .iter()
         .filter(|owned| owned.command != Owned::Help)
         .collect();
-    let merged = if let Some(category) = lines
+    let category = lines
         .iter()
         .find_map(|line| line.strip_prefix(CATEGORY_TITLE))
-        .map(str::to_owned)
-    {
+        .map(|category| category.trim().to_owned());
+    let merged = if let Some(category) = category {
+        listed.retain(|owned| owned.category.eq_ignore_ascii_case(&category));
         let rows: Vec<String> = listed
             .iter()
-            .filter(|owned| owned.category.eq_ignore_ascii_case(category.trim()))
             .map(|owned| table_row(owned, &built))
             .collect();
         after_first_table(&mut lines, rows)
@@ -52,7 +53,7 @@ pub fn merge(markdown: &str, built: impl Fn(Owned) -> bool) -> String {
     } else {
         false
     };
-    if !merged {
+    if !merged && !listed.is_empty() {
         lines.push(String::new());
         lines.push("### This terminal".to_owned());
         lines.push(String::new());
@@ -415,6 +416,19 @@ mod tests {
         assert!(!merged.contains("| `/cls` |"), "System is not Thread");
         let copy = merged.find("| `/copy` |").expect("a row");
         assert!(copy < merged.find("Values with").expect("the hint"));
+    }
+
+    #[test]
+    fn a_category_listing_without_a_table_gets_that_categorys_commands_only() {
+        let merged = merge(
+            "## Nymeria Slash Commands: Thread\n\nNothing is listed here.",
+            only_help,
+        );
+        assert!(merged.contains("| `/copy` |"), "{merged}");
+        assert!(
+            !merged.contains("| `/cls` |"),
+            "System is not Thread: {merged}"
+        );
     }
 
     #[test]

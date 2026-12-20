@@ -11,6 +11,12 @@
 //! the rows are the subcommands under what was typed. An exact spelling
 //! always leads, so Enter on an untouched selection sends what was typed;
 //! the bare `/` leads with `/help`. A one-letter alias never opens a family.
+//!
+//! With no server catalog the rows are the client's own commands only, and
+//! a server command typed whole would match one of them by prefix
+//! (`/status`, `/statusbar`): there Enter takes a row only when the draft
+//! spells it or the arrows picked it, and otherwise leaves the draft to be
+//! sent as typed.
 
 use super::catalog::{Catalog, OnEnter, Root, Row};
 
@@ -43,12 +49,14 @@ pub enum Enter {
 /// let mut panel = SlashPanel::default();
 /// let view = panel.view("/cl", &catalog).expect("the draft starts with a slash");
 /// assert_eq!(view.rows[view.selected].text, "/cls");
-/// assert_eq!(panel.enter("/cl", &catalog), Some(Enter::Send("/cls".to_owned())));
+/// assert_eq!(panel.enter("/cls", &catalog), Some(Enter::Send("/cls".to_owned())));
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlashPanel {
     draft: String,
     selected: usize,
+    /// The arrows moved the selection since the draft last changed.
+    picked: bool,
     dismissed: bool,
 }
 
@@ -109,6 +117,7 @@ impl SlashPanel {
         self.selected = (self.selected.cast_signed() + delta)
             .rem_euclid(count)
             .cast_unsigned();
+        self.picked = true;
         true
     }
 
@@ -121,7 +130,8 @@ impl SlashPanel {
     }
 
     /// Enter. `None` when the panel has no row to offer: the composer sends
-    /// the draft as it is.
+    /// the draft as it is. With no server catalog, also when the draft names
+    /// a word the selected row does not spell and the arrows did not pick it.
     pub fn enter(&mut self, draft: &str, catalog: &Catalog) -> Option<Enter> {
         let rows = self.rows(draft, catalog)?;
         let row = rows.get(self.selected)?;
@@ -132,6 +142,9 @@ impl SlashPanel {
         // Then the user's spelling is what is written in or sent.
         let spelled = row.key == folded
             || (folded.contains(' ') && with_canonical_root(&folded, catalog) == row.key);
+        if catalog.is_empty() && !spelled && !self.picked && typed != "/" {
+            return None;
+        }
         let text = if spelled { typed } else { row.text.as_str() };
         if row.on_enter == Some(OnEnter::Args) {
             let fill = if row.takes_input {
@@ -160,6 +173,7 @@ impl SlashPanel {
         if self.draft != draft {
             draft.clone_into(&mut self.draft);
             self.selected = 0;
+            self.picked = false;
             self.dismissed = false;
         }
     }

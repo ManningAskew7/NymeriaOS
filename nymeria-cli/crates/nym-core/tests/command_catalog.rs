@@ -3,6 +3,7 @@
 //! the Python registry keys them, and odd or hostile entries.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use nym_core::command::{
     Catalog, Enter, ExecutionKind, OnEnter, SlashPanel, Tier, may_carry_secret, route,
@@ -390,4 +391,36 @@ proptest! {
             prop_assert!(line.starts_with('/'));
         }
     }
+}
+
+#[test]
+fn building_a_catalog_grows_in_step_with_its_size() {
+    // Timed, so compared rather than bounded: twelve times the entries
+    // take about twelve times as long to build, far from the square of it.
+    let entries = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|index| {
+                json!({"path": [format!("fam{}", index / 10), format!("sub{index}")],
+                    "description": "d", "usage": format!("/fam{} sub{index} <x>", index / 10),
+                    "aliases": [format!("/al{index}")]})
+            })
+            .collect()
+    };
+    let fastest = |entries: &[Value]| -> Duration {
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let catalog = Catalog::new(entries);
+                assert_eq!(catalog.commands().len(), entries.len());
+                start.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let small = fastest(&entries(500));
+    let large = fastest(&entries(6_000));
+    assert!(
+        large < small * 40,
+        "500 entries {small:?}, 6000 entries {large:?}"
+    );
 }

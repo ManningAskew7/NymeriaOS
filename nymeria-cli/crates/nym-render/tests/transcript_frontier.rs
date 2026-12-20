@@ -671,3 +671,132 @@ fn a_command_run_during_a_reply_prints_after_the_reply_and_once() {
         "one blank row between the summary and the exchange"
     );
 }
+
+/// A command exchange whose output is `count` lines, `name 0` up.
+fn long_exchange(name: &str, count: usize) -> CommandExchange {
+    CommandExchange {
+        line: format!("/{name}"),
+        output: (0..count)
+            .map(|index| format!("{name} {index}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        level: CommandLevel::Info,
+        notes: Vec::new(),
+    }
+}
+
+#[test]
+fn rows_held_behind_an_open_reply_never_force_a_running_tool_row() {
+    // Only the reply's own rows can be relieved by committing one of its
+    // tool rows; a result held after the reply cannot, so it never makes a
+    // running row print in its running form.
+    let mut live = Live::start("Run it");
+    let mut view = TranscriptView::new();
+    let mut printed: Vec<String> = Vec::new();
+    live.send(call("a", "sleep 5"));
+    printed.extend(texts(&live.frame(&mut view, 6).committed));
+    let _ = live.session.command(long_exchange("status", 40));
+    for _ in 0..3 {
+        live.wait(100);
+        printed.extend(texts(&live.frame(&mut view, 6).committed));
+    }
+    live.send(result("a", "done", 5000));
+    live.send(json!({"type": "response", "content": "All done."}));
+    live.send(done());
+    printed.extend(texts(&live.frame(&mut view, 6).committed));
+    let rows: Vec<&String> = printed.iter().filter(|row| row.contains("bash(")).collect();
+    assert_eq!(rows.len(), 1, "{printed:#?}");
+    assert_eq!(printed, live.rendered_from_data(), "printed as from data");
+}
+
+#[test]
+fn a_reply_that_overflows_by_itself_still_commits_its_running_row() {
+    // The rule above takes nothing from the registered exception: a reply
+    // whose own rows do not fit still prints its running row early.
+    let mut live = Live::start("Run it");
+    let mut view = TranscriptView::new();
+    live.send(call("a", "sleep 5"));
+    let frame = live.frame(&mut view, 0);
+    assert!(
+        texts(&frame.committed)
+            .iter()
+            .any(|row| row.contains("bash(")),
+        "{:?}",
+        texts(&frame.committed)
+    );
+}
+
+#[test]
+fn a_long_result_held_behind_an_open_reply_is_drawn_collapsed_until_it_prints_whole() {
+    let mut live = Live::start("Explain");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "First part.\n\n"}));
+    let mut printed = texts(&live.frame(&mut view, usize::MAX).committed);
+    let _ = live.session.command(long_exchange("status", 40));
+    let frame = live.frame(&mut view, usize::MAX);
+    printed.extend(texts(&frame.committed));
+    let shown = texts(&frame.live);
+    let echo = shown
+        .iter()
+        .position(|row| row == "› /status")
+        .expect("its echo");
+    assert_eq!(shown[echo + 1], "  status 0");
+    assert!(
+        shown.iter().all(|row| !row.contains("status 39")),
+        "{shown:#?}"
+    );
+    let more = shown.last().expect("a last row");
+    assert!(
+        more.contains("more rows print when the reply ends"),
+        "{shown:#?}"
+    );
+    let count: usize = more
+        .split_whitespace()
+        .find_map(|word| word.parse().ok())
+        .expect("a count");
+    let drawn = shown.len() - echo - 2;
+    assert_eq!(count + drawn, 40, "{shown:#?}");
+    assert!(shown.len() - echo < 10, "a few rows only: {shown:#?}");
+
+    live.send(json!({"type": "response", "content": "Second part."}));
+    live.send(done());
+    let frame = live.frame(&mut view, usize::MAX);
+    assert!(frame.live.is_empty());
+    printed.extend(texts(&frame.committed));
+    assert_eq!(printed, live.rendered_from_data(), "printed once, whole");
+    assert_eq!(
+        printed
+            .iter()
+            .filter(|row| row.contains("status 39"))
+            .count(),
+        1
+    );
+    assert!(
+        printed
+            .iter()
+            .all(|row| !row.contains("more rows print when")),
+        "{printed:#?}"
+    );
+}
+
+#[test]
+fn the_last_frame_of_a_session_draws_a_held_result_whole() {
+    let mut live = Live::start("Explain");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "Still writing"}));
+    let _ = live.session.command(long_exchange("status", 40));
+    let _ = live.frame(&mut view, usize::MAX);
+    let theme = theme();
+    let options = TranscriptOptions::default();
+    let ctx = transcript_ctx(80, &theme, UNICODE, &options, Some(live.now));
+    let last = view.last_frame(&live.session.transcript, live.session.settled_len(), &ctx);
+    let rows = texts(&last.live);
+    assert!(
+        rows.iter().any(|row| row.contains("status 39")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("more rows print when")),
+        "{rows:#?}"
+    );
+}

@@ -145,7 +145,7 @@ enum Last {
 }
 
 /// The composer's whole state.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Composer {
     buffer: Buffer,
     kills: KillRing,
@@ -163,6 +163,48 @@ pub struct Composer {
 impl Default for Composer {
     fn default() -> Self {
         Self::new(History::default())
+    }
+}
+
+/// Never the text: the composer may hold a form's secret step.
+impl std::fmt::Debug for Composer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Composer")
+            .field("chars", &self.buffer.text().chars().count())
+            .field("caret", &self.buffer.caret())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A draft with `texts` handed back below it, joined as
+/// [`Composer::restore`] joins them, and how many were added (`0`: none
+/// had any text, and the draft is as it was). For a draft held outside the
+/// composer, such as the one a form put aside.
+#[must_use]
+pub fn restored(draft: &str, texts: &[String]) -> (String, usize) {
+    let texts = restorable(texts);
+    if texts.is_empty() {
+        return (draft.to_owned(), 0);
+    }
+    (joined_below(draft, &texts), texts.len())
+}
+
+/// The texts worth handing back: cleaned, trimmed, blank ones left out.
+fn restorable(texts: &[String]) -> Vec<String> {
+    texts
+        .iter()
+        .map(|text| clean(text).trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+/// `texts` joined by `---` lines, under `draft` when it is not blank.
+fn joined_below(draft: &str, texts: &[String]) -> String {
+    let joined = texts.join("\n---\n");
+    if draft.trim().is_empty() {
+        joined
+    } else {
+        format!("{draft}\n---\n{joined}")
     }
 }
 
@@ -286,11 +328,7 @@ impl Composer {
     /// texts join the draft the walk set aside, and the walk ends (the
     /// shown entry is not the user's draft). Returns how many were restored.
     pub fn restore(&mut self, texts: &[String]) -> usize {
-        let texts: Vec<String> = texts
-            .iter()
-            .map(|text| clean(text).trim().to_owned())
-            .filter(|text| !text.is_empty())
-            .collect();
+        let texts = restorable(texts);
         if texts.is_empty() {
             return 0;
         }
@@ -303,13 +341,7 @@ impl Composer {
         self.menu = None;
         self.goal = None;
         self.last = Last::Other;
-        let joined = texts.join("\n---\n");
-        let draft = self.buffer.text();
-        let text = if draft.trim().is_empty() {
-            joined
-        } else {
-            format!("{draft}\n---\n{joined}")
-        };
+        let text = joined_below(self.buffer.text(), &texts);
         self.buffer.replace_all(&text, text.len());
         texts.len()
     }

@@ -196,7 +196,12 @@ async fn turn(
                 Some(TurnUpdate::Rejoining { .. }) if stopping.is_some() => {
                     break Exit::StoppedUnseen;
                 }
-                Some(TurnUpdate::Claimed | TurnUpdate::Rejoining { .. } | TurnUpdate::Rejoined) => {}
+                Some(
+                    TurnUpdate::Claimed
+                    | TurnUpdate::Sent
+                    | TurnUpdate::Rejoining { .. }
+                    | TurnUpdate::Rejoined,
+                ) => {}
                 Some(TurnUpdate::Ended(_)) => break Exit::Ended,
                 None => break Exit::Died,
             },

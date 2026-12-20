@@ -24,7 +24,7 @@ fn corpus(name: &str) -> Value {
     read_json(corpus_commands_dir().join(name))
 }
 
-fn form_fixture(id: &str) -> Value {
+pub(super) fn form_fixture(id: &str) -> Value {
     read_json(
         corpus_commands_dir()
             .join("../forms/fixtures")
@@ -33,18 +33,23 @@ fn form_fixture(id: &str) -> Value {
 }
 
 /// The recorded catalog an exchange names: `admin`, `user` or `none`.
-fn catalog(kind: &str) -> Catalog {
+pub(super) fn catalog(kind: &str) -> Catalog {
+    Catalog::new(&entries(kind))
+}
+
+/// The recorded catalog entries of an `admin` or a `user` account.
+pub(super) fn entries(kind: &str) -> Vec<Value> {
     match kind {
-        "admin" | "user" => {
-            let entries = corpus(&format!("catalog-{kind}.json"));
-            Catalog::new(entries.as_array().expect("a list"))
-        }
-        _ => Catalog::default(),
+        "admin" | "user" => corpus(&format!("catalog-{kind}.json"))
+            .as_array()
+            .cloned()
+            .expect("a list"),
+        _ => Vec::new(),
     }
 }
 
 /// A session on the fixture thread holding the recorded admin catalog.
-fn admin() -> Chat {
+pub(super) fn admin() -> Chat {
     let mut chat = ready();
     chat.catalog = catalog("admin");
     chat
@@ -54,7 +59,7 @@ fn outcome(body: &Value) -> CommandOutcome {
     serde_json::from_value(body.clone()).expect("a command result")
 }
 
-fn executes(effects: &[Effect]) -> Vec<(&str, &str)> {
+pub(super) fn executes(effects: &[Effect]) -> Vec<(&str, &str)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
@@ -64,7 +69,7 @@ fn executes(effects: &[Effect]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn lines_run(effects: &[Effect]) -> Vec<&str> {
+pub(super) fn lines_run(effects: &[Effect]) -> Vec<&str> {
     executes(effects)
         .into_iter()
         .map(|(line, _)| line)
@@ -81,7 +86,7 @@ fn remembered(effects: &[Effect]) -> Vec<&str> {
         .collect()
 }
 
-fn exchanges(chat: &Chat) -> Vec<&CommandExchange> {
+pub(super) fn exchanges(chat: &Chat) -> Vec<&CommandExchange> {
     chat.session
         .transcript
         .iter()
@@ -94,23 +99,23 @@ fn exchanges(chat: &Chat) -> Vec<&CommandExchange> {
 
 /// The line put in the composer and submitted as it is, past the slash
 /// panel (whose Enter has tests of its own).
-fn run(chat: &mut Chat, line: &str, now: Duration) -> Vec<Effect> {
+pub(super) fn run(chat: &mut Chat, line: &str, now: Duration) -> Vec<Effect> {
     chat.composer.load(line);
     chat.submit(line, now)
 }
 
-fn key(chat: &mut Chat, code: KeyCode, now: Duration) -> Vec<Effect> {
+pub(super) fn key(chat: &mut Chat, code: KeyCode, now: Duration) -> Vec<Effect> {
     chat.key(Key::plain(code), now)
 }
 
 /// Escape, released once its wait for a following key is over.
-fn escape(chat: &mut Chat, now: Duration) -> Vec<Effect> {
+pub(super) fn escape(chat: &mut Chat, now: Duration) -> Vec<Effect> {
     let mut effects = key(chat, KeyCode::Escape, now);
     effects.extend(chat.tick(now + Duration::from_millis(60)));
     effects
 }
 
-fn typed(chat: &mut Chat, text: &str, now: Duration) -> Vec<Effect> {
+pub(super) fn typed(chat: &mut Chat, text: &str, now: Duration) -> Vec<Effect> {
     let mut effects = Vec::new();
     for character in text.chars() {
         effects.extend(chat.key(Key::char(character), now));
@@ -118,11 +123,11 @@ fn typed(chat: &mut Chat, text: &str, now: Duration) -> Vec<Effect> {
     effects
 }
 
-fn answer(chat: &mut Chat, body: &Value, now: Duration) -> Vec<Effect> {
+pub(super) fn answer(chat: &mut Chat, body: &Value, now: Duration) -> Vec<Effect> {
     chat.command_done(Ok(outcome(body)), now)
 }
 
-fn said(text: &str) -> Value {
+pub(super) fn said(text: &str) -> Value {
     json!({"success": true, "level": "info", "markdown": text, "command": "x"})
 }
 
@@ -563,7 +568,7 @@ fn a_refresh_hint_reads_the_overview_again_once() {
     assert!(!chat.overview_refreshed("other", true, Ok(ThreadOverview::default())));
 }
 
-fn opened_thread(id: &str, title: &str) -> Opened {
+pub(super) fn opened_thread(id: &str, title: &str) -> Opened {
     Opened {
         thread: ThreadRef {
             id: id.to_owned(),
@@ -578,10 +583,12 @@ fn opened_thread(id: &str, title: &str) -> Opened {
 
 #[test]
 fn a_switch_hint_opens_the_thread_and_the_next_message_goes_there() {
-    // EB23, with a turn running and a message waiting behind it.
+    // EB23, with a turn running on the server and a message waiting
+    // behind it.
     let switch = form_fixture("hint-switch-thread");
     let mut chat = admin();
     submit(&mut chat, "long work", at(10));
+    chat.turn(TurnUpdate::Sent, at(11));
     submit(&mut chat, "for later", at(20));
     run(&mut chat, "/thread switch thread-2", at(30));
     let effects = answer(&mut chat, &switch["response"], at(40));
@@ -655,7 +662,7 @@ fn a_switch_that_cannot_load_keeps_the_thread_and_says_why() {
 fn a_cached_catalog_works_before_the_connection_and_the_fetched_one_replaces_it() {
     // EB12.
     let mut chat = chat();
-    chat.use_cached_catalog(catalog("admin"), "default", "1.0.0");
+    chat.use_cached_catalog(&entries("admin"), "default", "1.0.0");
     typed(&mut chat, "/restart", at(1));
     let rows = |chat: &mut Chat| {
         chat.slash_panel()
@@ -676,7 +683,10 @@ fn a_cached_catalog_works_before_the_connection_and_the_fetched_one_replaces_it(
         "same user and version"
     );
     // The fetched catalog replaces it, and a panel that is open repaints.
-    assert_eq!(chat.catalog_fetched(Some(catalog("user"))), (vec![], true));
+    assert_eq!(
+        chat.catalog_fetched(Ok(entries("user")), at(3)),
+        (vec![Effect::SaveCatalog(entries("user"))], true)
+    );
     assert!(!rows(&mut chat).contains(&"/restart".to_owned()));
 }
 
@@ -684,7 +694,7 @@ fn a_cached_catalog_works_before_the_connection_and_the_fetched_one_replaces_it(
 fn a_cached_catalog_of_another_user_or_backend_version_is_dropped() {
     for (user, version) in [("someone-else", "1.0.0"), ("default", "0.9.0")] {
         let mut chat = chat();
-        chat.use_cached_catalog(catalog("admin"), user, version);
+        chat.use_cached_catalog(&entries("admin"), user, version);
         let mut connected = connection(None);
         connected.identity.id = "default".to_owned();
         chat.connected(connected, at(1));
@@ -695,14 +705,15 @@ fn a_cached_catalog_of_another_user_or_backend_version_is_dropped() {
 #[test]
 fn a_fetched_catalog_repaints_only_an_open_panel() {
     let mut chat = ready();
+    let saved = vec![Effect::SaveCatalog(entries("admin"))];
     assert_eq!(
-        chat.catalog_fetched(Some(catalog("admin"))),
-        (vec![], false)
+        chat.catalog_fetched(Ok(entries("admin")), at(1)),
+        (saved.clone(), false)
     );
     typed(&mut chat, "hello", at(1));
     assert_eq!(
-        chat.catalog_fetched(Some(catalog("admin"))),
-        (vec![], false)
+        chat.catalog_fetched(Ok(entries("admin")), at(2)),
+        (saved, false)
     );
 }
 
@@ -718,24 +729,27 @@ fn an_alias_command_fetches_the_catalog_again_and_its_alias_routes_at_once() {
     run(&mut chat, "/alias delete nymold", at(3));
     let deleted = json!({"success": true, "command": "alias delete", "markdown": "Deleted."});
     assert_eq!(answer(&mut chat, &deleted, at(4)), []);
-    let mut entries = corpus("catalog-admin.json")
-        .as_array()
-        .cloned()
-        .expect("a list");
+    let mut entries = entries("admin");
     for entry in &mut entries {
         if entry["name"] == "thread show" {
             entry["user_aliases"] = json!(["/nymnew"]);
         }
     }
     assert_eq!(
-        chat.catalog_fetched(Some(Catalog::new(&entries))),
-        (vec![Effect::FetchCatalog], false)
+        chat.catalog_fetched(Ok(entries.clone()), at(5)),
+        (
+            vec![Effect::SaveCatalog(entries), Effect::FetchCatalog],
+            false
+        )
     );
     typed(&mut chat, "/nymne", at(5));
     let view = chat.slash_panel().expect("the panel");
     assert_eq!(view.rows[0].command, "/nymnew");
     // A fetch that failed keeps the catalog held.
-    assert_eq!(chat.catalog_fetched(None), (vec![], false));
+    assert_eq!(
+        chat.catalog_fetched(Err("refused".to_owned()), at(6)),
+        (vec![], false)
+    );
     assert!(
         chat.slash_panel()
             .is_some_and(|view| view.rows[0].command == "/nymnew")
