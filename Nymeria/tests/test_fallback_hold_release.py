@@ -643,6 +643,44 @@ def test_bare_model_on_a_formless_surface_carries_the_hold_line(harness):
     ) in result.markdown
 
 
+@pytest.mark.parametrize("shape", SHAPES)
+def test_model_show_is_the_bare_readout_on_both_shapes(harness, shape):
+    """`/model show` (the terminal client's old wrapper, now a server
+    command) reads the same three facts bare `/model` opens its picker
+    under, through the real thread-config door on either client."""
+    harness.seed(
+        llm_config=ThreadLLMConfig(model=NEW_MODEL), active_llm_fallback=_hold()
+    )
+
+    bare, _api = harness.command(shape, "/model")
+    shown, _api = harness.command(shape, "/model show")
+
+    assert shown.success is True, shown.markdown
+    lines = shown.markdown.splitlines()
+    assert lines[0] == f"### global: {GLOBAL_MODEL} ({GLOBAL_PROVIDER})"
+    assert f"this thread: {NEW_MODEL} (override)" in lines
+    hold_line = next(line for line in lines if line.startswith("fallback hold (active):"))
+    assert f"{HELD_PROVIDER}/{HELD_MODEL} (from {GLOBAL_MODEL}" in hold_line
+    assert shown.markdown == bare.markdown
+
+
+def test_model_show_without_a_thread_reads_the_global_default(harness):
+    async def body(door):
+        ctx = CommandContext(
+            user_id="owner", thread_id="", actor="agent", surface="agent", is_admin=False
+        )
+        return await CommandService().execute(
+            ctx, "/model show", api=_DoorApi(door, harness.agent)
+        )
+
+    result = run(harness._with_door("in_process", body))
+
+    # An agent may read it (a standard-access, non-admin agent at that).
+    assert result.success is True, result.markdown
+    assert f"global: {GLOBAL_MODEL} ({GLOBAL_PROVIDER})" in result.markdown
+    assert "this thread: using global default" in result.markdown
+
+
 def test_bare_model_for_the_agent_names_the_users_revert(harness):
     harness.seed(active_llm_fallback=_hold())
 

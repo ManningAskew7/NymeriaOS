@@ -63,16 +63,6 @@ class CoreFakeClient:
             "llm_config": {"model": "gpt-thread"},
             "callable": False,
         }
-        self.history = {
-            "messages": [
-                {"role": "human", "content": "hello"},
-                {
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": "hi there"}],
-                    "toolCalls": [{"name": "search_memory"}],
-                },
-            ]
-        }
         self.context_stats = {
             "thread_id": "thread-1",
             "total_tokens": 120,
@@ -161,24 +151,6 @@ class CoreFakeClient:
     async def stop(self, thread_id: str, user_id: str | None = None) -> dict[str, Any]:
         self.calls.append(("stop", {"thread_id": thread_id, "user_id": user_id}))
         return {"ok": True, "thread_id": thread_id}
-
-    async def get_history(
-        self,
-        thread_id: str,
-        user_id: str | None = None,
-        include_internal: bool = False,
-    ) -> dict[str, Any]:
-        self.calls.append(
-            (
-                "get_history",
-                {
-                    "thread_id": thread_id,
-                    "user_id": user_id,
-                    "include_internal": include_internal,
-                },
-            )
-        )
-        return copy.deepcopy(self.history)
 
     async def get_context_stats(
         self,
@@ -270,28 +242,22 @@ def make_context(
     )
 
 
-def test_model_history_and_context_commands_use_client() -> None:
+def test_model_and_context_commands_use_client() -> None:
+    """The local model and context halves. (`/model show` and `/history` are
+    backend commands now: `/thread history`'s tests cover the readouts.)"""
     client = CoreFakeClient()
     registry = make_registry()
     sink = ListCommandOutputSink()
     ctx = make_context(client, output=sink)
 
-    assert run(registry.dispatch_async(ctx, "/model show")).ok is True
     assert run(registry.dispatch_async(ctx, "/model set gpt-new")).ok is True
     assert run(registry.dispatch_async(ctx, "/model available openai")).ok is True
-    assert run(registry.dispatch_async(ctx, "/history --internal 5")).ok is True
     assert run(registry.dispatch_async(ctx, "/context")).ok is True
 
     call_names = [name for name, _payload in client.calls]
     assert "update_thread_config" in call_names
     assert "list_available_models" in call_names
-    assert ("get_history", {
-        "thread_id": "thread-1",
-        "user_id": "alice",
-        "include_internal": True,
-    }) in client.calls
     assert any("gpt-new" in message.content for message in sink.messages)
-    assert any("hi there" in message.content for message in sink.messages)
 
 
 def test_core_commands_emit_json_payloads(capsys: Any) -> None:

@@ -125,6 +125,7 @@ Or use the `/thread` command  -  it shows the full thread ID including the chat 
 | `/compact` | Compress conversation context to reclaim token space |
 | `/continue` | Pick up a turn that stopped at its iteration limit, from where it stopped (served by the passthrough as a chat turn; was `/resume` until December 2026) |
 | `/thread` | Show thread ID, context usage, token count, compaction count |
+| `/history [limit]` | This chat's most recent messages, one line each (relays `/thread history`; menu name `/thread_history`) |
 | `/context` | Detailed context breakdown: model, tokens, tools, thread overrides |
 | `/tasks [status]` | Retired spelling of `/todo_list`, still registered and still working |
 | `/export [format]` | Export conversation history as a file. Format: markdown (default), json, txt |
@@ -220,6 +221,7 @@ During streamed replies, Telegram surfaces compaction events instead of hiding t
 |---------|-------------|
 | `/model [name] [scope]` | Show or change the LLM model. Scope: global (default) or thread. The bare form names an active fallback hold; a thread switch ends it |
 | `/models` | List all available models from this chat's provider (relays `/model list`) |
+| `/model_show` | The model readout alone: server default, this chat's override, an active fallback hold |
 | `/provider switch <provider> [model] [scope]` | Switch provider: model, address and key together, for the server default and this chat. Add `thread` for this chat only. Changes nothing unless the new route answers a test first. `/provider switch cliproxy` goes back to the subscription proxy |
 | `/provider set <provider> <key>` | Store a provider's API key. Admin only; the bot deletes your message |
 | `/provider test [provider]` | Ask this chat's provider, or another one, for a one-word answer |

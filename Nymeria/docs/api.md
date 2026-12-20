@@ -5572,6 +5572,8 @@ Accepts any subset of: `name`, `enabled`, `source_config`, `action_type`, `actio
 
 Unknown keys are REJECTED with 422 and nothing is applied, including when one rides along with a valid key. The schema previously dropped them silently, answering 200 for a write that never happened (backlog #266).
 
+`name` takes 1 to 200 characters and `cooldown_seconds` is at least 0, the same limits as create (422 otherwise); a blank `name` or an empty `thread_id` is refused with 400. Before 2026-12-20 a PATCH with a longer name or a negative cooldown was stored, and the next read quarantined every trigger of the user.
+
 A `source_config` secret field echoed back as its own fingerprint is treated as unchanged (see Create Trigger).
 
 ### Resume Trigger
@@ -5633,9 +5635,12 @@ Returns a preview using sample event data without actually executing.
   "rendered_output": "New article: ...",
   "action_type": "agent_prompt",
   "template_variables_used": ["title", "summary"],
-  "conditions_pass": true
+  "conditions_pass": true,
+  "target_thread": "trigger-7f3e..."
 }
 ```
+
+`target_thread` is the thread a fire runs in (the bound thread, else the trigger's own). `rendered_output` is what a fire would send, defaults included: an `agent_prompt` with no template previews its source's default prompt (else `Trigger <name> fired.`), a `notify` with no `message_template` previews `Trigger <name> fired.`, a `create_todo` previews `Triggered: <name>` when it has no `task_template` and is cut to the TODO caps as the fire cuts it, and a `run_workflow` names its `params`. Before 2026-12-20 the route rendered an empty string for each missing template and had no `target_thread`. 400 when the trigger's source plugin is not loaded.
 
 ### Trigger Execution History
 

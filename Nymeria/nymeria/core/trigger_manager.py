@@ -133,11 +133,16 @@ class TriggerAction(BaseModel):
     )
 
 
+# The definition's name limit, shared with the REST request models so a
+# request is refused with the same bound the store loads with.
+TRIGGER_NAME_MAX_LENGTH = 200
+
+
 class TriggerDefinition(BaseModel):
     """A single trigger instance created by the user or agent."""
 
     id: str = Field(..., description="8-char unique identifier")
-    name: str = Field(..., max_length=200, description="User-friendly name")
+    name: str = Field(..., max_length=TRIGGER_NAME_MAX_LENGTH, description="User-friendly name")
     source_type: str = Field(..., description="Must match a registered source")
     source_config: dict = Field(default_factory=dict, description="Validated against source's config_schema")
     action: TriggerAction
@@ -525,6 +530,105 @@ def describe_resume(trigger_id: str, summary: dict) -> str:
     return head
 
 
+class SourceUnavailable(LookupError):
+    """The trigger's source plugin is not loaded, so it has no sample event
+    (the one refusal ``dry_run_trigger`` raises on purpose; anything else a
+    source raises there is a fault, not an answer)."""
+
+
+class TriggerChangeRejected(ValueError):
+    """A create or update that would store a trigger the store cannot load
+    back, or one with a blank name. The message names each field and the
+    problem, never the value (a source_config can hold a secret)."""
+
+
+def _definition_or_rejected(data: Dict[str, Any], *, name_changed: bool) -> "TriggerDefinition":
+    """``data`` validated as the definition the store will load, or
+    :class:`TriggerChangeRejected`. Every write seam passes through this, so
+    no surface can save what ``_load`` would then quarantine with the rest
+    of the user's triggers."""
+    from pydantic import ValidationError
+
+    try:
+        definition = TriggerDefinition.model_validate(data)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors()
+        )
+        raise TriggerChangeRejected(f"Invalid trigger: {problems}") from None
+    # Checked here rather than in the model: stores written before this rule
+    # may hold a blank name, and they must keep loading.
+    if name_changed and not definition.name.strip():
+        raise TriggerChangeRejected("Invalid trigger: name: cannot be blank")
+    return definition
+
+
+def dry_run_trigger(trigger: "TriggerDefinition") -> Dict[str, Any]:
+    """What a fire of ``trigger`` would do with its source's sample event.
+
+    Nothing fires and nothing is recorded. The one renderer behind the REST
+    test route, the agent's ``trigger_info`` test and ``/triggers test``, and
+    it renders the way a fire does (the source's default prompt when the
+    action names none, the source's prompt view, the fire's own fallback
+    templates and TODO caps), so the preview cannot promise text the fire
+    would not send.
+
+    Raises :class:`SourceUnavailable` when the trigger's source plugin is not
+    loaded.
+    """
+    from ..triggers.sources import get_source
+
+    source = get_source(trigger.source_type)
+    if source is None:
+        raise SourceUnavailable(f"Source '{trigger.source_type}' not available")
+    sample_event = source.get_sample_event(trigger.source_config)
+    template_vars = {
+        **sample_event,
+        "trigger_id": trigger.id,
+        "trigger_name": trigger.name,
+        "fired_at": utc_now().isoformat(),
+    }
+    action = trigger.action
+    config = action.config
+    if action.type == "agent_prompt":
+        rendered = _safe_format(
+            _agent_prompt_template(config, trigger),
+            _agent_prompt_vars(trigger, sample_event),
+        )
+    elif action.type == "notify":
+        rendered = _safe_format(
+            config.get("message_template", "Trigger {trigger_name} fired."), template_vars
+        )
+    elif action.type == "create_todo":
+        from .todo_manager import TODO_NOTES_MAX_CHARS, TODO_TASK_MAX_CHARS, fit_todo_text
+
+        rendered = fit_todo_text(
+            _safe_format(config.get("task_template", "Triggered: {trigger_name}"), template_vars),
+            TODO_TASK_MAX_CHARS,
+        )
+        if config.get("notes_template"):
+            rendered += "\nNotes: " + fit_todo_text(
+                _safe_format(str(config["notes_template"]), template_vars), TODO_NOTES_MAX_CHARS
+            )
+    else:  # run_workflow, the last of TriggerAction's four types
+        rendered = (
+            f"run workflow '{config.get('workflow_id', '?')}' with params "
+            f"{json.dumps(config.get('params') or {})} (the sample event is passed "
+            "as 'event' if the workflow declares it); dry run only, nothing executed"
+        )
+    return {
+        "sample_event": sample_event,
+        "rendered_output": rendered,
+        "action_type": action.type,
+        "template_variables_used": list(template_vars),
+        "conditions_pass": evaluate_conditions(sample_event, trigger.conditions)
+        if trigger.conditions
+        else True,
+        "target_thread": trigger.thread_id or f"trigger-{trigger.id}",
+    }
+
+
 def _thread_label(user_id: str, thread_id: str) -> str:
     """How an owner alert names a trigger's bound thread: ``"<title>" (<id>)``
     when the thread list has a title for it, else the bare id.
@@ -853,8 +957,28 @@ class TriggerManager:
         thread_id: Optional[str] = None,
         conditions: Optional[List[TriggerCondition]] = None,
     ) -> Optional[TriggerDefinition]:
-        """Create a new trigger. Returns the definition or None if at limit."""
+        """Create a new trigger. Returns the definition or None if at limit.
+
+        Raises :class:`TriggerChangeRejected` for fields the definition
+        refuses (checked before the source is asked anything), as well as
+        the source's own ``MaskedSecretRejected``/``SourceSetupRefused``.
+        """
         from ..triggers.sources import get_source
+
+        _definition_or_rejected(
+            {
+                "id": "pending",
+                "name": name,
+                "source_type": source_type,
+                "source_config": source_config,
+                "action": action,
+                "cooldown_seconds": cooldown_seconds,
+                "enabled": enabled,
+                "created_by": created_by,
+                "conditions": conditions or [],
+            },
+            name_changed=True,
+        )
 
         # Validate source exists
         source = get_source(source_type)
@@ -949,6 +1073,13 @@ class TriggerManager:
         hand the REAL value to ``validate_config`` (a mask is a non-empty
         string and would validate happily). Restoring twice is harmless: a
         real secret never equals the mask of itself.
+
+        The changed trigger is validated as the definition before anything
+        is assigned, for the same one-seam reason: assignment does not
+        validate, and a value the model refuses (a 201-character name, a
+        negative cooldown) would be saved and then fail ``_load``, which
+        quarantines the user's WHOLE store. Raises
+        :class:`TriggerChangeRejected` with the store untouched.
         """
         with self.atomic_update(user_id) as store:
             trigger = store.get_trigger(trigger_id)
@@ -964,10 +1095,17 @@ class TriggerManager:
                     trigger.source_config,
                 )
 
+            changes = {
+                key: value
+                for key, value in kwargs.items()
+                if key in TriggerDefinition.model_fields and key not in ("id", "created_at")
+            }
+            validated = _definition_or_rejected(
+                {**trigger.model_dump(), **changes}, name_changed="name" in changes
+            )
             was_enabled = trigger.enabled
-            for key, value in kwargs.items():
-                if hasattr(trigger, key) and key not in ("id", "created_at"):
-                    setattr(trigger, key, value)
+            for key in changes:
+                setattr(trigger, key, getattr(validated, key))
             if trigger.enabled != was_enabled:
                 # Switched off or on: a busy run does not span the gap, or
                 # the first deferral after re-enabling would alert at once,

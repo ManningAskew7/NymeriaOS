@@ -1091,6 +1091,18 @@ class GeneratedCommandsCog(commands.Cog):
             require_admin=False,
         )
 
+    @model_group.command(
+        name="show",
+        description="Show the global model, this thread's override, and a live fallback hold",
+    )
+    async def cmd_model_show(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        await self.bot._send_backend_command(
+            interaction,
+            "model show",
+            require_admin=False,
+        )
+
     @provider_group.command(
         name="list",
         description="List LLM providers grouped by support tier",
@@ -1957,6 +1969,72 @@ class GeneratedCommandsCog(commands.Cog):
         )
 
     @triggers_group.command(
+        name="create",
+        description="Create an event trigger (a webhook by default)",
+    )
+    @app_commands.describe(
+        name="Trigger name (bare words join)",
+        source="Event source type (webhook, rss, http_poll, ...)",
+        action="What a fire does",
+        text="The prompt, message, or task template ({field} takes an event field)",
+        secret="Webhook shared secret a fire must present (webhook source only)",
+        source_config="Source settings as a quoted JSON object",
+        action_config="Action settings as a quoted JSON object",
+        cooldown="Minimum seconds between fires",
+        thread="Fire into this thread (default: a thread of its own)",
+        disabled="Create it disabled",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="agent_prompt", value="agent_prompt"),
+            app_commands.Choice(name="notify", value="notify"),
+            app_commands.Choice(name="create_todo", value="create_todo"),
+            app_commands.Choice(name="run_workflow", value="run_workflow"),
+        ],
+    )
+    async def cmd_triggers_create(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        source: Optional[str] = None,
+        action: Optional[str] = None,
+        text: Optional[str] = None,
+        secret: Optional[str] = None,
+        source_config: Optional[str] = None,
+        action_config: Optional[str] = None,
+        cooldown: Optional[int] = None,
+        thread: Optional[str] = None,
+        disabled: Optional[bool] = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        if source is not None:
+            parts.extend(("--source", shlex.quote(source)))
+        if action is not None:
+            parts.extend(("--action", shlex.quote(action)))
+        if text is not None:
+            parts.extend(("--text", shlex.quote(text)))
+        if secret is not None:
+            parts.extend(("--secret", shlex.quote(secret)))
+        if source_config is not None:
+            parts.extend(("--source-config", shlex.quote(source_config)))
+        if action_config is not None:
+            parts.extend(("--action-config", shlex.quote(action_config)))
+        if cooldown is not None:
+            parts.extend(("--cooldown", shlex.quote(str(cooldown))))
+        if thread is not None:
+            parts.extend(("--thread", shlex.quote(thread)))
+        if disabled is True:
+            parts.append("--disabled")
+        parts.append(" ".join(shlex.quote(_word) for _word in name.split()))
+        await self.bot._send_backend_command(
+            interaction,
+            "triggers create",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @triggers_group.command(
         name="delete",
         description="Delete an event trigger permanently",
     )
@@ -2012,6 +2090,41 @@ class GeneratedCommandsCog(commands.Cog):
 
     @cmd_triggers_disable.autocomplete("trigger_id")
     async def _ac_triggers_disable_trigger_id(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await AUTOCOMPLETE_RESOLVERS["triggers"](
+            self.bot, interaction, current
+        )
+
+    @triggers_group.command(
+        name="edit",
+        description="Edit trigger fields as key=value (name, enabled, cooldown, thread, action_type, configs)",
+    )
+    @app_commands.describe(
+        trigger_id="Event trigger id",
+        fields="Fields to change; JSON values in single quotes",
+    )
+    async def cmd_triggers_edit(
+        self,
+        interaction: discord.Interaction,
+        trigger_id: str,
+        fields: str,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        parts.append(shlex.quote(trigger_id))
+        parts.append(fields)
+        await self.bot._send_backend_command(
+            interaction,
+            "triggers edit",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @cmd_triggers_edit.autocomplete("trigger_id")
+    async def _ac_triggers_edit_trigger_id(
         self,
         interaction: discord.Interaction,
         current: str,
@@ -2148,6 +2261,38 @@ class GeneratedCommandsCog(commands.Cog):
             self.bot, interaction, current
         )
 
+    @triggers_group.command(
+        name="test",
+        description="Dry-run a trigger against its source's sample event (nothing fires)",
+    )
+    @app_commands.describe(
+        trigger_id="Event trigger id",
+    )
+    async def cmd_triggers_test(
+        self,
+        interaction: discord.Interaction,
+        trigger_id: str,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        parts.append(shlex.quote(trigger_id))
+        await self.bot._send_backend_command(
+            interaction,
+            "triggers test",
+            args=" ".join(parts),
+            require_admin=False,
+        )
+
+    @cmd_triggers_test.autocomplete("trigger_id")
+    async def _ac_triggers_test_trigger_id(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await AUTOCOMPLETE_RESOLVERS["triggers"](
+            self.bot, interaction, current
+        )
+
     @usage_group.command(
         name="session",
         description="Show session-wide (cumulative) token usage for this thread",
@@ -2205,6 +2350,7 @@ GENERATED_COMMAND_NAMES: tuple[str, ...] = (
     "memory save",
     "memory search",
     "model list",
+    "model show",
     "provider list",
     "provider reasoning-passback",
     "provider switch",
@@ -2234,12 +2380,15 @@ GENERATED_COMMAND_NAMES: tuple[str, ...] = (
     "todos list",
     "todos repeat",
     "todos schedule",
+    "triggers create",
     "triggers delete",
     "triggers disable",
+    "triggers edit",
     "triggers enable",
     "triggers history",
     "triggers list",
     "triggers resume",
+    "triggers test",
     "usage session",
 )
 
@@ -2290,6 +2439,7 @@ COMMAND_CATEGORIES: dict[str, str] = {
     "memory save": "Memory",
     "memory search": "Memory",
     "model list": "LLM",
+    "model show": "LLM",
     "provider list": "LLM",
     "provider reasoning-passback": "LLM",
     "provider switch": "LLM",
@@ -2319,11 +2469,14 @@ COMMAND_CATEGORIES: dict[str, str] = {
     "todos list": "TODOs",
     "todos repeat": "TODOs",
     "todos schedule": "TODOs",
+    "triggers create": "Automation",
     "triggers delete": "Automation",
     "triggers disable": "Automation",
+    "triggers edit": "Automation",
     "triggers enable": "Automation",
     "triggers history": "Automation",
     "triggers list": "Automation",
     "triggers resume": "Automation",
+    "triggers test": "Automation",
     "usage session": "Status",
 }

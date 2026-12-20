@@ -179,7 +179,9 @@ async def _confirm(
 
     from .backend import _execute_backend_command
 
-    return await _execute_backend_command(context, (tokens[0],), tokens[1:])
+    # The filled template is already a line for the server's reader, so its
+    # words go as they are (re-quoting is for words the registry has read).
+    return await _execute_backend_command(context, (tokens[0],), tokens[1:], quote=False)
 
 
 def _active_tab(

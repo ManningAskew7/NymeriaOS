@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Optional
+
+import pytest
 
 from cli_fixtures import run
 from nymeria.triggers.cli.commands import (
@@ -120,8 +123,8 @@ def test_backend_model_root_wins_local_registration():
     assert root is not None
     assert root.handler is not model._handle_model_context
     assert root.metadata.get("backend_command") is True
-    assert registry.resolve("/model show").path == ("model", "show")
-    assert registry.resolve("/model show").command.metadata.get("backend_command") is None
+    assert registry.resolve("/model available").path == ("model", "available")
+    assert registry.resolve("/model available").command.metadata.get("backend_command") is None
 
 
 def test_backend_model_root_wins_backend_first_registration_order():
@@ -134,8 +137,8 @@ def test_backend_model_root_wins_backend_first_registration_order():
     assert root is not None
     assert root.handler is not model._handle_model_context
     assert root.metadata.get("backend_command") is True
-    assert registry.resolve("/model show").path == ("model", "show")
-    assert registry.resolve("/model show").command.metadata.get("backend_command") is None
+    assert registry.resolve("/model available").path == ("model", "available")
+    assert registry.resolve("/model available").command.metadata.get("backend_command") is None
 
 
 def test_model_root_forwards_set_shorthand_args_to_backend():
@@ -843,3 +846,100 @@ def test_listed_aliases_are_advertised_roots_that_forward_raw():
     )
     assert result.ok is True
     assert client.calls[0]["command"] == "/new Draft title"
+
+
+# What the proxy sends is what was typed. The registry reads a line with
+# ``shlex`` before a proxy sees it, so a word the user quoted to keep whole
+# arrives as one word with its quotes gone. The proxy has to spell it again
+# for the server's reader, or `--text "two words"` reaches the server as two
+# words.
+
+
+def _forwarded(line: str) -> str:
+    client = _FakeCommandClient()
+    result = run(
+        merged_registry().dispatch_async(make_context(client, ListCommandOutputSink()), line)
+    )
+    assert result.ok is True, result
+    [call] = client.calls
+    return call["command"]
+
+
+def _server_words(line: str) -> list[str]:
+    """The words the server's dispatcher reads ``line`` as."""
+    from nymeria.core.command_split import read_line
+
+    return [str(word) for word in read_line(line.lstrip("/")).words]
+
+
+@pytest.mark.parametrize(
+    ("line", "words"),
+    [
+        (
+            '/triggers create Deploy alert --text "two words" --secret s3cret',
+            ["Deploy", "alert", "--text", "two words", "--secret", "s3cret"],
+        ),
+        (
+            "/triggers create Hook --source-config '{\"secret\": \"a b\"}'",
+            ["Hook", "--source-config", '{"secret": "a b"}'],
+        ),
+        (
+            '/triggers edit a1b2c3d4 name="Deploy alert" cooldown=60',
+            ["a1b2c3d4", "name=Deploy alert", "cooldown=60"],
+        ),
+        ('/triggers create Ping --text "it\'s live"', ["Ping", "--text", "it's live"]),
+        ("/memory save color deep blue", ["color", "deep", "blue"]),
+    ],
+    ids=["text-option", "json-option", "edit-field", "apostrophe", "plain"],
+)
+def test_a_proxy_sends_each_typed_word_as_one_word(line: str, words: list[str]) -> None:
+    sent = _forwarded(line)
+
+    assert _server_words(sent)[-len(words):] == words, sent
+
+
+def test_a_plain_line_is_sent_unchanged() -> None:
+    assert _forwarded("/memory save color deep blue") == "/memory save color deep blue"
+    assert _forwarded("/tools search send email") == "/tools search send email"
+
+
+def test_a_verbatim_tail_is_sent_as_the_words_it_was() -> None:
+    """`/auth set CODE <value>` hands its value over untokenized: quoting a
+    word of it would put the quote marks into the stored credential."""
+    assert _forwarded('/auth set K7Q2 "pass word"') == "/auth set K7Q2 pass word"
+
+
+def _catalog_examples() -> list[str]:
+    """Every catalog example the client sends on (`/help` is answered by the
+    client itself)."""
+    from nymeria.core.command_service import CommandService
+
+    registry = merged_registry()
+    examples = []
+    for definition in CommandService()._commands.values():
+        for example in definition.examples:
+            match = registry.resolve(example)
+            if match is None or match.command.metadata.get("backend_command"):
+                examples.append(example)
+    return sorted(examples)
+
+
+def _doc_examples() -> list[str]:
+    """The `/triggers` lines of the triggers doc's command block, with its
+    placeholders filled in."""
+    doc = Path(__file__).resolve().parents[1] / "docs/agent-systems/triggers.md"
+    return [
+        line.replace("<shared-secret>", "s3cret").replace("<trigger-id>", "a1b2c3d4")
+        for line in doc.read_text(encoding="utf-8").splitlines()
+        if line.startswith("/triggers ")
+    ]
+
+
+@pytest.mark.parametrize("example", _catalog_examples() + _doc_examples())
+def test_every_documented_example_reaches_the_server_as_typed(example: str) -> None:
+    """Each example the catalog or the triggers doc teaches, typed into the
+    Python client, reaches the server as the same words the server reads
+    from the example itself."""
+    sent = _forwarded(example)
+
+    assert _server_words(sent) == _server_words(example), sent

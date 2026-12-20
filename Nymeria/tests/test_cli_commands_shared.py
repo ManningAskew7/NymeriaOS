@@ -24,7 +24,6 @@ from nymeria.triggers.cli.commands import (
     mcp,
     memory,
     skills,
-    system,
     tools,
     triggers,
 )
@@ -353,11 +352,10 @@ _TOOLKIT_WIRING = [
     # memory took over this wiring row when #143 retired the local todo
     # family (the shared symbol itself is still imported by 13 modules).
     (memory, "unsupported_transport_result"),
-    (triggers, "parse_scalar"),
+    # triggers.py stopped importing parse_scalar, and system.py the whole
+    # toolkit, when /triggers create|edit and /history became backend
+    # commands (the terminal wrappers were their only users).
     (tools, "parse_scalar"),
-    # system.py stopped importing parse_scalar when /settings moved to the
-    # backend registry (config-group migration).
-    (system, "call_client_method"),
     # F9: the 6 importers of the call-shim helper resolve the shared copy.
     (tools, "call_client_user_scoped"),
     (skills, "call_client_user_scoped"),

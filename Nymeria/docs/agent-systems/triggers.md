@@ -544,6 +544,23 @@ curl -X POST http://localhost:8000/triggers?user_id=default \
 
 Optional `thread_id` in the body binds the trigger to an existing thread instead of creating a dedicated `trigger-{id}` thread.
 
+### Via Slash Command
+
+Every surface (CLI, desktop, chat apps, the agent's `slash_command` tool with full command access) runs the same three commands over the REST create, update and test paths, with the same validation and the same thread check:
+
+```text
+/triggers create Deploy alert --secret <shared-secret> --text "Deploy event: {message}"
+/triggers create Feed --source rss --source-config '{"url": "https://example.com/feed"}' --action notify --text "New: {title}"
+/triggers edit <trigger-id> name="Deploy alert" cooldown=60 thread=current
+/triggers test <trigger-id>
+```
+
+`--text` fills the action's template key (`prompt_template`, `message_template` or `task_template`); a `run_workflow` action takes its `workflow_id` and `params` in `--action-config`. A webhook has no default secret: without `--secret` (or a `secret` in `--source-config`) the source refuses it. `--secret` is for webhooks only (another source would store it unmasked); other sources take their settings in `--source-config`. A JSON value must be an object, quoted whole; an empty one is refused rather than read as `{}`. `/triggers add` is an alias of `/triggers create`.
+
+`--thread id|current` (and `thread=` on edit) binds only a thread the caller can write. A caller who is not an admin can bind to the chat the command was typed in (`current`) or to a thread of their own, never to another shared channel (a Discord channel, a Telegram group, a stream chat): a chat bot relays each person's command for the chat it came from, and a trigger aimed elsewhere would speak there unprompted. The same rule covers `/todos add|edit --thread`.
+
+The `/triggers` family takes a secret, so a line that does not fit is never quoted back, results carry `sensitive_input`, and the chat door refuses a `/triggers` line that carries arguments instead of running it as a model turn. `--secret` and `--source-config` on create, and `source_config=` on edit, are refused in a shared chat (a group, a channel) like `/auth set`: nothing is saved, and the value, which everyone there has read, should be replaced. Send them in a private chat with Nymeria, a desktop or terminal client, or the Discord slash-command menu (its replies are private to you). On Discord, `/triggers edit`'s `fields` option is sent as typed, so quote a value with spaces the way you would in any client (`name="Deploy alert"`, JSON in single quotes).
+
 ### Via LLM Conversation
 
 Ask Nymeria directly: "Create a trigger that watches my inbox for emails from X and summarizes them." The agent uses `trigger_config` for create/update/delete and `trigger_info` for list/detail/test/history/source schemas. Triggers created this way auto-bind to the current conversation thread.
@@ -565,7 +582,7 @@ curl -X POST http://localhost:8000/triggers/{trigger_id}/test?user_id=default \
   -H "Authorization: Bearer $API_KEY"
 ```
 
-Returns a preview of what would happen if the trigger fired  -  sample event data, rendered action template, whether conditions would pass  -  without actually executing the action.
+Returns a preview of what would happen if the trigger fired  -  sample event data, rendered action template, whether conditions would pass, and the thread it fires into (`target_thread`)  -  without actually executing the action. The route, the agent's `trigger_info(action="test")` and `/triggers test <id>` share one renderer (`core/trigger_manager.py::dry_run_trigger`), which renders the way a fire does: an `agent_prompt` with no template previews its source's default prompt.
 
 ### Webhook fire (real execution)
 

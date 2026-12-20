@@ -82,9 +82,10 @@ HAND_WRITTEN_FAMILIES: dict[str, str] = {
     # memory.py `/notepad write` maps a mode choice onto the backend's
     # `replace:` value prefix; the registry leaves it unadopted.
     "notepad": "memory.py owns /notepad write (replace: prefix, unadopted)",
-    # tools.py `/tools search` is Discord-local: it calls the tool-search API
-    # directly and renders a ranked embed. It is not a registry command.
-    "tools": "tools.py owns /tools search (Discord-local ranked embed)",
+    # tools.py `/tools search` calls the tool-search API directly and renders
+    # a ranked embed. The registry's `tools search` answers the same query as
+    # text; the hand cog keeps the richer embed on Discord.
+    "tools": "tools.py owns /tools search (ranked embed over the registry's text)",
     # hooks.py owns the whole /hooks group; the registry's hook subcommands
     # are not discord-surfaced, so generating would leave only the family root.
     "hooks": "hooks.py owns /hooks (registry hook subcommands are not discord-surfaced)",
@@ -111,6 +112,16 @@ EXCLUDED_COMMANDS: dict[str, str] = {
     # enforcement sweep beyond the two chain flows is backlog #130; until it
     # lands, the generator simply never offers the command on Discord.
     "provider.set": "credential key=value pairs must not ride Discord (#130)",
+}
+
+# Repeatable positionals relayed AS TYPED rather than quoted word by word.
+# Per-word quoting keeps every typed word one word, which a list of words
+# wants; a list of key=value fields wants the user's own quotes to group a
+# value with spaces (`name="Deploy alert"`, a JSON value), and the server
+# reads a typed line the way it was typed (core/command_split.py). Keyed
+# (command id, param name), each with its reason.
+RAW_REPEATABLE_PARAMS: dict[tuple[str, str], str] = {
+    ("triggers.edit", "fields"): "key=value fields whose values hold spaces or JSON",
 }
 
 # Group-root descriptions that override the registry's. A family root
@@ -575,7 +586,8 @@ def _render_flatten(definition: CommandDefinition) -> list[str]:
     WORD rather than as one token: plain words pass unchanged, while an
     apostrophe is escaped (an unquoted one flips the whole line to the
     whitespace-split fallback and mis-binds neighbouring option values;
-    review catch, #143).
+    review catch, #143). The exceptions in `RAW_REPEATABLE_PARAMS` pass the
+    field's text through as typed.
     """
     params = definition.params or ()
     ordered = (
@@ -594,10 +606,11 @@ def _render_flatten(definition: CommandDefinition) -> list[str]:
         if not param.required:
             lines.append(f"{indent}if {name} is not None:")
             indent += "    "
-        if param.verbatim:
+        if param.verbatim or (definition.id, param.name) in RAW_REPEATABLE_PARAMS:
             # The dispatcher takes this tail byte for byte (it is a
-            # credential, see CommandParam.verbatim): quoting it here would
-            # save the quote characters as part of the value.
+            # credential, see CommandParam.verbatim), or reads the user's own
+            # quotes (RAW_REPEATABLE_PARAMS): quoting it here would save the
+            # quote characters as part of the value.
             value = name
         elif param.repeatable:
             value = f'" ".join(shlex.quote(_word) for _word in {name}.split())'

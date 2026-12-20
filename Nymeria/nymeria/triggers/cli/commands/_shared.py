@@ -4,9 +4,9 @@ This module is the canonical home for the cross-cutting command toolkit: the
 transport shim (client-method resolution), confirmation helpers, the small
 value-coercion / formatting helpers, and the scalar parser. It is imported by
 the other command modules (and a couple of CLI callers) instead of reaching
-into `system.py`, which now holds only the `/history`, `/redraw`, and
-`/verbose` handlers (/settings moved to the backend registry in the 2026-07
-config-group migration).
+into `system.py`, which now holds only the `/redraw` and `/verbose`
+handlers (/settings moved to the backend registry in the 2026-07
+config-group migration, `/history` with `/thread history` in 2026-12).
 
 Finding F2 (relocating the `system.py` helper toolkit here) and finding F10
 (folding `tools.py`'s duplicate scalar parser onto the shared `parse_scalar`)

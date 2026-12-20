@@ -1161,10 +1161,12 @@ in yet (backlog #547). The tool name stays the clean
 server as an `MCP - <server>` badge parsed from that name.
 
 The same backend ranking is used by one-shot command searches:
-- CLI/plain slash: `/tools search <query>` (the bare `/tools <query>` shorthand
-  went away when backlog #131 gave the family a strict zero-argument root)
-- Discord: `/tools search query:<text>`
-- Telegram: `/tools_search <query>`
+- Every surface: the registry command `/tools search <query>` (top 10, with
+  status and enable hint; the role that marks admin-only tools is the
+  caller's own). The bare `/tools <query>` shorthand went away when backlog
+  #131 gave the family a strict zero-argument root.
+- Discord: `/tools search query:<text>` (hand cog, ranked embed)
+- Telegram: `/tools_search <query>` (bot-local rendering)
 
 Desktop and mobile typeahead filtering stays local for responsiveness, but uses
 the shared frontend `utils/toolSearch.ts` fuzzy scorer over tool names, snake

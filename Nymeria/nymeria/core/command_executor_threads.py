@@ -4,8 +4,8 @@ House style (see ``command_executor_context.py``): new backend handler
 families live in their own domain mixin module rather than being appended to
 the large ``command_service.py``. ``_CommandExecutor`` inherits
 :class:`ThreadCommandsMixin`, which owns the whole ``/thread`` tree (list,
-switch, new, delete, info, rename, pin, config, branch, compact) plus the
-top-level ``/branch`` alias. The bare ``/thread`` root (context usage) stays on
+switch, new, delete, info, rename, pin, config, history, branch, compact) plus
+the top-level ``/branch`` alias. The bare ``/thread`` root (context usage) stays on
 ``_cmd_thread`` in ``command_service.py`` and is intentionally not moved here.
 
 The formatting and resolution helpers are faithful ports of the retired CLI
@@ -97,6 +97,49 @@ def _mapping_get(data: Mapping[str, Any] | Any, key: str, default: Any = None) -
     if isinstance(data, Mapping):
         return data.get(key, default)
     return getattr(data, key, default)
+
+
+# ── /thread history rendering ─────────────────────────────────────────────────
+
+_HISTORY_ROLE_LABELS = {
+    "user": "You",
+    "assistant": "Nymeria",
+    "system": "System",
+    "tool": "Tool",
+}
+
+
+def _history_content_text(content: Any) -> str:
+    """The text of a history entry's content, which is a string or a block list."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, Sequence) and not isinstance(content, bytes):
+        parts = [
+            str(block.get("text") or "") if isinstance(block, Mapping) else str(block)
+            for block in content
+            if block is not None
+        ]
+        return " ".join(part for part in parts if part)
+    return ""
+
+
+def _format_history_entry(entry: Mapping[str, Any]) -> list[str]:
+    """One history entry as its transcript line plus a line per tool call.
+
+    The entries are the ``GET /threads/{id}/history`` shape: an assistant turn
+    that called tools carries them in ``tool_calls`` (each with its ``name``).
+    """
+    role = str(entry.get("role") or "unknown")
+    label = _HISTORY_ROLE_LABELS.get(role.casefold(), role.title())
+    text = _one_line(_history_content_text(entry.get("content")))
+    lines = [f"{label}: {text}" if text else f"{label}:"]
+    tool_calls = entry.get("tool_calls") or []
+    if isinstance(tool_calls, Sequence) and not isinstance(tool_calls, (str, bytes)):
+        for call in tool_calls:
+            name = call.get("name") if isinstance(call, Mapping) else None
+            if name:
+                lines.append(f"  > {name}")
+    return lines
 
 
 # ── Thread reference resolution ───────────────────────────────────────────────
@@ -451,8 +494,9 @@ class ThreadCommandsMixin:
     """Thread-domain command bodies mixed into ``_CommandExecutor``.
 
     The host (:class:`nymeria.core.command_service._CommandExecutor`) provides
-    ``api``, ``thread_id``, ``user_id``, ``surface`` and ``_require_thread``; the annotations
-    below let the static checker see them on the mixin in isolation.
+    ``api``, ``thread_id``, ``user_id``, ``surface``, ``_require_thread`` and
+    ``_typed_in_shared_chat``; the annotations below let the static checker
+    see them on the mixin in isolation.
     """
 
     api: Any
@@ -462,6 +506,8 @@ class ThreadCommandsMixin:
 
     if TYPE_CHECKING:
         def _require_thread(self) -> CommandOutput | None: ...
+
+        def _typed_in_shared_chat(self) -> bool: ...
 
     # ── Shared internals ──────────────────────────────────────────────────
 
@@ -540,6 +586,34 @@ class ThreadCommandsMixin:
         if not isinstance(config, Mapping):
             return "No thread config found."
         return _format_thread_config(config)
+
+    async def _cmd_thread_history(self, bound: BoundArgs) -> str | CommandOutput:
+        internal = bool(bound.get("internal"))
+        if internal and self._typed_in_shared_chat():
+            # Internal entries are the thread's autonomous prompts: TODO task
+            # text, webhook payloads, compaction instructions. Its owner may
+            # read them; a group chat is not its owner.
+            return command_error(
+                "Internal messages (TODO, webhook and compaction prompts) are "
+                "not shown in a shared chat. Ask in a private chat with Nymeria."
+            )
+        # The read door checks the caller's access to the thread and never
+        # claims an ownerless one, the same contract as the REST route.
+        history = await self.api.get_history(
+            self.thread_id,
+            user_id=self.user_id,
+            include_internal=internal,
+        )
+        raw = history.get("messages") if isinstance(history, Mapping) else None
+        messages = [entry for entry in raw or [] if isinstance(entry, Mapping)]
+        if not messages:
+            return "No conversation history."
+        limit = max(1, int(bound.get("limit", 20)))
+        shown = messages[-limit:]
+        lines = [f"History ({len(shown)} of {len(messages)} messages)"]
+        for entry in shown:
+            lines.extend(_format_history_entry(entry))
+        return "\n".join(lines)
 
     # ── /team read commands (backlog #100 phase 2) ────────────────────────
 

@@ -1708,19 +1708,6 @@ class NymeriaAPIClient:
         )
         return data if isinstance(data, list) else data.get("triggers", [])
 
-    async def create_trigger(
-        self,
-        request: Dict[str, Any],
-        user_id: str = "default",
-    ) -> dict:
-        """Create an event trigger."""
-        return await self._post(
-            "/triggers",
-            json=request,
-            params={"user_id": user_id},
-            act_as=user_id,
-        )
-
     async def get_trigger(self, trigger_id: str, user_id: str = "default") -> dict:
         """Get one event trigger."""
         return await self._get(
@@ -1770,16 +1757,6 @@ class NymeriaAPIClient:
     async def reload_trigger_sources(self) -> dict:
         """Reload trigger source plugins."""
         return await self._post("/triggers/sources/reload")
-
-    async def test_trigger(
-        self, trigger_id: str, user_id: str = "default"
-    ) -> dict:
-        """Dry-run a trigger against its sample event."""
-        return await self._post(
-            f"/triggers/{_path_param(trigger_id)}/test",
-            params={"user_id": user_id},
-            act_as=user_id,
-        )
 
     async def get_trigger_executions(
         self,

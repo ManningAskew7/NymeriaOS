@@ -34,7 +34,7 @@ from __future__ import annotations
 import re
 
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .command_forms import CommandOutput, command_error, command_info, command_success
 from .command_params import BoundArgs
@@ -68,14 +68,18 @@ def _rejection_code(result: Any) -> str:
 class AuthCommandsMixin:
     """/auth command bodies mixed into ``_CommandExecutor``.
 
-    The host provides ``user_id``, ``thread_id`` and ``surface``; the
-    annotations let the static checker see them on the mixin in isolation.
+    The host provides ``user_id``, ``thread_id``, ``surface`` and
+    ``_typed_in_shared_chat``; the annotations let the static checker see
+    them on the mixin in isolation.
     """
 
     user_id: str
     thread_id: str
     surface: str | None
     chat_private: bool | None
+
+    if TYPE_CHECKING:
+        def _typed_in_shared_chat(self) -> bool: ...
 
     def _auth_prefix(self) -> str:
         # Slack's client swallows a leading slash; its bot accepts "!".
@@ -94,20 +98,8 @@ class AuthCommandsMixin:
             )
         return prompt, None
 
-    def _auth_in_shared_chat(self) -> bool:
-        """Was this command typed where other people read it? Decided from
-        the calling surface (and the bot's own verdict on its chat), not from
-        whichever thread happens to be active."""
-        from .credential_requests import command_typed_in_shared_chat
-
-        return command_typed_in_shared_chat(
-            surface=self.surface,
-            thread_id=self.thread_id,
-            chat_private=getattr(self, "chat_private", None),
-        )
-
     def _auth_shared_refusal(self, *, exposed: bool) -> Optional[CommandOutput]:
-        if not self._auth_in_shared_chat():
+        if not self._typed_in_shared_chat():
             return None
         if exposed:
             return command_error(
@@ -133,7 +125,7 @@ class AuthCommandsMixin:
         # In a shared chat the listing names what is waiting and nothing
         # else: showing the `auth set <code> <value>` template there would
         # invite exactly the exposure the command then refuses.
-        shared = self._auth_in_shared_chat()
+        shared = self._typed_in_shared_chat()
         lines = ["Open credential requests:"]
         rows: list[dict[str, Any]] = []
         for prompt in prompts:

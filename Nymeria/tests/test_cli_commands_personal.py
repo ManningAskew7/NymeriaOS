@@ -145,16 +145,6 @@ class PersonalFakeClient:
         )
         return copy.deepcopy(self.triggers)
 
-    async def create_trigger(
-        self,
-        request: dict[str, Any],
-        user_id: str = "default",
-    ) -> dict[str, Any]:
-        self.calls.append(("create_trigger", {"request": request, "user_id": user_id}))
-        created = {"id": "trig-new", **request, "health_status": "healthy"}
-        self.triggers.append(created)
-        return copy.deepcopy(created)
-
     async def update_trigger(
         self,
         trigger_id: str,
@@ -169,14 +159,6 @@ class PersonalFakeClient:
     async def delete_trigger(self, trigger_id: str, user_id: str = "default") -> dict[str, Any]:
         self.calls.append(("delete_trigger", {"trigger_id": trigger_id, "user_id": user_id}))
         return {"deleted": True}
-
-    async def test_trigger(self, trigger_id: str, user_id: str = "default") -> dict[str, Any]:
-        self.calls.append(("test_trigger", {"trigger_id": trigger_id, "user_id": user_id}))
-        return {
-            "action_type": "agent_prompt",
-            "conditions_pass": True,
-            "rendered_output": "Trigger fired",
-        }
 
     async def get_recent_trigger_executions(
         self,
@@ -396,18 +378,13 @@ def test_account_trigger_activity_artifact_details_and_doctor_commands() -> None
     assert any(name == "revoke_my_token" for name, _ in client.calls)
     assert run(registry.dispatch_async(confirmed, "/account switch bob")).ok is True
     assert run(registry.dispatch_async(confirmed, "/account platforms")).ok is True
+    # `/triggers create|edit|test` are backend commands now
+    # (tests/test_command_service_trigger_authoring.py); the local fallbacks
+    # for the rest remain.
     assert run(registry.dispatch_async(confirmed, "/triggers list --enabled")).ok is True
-    assert run(
-        registry.dispatch_async(
-            confirmed,
-            "/triggers create Morning --secret shh --prompt Hello --thread current",
-        )
-    ).ok is True
     assert run(registry.dispatch_async(confirmed, "/triggers disable trig-1")).ok is True
     assert run(registry.dispatch_async(confirmed, "/triggers enable trig-1")).ok is True
-    assert run(registry.dispatch_async(confirmed, "/triggers edit trig-1 name=Renamed")).ok is True
     assert run(registry.dispatch_async(confirmed, "/triggers history trig-1 5")).ok is True
-    assert run(registry.dispatch_async(confirmed, "/triggers test trig-1")).ok is True
     assert run(registry.dispatch_async(confirmed, "/triggers delete trig-1 --yes")).ok is True
     # `/activity recent` retired with backlog #131 (the backend aliases it to
     # `/activity list`); the local root keeps the filters for the fallback.
@@ -431,23 +408,6 @@ def test_account_trigger_activity_artifact_details_and_doctor_commands() -> None
 
     assert any("Raw token (shown once): nym_raw_once" in msg.content for msg in sink.messages)
     assert {"type": "switch_user", "user_id": "bob"} in actions
-    assert (
-        "create_trigger",
-        {
-            "request": {
-                "name": "Morning",
-                "source_type": "webhook",
-                "action_type": "agent_prompt",
-                "source_config": {"secret": "shh"},
-                "action_config": {"prompt_template": "Hello"},
-                "conditions": [],
-                "cooldown_seconds": 0,
-                "enabled": True,
-                "thread_id": "thread-1",
-            },
-            "user_id": "bob",
-        },
-    ) in client.calls
     assert ("delete_trigger", {"trigger_id": "trig-1", "user_id": "bob"}) in client.calls
     assert (
         "get_activity",
@@ -458,6 +418,31 @@ def test_account_trigger_activity_artifact_details_and_doctor_commands() -> None
         {"path": "/workspace/report.txt", "user_id": "bob"},
     ) in client.calls
     assert any("Tool Details: file_write" in msg.content for msg in sink.messages)
+
+
+def test_the_local_triggers_root_hands_a_line_it_cannot_run_to_the_backend() -> None:
+    """Without the backend catalog the local root answers `/triggers` alone;
+    `/triggers create ...` (a backend command) goes to the backend with each
+    typed word kept whole, as the catalog's own proxy sends it."""
+
+    class _Forwarding(PersonalFakeClient):
+        async def execute_command(self, command: str, **_: Any) -> dict[str, Any]:
+            self.calls.append(("execute_command", {"command": command}))
+            return {"success": True, "markdown": "ok", "command": "triggers create"}
+
+    client = _Forwarding()
+    registry = make_registry()
+
+    result = run(
+        registry.dispatch_async(
+            make_context(client), '/triggers create Deploy alert --text "two words"'
+        )
+    )
+
+    assert result.ok is True
+    assert client.calls == [
+        ("execute_command", {"command": "/triggers create Deploy alert --text 'two words'"})
+    ]
 
 
 def test_trigger_list_and_history_reject_bad_filters_and_parse_limit_options() -> None:

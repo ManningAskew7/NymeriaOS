@@ -4,6 +4,8 @@ import copy
 import json
 from typing import Any
 
+import pytest
+
 from cli_fixtures import run
 from nymeria.triggers.cli.commands import (
     CommandContext,
@@ -449,38 +451,34 @@ def test_tools_commands_use_api_client_methods() -> None:
     assert any("Default tools saved" in message.content for message in sink.messages)
 
 
-def test_tools_root_query_uses_backend_search() -> None:
-    client = CapabilityFakeClient()
+class _ForwardingClient(CapabilityFakeClient):
+    """Records the lines the terminal hands to the backend dispatcher."""
+
+    async def execute_command(self, command: str, **_: Any) -> dict[str, Any]:
+        self.calls.append(("execute_command", {"command": command}))
+        return {
+            "success": True,
+            "markdown": f"backend result for {command}",
+            "command": command.lstrip("/"),
+            "level": "success",
+        }
+
+
+@pytest.mark.parametrize("line", ["/tools search browser", "/tools browser"])
+def test_tool_search_lines_forward_to_the_backend_as_typed(line: str) -> None:
+    """`/tools search` is a backend command: no local ranking or rendering
+    remains, and the root fallback hands any line with arguments to the
+    backend as typed, exactly what the registered catalog does."""
+    client = _ForwardingClient()
     registry = make_registry()
     sink = ListCommandOutputSink()
     ctx = make_context(client, output=sink)
 
-    result = run(registry.dispatch_async(ctx, "/tools browser"))
+    result = run(registry.dispatch_async(ctx, line))
 
     assert result.ok is True
-    assert (
-        "search_tools",
-        {
-            "query": "browser",
-            "user_id": "alice",
-            "thread_id": "thread-1",
-            "top_k": 10,
-        },
-    ) in client.calls
-    assert "Tool Search" in sink.messages[-1].content
-
-
-def test_tools_search_subcommand_uses_backend_search() -> None:
-    client = CapabilityFakeClient()
-    registry = make_registry()
-    sink = ListCommandOutputSink()
-    ctx = make_context(client, output=sink)
-
-    result = run(registry.dispatch_async(ctx, "/tools search web"))
-
-    assert result.ok is True
-    assert result.json_payload["query"] == "web"
-    assert "web_search" in sink.messages[-1].content
+    assert client.calls == [("execute_command", {"command": line})]
+    assert sink.messages[-1].content == f"backend result for {line}"
 
 
 def test_tools_enable_unknown_name_shows_ranked_suggestions() -> None:

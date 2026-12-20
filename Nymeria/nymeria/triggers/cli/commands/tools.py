@@ -1,8 +1,9 @@
 """Tool commands: the client-side halves of the /tools family.
 
-``defaults``, ``search`` and ``test`` are genuinely local (the backend
-registers no such verbs); the root and ``list`` handlers are defensive
-fallbacks for a failed catalog registration. Backlog #321 gave account-wide
+``defaults`` and ``test`` are genuinely local (the backend registers no such
+verbs); ``/tools search`` is a backend command, so the line forwards like any
+other backend proxy. The root and ``list`` handlers are defensive fallbacks
+for a failed catalog registration. Backlog #321 gave account-wide
 enablement a backend verb WITHOUT taking this one over, deliberately: it landed
 as a scope token on the existing commands (``/tools enable <name> global``,
 style-guide rule 3), so every surface can now write `default_thread_tools`
@@ -41,16 +42,17 @@ async def _handle_tools_root_context(
     context: CommandContext,
     args: list[str],
 ) -> CommandResult:
-    """List or search tools; a defensive fallback for the backend root.
+    """List tools; a defensive fallback for the backend root.
 
     The backend ``/tools`` root shadows this one whenever the catalog
-    registers (it takes no arguments and renders the enabled readout), so
-    the ``/tools <query>`` search shorthand here only runs if catalog
-    registration itself fails. ``/tools search <query>`` is the spelling
-    that works in both cases.
+    registers, so this only runs if catalog registration itself fails. A
+    line with arguments (``/tools search <query>`` among them) goes to the
+    backend as typed, which is what it does when the catalog is there.
     """
     if args:
-        return await _handle_tools_search_context(context, args)
+        from .backend import _execute_backend_command
+
+        return await _execute_backend_command(context, ("tools",), args)
     return await _handle_tools_list_context(context, [])
 
 
@@ -72,42 +74,6 @@ async def _handle_tools_list_context(
     return CommandResult.completed(
         CommandMessage(_format_tools_table(tools, config), title="Tools"),
         json_payload=_tools_json_entries(tools, config),
-    )
-
-
-async def _handle_tools_search_context(
-    context: CommandContext,
-    args: list[str],
-) -> CommandResult:
-    if not args:
-        return CommandResult.failed(
-            "Usage: /tools search <query>",
-            error_code="usage_error",
-        )
-    query = " ".join(args).strip()
-
-    try:
-        try:
-            data = await call_client_method(
-                context,
-                "search_tools",
-                query,
-                user_id=context.user_id,
-                thread_id=context.thread_id,
-                top_k=10,
-            )
-        except TypeError:
-            data = await call_client_method(context, "search_tools", query)
-    except CommandClientMethodUnavailable as exc:
-        return unsupported_transport_result("/tools search", method_name=exc.method_name)
-    except Exception as exc:
-        if not _is_not_found_error(exc):
-            raise
-        data = await _legacy_tool_search_response(context, query, top_k=10)
-
-    return CommandResult.completed(
-        CommandMessage(_format_tool_search_response(data), title="Tools"),
-        json_payload=data,
     )
 
 
@@ -636,38 +602,6 @@ def _tools_json_entries(
     return entries
 
 
-def _format_tool_search_response(data: Mapping[str, Any]) -> str:
-    results = _mapping_sequence(mapping_get(data, "results", []))
-    mode = str(mapping_get(data, "mode", "substring"))
-    query = str(mapping_get(data, "query", ""))
-    lines = [f"Tool Search ({mode})"]
-    if query:
-        lines[0] += f": {query}"
-    warning = str(mapping_get(data, "warning", "") or "")
-    if warning:
-        lines.append(f"Warning: {warning}")
-    if not results:
-        lines.append("No matching tools found.")
-        return "\n".join(lines)
-
-    lines.append("  Name                           Kind          Status     Hint")
-    for result in results:
-        name = _tool_name(result)
-        kind = str(result.get("category") or result.get("tool_type") or "")
-        status = str(result.get("status") or "")
-        hint = str(result.get("enable_hint") or "")
-        lines.append(
-            f"  {compact_id(name, width=30):<30} "
-            f"{compact_id(kind, width=12):<13} "
-            f"{compact_id(status, width=10):<10} "
-            f"{one_line(hint, limit=60)}"
-        )
-        description = one_line(result.get("description", ""), limit=92)
-        if description:
-            lines.append(f"    {description}")
-    return "\n".join(lines)
-
-
 def _tool_name(tool: Mapping[str, Any]) -> str:
     return str(tool.get("id") or tool.get("name") or tool.get("tool_id") or "")
 
@@ -737,14 +671,6 @@ def register(registry: CommandRegistry) -> None:
                 usage="defaults [list|add|remove|set|reset]",
                 handler=_handle_tools_defaults_context,
                 on_enter="view",
-                category="Tools",
-            ),
-            "search": Command(
-                name="search",
-                description="Search tools",
-                usage="search <query>",
-                handler=_handle_tools_search_context,
-                on_enter="args",
                 category="Tools",
             ),
             "test": Command(

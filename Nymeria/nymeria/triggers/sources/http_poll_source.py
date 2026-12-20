@@ -216,7 +216,13 @@ class HTTPPollSource(BaseTriggerSource):
         if url and not url.startswith(("http://", "https://")):
             return False, "URL must start with http:// or https://"
         if url:
-            from ...core.http_policy import validate_http_egress_url
+            from dataclasses import replace
+
+            from ...core.http_policy import (
+                HTTPEgressRefused,
+                policy_error_message,
+                validate_http_egress_url,
+            )
 
             try:
                 # Structural egress check at create time (rejects literal
@@ -224,8 +230,13 @@ class HTTPPollSource(BaseTriggerSource):
                 # network call). Full DNS-pinned enforcement runs at request
                 # time in check() via httpx_request_with_policy.
                 validate_http_egress_url(url, label="Poll URL", resolve_dns=False)
-            except ValueError as e:
-                return False, str(e)
+            except HTTPEgressRefused as e:
+                # The reason and the host, never the URL: its query string
+                # can carry a token, and this text reaches chat replies.
+                host = e.decision.host or "(no host)"
+                return False, policy_error_message(
+                    replace(e.decision, target=f"host {host}"), label="Poll URL"
+                )
         return True, "ok"
 
 

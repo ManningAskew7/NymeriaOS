@@ -772,6 +772,16 @@ def _require_thread_access(
         # share one thread. Direct non-admin API callers (e.g. a user's
         # desktop) get 404 instead, so they can't guess a `discord_<g>_<c>`
         # ID and read/mutate/delete a channel they don't belong to.
+        #
+        # NOT narrowed for binds (POST /triggers, PATCH /triggers/{id}, the
+        # TODO routes), unlike the command doors: the relay vouches for the
+        # one chat a message came from, but a request here carries no such
+        # chat, so a narrowed arm could only refuse every shared channel,
+        # including the command's own (`/triggers create --thread current`
+        # over CommandHttpClient). No bot, desktop, mobile or MCP client
+        # binds through these routes with act-as; the command layer refuses
+        # a named foreign channel before it gets here
+        # (`core/command_service.py`, `_resolve_thread_token(bind=True)`).
         if user.via_act_as:
             return
         raise HTTPException(status_code=404, detail="Not found")

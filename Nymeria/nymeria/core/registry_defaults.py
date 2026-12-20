@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .command_executor_llm import THINK_DISPLAY_CHOICES, THINK_VALUES
+from .command_executor_triggers import TRIGGER_ACTIONS
 from .command_params import CommandParam
 
 if TYPE_CHECKING:
@@ -462,6 +463,32 @@ def register_default_commands(service: "CommandService") -> None:
         params=(),
     )
     service.register(
+        "thread history",
+        description="Show the active thread's most recent messages",
+        category="Thread",
+        # `/history` was a terminal-client wrapper over the history route; as
+        # a root alias every surface answers it. `thread_history` leads so the
+        # chat-bot menu name follows the family.
+        aliases=("thread_history", "history"),
+        requires_thread=True,
+        params=(
+            CommandParam(
+                "limit",
+                type="int",
+                default=20,
+                description="How many of the newest messages to show",
+            ),
+            CommandParam(
+                "internal",
+                kind="flag",
+                type="bool",
+                # The terminal client's old /history spelling.
+                aliases=("--include-internal",),
+                description="Include internal messages (wake-ups, compaction prompts); private chats only",
+            ),
+        ),
+    )
+    service.register(
         "thread branch",
         description="Branch the active thread into a new thread",
         category="Thread",
@@ -617,6 +644,16 @@ def register_default_commands(service: "CommandService") -> None:
                 description="Write the global default or this thread's override",
             ),
         ),
+    )
+    service.register(
+        "model show",
+        description="Show the global model, this thread's override, and a live fallback hold",
+        category="LLM",
+        # The readout bare /model opens its picker under, alone: what a
+        # caller that only wants to look gets (the terminal client's old
+        # `/model show` wrapper read the same three facts itself).
+        aliases=("model_show",),
+        params=(),
     )
     service.register(
         "model list",
@@ -1584,6 +1621,21 @@ def register_default_commands(service: "CommandService") -> None:
         params=(_TOOL_TARGET_PARAM, _TOOL_SCOPE_PARAM),
     )
     service.register(
+        "tools search",
+        description="Search the tool catalog by name, category, or description",
+        category="Tools",
+        aliases=("tools_search",),
+        examples=("/tools search send email", "/tools search github issues"),
+        params=(
+            CommandParam(
+                "query",
+                kind="rest",
+                required=True,
+                description="What the tool should do, or part of its name",
+            ),
+        ),
+    )
+    service.register(
         "sequential-tools",
         bare="view",
         description="Show or set sequential (ordered, one-at-a-time) tool execution",
@@ -1875,6 +1927,128 @@ def register_default_commands(service: "CommandService") -> None:
                 description="Only triggers bound to this thread (`current` for the active one)",
             ),
         ),
+    )
+    # Authoring verbs (the terminal client's old wrappers over POST/PATCH
+    # /triggers). They create or rewire something that later runs a prompt,
+    # so an agent needs full command access, the /hooks create|edit level;
+    # the agent's own trigger tool binds only to its current thread. The
+    # secret-carrying params are no_echo: a webhook secret authenticates the
+    # public fire route, so it stays out of error copy and hook payloads.
+    service.register(
+        "triggers create",
+        description="Create an event trigger (a webhook by default)",
+        category="Automation",
+        # `triggers add` was the terminal client's own spelling.
+        aliases=("triggers_create", "triggers add"),
+        mutates_state=True,
+        danger_level="normal",
+        agent_access="full",
+        examples=(
+            '/triggers create Deploy alert --secret s3cret --text "Deploy event: {message}"',
+            "/triggers create Feed --source rss --source-config '{\"url\": "
+            "\"https://example.com/feed\"}' --action notify --text \"New: {title}\"",
+        ),
+        params=(
+            CommandParam(
+                "name",
+                required=True,
+                repeatable=True,
+                description="Trigger name (bare words join)",
+            ),
+            # The aliases are the terminal client's old wrapper spellings.
+            CommandParam(
+                "source",
+                kind="option",
+                aliases=("--source-type",),
+                default="webhook",
+                description="Event source type (webhook, rss, http_poll, ...)",
+            ),
+            CommandParam(
+                "action",
+                kind="option",
+                aliases=("--action-type",),
+                choices=TRIGGER_ACTIONS,
+                default="agent_prompt",
+                description="What a fire does",
+            ),
+            CommandParam(
+                "text",
+                kind="option",
+                aliases=("--prompt", "--template"),
+                description="The prompt, message, or task template ({field} takes an event field)",
+            ),
+            CommandParam(
+                "secret",
+                kind="option",
+                no_echo=True,
+                description="Webhook shared secret a fire must present (webhook source only)",
+            ),
+            CommandParam(
+                "source_config",
+                kind="option",
+                label="JSON",
+                no_echo=True,
+                description="Source settings as a quoted JSON object",
+            ),
+            CommandParam(
+                "action_config",
+                kind="option",
+                label="JSON",
+                description="Action settings as a quoted JSON object",
+            ),
+            CommandParam(
+                "cooldown",
+                kind="option",
+                type="int",
+                default=0,
+                label="seconds",
+                description="Minimum seconds between fires",
+            ),
+            CommandParam(
+                "thread",
+                kind="option",
+                label="id|current",
+                description="Fire into this thread (default: a thread of its own)",
+            ),
+            CommandParam(
+                "disabled",
+                kind="flag",
+                type="bool",
+                description="Create it disabled",
+            ),
+        ),
+    )
+    service.register(
+        "triggers edit",
+        description="Edit trigger fields as key=value (name, enabled, cooldown, thread, action_type, configs)",
+        category="Automation",
+        aliases=("triggers_edit",),
+        mutates_state=True,
+        danger_level="normal",
+        agent_access="full",
+        examples=(
+            '/triggers edit a1b2c3d4 name="Deploy alert" cooldown=60',
+            "/triggers edit a1b2c3d4 action_config='{\"prompt_template\": \"Deploy: {message}\"}'",
+        ),
+        params=(
+            _TRIGGER_ID_PARAM,
+            CommandParam(
+                "fields",
+                required=True,
+                repeatable=True,
+                label="key=value",
+                # A source_config edit can carry the webhook secret.
+                no_echo=True,
+                description="Fields to change; JSON values in single quotes",
+            ),
+        ),
+    )
+    service.register(
+        "triggers test",
+        description="Dry-run a trigger against its source's sample event (nothing fires)",
+        category="Automation",
+        aliases=("triggers_test",),
+        params=(_TRIGGER_ID_PARAM,),
     )
     service.register(
         "triggers enable",

@@ -37,6 +37,8 @@ from .command_executor_llm import LLMCommandsMixin, model_select_form
 from .command_executor_provider_setup import ProviderSetupCommandsMixin
 from .command_executor_scheduler import SchedulerCommandsMixin
 from .command_executor_threads import ThreadCommandsMixin, _normalize_thread_id
+from .command_executor_tools import ToolsCommandsMixin
+from .command_executor_triggers import TriggerCommandsMixin
 from .command_forms import (
     CommandOutput,
     CommandResultLevel,
@@ -555,7 +557,13 @@ def http_error_detail(exc: httpx.HTTPStatusError, *, text_limit: int = 200) -> s
         try:
             body = response.json()
             if isinstance(body, dict) and "detail" in body:
-                return str(body["detail"])
+                detail = body["detail"]
+                if isinstance(detail, list):
+                    # A request-validation 422: each problem as "field:
+                    # message", never the rejected input, which the
+                    # framework echoes and a no_echo value may be.
+                    return _validation_detail(detail)
+                return str(detail)
         except Exception:  # noqa: BLE001
             pass
         text = (response.text or "").strip()
@@ -563,6 +571,19 @@ def http_error_detail(exc: httpx.HTTPStatusError, *, text_limit: int = 200) -> s
             return text[:text_limit]
         return f"HTTP {response.status_code}"
     return str(exc)
+
+
+def _validation_detail(errors: Sequence[Any]) -> str:
+    """Validation errors as ``field: message`` lines joined by ``; ``: the
+    location (minus the ``body`` prefix a route adds) and the message only."""
+    problems = []
+    for error in errors:
+        if not isinstance(error, Mapping):
+            continue
+        loc = [str(part) for part in error.get("loc") or () if part != "body"]
+        message = str(error.get("msg") or "invalid")
+        problems.append(f"{'.'.join(loc)}: {message}" if loc else message)
+    return "; ".join(problems) or "Invalid request"
 
 
 def _raise_http_status(status_code: int, detail: str) -> NoReturn:
@@ -1209,6 +1230,20 @@ class CommandHttpClient:
     async def get_tool_categories(self) -> dict:
         return await self._get("/tools/categories")
 
+    async def search_tools(
+        self,
+        user_id: str,
+        query: str,
+        *,
+        thread_id: Optional[str] = None,
+        top_k: int = 10,
+    ) -> dict:
+        return await self._get(
+            f"/users/{_path_param(user_id)}/tools/search",
+            params=_clean_params(query=query, thread_id=thread_id, top_k=top_k),
+            act_as=user_id,
+        )
+
     async def get_custom_tool_definitions(self) -> list[dict]:
         # GET /tools is the one listing every user can read that carries the
         # live registry, custom definitions included (typed by the route).
@@ -1375,6 +1410,23 @@ class CommandHttpClient:
         # inside this client's 30 s read timeout; 202 carries the same body.
         return await self._post("/scheduler/missed-work/run", act_as=user_id)
 
+    async def create_trigger(
+        self, user_id: str, request: dict, *, created_by: str = "user"
+    ) -> dict:
+        # The route records its authenticated caller as the author ("user"):
+        # it takes no author field, so an agent's create over HTTP reads as
+        # its user's, the attribution the in-process door gets right.
+        del created_by
+        return await self._post("/triggers", json=request, act_as=user_id)
+
+    async def update_trigger(self, user_id: str, trigger_id: str, patch: dict) -> dict:
+        return await self._patch(
+            f"/triggers/{_path_param(trigger_id)}", json=patch, act_as=user_id
+        )
+
+    async def test_trigger(self, user_id: str, trigger_id: str) -> dict:
+        return await self._post(f"/triggers/{_path_param(trigger_id)}/test", act_as=user_id)
+
     async def list_available_models(
         self,
         provider: Optional[str] = None,
@@ -1496,10 +1548,18 @@ class _CommandBackendUser:
     email: str = ""
     display_name: str = ""
     via_act_as: bool = False
-    # The ONE thread the runtime admitted this caller to (the agent's own
-    # turn, CommandContext.thread_admitted): passes the shared-channel arm
-    # for that id only, never for any other shared channel (#425).
+    # The ONE thread this caller was admitted to: the agent's own turn
+    # (CommandContext.thread_admitted, #425) or, for a relay (act-as), the
+    # chat the command came from. It passes the shared-channel arm for that
+    # id only; a bind door admits no other shared channel even to a relay.
     admitted_thread_id: str | None = None
+
+
+def _admitted_thread(ctx: CommandContext, *, via_act_as: bool) -> str | None:
+    """The thread a caller was admitted to: the runtime chose it (the agent's
+    own turn) or a relay vouched for it (act-as means "the platform says this
+    person wrote in this chat", which names that chat and no other)."""
+    return ctx.thread_id if (ctx.thread_admitted or via_act_as) else None
 
 
 # The fields CommandBackendClient.update_thread_config applies, each with the
@@ -1565,12 +1625,14 @@ class CommandBackendClient:
             raise RuntimeError("No current NymeriaAgent is available for command execution.")
 
         if user is not None:
+            via_act_as = getattr(user, "via_act_as", False)
             backend_user = _CommandBackendUser(
                 id=user.id,
                 role=user.role,
                 email=getattr(user, "email", ""),
                 display_name=getattr(user, "display_name", ""),
-                via_act_as=getattr(user, "via_act_as", False),
+                via_act_as=via_act_as,
+                admitted_thread_id=_admitted_thread(ctx, via_act_as=via_act_as),
             )
         else:
             role: Literal["user", "admin"] = "admin" if ctx.is_admin else "user"
@@ -1590,7 +1652,7 @@ class CommandBackendClient:
                 email=email,
                 display_name=display_name,
                 via_act_as=ctx.via_act_as,
-                admitted_thread_id=ctx.thread_id if ctx.thread_admitted else None,
+                admitted_thread_id=_admitted_thread(ctx, via_act_as=ctx.via_act_as),
             )
         return cls(agent, user=backend_user, settings_fn=settings_fn or get_settings)
 
@@ -1618,7 +1680,9 @@ class CommandBackendClient:
         other doors do."""
         self._require_thread_access(thread_id, claim=claim)
 
-    def _require_thread_access(self, thread_id: str, *, claim: bool = True) -> None:
+    def _require_thread_access(
+        self, thread_id: str, *, claim: bool = True, bind: bool = False
+    ) -> None:
         """Enforce that the caller owns ``thread_id`` (or is admin).
 
         The in-process twin of ``triggers/api.py::_require_thread_access``, and
@@ -1639,6 +1703,12 @@ class CommandBackendClient:
         Cross-user isolation is identical in both modes: a thread owned by
         someone else still resolves to 404. Only the TOFU claim of an
         *ownerless* thread is dropped.
+
+        ``bind=True`` is for a door that AIMS something at the thread (a
+        trigger's or a TODO's target), which later speaks there unprompted.
+        A relay (act-as) vouched for the one chat the command came from, so
+        for a non-admin a bind passes a shared channel only when it is that
+        chat (``admitted_thread_id``), never one the caller merely named.
         """
         from .thread_classification import is_shared_channel
 
@@ -1650,9 +1720,9 @@ class CommandBackendClient:
             return
 
         if is_shared_channel(thread_id):
-            if self.user.via_act_as:
-                return
             if thread_id == self.user.admitted_thread_id:
+                return
+            if self.user.via_act_as and not bind:
                 return
             _raise_http_status(404, "Not found")
 
@@ -1796,7 +1866,10 @@ class CommandBackendClient:
                 show_autonomous = True
             if tc and getattr(tc, "show_prompt_metadata", False):
                 show_prompt_metadata = True
-        messages = self.agent.get_conversation_history(
+        # Off the event loop, as the route reads it: a long thread's checkpoint
+        # read and formatting would otherwise stall every other request.
+        messages = await asyncio.to_thread(
+            self.agent.get_conversation_history,
             thread_id,
             include_internal=include_internal,
             show_autonomous_prompts=show_autonomous,
@@ -2061,6 +2134,34 @@ class CommandBackendClient:
             }
         }
 
+    async def search_tools(
+        self,
+        user_id: str,
+        query: str,
+        *,
+        thread_id: Optional[str] = None,
+        top_k: int = 10,
+    ) -> dict:
+        """Mirrors GET /users/{id}/tools/search: the same ranking, the role
+        of THIS client's authenticated user (what hides admin-only tools),
+        and a read check on the thread whose status it reports."""
+        from .tool_search_index import search_tools
+
+        target_user_id = self._checked_user_id(user_id)
+        if thread_id:
+            self._require_thread_access(thread_id, claim=False)
+        # Off the event loop: a semantic search embeds the query remotely.
+        result = await asyncio.to_thread(
+            search_tools,
+            query,
+            user_id=target_user_id,
+            user_role=self.user.role,
+            agent=self.agent,
+            thread_id=thread_id,
+            top_k=top_k,
+        )
+        return result.to_json()
+
     async def get_custom_tool_definitions(self) -> list[dict]:
         # Same shape and membership as the HTTP client derives from GET /tools
         # (pinned by the tools-router test): registry AND metadata. An
@@ -2251,7 +2352,8 @@ class CommandBackendClient:
             # An explicit target thread is where the TODO's turn will run:
             # the caller must be able to open it (#425). A read check: the
             # fire claims a not-yet-existing thread, naming it here does not.
-            self._require_thread_access(thread_id, claim=False)
+            # A bind: a relay reaches only the chat the command came from.
+            self._require_thread_access(thread_id, claim=False, bind=True)
         settings = self._settings()
         todo_manager = TodoManager(settings.data_dir)
         canonical_recurrence: Optional[str] = None
@@ -2392,7 +2494,7 @@ class CommandBackendClient:
             _raise_http_status(400, text_error)
         if patch.get("thread_id"):
             # Retargeting a TODO is the same act as creating one there (#425).
-            self._require_thread_access(str(patch["thread_id"]), claim=False)
+            self._require_thread_access(str(patch["thread_id"]), claim=False, bind=True)
         settings = self._settings()
         todo_manager = TodoManager(settings.data_dir)
         schedule_db = _get_todo_schedule_db(settings)
@@ -2988,6 +3090,90 @@ class CommandBackendClient:
             )
         except SchedulerControlError as exc:
             _raise_http_status(exc.status_code, str(exc))
+
+    # Triggers: the in-process twins of POST /triggers, PATCH /triggers/{id}
+    # and POST /triggers/{id}/test, over the same writers and renderer. The
+    # owner is this client's authenticated user, and a thread a trigger is
+    # bound or re-pointed to passes the same write check the routes apply
+    # (claiming an ownerless personal thread, as their first write would).
+
+    @staticmethod
+    def _trigger_manager() -> Any:
+        from ..tools.triggers import _get_trigger_manager
+
+        return _get_trigger_manager()
+
+    @staticmethod
+    def _trigger_body(model: Any, payload: dict) -> Any:
+        from pydantic import ValidationError
+
+        try:
+            return model.model_validate(payload)
+        except ValidationError as exc:
+            _raise_http_status(422, _validation_detail(exc.errors()))
+
+    async def create_trigger(
+        self, user_id: str, request: dict, *, created_by: str = "user"
+    ) -> dict:
+        from ..triggers.trigger_api import (
+            TriggerCreateRequest,
+            TriggerResponse,
+            TriggerWriteError,
+            create_trigger_from_request,
+        )
+
+        owner = self._checked_user_id(user_id)
+        body = self._trigger_body(TriggerCreateRequest, request)
+        if body.thread_id:
+            self._require_thread_access(body.thread_id, bind=True)
+        try:
+            trigger = await asyncio.to_thread(
+                create_trigger_from_request,
+                self._trigger_manager(),
+                lambda: self.agent,
+                user_id=owner,
+                body=body,
+                created_by=created_by,
+            )
+        except TriggerWriteError as exc:
+            _raise_http_status(exc.status_code, exc.detail)
+        return TriggerResponse.from_definition(trigger).model_dump(mode="json")
+
+    async def update_trigger(self, user_id: str, trigger_id: str, patch: dict) -> dict:
+        from ..triggers.trigger_api import (
+            TriggerResponse,
+            TriggerUpdateRequest,
+            TriggerWriteError,
+            update_trigger_from_request,
+        )
+
+        owner = self._checked_user_id(user_id)
+        body = self._trigger_body(TriggerUpdateRequest, patch)
+        if body.thread_id:
+            self._require_thread_access(body.thread_id, bind=True)
+        try:
+            trigger = await asyncio.to_thread(
+                update_trigger_from_request,
+                self._trigger_manager(),
+                user_id=owner,
+                trigger_id=trigger_id,
+                body=body,
+            )
+        except TriggerWriteError as exc:
+            _raise_http_status(exc.status_code, exc.detail)
+        return TriggerResponse.from_definition(trigger).model_dump(mode="json")
+
+    async def test_trigger(self, user_id: str, trigger_id: str) -> dict:
+        from .trigger_manager import SourceUnavailable, dry_run_trigger
+
+        owner = self._checked_user_id(user_id)
+        trigger = self._trigger_manager().get_trigger(owner, trigger_id)
+        if trigger is None:
+            _raise_http_status(404, "Trigger not found")
+        try:
+            return dry_run_trigger(trigger)
+        except SourceUnavailable as exc:
+            _raise_http_status(400, str(exc))
 
     async def list_available_models(
         self,
@@ -5413,6 +5599,8 @@ class _CommandExecutor(
     BrowserCommandsMixin,
     ClaudeCodeCommandsMixin,
     SchedulerCommandsMixin,
+    ToolsCommandsMixin,
+    TriggerCommandsMixin,
 ):
     """Per-request command executor with the migrated command bodies."""
 
@@ -5441,7 +5629,11 @@ class _CommandExecutor(
         # are admin-only); authorization stays at the dispatch gate. The one
         # handler-level use that LOOKS like enforcement (/provider switch's
         # global scope) is still cosmetic: the settings write it guards is
-        # independently admin-gated in the backend client.
+        # independently admin-gated in the backend client. The bind check in
+        # _resolve_thread_token is the other: the in-process doors enforce
+        # it from the authenticated user, and it is what holds over the
+        # HTTP client, whose routes cannot tell a relay's chat from a
+        # channel the caller named (unknown counts as not an admin there).
         self.is_admin = is_admin
         # The context's effective surface, for _command_offerable's
         # blocked_surfaces axis (None = unknown, treated as unblocked).
@@ -5460,8 +5652,18 @@ class _CommandExecutor(
             "This command requires an active thread. Send a message first."
         )
 
+    def _typed_in_shared_chat(self) -> bool:
+        """Was this command typed where other people read it (and will its
+        reply be shown there)? Decided from the calling surface and the
+        bot's own verdict on its chat, not from the active thread."""
+        from .credential_requests import command_typed_in_shared_chat
+
+        return command_typed_in_shared_chat(
+            surface=self.surface, thread_id=self.thread_id, chat_private=self.chat_private
+        )
+
     def _resolve_thread_token(
-        self, raw: Any, *, default_current: bool = False
+        self, raw: Any, *, default_current: bool = False, bind: bool = False
     ) -> tuple[Optional[str], Optional[CommandOutput]]:
         """One grammar for `--thread` tokens across the catalog (#143
         consolidation of four per-handler dialects): `current` or `.` is
@@ -5473,6 +5675,13 @@ class _CommandExecutor(
         an ABSENT token means the active thread when one exists and stays
         None otherwise: the add-command default, deliberately unguarded so
         a threadless surface can still create TODOs.
+
+        ``bind=True`` is for a token that AIMS something at the thread (a
+        trigger's or a TODO's target): for anyone but an admin, a shared
+        channel other than the chat the command came from is refused. The
+        bind doors refuse it too (``_require_thread_access(bind=True)``);
+        this is the same rule where the token is read, so the HTTP client,
+        whose routes see only "a relay", holds it as well.
         """
         token = str(raw or "").strip()
         if not token:
@@ -5485,6 +5694,15 @@ class _CommandExecutor(
             return self.thread_id, None
         if folded in {"none", "default"}:
             return None, None
+        if bind and token != self.thread_id and self.is_admin is not True:
+            from .thread_classification import is_shared_channel
+
+            if is_shared_channel(token):
+                return None, command_error(
+                    f"Thread '{token}' is a shared chat other than this one, so "
+                    "only an admin can aim something at it. Use `current` for "
+                    "this chat, or one of your own threads."
+                )
         return token, None
 
     def _usage_error(self, name: str, *, hint: str | None = None) -> CommandOutput:
@@ -7326,30 +7544,8 @@ class _CommandExecutor(
             # literal string "global".
             settings = await self.api.get_settings()
             tc = await self.api.get_thread_config(self.thread_id) if self.thread_id else None
-            llm_cfg = (tc or {}).get("llm_config") or {}
-            thread_model = llm_cfg.get("model")
-            lines = [
-                f"global: {settings.get('llm_model', '?')} ({settings.get('llm_provider', '?')})"
-            ]
-            if thread_model:
-                lines.append(f"this thread: {thread_model} (override)")
-            else:
-                lines.append("this thread: using global default")
-            # A live hold wins resolution, so the read names it (#236, F2):
-            # the same hold line /status renders, plus why it started.
-            hold = self._hold_from_thread_config(tc)
-            if hold is not None:
-                lines.append(
-                    "fallback hold (active): "
-                    + self._hold_summary(hold, include_origin=True)
-                )
-            if hold is not None and getattr(self, "actor", "user") == "user":
-                lines.append(
-                    "set with: /model <name> [global|thread] (a thread model ends the hold)"
-                )
-            else:
-                lines.append("set with: /model <name> [global|thread]")
-            text = "\n".join(lines)
+            thread_model = ((tc or {}).get("llm_config") or {}).get("model")
+            text = self._model_readout(settings, tc)
             form = await self._model_picker_form(settings, thread_model, scope=scope)
             if form is None:
                 return text
@@ -8984,7 +9180,7 @@ class _CommandExecutor(
             except ValueError as exc:
                 return command_error(str(exc))
         thread_id, thread_error = self._resolve_thread_token(
-            bound.get("thread"), default_current=True
+            bound.get("thread"), default_current=True, bind=True
         )
         if thread_error is not None:
             return thread_error
@@ -9061,7 +9257,9 @@ class _CommandExecutor(
             except ValueError as exc:
                 return command_error(str(exc))
         if "thread" in bound.values:
-            thread_id, thread_error = self._resolve_thread_token(bound.get("thread"))
+            thread_id, thread_error = self._resolve_thread_token(
+                bound.get("thread"), bind=True
+            )
             if thread_error is not None:
                 return thread_error
             patch["thread_id"] = thread_id or f"default-{self.user_id}"

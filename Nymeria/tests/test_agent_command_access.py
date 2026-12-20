@@ -252,6 +252,10 @@ def test_the_gated_sets_are_the_ones_this_file_was_written_against() -> None:
         "/thread delete",
         "/thread pin",
         "/thread rename",
+        # Authoring a trigger sits at the `/hooks create|edit` level: an
+        # admin's agent on a private thread, never an open one.
+        "/triggers create",
+        "/triggers edit",
     ]
     # The consent plane, in full: no access level opens any of these.
     assert {

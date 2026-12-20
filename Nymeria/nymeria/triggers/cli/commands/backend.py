@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from typing import Any, Literal, get_args
 
+from ....core.command_split import quote_word
 from . import Command, CommandContext, CommandMessage, CommandRegistry, CommandResult
 from .base import CommandOnEnter, CommandTier
 from .registry import usage_suffix
@@ -407,11 +408,18 @@ def _backend_command(
     name = _cli_token(path[-1])
     if name != path[-1]:
         aliases.append(path[-1])
+    # A verbatim tail (`/auth set CODE <value>`) is read by the server as
+    # typed, so its words go joined as they are: quoting one would put the
+    # quote marks into the value.
+    quote = not any(
+        isinstance(param, Mapping) and param.get("verbatim")
+        for param in info.get("params") or ()
+    )
 
     async def _handler(context: CommandContext, args: list[str]) -> CommandResult:
         if execution_kind == "chat_stream":
             return _chat_stream_command_result(path, args)
-        return await _execute_backend_command(context, path, args)
+        return await _execute_backend_command(context, path, args, quote=quote)
 
     return Command(
         name=name,
@@ -465,11 +473,24 @@ def _argument_hint(info: Mapping[str, Any], path: tuple[str, ...]) -> str:
     return usage_suffix(f"/{_display_path(path)}", str(info.get("usage") or ""))
 
 
+def _backend_line(path: tuple[str, ...], args: list[str], *, quote: bool = True) -> str:
+    """The command line to send for ``path`` and its typed words.
+
+    The words arrive already read (the registry ``shlex``-splits the line),
+    so each is re-quoted for the server's reader (``core/command_split``):
+    a value the user quoted to keep whole (``--text "two words"``, a JSON
+    option) reaches the server as the one word it was typed as. A word that
+    reads back as itself stays bare, so a plain line is sent unchanged.
+    """
+    words = (quote_word(str(arg)) for arg in args) if quote else (str(arg) for arg in args)
+    return "/" + " ".join((*path, *words)).strip()
+
+
 def _chat_stream_command_result(
     path: tuple[str, ...],
     args: list[str],
 ) -> CommandResult:
-    raw_command = "/" + " ".join((*path, *[str(arg) for arg in args])).strip()
+    raw_command = _backend_line(path, args)
     return CommandResult.completed(
         command_path=path,
         payload={
@@ -483,9 +504,12 @@ async def _execute_backend_command(
     context: CommandContext,
     path: tuple[str, ...],
     args: list[str],
+    *,
+    quote: bool = True,
 ) -> CommandResult:
-    raw_command = "/" + " ".join((*path, *[str(arg) for arg in args])).strip()
-    return await forward_raw_command(context, raw_command, command_path=path)
+    return await forward_raw_command(
+        context, _backend_line(path, args, quote=quote), command_path=path
+    )
 
 
 async def forward_raw_command(

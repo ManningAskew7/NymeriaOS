@@ -1,4 +1,9 @@
-"""Model commands: /model, /model set."""
+"""Model commands: the client-side halves of /model.
+
+``set`` (a THREAD write, where the backend's ``/model set`` alias writes the
+server default) and ``available [provider]`` stay local; ``/model show`` is a
+backend command, so the line forwards like any other backend proxy.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +14,6 @@ from . import Command, CommandContext, CommandMessage, CommandRegistry, CommandR
 from ._shared import (
     call_client_method,
     compact_id,
-    mapping_get,
     one_line,
     unsupported_transport_result,
     CommandClientMethodUnavailable,
@@ -20,7 +24,7 @@ async def _handle_model_context(
     context: CommandContext,
     args: list[str],
 ) -> CommandResult:
-    """Forward /model to the backend registry; fall back to show without one.
+    """Forward /model to the backend registry.
 
     The backend root returns the declarative model-picker form on rich
     renderers (adapted and opened by the form contract in
@@ -29,47 +33,11 @@ async def _handle_model_context(
     mode (``backend.register()`` builds the catalog in-process, and the
     disconnected transport answers ``execute_command`` with its notice), so
     this handler is a defensive fallback that only runs if catalog
-    registration itself fails; bare ``/model`` then degrades to show.
+    registration itself fails.
     """
+    from .backend import _execute_backend_command
 
-    if args:
-        from .backend import _execute_backend_command
-
-        return await _execute_backend_command(context, ("model",), args)
-    return await _handle_model_show_context(context, args)
-
-
-async def _handle_model_show_context(
-    context: CommandContext,
-    _args: list[str],
-) -> CommandResult:
-    settings = await _settings_or_none(context)
-    config = await _thread_config_or_none(context)
-    stats = await _context_stats_or_none(context)
-
-    global_model = str(mapping_get(settings or {}, "llm_model", "") or "")
-    llm_config = mapping_get(config or {}, "llm_config", {}) or {}
-    override = ""
-    if isinstance(llm_config, Mapping):
-        override = str(llm_config.get("model") or "")
-    effective = (
-        override
-        or str(mapping_get(stats or {}, "model", "") or "")
-        or str(mapping_get(stats or {}, "active_model", "") or "")
-        or global_model
-    )
-
-    if not any([global_model, effective, override]):
-        return unsupported_transport_result("/model show", method_name="get_settings")
-
-    rows = [
-        ("Global", global_model or "Unknown"),
-        ("Effective", effective or "Unknown"),
-        ("Override", override or "None (using global)"),
-    ]
-    return CommandResult.completed(
-        CommandMessage(_format_rows("Model", rows), title="Model")
-    )
+    return await _execute_backend_command(context, ("model",), args)
 
 
 async def _handle_model_set_context(
@@ -171,48 +139,6 @@ async def _list_models(
     return _model_entries(models)
 
 
-async def _settings_or_none(context: CommandContext) -> Mapping[str, Any] | None:
-    try:
-        settings = await call_client_method(
-            context,
-            "get_settings",
-            user_id=context.user_id,
-        )
-    except CommandClientMethodUnavailable:
-        return None
-    return settings if isinstance(settings, Mapping) else None
-
-
-async def _thread_config_or_none(context: CommandContext) -> Mapping[str, Any] | None:
-    if not context.thread_id:
-        return None
-    try:
-        config = await call_client_method(
-            context,
-            "get_thread_config",
-            context.thread_id,
-            user_id=context.user_id,
-        )
-    except CommandClientMethodUnavailable:
-        return None
-    return config if isinstance(config, Mapping) else None
-
-
-async def _context_stats_or_none(context: CommandContext) -> Mapping[str, Any] | None:
-    if not context.thread_id:
-        return None
-    try:
-        stats = await call_client_method(
-            context,
-            "get_context_stats",
-            context.thread_id,
-            user_id=context.user_id,
-        )
-    except CommandClientMethodUnavailable:
-        return None
-    return stats if isinstance(stats, Mapping) else None
-
-
 def _model_entries(models: Any) -> list[Mapping[str, Any]]:
     if isinstance(models, Mapping):
         raw = models.get("models") or models.get("data") or []
@@ -240,32 +166,16 @@ def _model_id(entry: Mapping[str, Any]) -> str:
     )
 
 
-def _format_rows(title: str, rows: Sequence[tuple[str, Any]]) -> str:
-    width = max((len(label) for label, _value in rows), default=0)
-    lines = [title]
-    for label, value in rows:
-        lines.append(f"  {label:<{width}}  {value}")
-    return "\n".join(lines)
-
-
 def register(registry: CommandRegistry) -> None:
     """Register model commands."""
     registry.register(Command(
         name="model",
         aliases=[],
         description="Show or set model",
-        usage="/model show",
+        usage="/model [name]",
         handler=_handle_model_context,
         category="Model",
         subcommands={
-            "show": Command(
-                name="show",
-                description="Show effective model",
-                usage="show",
-                handler=_handle_model_show_context,
-                on_enter="view",
-                category="Model",
-            ),
             "set": Command(
                 name="set",
                 description="Set model",

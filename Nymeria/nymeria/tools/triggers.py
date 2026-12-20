@@ -13,15 +13,16 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
 from ..core.conditions import ConditionOperator
-from ..core.time_utils import utc_now
 from ..core.trigger_manager import (
+    SourceUnavailable,
     TriggerAction,
+    TriggerChangeRejected,
     create_todo_config_error,
     TriggerCondition,
     TriggerManager,
-    _safe_format,
     describe_parked,
     describe_resume,
+    dry_run_trigger,
     summarize_event,
 )
 from .utils import get_effective_thread_id, get_thread_id_or_none, get_user_id
@@ -254,7 +255,7 @@ def _trigger_create(
             thread_id=thread_id,
             conditions=condition_objects,
         )
-    except (MaskedSecretRejected, SourceSetupRefused) as e:
+    except (MaskedSecretRejected, SourceSetupRefused, TriggerChangeRejected) as e:
         return f"[Error]: {e}"
 
     if trigger is None:
@@ -475,7 +476,10 @@ def _trigger_update(
                         f"field the trigger needs, not only the changed one."
                     )
 
-    ok = manager.update_trigger(user_id, trigger_id, **kwargs)
+    try:
+        ok = manager.update_trigger(user_id, trigger_id, **kwargs)
+    except TriggerChangeRejected as e:
+        return f"[Error]: {e}"
     if ok:
         parts = [f"[Success]: Trigger {trigger_id} updated."]
         if kept_secrets:
@@ -749,61 +753,28 @@ def _inspect_test(manager: TriggerManager, user_id: str, trigger_id: str) -> str
     trigger = manager.get_trigger(user_id, trigger_id)
     if trigger is None:
         return f"[Error]: Trigger '{trigger_id}' not found."
+    try:
+        result = dry_run_trigger(trigger)
+    except SourceUnavailable as exc:
+        return f"[Error]: {exc}."
 
-    from ..triggers.sources import get_source
-
-    source = get_source(trigger.source_type)
-    if source is None:
-        return f"[Error]: Source '{trigger.source_type}' not available."
-
-    sample_event = source.get_sample_event(trigger.source_config)
-    template_vars = {
-        **sample_event,
-        "trigger_id": trigger.id,
-        "trigger_name": trigger.name,
-        "fired_at": utc_now().isoformat(),
-    }
-
-    action_cfg = trigger.action
-    if action_cfg.type == "agent_prompt":
-        template = action_cfg.config.get("prompt_template") or action_cfg.config.get("prompt") or ""
-        rendered = _safe_format(template, template_vars)
-    elif action_cfg.type == "notify":
-        rendered = _safe_format(action_cfg.config.get("message_template", ""), template_vars)
-    elif action_cfg.type == "create_todo":
-        rendered = _safe_format(action_cfg.config.get("task_template", ""), template_vars)
-        if action_cfg.config.get("notes_template"):
-            rendered += "\n  Notes: " + _safe_format(
-                str(action_cfg.config["notes_template"]), template_vars
-            )
-    elif action_cfg.type == "run_workflow":
-        wf_id = action_cfg.config.get("workflow_id", "?")
-        wf_params = action_cfg.config.get("params") or {}
-        rendered = (
-            f"run workflow '{wf_id}' with params {json.dumps(wf_params)} "
-            "(the sample event would be passed as 'event' if declared); dry "
-            "run only, nothing executed"
-        )
-    else:
-        rendered = "(unknown action type)"
-
-    conditions_pass = True
-    if trigger.conditions:
-        conditions_pass = manager._evaluate_conditions(sample_event, trigger.conditions)
-
+    conditions_pass = result["conditions_pass"]
+    # Continuation lines (a create_todo's notes, a multi-line prompt) sit
+    # under the field, not at the margin.
+    rendered = str(result["rendered_output"]).replace("\n", "\n  ")
     lines = [
         f"Test results for '{trigger.name}' [{trigger.id}]:",
-        f"  Sample event: {json.dumps(sample_event)}",
-        f"  Action type: {action_cfg.type}",
+        f"  Sample event: {json.dumps(result['sample_event'])}",
+        f"  Action type: {result['action_type']}",
         f"  Rendered output: {rendered}",
-        f"  Available variables: {', '.join(f'{{{k}}}' for k in template_vars.keys())}",
+        f"  Available variables: "
+        f"{', '.join(f'{{{k}}}' for k in result['template_variables_used'])}",
         f"  Conditions pass: {'YES' if conditions_pass else 'NO'}",
     ]
-    if action_cfg.type == "create_todo":
+    if result["action_type"] == "create_todo":
         # The one fact #411 changed: where the TODO lands.
-        target = trigger.thread_id or f"trigger-{trigger.id}"
-        lines.insert(4, f"  Target thread: {target}")
-    if not conditions_pass and trigger.conditions:
+        lines.insert(4, f"  Target thread: {result['target_thread']}")
+    if not conditions_pass:
         lines.append("  (Conditions would BLOCK this sample event from firing)")
     return "\n".join(lines)
 

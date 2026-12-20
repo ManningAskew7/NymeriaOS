@@ -443,8 +443,11 @@ def test_triggers_list_rejects_an_unknown_option(patched_manager) -> None:
 
     result = run(CommandService().execute(_ctx(), "/triggers list --enabled"))
 
+    # /triggers create and edit take a webhook secret, so the family never
+    # quotes back a token that does not fit: it may be that secret.
     assert result.success is False
-    assert "Unknown option `--enabled`" in result.markdown
+    assert "Those arguments do not fit this command." in result.markdown
+    assert "Usage: `/triggers list [--enabled-only] [--thread id|current]`" in result.markdown
     assert "Webhook A" not in result.markdown
 
 
@@ -470,7 +473,8 @@ def test_triggers_enable_rejects_a_second_trigger_id(patched_manager) -> None:
     result = run(CommandService().execute(_ctx(), "/triggers enable t1 t2"))
 
     assert result.success is False
-    assert "Unexpected argument `t2`" in result.markdown
+    assert "Those arguments do not fit this command." in result.markdown
+    assert "`t2`" not in result.markdown
     assert manager.store["alice"]["t1"].enabled is False
 
 
@@ -493,8 +497,12 @@ def test_triggers_root_lists_and_guides_a_typo(patched_manager) -> None:
 
     typo = run(CommandService().execute(_ctx(), "/triggers histry"))
     assert typo.success is False
-    assert "Unexpected argument `histry`" in typo.markdown
+    assert "Those arguments do not fit this command." in typo.markdown
+    assert "`histry`" not in typo.markdown
     assert "Did you mean `/triggers history`" in typo.markdown
-    assert "Valid subcommands: delete, disable, enable, history, list, resume." in typo.markdown
+    assert (
+        "Valid subcommands: create, delete, disable, edit, enable, history, "
+        "list, resume, test." in typo.markdown
+    )
     assert "Usage: `/triggers`." in typo.markdown
     assert "See `/help triggers`." in typo.markdown

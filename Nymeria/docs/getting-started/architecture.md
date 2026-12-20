@@ -626,7 +626,7 @@ Input interfaces and event-driven adapters that route messages to the agent:
 - Interactive terminal interface
 - Rich formatting for responses
 - Slash-command registry merges local interactive commands with backend global
-  command proxies. Local commands include `/history`, `/clear`, `/exit`,
+  command proxies. Local commands include `/clear`, `/exit`,
   `/theme`, clipboard helpers, thread navigation, and chat-control flows such
   as `/compact`; global paths such as `/memory save`, `/tools list`, `/context`,
   `/status`, `/model`, `/settings`, `/env`, `/todos`, and `/notepad` execute

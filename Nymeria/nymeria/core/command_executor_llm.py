@@ -355,6 +355,47 @@ class LLMCommandsMixin:
             await self._thread_config_for_display()
         )
 
+    # ── The model readout (bare /model and /model show) ───────────────────
+
+    def _model_readout(
+        self, settings: Mapping[str, Any], thread_config: Any
+    ) -> str:
+        """The global model, this thread's override and a live hold.
+
+        Bare ``/model`` shows this above its picker; ``/model show`` is the
+        same text alone, so the two cannot drift.
+        """
+        llm_cfg = (thread_config or {}).get("llm_config") or {}
+        thread_model = llm_cfg.get("model")
+        lines = [
+            f"global: {settings.get('llm_model', '?')} ({settings.get('llm_provider', '?')})"
+        ]
+        if thread_model:
+            lines.append(f"this thread: {thread_model} (override)")
+        else:
+            lines.append("this thread: using global default")
+        # A live hold wins resolution, so the read names it (#236, F2): the
+        # same hold line /status renders, plus why it started.
+        hold = self._hold_from_thread_config(thread_config)
+        if hold is not None:
+            lines.append(
+                "fallback hold (active): " + self._hold_summary(hold, include_origin=True)
+            )
+        if hold is not None and getattr(self, "actor", "user") == "user":
+            lines.append(
+                "set with: /model <name> [global|thread] (a thread model ends the hold)"
+            )
+        else:
+            lines.append("set with: /model <name> [global|thread]")
+        return "\n".join(lines)
+
+    async def _cmd_model_show(self, bound: BoundArgs) -> str:
+        settings = await self.api.get_settings()
+        thread_config = (
+            await self.api.get_thread_config(self.thread_id) if self.thread_id else None
+        )
+        return self._model_readout(settings, thread_config)
+
     def _hold_release_kwargs(
         self, hold: Mapping[str, Any] | None
     ) -> dict[str, bool]:

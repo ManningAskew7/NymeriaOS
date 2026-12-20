@@ -596,8 +596,9 @@ def _secret_command_refusal(
     if is_shared_surface(thread_id, platform_origin=platform_origin):
         lines.append(
             "This chat is shared: whatever followed the command has been seen "
-            "by everyone here. Treat it as exposed and replace it with the "
-            "provider."
+            "by everyone here. Treat it as exposed and replace it: a key "
+            "through its provider, a secret you chose (a trigger's) with a "
+            "new one."
         )
     return "\n\n".join(lines)
 

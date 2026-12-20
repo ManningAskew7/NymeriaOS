@@ -4325,9 +4325,12 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
     # fast + fast set + smart + smart set, all executable. 161 with the
     # /auth family that answers credential requests: root overview + list +
     # show + set + test + deny, all executable. 162 with `think display`,
-    # the summarized-or-updates thinking display mode, executable.)
-    assert len(service._commands) == 162
-    assert sum(cmd.executable for cmd in service._commands.values()) == 153
+    # the summarized-or-updates thinking display mode, executable. 168 with
+    # the terminal client's endpoint wrappers made server commands: thread
+    # history, model show, tools search, triggers create + edit + test, all
+    # executable.)
+    assert len(service._commands) == 168
+    assert sum(cmd.executable for cmd in service._commands.values()) == 159
 
     help_cmd = by_name["help"]
     assert help_cmd.category == "General"
@@ -4990,6 +4993,24 @@ def test_model_command_returns_declarative_form_payload() -> None:
     assert options[0]["current"] is True
     assert options[1]["current"] is False
     assert "ctx" in options[0]["meta"]
+
+
+def test_model_show_is_the_readout_without_the_picker() -> None:
+    """`/model show` answers a form-capable caller with the readout alone:
+    no picker payload, and no model-list fetch to build one."""
+    service = CommandService()
+    api = _ModelCatalogCommandApi()
+
+    bare = run(service.execute(_cli_ctx(), "/model", api=api))
+    fetches = sum(1 for call in api.calls if call[0] == "list_available_models")
+    shown = run(service.execute(_cli_ctx(), "/model show", api=api))
+
+    assert shown.success is True, shown.markdown
+    assert shown.markdown == bare.markdown
+    assert "global: gpt-test" in shown.markdown
+    assert (bare.data or {}).get("form")
+    assert not (shown.data or {}).get("form")
+    assert sum(1 for call in api.calls if call[0] == "list_available_models") == fetches
 
 
 def test_model_command_without_thread_targets_global_scope() -> None:

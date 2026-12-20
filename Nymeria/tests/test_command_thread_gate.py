@@ -185,6 +185,173 @@ def test_a_todo_cannot_be_aimed_at_another_users_thread(app, tmp_path):
     assert "bob-thread-3" in stored("bob")
 
 
+# -- binds by a chat bot's relay (act-as) --------------------------------------------
+#
+# A bot relays each person's command for the chat it came from, as that person
+# (act-as). The relay vouches for THAT chat, so a non-admin may aim a trigger or
+# a TODO at it (`current`) or at a thread of their own, never at another shared
+# channel: a trigger there fires prompts into a channel they were never in.
+
+HERE = "discord_111_222"
+OTHER_GUILD = "discord_999_888"
+TELEGRAM_GROUP = "telegram_-100555"
+RELAY_SECRET = "relay-secret-1"
+
+
+@pytest.fixture
+def relay(app, monkeypatch, tmp_path, api_client_builder):
+    """The trigger store both doors and the REST routes share, under tmp."""
+    from nymeria.core.trigger_manager import TriggerManager
+    from nymeria.triggers import trigger_api
+
+    settings = api_client_builder.settings(tmp_path)
+    monkeypatch.setattr(trigger_api, "get_settings", lambda: settings)
+    manager = TriggerManager(tmp_path)
+    monkeypatch.setattr("nymeria.tools.triggers._get_trigger_manager", lambda: manager)
+    app.agent.thread_metadata_manager = SimpleNamespace(upsert_thread=lambda *a, **k: None)
+    return SimpleNamespace(manager=manager, data_dir=tmp_path, settings=settings)
+
+
+def _relayed(app, command: str, *, act_as: str = "bob", thread_id: str = HERE) -> dict:
+    """``POST /commands/execute`` the way every chat bot sends it."""
+    return _execute(app, "root", command, thread_id, **{"X-Nymeria-Act-As": act_as})
+
+
+def _relayed_over_http(
+    app, command: str, *, act_as: str = "bob", is_admin: bool = False, thread_id: str = HERE
+):
+    """The same relay through ``CommandHttpClient`` (the REST door)."""
+    import httpx
+
+    from nymeria.core.command_service import CommandHttpClient
+
+    async def go():
+        http = CommandHttpClient("http://api.test", app.tokens["root"], use_act_as=True)
+        http._client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.client.app), base_url="http://api.test"
+        )
+        try:
+            ctx = CommandContext(
+                user_id=act_as, thread_id=thread_id, surface="cli",
+                is_admin=is_admin, via_act_as=True,
+            )
+            result = await CommandService().execute(ctx, command, api=http)
+            return {"success": result.success, "markdown": result.markdown}
+        finally:
+            await http.aclose()
+
+    return run(go())
+
+
+def _todo_threads(data_dir, user_id: str = "bob") -> list[str]:
+    from nymeria.core.todo_manager import TodoManager
+
+    return [item.thread_id for item in TodoManager(data_dir).get_todos(user_id).items]
+
+
+@pytest.mark.parametrize("door", [_relayed, _relayed_over_http])
+def test_a_relayed_trigger_binds_only_to_the_chat_it_came_from(app, relay, door):
+    named = door(app, f"/triggers create Hijack --secret {RELAY_SECRET} --thread {OTHER_GUILD}")
+    assert named["success"] is False
+    assert f"Thread '{OTHER_GUILD}' is a shared chat other than this one" in named["markdown"]
+    assert relay.manager.get_triggers("bob") == []
+
+    own = door(app, f"/triggers create Mine --secret {RELAY_SECRET} --thread current")
+    assert own["success"] is True, own["markdown"]
+    [trigger] = relay.manager.get_triggers("bob")
+    assert trigger.thread_id == HERE
+
+    repointed = door(app, f"/triggers edit {trigger.id} thread={TELEGRAM_GROUP}")
+    assert repointed["success"] is False
+    assert relay.manager.get_trigger("bob", trigger.id).thread_id == HERE
+
+    # A thread of bob's own is still his to aim at, from any chat.
+    app.agent.accounts_repo.claim_thread("bob-desk", "bob")
+    moved = door(app, f"/triggers edit {trigger.id} thread=bob-desk")
+    assert moved["success"] is True, moved["markdown"]
+    assert relay.manager.get_trigger("bob", trigger.id).thread_id == "bob-desk"
+
+
+@pytest.mark.parametrize("door", [_relayed, _relayed_over_http])
+def test_a_relayed_todo_is_aimed_only_at_the_chat_it_came_from(app, relay, door):
+    named = door(app, f"/todos add say hi there --thread {OTHER_GUILD}")
+    assert named["success"] is False
+    assert _todo_threads(relay.data_dir) == []
+
+    here = door(app, "/todos add water plants")
+    assert here["success"] is True, here["markdown"]
+    assert _todo_threads(relay.data_dir) == [HERE]
+
+    from nymeria.core.todo_manager import TodoManager
+
+    [item] = TodoManager(relay.data_dir).get_todos("bob").items
+    moved = door(app, f"/todos edit {item.id} --thread {TELEGRAM_GROUP}")
+    assert moved["success"] is False
+    assert _todo_threads(relay.data_dir) == [HERE]
+
+
+@pytest.mark.parametrize("door", [_relayed, _relayed_over_http])
+def test_an_admin_relay_still_binds_any_channel(app, relay, door):
+    kwargs: dict[str, object] = {"act_as": "root"}
+    if door is _relayed_over_http:
+        kwargs["is_admin"] = True
+    created = door(
+        app, f"/triggers create Ops --secret {RELAY_SECRET} --thread {OTHER_GUILD}", **kwargs
+    )
+    assert created["success"] is True, created["markdown"]
+    [trigger] = relay.manager.get_triggers("root")
+    assert trigger.thread_id == OTHER_GUILD
+    todo = door(app, f"/todos add check the channel --thread {TELEGRAM_GROUP}", **kwargs)
+    assert todo["success"] is True, todo["markdown"]
+    assert _todo_threads(relay.data_dir, "root") == [TELEGRAM_GROUP]
+
+
+def test_the_bind_doors_refuse_a_named_channel_for_a_relay(app, relay):
+    """The door, not only the handler: a relay's backend user is admitted to
+    its own chat, so a bind door passes a shared channel only when it is that
+    chat, whatever handler (or future command) calls it."""
+    import httpx
+
+    from nymeria.core.accounts import AuthenticatedUser
+
+    ctx = CommandContext(user_id="bob", thread_id=HERE, is_admin=False, via_act_as=True)
+    bob = AuthenticatedUser(
+        id="bob", email="bob@example.com", display_name="Bob", role="user", via_act_as=True
+    )
+    door = CommandBackendClient.from_context(
+        ctx, agent=app.agent, user=bob, settings_fn=lambda: relay.settings
+    )
+    body = {
+        "name": "Door",
+        "source_type": "webhook",
+        "source_config": {"secret": RELAY_SECRET},
+        "action_type": "agent_prompt",
+        "action_config": {"prompt_template": "x {message}"},
+    }
+
+    for call in (
+        lambda: door.create_trigger("bob", {**body, "thread_id": OTHER_GUILD}),
+        lambda: door.add_todo("bob", "x", thread_id=OTHER_GUILD),
+    ):
+        with pytest.raises(httpx.HTTPStatusError) as refused:
+            run(call())
+        assert refused.value.response.status_code == 404
+    assert relay.manager.get_triggers("bob") == []
+    assert _todo_threads(relay.data_dir) == []
+
+    created = run(door.create_trigger("bob", {**body, "thread_id": HERE}))
+    assert created["thread_id"] == HERE
+    with pytest.raises(httpx.HTTPStatusError):
+        run(door.update_trigger("bob", created["id"], {"thread_id": TELEGRAM_GROUP}))
+    assert relay.manager.get_trigger("bob", created["id"]).thread_id == HERE
+    todo = run(door.add_todo("bob", "y", thread_id=HERE))
+    with pytest.raises(httpx.HTTPStatusError):
+        run(door.update_todo("bob", todo["id"], thread_id=OTHER_GUILD))
+    assert _todo_threads(relay.data_dir) == [HERE]
+    # Reads keep the relay's admission to any shared channel (not a bind).
+    door.require_thread_access(OTHER_GUILD)
+
+
 # -- the agent's own slash_command (thread_admitted) -------------------------------
 
 

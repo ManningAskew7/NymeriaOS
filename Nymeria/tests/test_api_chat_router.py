@@ -1997,6 +1997,53 @@ def test_an_alias_for_a_secret_carrying_command_is_refused_too(tmp_path, api_cli
     assert "`/auth set`" in reply["content"]
 
 
+@pytest.mark.parametrize("door", ["stream", "sync"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"/triggers create Deploy alert --secret {_TYPED_SECRET}",
+        f"/triggers add Deploy alert --secret {_TYPED_SECRET}",
+        f"/triggers edit a1b2c3d4 source_config='{{\"secret\": \"{_TYPED_SECRET}\"}}'",
+        # The family rule: any argument to any member of it.
+        f"/triggers test {_TYPED_SECRET}",
+    ],
+    ids=["create", "old-spelling", "edit", "sibling"],
+)
+def test_a_trigger_command_with_arguments_sent_as_chat_is_refused_not_run(
+    tmp_path: Path, api_client_builder, caplog, door, message
+):
+    """A webhook secret typed after `/triggers` is a credential the user
+    chose: the chat door refuses the line like `/auth set`."""
+    client, agent, token = _chat_client(tmp_path, api_client_builder)
+
+    with caplog.at_level("DEBUG"):
+        reply = _post_chat(client, api_client_builder.auth(token), door, message, "caller-1")
+
+    _assert_no_turn(agent)
+    assert reply["sensitive_input"] is True
+    assert "not passed to the assistant" in reply["content"]
+    assert "`/triggers" in reply["content"]
+    assert _TYPED_SECRET not in reply["content"]
+    assert _TYPED_SECRET not in caplog.text
+
+
+def test_a_shared_chat_refusal_says_how_to_replace_a_secret_the_user_chose():
+    """A trigger's secret has no provider to rotate it with: the shared-chat
+    warning names both kinds of replacement."""
+    from nymeria.api.routers.chat import _secret_command_refusal
+    from nymeria.core.accounts import AuthenticatedUser
+
+    user = AuthenticatedUser(id="alice", email="a@example.com", display_name="A", role="user")
+    refusal = _secret_command_refusal(
+        f"/triggers create Hook --secret {_TYPED_SECRET}", user=user, thread_id="discord_111_222"
+    )
+
+    assert refusal is not None
+    assert "Treat it as exposed and replace it" in refusal
+    assert "a secret you chose (a trigger's) with a new one" in refusal
+    assert _TYPED_SECRET not in refusal
+
+
 @pytest.mark.parametrize(
     ("origin", "warned"),
     [

@@ -285,6 +285,7 @@ During streamed replies, Discord now surfaces compaction events instead of hidin
 |---------|-------------|
 | `/set-model <name> [scope] [force]` | Switch the LLM model. `scope` is `thread` (channel override, default) or `global` (server default); `force` accepts a model the provider does not list. A `thread` switch also ends an active fallback hold on this channel. Hand-written: `/model` is a group on Discord, so the bare switch needs its own name. |
 | `/model list` | List all available models from this channel's provider with context window sizes. |
+| `/model show` | Show the server default model, this channel's override, and an active fallback hold (the readout alone, no switch). |
 | `/think [mode]` | Set extended thinking mode: `off`, `on`, `low`, `medium`, `high`. Without argument, shows current state. |
 | `/status` | Comprehensive dashboard: model, provider, context bar, tools count, uptime, watchdog, task counts, Discord respond mode and channel context state. |
 | `/usage session` | Token and cost usage for the current session. |
@@ -458,6 +459,9 @@ Telegram, the GUIs, the agent).
 | `/hooks disable <hook_id>` | Disable a hook. |
 | `/hooks delete <hook_id>` | Delete a hook permanently. |
 | `/triggers list` | List trigger sources and their state. |
+| `/triggers create <name> [source] [action] [text] [secret] [source_config] [action_config] [cooldown] [thread] [disabled]` | Create an event trigger, a webhook by default. A webhook needs `secret`, the value a fire must present (webhooks only). JSON options take an object. `thread` takes `current` (this channel) or a thread of your own; only an admin may name another channel. |
+| `/triggers edit <trigger_id> <fields>` | Change a trigger's fields as `key=value` pairs (`name`, `enabled`, `cooldown`, `thread`, `action_type`, `source_config`, `action_config`). The option is sent as typed: quote a value with spaces (`name="Deploy alert"`) and a JSON value in single quotes. |
+| `/triggers test <trigger_id>` | Dry-run a trigger against its source's sample event: the rendered action and whether its conditions pass. Nothing fires. |
 | `/triggers enable <trigger_id>` | Enable a trigger. |
 | `/triggers disable <trigger_id>` | Disable a trigger. |
 | `/triggers resume <trigger_id>` | Restart a trigger auto-paused after repeated failures, clearing its failure history. Does not change whether it is enabled. |

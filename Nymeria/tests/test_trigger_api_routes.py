@@ -65,6 +65,7 @@ def _insert_trigger(
     consecutive_errors: int = 0,
     failed_events: list[dict] | None = None,
     conditions: list[TriggerCondition] | None = None,
+    action: TriggerAction | None = None,
 ) -> None:
     manager = TriggerManager(data_dir)
     trigger = TriggerDefinition(
@@ -72,9 +73,8 @@ def _insert_trigger(
         name="Mail sweep",
         source_type=source_type,
         source_config=source_config if source_config is not None else {"secret": "s"},
-        action=TriggerAction(
-            type="agent_prompt", config={"prompt_template": "Handle {message}"}
-        ),
+        action=action
+        or TriggerAction(type="agent_prompt", config={"prompt_template": "Handle {message}"}),
         thread_id=thread_id,
         created_by="user",
         state={"trigger_id": trigger_id},
@@ -716,3 +716,225 @@ def test_patch_that_leaves_the_action_alone_keeps_working_on_a_legacy_create_tod
     assert stored is not None
     assert stored.name == "Renamed sweep"
     assert stored.action.config == {}
+
+
+# --- the write paths store only what the store can load ------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "expected"),
+    [
+        ({"name": "n" * 201}, 422, "at most 200 characters"),
+        ({"name": ""}, 422, "at least 1 character"),
+        ({"cooldown_seconds": -5}, 422, "greater than or equal to 0"),
+        ({"name": "   "}, 400, "Invalid trigger: name: cannot be blank"),
+    ],
+    ids=["name-too-long", "name-empty", "cooldown-negative", "name-blank"],
+)
+def test_patch_refuses_a_value_the_store_could_not_load(
+    tmp_path: Path, api_client_builder, monkeypatch, body, status, expected
+):
+    """The trigger store validates the whole file on load and quarantines it
+    on failure, so one PATCH storing a 201-character name used to take every
+    trigger the user had offline."""
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    _insert_trigger(tmp_path)
+    _insert_trigger(tmp_path, trigger_id="trig2")
+
+    response = client.patch(
+        "/triggers/trig1", json=body, headers=api_client_builder.auth(token)
+    )
+
+    assert response.status_code == status, response.text
+    assert expected in response.text
+    stored = TriggerManager(tmp_path).get_triggers("owner")
+    assert sorted(t.id for t in stored) == ["trig1", "trig2"]
+    assert all(t.name == "Mail sweep" and t.cooldown_seconds == 0 for t in stored)
+
+
+def test_patch_refuses_an_empty_string_thread_id_in_the_writer(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """"" is falsy, so the route's access check skips it: the writer's own
+    refusal is all that stands between it and the store's backfill minting
+    a fresh thread (#266). (Whitespace is refused earlier, by the access
+    check: test_patch_rejects_an_empty_thread_id.)"""
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    _insert_trigger(tmp_path, thread_id="thread-mine")
+
+    response = client.patch(
+        "/triggers/trig1", json={"thread_id": ""}, headers=api_client_builder.auth(token)
+    )
+
+    assert response.status_code == 400, response.text
+    assert "thread_id cannot be empty" in response.json()["detail"]
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None and stored.thread_id == "thread-mine"
+
+
+def test_patch_validates_the_real_secret_when_a_masked_one_is_echoed(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """A config copied from a listing carries each secret as its masked
+    fingerprint. The writer puts the stored value back BEFORE asking the
+    source, so a source that rejects anything mask-shaped still validates
+    the real key, and the PATCH lands with the key intact."""
+    from nymeria.core.secret_masking import mask_secret_value
+    from nymeria.triggers import sources
+    from nymeria.triggers.sources.base import BaseTriggerSource
+
+    class _StrictKeySource(BaseTriggerSource):
+        name = "strict_key_test"
+        config_schema = {
+            "api_key": {"type": "string", "required": True, "secret": True},
+            "label": {"type": "string", "required": False},
+        }
+
+        def check(self, config, state, user_id="", thread_id=None):
+            return []
+
+        def validate_config(self, config):
+            if "..." in str(config.get("api_key", "")):
+                return False, "api_key is not a real key"
+            return super().validate_config(config)
+
+    monkeypatch.setitem(sources.AVAILABLE_SOURCES, "strict_key_test", _StrictKeySource())
+    real_key = "sk-live-0123456789abcdef"
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    _insert_trigger(
+        tmp_path, source_type="strict_key_test", source_config={"api_key": real_key}
+    )
+
+    response = client.patch(
+        "/triggers/trig1",
+        json={"source_config": {"api_key": mask_secret_value(real_key), "label": "ops"}},
+        headers=api_client_builder.auth(token),
+    )
+
+    assert response.status_code == 200, response.text
+    assert real_key not in response.text
+    stored = TriggerManager(tmp_path).get_trigger("owner", "trig1")
+    assert stored is not None
+    assert stored.source_config == {"api_key": real_key, "label": "ops"}
+
+
+def test_create_stores_its_conditions_and_the_dry_run_applies_them(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+
+    created = client.post(
+        "/triggers",
+        json={
+            "name": "Failures only",
+            "source_type": "webhook",
+            "source_config": {"secret": "s"},
+            "action_type": "notify",
+            "action_config": {"message_template": "{status}"},
+            "conditions": [{"field": "status", "operator": "equals", "value": "failed"}],
+        },
+        headers=api_client_builder.auth(token),
+    )
+
+    assert created.status_code == 201, created.text
+    [stored] = TriggerManager(tmp_path).get_triggers("owner")
+    assert [(c.field, c.operator, c.value) for c in stored.conditions] == [
+        ("status", "equals", "failed")
+    ]
+    tested = client.post(
+        f"/triggers/{stored.id}/test", headers=api_client_builder.auth(token)
+    )
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["conditions_pass"] is False  # the webhook sample is not a failure
+
+
+# --- the dry run renders what a fire would send --------------------------
+
+
+def _dry_run(tmp_path: Path, api_client_builder, monkeypatch, **trigger) -> dict:
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    _insert_trigger(tmp_path, thread_id="thread-bound", **trigger)
+    response = client.post("/triggers/trig1/test", headers=api_client_builder.auth(token))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_dry_run_of_a_prompt_with_no_template_renders_the_sources_default(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """A fire renders the source's default prompt when the action names
+    none (Outlook's carries sender, subject and body). The preview used to
+    render an empty string for it."""
+    result = _dry_run(
+        tmp_path,
+        api_client_builder,
+        monkeypatch,
+        source_type="outlook_email",
+        source_config={"account_id": "acct"},
+        action=TriggerAction(type="agent_prompt", config={}),
+    )
+
+    rendered = result["rendered_output"]
+    assert rendered.startswith("New email (Mail sweep).\nFrom: Jane Smith <jane@company.com>")
+    assert "Subject: Q3 Budget Review - Action Required" in rendered
+    assert result["target_thread"] == "thread-bound"
+
+
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        (TriggerAction(type="notify", config={}), "Trigger Mail sweep fired."),
+        (TriggerAction(type="create_todo", config={}), "Triggered: Mail sweep"),
+    ],
+    ids=["notify", "create_todo"],
+)
+def test_dry_run_with_no_template_renders_the_fires_fallback(
+    tmp_path: Path, api_client_builder, monkeypatch, action, expected
+):
+    result = _dry_run(tmp_path, api_client_builder, monkeypatch, action=action)
+
+    assert result["rendered_output"] == expected
+    assert result["target_thread"] == "thread-bound"
+
+
+def test_dry_run_of_a_todo_cuts_the_task_where_the_fire_does(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    from nymeria.core.todo_manager import TODO_TASK_MAX_CHARS
+
+    result = _dry_run(
+        tmp_path,
+        api_client_builder,
+        monkeypatch,
+        action=TriggerAction(
+            type="create_todo", config={"task_template": "x" * (TODO_TASK_MAX_CHARS + 50)}
+        ),
+    )
+
+    rendered = result["rendered_output"]
+    assert len(rendered) <= TODO_TASK_MAX_CHARS
+    assert f"did not fit the {TODO_TASK_MAX_CHARS}-char limit]" in rendered
+
+
+def test_dry_run_of_an_unloaded_source_is_a_400_and_a_broken_one_is_not(
+    tmp_path: Path, api_client_builder, monkeypatch
+):
+    """Only "the source is not loaded" is the caller's problem. A source
+    whose sample event raises a LookupError of its own is a bug, and must
+    not be dressed up as that answer."""
+    from nymeria.triggers.sources.webhook_source import WebhookSource
+
+    client, token, _agent = _client(tmp_path, api_client_builder, monkeypatch)
+    _insert_trigger(tmp_path, trigger_id="gone", source_type="retired_source")
+    _insert_trigger(tmp_path, trigger_id="broken")
+
+    unloaded = client.post("/triggers/gone/test", headers=api_client_builder.auth(token))
+    assert unloaded.status_code == 400, unloaded.text
+    assert unloaded.json()["detail"] == "Source 'retired_source' not available"
+
+    def _raise(self, config):
+        raise KeyError("sample")
+
+    monkeypatch.setattr(WebhookSource, "get_sample_event", _raise)
+    with pytest.raises(KeyError):
+        client.post("/triggers/broken/test", headers=api_client_builder.auth(token))

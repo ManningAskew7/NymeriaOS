@@ -579,3 +579,47 @@ def test_trigger_config_description_stands_alone():
     # where a trigger lands, and that an update replaces the source config
     assert "binds to the thread it is created from" in description
     assert "REPLACES the whole stored config" in description
+
+
+# --- the tool stores only what the store can load ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"name": "n" * 201}, "name: String should have at most 200 characters"),
+        ({"name": "   "}, "name: cannot be blank"),
+        ({"cooldown_seconds": -5}, "cooldown_seconds: Input should be greater than or equal to 0"),
+    ],
+    ids=["name-too-long", "name-blank", "cooldown-negative"],
+)
+def test_update_refuses_a_value_the_store_could_not_load(manager, tmp_path, change, expected):
+    """Assignment does not validate, and the store validates the whole file
+    on load: one bad value quarantined every trigger the user had."""
+    _add(manager, paused=False)
+
+    out = trigger_tools.trigger_config.func(
+        action="update", trigger_id="trig1", config=CONFIG, **change
+    )
+
+    assert out.startswith("[Error]: Invalid trigger:"), out
+    assert expected in out
+    assert "nnnnnnnnnn" not in out
+    [stored] = TriggerManager(tmp_path).get_triggers("owner")
+    assert (stored.name, stored.cooldown_seconds) == ("Mail sweep", 0)
+
+
+def test_create_refuses_a_name_the_store_could_not_load(manager, tmp_path):
+    out = trigger_tools.trigger_config.func(
+        action="create",
+        name="n" * 201,
+        source_type="webhook",
+        source_config={"secret": "s3cret-value"},
+        action_type="notify",
+        action_config={"message_template": "{message}"},
+        config=CONFIG,
+    )
+
+    assert out.startswith("[Error]: Invalid trigger:"), out
+    assert "name: String should have at most 200 characters" in out
+    assert TriggerManager(tmp_path).get_triggers("owner") == []

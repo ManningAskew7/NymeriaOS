@@ -6,7 +6,7 @@ Mounted as a sub-router on the main FastAPI app at ``/triggers``.
 import asyncio
 import inspect
 import logging
-from typing import Any, Dict, List, Literal, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Literal, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,13 +15,17 @@ from ..config import Settings, get_settings
 from ..core.accounts import AuthenticatedUser
 from ..core.time_utils import ensure_aware_utc, utc_now
 from ..core.trigger_manager import (
+    TRIGGER_NAME_MAX_LENGTH,
+    SourceUnavailable,
     TriggerAction,
+    TriggerChangeRejected,
     create_todo_config_error,
     TriggerCondition,
     TriggerDefinition,
     TriggerExecution,
     TriggerManager,
     _safe_format,
+    dry_run_trigger,
 )
 from .sse_consumer import parse_sse_data_line
 
@@ -48,7 +52,7 @@ class TriggerConditionRequest(BaseModel):
 
 
 class TriggerCreateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=200)
+    name: str = Field(..., min_length=1, max_length=TRIGGER_NAME_MAX_LENGTH)
     source_type: str = Field(..., min_length=1)
     source_config: dict = Field(default_factory=dict)
     action_type: Literal["agent_prompt", "notify", "create_todo", "run_workflow"] = Field(...)
@@ -70,7 +74,9 @@ class TriggerUpdateRequest(BaseModel):
     # client that builds a body from a listing can still make that mistake.
     model_config = ConfigDict(extra="forbid")
 
-    name: Optional[str] = None
+    # The definition's limits (and create's): without them a PATCH stored a
+    # value the store then failed to load, quarantining every trigger.
+    name: Optional[str] = Field(default=None, min_length=1, max_length=TRIGGER_NAME_MAX_LENGTH)
     enabled: Optional[bool] = None
     source_config: Optional[dict] = None
     action_type: Optional[
@@ -78,7 +84,7 @@ class TriggerUpdateRequest(BaseModel):
     ] = None
     action_config: Optional[dict] = None
     conditions: Optional[List[TriggerConditionRequest]] = None
-    cooldown_seconds: Optional[int] = None
+    cooldown_seconds: Optional[int] = Field(default=None, ge=0)
     thread_id: Optional[str] = Field(
         default=None,
         description=(
@@ -321,6 +327,199 @@ def _run_workflow_binding_error(action_config: dict) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# Shared writers (the REST routes and the in-process command client)
+# ---------------------------------------------------------------------------
+
+class TriggerWriteError(Exception):
+    """A refused trigger create or update, carrying the HTTP status it maps
+    to: the route re-raises it as an ``HTTPException``, the in-process
+    command client as its own status error."""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def _action_binding_error(action_type: str, action_config: dict) -> Optional[str]:
+    if action_type == "run_workflow":
+        return _run_workflow_binding_error(action_config)
+    if action_type == "create_todo":
+        # Same bind-time check as the agent tool (#411): without it the fire
+        # files a placeholder "Triggered: <name>" task.
+        return create_todo_config_error(action_config)
+    return None
+
+
+def create_trigger_from_request(
+    manager: TriggerManager,
+    get_agent: Callable[[], Any],
+    *,
+    user_id: str,
+    body: TriggerCreateRequest,
+    created_by: str = "user",
+) -> TriggerDefinition:
+    """Validate and store a new trigger owned by ``user_id``.
+
+    The caller has already checked that ``user_id`` may bind
+    ``body.thread_id`` (the access check is identity-specific, so it stays
+    with each door). ``created_by`` is the author the trigger records: the
+    route's caller is the user, the command door says ``agent`` for an
+    agent's command. Synchronous and possibly slow (a source may ask its
+    service whether the config is real), so async callers run it off the
+    event loop. Raises :class:`TriggerWriteError`.
+    """
+    from .sources import MaskedSecretRejected, SourceSetupRefused, get_source
+
+    binding_error = _action_binding_error(body.action_type, body.action_config)
+    if binding_error:
+        raise TriggerWriteError(400, binding_error)
+    # Validated here so the caller is told WHY (add_trigger validates again
+    # and can only answer "failed").
+    source = get_source(body.source_type)
+    if source is not None:
+        ok, msg = source.validate_config(body.source_config)
+        if not ok:
+            raise TriggerWriteError(400, f"Invalid source config: {msg}")
+    try:
+        # add_trigger validates the config again and lets the source take its
+        # starting state (another request). The conditions go in with the
+        # rest: a second write would leave an enabled trigger firing
+        # unfiltered in between.
+        trigger = manager.add_trigger(
+            user_id=user_id,
+            name=body.name,
+            source_type=body.source_type,
+            source_config=body.source_config,
+            action=TriggerAction(type=body.action_type, config=body.action_config),
+            cooldown_seconds=body.cooldown_seconds,
+            enabled=body.enabled,
+            created_by=created_by,
+            thread_id=body.thread_id,
+            conditions=[
+                TriggerCondition(
+                    field=c.field,
+                    operator=c.operator,
+                    value=c.value,
+                    case_sensitive=c.case_sensitive,
+                )
+                for c in body.conditions
+            ],
+        )
+    except (MaskedSecretRejected, SourceSetupRefused, TriggerChangeRejected) as e:
+        raise TriggerWriteError(400, str(e)) from e
+    if trigger is None:
+        raise TriggerWriteError(
+            400, "Failed to create trigger. Check source_type and config."
+        )
+
+    # Thread metadata only when the trigger has its own thread (not bound to
+    # an existing one).
+    if not body.thread_id:
+        try:
+            get_agent().thread_metadata_manager.upsert_thread(
+                user_id, trigger.thread_id,
+                title=f"Trigger: {body.name}",
+                title_source="platform",
+                platform="trigger",
+            )
+        except Exception:
+            logger.warning("Failed to upsert thread metadata for new trigger", exc_info=True)
+    return trigger
+
+
+def update_trigger_from_request(
+    manager: TriggerManager,
+    *,
+    user_id: str,
+    trigger_id: str,
+    body: TriggerUpdateRequest,
+) -> TriggerDefinition:
+    """Apply a partial update to ``user_id``'s trigger.
+
+    As with create, the caller has checked the caller may bind a new
+    ``body.thread_id``; an empty one is refused here, before anything is
+    written. Synchronous (a source may validate remotely). Raises
+    :class:`TriggerWriteError`.
+    """
+    kwargs: Dict[str, Any] = {}
+    if body.name is not None:
+        kwargs["name"] = body.name
+    if body.enabled is not None:
+        kwargs["enabled"] = body.enabled
+    if body.cooldown_seconds is not None:
+        kwargs["cooldown_seconds"] = body.cooldown_seconds
+    if body.thread_id is not None:
+        if not body.thread_id.strip():
+            # An empty string would skip the caller's access check and then
+            # be re-assigned a fresh `trigger-<uuid>` by the store's backfill
+            # on the next load, silently orphaning whatever thread the
+            # trigger was bound to.
+            raise TriggerWriteError(
+                400, "thread_id cannot be empty; omit it to leave the binding unchanged"
+            )
+        kwargs["thread_id"] = body.thread_id
+    if body.conditions is not None:
+        kwargs["conditions"] = [
+            TriggerCondition(
+                field=c.field,
+                operator=c.operator,
+                value=c.value,
+                case_sensitive=c.case_sensitive,
+            )
+            for c in body.conditions
+        ]
+
+    if body.source_config is not None:
+        existing = manager.get_trigger(user_id, trigger_id)
+        if existing is None:
+            raise TriggerWriteError(404, "Trigger not found")
+        from .sources import get_source, restore_unchanged_secrets
+
+        # Put back any secret the caller echoed as its own fingerprint BEFORE
+        # validating (#307): both GUI wizards prefill from the masked read
+        # model and POST the whole dict back, so without this a plain rename
+        # would write the mask over the live credential. Ordered before
+        # validate_config so the source validates the real value, not a mask
+        # that merely looks non-empty.
+        incoming_config = restore_unchanged_secrets(
+            existing.source_type, body.source_config, existing.source_config
+        )
+        source = get_source(existing.source_type)
+        if source:
+            ok, msg = source.validate_config(incoming_config)
+            if not ok:
+                raise TriggerWriteError(400, f"Invalid source config: {msg}")
+        kwargs["source_config"] = incoming_config
+
+    if body.action_type is not None or body.action_config is not None:
+        existing = manager.get_trigger(user_id, trigger_id)
+        if existing is None:
+            raise TriggerWriteError(404, "Trigger not found")
+        new_type = body.action_type or existing.action.type
+        new_config = (
+            body.action_config if body.action_config is not None else existing.action.config
+        )
+        binding_error = _action_binding_error(new_type, new_config)
+        if binding_error:
+            raise TriggerWriteError(400, binding_error)
+        kwargs["action"] = TriggerAction(type=new_type, config=new_config)
+
+    if not kwargs:
+        raise TriggerWriteError(400, "No updates provided")
+    try:
+        updated = manager.update_trigger(user_id, trigger_id, **kwargs)
+    except TriggerChangeRejected as e:
+        raise TriggerWriteError(400, str(e)) from e
+    if not updated:
+        raise TriggerWriteError(404, "Trigger not found")
+    trigger = manager.get_trigger(user_id, trigger_id)
+    if trigger is None:
+        raise TriggerWriteError(404, "Trigger not found after update")
+    return trigger
+
+
+# ---------------------------------------------------------------------------
 # Router factory
 # ---------------------------------------------------------------------------
 
@@ -411,7 +610,7 @@ def create_trigger_router(
         """Create a new trigger."""
         user_id = user.id  # Override any client-claimed ?user_id=
         # If the trigger is bound to an existing thread, the caller must
-        # legitimately own that thread — otherwise a linked non-admin user
+        # legitimately own that thread; otherwise a linked non-admin user
         # could create a webhook trigger pointing at a guessed
         # ``discord_<g>_<c>`` / ``telegram_-<id>`` / ``twitch_<c>`` ID and
         # later use the unauthenticated ``/triggers/fire/{id}`` endpoint to
@@ -419,85 +618,18 @@ def create_trigger_router(
         # downstream ``/chat`` route honors for shared channels).
         if body.thread_id and require_thread_access_fn is not None:
             require_thread_access_fn(user, body.thread_id)
-        from .sources import MaskedSecretRejected as _MaskedSecretRejected
-        from .sources import SourceSetupRefused as _SourceSetupRefused
-
-        manager = _get_manager()
-        if body.action_type == "run_workflow":
-            binding_error = _run_workflow_binding_error(body.action_config)
-            if binding_error:
-                raise HTTPException(status_code=400, detail=binding_error)
-        if body.action_type == "create_todo":
-            # Same bind-time check as the agent tool (#411): without it the
-            # fire files a placeholder "Triggered: <name>" task.
-            todo_error = create_todo_config_error(body.action_config)
-            if todo_error:
-                raise HTTPException(status_code=400, detail=todo_error)
-        action = TriggerAction(type=body.action_type, config=body.action_config)
-        # Validated here so the caller is told WHY (add_trigger validates
-        # again and can only answer "failed"), and off the event loop: a
-        # source may ask its service whether the config is real (a Binance
-        # source checks the symbol with the exchange).
-        from .sources import get_source
-
-        source = get_source(body.source_type)
-        if source is not None:
-            ok, msg = await asyncio.to_thread(source.validate_config, body.source_config)
-            if not ok:
-                raise HTTPException(status_code=400, detail=f"Invalid source config: {msg}")
-
         try:
-            # In a thread as well: add_trigger validates the config again and
-            # lets the source take its starting state (another request).
+            # Off the event loop: a source may ask its service whether the
+            # config is real (a Binance source checks the symbol).
             trigger = await asyncio.to_thread(
-                manager.add_trigger,
+                create_trigger_from_request,
+                _get_manager(),
+                get_agent_fn,
                 user_id=user_id,
-                name=body.name,
-                source_type=body.source_type,
-                source_config=body.source_config,
-                action=action,
-                cooldown_seconds=body.cooldown_seconds,
-                enabled=body.enabled,
-                created_by="user",
-                thread_id=body.thread_id,
+                body=body,
             )
-        except (_MaskedSecretRejected, _SourceSetupRefused) as e:
-            raise HTTPException(status_code=400, detail=str(e))
-
-        if trigger is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Failed to create trigger. Check source_type and config.",
-            )
-
-        # Apply conditions
-        if body.conditions:
-            conditions = [
-                TriggerCondition(
-                    field=c.field,
-                    operator=c.operator,
-                    value=c.value,
-                    case_sensitive=c.case_sensitive,
-                )
-                for c in body.conditions
-            ]
-            manager.update_trigger(user_id, trigger.id, conditions=conditions)
-            refreshed = manager.get_trigger(user_id, trigger.id)
-            if refreshed is not None:
-                trigger = refreshed
-
-        # Create thread metadata only when trigger has its own thread (not bound to existing)
-        if not body.thread_id:
-            try:
-                agent = get_agent_fn()
-                agent.thread_metadata_manager.upsert_thread(
-                    user_id, trigger.thread_id,
-                    title=f"Trigger: {body.name}",
-                    title_source="platform",
-                    platform="trigger",
-                )
-            except Exception:
-                logger.warning("Failed to upsert thread metadata for new trigger", exc_info=True)
+        except TriggerWriteError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail) from e
 
         return TriggerResponse.from_definition(trigger)
 
@@ -548,99 +680,27 @@ def create_trigger_router(
     ):
         """Update a trigger's configuration."""
         user_id = user.id  # Override any client-claimed ?user_id=
-        manager = _get_manager()
-
-        kwargs: Dict[str, Any] = {}
-        if body.name is not None:
-            kwargs["name"] = body.name
-        if body.enabled is not None:
-            kwargs["enabled"] = body.enabled
-        if body.cooldown_seconds is not None:
-            kwargs["cooldown_seconds"] = body.cooldown_seconds
-        if body.thread_id is not None:
-            if not body.thread_id.strip():
-                # An empty string would skip the access check below and then
-                # be re-assigned a fresh `trigger-<uuid>` by the store's
-                # backfill on the next load, silently orphaning whatever
-                # thread the trigger was bound to.
-                raise HTTPException(
-                    status_code=400,
-                    detail="thread_id cannot be empty; omit it to leave the binding unchanged",
-                )
-            # Same gate as create_trigger, and load-bearing for the same
-            # reason: without it, re-pointing is that check in two steps.
-            # Create a trigger on a thread you legitimately own (passes the
-            # create gate), then PATCH it onto a guessed
-            # ``discord_<g>_<c>`` / ``telegram_-<id>`` / ``twitch_<c>`` ID
-            # and fire it through the unauthenticated
-            # ``/triggers/fire/{id}`` endpoint.
-            if body.thread_id and require_thread_access_fn is not None:
-                require_thread_access_fn(user, body.thread_id)
-            kwargs["thread_id"] = body.thread_id
-        if body.conditions is not None:
-            kwargs["conditions"] = [
-                TriggerCondition(
-                    field=c.field,
-                    operator=c.operator,
-                    value=c.value,
-                    case_sensitive=c.case_sensitive,
-                )
-                for c in body.conditions
-            ]
-
-        if body.source_config is not None:
-            # Validate against source schema before accepting
-            existing = manager.get_trigger(user_id, trigger_id)
-            if existing is None:
-                raise HTTPException(status_code=404, detail="Trigger not found")
-            from .sources import get_source
-
-            # Put back any secret the caller echoed as its own fingerprint
-            # BEFORE validating (#307): both GUI wizards prefill from the
-            # masked read model and POST the whole dict back, so without this
-            # a plain rename would write the mask over the live credential.
-            # Ordered before validate_config so the source validates the real
-            # value, not a mask that merely looks non-empty.
-            from .sources import restore_unchanged_secrets
-
-            incoming_config = restore_unchanged_secrets(
-                existing.source_type, body.source_config, existing.source_config
+        # Same gate as create_trigger, and load-bearing for the same reason:
+        # without it, re-pointing is that check in two steps. Create a trigger
+        # on a thread you legitimately own (passes the create gate), then
+        # PATCH it onto a guessed ``discord_<g>_<c>`` / ``telegram_-<id>`` /
+        # ``twitch_<c>`` ID and fire it through the unauthenticated
+        # ``/triggers/fire/{id}`` endpoint. (An empty thread_id skips this and
+        # is refused by the writer.)
+        if body.thread_id and require_thread_access_fn is not None:
+            require_thread_access_fn(user, body.thread_id)
+        try:
+            # Off the event loop, as on create: validation may reach the
+            # source's service.
+            trigger = await asyncio.to_thread(
+                update_trigger_from_request,
+                _get_manager(),
+                user_id=user_id,
+                trigger_id=trigger_id,
+                body=body,
             )
-            source = get_source(existing.source_type)
-            if source:
-                # Off the event loop, as on create: validation may reach
-                # the source's service.
-                ok, msg = await asyncio.to_thread(source.validate_config, incoming_config)
-                if not ok:
-                    raise HTTPException(status_code=400, detail=f"Invalid source config: {msg}")
-            kwargs["source_config"] = incoming_config
-
-        if body.action_type is not None or body.action_config is not None:
-            existing = manager.get_trigger(user_id, trigger_id)
-            if existing is None:
-                raise HTTPException(status_code=404, detail="Trigger not found")
-            new_type = body.action_type or existing.action.type
-            new_config = body.action_config if body.action_config is not None else existing.action.config
-            if new_type == "run_workflow":
-                binding_error = _run_workflow_binding_error(new_config)
-                if binding_error:
-                    raise HTTPException(status_code=400, detail=binding_error)
-            if new_type == "create_todo":
-                todo_error = create_todo_config_error(new_config)
-                if todo_error:
-                    raise HTTPException(status_code=400, detail=todo_error)
-            kwargs["action"] = TriggerAction(type=new_type, config=new_config)
-
-        if not kwargs:
-            raise HTTPException(status_code=400, detail="No updates provided")
-
-        ok = manager.update_trigger(user_id, trigger_id, **kwargs)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Trigger not found")
-
-        trigger = manager.get_trigger(user_id, trigger_id)
-        if trigger is None:
-            raise HTTPException(status_code=404, detail="Trigger not found after update")
+        except TriggerWriteError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail) from e
         return TriggerResponse.from_definition(trigger)
 
     @router.post("/{trigger_id}/resume", response_model=TriggerResponse)
@@ -753,52 +813,10 @@ def create_trigger_router(
         trigger = manager.get_trigger(user_id, trigger_id)
         if trigger is None:
             raise HTTPException(status_code=404, detail="Trigger not found")
-
-        from .sources import get_source
-        source = get_source(trigger.source_type)
-        if source is None:
-            raise HTTPException(status_code=400, detail=f"Source '{trigger.source_type}' not available")
-
-        sample_event = source.get_sample_event(trigger.source_config)
-        template_vars = {
-            **sample_event,
-            "trigger_id": trigger.id,
-            "trigger_name": trigger.name,
-            "fired_at": utc_now().isoformat(),
-        }
-
-        action = trigger.action
-        if action.type == "agent_prompt":
-            template = action.config.get("prompt_template") or action.config.get("prompt") or ""
-            rendered = _safe_format(template, template_vars)
-        elif action.type == "notify":
-            rendered = _safe_format(action.config.get("message_template", ""), template_vars)
-        elif action.type == "create_todo":
-            rendered = _safe_format(action.config.get("task_template", ""), template_vars)
-            if action.config.get("notes_template"):
-                rendered += "\nNotes: " + _safe_format(
-                    str(action.config["notes_template"]), template_vars
-                )
-        elif action.type == "run_workflow":
-            rendered = (
-                f"run workflow '{action.config.get('workflow_id', '?')}' "
-                f"(dry run only, nothing executed)"
-            )
-        else:
-            rendered = ""
-
-        # Check if conditions would pass
-        conditions_pass = True
-        if trigger.conditions:
-            conditions_pass = TriggerManager._evaluate_conditions(sample_event, trigger.conditions)
-
-        return {
-            "sample_event": sample_event,
-            "rendered_output": rendered,
-            "action_type": action.type,
-            "template_variables_used": list(template_vars.keys()),
-            "conditions_pass": conditions_pass,
-        }
+        try:
+            return dry_run_trigger(trigger)
+        except SourceUnavailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # -- Webhook fire endpoint --------------------------------------------
 

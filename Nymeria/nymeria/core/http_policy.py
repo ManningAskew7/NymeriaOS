@@ -106,6 +106,16 @@ class HTTPPolicyViolation(RuntimeError):
         super().__init__(policy_error_message(decision))
 
 
+class HTTPEgressRefused(ValueError):
+    """``validate_http_egress_url``'s refusal, carrying its decision so a
+    caller that must not echo the URL (a query string can hold a token) can
+    word its own message from the reason and the host."""
+
+    def __init__(self, decision: HTTPPolicyDecision, label: str):
+        self.decision = decision
+        super().__init__(policy_error_message(decision, label=label))
+
+
 class HTTPPolicyRedirectLimit(RuntimeError):
     """Raised when a policy-managed request exceeds redirect limits."""
 
@@ -412,7 +422,8 @@ def validate_http_egress_url(
     resolver: Optional[Resolver] = None,
     resolve_dns: Optional[bool] = None,
 ) -> str:
-    """Return a stripped URL or raise ValueError if policy blocks it."""
+    """Return a stripped URL or raise :class:`HTTPEgressRefused` (a
+    ``ValueError``) if policy blocks it."""
     candidate = str(url or "").strip()
     if resolve_dns is not None:
         loaded = config or load_http_policy_config()
@@ -426,7 +437,7 @@ def validate_http_egress_url(
         )
     decision = evaluate_http_url(candidate, config=config, resolver=resolver)
     if not decision.allowed:
-        raise ValueError(policy_error_message(decision, label=label))
+        raise HTTPEgressRefused(decision, label)
     return candidate
 
 

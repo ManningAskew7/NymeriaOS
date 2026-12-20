@@ -369,6 +369,32 @@ def test_a_repeatable_positional_round_trips_word_by_word() -> None:
     assert bound.get("notes") == "a  'b' \"c\""
 
 
+def test_trigger_edit_fields_are_sent_as_typed() -> None:
+    """`/triggers edit` takes key=value fields whose values hold spaces and
+    JSON, quoted the way the command's own help shows. Quoting the field
+    per word broke every such value apart; the field goes as typed."""
+    api = _FakeAPI()
+    cog = GeneratedCommandsCog(_bot(api))
+    fields = (
+        'name="Deploy alert" cooldown=30 '
+        "action_config='{\"prompt_template\": \"Deploy: {message}\"}'"
+    )
+
+    asyncio.run(
+        GeneratedCommandsCog.cmd_triggers_edit.callback(
+            cog, _FakeInteraction(), "a1b2c3d4", fields
+        )
+    )
+
+    bound = _bind_backend_command(api.command_calls[0]["command"], "triggers.edit")
+    assert bound.get("trigger_id") == "a1b2c3d4"
+    assert bound.get("fields") == [
+        "name=Deploy alert",
+        "cooldown=30",
+        'action_config={"prompt_template": "Deploy: {message}"}',
+    ]
+
+
 def test_compact_uses_chat_stream_endpoint():
     api = _FakeAPI(
         events=[

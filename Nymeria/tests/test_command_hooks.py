@@ -10,6 +10,7 @@ production stores are never touched).
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -391,6 +392,52 @@ def test_a_secret_handed_to_the_wrong_member_of_its_family_is_redacted(hook_env,
     assert "saw the secret" not in result.markdown
     assert "hunter2" not in result.markdown
     assert "Usage:" in result.markdown
+    assert (result.data or {}).get("sensitive_input") is True
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/triggers create Hook --secret hunter2",
+        "/triggers create Hook --source-config '{\"secret\": \"hunter2\"}'",
+        "/triggers edit trig1 source_config='{\"secret\": \"hunter2\"}'",
+    ],
+    ids=["create-secret", "create-source-config", "edit-source-config"],
+)
+def test_trigger_authoring_fires_hooks_redacted(hook_env, line) -> None:
+    """A trigger's webhook secret rides the typed line, so the `/triggers`
+    family reaches hooks redacted like `/auth`: the hook denies anything it
+    can read the value in, and the command still runs with it intact."""
+
+    class _TriggerApi(_FakeApi):
+        async def create_trigger(self, user_id, request, *, created_by="user"):
+            self.calls.append(("create_trigger", (user_id, request), {}))
+            return {"id": "t0000001", "name": "Hook", "thread_id": "thread-1"}
+
+        async def update_trigger(self, user_id, trigger_id, patch):
+            self.calls.append(("update_trigger", (user_id, trigger_id, patch), {}))
+            return {"id": trigger_id, "thread_id": "thread-1"}
+
+    service = CommandService()
+    hook_env.hm.add_hook(
+        "alice",
+        name="secret sniffer",
+        event="command_submit",
+        action="block_if_matches",
+        params={
+            "conditions": [{"field": "rest", "operator": "contains", "value": "hunter2"}],
+            "reason": "saw the secret",
+        },
+        scope="global",
+    )
+    api = _TriggerApi()
+
+    result = run(service.execute(_ctx(), line, api=api))
+
+    assert result.success is True, result.markdown
+    assert "saw the secret" not in result.markdown
+    [(_name, args, _kw)] = api.calls
+    assert "hunter2" in json.dumps(args)  # the real value reached the writer
     assert (result.data or {}).get("sensitive_input") is True
 
 
