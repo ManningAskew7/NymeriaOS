@@ -427,7 +427,7 @@ python3 conformance/cli/queues/tools/build.py --check    # exit 1 on a differenc
 | Q6: stranded at the turn's end | `stranded-withdrawn`, `stranded-withdrawn-stream-first`, `stranded-not-queued`, `stranded-unreachable`, `observer-lost-then-turn-ends` |
 | Q7: a message's stream drops | `observer-lost-after-receipt`, `observer-lost-without-receipt`, `observer-lost-during-a-recall` (`python`) |
 | Q8: picked up out of sight | `picked-up-out-of-sight` |
-| S1: stop in every order | `stop-answer-first`, `stop-restore-first`, `stop-before-the-receipt`, `stop-without-a-receipt`, `other-clients-prompts-in-the-stop`, `stop-answer-before-a-lost-receipt` (`python`), `lost-receipt-before-the-stop-answer` (`python`), `typed-after-the-stop-answered` (`rust`, D72) |
+| S1: stop in every order | `stop-answer-first`, `stop-restore-first`, `stop-before-the-receipt`, `stop-without-a-receipt`, `other-clients-prompts-in-the-stop`, `stop-answer-before-a-lost-receipt` (`python`), `lost-receipt-before-the-stop-answer` (`python`), `typed-after-the-stop-answered` (`rust`, D72), `stop-before-the-turn-took-the-thread` (`rust`, D74) |
 | S2: a late turn after a stop | `late-turn-after-stop`, `late-turn-that-ran`, `typed-while-a-late-turn-shows` (`python`) |
 | S3, S4: Down | `recall-partial-failure`, `recall-racing-a-stop` |
 | S5: Ctrl+C on a request only queued | `queued-only-request-withdrawn` (Rust only, D107) |

@@ -45,8 +45,9 @@ pub(in crate::chat) struct OpenForm {
 pub(super) enum Local {
     /// `/login`'s address or token.
     Login(Ask),
-    /// Leaving while a turn runs (`model/leave.rs`).
-    Leave,
+    /// Leaving while a turn runs (`model/leave.rs`): `returned` is what
+    /// came back while it is open, kept if the session leaves.
+    Leave { returned: Vec<String> },
     /// `/undo` without `--yes` (`model/rewind.rs`): `echo` is the line the
     /// answer is shown under.
     Undo { echo: String },
@@ -58,6 +59,15 @@ impl OpenForm {
     pub(super) fn hand_back(&mut self, texts: &[String]) -> usize {
         let (draft, count) = restored(&self.stash, texts);
         self.stash = draft;
+        if let Some(Local::Leave { returned }) = &mut self.local {
+            returned.extend(
+                texts
+                    .iter()
+                    .map(|text| text.trim())
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
+            );
+        }
         count
     }
 }
@@ -140,7 +150,7 @@ impl Chat {
         let Some(open) = &mut self.form else {
             return Vec::new();
         };
-        let leave = matches!(open.local, Some(Local::Leave));
+        let leave = matches!(open.local, Some(Local::Leave { .. }));
         // Ctrl+C on the question about leaving is "stay", not a stop.
         if matches!(action, Action::Escape | Action::Abort)
             || (leave && action == Action::Interrupt)
@@ -151,7 +161,7 @@ impl Chat {
         }
         match (&open.local, &action) {
             (Some(Local::Login(_)), Action::Enter) => return self.answer_ask(now),
-            (Some(Local::Leave), Action::Enter) => return self.answer_leave(now),
+            (Some(Local::Leave { .. }), Action::Enter) => return self.answer_leave(now),
             (Some(Local::Undo { .. }), Action::Enter) => return self.answer_undo(),
             _ => {}
         }
@@ -241,7 +251,7 @@ impl Chat {
                 return;
             }
             // Staying needs no note.
-            Some(Local::Leave) => return,
+            Some(Local::Leave { .. }) => return,
             Some(Local::Undo { echo, .. }) => {
                 self.show_answer(&echo, "Nothing was removed.".to_owned(), CommandLevel::Info);
                 return;

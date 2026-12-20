@@ -19,7 +19,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use nym_testkit::backend::{
-    EventScript, LiveStream, MockBackend, QueuedStream, RecordedRequest, Reply,
+    EventScript, Gate, LiveStream, MockBackend, QueuedStream, RecordedRequest, Reply,
 };
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
@@ -322,6 +322,7 @@ fn ctrl_c_asks_for_a_stop_once_and_what_was_sent_into_the_turn_comes_back_once()
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     let (holder, queued) = holder_and_queued(&backend);
+    let answer = Gate::new();
     backend.respond(
         "POST",
         STOP,
@@ -330,20 +331,27 @@ fn ctrl_c_asks_for_a_stop_once_and_what_was_sent_into_the_turn_comes_back_once()
             r#"{"ok": true, "status": "stopping",
                 "restored_prompts": [{"text": "waiting message", "prompt_id": "prompt-1"}]}"#,
         )
-        .delay(Duration::from_millis(400)),
+        .after(&answer),
     );
     let mut session = open("stop", &backend);
     a_turn_streaming(&mut session, &holder, "count to a million", "one two three");
     sent_into_the_turn(&mut session, &backend, "waiting message");
     queued.receipt(1);
 
-    // Three presses while the first request is still out.
+    // Three presses while the first request is still out: the key typed
+    // after them shows only once they were read.
     session.send(b"\x03");
     session.wait_for_text("Stopping...", WAIT);
-    session.send(b"\x03\x03");
+    session.send(b"\x03\x03x");
+    wait_until("the presses read", || composer_text(&session) == "› x");
+    session.send(b"\x15");
+    wait_until("an empty composer", || composer_text(&session) == "›");
     // Its own stream says the stop returned it, ahead of the stop's answer
-    // that says so too: it comes back once.
+    // that says so too: it comes back once, with the answer.
     queued.restored();
+    session.wait_for("the row gone", WAIT, |emu| emu.count("queued 1:") == 0);
+    assert_eq!(composer_text(&session), "›");
+    answer.open();
     session.wait_for_text("Stop requested; 1 queued message returned", WAIT);
     assert_eq!(requests(&backend, "POST", STOP).len(), 1);
     assert_eq!(composer_text(&session), "› waiting message");

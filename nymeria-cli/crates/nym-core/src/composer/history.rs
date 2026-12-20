@@ -48,6 +48,10 @@ impl History {
         true
     }
 
+    pub(crate) fn contains(&self, line: &str) -> bool {
+        self.entries.iter().any(|entry| entry == line)
+    }
+
     /// The ghost suggestion for a draft: the rest of the newest entry that
     /// starts with it, up to that entry's first line feed or tab.
     ///

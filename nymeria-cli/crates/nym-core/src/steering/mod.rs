@@ -303,9 +303,14 @@ struct Screen {
     /// Its own request is queued behind another client's turn: its prompt
     /// id and the queue that holds it.
     queued: Option<(String, String)>,
-    /// A stop was asked for it while it was only queued, and the backend
-    /// no longer queued it: stop it once it takes the thread.
+    /// The user's stop came before its request took the thread (a
+    /// withdrawal found it gone from the queue, or the stop found nothing
+    /// running): stop it once it takes the thread (`turn_started`). The
+    /// turn ahead picking the request up cancels it.
     stop_wanted: bool,
+    /// The stop out was asked before its request took the thread, so an
+    /// answer that found nothing running came too early (deviation D74).
+    stop_early: bool,
 }
 
 impl Screen {
@@ -317,6 +322,7 @@ impl Screen {
             dispatched: false,
             queued: None,
             stop_wanted: false,
+            stop_early: false,
         }
     }
 }
@@ -478,6 +484,15 @@ impl Steering {
             Some(ticket) => Some(ticket),
             None => self.own_withdrawal,
         }
+    }
+
+    /// The user's stop is not out, but is still to be sent: it goes when
+    /// the turn on screen takes the thread (deviations D74, D107).
+    #[must_use]
+    pub fn stop_wanted(&self) -> bool {
+        self.screen
+            .as_ref()
+            .is_some_and(|screen| screen.stop_wanted)
     }
 
     /// The session can (`false`) or cannot (`true`) start a turn now.
@@ -765,7 +780,8 @@ impl Steering {
                 item.listed = false;
                 stays += 1;
             }
-            if !item.ended && !item.rendered && !item.let_go {
+            // One back in the composer is settled: its stream ends here.
+            if !item.ended && !item.rendered && !item.let_go && !item.handed_back {
                 item.let_go = true;
                 self.effects.push(Effect::LetGo { id: item.id });
             }
@@ -1068,25 +1084,48 @@ impl Steering {
         for item in self.sent.iter_mut().filter(|s| s.listed) {
             item.stop_requested = true;
         }
-        let thread_id = self
-            .screen
-            .as_ref()
-            .map_or_else(|| self.thread_id.clone(), |screen| screen.thread_id.clone());
+        let thread_id = match self.screen.as_mut() {
+            Some(screen) => {
+                // This stop covers one that was wanted.
+                screen.stop_wanted = false;
+                screen.stop_early = !screen.holds && !screen.dispatched;
+                screen.thread_id.clone()
+            }
+            None => self.thread_id.clone(),
+        };
         let ticket = self.new_ticket();
         self.stop = Some(ticket);
         self.effects.push(Effect::Stop { ticket, thread_id });
     }
 
     /// This client's stop answered: everything it found queued, and
-    /// everything waiting here, comes back; nothing is sent.
+    /// everything waiting here, comes back; nothing is sent. One asked
+    /// before the turn on screen took the thread that found nothing running
+    /// (or could not be asked) came too early: it goes again once the turn
+    /// has the thread (deviation D74).
     fn finish_stop(&mut self, answer: Option<StopAnswer>) {
         self.stop = None;
+        let found_nothing = answer.as_ref().is_none_or(|answer| answer.idle);
+        let (mut again, mut retried) = (false, false);
+        if let Some(screen) = self.screen.as_mut()
+            && std::mem::take(&mut screen.stop_early)
+            && found_nothing
+        {
+            retried = true;
+            if screen.holds {
+                again = true;
+            } else {
+                screen.stop_wanted = true;
+            }
+        }
         let (outcome, level) = match &answer {
             None => (
                 "Could not reach the backend to stop the turn",
                 Level::Warning,
             ),
-            Some(answer) if answer.idle => ("Nothing is running on this thread", Level::Info),
+            Some(answer) if answer.idle && !retried => {
+                ("Nothing is running on this thread", Level::Info)
+            }
             Some(_) => ("Stop requested", Level::Info),
         };
         let restored = answer.map(|answer| answer.restored).unwrap_or_default();
@@ -1108,6 +1147,10 @@ impl Steering {
             format!("{outcome}.")
         };
         self.notice(level, &line);
+        if again {
+            // The turn took the thread while the answer was on its way.
+            self.stop_now();
+        }
     }
 
     /// Texts of a stop's answer not back in the composer yet. Prompts are
@@ -1262,7 +1305,9 @@ impl Steering {
                     // It took the thread meanwhile: the user asked to stop it.
                     self.stop_now();
                 } else if let Some(screen) = self.screen.as_mut() {
-                    screen.stop_wanted = true;
+                    // One sent on to another thread takes no thread here:
+                    // there is no turn start to wait for.
+                    screen.stop_wanted = !screen.dispatched;
                     self.notice(
                         Level::Info,
                         "The message had already left the queue: it is being picked up.",

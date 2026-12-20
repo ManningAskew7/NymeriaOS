@@ -869,6 +869,33 @@ def scripts() -> list[dict[str, Any]]:
             ],
         },
         {
+            "id": "stop-before-the-turn-took-the-thread",
+            "description": "A stop that found nothing running because the request had not taken the thread yet.",
+            "behaviors": ["S1"],
+            "steps": [
+                submit("first", {"requests": [turn("first")], "busy": True}),
+                stop({"requests": [stop_request()], "notices": [info("Stopping...")]}),
+                stop_answer(
+                    idle=True,
+                    expect={
+                        "notices": [info("Nothing is running on this thread.")],
+                        "rust": {"notices": [stop_requested(0)]},
+                        "deviation": "D74",
+                    },
+                ),
+                # Queued behind another turn: stopping now would stop that one.
+                stream("first", *receipt("p1")),
+                stream(
+                    "first",
+                    took(),
+                    expect={
+                        "rust": {"requests": [stop_request()], "notices": [info("Stopping...")]},
+                        "deviation": "D74",
+                    },
+                ),
+            ],
+        },
+        {
             "id": "queued-only-request-withdrawn",
             "description": "Ctrl+C while this client's request is only queued behind another client's turn withdraws it from its queue thread; that turn keeps running.",
             "behaviors": ["S5"],

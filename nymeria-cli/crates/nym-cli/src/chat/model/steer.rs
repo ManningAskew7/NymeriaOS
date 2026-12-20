@@ -202,16 +202,11 @@ impl Chat {
     /// this session: they go to the history file, so Up finds them next
     /// time.
     fn returned(&mut self, texts: &[String]) -> Vec<Effect> {
-        let count = self.hand_back(texts);
-        let Some(quitting) = &mut self.quitting else {
+        self.hand_back(texts);
+        if self.quitting.is_none() {
             return Vec::new();
-        };
-        quitting.returned += count;
-        texts
-            .iter()
-            .filter(|text| self.composer.remember(text))
-            .map(|text| Effect::Remember(text.clone()))
-            .collect()
+        }
+        self.kept(texts)
     }
 
     /// Echoes the message (its files as pills), opens its reply and starts
@@ -232,7 +227,7 @@ impl Chat {
         let pills = files.iter().map(|path| pill(path)).collect();
         self.session.start_turn(&message, pills, now);
         self.busy = Some(Busy::new(id, thread_id.clone(), typed, false));
-        self.late_stop = false;
+        self.stop_said = None;
         vec![Effect::Send {
             id,
             request: TurnRequest {
@@ -259,7 +254,7 @@ impl Chat {
         let thread_id = self.command_thread();
         self.session.start_turn(&text, Vec::new(), now);
         self.busy = Some(Busy::new(id, thread_id, text, true));
-        self.late_stop = false;
+        self.stop_said = None;
         let mut effects = Vec::new();
         for parsed in events {
             let update = if matches!(parsed.event, Event::TurnStarted { .. }) {
@@ -267,13 +262,13 @@ impl Chat {
             } else {
                 TurnUpdate::Event(parsed)
             };
-            effects.extend(self.turn(update, now));
+            effects.extend(self.turn_update(update, now));
         }
         if ended {
             let end = TurnEnd {
                 delivery: Delivery::Answered,
             };
-            effects.extend(self.turn(TurnUpdate::Ended(end), now));
+            effects.extend(self.turn_update(TurnUpdate::Ended(end), now));
         }
         effects
     }
@@ -343,19 +338,6 @@ impl Chat {
         }
     }
 
-    /// The turn on screen has shown itself. A stop that found nothing
-    /// running before it did is asked again now (deviation D74).
-    pub(super) fn saw_event(&mut self, now: Duration) -> Vec<Effect> {
-        let Some(busy) = &mut self.busy else {
-            return Vec::new();
-        };
-        busy.saw_event = true;
-        if !std::mem::take(&mut self.late_stop) {
-            return Vec::new();
-        }
-        self.steer(now, Steering::stop_asked)
-    }
-
     /// Asks the backend to stop whatever holds the thread: this client's
     /// turn, or (by `/stop` at rest) one started elsewhere, a scheduled task
     /// or another device's, which this build does not draw.
@@ -367,59 +349,44 @@ impl Chat {
         self.steer(now, Steering::stop_asked)
     }
 
-    /// The backend answered the stop that carried `ticket` (`Err`: it could
-    /// not be asked).
+    /// The backend answered the stop that carried `ticket` (`Err`: it
+    /// could not be asked). The machine decides what it means; a stop that
+    /// came before the turn took the thread is its to send again (D74).
     pub fn stopped(
         &mut self,
         ticket: Ticket,
         answer: Result<StopOutcome, String>,
         now: Duration,
     ) -> Vec<Effect> {
-        let mine = self.steering.stop_out() == Some(ticket);
-        // This client's request may not have become a turn yet, so the stop
-        // missed it: asked again when the turn shows itself (D74).
-        let early = mine && self.busy.as_ref().is_some_and(|busy| !busy.saw_event);
-        let answer = match answer {
-            Ok(outcome) => {
-                let idle = outcome.status == StopStatus::Idle;
-                if mine {
-                    self.late_stop = early && idle;
-                }
-                Some(StopAnswer {
-                    idle: idle && !early,
-                    restored: outcome
-                        .restored_prompts
-                        .into_iter()
-                        .map(|prompt| Restored {
-                            prompt_id: prompt.prompt_id.unwrap_or_default(),
-                            text: prompt.text,
-                        })
-                        .collect(),
+        let leaving = self.answered_for_leaving(ticket);
+        let mine = leaving || self.steering.stop_out() == Some(ticket);
+        let answer = answer.ok().map(|outcome| StopAnswer {
+            idle: outcome.status == StopStatus::Idle,
+            restored: outcome
+                .restored_prompts
+                .into_iter()
+                .map(|prompt| Restored {
+                    prompt_id: prompt.prompt_id.unwrap_or_default(),
+                    text: prompt.text,
                 })
-            }
-            Err(_) => {
-                if mine {
-                    self.late_stop = early;
-                }
-                None
-            }
+                .collect(),
+        });
+        let said = match &answer {
+            None => COULD_NOT_STOP,
+            Some(answer) if answer.idle => NOTHING_RAN,
+            Some(_) => STOPPED,
         };
-        if mine && let Some(quitting) = &mut self.quitting {
-            quitting.outcome = Some(
-                match &answer {
-                    None => {
-                        "Could not reach the backend to stop the turn; it may still be running."
-                    }
-                    Some(_) if self.late_stop => {
-                        "The stop came before the turn started; the turn may still run."
-                    }
-                    Some(answer) if answer.idle => "Nothing was running on the thread.",
-                    Some(_) => "The turn was stopped.",
-                }
-                .to_owned(),
-            );
-        }
         let mut effects = self.steer(now, |machine| machine.stop_answered(ticket, answer));
+        if mine {
+            // Still to be sent, or sent again: the stop came too early.
+            let again = self.steering.stop_out().is_some() || self.steering.stop_wanted();
+            let said = if again && said == NOTHING_RAN {
+                TOO_EARLY
+            } else {
+                said
+            };
+            self.stop_said = Some(said.to_owned());
+        }
         effects.extend(self.leave_once_answered());
         effects
     }
@@ -437,29 +404,36 @@ impl Chat {
             Ok(Withdrawal::NotQueued) => WithdrawAnswer::NotQueued,
             Err(_) => WithdrawAnswer::Failed,
         };
-        if self.steering.stop_out() == Some(ticket)
-            && let Some(quitting) = &mut self.quitting
-        {
+        let leaving = self.answered_for_leaving(ticket);
+        if leaving || self.steering.stop_out() == Some(ticket) {
             // A stop asked while this client's request was queued behind
             // another client's turn (D107). Not queued any more: the stop
-            // that follows answers.
-            quitting.outcome = match answer {
-                WithdrawAnswer::Withdrawn => Some(
-                    "The message was taken back out of the queue; the turn ahead of it keeps \
-                     running."
-                        .to_owned(),
-                ),
-                WithdrawAnswer::NotQueued => None,
-                WithdrawAnswer::Failed => Some(
-                    "Could not take the message back; it is still queued on the server.".to_owned(),
-                ),
-            };
+            // that may follow says what became of the turn.
+            self.stop_said = Some(
+                match answer {
+                    WithdrawAnswer::Withdrawn => TAKEN_BACK,
+                    WithdrawAnswer::NotQueued => LEFT_THE_QUEUE,
+                    WithdrawAnswer::Failed => NOT_TAKEN_BACK,
+                }
+                .to_owned(),
+            );
         }
         let mut effects = self.steer(now, |machine| machine.withdraw_answered(ticket, answer));
         effects.extend(self.leave_once_answered());
         effects
     }
 }
+
+/// What the answer to the user's stop says on the way out.
+const COULD_NOT_STOP: &str =
+    "Could not reach the backend to stop the turn; it may still be running.";
+const NOTHING_RAN: &str = "Nothing was running on the thread.";
+const TOO_EARLY: &str = "The stop came before the turn started; the turn may still run.";
+const STOPPED: &str = "The turn was stopped.";
+const TAKEN_BACK: &str =
+    "The message was taken back out of the queue; the turn ahead of it keeps running.";
+const LEFT_THE_QUEUE: &str = "The message had left the queue before it could be taken back; its reply will be in the thread.";
+const NOT_TAKEN_BACK: &str = "Could not take the message back; it is still queued on the server.";
 
 impl Busy {
     const fn new(id: MessageId, thread_id: String, message: String, sent: bool) -> Self {
@@ -468,7 +442,6 @@ impl Busy {
             thread_id,
             message,
             sent,
-            saw_event: false,
             saw_done: false,
             rejoining: false,
             refused: false,

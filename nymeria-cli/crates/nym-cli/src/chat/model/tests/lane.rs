@@ -8,7 +8,10 @@ use nym_protocol::Health;
 
 use super::super::link::Ask;
 use super::super::panels::Local;
-use super::commands::{catalog, entries, escape, exchanges, executes, key, run, typed};
+use super::commands::{
+    answer, catalog, entries, escape, exchanges, executes, form_fixture, key, opened_thread, run,
+    typed,
+};
 use super::*;
 use crate::export::Imported;
 use crate::login::{Place, Secret};
@@ -730,4 +733,58 @@ fn what_waited_stays_while_the_token_step_is_open_and_goes_on_after_it() {
     let effects = enter_token(&mut chat, TOKEN, at(4));
     assert!(sends(&effects).is_empty());
     assert_eq!(links(&effects).len(), 1);
+}
+
+#[test]
+fn a_message_typed_while_the_connection_moves_comes_back_and_is_never_sent_as_the_new_identity() {
+    // W1, W3 for a message, as for a command: it was meant for the
+    // connection before.
+    let mut chat = signed_in();
+    run(&mut chat, "/account switch robin", at(1));
+    assert!(sends(&submit(&mut chat, "hello", at(2))).is_empty());
+    let effects = chat.linked(proven("http://backend.test", "robin", "robin", None), at(3));
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    assert_eq!(chat.composer.text(), "hello");
+    assert_eq!(chat.steering.count(), 0);
+}
+
+#[test]
+fn what_waited_stays_while_the_token_step_is_open_whatever_answers_meanwhile() {
+    // L2, L4: a stop asked for a thread since left answers while the step
+    // is open; the message typed for the login still waits for it.
+    let mut chat = signed_in();
+    chat.catalog = catalog("admin");
+    submit(&mut chat, "long work", at(1));
+    chat.turn(TurnUpdate::Sent, at(2));
+    let ticket = stop_of(&chat.key(Key::ctrl('c'), at(3)));
+    run(&mut chat, "/thread switch thread-2", at(4));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(5),
+    );
+    chat.thread_opened(Ok(opened_thread("thread-2", "")), at(6));
+    assert_eq!(
+        links(&run(&mut chat, "/login http://localhost:8000", at(7))).len(),
+        1
+    );
+    submit(&mut chat, "hello", at(8));
+    let asked = LinkOutcome::AskToken {
+        place: place("http://localhost:8000", "default"),
+        refused: None,
+    };
+    assert_eq!(chat.linked(asked, at(9)), []);
+    let stopped = StopOutcome {
+        status: StopStatus::Stopping,
+        ..StopOutcome::default()
+    };
+    let effects = chat.stopped(ticket, Ok(stopped), at(10));
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    let effects = escape(&mut chat, at(11));
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1, "closed: it goes");
+    assert_eq!(
+        (sent[0].message.as_str(), sent[0].thread_id.as_str()),
+        ("hello", "thread-2")
+    );
 }

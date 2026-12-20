@@ -302,8 +302,6 @@ pub struct Busy {
     pub message: String,
     /// The backend took the message: its stream opened.
     sent: bool,
-    /// The stream has delivered an event.
-    saw_event: bool,
     /// The stream delivered its own `done`.
     saw_done: bool,
     /// The stream was lost and the driver is rejoining the turn.
@@ -378,9 +376,10 @@ pub struct Chat {
     notes: Vec<String>,
     /// How many of `notes` the screen has taken.
     notes_taken: usize,
-    /// The backend said nothing was running, yet this client's request had
-    /// not started its turn: the stop is asked again when it shows itself.
-    late_stop: bool,
+    /// What the answer to the user's stop said became of the turn on
+    /// screen (or, while leaving, of the turn a switch left), for the way
+    /// out.
+    stop_said: Option<String>,
     notice: Option<TimedNotice>,
     escape: EscapeFilter,
     /// The width the composer is laid out at, for Up and Down.
@@ -468,7 +467,7 @@ impl Chat {
             feed_error: None,
             notes: Vec::new(),
             notes_taken: 0,
-            late_stop: false,
+            stop_said: None,
             notice: None,
             escape: EscapeFilter::default(),
             composer_width: 0,
@@ -517,9 +516,10 @@ impl Chat {
     pub fn context(&self) -> Context {
         let form = self.form.as_ref().map(|open| &open.form);
         Context {
-            busy: self.busy.is_some() || self.steering.busy(),
+            // A turn on screen: Ctrl+C stops it. While the machine settles
+            // what one left, a draft is cleared as at rest.
+            busy: self.busy.is_some(),
             history: form.is_none(),
-            queued: self.steering.count() > 0,
             suggest: form.is_none() && self.usage_hint().is_empty(),
             secret: form.is_some_and(nym_core::form::Form::is_secret),
             width: self.composer_width,
@@ -693,7 +693,7 @@ impl Chat {
             KeyOutcome::Complete(request) => vec![Effect::ListPaths(request.prefix)],
             KeyOutcome::Submit(text) => self.submit(&text, now),
             KeyOutcome::Interrupt | KeyOutcome::Escape => {
-                if self.busy.is_some() {
+                if self.busy.is_some() || self.steering.busy() {
                     self.request_stop(now)
                 } else {
                     if let Some(out) = &self.command_out {
@@ -923,7 +923,14 @@ impl Chat {
     }
 
     /// The turn on screen reports (or, first, the one a switch left).
+    /// Leaving with a stop goes once what it reports settles that stop.
     pub fn turn(&mut self, update: TurnUpdate, now: Duration) -> Vec<Effect> {
+        let mut effects = self.turn_update(update, now);
+        effects.extend(self.leave_once_answered());
+        effects
+    }
+
+    fn turn_update(&mut self, update: TurnUpdate, now: Duration) -> Vec<Effect> {
         if let Some(left) = self.leaving.take() {
             return self.turn_left(left, update, now);
         }
@@ -948,9 +955,7 @@ impl Chat {
             }
             // Never reduced: it tells the machine the turn holds the thread.
             TurnUpdate::Started(parsed) => {
-                let mut effects = self.steer(now, |machine| machine.turn_event(&parsed.event));
-                effects.extend(self.saw_event(now));
-                effects
+                self.steer(now, |machine| machine.turn_event(&parsed.event))
             }
             TurnUpdate::Event(parsed) => {
                 if let Some(busy) = &mut self.busy {
@@ -980,9 +985,7 @@ impl Chat {
                     self.title = Some(sanitize(title.trim()).into_owned());
                 }
                 self.session.apply(&parsed, now);
-                let mut effects = self.steer(now, |machine| machine.turn_event(&parsed.event));
-                effects.extend(self.saw_event(now));
-                effects
+                self.steer(now, |machine| machine.turn_event(&parsed.event))
             }
             TurnUpdate::Oversized => {
                 self.warn(
@@ -1021,7 +1024,6 @@ impl Chat {
         };
         // A claim that never succeeded leaves no thread behind.
         self.claiming = None;
-        self.late_stop = false;
         if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
             self.notice = None;
         }

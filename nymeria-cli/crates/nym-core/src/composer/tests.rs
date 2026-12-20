@@ -16,18 +16,6 @@ fn busy() -> Context {
     }
 }
 
-/// Idle, with messages queued: Down past the history recalls them.
-fn queued() -> Context {
-    Context {
-        queued: true,
-        ..Context::default()
-    }
-}
-
-fn down_queued(composer: &mut Composer) -> Outcome {
-    composer.handle(key(KeyCode::Down), &queued())
-}
-
 /// A composer holding `text` with the caret at byte `caret`.
 fn at(text: &str, caret: usize) -> Composer {
     let mut buffer = Buffer::from_text(text);
@@ -174,10 +162,7 @@ fn down_on_the_last_row_with_no_newer_history_recalls_queued_messages() {
     let mut c = at("a\nb", 0);
     assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::None);
     assert_eq!(state(&c), ("a\nb", 2));
-    assert_eq!(down_queued(&mut c), Outcome::RecallQueued);
-    assert_eq!(state(&c), ("a\nb", 2));
-    // With nothing queued that Down does nothing.
-    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::None);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
     assert_eq!(state(&c), ("a\nb", 2));
 }
 
@@ -191,6 +176,7 @@ fn remember_keeps_a_line_for_up_and_leaves_the_draft() {
         "equal to the newest entry once cleaned"
     );
     assert!(!c.remember("  "), "blank");
+    assert!(!c.remember("old"), "an entry already, if not the newest");
     assert_eq!(c.text(), "draft");
     press(&mut c, key(KeyCode::Up));
     assert_eq!(c.text(), "cameback", "cleaned as a paste is");
@@ -215,7 +201,7 @@ fn up_walks_history_from_the_first_row_and_down_brings_the_draft_back() {
     assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::None);
     assert_eq!(state(&c), ("dra", 2), "the draft and its caret are back");
     assert!(!c.browsing_history());
-    assert_eq!(down_queued(&mut c), Outcome::RecallQueued);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
 }
 
 #[test]
@@ -246,7 +232,7 @@ fn up_and_down_move_through_wrapped_rows_before_history() {
     assert_eq!(c.handle(key(KeyCode::Down), &narrow), Outcome::None);
     assert_eq!(state(&c), ("abcdefgh", 6));
     assert_eq!(
-        c.handle(key(KeyCode::Down), &queued()),
+        c.handle(key(KeyCode::Down), &idle()),
         Outcome::RecallQueued,
         "without a width the line is one row"
     );
@@ -308,7 +294,7 @@ fn ctrl_c_while_browsing_history_clears_and_ends_the_walk() {
     press(&mut c, Key::ctrl('c'));
     assert_eq!(c.text(), "");
     assert!(!c.browsing_history());
-    assert_eq!(down_queued(&mut c), Outcome::RecallQueued);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
 }
 
 // Row 21: Ctrl+R.
@@ -874,7 +860,7 @@ fn finish_submit_ends_the_walk_that_recalled_the_submitted_entry() {
     assert!(!c.finish_submit("old", true), "equal to the newest entry");
     assert!(!c.browsing_history());
     assert_eq!(
-        down_queued(&mut c),
+        press(&mut c, key(KeyCode::Down)),
         Outcome::RecallQueued,
         "Down does not bring the old draft back"
     );
@@ -894,7 +880,7 @@ fn the_editor_result_ends_a_walk_and_becomes_the_draft() {
     assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::OpenEditor);
     c.set_text("long text written in vim");
     assert!(!c.browsing_history());
-    assert_eq!(down_queued(&mut c), Outcome::RecallQueued);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
     assert_eq!(c.text(), "long text written in vim");
     press(&mut c, key(KeyCode::Up));
     assert_eq!(c.text(), "old prompt");
@@ -934,7 +920,7 @@ fn load_swaps_the_draft_with_nothing_to_undo_and_ends_every_mode() {
     assert!(!c.browsing_history());
     press(&mut c, Key::ctrl('z'));
     assert_eq!(c.text(), "step value\n", "nothing to undo");
-    assert_eq!(down_queued(&mut c), Outcome::RecallQueued);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
 
     c.load("x @s");
     press(&mut c, key(KeyCode::Tab));
@@ -986,7 +972,7 @@ fn restore_mid_walk_joins_the_real_draft_and_ends_the_walk() {
     assert_eq!(c.restore(&["queued message".into()]), 1);
     assert!(!c.browsing_history());
     assert_eq!(c.text(), "draft\n---\nqueued message");
-    assert_eq!(down_queued(&mut c), Outcome::RecallQueued);
+    assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
     assert_eq!(c.text(), "draft\n---\nqueued message");
 }
 

@@ -14,7 +14,7 @@ use nym_core::state::Step;
 use nym_core::steering::MessageId;
 use nym_protocol::{StopOutcome, StopStatus, Withdrawal};
 
-use super::commands::{admin, answer, form_fixture, opened_thread, run};
+use super::commands::{admin, answer, exchanges, form_fixture, opened_thread, run};
 use super::*;
 
 /// What the turn on screen's request said when it took the thread.
@@ -104,6 +104,23 @@ fn withdrawals(effects: &[Effect]) -> Vec<(Ticket, &str, &str)> {
         .collect()
 }
 
+fn idle() -> StopOutcome {
+    StopOutcome {
+        status: StopStatus::Idle,
+        ..StopOutcome::default()
+    }
+}
+
+fn remembered(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Remember(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn stopping_with(restored: &[(&str, &str)]) -> StopOutcome {
     StopOutcome {
         status: StopStatus::Stopping,
@@ -129,7 +146,6 @@ fn a_message_typed_while_the_turn_holds_the_thread_goes_into_it_unechoed() {
     assert_ne!(id, first);
     assert_eq!(user_messages(&chat), ["first"], "not echoed");
     assert_eq!(queued(&chat), ["more"]);
-    assert!(chat.context().queued);
     assert!(chat.busy.is_some());
 }
 
@@ -288,6 +304,75 @@ fn a_stop_while_the_own_request_waits_behind_another_turn_takes_it_back() {
     assert!(notice_text(&chat, at(16)).starts_with("Taken back out of the queue; 1 message"));
 }
 
+// ----- D74: a stop that came before the turn took the thread ---------------
+
+#[test]
+fn a_stop_that_came_before_the_turn_took_the_thread_is_sent_again_when_it_does() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    let first = on_screen(&chat);
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
+    answer_stop(&mut chat, Ok(idle()), at(30));
+    // An event is not the turn taking the thread: nothing is sent.
+    assert_eq!(stops(&chat.stream(first, reply("early"), at(35))), 0);
+    assert_eq!(stops(&chat.stream(first, took_the_thread(), at(40))), 1);
+    // Once only, and not while that second request is in flight.
+    assert_eq!(stops(&chat.stream(first, reply(" more"), at(41))), 0);
+    assert_eq!(chat.key(Key::ctrl('c'), at(42)), vec![]);
+    // Nor once it has been answered.
+    answer_stop(&mut chat, Ok(stopping_with(&[])), at(45));
+    assert_eq!(stops(&chat.stream(first, reply(" still"), at(46))), 0);
+}
+
+#[test]
+fn the_events_before_a_queued_request_takes_the_thread_never_send_a_stop_that_came_too_early() {
+    // The backend says `queued`, then `prompt_queued`: another client's
+    // turn holds the thread, and a stop now would stop that turn.
+    let mut chat = ready();
+    submit(&mut chat, "mine", at(10));
+    let first = on_screen(&chat);
+    chat.stream(first, TurnUpdate::Sent, at(11));
+    let ticket = stop_of(&chat.key(Key::ctrl('c'), at(12)));
+    chat.stopped(ticket, Ok(idle()), at(13));
+    let waiting = wire(
+        json!({"type": "queued", "content": "Waiting for current turn to halt...",
+                              "holder": "other", "thread_id": THREAD}),
+    );
+    assert_eq!(stops(&chat.stream(first, waiting, at(14))), 0);
+    assert_eq!(stops(&chat.stream(first, receipt("own-1"), at(14))), 0);
+    // Pressed again now, the request is taken back instead (D107).
+    let effects = chat.key(Key::ctrl('c'), at(15));
+    assert_eq!(stops(&effects), 0, "{effects:?}");
+    assert_eq!(withdrawals(&effects).len(), 1, "{effects:?}");
+}
+
+#[test]
+fn a_late_stop_is_not_sent_again_while_another_stop_is_on_its_way() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    let first = on_screen(&chat);
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
+    answer_stop(&mut chat, Ok(idle()), at(30));
+    // Pressed again before the turn took the thread: a second request is out.
+    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(35))), 1);
+    // The turn takes the thread: the request already out covers it.
+    assert_eq!(stops(&chat.stream(first, took_the_thread(), at(40))), 0);
+}
+
+#[test]
+fn a_stop_answered_idle_after_the_turn_took_the_thread_is_not_repeated() {
+    let mut chat = holding();
+    let first = on_screen(&chat);
+    chat.key(Key::ctrl('c'), at(20));
+    answer_stop(&mut chat, Ok(idle()), at(30));
+    assert_eq!(
+        notice_text(&chat, at(31)),
+        "Nothing is running on this thread."
+    );
+    assert_eq!(stops(&chat.stream(first, reply(" more"), at(40))), 0);
+    assert_eq!(stops(&chat.stream(first, took_the_thread(), at(41))), 0);
+}
+
 // ----- S3, S4, S6: Down ---------------------------------------------------
 
 #[test]
@@ -317,9 +402,13 @@ fn down_withdraws_what_the_backend_holds_and_brings_it_back() {
 #[test]
 fn down_with_nothing_queued_asks_nothing() {
     let mut chat = holding();
-    assert!(!chat.context().queued);
+    for character in "draft".chars() {
+        chat.key(Key::char(character), at(19));
+    }
     assert_eq!(chat.key(Key::plain(KeyCode::Down), at(20)), vec![]);
     assert_eq!(notice_text(&chat, at(21)), "");
+    assert_eq!(chat.composer.text(), "draft");
+    assert!(chat.busy.is_some(), "the turn goes on");
 }
 
 #[test]
@@ -392,6 +481,102 @@ fn a_switch_lets_messages_sent_into_the_turn_go_once_they_reached_the_server() {
             .any(|text| text.contains(THREAD) && text.contains("not sent")),
         "{:?}",
         notices(&chat)
+    );
+}
+
+#[test]
+fn a_message_refused_before_a_switch_lands_comes_back_once() {
+    let mut chat = admin();
+    submit(&mut chat, "long work", at(1));
+    let first = on_screen(&chat);
+    chat.stream(first, TurnUpdate::Sent, at(2));
+    chat.stream(first, took_the_thread(), at(2));
+    let refused = steer(&mut chat, "refused one", at(3));
+    run(&mut chat, "/thread switch thread-2", at(5));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(6),
+    );
+    // Its driver reports the request's error and then its end, one after
+    // the other; the switch's load is read between the two.
+    chat.stream(
+        refused,
+        wire(json!({"type": "error", "code": "api_transport_error",
+                    "content": "409 Conflict", "thread_id": THREAD})),
+        at(6),
+    );
+    assert_eq!(chat.composer.text(), "refused one");
+    chat.thread_opened(Ok(opened_thread("thread-2", "")), at(7));
+    chat.stream(refused, ended(Delivery::NotSent), at(8));
+    assert_eq!(chat.composer.text(), "refused one", "back once");
+}
+
+/// The server's answer to `/thread switch` naming the thread already open.
+fn switched_to_the_open_thread() -> serde_json::Value {
+    json!({"command": "thread switch", "level": "success", "markdown": "Switched to same",
+           "success": true,
+           "data": {"state": {"switch_thread": {"thread_id": THREAD, "thread_label": "same"}}}})
+}
+
+fn links(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Link(_)))
+        .count()
+}
+
+#[test]
+fn a_switch_to_the_thread_already_open_changes_nothing_while_a_turn_runs() {
+    let mut chat = admin();
+    submit(&mut chat, "long work", at(1));
+    let first = on_screen(&chat);
+    chat.stream(first, TurnUpdate::Sent, at(2));
+    chat.stream(first, took_the_thread(), at(2));
+    run(&mut chat, "/thread switch thread-1", at(3));
+    let effects = answer(&mut chat, &switched_to_the_open_thread(), at(4));
+    assert_eq!(acts(effects), vec![], "nothing loaded, nothing let go");
+    assert_eq!(on_screen(&chat), first, "the turn stays on screen");
+    let shown = exchanges(&chat);
+    assert_eq!(
+        shown.last().map(|exchange| exchange.notes.clone()),
+        Some(vec!["Thread thread-1 is already open.".to_owned()])
+    );
+    // A connection change waits for the turn, as ever.
+    assert_eq!(
+        links(&run(&mut chat, "/login http://127.0.0.1:8010", at(5))),
+        0
+    );
+    assert_eq!(
+        notice_text(&chat, at(5)),
+        "/login has to wait: a reply is streaming."
+    );
+    // A message typed now goes into the turn and settles as usual.
+    chat.composer.load("");
+    let after = steer(&mut chat, "after", at(6));
+    chat.stream(after, TurnUpdate::Sent, at(7));
+    chat.stream(after, receipt("p9"), at(7));
+    chat.stream(first, injected("p9", "after"), at(8));
+    assert_eq!(queued(&chat), Vec::<String>::new());
+    assert_eq!(user_messages(&chat), ["long work", "after"]);
+    chat.stream(after, ended(Delivery::Answered), at(9));
+    chat.stream(first, done(), at(10));
+    chat.stream(first, ended(Delivery::Answered), at(10));
+    assert!(chat.busy.is_none() && !chat.steering.busy());
+    // At rest the same answer opens the thread again, as any switch does.
+    run(&mut chat, "/thread switch thread-1", at(11));
+    let effects = answer(&mut chat, &switched_to_the_open_thread(), at(12));
+    assert_eq!(
+        effects,
+        [Effect::OpenThread {
+            thread_id: THREAD.to_owned()
+        }]
+    );
+    chat.thread_opened(Ok(opened_thread(THREAD, "")), at(13));
+    // And a connection change goes now.
+    assert_eq!(
+        links(&run(&mut chat, "/login http://127.0.0.1:8010", at(14))),
+        1
     );
 }
 
@@ -531,6 +716,233 @@ fn the_leaving_lines_say_what_is_still_queued_and_what_was_saved() {
     );
 }
 
+/// This client's request is only queued behind another client's turn
+/// (D107); the turn on screen is its.
+fn queued_behind_another_turn() -> (Chat, MessageId) {
+    let mut chat = ready();
+    submit(&mut chat, "mine", at(10));
+    let first = on_screen(&chat);
+    chat.stream(first, TurnUpdate::Sent, at(11));
+    chat.stream(first, receipt("own-1"), at(12));
+    (chat, first)
+}
+
+/// The one withdrawal among `effects`.
+fn withdrawal_of(effects: &[Effect]) -> Ticket {
+    let asked = withdrawals(effects);
+    assert_eq!(asked.len(), 1, "{effects:?}");
+    asked[0].0
+}
+
+#[test]
+fn stop_and_leave_through_a_withdrawal_leaves_once_it_is_answered() {
+    // Taken back: in the composer and the history; the turn ahead goes on.
+    let (mut chat, _) = queued_behind_another_turn();
+    let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
+    let effects = chat.withdrawn(ticket, Ok(Withdrawal::Withdrawn), at(14));
+    assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+    assert_eq!(
+        chat.farewell(),
+        [
+            "The message was taken back out of the queue; the turn ahead of it keeps running.",
+            "1 message came back from the queue. Up recalls it in the next session.",
+        ]
+    );
+    // Not reached: said, and the session leaves.
+    let (mut chat, _) = queued_behind_another_turn();
+    let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
+    let effects = chat.withdrawn(ticket, Err("refused".to_owned()), at(14));
+    assert_eq!(effects, vec![Effect::Quit]);
+    assert_eq!(
+        chat.farewell(),
+        ["Could not take the message back; it is still queued on the server."]
+    );
+}
+
+#[test]
+fn stop_and_leave_sends_the_stop_a_request_that_left_the_queue_still_needs() {
+    // The withdrawal finds the request gone from the queue before it took
+    // the thread: the stop goes when it does, and the session leaves once
+    // that stop is answered. Asked, or kept as the answer.
+    for saved in [false, true] {
+        let (mut chat, first) = queued_behind_another_turn();
+        let effects = if saved {
+            chat.leave_default = Some(LeaveChoice::Stop);
+            chat.key(Key::ctrl('d'), at(13))
+        } else {
+            choose(&mut chat, 1, at(13))
+        };
+        let ticket = withdrawal_of(&effects);
+        let effects = chat.withdrawn(ticket, Ok(Withdrawal::NotQueued), at(14));
+        assert!(!effects.contains(&Effect::Quit), "{saved}: {effects:?}");
+        let effects = chat.stream(first, took_the_thread(), at(15));
+        let ticket = stop_of(&effects);
+        assert!(!effects.contains(&Effect::Quit), "{saved}: {effects:?}");
+        let effects = chat.stopped(ticket, Ok(stopping_with(&[])), at(16));
+        assert_eq!(effects.last(), Some(&Effect::Quit), "{saved}: {effects:?}");
+        assert_eq!(chat.farewell(), ["The turn was stopped."], "{saved}");
+    }
+}
+
+#[test]
+fn stop_and_leave_goes_when_the_stop_it_waits_for_can_no_longer_be_sent() {
+    let left_the_queue = "The message had left the queue before it could be taken back; its reply will be in the \
+         thread.";
+    // The turn ahead picked the request up: no stop goes into that turn.
+    let (mut chat, first) = queued_behind_another_turn();
+    let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
+    chat.withdrawn(ticket, Ok(Withdrawal::NotQueued), at(14));
+    let effects = chat.stream(first, injected("own-1", "mine"), at(15));
+    assert_eq!(stops(&effects), 0, "{effects:?}");
+    assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+    assert_eq!(chat.farewell(), [left_the_queue]);
+    // The request's stream ended first.
+    let (mut chat, first) = queued_behind_another_turn();
+    let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
+    chat.withdrawn(ticket, Ok(Withdrawal::NotQueued), at(14));
+    let effects = chat.stream(first, ended(Delivery::Answered), at(15));
+    assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+    assert_eq!(chat.farewell(), [left_the_queue]);
+    // Asked to leave again meanwhile.
+    let (mut chat, _) = queued_behind_another_turn();
+    let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
+    chat.withdrawn(ticket, Ok(Withdrawal::NotQueued), at(14));
+    assert_eq!(chat.key(Key::ctrl('d'), at(15)), vec![Effect::Quit]);
+    assert_eq!(chat.farewell(), [left_the_queue]);
+}
+
+#[test]
+fn stop_and_leave_after_a_stop_that_came_too_early_waits_for_the_turn_to_take_the_thread() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(10));
+    let first = on_screen(&chat);
+    let ticket = stop_of(&choose(&mut chat, 1, at(11)));
+    let effects = chat.stopped(ticket, Ok(idle()), at(12));
+    assert!(!effects.contains(&Effect::Quit), "{effects:?}");
+    let ticket = stop_of(&chat.stream(first, took_the_thread(), at(13)));
+    let effects = chat.stopped(ticket, Ok(stopping_with(&[])), at(14));
+    assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+    assert_eq!(chat.farewell(), ["The turn was stopped."]);
+}
+
+#[test]
+fn a_switch_that_lands_while_leaving_still_waits_for_the_stop_and_holds_what_is_typed() {
+    let mut chat = admin();
+    submit(&mut chat, "long work", at(1));
+    let first = on_screen(&chat);
+    chat.stream(first, TurnUpdate::Sent, at(2));
+    chat.stream(first, took_the_thread(), at(2));
+    let mine = steer(&mut chat, "mine", at(3));
+    chat.stream(mine, receipt("p1"), at(3));
+    // A switch is out beside the turn when the user leaves with a stop.
+    run(&mut chat, "/thread switch thread-2", at(4));
+    let ticket = stop_of(&choose(&mut chat, 1, at(5)));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(6),
+    );
+    let effects = chat.thread_opened(Ok(opened_thread("thread-2", "")), at(7));
+    assert!(
+        !effects.contains(&Effect::Quit),
+        "the stop is out: {effects:?}"
+    );
+    // Typed meanwhile: it waits, the session is leaving.
+    assert!(sends(&submit(&mut chat, "typed meanwhile", at(8))).is_empty());
+    // The answer for the thread left: what it took out of the queue is
+    // kept, and the way out says what the stop did.
+    let effects = chat.stopped(
+        ticket,
+        Ok(stopping_with(&[("p1", "mine"), ("other-1", "theirs")])),
+        at(9),
+    );
+    assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+    assert_eq!(remembered(&effects), ["theirs"], "mine is in the history");
+    assert_eq!(chat.farewell()[0], "The turn was stopped.");
+}
+
+#[test]
+fn what_came_back_while_the_question_was_open_is_kept_whichever_way_the_session_leaves() {
+    for leave_again in [false, true] {
+        let mut chat = holding();
+        let mine = steer(&mut chat, "mine", at(20));
+        chat.stream(mine, TurnUpdate::Sent, at(21));
+        chat.stream(mine, receipt("p1"), at(21));
+        let ticket = stop_of(&chat.key(Key::ctrl('c'), at(22)));
+        assert_eq!(chat.key(Key::ctrl('d'), at(23)), vec![]);
+        // The stop answers while the question is open.
+        chat.stopped(
+            ticket,
+            Ok(stopping_with(&[("other-1", "theirs"), ("p1", "mine")])),
+            at(24),
+        );
+        // "Leave it running", or Ctrl+D again.
+        let effects = if leave_again {
+            chat.key(Key::ctrl('d'), at(25))
+        } else {
+            chat.key(Key::plain(KeyCode::Enter), at(25))
+        };
+        assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+        assert_eq!(remembered(&effects), ["theirs"], "mine is in the history");
+        assert_eq!(
+            chat.farewell(),
+            [
+                "The turn was stopped.",
+                "2 messages came back from the queue. Up recalls them in the next session.",
+            ],
+            "{leave_again}"
+        );
+    }
+}
+
+#[test]
+fn what_waits_stays_while_the_question_about_leaving_is_open() {
+    let mut chat = ready();
+    submit(&mut chat, "first", at(10));
+    // The turn has not shown it holds the thread: this one waits here.
+    submit(&mut chat, "behind it", at(11));
+    assert_eq!(chat.key(Key::ctrl('d'), at(12)), vec![]);
+    // The turn ends while the question is open: nothing starts.
+    let effects = complete_turn(&mut chat, at(13));
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    assert_eq!(queued(&chat), ["behind it"]);
+    // Staying lets it go.
+    let effects = super::commands::escape(&mut chat, at(14));
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1, "{effects:?}");
+    assert_eq!(sent[0].message, "behind it");
+}
+
+// ----- Ctrl+C and Escape while what a turn left is settled ------------------
+
+/// The turn ended with a message sent into it still unanswered: the machine
+/// settles what it left, and nothing is on screen.
+fn settling() -> Chat {
+    let mut chat = holding();
+    steer(&mut chat, "unanswered", at(20));
+    complete_turn(&mut chat, at(21));
+    assert!(chat.busy.is_none() && chat.steering.busy(), "settling");
+    chat
+}
+
+#[test]
+fn ctrl_c_while_a_turn_is_settled_clears_a_draft_and_otherwise_asks_the_stop() {
+    let mut chat = settling();
+    for character in "draft".chars() {
+        chat.key(Key::char(character), at(22));
+    }
+    assert_eq!(chat.key(Key::ctrl('c'), at(23)), vec![]);
+    assert_eq!(chat.composer.text(), "", "cleared, as at rest");
+    assert_eq!(stop_threads(&chat.key(Key::ctrl('c'), at(24))), [THREAD]);
+}
+
+#[test]
+fn escape_while_a_turn_is_settled_asks_the_stop() {
+    let mut chat = settling();
+    assert_eq!(chat.key(Key::plain(KeyCode::Escape), at(30)), vec![]);
+    assert_eq!(stop_threads(&chat.tick(at(200))), [THREAD]);
+}
+
 #[test]
 fn what_waited_for_the_thread_left_comes_back_and_never_starts_on_the_way() {
     // The turn ends while the switch loads: what waited behind it is held,
@@ -549,4 +961,25 @@ fn what_waited_for_the_thread_left_comes_back_and_never_starts_on_the_way() {
     assert!(sends(&effects).is_empty(), "{effects:?}");
     assert_eq!(chat.composer.text(), "for the old thread");
     assert!(chat.busy.is_none());
+}
+
+#[test]
+fn a_switch_that_cannot_load_lets_what_waited_go_once_the_turn_ended_meanwhile() {
+    let mut chat = admin();
+    submit(&mut chat, "long work", at(1));
+    submit(&mut chat, "for this thread", at(2));
+    run(&mut chat, "/thread switch thread-2", at(3));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(4),
+    );
+    assert!(sends(&complete_turn(&mut chat, at(5))).is_empty(), "held");
+    let effects = chat.thread_opened(Err("Cannot open thread 'thread-2': gone".to_owned()), at(6));
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1, "{effects:?}");
+    assert_eq!(
+        (sent[0].message.as_str(), sent[0].thread_id.as_str()),
+        ("for this thread", THREAD)
+    );
 }

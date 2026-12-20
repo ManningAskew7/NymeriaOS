@@ -450,46 +450,6 @@ fn a_turn_that_completes_while_the_stop_is_in_flight_sends_nothing_after_it() {
 }
 
 #[test]
-fn a_stop_that_came_before_the_turn_began_is_sent_again_when_it_begins() {
-    let mut chat = ready();
-    submit(&mut chat, "one", at(10));
-    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
-    let idle = StopOutcome {
-        status: StopStatus::Idle,
-        ..StopOutcome::default()
-    };
-    answer_stop(&mut chat, Ok(idle), at(30));
-    // The request became a turn after all.
-    assert_eq!(stops(&chat.turn(reply("started"), at(40))), 1);
-    // Once only, and not while that second request is in flight.
-    assert_eq!(stops(&chat.turn(reply(" more"), at(41))), 0);
-    assert_eq!(chat.key(Key::ctrl('c'), at(42)), vec![]);
-    // Nor once it has been answered.
-    let stopping = StopOutcome {
-        status: StopStatus::Stopping,
-        ..StopOutcome::default()
-    };
-    answer_stop(&mut chat, Ok(stopping), at(45));
-    assert_eq!(stops(&chat.turn(reply(" still"), at(46))), 0);
-}
-
-#[test]
-fn a_late_stop_is_not_sent_again_while_another_stop_is_on_its_way() {
-    let mut chat = ready();
-    submit(&mut chat, "one", at(10));
-    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(20))), 1);
-    let idle = StopOutcome {
-        status: StopStatus::Idle,
-        ..StopOutcome::default()
-    };
-    answer_stop(&mut chat, Ok(idle), at(30));
-    // Pressed again before the turn showed itself: a second request is out.
-    assert_eq!(stops(&chat.key(Key::ctrl('c'), at(35))), 1);
-    // The turn shows itself: the request already out covers it.
-    assert_eq!(stops(&chat.turn(reply("started"), at(40))), 0);
-}
-
-#[test]
 fn a_message_submitted_while_a_stop_is_still_being_asked_waits_for_its_answer() {
     let mut chat = ready();
     submit(&mut chat, "one", at(10));
@@ -507,20 +467,6 @@ fn a_message_submitted_while_a_stop_is_still_being_asked_waits_for_its_answer() 
     assert_eq!(answer_stop(&mut chat, Ok(idle), at(50)), vec![]);
     assert_eq!(chat.composer.text(), "two");
     assert!(chat.steering.count() == 0);
-}
-
-#[test]
-fn a_stop_answered_idle_after_the_turn_showed_itself_is_not_repeated() {
-    let mut chat = ready();
-    submit(&mut chat, "one", at(10));
-    chat.turn(reply("started"), at(15));
-    chat.key(Key::ctrl('c'), at(20));
-    let idle = StopOutcome {
-        status: StopStatus::Idle,
-        ..StopOutcome::default()
-    };
-    answer_stop(&mut chat, Ok(idle), at(30));
-    assert_eq!(stops(&chat.turn(reply(" more"), at(40))), 0);
 }
 
 #[test]
@@ -929,12 +875,10 @@ fn a_message_queued_during_a_turn_is_listed_until_it_goes() {
     submit(&mut chat, "two", at(20));
     submit(&mut chat, "three", at(30));
     assert_eq!(queued(&chat), ["two", "three"]);
-    assert!(chat.context().queued);
     complete_turn(&mut chat, at(40));
     assert_eq!(queued(&chat), ["three"]);
     complete_turn(&mut chat, at(50));
     assert_eq!(queued(&chat), Vec::<String>::new());
-    assert!(!chat.context().queued, "Down recalls nothing now");
 }
 
 #[test]

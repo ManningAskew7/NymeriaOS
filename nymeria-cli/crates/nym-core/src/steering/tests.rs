@@ -777,6 +777,124 @@ fn a_queued_request_that_left_the_queue_and_took_the_thread_is_stopped() {
     stop_ticket(&effects);
 }
 
+// D74: a stop that came before the turn took the thread.
+
+fn stops(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Stop { .. }))
+        .count()
+}
+
+const IDLE: Option<StopAnswer> = Some(StopAnswer {
+    idle: true,
+    restored: Vec::new(),
+});
+
+#[test]
+fn a_stop_that_found_nothing_before_the_turn_took_the_thread_is_sent_again_when_it_does() {
+    for (answer, said) in [
+        (IDLE, (Level::Info, "Stop requested.")),
+        (
+            None,
+            (
+                Level::Warning,
+                "Could not reach the backend to stop the turn.",
+            ),
+        ),
+    ] {
+        let mut machine = Steering::new(THREAD);
+        machine.submit(Message::new("first"));
+        let ticket = stop_ticket(&machine.stop_asked());
+        let effects = machine.stop_answered(ticket, answer);
+        assert_eq!(stops(&effects), 0, "{effects:?}");
+        assert_eq!(notices(&effects), [(said.0, said.1.to_owned())]);
+        // The legacy `queued` and the receipt that follows it say another
+        // turn holds the thread: stopping now would stop that turn.
+        let queued = ev(r#"{"type": "queued", "content": "Waiting for current turn to halt..."}"#);
+        assert_eq!(stops(&machine.turn_event(&queued.event)), 0);
+        assert_eq!(stops(&machine.turn_event(&receipt("p7").event)), 0);
+        let output = ev(r#"{"type": "response", "content": "Early."}"#);
+        assert_eq!(stops(&machine.turn_event(&output.event)), 0);
+        stop_ticket(&machine.turn_event(&ev(TOOK).event));
+        assert_eq!(stops(&machine.turn_event(&ev(TOOK).event)), 0, "once");
+    }
+}
+
+#[test]
+fn a_stop_that_found_nothing_is_sent_again_at_once_when_the_turn_took_the_thread_meanwhile() {
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("first"));
+    let ticket = stop_ticket(&machine.stop_asked());
+    // The answer crossed the turn's start on the wire.
+    machine.turn_event(&ev(TOOK).event);
+    stop_ticket(&machine.stop_answered(ticket, IDLE));
+}
+
+#[test]
+fn a_stop_that_found_nothing_after_the_turn_took_the_thread_is_final() {
+    let mut machine = running();
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, IDLE);
+    assert_eq!(stops(&effects), 0);
+    assert_eq!(
+        notices(&effects),
+        [(Level::Info, "Nothing is running on this thread.".to_owned())]
+    );
+    assert_eq!(stops(&machine.turn_event(&ev(TOOK).event)), 0);
+}
+
+/// What the session asks to know whether leaving with a stop still waits
+/// for one the machine means to send (D16, D74, D107).
+#[test]
+fn a_wanted_stop_is_known_until_it_is_sent_or_can_no_longer_be() {
+    // The withdrawal found the request gone from the queue: wanted, then
+    // sent when the request takes the thread.
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert!(machine.stop_wanted());
+    assert_eq!(machine.stop_out(), None);
+    stop_ticket(&machine.turn_event(&ev(TOOK).event));
+    assert!(!machine.stop_wanted(), "sent");
+    // The turn ahead picked the request up: its own stop is dropped.
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    machine.turn_event(&injected(&["p7"]).event);
+    assert!(!machine.stop_wanted(), "picked up");
+    assert_eq!(stops(&machine.turn_event(&ev(TOOK).event)), 0);
+    // The turn ended before it took the thread.
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("first"));
+    let ticket = stop_ticket(&machine.stop_asked());
+    machine.stop_answered(ticket, IDLE);
+    assert!(machine.stop_wanted());
+    machine.turn_ended(Outcome::Error);
+    assert!(!machine.stop_wanted(), "ended");
+    // A request sent on to another thread takes no thread here: a stop is
+    // never wanted for it.
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("@helper summarize"));
+    let sent_on =
+        ev(r#"{"type": "dispatched", "target_thread_id": "thread-2", "title": "helper"}"#);
+    machine.turn_event(&sent_on.event);
+    machine.turn_event(&receipt("p7").event);
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert!(!machine.stop_wanted(), "sent on, then taken back too late");
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("@helper summarize"));
+    machine.turn_event(&sent_on.event);
+    let ticket = stop_ticket(&machine.stop_asked());
+    let effects = machine.stop_answered(ticket, IDLE);
+    assert!(!machine.stop_wanted(), "sent on, then stopped");
+    assert_eq!(
+        notices(&effects),
+        [(Level::Info, "Nothing is running on this thread.".to_owned())]
+    );
+}
+
 #[test]
 fn a_stop_after_the_turn_ahead_picked_the_request_up_stops_the_thread() {
     let mut machine = queued_behind_another_turn();
@@ -812,6 +930,26 @@ fn a_thread_switch_returns_what_waited_and_lets_sent_messages_go() {
     assert_eq!(machine.queued_event(second, &injected(&["p1"])), []);
     let (_, effects) = machine.submit(Message::new("fresh"));
     assert_eq!(sent_or_started(&effects), ["fresh"]);
+}
+
+#[test]
+fn a_message_back_in_the_composer_is_not_let_go_by_a_switch() {
+    // Its fate is settled: letting its stream go would have the session
+    // hand it back a second time when that stream ends unsent.
+    let mut machine = running();
+    let second = steer(&mut machine, "second");
+    let refused = ev(r#"{"type": "error", "code": "rejected", "content": "Refused."}"#);
+    assert_eq!(
+        handed_back(&machine.queued_event(second, &refused)),
+        ["second"]
+    );
+    let effects = machine.thread_switched("thread-2");
+    assert!(
+        !effects.contains(&Effect::LetGo { id: second }),
+        "{effects:?}"
+    );
+    assert_eq!(handed_back(&effects), Vec::<String>::new());
+    assert_eq!(machine.queued_end(second), []);
 }
 
 #[test]

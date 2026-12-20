@@ -640,12 +640,24 @@ impl Chat {
     /// A result asked to open another thread: it is read. Nothing else is
     /// sent until it is open (or failed to open), and nothing is typed for
     /// it meanwhile; what waited for this one comes back once it is open.
+    /// The thread already open is not opened again while a turn runs or
+    /// what one left is settled: that would let the turn go.
     pub(super) fn switch_to(
         &mut self,
         thread_id: String,
         label: Option<String>,
-        exchange: CommandExchange,
+        mut exchange: CommandExchange,
     ) -> Vec<Effect> {
+        let open = self.thread.as_ref().map(|thread| thread.id.as_str());
+        if open.or(self.new_thread.as_deref()) == Some(thread_id.as_str())
+            && (self.busy.is_some() || self.steering.busy())
+        {
+            exchange
+                .notes
+                .push(format!("Thread {thread_id} is already open."));
+            self.session.command(exchange);
+            return Vec::new();
+        }
         self.switching = Some(Switching {
             thread_id: thread_id.clone(),
             label,
@@ -681,7 +693,6 @@ impl Chat {
                 self.title = None;
                 self.reasoning_hint = None;
                 self.claiming = None;
-                self.late_stop = false;
                 if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
                     self.notice = None;
                 }
@@ -715,6 +726,7 @@ impl Chat {
             }
         }
         effects.extend(self.next_command());
+        effects.extend(self.leave_once_answered());
         effects
     }
 

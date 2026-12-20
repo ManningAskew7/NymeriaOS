@@ -245,6 +245,8 @@ pub struct Reply {
     /// Given to live streams just before this reply is written, as when the
     /// server's answer to one request ends another request's stream.
     effects: Vec<(LiveStream, Vec<LiveItem>)>,
+    /// Nothing is written until the test opens it ([`Reply::after`]).
+    gate: Option<Gate>,
 }
 
 #[derive(Clone, Debug)]
@@ -275,6 +277,7 @@ impl Reply {
             delay: Duration::ZERO,
             chunks: None,
             effects: Vec::new(),
+            gate: None,
         }
     }
 
@@ -289,6 +292,7 @@ impl Reply {
             delay: Duration::ZERO,
             chunks: None,
             effects: Vec::new(),
+            gate: None,
         }
     }
 
@@ -347,6 +351,7 @@ impl Reply {
             delay: Duration::ZERO,
             chunks: None,
             effects: Vec::new(),
+            gate: None,
         }
     }
 
@@ -365,6 +370,14 @@ impl Reply {
     #[must_use]
     pub fn delay(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    /// Writes nothing until `gate` is open, so the test decides when the
+    /// answer arrives instead of guessing a delay.
+    #[must_use]
+    pub fn after(mut self, gate: &Gate) -> Self {
+        self.gate = Some(gate.clone());
         self
     }
 
@@ -643,6 +656,28 @@ impl LiveStream {
     }
 }
 
+/// A latch the test opens: replies given [`Reply::after`] it wait for it.
+#[derive(Clone, Debug, Default)]
+pub struct Gate {
+    open: Arc<AtomicBool>,
+}
+
+impl Gate {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lets every reply waiting on it go, and any later one at once.
+    pub fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+}
+
 impl MockBackend {
     /// Starts on a free loopback port.
     ///
@@ -809,6 +844,12 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
             shared,
         ) {
             return;
+        }
+        while reply.gate.as_ref().is_some_and(|gate| !gate.is_open()) {
+            let until = Some(Instant::now() + POLL);
+            if !wait(&mut stream, until, None, &mut last_write, shared) {
+                return;
+            }
         }
         for (live, items) in &reply.effects {
             lock(&live.queue).extend(items.iter().cloned());
