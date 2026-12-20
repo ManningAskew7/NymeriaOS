@@ -478,17 +478,25 @@ fn ctrl_c_at_rest_clears_the_draft_and_a_paste_is_one_draft_that_enter_sends() {
 }
 
 #[test]
-fn a_command_of_this_client_not_built_yet_is_not_sent_and_stays_in_the_composer() {
+fn a_retry_the_server_refuses_to_rewind_says_why_and_sends_nothing() {
+    // R3: the server's sentence, and nothing changed or sent.
     let backend = MockBackend::start();
     let _feed = serve(&backend);
+    backend.respond(
+        "POST",
+        "/threads/thread-1/rewind",
+        Reply::rewind_busy("telegram", 12),
+    );
     let mut session = open("command", &backend);
     session.send(b"/retry a better prompt\r");
-    session.wait_for_text("arrives in a later build", WAIT);
-    assert_eq!(composer_text(&session), "› /retry a better prompt");
-    assert!(
-        support::writes(&backend).is_empty(),
-        "{:?}",
+    session.wait_for_text("Thread is busy (held by 'telegram' for 12s).", WAIT);
+    assert_eq!(composer_text(&session), "›");
+    assert_eq!(
         support::writes(&backend)
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/threads/thread-1/rewind"]
     );
     // Its own commands work: this one toggles and says so.
     session.send(b"\x15/verbose on\r");

@@ -371,14 +371,17 @@ impl Composer {
         self.last = Last::Other;
     }
 
-    /// Delivers `@path` candidates for an [`Outcome::Complete`]. `prefix` is
-    /// the request's; if the token under the caret has changed since (the
-    /// file system walk is slow and typing continued), nothing happens.
+    /// Delivers `@path` candidates for an [`Outcome::Complete`]: paths as
+    /// listed, a directory ending in its separator. `prefix` is the
+    /// request's; if the token under the caret has changed since (the file
+    /// system walk is slow and typing continued), nothing happens.
     ///
-    /// Candidates are cleaned, and any holding whitespace is dropped: the
-    /// `@path` token ends at whitespace, so such a path would not survive
-    /// the trip to the submit-time parser. One candidate is accepted at
-    /// once; several open the menu. Returns whether anything changed.
+    /// Candidates are cleaned and written as the token's text: quoted when
+    /// they hold white space or the token was typed quoted, a directory's
+    /// quote left open. One that cannot be written so (a line break, a
+    /// quote in a quoted path) is dropped, since it would not survive the
+    /// trip to the submit-time parser. One candidate is accepted at once;
+    /// several open the menu. Returns whether anything changed.
     pub fn show_completions(&mut self, prefix: &str, candidates: Vec<String>) -> bool {
         let Some(target) = completion::target(self.buffer.text(), self.buffer.caret()) else {
             return false;
@@ -388,8 +391,7 @@ impl Composer {
         }
         let mut candidates: Vec<String> = candidates
             .iter()
-            .map(|candidate| clean(candidate))
-            .filter(|candidate| !candidate.is_empty() && !candidate.contains(char::is_whitespace))
+            .filter_map(|candidate| completion::written(&clean(candidate), target.quoted))
             .collect();
         match candidates.len() {
             0 => false,

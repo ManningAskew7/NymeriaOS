@@ -18,6 +18,7 @@ use nym_core::command::{
 use nym_core::form::Form;
 use nym_core::hints::{self, Hint};
 use nym_core::state::{CommandExchange, CommandLevel};
+use nym_core::steering::Message;
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
@@ -121,39 +122,33 @@ pub(in crate::chat) struct CatalogState {
 
 type Handler = fn(&mut Chat, &str, &str, Duration) -> Vec<Effect>;
 
-/// The handler of each command this client owns, or `None` for one this
-/// build does not run yet. Giving a command a handler here is all it takes
-/// to build it: routing, the panel's mark and `/help` follow.
-fn handler(command: Owned) -> Option<Handler> {
+/// The handler of each command this client owns.
+fn handler(command: Owned) -> Handler {
     match command {
-        Owned::Help => Some(Chat::help),
-        Owned::Cls => Some(Chat::cls),
-        Owned::Exit => Some(Chat::exit_command),
-        Owned::Redraw => Some(Chat::redraw),
-        Owned::Verbose => Some(Chat::verbose),
-        Owned::Details => Some(Chat::details),
-        Owned::Transcript => Some(Chat::transcript),
-        Owned::Theme => Some(Chat::theme_command),
-        Owned::Toolicon => Some(Chat::toolicon),
-        Owned::Statusbar => Some(Chat::statusbar),
-        Owned::Copy => Some(Chat::copy),
-        Owned::Login => Some(Chat::login),
-        Owned::Logout => Some(Chat::logout),
-        Owned::Reconnect => Some(Chat::reconnect),
-        Owned::AccountSwitch => Some(Chat::account_switch),
-        Owned::Export => Some(Chat::export),
-        Owned::Import => Some(Chat::import),
-        Owned::ArtifactsOpen => Some(Chat::artifacts_open),
-        Owned::ArtifactsDownload => Some(Chat::artifacts_download),
-        Owned::DoctorTerminal => Some(Chat::doctor_terminal),
-        Owned::DoctorApi => Some(Chat::doctor_api),
-        Owned::Retry | Owned::Undo => None,
+        Owned::Help => Chat::help,
+        Owned::Cls => Chat::cls,
+        Owned::Exit => Chat::exit_command,
+        Owned::Redraw => Chat::redraw,
+        Owned::Verbose => Chat::verbose,
+        Owned::Details => Chat::details,
+        Owned::Transcript => Chat::transcript,
+        Owned::Theme => Chat::theme_command,
+        Owned::Toolicon => Chat::toolicon,
+        Owned::Statusbar => Chat::statusbar,
+        Owned::Copy => Chat::copy,
+        Owned::Login => Chat::login,
+        Owned::Logout => Chat::logout,
+        Owned::Reconnect => Chat::reconnect,
+        Owned::AccountSwitch => Chat::account_switch,
+        Owned::Export => Chat::export,
+        Owned::Import => Chat::import,
+        Owned::ArtifactsOpen => Chat::artifacts_open,
+        Owned::ArtifactsDownload => Chat::artifacts_download,
+        Owned::DoctorTerminal => Chat::doctor_terminal,
+        Owned::DoctorApi => Chat::doctor_api,
+        Owned::Retry => Chat::retry,
+        Owned::Undo => Chat::undo,
     }
-}
-
-/// Whether this build runs the command.
-pub(super) fn built(command: Owned) -> bool {
-    handler(command).is_some()
 }
 
 impl Chat {
@@ -181,10 +176,7 @@ impl Chat {
                 effects.extend(self.request_stop(now));
                 effects
             }
-            Route::Owned { command, args } => match handler(command) {
-                Some(run) => run(self, args, text, now),
-                None => self.later(command, now),
-            },
+            Route::Owned { command, args } => handler(command)(self, args, text, now),
             Route::Forward => self.forward(text, line, Origin::Typed, now),
         }
     }
@@ -282,23 +274,12 @@ impl Chat {
         })
     }
 
-    /// A command of this client's that this build does not run. Kept in
-    /// the composer: nothing was done with it.
-    fn later(&mut self, command: Owned, now: Duration) -> Vec<Effect> {
-        let name = command.spec().name;
-        self.warn(
-            &format!("/{name} arrives in a later build of this client."),
-            now,
-        );
-        Vec::new()
-    }
-
     /// `/help`: this client's card for one of its own commands; else the
     /// server's cards, with this client's commands added to the listings.
     fn help(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
         let line = text.trim();
         if let Some(command) = self.owned_named(args) {
-            let card = help::card(command, built(command));
+            let card = help::card(command);
             return self.answer(text, card, CommandLevel::Info);
         }
         if matches!(self.phase, Phase::Stuck | Phase::SignedOut) {
@@ -428,13 +409,16 @@ impl Chat {
     }
 
     /// Sends the oldest waiting command when nothing stands in the way:
-    /// connected, no command out, no thread switch loading.
+    /// connected, no command out, no thread switch loading, no `/retry` or
+    /// `/undo` under way (a command could change the thread beneath it).
     pub(super) fn next_command(&mut self) -> Vec<Effect> {
         if self.phase != Phase::Ready
             || self.command_out.is_some()
             || self.switching.is_some()
             || self.linking.is_some()
             || self.asking()
+            || matches!(self.checking, Some(super::Checking::Retry { .. }))
+            || self.rewinding.is_some()
         {
             return Vec::new();
         }
@@ -494,7 +478,7 @@ impl Chat {
             // secret: a message is kept in the thread's history.
             Ok(outcome) if outcome.runs_as_chat() && !pending.line.secret => {
                 self.close_form_of(pending.origin);
-                self.submit_message(&pending.line.text, now)
+                self.submit_message(Message::new(&pending.line.text), Vec::new(), now)
             }
             Ok(outcome) => self.result(pending, &outcome),
         };
@@ -519,7 +503,7 @@ impl Chat {
             }
             .to_owned();
         } else if pending.origin == Origin::Help && outcome.success {
-            output = help::merge(&output, built);
+            output = help::merge(&output);
         }
         let mut switch = None;
         let mut form = None;

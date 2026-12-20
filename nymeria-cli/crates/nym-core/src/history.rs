@@ -82,6 +82,7 @@ fn user(message: &JsonMap) -> UserMessage {
             .map(|attachment| Attachment {
                 name: clean(&truthy_text(attachment.get("name"))),
                 mime_type: clean(&truthy_text(truthy(attachment, &["mime_type", "mimeType"]))),
+                path: None,
             })
             .collect(),
         context_summary: clean(&truthy_text(message.get("context_summary"))),

@@ -166,19 +166,15 @@ fn every_recorded_exchange_leaves_the_client_by_its_route_and_as_typed() {
                 assert_eq!(executes(&effects), [(typed, THREAD)], "{id}");
             }
             "owned" => {
-                // Run here: nothing leaves. A built command takes the line
+                // Run here: nothing leaves, and the command takes the line
                 // (`/theme set accent ...` answers that there is no such
-                // slot); one this build does not run leaves it in place.
+                // slot).
                 assert!(executes(&effects).is_empty() && sends(&effects).is_empty());
-                let Route::Owned { command, .. } = route(typed, &chat.catalog) else {
-                    panic!("{id}: not routed as the client's own");
-                };
-                let left = if super::super::commands::built(command) {
-                    ""
-                } else {
-                    typed
-                };
-                assert_eq!(chat.composer.text(), left, "{id}");
+                assert!(
+                    matches!(route(typed, &chat.catalog), Route::Owned { .. }),
+                    "{id}: not routed as the client's own"
+                );
+                assert_eq!(chat.composer.text(), "", "{id}");
             }
             "message" => {
                 assert_eq!(sends(&effects).len(), 1, "{id}");
@@ -826,7 +822,7 @@ fn slash_opens_the_panel_with_help_first_and_typing_narrows_it() {
 }
 
 #[test]
-fn the_rows_say_what_enter_does_in_words_and_what_this_build_does_not_run() {
+fn the_rows_say_what_enter_does_in_words() {
     let mut chat = admin();
     typed(&mut chat, "/", at(1));
     let view = chat.slash_panel().expect("the panel");
@@ -844,27 +840,16 @@ fn the_rows_say_what_enter_does_in_words_and_what_this_build_does_not_run() {
     assert_eq!(tag("/clear").0, "asks");
     assert_eq!(tag("/status").0, "shows");
     assert_eq!(tag("/cls").0, "runs");
+    assert_eq!(tag("/retry").0, "runs");
+    assert_eq!(tag("/undo").0, "asks");
+    // Every command of this client's runs here: none is marked unbuilt.
     assert!(
-        tag("/retry").1.ends_with("(later build)"),
-        "{}",
-        tag("/retry").1
+        view.rows
+            .iter()
+            .all(|row| !row.description.contains("(later build)")),
+        "{:?}",
+        view.rows
     );
-    for built in [
-        "/cls",
-        "/theme",
-        "/toolicon",
-        "/statusbar",
-        "/details",
-        "/transcript",
-        "/copy",
-        "/login",
-        "/logout",
-        "/reconnect",
-        "/export",
-        "/import",
-    ] {
-        assert!(!tag(built).1.contains("later"), "{built}: {}", tag(built).1);
-    }
 }
 
 #[test]
@@ -956,22 +941,6 @@ fn a_usage_hint_follows_an_exact_spelling_and_no_key_takes_it() {
     assert_eq!(chat.usage_hint(), "", "only with the caret at the end");
 }
 
-#[test]
-fn a_command_of_this_client_not_built_yet_stays_in_the_composer() {
-    let mut chat = admin();
-    let effects = run(&mut chat, "/retry a better prompt", at(1));
-    assert_eq!(effects, []);
-    assert_eq!(chat.composer.text(), "/retry a better prompt");
-    let notice = chat.notice(at(2)).expect("a notice");
-    assert_eq!(notice.level, NoticeLevel::Warning);
-    assert_eq!(
-        notice.text,
-        "/retry arrives in a later build of this client."
-    );
-    // `/cls` is built: the bare word's twin.
-    assert_eq!(acts(run(&mut chat, "/cls", at(3))), [Effect::Clear]);
-}
-
 // ----- the history rule (EB25) --------------------------------------------
 
 #[test]
@@ -1031,18 +1000,10 @@ fn help_listings_are_the_servers_with_this_clients_commands_added() {
         answer(&mut chat, &said(index), at(2));
         let output = &exchanges(&chat)[0].output;
         assert!(output.contains("`/cls`"), "{line}: {output}");
-        assert!(
-            output.contains("`/retry` (in a later build"),
-            "{line}: {output}"
-        );
-        assert!(
-            output.contains("`/export`") && !output.contains("`/export` (in a later build"),
-            "{line}: {output}"
-        );
-        assert!(
-            output.contains("`/copy`") && !output.contains("`/copy` (in a later build"),
-            "{line}: {output}"
-        );
+        for command in ["`/retry`", "`/undo`", "`/export`", "`/copy`"] {
+            assert!(output.contains(command), "{line}: {command} in {output}");
+        }
+        assert!(!output.contains("later build"), "{line}: {output}");
     }
     // The server's card for one of its commands is shown as it is.
     let mut chat = admin();
@@ -1062,8 +1023,9 @@ fn help_for_this_clients_own_command_is_answered_here() {
     let card = &exchanges(&chat)[0];
     assert_eq!(card.line, "/help retry");
     assert!(card.output.starts_with("## /retry"), "{}", card.output);
-    assert!(card.output.contains("later build"), "{}", card.output);
+    assert!(card.output.ends_with("runs it itself."), "{}", card.output);
     for built in [
+        "undo",
         "theme",
         "toolicon",
         "statusbar",

@@ -263,6 +263,7 @@ fn entry() -> impl Strategy<Value = Entry> {
                     .map(|name| Attachment {
                         name,
                         mime_type: String::new(),
+                        path: None,
                     })
                     .collect(),
                 context_summary: String::new(),

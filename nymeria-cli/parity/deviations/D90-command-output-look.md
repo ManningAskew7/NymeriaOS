@@ -2,7 +2,7 @@
 
 - **Area:** Rendering
 - **Status:** implemented
-- **State:** Milestone 3, lane R. `nym-render` `command_output.rs`; tests `nym-render/tests/exchange_output.rs` (the Python references in its comments were taken by running the Python client's `RichConsoleCommandOutputSink` at width 40), `transcript_snapshots.rs` (`command_exchanges_*`).
+- **State:** Milestone 3, lane R; fences since milestone 4 lane C. `nym-render` `command_output.rs`; tests `nym-render/tests/exchange_output.rs` (the Python references in its comments were taken by running the Python client's `RichConsoleCommandOutputSink` at width 40), `transcript_snapshots.rs` (`command_exchanges_*`).
 
 ## Python client
 
@@ -10,8 +10,8 @@
 
 ## Rust client
 
-Same gutter, glyphs (`+`, `x`, `!` in ASCII), block rules and colors, with these differences: the glyph line wraps inside the gutter; a glyph with nothing after it shows its word (`✓ Done.`, `✗ Error.`), so an echoed command never stands without its outcome; a link shows its text; no blank row opens the output; an indented first line is aligned text, kept verbatim (commands indent to align, not to quote code); code blocks are flush left under their label as everywhere else (D08); a table needs its leading pipe (D43). The output's blank row comes from the exchange's spacing (D89).
+Same gutter, glyphs (`+`, `x`, `!` in ASCII), block rules and colors, with these differences: the glyph line wraps inside the gutter; a glyph with nothing after it shows its word (`✓ Done.`, `✗ Error.`), so an echoed command never stands without its outcome; a link shows its text; no blank row opens the output; an indented first line is aligned text, kept verbatim (commands indent to align, not to quote code); a fenced block is its body, each line as written in the gutter with no styling and no marker rows, and a fence line ends the paragraph before it (`/doctor` and `/details` write a label line straight above a fence, which Python's splitter and this client's before lane C read as one paragraph, drawing the backticks as lines of their own); a table needs its leading pipe (D43). The output's blank row comes from the exchange's spacing (D89).
 
 ## Why
 
-The first three are defects of the Python sink (lost alignment, a silent result, a stray backslash). The leading blank row is a Rich layout artifact that no other output has. An indented first line in command output is a usage table far more often than code. D08 and D43 apply to every markdown block this client draws.
+The first three are defects of the Python sink (lost alignment, a silent result, a stray backslash). A fence in command output quotes a payload or rows that are already laid out: drawn as markdown it showed lone backtick lines, and a highlighter has nothing to add to it. The leading blank row is a Rich layout artifact that no other output has. An indented first line in command output is a usage table far more often than code. D08 and D43 apply to every markdown block this client draws.

@@ -55,7 +55,9 @@ pub struct ExportArgs {
 
 /// Reads `/export`'s words as the Python client does (a format word, the
 /// options in any order; words after the format are ignored), plus
-/// `--force`. `Err` is the answer.
+/// `--force`. Without a format word, an output named `.md`, `.json` or
+/// `.jsonl` gives the format (D126); a format word wins.
+/// `Err` is the answer.
 pub fn export_args(words: &[String]) -> Result<ExportArgs, String> {
     let mut args = ExportArgs {
         format: Format::Json,
@@ -87,6 +89,13 @@ pub fn export_args(words: &[String]) -> Result<ExportArgs, String> {
     if let Some(first) = rest.first() {
         args.format = Format::parse(first)
             .ok_or_else(|| format!("Unknown format '{first}'. Supported: json, md, jsonl"))?;
+    } else if let Some(named) = args
+        .output
+        .as_deref()
+        .and_then(|output| output.rsplit_once('.'))
+        .and_then(|(_, extension)| Format::parse(extension))
+    {
+        args.format = named;
     }
     Ok(args)
 }

@@ -10,24 +10,16 @@
 //! server's text whole and gets the client's commands as a table of their
 //! own at the end. `/help <command>` for a command of this client's is
 //! answered here by [`card`]; for any other command it is the server's card.
-//!
-//! The client's commands that this build does not run yet are listed and
-//! marked, not hidden: the panel offers them too.
 
 use nym_core::command::{OWNED, Owned, OwnedCommand};
-
-/// What a command of this client's that this build does not run says of
-/// itself in a listing.
-const LATER: &str = "in a later build of this client";
 
 const TABLE_HEADER: &str = "| Command | Usage | Description |";
 const TABLE_RULE: &str = "| --- | --- | --- |";
 const CATEGORY_TITLE: &str = "## Nymeria Slash Commands: ";
 
 /// The server's `/help` listing with the client's own commands added: a
-/// category's listing gets that category's only. `built` says which ones
-/// this build runs.
-pub fn merge(markdown: &str, built: impl Fn(Owned) -> bool) -> String {
+/// category's listing gets that category's only.
+pub fn merge(markdown: &str) -> String {
     let mut lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
     let mut listed: Vec<&OwnedCommand> = OWNED
         .iter()
@@ -39,16 +31,13 @@ pub fn merge(markdown: &str, built: impl Fn(Owned) -> bool) -> String {
         .map(|category| category.trim().to_owned());
     let merged = if let Some(category) = category {
         listed.retain(|owned| owned.category.eq_ignore_ascii_case(&category));
-        let rows: Vec<String> = listed
-            .iter()
-            .map(|owned| table_row(owned, &built))
-            .collect();
+        let rows: Vec<String> = listed.iter().map(|owned| table_row(owned)).collect();
         after_first_table(&mut lines, rows)
     } else if lines.iter().any(|line| heading(line).is_some()) {
-        into_sections(&mut lines, &listed, &built);
+        into_sections(&mut lines, &listed);
         true
     } else if lines.iter().any(|line| index_line(line).is_some()) {
-        into_index(&mut lines, &listed, &built);
+        into_index(&mut lines, &listed);
         true
     } else {
         false
@@ -59,14 +48,14 @@ pub fn merge(markdown: &str, built: impl Fn(Owned) -> bool) -> String {
         lines.push(String::new());
         lines.push(TABLE_HEADER.to_owned());
         lines.push(TABLE_RULE.to_owned());
-        lines.extend(listed.iter().map(|owned| table_row(owned, &built)));
+        lines.extend(listed.iter().map(|owned| table_row(owned)));
     }
     lines.join("\n")
 }
 
 /// The card for one of this client's own commands, in the shape of the
 /// server's cards.
-pub fn card(command: Owned, built: bool) -> String {
+pub fn card(command: Owned) -> String {
     let spec = command.spec();
     let mut lines = vec![
         format!("## /{}", spec.name),
@@ -102,26 +91,17 @@ pub fn card(command: Owned, built: bool) -> String {
         }
     }
     lines.push(String::new());
-    lines.push(if built {
-        "This terminal client runs it itself.".to_owned()
-    } else {
-        format!("This terminal client runs it itself, {LATER}.")
-    });
+    lines.push("This terminal client runs it itself.".to_owned());
     lines.join("\n")
 }
 
 /// One row of a listing table for a command of this client's.
-fn table_row(owned: &OwnedCommand, built: &impl Fn(Owned) -> bool) -> String {
-    let description = if built(owned.command) {
-        owned.description.to_owned()
-    } else {
-        format!("{} ({LATER})", owned.description)
-    };
+fn table_row(owned: &OwnedCommand) -> String {
     format!(
         "| `/{}` | `{}` | {} |",
         owned.name,
         escape(owned.usage),
-        escape(&description)
+        escape(owned.description)
     )
 }
 
@@ -175,16 +155,12 @@ fn categories<'a>(listed: &[&'a OwnedCommand]) -> Vec<&'a str> {
 
 /// The full listing: each command into its category's table, a category
 /// the server did not list as a new section in its sorted place.
-fn into_sections(
-    lines: &mut Vec<String>,
-    listed: &[&OwnedCommand],
-    built: &impl Fn(Owned) -> bool,
-) {
+fn into_sections(lines: &mut Vec<String>, listed: &[&OwnedCommand]) {
     for category in categories(listed) {
         let rows: Vec<String> = listed
             .iter()
             .filter(|owned| owned.category == category)
-            .map(|owned| table_row(owned, built))
+            .map(|owned| table_row(owned))
             .collect();
         let found = lines
             .iter()
@@ -237,7 +213,7 @@ fn into_sections(
 /// with the server's; a category the server did not list as a new line in
 /// its sorted place. Commands that are subcommands of a server family are
 /// under that family's root already.
-fn into_index(lines: &mut Vec<String>, listed: &[&OwnedCommand], built: &impl Fn(Owned) -> bool) {
+fn into_index(lines: &mut Vec<String>, listed: &[&OwnedCommand]) {
     let roots: Vec<&&OwnedCommand> = listed
         .iter()
         .filter(|owned| !owned.name.contains(' '))
@@ -246,13 +222,7 @@ fn into_index(lines: &mut Vec<String>, listed: &[&OwnedCommand], built: &impl Fn
         let items: Vec<String> = roots
             .iter()
             .filter(|owned| owned.category == category)
-            .map(|owned| {
-                if built(owned.command) {
-                    format!("`/{}`", owned.name)
-                } else {
-                    format!("`/{}` ({LATER})", owned.name)
-                }
-            })
+            .map(|owned| format!("`/{}`", owned.name))
             .collect();
         if items.is_empty() {
             continue;
@@ -293,10 +263,6 @@ fn into_index(lines: &mut Vec<String>, listed: &[&OwnedCommand], built: &impl Fn
 mod tests {
     use super::*;
 
-    fn only_help(command: Owned) -> bool {
-        command == Owned::Help
-    }
-
     /// The server's `/help` index, in the shape `_help_index_markdown`
     /// writes.
     const INDEX: &str = "## Nymeria Slash Commands\n\n\
@@ -319,29 +285,25 @@ mod tests {
 
     #[test]
     fn the_index_gets_the_clients_roots_in_their_category_lines() {
-        let built = |command| {
-            matches!(
-                command,
-                Owned::Help | Owned::Cls | Owned::Exit | Owned::Redraw | Owned::Verbose
-            )
-        };
-        let merged = merge(INDEX, built);
+        let merged = merge(INDEX);
         let lines: Vec<&str> = merged.lines().collect();
         assert_eq!(lines[0], "## Nymeria Slash Commands");
         let thread = lines
             .iter()
             .find(|line| line.starts_with("**Thread:**"))
             .expect("the thread line");
-        // Sorted in with the server's roots; not built yet is said.
+        // Sorted in with the server's roots.
         assert!(
-            thread.starts_with(&format!(
-                "**Thread:** `/clear`, `/copy` ({LATER}), `/export` ({LATER})"
-            )),
+            thread.starts_with("**Thread:** `/clear`, `/copy`, `/export`"),
+            "{thread}"
+        );
+        assert!(
+            thread.contains("`/retry`") && thread.contains("`/undo`"),
             "{thread}"
         );
         assert!(thread.contains("`/thread`"), "{thread}");
         // A category the server did not list (System) is a line of its own,
-        // in its sorted place; its built commands are plain.
+        // in its sorted place.
         let system = lines
             .iter()
             .position(|line| line.starts_with("**System:**"))
@@ -353,11 +315,9 @@ mod tests {
         assert!(system < thread_at, "{merged}");
         assert!(lines[system].contains("`/cls`,"), "{}", lines[system]);
         assert!(lines[system].contains("`/exit`,"), "{}", lines[system]);
-        assert!(
-            lines[system].contains(&format!("`/theme` ({LATER})")),
-            "{}",
-            lines[system]
-        );
+        assert!(lines[system].contains("`/theme`"), "{}", lines[system]);
+        // Every command of this client's is built: none is marked.
+        assert!(!merged.contains("later build"), "{merged}");
         // A subcommand of a server family is not a root.
         assert!(!merged.contains("account switch"), "{merged}");
         // `/help` is the server's and is not listed twice.
@@ -367,8 +327,7 @@ mod tests {
 
     #[test]
     fn the_full_table_gets_rows_in_each_category_and_new_sections_in_order() {
-        let built = |command| matches!(command, Owned::Cls | Owned::Help);
-        let merged = merge(FULL, built);
+        let merged = merge(FULL);
         let lines: Vec<&str> = merged.lines().collect();
         let at = |needle: &str| {
             lines
@@ -387,7 +346,7 @@ mod tests {
         assert!(at("### System") < at("| `/cls` |") && at("| `/cls` |") < at("### Thread"));
         assert!(lines[at("| `/cls` |")].ends_with("| Clear the screen |"));
         assert!(
-            lines[at("| `/theme` |")].ends_with(&format!("({LATER}) |")),
+            lines[at("| `/undo` |")].ends_with("| Remove the last exchange |"),
             "{merged}"
         );
         // A pipe in a usage is escaped as the server escapes it.
@@ -411,7 +370,7 @@ mod tests {
             | --- | --- | --- |\n\
             | `/clear` | `/clear` | Clear history |\n\n\
             Values with spaces can be quoted.";
-        let merged = merge(category, only_help);
+        let merged = merge(category);
         assert!(merged.contains("| `/copy` |"), "{merged}");
         assert!(!merged.contains("| `/cls` |"), "System is not Thread");
         let copy = merged.find("| `/copy` |").expect("a row");
@@ -420,10 +379,7 @@ mod tests {
 
     #[test]
     fn a_category_listing_without_a_table_gets_that_categorys_commands_only() {
-        let merged = merge(
-            "## Nymeria Slash Commands: Thread\n\nNothing is listed here.",
-            only_help,
-        );
+        let merged = merge("## Nymeria Slash Commands: Thread\n\nNothing is listed here.");
         assert!(merged.contains("| `/copy` |"), "{merged}");
         assert!(
             !merged.contains("| `/cls` |"),
@@ -433,23 +389,25 @@ mod tests {
 
     #[test]
     fn a_listing_of_an_unknown_shape_is_kept_and_gets_a_table_at_the_end() {
-        let merged = merge("Something else entirely.", only_help);
+        let merged = merge("Something else entirely.");
         assert!(merged.starts_with("Something else entirely.\n"));
         assert!(merged.contains("### This terminal"));
         assert!(merged.contains("| `/cls` |"));
     }
 
     #[test]
-    fn a_card_says_what_the_command_is_and_whether_this_build_runs_it() {
-        let theme = card(Owned::Theme, false);
+    fn a_card_says_what_the_command_is_and_that_this_client_runs_it() {
+        let theme = card(Owned::Theme);
         assert!(theme.starts_with("## /theme\n\nCustomize this terminal's colors"));
         assert!(theme.contains("Usage: `/theme show`"));
         assert!(theme.contains("| set | `/theme set <slot> <#RRGGBB>` | Set one color |"));
-        assert!(theme.ends_with(&format!("{LATER}.")), "{theme}");
-        let exit = card(Owned::Exit, true);
+        assert!(theme.ends_with("runs it itself."), "{theme}");
+        let exit = card(Owned::Exit);
         assert!(exit.contains("Also: `/quit`, `/q`"), "{exit}");
-        assert!(exit.ends_with("runs it itself."), "{exit}");
-        let switch = card(Owned::AccountSwitch, false);
+        let retry = card(Owned::Retry);
+        assert!(retry.contains("Usage: `/retry [new prompt]`"), "{retry}");
+        assert!(retry.ends_with("runs it itself."), "{retry}");
+        let switch = card(Owned::AccountSwitch);
         assert!(switch.contains("Also: `/account su`"), "{switch}");
     }
 }

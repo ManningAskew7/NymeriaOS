@@ -6,6 +6,7 @@
 //! send into one, withdraw, stop, hand texts back, show a notice, render a
 //! sent message that became a turn of its own, let a stream go.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nym_core::event::{Event, Parsed};
@@ -16,6 +17,7 @@ use nym_core::text::sanitize;
 use nym_protocol::{Delivery, StopOutcome, StopStatus, Withdrawal};
 use nym_render::status::{NoticeLevel, StatusNotice};
 
+use super::attach::{Attached, pill};
 use super::{Busy, Chat, Effect, NOTICE_TTL, Phase, TimedNotice};
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
@@ -39,13 +41,14 @@ pub(super) struct Steered {
 impl Chat {
     /// The session cannot start a turn now: not connected, a thread or a
     /// connection still opening, a message for the thread left still on its
-    /// way, a question of this client's own open, or leaving.
+    /// way, a question of this client's own open, a rewind out, or leaving.
     pub(super) fn held(&self) -> bool {
         self.phase != Phase::Ready
             || self.leaving.is_some()
             || self.switching.is_some()
             || self.linking.is_some()
             || self.asking()
+            || self.rewinding.is_some()
             || self.quitting.is_some()
     }
 
@@ -58,7 +61,17 @@ impl Chat {
     ) -> Vec<Effect> {
         let mut acts = self.steering.hold(self.held());
         acts.extend(input(&mut self.steering));
+        self.carried(acts, now)
+    }
+
+    /// What the machine asked, carried out. A message with files that came
+    /// back (recalled, stopped, its thread left) is typed again with its
+    /// tokens, so its files are not kept here.
+    fn carried(&mut self, acts: Vec<steering::Effect>, now: Duration) -> Vec<Effect> {
         let effects = self.carry_out(acts, now);
+        let rows = self.steering.rows();
+        self.attached
+            .retain(|id, _| rows.iter().any(|row| row.id == *id));
         if self.steering.count() == 0
             && self
                 .notice
@@ -80,7 +93,7 @@ impl Chat {
     ) -> Vec<Effect> {
         let mut acts = self.steering.hold(true);
         acts.extend(change(&mut self.steering));
-        let mut effects = self.carry_out(acts, now);
+        let mut effects = self.carried(acts, now);
         effects.extend(self.release(now));
         effects
     }
@@ -90,9 +103,23 @@ impl Chat {
         self.steer(now, |_| Vec::new())
     }
 
-    /// A typed message, for the machine to start, send or keep.
-    pub(super) fn submit_message(&mut self, line: &str, now: Duration) -> Vec<Effect> {
-        self.steer(now, |machine| machine.submit(Message::new(line)).1)
+    /// A message, for the machine to start, send or keep, with the files
+    /// it carries (read when its turn starts).
+    pub(super) fn submit_message(
+        &mut self,
+        message: Message,
+        files: Vec<PathBuf>,
+        now: Duration,
+    ) -> Vec<Effect> {
+        let mut acts = self.steering.hold(self.held());
+        let typed = message.typed.clone();
+        let (id, submitted) = self.steering.submit(message);
+        if !files.is_empty() {
+            // Before its effects are carried out: it may start at once.
+            self.attached.insert(id, Attached { typed, files });
+        }
+        acts.extend(submitted);
+        self.carried(acts, now)
     }
 
     fn carry_out(&mut self, acts: Vec<steering::Effect>, now: Duration) -> Vec<Effect> {
@@ -124,6 +151,8 @@ impl Chat {
                             message: text,
                             claim_first: false,
                             steered: true,
+                            // Only text goes into a running turn.
+                            files: Vec::new(),
                         },
                     });
                 }
@@ -185,8 +214,13 @@ impl Chat {
             .collect()
     }
 
-    /// Echoes the message, opens its reply and starts the driver.
+    /// Echoes the message (its files as pills), opens its reply and starts
+    /// the driver, which reads the files.
     fn start(&mut self, id: MessageId, message: String, now: Duration) -> Vec<Effect> {
+        let Attached { typed, files } = self.attached.remove(&id).unwrap_or_else(|| Attached {
+            typed: message.clone(),
+            files: Vec::new(),
+        });
         let (thread_id, claim_first) = match &self.thread {
             Some(thread) => (thread.id.clone(), false),
             None => {
@@ -195,8 +229,9 @@ impl Chat {
                 (id, true)
             }
         };
-        self.session.start_turn(&message, Vec::new(), now);
-        self.busy = Some(Busy::new(id, thread_id.clone(), message.clone(), false));
+        let pills = files.iter().map(|path| pill(path)).collect();
+        self.session.start_turn(&message, pills, now);
+        self.busy = Some(Busy::new(id, thread_id.clone(), typed, false));
         self.late_stop = false;
         vec![Effect::Send {
             id,
@@ -205,6 +240,7 @@ impl Chat {
                 message,
                 claim_first,
                 steered: false,
+                files,
             },
         }]
     }
@@ -435,6 +471,7 @@ impl Busy {
             saw_event: false,
             saw_done: false,
             rejoining: false,
+            refused: false,
         }
     }
 }

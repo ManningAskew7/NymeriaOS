@@ -155,6 +155,9 @@ pub struct UserMessage {
 pub struct Attachment {
     pub name: String,
     pub mime_type: String,
+    /// The file it was read from, when this client sent it: `/retry` reads
+    /// it again from there. `None` for a message from the thread's history.
+    pub path: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

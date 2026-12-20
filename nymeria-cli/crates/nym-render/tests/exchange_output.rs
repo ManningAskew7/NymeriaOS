@@ -107,8 +107,20 @@ fn aligned_rows_tables_fences_and_lists_are_drawn_as_the_python_client_draws_the
             &[output("Run this:\n\n```\nnym --help\n```\nend", Info)],
             40
         ),
-        ["  Run this:", "", "code", "nym --help", "", "  end"],
-        "code flush left under its label (D08)"
+        ["  Run this:", "", "  nym --help", "", "  end"],
+        "a fence is its body, in the gutter, with no marker rows (D90)"
+    );
+    // A fence opened right under a line (this client's own `/doctor` and
+    // `/details`), its body read as nothing but text.
+    assert_eq!(
+        shown(
+            &[output(
+                "Backend\n```\nurl    **x**  `y`\n# not a heading\n```",
+                Info
+            )],
+            40
+        ),
+        ["  Backend", "  url    **x**  `y`", "  # not a heading"]
     );
     assert_eq!(
         shown(&[output("Options:\n\n- one\n- two\n\nTail", Info)], 40),
@@ -404,8 +416,7 @@ fn escape_sequences_in_command_text_never_reach_the_terminal() {
             "  ────",
             "  1  2",
             "",
-            "code",
-            "code",
+            "  code",
             "  note"
         ]
     );

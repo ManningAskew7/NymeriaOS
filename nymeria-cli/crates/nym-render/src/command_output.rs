@@ -5,9 +5,12 @@
 //! Command bodies are line oriented: `label   value` rows aligned with
 //! spaces, authored line breaks. Markdown would join those lines, so the
 //! default is to keep every line as written (inline styling only, in the
-//! two-column gutter, wrapped inside it). Only blocks whose layout markdown
-//! keeps by construction go through the markdown renderer: fenced code,
-//! tables and rules, and headings and lists that hold no aligned text.
+//! two-column gutter, wrapped inside it). A fenced block is its body, each
+//! line as written with no styling at all, and no marker rows: a fence
+//! here quotes a payload or a table of rows (`/details`, `/doctor`), and
+//! starts wherever a line opens one. Only blocks whose layout markdown
+//! keeps by construction go through the markdown renderer: tables and
+//! rules, and headings and lists that hold no aligned text.
 //!
 //! The outcome is a glyph in the gutter: the `**Error:**`, `**Done.**` and
 //! `**Warning:**` the server opens a result with become `✗`, `✓` and `!`
@@ -22,25 +25,12 @@ use crate::markdown::{MarkdownStream, RenderCtx};
 use crate::plain::{fit_row, wrap_ranges};
 use crate::theme::Theme;
 
-/// The output's rows, and whether they are final: a code block that names
-/// a language waits for the highlighter (`wants_highlighter`), and its
-/// rows, all of them, stay provisional until it is ready.
-pub(crate) struct Output {
-    pub rows: Vec<Row>,
-    pub settled: bool,
-    pub wants_highlighter: bool,
-}
-
 /// The output of a command, without the blank row that ends an exchange.
 /// Blank output draws nothing, unless it carried a glyph: then the glyph
 /// shows with its word (`✓ Done.`), so a command echoed above never stands
 /// without an outcome.
-pub(crate) fn output_rows(markdown: &str, level: CommandLevel, ctx: &RenderCtx<'_>) -> Output {
-    let mut out = Output {
-        rows: Vec::new(),
-        settled: true,
-        wants_highlighter: false,
-    };
+pub(crate) fn output_rows(markdown: &str, level: CommandLevel, ctx: &RenderCtx<'_>) -> Vec<Row> {
+    let mut rows = Vec::new();
     let source = text::sanitize(markdown);
     let (signal, content) = pop_level_signal(&source, level);
     let mut previous = None;
@@ -51,7 +41,7 @@ pub(crate) fn output_rows(markdown: &str, level: CommandLevel, ctx: &RenderCtx<'
             None if content.trim().is_empty() => (signal.word(), ""),
             None => (content, ""),
         };
-        out.rows.extend(glyph_rows(first, signal, ctx));
+        rows.extend(glyph_rows(first, signal, ctx));
         previous = Some(Previous {
             kind: classify(&[first]),
             trailing_blanks: 0,
@@ -66,28 +56,51 @@ pub(crate) fn output_rows(markdown: &str, level: CommandLevel, ctx: &RenderCtx<'
             block.kind
         };
         if separated(previous, kind, block.leading_blanks) {
-            out.rows.push(Row::blank());
+            rows.push(Row::blank());
         }
-        if verbatim {
+        if kind == Kind::Code {
+            for line in fence_body(&block.lines) {
+                rows.extend(gutter_rows(
+                    Span::plain("  "),
+                    vec![Span::plain(*line)],
+                    ctx.width,
+                ));
+            }
+        } else if verbatim {
             for line in &block.lines {
-                out.rows.extend(verbatim_rows(line, ctx));
+                rows.extend(verbatim_rows(line, ctx));
             }
         } else {
             let mut stream = MarkdownStream::new();
             stream.push(&block.lines.join("\n"));
             stream.flush();
             let (committed, live) = stream.frame(ctx);
-            out.settled &= live.is_empty();
-            out.wants_highlighter |= stream.wants_highlighter();
-            out.rows.extend(committed);
-            out.rows.extend(live);
+            rows.extend(committed);
+            rows.extend(live);
         }
         previous = Some(Previous {
             kind,
             trailing_blanks: block.trailing_blanks,
         });
     }
-    out
+    rows
+}
+
+/// A fenced block's lines without its fences: the opening line, and the
+/// closing one when the block has it.
+fn fence_body<'a>(lines: &'a [&'a str]) -> &'a [&'a str] {
+    let body = lines.get(1..).unwrap_or_default();
+    match (
+        lines.first().and_then(|first| fence(first)),
+        body.split_last(),
+    ) {
+        (Some(opener), Some((last, inner)))
+            if fence(last).is_some_and(|close| close.0 == opener.0 && close.1 >= opener.1) =>
+        {
+            inner
+        }
+        _ => body,
+    }
 }
 
 /// The glyph a result opens with.
@@ -451,9 +464,9 @@ fn separated(previous: Option<Previous>, kind: Kind, leading_blanks: usize) -> b
         || matches!(previous.kind, Kind::Table | Kind::Code | Kind::List)
 }
 
-/// Fenced code, tables and rules keep their layout in markdown; paragraphs
-/// and quotes never go through it; headings and lists do unless a line
-/// holds aligned text.
+/// Tables and rules keep their layout in markdown; paragraphs and quotes
+/// never go through it; headings and lists do unless a line holds aligned
+/// text. A fence is drawn as its body, apart from both.
 fn renders_verbatim(block: &Block<'_>) -> bool {
     match block.kind {
         Kind::Code | Kind::Table | Kind::Rule => false,
@@ -492,8 +505,9 @@ fn space_aligned(line: &str) -> bool {
 /// complete text (`split_stable_markdown_blocks`): a fence to its closing
 /// fence (or the end), a table to its last row, a heading or a rule alone,
 /// a list or a quote to a blank line or a line that does not continue it,
-/// anything else to a blank line. Blank lines between blocks are counted,
-/// never drawn as they are.
+/// anything else to a blank line. A fence line also ends the block before
+/// it, as in CommonMark. Blank lines between blocks are counted, never
+/// drawn as they are.
 fn split_blocks(text: &str) -> Vec<Block<'_>> {
     let lines: Vec<&str> = text.split('\n').collect();
     let blank = |line: &str| line.trim().is_empty();
@@ -522,6 +536,7 @@ fn split_blocks(text: &str) -> Vec<Block<'_>> {
         } else if list_item(first) || quote(first) {
             let continues = |line: &str| {
                 !blank(line)
+                    && fence(line).is_none()
                     && (list_item(line) && list_item(first)
                         || quote(line) && quote(first)
                         || continuation(line))
@@ -535,7 +550,7 @@ fn split_blocks(text: &str) -> Vec<Block<'_>> {
             at + 1
                 + lines[at + 1..]
                     .iter()
-                    .take_while(|line| !blank(line))
+                    .take_while(|line| !blank(line) && fence(line).is_none())
                     .count()
         };
         let trailing = count_blanks(end);

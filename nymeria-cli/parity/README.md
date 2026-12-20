@@ -109,7 +109,7 @@ is judged.
 | [D90](deviations/D90-command-output-look.md) | Rendering | Small differences in how command output is drawn |
 | [D91](deviations/D91-form-field-label-on-the-composer-rule.md) | Rendering | A form step's field label sits on the composer's top rule |
 | [D92](deviations/D92-panels-in-the-live-region.md) | Rendering | Panels give way by their own order and tag what Enter does |
-| [D93](deviations/D93-slash-panel-tags-are-five-words.md) | Input | Tags `form`, `args`, `asks`, `runs`, `shows`; unbuilt commands listed and marked |
+| [D93](deviations/D93-slash-panel-tags-are-five-words.md) | Input | Tags `form`, `args`, `asks`, `runs`, `shows` |
 | [D94](deviations/D94-commands-run-one-at-a-time-beside-the-turn.md) | Commands | One command out at a time, in order; the bar names it; leaving says it |
 | [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; a message typed while it loads stays in the composer; an open form closes; a running turn is left running once its message reached the server |
 | [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
@@ -117,7 +117,7 @@ is judged.
 | [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json`; `script:` segments refused |
 | [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
 | [D100](deviations/D100-transcript-in-a-pager.md) | Commands | `/transcript` (new) hands the whole transcript to `$PAGER` or `less` |
-| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread |
+| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread; `/reconnect` proves the session's own token first |
 | [D102](deviations/D102-logout-says-what-it-removed.md) | Commands | `/logout` says what it removed, refuses an unreadable `cli.json`, leaves the session signed out |
 | [D103](deviations/D103-artifact-download-saves-the-file.md) | Commands | `/artifacts download` saves the file (`--output`, `--force`) under a safe name, capped and never over a file |
 | [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
@@ -128,6 +128,11 @@ is judged.
 | [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token; an `@word` that names nothing and does not look like a path stays text |
 | [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
 | [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; above a slash or form panel |
+| [D123](deviations/D123-a-lone-path-is-the-file-alone.md) | Input | A message that is one `@path` naming a file is that file alone (`[attachment]`) |
+| [D124](deviations/D124-retry-sends-its-files-again.md) | Commands | `/retry` sends the files again from their paths (checked before the rewind), keeps a new prompt as typed, waits for a running turn |
+| [D125](deviations/D125-undo-asks-in-a-step-and-keeps-scrollback.md) | Commands | `/undo` asks in a local step, waits for a running turn, leaves scrollback alone and says so |
+| [D126](deviations/D126-export-format-from-the-file-name.md) | Commands | `/export --output name.md` takes its format from the name; a format word wins |
+| [D127](deviations/D127-files-are-checked-on-enter-and-read-when-sent.md) | Input | Files checked off the loop on Enter, read when sent; a refused message (413, images into a busy thread) comes back with words |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -138,7 +143,5 @@ milestone that brings them. These are not deviations: each is to be built.
 | --- | --- |
 | After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
-| The client's own commands still listed as arriving in a later build (D93): `/retry`, `/undo` | 4 |
-| `@file` attachments and the `@path` completion menu | 4 |
 | Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); `script:` status segments show nothing, and `/statusbar set` refuses them (D98) | 5 |
 | Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |

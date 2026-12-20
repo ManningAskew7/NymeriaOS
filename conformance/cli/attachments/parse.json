@@ -116,17 +116,78 @@
       "text": "@thread-2 summarise @a.txt"
     },
     {
-      "description": "A message of one token is a mention too, even when it names a file.",
+      "description": "A message of one token is a mention in Python, even when it names a file.",
       "expected": {
         "attachments": [],
+        "deviation": "D123",
         "errors": [],
-        "message": "@notes.md"
+        "message": "@notes.md",
+        "rust": {
+          "attachments": [
+            {
+              "file_name": "notes.md",
+              "file_type": "document",
+              "mime_type": "text/markdown",
+              "size": 4
+            }
+          ],
+          "message": "[attachment]"
+        }
       },
       "files": {
         "notes.md": 4
       },
       "id": "lone-leading-token",
       "text": "@notes.md"
+    },
+    {
+      "description": "A message of one quoted token naming a file.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D123",
+        "errors": [],
+        "message": "@\"my notes.md\"",
+        "rust": {
+          "attachments": [
+            {
+              "file_name": "my notes.md",
+              "file_type": "document",
+              "mime_type": "text/markdown",
+              "size": 4
+            }
+          ],
+          "message": "[attachment]"
+        }
+      },
+      "files": {
+        "my notes.md": 4
+      },
+      "id": "lone-quoted-token",
+      "text": "@\"my notes.md\""
+    },
+    {
+      "description": "A message of one token that names no file is sent as typed.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "@thread-2"
+      },
+      "files": {},
+      "id": "lone-token-naming-nothing",
+      "text": " @thread-2 "
+    },
+    {
+      "description": "A message of one token naming a directory is sent as typed.",
+      "expected": {
+        "attachments": [],
+        "errors": [],
+        "message": "@sub"
+      },
+      "files": {
+        "sub": "dir"
+      },
+      "id": "lone-token-naming-a-directory",
+      "text": "@sub"
     },
     {
       "description": "Leading white space does not stop the first token being a mention.",

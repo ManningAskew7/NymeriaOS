@@ -51,11 +51,12 @@ use self::handoff::{Ran, TempFile};
 use self::history_file::HistoryFile;
 use self::link_io::Here;
 use self::loader::Update;
-use self::model::{Chat, Effect, FeedItem, LinkOutcome, Opened};
+use self::model::{Chat, Checked, Effect, FeedItem, LinkOutcome, Opened};
 use self::screen::Screen;
 use self::stream_io::Streams;
 use crate::app::{self, Settings};
 use crate::args::Args;
+use crate::attach_io;
 use crate::catalog_cache::{self, CatalogCache};
 use crate::config::{self, Ambient};
 use crate::export::Imported;
@@ -168,6 +169,15 @@ enum Report {
     Imported(Box<Result<(String, Imported, String), String>>),
     /// `/doctor api`'s health call and its time in milliseconds.
     Health(Result<(Health, u64), String>),
+    /// What the disk said of a message's files.
+    Checked(Result<Checked, String>),
+    /// What an `@path` being completed may name.
+    Listed {
+        prefix: String,
+        candidates: Vec<String>,
+    },
+    /// The rewind's answer: messages removed, or the server's sentence.
+    Rewound(Result<u64, String>),
 }
 
 #[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
@@ -235,8 +245,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         columns: size.columns,
         rows: size.rows,
     };
-    // Where `~` in a file command's path leads.
+    // Where `~` in a file command's path leads, and where a relative
+    // `@path` starts.
     let home = Ambient::from_process().home;
+    let cwd = std::env::current_dir().unwrap_or_default();
     // The catalog this address and user had last time, so the slash panel
     // works before the backend answers. Checked against who and which
     // backend it is once connected.
@@ -563,6 +575,19 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         chat.health_checked(result);
                         pump.changed();
                     }
+                    Report::Checked(answer) => {
+                        effects = chat.checked(answer, started.elapsed());
+                        pump.changed();
+                    }
+                    Report::Listed { prefix, candidates } => {
+                        if chat.paths_listed(&prefix, candidates) {
+                            pump.changed();
+                        }
+                    }
+                    Report::Rewound(answer) => {
+                        effects = chat.rewound(answer, started.elapsed());
+                        pump.changed();
+                    }
                 },
                 Some(item) = next_feed(&mut feed) => {
                     if let Some(changed) = chat.feed(item) {
@@ -819,6 +844,39 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         }
                     }
                 }
+                Effect::Check(check) => {
+                    let reports = report_sender.clone();
+                    let (cwd, home) = (cwd.clone(), home.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let _ = reports.send(Report::Checked(check.run(&cwd, home.as_deref())));
+                    });
+                }
+                Effect::ListPaths(prefix) => {
+                    let reports = report_sender.clone();
+                    let (cwd, home) = (cwd.clone(), home.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let candidates = attach_io::complete(&prefix, &cwd, home.as_deref());
+                        let _ = reports.send(Report::Listed { prefix, candidates });
+                    });
+                }
+                Effect::Rewind { thread_id } => {
+                    let reports = report_sender.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = client
+                                    .rewind(&thread_id, 1)
+                                    .await
+                                    .map_err(|error| model::rewind_failed(&error));
+                                let _ = reports.send(Report::Rewound(answer));
+                            });
+                        }
+                        None => {
+                            let _ = reports.send(Report::Rewound(Err(NOT_CONNECTED.to_owned())));
+                        }
+                    }
+                }
+                Effect::Removed(range) => screen.removed(range),
                 Effect::Health => {
                     let reports = report_sender.clone();
                     match client.clone() {

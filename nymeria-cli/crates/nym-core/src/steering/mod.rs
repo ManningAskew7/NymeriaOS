@@ -293,7 +293,8 @@ struct Waiting {
 #[derive(Clone, Debug)]
 struct Screen {
     thread_id: String,
-    /// The message it answers.
+    /// The message it answers, as typed (its `@file` tokens kept): what
+    /// comes back when its request is withdrawn.
     text: String,
     /// Its stream said its request took the thread (`turn_started`, not
     /// after `dispatched`): the turn a message sent now queues behind.
@@ -860,8 +861,8 @@ impl Steering {
         self.changed = true;
     }
 
-    fn start(&mut self, id: MessageId, text: String) {
-        self.screen = Some(Screen::new(self.thread_id.clone(), text.clone()));
+    fn start(&mut self, id: MessageId, text: String, typed: String) {
+        self.screen = Some(Screen::new(self.thread_id.clone(), typed));
         self.turn_started();
         self.effects.push(Effect::Start { id, text });
     }
@@ -1605,7 +1606,7 @@ impl Steering {
             return true;
         }
         let first = self.waiting.remove(0);
-        self.start(first.id, first.text);
+        self.start(first.id, first.text, first.typed);
         true
     }
 }

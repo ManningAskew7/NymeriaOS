@@ -51,7 +51,7 @@ fn restored() -> TurnUpdate {
 }
 
 /// A session whose turn for "first" holds the thread.
-fn holding() -> Chat {
+pub(super) fn holding() -> Chat {
     let mut chat = ready();
     submit(&mut chat, "first", at(10));
     assert_eq!(chat.turn(took_the_thread(), at(11)), vec![]);

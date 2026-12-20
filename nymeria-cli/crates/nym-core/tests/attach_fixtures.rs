@@ -4,7 +4,7 @@
 //! `attachment_helpers.py`), every file of a given name and size is sent or
 //! refused as Python's `build_attachment` decides, and every typed message
 //! gives Python's message, files and errors (A1 to A5), except where a
-//! vector's `rust` override names a planned difference (D120).
+//! vector's `rust` override names a planned difference (D120, D123).
 //!
 //! The parse vectors run the way the session will: [`attach::parse`] with
 //! the vector's files as what exists, then each file's problem (missing, a
@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use nym_core::attach::{self, Kind};
+use nym_core::attach::{self, Kind, OnDisk};
 use serde_json::{Value, json};
 
 const CWD: &str = "/cwd";
@@ -153,7 +153,11 @@ fn each_message_gives_pythons_message_files_and_errors_unless_a_deviation_says_o
             vector["text"].as_str().expect("a text"),
             Path::new(CWD),
             Some(Path::new(HOME)),
-            |path| disk.contains_key(path),
+            |path| match disk.get(path) {
+                None => OnDisk::Nothing,
+                Some(Value::String(kind)) if kind == "dir" => OnDisk::Other,
+                Some(_) => OnDisk::File,
+            },
         );
 
         let mut attachments = Vec::new();

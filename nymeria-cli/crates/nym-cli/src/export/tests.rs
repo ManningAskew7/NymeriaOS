@@ -160,6 +160,30 @@ fn export_words_read_as_python_reads_them_plus_force() {
 }
 
 #[test]
+fn an_output_name_gives_the_format_unless_a_format_word_is_typed() {
+    // D126: `--output notes.md` alone writes Markdown, as its name says.
+    let words =
+        |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_owned).collect() };
+    let format = |line: &str| export_args(&words(line)).unwrap().format;
+    assert_eq!(format("--output notes.md"), Format::Markdown);
+    assert_eq!(format("-o ~/a/log.JSONL"), Format::Lines);
+    assert_eq!(format("--output=thread.json"), Format::Json);
+    assert_eq!(format("--force -o notes.Md"), Format::Markdown);
+    assert_eq!(
+        format("json --output notes.md"),
+        Format::Json,
+        "the word wins"
+    );
+    assert_eq!(
+        format("--output notes.txt"),
+        Format::Json,
+        "else the default"
+    );
+    assert_eq!(format("--output md"), Format::Json, "a name, no extension");
+    assert_eq!(format("--output dir.md/notes"), Format::Json);
+}
+
+#[test]
 fn the_default_name_and_title_are_pythons() {
     assert_eq!(
         default_name("1a2b3c4d5e6f", Format::Markdown, now()),

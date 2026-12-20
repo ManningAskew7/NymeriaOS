@@ -8,7 +8,11 @@
 //! terminal or to standard error: every failure reaches the consumer as an
 //! error event, reduced like any other, with the Python client's codes
 //! (`api_auth_error`, `api_transport_error`, `turn_lost`,
-//! `turn_replay_gap`).
+//! `turn_replay_gap`), plus `attachment_error` for a file that cannot be
+//! sent.
+//!
+//! A message's files are read here, off the event loop, just before it is
+//! sent (`attach_io`): their bytes go into the request and nowhere else.
 //!
 //! Updates queue without bound. The driver keeps reading while the consumer
 //! is busy (an editor open over the session), so a stream never idles out
@@ -19,11 +23,16 @@
 //! the server owns it, and stopping it is a request of its own
 //! (`Client::stop`).
 
+use std::path::PathBuf;
+
 use nym_core::event::{Event, JsonMap, Parsed};
 use nym_core::turn::{AttachEnd, Ending, Rejoin, StatusReport, Step, StreamEnd, TurnStream};
-use nym_protocol::{Client, Delivery, Error, EventStream, StreamItem};
+use nym_protocol::{Client, Delivery, Error, EventStream, Rejection, StreamItem};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+use crate::attach_io;
 
 /// Why a stream that ended without the turn's end is rejoined (Python's
 /// wording, kept for the `turn_lost` details).
@@ -41,6 +50,9 @@ pub struct TurnRequest {
     /// lost before it took the thread is not rejoined, since the turn that
     /// would be found is the one it was sent into. Its end says it.
     pub steered: bool,
+    /// Files to attach, read when the request is made. One that cannot be
+    /// sent sends nothing.
+    pub files: Vec<PathBuf>,
 }
 
 /// What the driver hands out, in order.
@@ -130,6 +142,22 @@ impl Out {
 /// Everything up to `Ended`; returns how the request went.
 async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
     let thread_id = request.thread_id.as_str();
+    // Read before the claim: a file that cannot be sent leaves no thread.
+    let attachments = if request.files.is_empty() {
+        Vec::new()
+    } else {
+        let files = request.files.clone();
+        let read = tokio::task::spawn_blocking(move || attach_io::read_files(&files))
+            .await
+            .unwrap_or_else(|_| Err("The files could not be read.".to_owned()));
+        match read {
+            Ok(attachments) => attachments,
+            Err(reason) => {
+                out.event(error_event(thread_id, &reason, ATTACHMENT_ERROR));
+                return Delivery::NotSent;
+            }
+        }
+    };
     if request.claim_first {
         if let Err(error) = client.claim(thread_id).await {
             let content = format!("Cannot start a new thread: {error}");
@@ -138,10 +166,18 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
         }
         out.send(TurnUpdate::Claimed);
     }
-    let stream = match client.chat(thread_id, &request.message).await {
+    let sent = client
+        .chat_with_attachments(thread_id, &request.message, &attachments)
+        .await;
+    drop(attachments);
+    let stream = match sent {
         Ok(stream) => stream,
         Err(error) => {
-            out.event(request_error(thread_id, &error.to_string(), &error));
+            let content = match &error {
+                Error::Rejected(rejection) if rejection.status == 413 => too_large(rejection),
+                _ => error.to_string(),
+            };
+            out.event(request_error(thread_id, &content, &error));
             return delivery(&error);
         }
     };
@@ -277,6 +313,13 @@ fn request_error(thread_id: &str, content: &str, error: &Error) -> Parsed {
         }
         _ => "api_transport_error",
     };
+    error_event(thread_id, content, code)
+}
+
+/// The code of the error event for a file this client could not send.
+pub const ATTACHMENT_ERROR: &str = "attachment_error";
+
+fn error_event(thread_id: &str, content: &str, code: &str) -> Parsed {
     Parsed {
         thread_id: Some(thread_id.to_owned()),
         seq: None,
@@ -288,6 +331,66 @@ fn request_error(thread_id: &str, content: &str, error: &Error) -> Parsed {
     }
 }
 
+/// A message the server refused for its files (413). Its detail has a code
+/// and limits but no words (`api/routers/chat.py`
+/// `_enforce_attachment_caps`), so the sentence is made here from them.
+fn too_large(rejection: &Rejection) -> String {
+    let detail: Value = serde_json::from_str(&rejection.message).unwrap_or(Value::Null);
+    let number = |key: &str| detail.get(key).and_then(Value::as_u64);
+    let model = match detail.get("model").and_then(Value::as_str).map(str::trim) {
+        Some(model) if !model.is_empty() => format!(" for {model}"),
+        _ => String::new(),
+    };
+    let refused = "The server refused the message";
+    match (
+        rejection.code.as_deref(),
+        number("limit_bytes"),
+        number("limit"),
+    ) {
+        (Some("attachment_too_large"), Some(limit), _) => {
+            let limit = size(limit);
+            match detail
+                .get("file_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                Some(name) if !name.is_empty() => {
+                    format!("{refused}: {name} is larger than the {limit} an image may be{model}.")
+                }
+                _ => format!("{refused}: an image is larger than the {limit} allowed{model}."),
+            }
+        }
+        (Some("too_many_images"), _, Some(limit)) => {
+            let carried = number("received").map_or_else(
+                || "more images".to_owned(),
+                |count| format!("{count} images"),
+            );
+            format!("{refused}: it carries {carried}, more than the {limit} allowed{model}.")
+        }
+        (Some("attachments_total_too_large"), Some(limit), _) => format!(
+            "{refused}: its files together are larger than the {} allowed{model}.",
+            size(limit)
+        ),
+        _ => format!("{refused} as too large."),
+    }
+}
+
+/// A size limit in the units a person reads: whole or one decimal MB, else
+/// KB (binary units, as the client's own caps are said).
+fn size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * KIB;
+    if bytes < MIB {
+        return format!("{} KB", bytes.div_ceil(KIB));
+    }
+    let tenths = (bytes.saturating_mul(10) + MIB / 2) / MIB;
+    if tenths.is_multiple_of(10) {
+        format!("{} MB", tenths / 10)
+    } else {
+        format!("{}.{} MB", tenths / 10, tenths % 10)
+    }
+}
+
 /// The driver end to end against the mock backend. The reference for "no
 /// event shown twice or missing" is the same turn read uninterrupted.
 #[cfg(test)]
@@ -296,7 +399,7 @@ mod tests {
 
     use nym_core::event::{Event, Parsed};
     use nym_core::turn::{TURN_LOST_MESSAGE, TURN_UNCONFIRMED_MESSAGE, TurnStream};
-    use nym_protocol::{Client, ClientConfig, Delivery};
+    use nym_protocol::{Client, ClientConfig, Delivery, Rejection};
     use nym_testkit::backend::{EventScript, LiveStream, MockBackend, RecordedRequest, Reply};
     use serde_json::{Value, json};
 
@@ -320,6 +423,7 @@ mod tests {
             message: "hello".to_owned(),
             claim_first,
             steered: false,
+            files: Vec::new(),
         }
     }
 
@@ -1166,5 +1270,132 @@ mod tests {
             .map(|request| request.path)
             .collect();
         assert_eq!(paths, ["/chat"], "no status check, and no stop");
+    }
+
+    // ----- files: read when sent (A1, A7, Q4) ------------------------------
+
+    #[tokio::test]
+    async fn a_messages_files_are_read_when_it_is_sent_and_go_in_its_request() {
+        let backend = MockBackend::start();
+        backend.respond("POST", "/chat", Reply::events(script(&turn())));
+        let dir = crate::test_dir::TestDir::new("turn-files");
+        std::fs::write(dir.join("notes.md"), "# twelve byte").expect("written");
+        std::fs::write(dir.join("p.png"), [0x89, b'P', b'N', b'G']).expect("written");
+        let request = TurnRequest {
+            message: "see".to_owned(),
+            files: vec![dir.join("notes.md"), dir.join("p.png")],
+            ..request(false)
+        };
+        let updates = run(backend.base_url(), request).await;
+        assert_eq!(
+            outline(&updates).last().map(String::as_str),
+            Some("ended Answered")
+        );
+        let requests = backend.requests();
+        let chat = sent(&requests, "POST", "/chat");
+        assert_eq!(chat.len(), 1);
+        let files: Vec<(&str, &str, &str, &str, Option<usize>)> = chat[0]
+            .attachments
+            .iter()
+            .map(|file| {
+                (
+                    file.file_type.as_str(),
+                    file.mime_type.as_str(),
+                    file.file_name.as_str(),
+                    file.data_type.as_str(),
+                    file.bytes,
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (
+                    "document",
+                    "text/markdown",
+                    "notes.md",
+                    "text/markdown",
+                    Some(13)
+                ),
+                ("image", "image/png", "p.png", "image/png", Some(4)),
+            ]
+        );
+        let body: Value = serde_json::from_slice(&chat[0].body).expect("a JSON body");
+        assert_eq!(body["message"], "see");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_sends_nothing_and_says_why() {
+        // Not even the claim: no thread is left behind.
+        let backend = MockBackend::start();
+        let dir = crate::test_dir::TestDir::new("turn-gone");
+        let gone = dir.join("gone.md");
+        let request = TurnRequest {
+            files: vec![gone.clone()],
+            ..request(true)
+        };
+        let updates = run(backend.base_url(), request).await;
+        assert_eq!(outline(&updates), ["attachment_error", "ended NotSent"]);
+        let reason = format!("Attachment not found: {}", gone.display());
+        assert_eq!(error(&events(&updates)[0]).0, reason);
+        assert!(backend.requests().is_empty(), "{:?}", backend.requests());
+    }
+
+    #[tokio::test]
+    async fn a_message_the_server_refuses_for_its_files_says_so_from_the_code() {
+        // A7: the 413's detail has a code and limits, no words.
+        let backend = MockBackend::start();
+        backend.respond(
+            "POST",
+            "/chat",
+            Reply::attachment_too_large("big.png", 5 * 1024 * 1024, "claude-x"),
+        );
+        let updates = run(backend.base_url(), request(false)).await;
+        assert_eq!(outline(&updates), ["api_transport_error", "ended NotSent"]);
+        assert_eq!(
+            error(&events(&updates)[0]).0,
+            "The server refused the message: big.png is larger than the 5 MB an image may \
+             be for claude-x."
+        );
+    }
+
+    #[test]
+    fn each_refusal_code_has_its_sentence_and_a_limit_reads_as_a_size() {
+        let rejection = |code: &str, detail: Value| Rejection {
+            status: 413,
+            message: detail.to_string(),
+            code: Some(code.to_owned()),
+            retry_after: None,
+        };
+        assert_eq!(
+            super::too_large(&rejection(
+                "too_many_images",
+                json!({"code": "too_many_images", "limit": 4, "received": 6, "model": "m"})
+            )),
+            "The server refused the message: it carries 6 images, more than the 4 allowed for m."
+        );
+        assert_eq!(
+            super::too_large(&rejection(
+                "attachments_total_too_large",
+                json!({"code": "attachments_total_too_large", "limit_bytes": 33_554_432})
+            )),
+            "The server refused the message: its files together are larger than the 32 MB \
+             allowed."
+        );
+        assert_eq!(
+            super::too_large(&rejection(
+                "attachment_too_large",
+                json!({"code": "attachment_too_large", "limit_bytes": 3_932_160, "model": ""})
+            )),
+            "The server refused the message: an image is larger than the 3.8 MB allowed."
+        );
+        assert_eq!(
+            super::too_large(&rejection("other", json!({}))),
+            "The server refused the message as too large."
+        );
+        assert_eq!(super::size(1000), "1 KB");
+        assert_eq!(super::size(512 * 1024), "512 KB");
+        assert_eq!(super::size(1024 * 1024), "1 MB");
+        assert_eq!(super::size(1024 * 1024 + 1), "1 MB");
     }
 }

@@ -275,3 +275,58 @@ fn a_reply_step_is_never_split_by_a_command() {
     );
     assert_eq!(kinds(&session), ["user", "reply", "command", "command"]);
 }
+
+#[test]
+fn removing_the_last_exchange_takes_the_message_its_reply_and_summary_and_keeps_later_commands() {
+    // R3: `/undo` and `/retry` drop the exchange from the state; the
+    // printed command after it stays, so a view need not print it again.
+    let mut session = finished_turn();
+    session.start_turn("second", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Again."}),
+    );
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    session.command(exchange("/model show", "Model: x"));
+    assert_eq!(
+        kinds(&session),
+        [
+            "user", "reply", "summary", "user", "reply", "summary", "command"
+        ]
+    );
+    assert_eq!(session.settled_len(), 7);
+
+    assert_eq!(session.remove_last_exchange(), Some(3..6));
+    assert_eq!(kinds(&session), ["user", "reply", "summary", "command"]);
+    assert_eq!(reply_text(&session, 1), "Hello.");
+    assert_eq!(session.settled_len(), 4, "still all final");
+
+    assert_eq!(session.remove_last_exchange(), Some(0..3));
+    assert_eq!(kinds(&session), ["command"]);
+    assert_eq!(session.remove_last_exchange(), None, "no exchange left");
+    assert_eq!(kinds(&session), ["command"]);
+}
+
+#[test]
+fn removing_the_last_exchange_after_a_mid_turn_message_takes_only_the_last_user_message() {
+    // As the server's one step and the Python client's cut: the message the
+    // turn picked up mid-way goes with the reply after it.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("first", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Working"}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "prompt_injected", "prompts": [{"source": "user", "text": "also this"}]}),
+    );
+    feed(&mut session, json!({"type": "response", "content": "Both"}));
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "user", "reply", "summary"]
+    );
+    assert_eq!(session.remove_last_exchange(), Some(2..5));
+    assert_eq!(kinds(&session), ["user", "reply"]);
+}

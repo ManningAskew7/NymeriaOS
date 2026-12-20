@@ -8,11 +8,17 @@
 //! One candidate is accepted at once; several open a menu that Tab, Down,
 //! Shift+Tab and Up move through, Enter accepts and Escape closes. Any other
 //! key closes the menu and then does what it normally does.
+//!
+//! A path with white space is written quoted, `@"my file.pdf"`, as the
+//! submit-time parser reads it (D120): a token typed with a quote is
+//! completed inside it, and a candidate with white space gets one. A file
+//! closes its quote; a directory leaves it open, so the next Tab goes on
+//! inside it.
 
 use std::ops::Range;
 
-/// What Tab asks the caller to complete: the path typed so far after `@`,
-/// up to the caret.
+/// What Tab asks the caller to complete: the path typed so far after `@`
+/// (inside the quote of a quoted token), up to the caret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionRequest {
     pub prefix: String,
@@ -21,29 +27,68 @@ pub struct CompletionRequest {
 /// The `@path` token under the caret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
-    /// The path part of the token (after the `@`) through the end of the
-    /// token, which is what an accepted candidate replaces.
+    /// The path part of the token (after the `@`, its quotes included)
+    /// through the end of the token, which is what an accepted candidate
+    /// replaces.
     pub range: Range<usize>,
-    /// The path part before the caret.
+    /// The path before the caret, without its opening quote.
     pub prefix: String,
+    /// The token was typed with an opening quote.
+    pub quoted: bool,
 }
 
 /// Finds the `@path` token whose text runs up to the caret.
 ///
-/// A token is a run of non-whitespace starting with `@`, as the submit-time
-/// attachment parser reads it. Two cases are excluded, both as in the Python
-/// client: a message that is a slash command, and the message's first token,
-/// because a leading `@` names a thread to send the message to rather than
-/// a file.
+/// A token is a run of non-white space starting with `@`, or `@"` up to
+/// its closing quote on the same line (or the caret, while it is open), as
+/// the submit-time attachment parser reads it. Two cases are excluded, both
+/// as in the Python client: a message that is a slash command, and the
+/// message's first token, because a leading `@` names a thread to send the
+/// message to rather than a file.
 pub(crate) fn target(text: &str, caret: usize) -> Option<Target> {
     let lead = text.len() - text.trim_start().len();
     if text[lead..].starts_with('/') {
         return None;
     }
+    let found = quoted(text, caret).or_else(|| plain(text, caret))?;
+    (found.range.start - 1 != lead).then_some(found)
+}
+
+/// A quoted token the caret is inside of, or just after.
+fn quoted(text: &str, caret: usize) -> Option<Target> {
+    let line = text[..caret].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = text[caret..].find('\n').map_or(text.len(), |at| caret + at);
+    let mut found = None;
+    for (at, _) in text[line..caret].match_indices("@\"") {
+        let start = line + at;
+        if text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace())
+        {
+            continue;
+        }
+        let inner = start + 2;
+        let close = text[inner..line_end].find('"').map(|at| inner + at);
+        if close.is_some_and(|close| close + 1 < caret) {
+            continue;
+        }
+        let end = close.map_or(caret, |close| close + 1);
+        found = Some(Target {
+            range: start + 1..end,
+            prefix: text[inner..close.unwrap_or(caret).min(caret)].to_owned(),
+            quoted: true,
+        });
+    }
+    found
+}
+
+/// An unquoted token: the white-space-free run before the caret.
+fn plain(text: &str, caret: usize) -> Option<Target> {
     let start = text[..caret].rfind(char::is_whitespace).map_or(0, |i| {
         i + text[i..].chars().next().map_or(1, char::len_utf8)
     });
-    if !text[start..caret].starts_with('@') || start == lead {
+    if !text[start..caret].starts_with('@') {
         return None;
     }
     let end = text[caret..]
@@ -52,6 +97,29 @@ pub(crate) fn target(text: &str, caret: usize) -> Option<Target> {
     Some(Target {
         range: start + 1..end,
         prefix: text[start + 1..caret].to_owned(),
+        quoted: false,
+    })
+}
+
+/// A listed path as the token's text after `@`: as it is, or quoted when
+/// it holds white space or the token was typed quoted. A directory (ending
+/// in a separator) leaves its quote open. `None`: it cannot be written as a
+/// token (a line break, or a quote inside a quoted path).
+pub(crate) fn written(path: &str, quoted: bool) -> Option<String> {
+    if path.is_empty() || path.contains(['\n', '\r']) {
+        return None;
+    }
+    if !quoted && !path.contains(char::is_whitespace) {
+        return Some(path.to_owned());
+    }
+    if path.contains('"') {
+        return None;
+    }
+    let directory = path.ends_with(['/', std::path::MAIN_SEPARATOR]);
+    Some(if directory {
+        format!("\"{path}")
+    } else {
+        format!("\"{path}\"")
     })
 }
 
@@ -111,7 +179,8 @@ mod tests {
             target(text, caret),
             Some(Target {
                 range: 6..15,
-                prefix: "src/ma".into()
+                prefix: "src/ma".into(),
+                quoted: false,
             })
         );
         assert_eq!(&text[6..15], "src/ma.rs");
@@ -123,7 +192,8 @@ mod tests {
             target("look @", 6),
             Some(Target {
                 range: 6..6,
-                prefix: String::new()
+                prefix: String::new(),
+                quoted: false,
             })
         );
     }
@@ -147,6 +217,55 @@ mod tests {
             target("hi\n@file", 8).is_some(),
             "a token after a line feed counts"
         );
+    }
+
+    #[test]
+    fn a_quoted_token_is_completed_inside_its_quote() {
+        // Open: from the quote to the caret.
+        let text = r#"see @"my fi"#;
+        assert_eq!(
+            target(text, text.len()),
+            Some(Target {
+                range: 5..text.len(),
+                prefix: "my fi".into(),
+                quoted: true,
+            })
+        );
+        // Closed, the caret inside or just after it: through the quote.
+        let text = r#"see @"my file.pdf" now"#;
+        let close = text.find(" now").expect("the closing quote");
+        for caret in [9, close] {
+            let found = target(text, caret).expect("a target");
+            assert_eq!((found.range, found.quoted), (5..close, true), "{caret}");
+            assert_eq!(found.prefix, &text[6..caret.min(close - 1)], "{caret}");
+        }
+        // Past it, the plain rule finds nothing; a quoted mention is a
+        // mention.
+        assert_eq!(target(text, text.len()), None);
+        assert_eq!(target(r#"@"Quoted Name" hi"#, 4), None);
+    }
+
+    #[test]
+    fn a_path_is_written_quoted_when_it_must_be_and_a_directory_stays_open() {
+        assert_eq!(
+            written("src/main.rs", false).as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(written("src/", false).as_deref(), Some("src/"));
+        assert_eq!(
+            written("my file.pdf", false).as_deref(),
+            Some(r#""my file.pdf""#)
+        );
+        assert_eq!(written("my dir/", false).as_deref(), Some(r#""my dir/"#));
+        assert_eq!(written("plain.md", true).as_deref(), Some(r#""plain.md""#));
+        assert_eq!(written(r#"a"b.md"#, false).as_deref(), Some(r#"a"b.md"#));
+        assert_eq!(
+            written(r#"a "b.md"#, false),
+            None,
+            "no quote inside a quote"
+        );
+        assert_eq!(written("a\nb", false), None);
+        assert_eq!(written("", false), None);
     }
 
     #[test]

@@ -1575,8 +1575,10 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
     );
 }
 
+mod attach;
 mod commands;
 mod crossings;
 mod lane;
 mod own;
+mod rewind;
 mod steering;

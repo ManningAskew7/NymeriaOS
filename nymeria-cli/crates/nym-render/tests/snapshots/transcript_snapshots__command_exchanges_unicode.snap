@@ -26,8 +26,7 @@ expression: "sections(entries, *settled, caps, options)"
 |  bash        on
 |  web_search  off
 |
-|[sep:code]
-|[diag:/tools enable <name>]
+|  /tools enable <name>
 |
 |[prompt:› ][user:/provider]
 |  [d:Form closed, nothing sent.]
@@ -54,8 +53,7 @@ expression: "sections(entries, *settled, caps, options)"
 |  bash        on
 |  web_search  off
 |
-|[sep:code]
-|[diag:/tools enable <name>]
+|  /tools enable <name>
 |
 |[prompt:› ][user:/provider]
 |  [d:Form closed, nothing sent.]
@@ -82,8 +80,7 @@ expression: "sections(entries, *settled, caps, options)"
 |  bash        on
 |  web_search  off
 |
-|[sep:code]
-|[diag:/tools enable <name>]
+|  /tools enable <name>
 |
 |[prompt:› ][user:/provider]
 |  [d:Form closed, nothing sent.]

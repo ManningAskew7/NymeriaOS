@@ -49,7 +49,7 @@ use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind, TurnSummary, U
 use nym_core::text;
 use serde_json::Value;
 
-use crate::command_output::{Output, output_rows};
+use crate::command_output::output_rows;
 use crate::markdown::RenderCtx;
 use crate::plain::{collapse, expand_tabs, fit_row, indented_block, truncate, wrap};
 use crate::status::{BarCtx, SegmentRef, turn_summary};
@@ -136,7 +136,6 @@ struct Held {
     theme: Theme,
     caps: RenderCaps,
     rows: Vec<Row>,
-    wants_highlighter: bool,
     /// Drawn by the last pass: one that was not is no longer held.
     seen: bool,
 }
@@ -230,6 +229,21 @@ impl TranscriptView {
         }
     }
 
+    /// The entries at `range` (indices into the entries this view is given)
+    /// were taken out of the middle of the transcript (`/undo`, `/retry`):
+    /// their rows stay printed, and what followed them, already printed,
+    /// is not printed again.
+    pub fn removed(&mut self, range: std::ops::Range<usize>) {
+        if range.end > self.done {
+            // The entry being handed out is among them.
+            self.active = None;
+        }
+        let end = range.end.min(self.done);
+        let start = range.start.min(end);
+        self.kinds.drain(start..end);
+        self.done -= end - start;
+    }
+
     /// Entries already handed out that are gone or replaced: rendering
     /// resumes at the first changed entry. A rewind, the one event that
     /// removes entries, cuts at a user message and appends its notice, so
@@ -308,22 +322,12 @@ impl TranscriptView {
                     sink.block(Kind::Summary, Lead::None, false, rows, Vec::new(), after);
                 }
                 Entry::Command(exchange) => {
-                    let Output {
-                        rows,
-                        settled,
-                        wants_highlighter,
-                    } = if frontier || held == HeldDraw::Whole {
-                        exchange_rows(exchange, ctx)
-                    } else {
-                        self.held_rows(exchange, ctx)
-                    };
-                    sink.wants_highlighter |= wants_highlighter;
                     // Drawn whole each pass until handed out, so its rows are
-                    // all final or all provisional, never split.
-                    let (final_rows, live_rows) = if settled {
-                        (rows, Vec::new())
+                    // all final or all provisional (held), never split.
+                    let (final_rows, live_rows) = if frontier || held == HeldDraw::Whole {
+                        (exchange_rows(exchange, ctx), Vec::new())
                     } else {
-                        (Vec::new(), rows)
+                        (Vec::new(), self.held_rows(exchange, ctx))
                     };
                     sink.block(
                         Kind::Command,
@@ -346,7 +350,7 @@ impl TranscriptView {
 
     /// A held exchange's collapsed rows: from the last pass that drew it, or
     /// rendered now.
-    fn held_rows(&mut self, exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
+    fn held_rows(&mut self, exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
         let at = match self
             .held
             .iter()
@@ -354,18 +358,12 @@ impl TranscriptView {
         {
             Some(at) => at,
             None => {
-                let Output {
-                    rows,
-                    wants_highlighter,
-                    ..
-                } = collapsed_rows(exchange, ctx);
                 self.held.push(Held {
                     exchange: exchange.clone(),
                     width: ctx.render.width,
                     theme: ctx.render.theme.clone(),
                     caps: ctx.render.caps,
-                    rows,
-                    wants_highlighter,
+                    rows: collapsed_rows(exchange, ctx),
                     seen: false,
                 });
                 self.held.len() - 1
@@ -373,11 +371,7 @@ impl TranscriptView {
         };
         let held = &mut self.held[at];
         held.seen = true;
-        Output {
-            rows: held.rows.clone(),
-            settled: false,
-            wants_highlighter: held.wants_highlighter,
-        }
+        held.rows.clone()
     }
 
     fn advance(&mut self, entry: &Entry) {
@@ -617,7 +611,7 @@ fn prompted_rows(text: &str, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
 /// the next entry's (or, under the last one, the live region's), so a turn
 /// summary that follows it is not two blank rows away. An exchange with
 /// nothing to show draws nothing.
-fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
+fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
     let render = RenderCtx {
         width: ctx.render.width.max(1),
         ..ctx.render
@@ -626,8 +620,7 @@ fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output 
     if !exchange.line.trim().is_empty() {
         rows.extend(prompted_rows(&exchange.line, ctx));
     }
-    let output = output_rows(&exchange.output, exchange.level, &render);
-    rows.extend(output.rows);
+    rows.extend(output_rows(&exchange.output, exchange.level, &render));
     let dim = Style::default().attr(Attrs::DIM);
     for note in &exchange.notes {
         let note = collapse(note);
@@ -640,25 +633,25 @@ fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output 
             }
         }
     }
-    Output { rows, ..output }
+    rows
 }
 
 /// An exchange held behind an open reply (D89): its echo, the first
 /// [`HELD_ROWS`] rows of what follows, and one dim row saying how many more
 /// print once the reply ends. One that fits in that is drawn whole.
-fn collapsed_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output {
+fn collapsed_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
     let echo = if exchange.line.trim().is_empty() {
         0
     } else {
         prompted_rows(&exchange.line, ctx).len()
     };
-    let mut output = exchange_rows(exchange, ctx);
+    let mut rows = exchange_rows(exchange, ctx);
     let keep = echo + HELD_ROWS;
-    if output.rows.len() > keep + 1 {
-        let more = output.rows.len() - keep;
+    if rows.len() > keep + 1 {
+        let more = rows.len() - keep;
         let width = ctx.render.width.max(1);
-        output.rows.truncate(keep);
-        output.rows.push(fit_row(
+        rows.truncate(keep);
+        rows.push(fit_row(
             [
                 Span::plain("  "),
                 Span::styled(
@@ -669,7 +662,7 @@ fn collapsed_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Output
             width,
         ));
     }
-    output
+    rows
 }
 
 /// A notice. An autonomous turn's start, a pickup mid-turn and a stop are

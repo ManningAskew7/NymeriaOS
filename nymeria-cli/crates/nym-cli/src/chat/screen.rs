@@ -7,6 +7,7 @@
 //! rows again at the current width (after a resize, on `/redraw`); `clear`
 //! starts over from the welcome panel and hides what was settled before it.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use nym_core::composer::layout;
@@ -244,6 +245,19 @@ impl Screen {
         self.hidden = chat.session.settled_len();
     }
 
+    /// The entries at `range` were taken out of the transcript (`/undo`,
+    /// `/retry`): what was printed stays, and nothing after them is printed
+    /// again. Entries cleared from view before them count no more.
+    pub fn removed(&mut self, range: Range<usize>) {
+        let hidden = self.hidden;
+        self.hidden -= range.end.min(hidden).saturating_sub(range.start);
+        let start = range.start.max(hidden) - hidden;
+        let end = range.end.max(hidden) - hidden;
+        if start < end {
+            self.view.removed(start..end);
+        }
+    }
+
     /// Another thread is the session's: its transcript is drawn from its
     /// first entry, and shown whole from the next replay on, under its own
     /// welcome panel.
@@ -265,10 +279,11 @@ impl Screen {
             caps: self.look.caps,
         };
         // The panel under the composer, if one is up: a form, else the
-        // slash panel.
+        // slash panel or the `@path` menu (one at most: the slash panel is
+        // for a draft starting with `/`, which has no `@path` to complete).
         let form = chat.form_view();
         let slash = if form.is_none() {
-            chat.slash_panel()
+            chat.slash_panel().or_else(|| chat.completion_panel())
         } else {
             None
         };
@@ -647,6 +662,88 @@ mod tests {
             "leaving brings nothing back"
         );
         assert_eq!(emu.count("Said after the clear."), 1);
+    }
+
+    /// A finished exchange, then a command's answer, all printed.
+    fn an_exchange_then_a_command(screen: &mut Screen, chat: &mut Chat, emu: &mut Emu) {
+        connect(chat, &[]);
+        send(chat, "first question", ms(10));
+        chat.turn(
+            event(&json!({"type": "response", "content": "First answer."})),
+            ms(11),
+        );
+        chat.turn(event(&json!({"type": "done", "model": "model-x"})), ms(12));
+        chat.turn(
+            TurnUpdate::Ended(TurnEnd {
+                delivery: Delivery::Answered,
+            }),
+            ms(13),
+        );
+        chat.session.command(nym_core::state::CommandExchange {
+            line: "/model show".to_owned(),
+            output: "Model: model-x".to_owned(),
+            ..nym_core::state::CommandExchange::default()
+        });
+        emu.feed(&screen.frame(chat, ms(14)).bytes);
+        assert_eq!(emu.count("First answer."), 1);
+        assert_eq!(emu.count("Model: model-x"), 1);
+    }
+
+    #[test]
+    fn an_exchange_taken_out_stays_printed_and_what_followed_is_not_printed_again() {
+        // R3: scrollback is not touched; `/redraw` draws without it.
+        let (mut screen, mut chat) = screen_and_chat();
+        let mut emu = Emu::new(80, 30);
+        an_exchange_then_a_command(&mut screen, &mut chat, &mut emu);
+        let range = chat.session.remove_last_exchange().expect("an exchange");
+        screen.removed(range);
+        chat.session.note("A later note.");
+        emu.feed(&screen.frame(&mut chat, ms(20)).bytes);
+        assert_eq!(emu.count("First answer."), 1, "its rows stay");
+        assert_eq!(emu.count("Model: model-x"), 1, "printed once");
+        assert_eq!(emu.count("A later note."), 1);
+
+        let mut redrawn = Emu::new(80, 30);
+        redrawn.feed(&screen.replay(&mut chat, ms(30)).bytes);
+        assert_eq!(redrawn.count("First answer."), 0, "a replay is without it");
+        assert_eq!(redrawn.count("Model: model-x"), 1);
+    }
+
+    #[test]
+    fn an_exchange_taken_out_from_behind_a_clear_leaves_what_follows_shown() {
+        let (mut screen, mut chat) = screen_and_chat();
+        let mut emu = Emu::new(80, 30);
+        an_exchange_then_a_command(&mut screen, &mut chat, &mut emu);
+        screen.clear(&mut chat);
+        let range = chat.session.remove_last_exchange().expect("an exchange");
+        screen.removed(range);
+        chat.session.note("Said after the undo.");
+        emu.feed(&screen.frame(&mut chat, ms(20)).bytes);
+        assert_eq!(emu.count("Said after the undo."), 1);
+        let mut redrawn = Emu::new(80, 30);
+        redrawn.feed(&screen.replay(&mut chat, ms(30)).bytes);
+        assert_eq!(redrawn.count("Said after the undo."), 1);
+        assert_eq!(redrawn.count("Model: model-x"), 0, "still cleared");
+    }
+
+    #[test]
+    fn the_path_menu_is_drawn_under_the_composer() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        for character in "see @s".chars() {
+            chat.key(Key::char(character), Duration::ZERO);
+        }
+        chat.key(Key::plain(KeyCode::Tab), Duration::ZERO);
+        assert!(chat.paths_listed("s", vec!["setup.py".to_owned(), "src/".to_owned()]));
+        let mut emu = Emu::new(80, 30);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let rows = emu.screen_text();
+        let menu = rows
+            .iter()
+            .position(|row| row.contains("setup.py") && row.contains("attach file"))
+            .expect("the file's row");
+        assert!(menu > prompt_row(&emu), "{rows:#?}");
+        assert!(rows[menu + 1].contains("src/") && rows[menu + 1].contains("directory"));
     }
 
     #[test]

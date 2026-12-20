@@ -25,6 +25,7 @@
 pub mod copy;
 pub mod transcript;
 
+use std::ops::Range;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -259,6 +260,52 @@ impl Session {
         self.active_tools.clear();
         self.settle();
         self.change
+    }
+
+    /// The thread's last exchange: the last reply with the user message
+    /// before it (the Python client's `_undo_last_exchange_from_renderer`
+    /// cut), and the summary and notices that follow the reply. Command
+    /// exchanges after it are not part of it. Only the current segment is
+    /// searched. `None` when there is no exchange.
+    #[must_use]
+    pub fn last_exchange(&self) -> Option<Range<usize>> {
+        let reply = self.segment_start
+            + self
+                .segment()
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::Assistant(_)))?;
+        let start = self.segment_start
+            + self.transcript[self.segment_start..reply]
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::User(_)))?;
+        let end = reply
+            + 1
+            + self.transcript[reply + 1..]
+                .iter()
+                .take_while(|entry| matches!(entry, Entry::TurnSummary(_) | Entry::Notice(_)))
+                .count();
+        Some(start..end)
+    }
+
+    /// The thread was rewound one exchange (`/undo`, `/retry`): the
+    /// [`Session::last_exchange`] goes. Returns the indices its entries
+    /// had, so a view that printed them can forget them.
+    pub fn remove_last_exchange(&mut self) -> Option<Range<usize>> {
+        let Range { start, end } = self.last_exchange()?;
+        let removed = end - start;
+        self.transcript.drain(start..end);
+        let shift = |index: usize| match index {
+            index if index <= start => index,
+            index if index < end => start,
+            index => index - removed,
+        };
+        self.open_summary = self
+            .open_summary
+            .filter(|index| !(start..end).contains(index))
+            .map(shift);
+        self.settled = shift(self.settled);
+        self.stream = None;
+        Some(start..end)
     }
 
     /// Reduces one event and says what it changed in the transcript.

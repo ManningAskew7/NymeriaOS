@@ -511,8 +511,8 @@ fn several_candidates_open_a_menu_that_tab_moves_and_enter_accepts() {
     let menu = c.completion_menu().unwrap();
     assert_eq!(
         menu.candidates(),
-        ["src/", "setup.py"],
-        "whitespace cannot survive in a token"
+        ["src/", "setup.py", r#""my file""#],
+        "white space is written quoted"
     );
     assert_eq!(press(&mut c, key(KeyCode::Tab)), Outcome::None);
     assert_eq!(c.completion_menu().unwrap().selected(), 1);
@@ -528,6 +528,27 @@ fn several_candidates_open_a_menu_that_tab_moves_and_enter_accepts() {
     );
     assert_eq!(state(&c), ("see @setup.py", 13));
     assert_eq!(c.completion_menu(), None);
+}
+
+#[test]
+fn a_quoted_token_takes_a_quoted_candidate_and_a_directory_keeps_it_open() {
+    let mut c = at(r#"see @"my d"#, 10);
+    assert_eq!(
+        press(&mut c, key(KeyCode::Tab)),
+        Outcome::Complete(CompletionRequest {
+            prefix: "my d".into()
+        })
+    );
+    assert!(c.show_completions("my d", vec!["my dir/".into()]));
+    assert_eq!(state(&c), (r#"see @"my dir/"#, 13));
+    assert_eq!(
+        press(&mut c, key(KeyCode::Tab)),
+        Outcome::Complete(CompletionRequest {
+            prefix: "my dir/".into()
+        })
+    );
+    assert!(c.show_completions("my dir/", vec!["my dir/a b.pdf".into()]));
+    assert_eq!(state(&c), (r#"see @"my dir/a b.pdf""#, 21));
 }
 
 #[test]

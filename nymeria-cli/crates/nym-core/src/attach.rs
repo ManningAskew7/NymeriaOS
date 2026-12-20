@@ -5,15 +5,16 @@
 //! are the caller's; the answers come in as arguments.
 //!
 //! The rules are the Python client's (`triggers/cli/input.py`
-//! `parse_composer_submission`, `triggers/attachment_helpers.py`), with two
-//! planned differences (D120): `@"a path with spaces"` is one token, and an
-//! `@word` that names nothing on disk and does not look like a path stays
-//! text, so `ping @bob` is sent as typed instead of being refused. The type
+//! `parse_composer_submission`, `triggers/attachment_helpers.py`), with
+//! these differences: `@"a path with spaces"` is one token, and an `@word`
+//! that names nothing on disk and does not look like a path stays text, so
+//! `ping @bob` is sent as typed instead of being refused (D120); a message
+//! that is one `@path` naming a file is that file alone (D123). The type
 //! lists and caps are shared with every other client through
 //! `conformance/cli/attachments/`, which both test suites read.
 //!
 //! ```ignore
-//! let parsed = attach::parse(&text, &cwd, home.as_deref(), |path| path.exists());
+//! let parsed = attach::parse(&text, &cwd, home.as_deref(), on_disk);
 //! for path in &parsed.files {
 //!     // stat and read off the event loop, then:
 //!     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
@@ -202,14 +203,23 @@ pub fn unreadable(path: &Path, reason: &str) -> String {
     format!("Could not read attachment {}: {reason}", path.display())
 }
 
+/// What is at a path, as the caller's file system answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnDisk {
+    Nothing,
+    File,
+    /// A directory or anything else that is not a regular file.
+    Other,
+}
+
 /// A message with its `@file` tokens read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parsed {
     /// What is sent as the message: the text with the file tokens taken out
     /// and runs of spaces and tabs folded to one space, trimmed; the text as
-    /// typed (trimmed) when no token names a file; `[attachment]` or
-    /// `[attachments]` when the files are all there is (a message whose files
-    /// are not all accepted is not sent, so this assumes they are).
+    /// typed (trimmed) when no token names a file; `[attachment]` when the
+    /// file is all there is (a message whose files are not all accepted is
+    /// not sent, so this assumes they are).
     pub message: String,
     /// The files to attach, in the order typed, resolved against the
     /// working directory (`~` against the home directory).
@@ -224,16 +234,17 @@ pub struct Parsed {
 /// and runs to the next white space; `@"..."` is one token up to its closing
 /// quote (on the same line, followed by white space or the end). A line
 /// whose first character is `/` is a command and is never read, and the
-/// message's first token names a thread (a mention), never a file. A token
-/// is a file when it is quoted, looks like a path (a `/` or `\`, an
-/// extension, a leading `~` or `.`), or names something that `exists` says
-/// is there; any other `@word` stays text. `exists` is asked only about
-/// those words, with the resolved path.
+/// message's first token names a thread (a mention), never a file, unless
+/// it is the whole message and names a file (D123). Any other token is a
+/// file when it is quoted, looks like a path (a `/` or `\`, an extension, a
+/// leading `~` or `.`), or names something on disk; any other `@word` stays
+/// text. `on_disk` is asked only about those words and a lone token, with
+/// the resolved path.
 pub fn parse(
     text: &str,
     cwd: &Path,
     home: Option<&Path>,
-    mut exists: impl FnMut(&Path) -> bool,
+    mut on_disk: impl FnMut(&Path) -> OnDisk,
 ) -> Parsed {
     let stripped = py_strip(text);
     if stripped.starts_with('/') {
@@ -242,16 +253,27 @@ pub fn parse(
             ..Parsed::default()
         };
     }
+    let found = tokens(text);
+    if let Some(token) = lone(text, &found) {
+        let path = resolve(token.path, cwd, home);
+        if on_disk(&path) == OnDisk::File {
+            return Parsed {
+                message: message_without(text, std::slice::from_ref(&token.span)),
+                files: vec![path],
+                kept: Vec::new(),
+            };
+        }
+    }
     let mention = mention_start(text);
     let mut removed = Vec::new();
     let mut files = Vec::new();
     let mut kept = Vec::new();
-    for token in tokens(text) {
+    for token in found {
         if Some(token.span.start) == mention {
             continue;
         }
         let path = resolve(token.path, cwd, home);
-        if token.quoted || looks_like_path(token.path) || exists(&path) {
+        if token.quoted || looks_like_path(token.path) || on_disk(&path) != OnDisk::Nothing {
             removed.push(token.span);
             files.push(path);
         } else {
@@ -270,17 +292,41 @@ pub fn parse(
     }
 }
 
+/// Whether `text` may name a file, so the disk has to be asked before it
+/// is sent: it is no command, and has an `@` token that is no mention, or
+/// is one token alone. Pure: what [`parse`] makes of it needs the disk.
+#[must_use]
+pub fn may_name_files(text: &str) -> bool {
+    if py_strip(text).starts_with('/') {
+        return false;
+    }
+    let found = tokens(text);
+    let mention = mention_start(text);
+    lone(text, &found).is_some() || found.iter().any(|token| Some(token.span.start) != mention)
+}
+
 /// The message once the file tokens at `removed` are taken out (Python's
-/// `_remove_attachment_tokens`, then the placeholder for a message of files
-/// alone). Typed text never leaves nothing, in either client: its first
-/// token is a mention and stays.
+/// `_remove_attachment_tokens`), or the placeholder when nothing is left.
+/// Only a lone `@path` leaves nothing (D123): otherwise the first token is
+/// a mention and stays, so Python's `[attachments]` cannot be reached.
 fn message_without(text: &str, removed: &[Range<usize>]) -> String {
     let left = fold_spaces(&without(text, removed));
-    match (py_strip(&left), removed.len()) {
-        ("", 1) => "[attachment]".to_owned(),
-        ("", _) => "[attachments]".to_owned(),
-        (left, _) => left.to_owned(),
+    match py_strip(&left) {
+        "" => "[attachment]".to_owned(),
+        left => left.to_owned(),
     }
+}
+
+/// The message's one token when it is all the message holds (white space
+/// around it aside): no mention to the server, which reads `@x` as one only
+/// with a prompt after it (`core/mention.py` `_parse_mention_prefix`).
+fn lone<'t, 'a>(text: &str, found: &'t [Token<'a>]) -> Option<&'t Token<'a>> {
+    let [token] = found else {
+        return None;
+    };
+    let alone = Some(token.span.start) == mention_start(text)
+        && text[token.span.end..].chars().all(is_py_space);
+    alone.then_some(token)
 }
 
 /// `path` as typed after `@`, made absolute: `~` and `~/...` under `home`
@@ -426,9 +472,19 @@ mod tests {
         PathBuf::from("/work")
     }
 
+    /// `existing` are files; a name ending in `/` is a directory.
     fn parsed(text: &str, existing: &[&str]) -> Parsed {
         parse(text, &cwd(), Some(Path::new("/home/me")), |path| {
-            existing.iter().any(|name| cwd().join(name) == path)
+            existing
+                .iter()
+                .find(|name| cwd().join(name.trim_end_matches('/')) == path)
+                .map_or(OnDisk::Nothing, |name| {
+                    if name.ends_with('/') {
+                        OnDisk::Other
+                    } else {
+                        OnDisk::File
+                    }
+                })
         })
     }
 
@@ -458,7 +514,7 @@ mod tests {
             None,
             |path| {
                 asked.push(path.to_path_buf());
-                false
+                OnDisk::Nothing
             },
         );
         assert_eq!(
@@ -514,21 +570,47 @@ mod tests {
     }
 
     #[test]
-    fn files_alone_leave_the_placeholder_for_their_count() {
-        // Not reachable from typed text (its first token is a mention), so
-        // the message is built from spans directly.
+    fn a_lone_token_naming_a_file_is_that_file_alone_and_anything_else_a_mention() {
+        // D123: the server reads `@x` as a mention only with a prompt after
+        // it, so a lone token is a file when there is one to send.
+        for text in ["@a.txt", "  @a.txt \t", "@a.txt\n"] {
+            let found = parsed(text, &["a.txt"]);
+            assert_eq!(found.files, [PathBuf::from("/work/a.txt")], "{text:?}");
+            assert_eq!(found.message, "[attachment]", "{text:?}");
+        }
+        let found = parsed(r#"@"my notes.md""#, &["my notes.md"]);
         assert_eq!(
-            message_without(" @a.txt  ", std::slice::from_ref(&(1..7))),
-            "[attachment]"
+            (found.files, found.message.as_str()),
+            (vec![PathBuf::from("/work/my notes.md")], "[attachment]")
         );
-        assert_eq!(
-            message_without("@a.txt \t @b.txt", &[0..6, 9..15]),
-            "[attachments]"
-        );
-        assert_eq!(
-            message_without("x @a.txt", std::slice::from_ref(&(2..8))),
-            "x"
-        );
+        // Nothing there, a directory, or a prompt after it: a mention, sent
+        // as typed (trimmed).
+        for (text, existing) in [
+            ("@thread-2", &[][..]),
+            (" @sub ", &["sub/"][..]),
+            ("@a.txt summarise", &["a.txt"][..]),
+        ] {
+            let found = parsed(text, existing);
+            assert!(found.files.is_empty(), "{text:?}");
+            assert_eq!(found.message, text.trim(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_line_that_may_name_a_file_needs_the_disk() {
+        for text in ["see @a.txt", "ping @bob", "@a.txt", r#"@"a b""#, "@x hi @y"] {
+            assert!(may_name_files(text), "{text:?}");
+        }
+        for text in [
+            "hello",
+            "@thread-2 hi",
+            "mail a@b.c",
+            "hello @ world",
+            "/x @a.txt",
+            "@",
+        ] {
+            assert!(!may_name_files(text), "{text:?}");
+        }
     }
 
     #[test]

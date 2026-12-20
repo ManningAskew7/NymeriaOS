@@ -27,16 +27,19 @@
 //! `/transcript`, `/artifacts open`), `model/link.rs` (`/login`,
 //! `/logout`, `/reconnect`, `/account switch`), `model/files.rs`
 //! (`/export`, `/import`, `/artifacts download`), `model/doctor.rs`
-//! (`/doctor terminal`, `/doctor api`).
+//! (`/doctor terminal`, `/doctor api`), `model/rewind.rs` (`/retry`,
+//! `/undo`). `model/attach.rs` is a message's `@file` attachments and the
+//! `@path` menu.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 use std::time::Duration;
 
 use nym_core::command::{Catalog, SlashPanel};
 use nym_core::composer::{Composer, Context, History, Key, Outcome as KeyOutcome};
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus};
-use nym_core::steering::{MessageId, Steering, Ticket};
+use nym_core::steering::{Message, MessageId, Steering, Ticket};
 use nym_core::text::sanitize;
 use nym_protocol::{Delivery, Identity, ThreadOverview};
 use nym_render::status::{
@@ -48,11 +51,15 @@ use nym_render::{Theme, TranscriptOptions};
 use nym_term::caps::TerminalInfo;
 use serde_json::Value;
 
+use self::attach::{Attached, Checking};
+pub use self::attach::{Check, Checked};
 use self::commands::{CatalogState, CommandLine, Pending, Switching};
 pub use self::files::{DownloadRequest, ExportRequest};
 use self::leave::Quitting;
 pub use self::link::{Link, LinkOutcome, Linked};
 use self::panels::OpenForm;
+use self::rewind::Rewinding;
+pub use self::rewind::rewind_failed;
 use self::steer::Steered;
 use super::escape::{EscapeFilter, Filtered};
 use crate::config::LeaveChoice;
@@ -61,6 +68,7 @@ use crate::threads::ThreadRef;
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
 mod appearance;
+mod attach;
 mod commands;
 mod doctor;
 mod files;
@@ -68,6 +76,7 @@ mod inspect;
 mod leave;
 mod link;
 mod panels;
+mod rewind;
 mod steer;
 
 /// How long a status notice shows.
@@ -197,6 +206,21 @@ pub enum Effect {
     Download(DownloadRequest),
     /// Time `GET /health` and report with [`Chat::health_checked`].
     Health,
+    /// Ask the disk about a message's files, off the loop, and report with
+    /// [`Chat::checked`].
+    Check(Check),
+    /// List what the `@path` being completed may name, off the loop, and
+    /// report with [`Chat::paths_listed`].
+    ListPaths(String),
+    /// Take the thread's last exchange back (`POST /threads/{id}/rewind`,
+    /// one step) and report with [`Chat::rewound`].
+    Rewind {
+        thread_id: String,
+    },
+    /// These transcript entries were taken out of the state (`/undo`,
+    /// `/retry`): their rows stay printed, and what followed them is not
+    /// printed again.
+    Removed(Range<usize>),
 }
 
 /// What the loader, the feed and the stop request report, as the model
@@ -284,6 +308,9 @@ pub struct Busy {
     saw_done: bool,
     /// The stream was lost and the driver is rejoining the turn.
     pub rejoining: bool,
+    /// The server would not take it into a busy thread (images cannot be
+    /// queued): it comes back to the composer when the turn ends.
+    refused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,6 +344,12 @@ pub struct Chat {
     pub steering: Steering,
     /// Messages sent into the running turn whose own streams are read.
     steered: BTreeMap<MessageId, Steered>,
+    /// The files of messages the machine holds, until their turns start.
+    attached: BTreeMap<MessageId, Attached>,
+    /// A submit whose files the disk is being asked about.
+    checking: Option<Checking>,
+    /// `/undo` or `/retry`: the rewind on its way, and what follows it.
+    rewinding: Option<Rewinding>,
     pub busy: Option<Busy>,
     /// A turn of the thread a switch left, whose message had not reached
     /// the server: listened to until it does (then let go) or ends. Nothing
@@ -419,6 +452,9 @@ impl Chat {
             composer: Composer::new(history),
             steering: Steering::new(&new_thread),
             steered: BTreeMap::new(),
+            attached: BTreeMap::new(),
+            checking: None,
+            rewinding: None,
             busy: None,
             leaving: None,
             options: TranscriptOptions::default(),
@@ -653,7 +689,8 @@ impl Chat {
     /// What the composer's answer to a key means for the session.
     fn outcome(&mut self, outcome: KeyOutcome, now: Duration) -> Vec<Effect> {
         match outcome {
-            KeyOutcome::None | KeyOutcome::Abort | KeyOutcome::Complete(_) => Vec::new(),
+            KeyOutcome::None | KeyOutcome::Abort => Vec::new(),
+            KeyOutcome::Complete(request) => vec![Effect::ListPaths(request.prefix)],
             KeyOutcome::Submit(text) => self.submit(&text, now),
             KeyOutcome::Interrupt | KeyOutcome::Escape => {
                 if self.busy.is_some() {
@@ -698,13 +735,32 @@ impl Chat {
         }
     }
 
-    /// A chat message, for the steering machine.
+    /// A chat message, for the steering machine. One that may name files
+    /// waits for the disk's answer first (`model/attach.rs`).
     fn message(&mut self, text: &str, line: &str, now: Duration) -> Vec<Effect> {
-        if self.cannot_send(now) || self.switch_loading(now) {
+        if self.cannot_send(now) || self.switch_loading(now) || self.checking_or_rewinding(now) {
             return Vec::new();
         }
+        if nym_core::attach::may_name_files(line) {
+            return self.check(
+                Checking::Message(text.to_owned()),
+                Check::Line(line.to_owned()),
+            );
+        }
+        self.send_typed(text, Message::new(line), Vec::new(), now)
+    }
+
+    /// A typed message whose files (if any) were checked: the submit is
+    /// taken and the machine has it.
+    fn send_typed(
+        &mut self,
+        text: &str,
+        message: Message,
+        files: Vec<std::path::PathBuf>,
+        now: Duration,
+    ) -> Vec<Effect> {
         let mut effects = self.accept(text);
-        effects.extend(self.submit_message(line, now));
+        effects.extend(self.submit_message(message, files, now));
         if self.steering.rows().last().is_some_and(|row| !row.sent) {
             self.say_why_it_waits(now);
         }
@@ -899,6 +955,10 @@ impl Chat {
             TurnUpdate::Event(parsed) => {
                 if let Some(busy) = &mut self.busy {
                     busy.saw_done |= matches!(parsed.event, Event::Done { .. });
+                    busy.refused |= matches!(
+                        &parsed.event,
+                        Event::Error { code, .. } if code == IMAGES_NOT_QUEUED
+                    );
                 }
                 // A first turn names its thread; a thread that had a title
                 // keeps it.
@@ -978,10 +1038,11 @@ impl Chat {
                  will be in the thread's history.",
             );
         }
-        if end.delivery == Delivery::NotSent {
-            // The backend never took it: back where it can be sent again,
-            // below whatever was typed since and ahead of what waited
-            // behind it (handed back next).
+        if end.delivery == Delivery::NotSent || busy.refused {
+            // The backend never took it: back where it can be sent again
+            // (as typed, its files' tokens included), below whatever was
+            // typed since and ahead of what waited behind it (handed back
+            // next).
             self.hand_back(std::slice::from_ref(&busy.message));
         }
         // Complete: what waits goes next. Stopped or failed: it comes back,
@@ -1229,6 +1290,10 @@ impl Chat {
         });
     }
 }
+
+/// The error code of a message with images refused by a busy thread
+/// (`core/agent.py`): it never ran, so it comes back.
+const IMAGES_NOT_QUEUED: &str = "queue_image_attachments_unsupported";
 
 /// The line for a turn this session stopped following on a thread switch.
 fn keeps_running(thread_id: &str) -> String {

@@ -112,9 +112,22 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
     finish(place, live, said, first, here).await
 }
 
-/// `/reconnect`: the saved login, as a launch would use it; without one,
-/// this machine's own sign-in where the launch may use it.
+/// `/reconnect`: the session's own address and token, proven again (a
+/// session connected by `NYMERIA_CLI_API_KEY` or a flag has no saved login
+/// to fall back on, D101); with none, the saved login, as a launch would
+/// use it; without one, this machine's own sign-in where the launch may
+/// use it.
 async fn reconnect(first: bool, here: &Here) -> Done {
+    if let Some(token) = &here.token {
+        let place = here.place.clone();
+        return match login::prove(&place, token).await {
+            Err(refusal) => (LinkOutcome::Failed(refusal.message().to_owned()), None),
+            Ok(live) => {
+                let said = vec![(reconnected(&place), false)];
+                finish(place, live, said, first, here).await
+            }
+        };
+    }
     let saved = here.cli_config.as_deref().map(CliConfig::load);
     let profile = saved
         .as_ref()
@@ -149,19 +162,20 @@ async fn reconnect(first: bool, here: &Here) -> Done {
                 api_url: connection.api_url.value,
                 user_id: connection.user_id.value,
             };
-            let mut said = vec![(
-                format!(
-                    "Reconnected to {} as {}.",
-                    sanitize(&place.api_url),
-                    sanitize(&place.user_id)
-                ),
-                false,
-            )];
+            let mut said = vec![(reconnected(&place), false)];
             // A sign-in's own note says what it did: part of the answer.
             said.extend(live.warnings.drain(..).map(|warning| (warning, true)));
             finish(place, live, said, first, here).await
         }
     }
+}
+
+fn reconnected(place: &Place) -> String {
+    format!(
+        "Reconnected to {} as {}.",
+        sanitize(&place.api_url),
+        sanitize(&place.user_id)
+    )
 }
 
 /// `/account switch`: the session's backend and token, acting as

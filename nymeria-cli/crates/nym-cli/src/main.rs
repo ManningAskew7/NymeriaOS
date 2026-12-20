@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 mod app;
 mod args;
+mod attach_io;
 mod catalog_cache;
 mod chat;
 mod config;

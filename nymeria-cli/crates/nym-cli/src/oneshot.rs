@@ -138,6 +138,8 @@ async fn turn(
             message: message.to_owned(),
             claim_first: false,
             steered: false,
+            // As the Python client's `-m`: the text as given.
+            files: Vec::new(),
         },
     );
     // Set by the first interrupt: the stop request and when to stop waiting

@@ -107,10 +107,12 @@ fn user_entries() -> Vec<Entry> {
                 Attachment {
                     name: "build.log".to_owned(),
                     mime_type: "text/plain".to_owned(),
+                    path: None,
                 },
                 Attachment {
                     name: "screenshot.png".to_owned(),
                     mime_type: "image/png".to_owned(),
+                    path: None,
                 },
             ],
             context_summary: String::new(),

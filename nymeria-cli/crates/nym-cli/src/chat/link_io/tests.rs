@@ -374,6 +374,63 @@ async fn reconnect_uses_the_saved_login_and_says_so_without_one() {
 }
 
 #[tokio::test]
+async fn reconnect_proves_the_sessions_own_token_before_any_saved_login() {
+    // D101: a session connected by `NYMERIA_CLI_API_KEY` or a flag has no
+    // saved login; `/reconnect` proves what it holds, at its own address.
+    let backend = backend();
+    let scratch = Scratch::new("reconnect-held");
+    let url = backend.base_url();
+    save(&scratch, "http://saved.example", "nym_saved");
+    let before = std::fs::read(scratch.config()).unwrap();
+    let done = run(
+        Link::Reconnect { first: false },
+        here(&scratch, &url, Some(TOKEN)),
+    )
+    .await;
+    assert_eq!(
+        linked(&done).said,
+        vec![(format!("Reconnected to {url} as default."), false)]
+    );
+    assert_eq!(linked(&done).place.api_url, url);
+    assert_eq!(
+        done.1.as_ref().map(|(_, token)| token.expose()),
+        Some(TOKEN),
+        "the same token, kept for the session"
+    );
+    let me = backend
+        .requests()
+        .into_iter()
+        .rfind(|request| request.path == "/me")
+        .unwrap();
+    assert_eq!(
+        me.header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(
+        std::fs::read(scratch.config()).unwrap(),
+        before,
+        "nothing saved"
+    );
+
+    // Refused: said, and nothing else is tried.
+    backend.respond("GET", "/me", Reply::json(401, r#"{"detail": "expired"}"#));
+    let done = run(
+        Link::Reconnect { first: false },
+        here(&scratch, &url, Some(TOKEN)),
+    )
+    .await;
+    assert!(matches!(&done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
+    assert!(done.1.is_none());
+    assert!(
+        backend
+            .requests()
+            .iter()
+            .all(|request| request.header("authorization") != Some("Bearer nym_saved")),
+        "the saved login is not tried"
+    );
+}
+
+#[tokio::test]
 async fn an_account_switch_acts_as_the_user_with_the_same_token_and_saves_nothing() {
     // W1, W2.
     let backend = backend();

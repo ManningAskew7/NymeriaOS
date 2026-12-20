@@ -15,14 +15,14 @@
 
 use std::time::Duration;
 
-use nym_core::command::{Enter, OnEnter, Route, route, usage_hint};
+use nym_core::command::{Enter, OnEnter, usage_hint};
 use nym_core::composer::{Action, Context, Outcome as KeyOutcome, restored};
 use nym_core::form::{Form, Input, Submit};
-use nym_core::state::CommandExchange;
+use nym_core::state::{CommandExchange, CommandLevel};
 use nym_render::form_panel::{FormBody, FormFilter, FormList, FormOptionView, FormText, FormView};
 use nym_render::slash_panel::{MarkerKind, SlashPanelView, SlashRow};
 
-use super::commands::{Origin, built};
+use super::commands::Origin;
 use super::link::Ask;
 use super::{Chat, Effect};
 
@@ -47,6 +47,9 @@ pub(super) enum Local {
     Login(Ask),
     /// Leaving while a turn runs (`model/leave.rs`).
     Leave,
+    /// `/undo` without `--yes` (`model/rewind.rs`): `echo` is the line the
+    /// answer is shown under.
+    Undo { echo: String },
 }
 
 impl OpenForm {
@@ -149,6 +152,7 @@ impl Chat {
         match (&open.local, &action) {
             (Some(Local::Login(_)), Action::Enter) => return self.answer_ask(now),
             (Some(Local::Leave), Action::Enter) => return self.answer_leave(now),
+            (Some(Local::Undo { .. }), Action::Enter) => return self.answer_undo(),
             _ => {}
         }
         if open.form.is_busy() {
@@ -238,6 +242,10 @@ impl Chat {
             }
             // Staying needs no note.
             Some(Local::Leave) => return,
+            Some(Local::Undo { echo, .. }) => {
+                self.show_answer(&echo, "Nothing was removed.".to_owned(), CommandLevel::Info);
+                return;
+            }
             None => {}
         }
         let origin = Origin::Form(open.id);
@@ -309,20 +317,12 @@ impl Chat {
             .iter()
             .map(|row| {
                 let (marker, kind) = tag(row.on_enter);
-                let later = matches!(
-                    route(&row.text, &self.catalog),
-                    Route::Owned { command, .. } if !built(command)
-                );
                 SlashRow {
                     command: row.text.clone(),
                     hint: row.hint.clone(),
                     marker: marker.to_owned(),
                     kind,
-                    description: if later {
-                        format!("{} (later build)", row.description)
-                    } else {
-                        row.description.clone()
-                    },
+                    description: row.description.clone(),
                     alias_of: row.target.clone(),
                 }
             })
