@@ -440,3 +440,33 @@ fn tab_on_a_line_that_is_one_token_completes_it_and_on_a_mention_asks_nothing() 
     }
     assert_eq!(chat.key(Key::plain(KeyCode::Tab), at(2)), []);
 }
+
+// ----- leaving while a message's files are read ---------------------------------
+
+/// A session whose message with a file is out, its file still being read.
+fn reading() -> Chat {
+    let mut chat = ready();
+    submit(&mut chat, "see @notes.md", at(10));
+    let effects = chat.checked(chat.check_ticket, checked("see", &[NOTES]), at(10));
+    assert_eq!(sends(&effects).len(), 1);
+    chat
+}
+
+#[test]
+fn leaving_while_a_messages_files_are_read_never_asks_and_says_it_was_not_sent() {
+    let mut chat = reading();
+    assert_eq!(chat.key(Key::ctrl('d'), at(11)), [Effect::Quit]);
+    assert!(chat.form().is_none(), "no question");
+    assert_eq!(
+        chat.farewell(),
+        [
+            "The message was not sent: its files were still being read. Up recalls it in the next \
+          session."
+        ]
+    );
+    // Read, its request is on its way: leaving asks, as for any turn.
+    let mut chat = reading();
+    chat.turn(TurnUpdate::Read, at(11));
+    assert!(!chat.key(Key::ctrl('d'), at(12)).contains(&Effect::Quit));
+    assert!(chat.form().is_some(), "the question about leaving");
+}

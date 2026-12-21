@@ -582,7 +582,8 @@ pub(super) fn opened_thread(id: &str, title: &str) -> Opened {
             updated_at: String::new(),
             created_at: String::new(),
         },
-        session: Session::new(Some(id.to_owned())),
+        history: json!([]),
+        status: None,
         overview: Err("not asked".to_owned()),
     }
 }

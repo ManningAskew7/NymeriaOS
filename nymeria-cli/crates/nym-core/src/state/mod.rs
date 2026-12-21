@@ -389,8 +389,9 @@ impl Session {
     }
 
     /// A loaded history is final as a whole: what arrives later belongs to
-    /// a new reply.
-    pub(crate) fn settle_all(&mut self) {
+    /// a new reply. So is one drawn again with what the screen showed after
+    /// it kept below.
+    pub fn settle_all(&mut self) {
         self.settled = self.transcript.len();
     }
 

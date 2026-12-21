@@ -40,14 +40,16 @@ pub(super) struct Steered {
 
 impl Chat {
     /// The session cannot start a turn now: not connected, a thread or a
-    /// connection still opening, a message for the thread left still on its
-    /// way, a question of this client's own open, or leaving. (A rewind
+    /// connection still opening (also the watcher's drawing of one), a
+    /// message for the thread left still on its way, a question of this
+    /// client's own open, or leaving. (A rewind
     /// needs nothing here: it starts only with the machine empty, and
     /// nothing typed reaches the machine while it is out.)
     pub(super) fn held(&self) -> bool {
         self.phase != Phase::Ready
             || self.leaving.is_some()
             || self.switching.is_some()
+            || self.watch_loading()
             || self.linking.is_some()
             || self.asking()
             || self.quitting.is_some()
@@ -68,7 +70,7 @@ impl Chat {
     /// What the machine asked, carried out. A message with files that came
     /// back (recalled, stopped, its thread left) is typed again with its
     /// tokens, so its files are not kept here.
-    fn carried(&mut self, acts: Vec<steering::Effect>, now: Duration) -> Vec<Effect> {
+    pub(super) fn carried(&mut self, acts: Vec<steering::Effect>, now: Duration) -> Vec<Effect> {
         let effects = self.carry_out(acts, now);
         let rows = self.steering.rows();
         self.attached
@@ -211,12 +213,14 @@ impl Chat {
     }
 
     /// Echoes the message (its files as pills), opens its reply and starts
-    /// the driver, which reads the files.
+    /// the driver, which reads the files. A turn started elsewhere still
+    /// drawn is cut first, with a line.
     fn start(&mut self, id: MessageId, message: String, now: Duration) -> Vec<Effect> {
         let Attached { typed, files } = self.attached.remove(&id).unwrap_or_else(|| Attached {
             typed: message.clone(),
             files: Vec::new(),
         });
+        let mut effects = self.own_started(now);
         let (thread_id, claim_first) = match &self.thread {
             Some(thread) => (thread.id.clone(), false),
             None => {
@@ -227,9 +231,11 @@ impl Chat {
         };
         let pills = files.iter().map(|path| pill(path)).collect();
         self.session.start_turn(&message, pills, now);
-        self.busy = Some(Busy::new(id, thread_id.clone(), typed, false));
+        let mut busy = Busy::new(id, thread_id.clone(), typed, false);
+        busy.reading = !files.is_empty();
+        self.busy = Some(busy);
         self.stop_said = None;
-        vec![Effect::Send {
+        effects.push(Effect::Send {
             id,
             request: TurnRequest {
                 thread_id,
@@ -238,7 +244,8 @@ impl Chat {
                 steered: false,
                 files,
             },
-        }]
+        });
+        effects
     }
 
     /// A sent message became a turn of its own: echoed, then its stream so
@@ -253,10 +260,10 @@ impl Chat {
     ) -> Vec<Effect> {
         self.steered.remove(&id);
         let thread_id = self.command_thread();
+        let mut effects = self.own_started(now);
         self.session.start_turn(&text, Vec::new(), now);
         self.busy = Some(Busy::new(id, thread_id, text, true));
         self.stop_said = None;
-        let mut effects = Vec::new();
         for parsed in events {
             let update = if matches!(parsed.event, Event::TurnStarted { .. }) {
                 TurnUpdate::Started(parsed)
@@ -335,13 +342,16 @@ impl Chat {
                 );
                 Vec::new()
             }
-            TurnUpdate::Claimed | TurnUpdate::Rejoining { .. } | TurnUpdate::Rejoined => Vec::new(),
+            TurnUpdate::Read
+            | TurnUpdate::Claimed
+            | TurnUpdate::Rejoining { .. }
+            | TurnUpdate::Rejoined => Vec::new(),
         }
     }
 
     /// Asks the backend to stop whatever holds the thread: this client's
-    /// turn, or (by `/stop` at rest) one started elsewhere, a scheduled task
-    /// or another device's, which this build does not draw.
+    /// turn, one started elsewhere that is on screen (Ctrl+C stops it too),
+    /// or (by `/stop` at rest) one that is not shown.
     pub(super) fn request_stop(&mut self, now: Duration) -> Vec<Effect> {
         if self.busy.is_none() && self.thread.is_none() {
             self.say("Nothing is running.", now);
@@ -446,6 +456,7 @@ impl Busy {
             saw_done: false,
             rejoining: false,
             refused: false,
+            reading: false,
         }
     }
 }

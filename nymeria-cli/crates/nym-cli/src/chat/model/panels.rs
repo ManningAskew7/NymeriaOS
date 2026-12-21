@@ -18,6 +18,7 @@ use std::time::Duration;
 use nym_core::command::{Enter, OnEnter, usage_hint};
 use nym_core::composer::{Action, Context, Outcome as KeyOutcome, restored};
 use nym_core::form::{Form, Input, Submit};
+use nym_core::prompt::Prompt;
 use nym_core::state::{CommandExchange, CommandLevel};
 use nym_render::form_panel::{FormBody, FormFilter, FormList, FormOptionView, FormText, FormView};
 use nym_render::slash_panel::{MarkerKind, SlashPanelView, SlashRow};
@@ -51,6 +52,9 @@ pub(super) enum Local {
     /// `/undo` without `--yes` (`model/rewind.rs`): `echo` is the line the
     /// answer is shown under, `message_id` the message the question quotes.
     Undo { echo: String, message_id: String },
+    /// A prompt a turn waits on (`model/prompts.rs`), its form opened at
+    /// `opened` (the session's clock), from when Enter is counted.
+    Prompt { prompt: Prompt, opened: Duration },
 }
 
 impl OpenForm {
@@ -151,6 +155,14 @@ impl Chat {
             return Vec::new();
         };
         let leave = matches!(open.local, Some(Local::Leave { .. }));
+        if let Some(Local::Prompt { prompt, .. }) = &open.local
+            && matches!(action, Action::Escape | Action::Abort)
+        {
+            let prompt = prompt.clone();
+            self.close_form();
+            self.prompt_left(&prompt, now);
+            return Vec::new();
+        }
         // Ctrl+C on the question about leaving is "stay", not a stop.
         if matches!(action, Action::Escape | Action::Abort)
             || (leave && action == Action::Interrupt)
@@ -163,6 +175,7 @@ impl Chat {
             (Some(Local::Login(_)), Action::Enter) => return self.answer_ask(now),
             (Some(Local::Leave { .. }), Action::Enter) => return self.answer_leave(now),
             (Some(Local::Undo { .. }), Action::Enter) => return self.answer_undo(),
+            (Some(Local::Prompt { .. }), Action::Enter) => return self.answer_prompt(now),
             _ => {}
         }
         if open.form.is_busy() {
@@ -256,6 +269,12 @@ impl Chat {
                 self.show_answer(&echo, "Nothing was removed.".to_owned(), CommandLevel::Info);
                 return;
             }
+            // Another question needs the screen, or its thread is left: it
+            // waits again (a switch then lets it go with its thread).
+            Some(Local::Prompt { prompt, .. }) => {
+                self.prompt_put_back(prompt);
+                return;
+            }
             None => {}
         }
         let origin = Origin::Form(open.id);
@@ -282,10 +301,16 @@ impl Chat {
         self.open_form_asking(form, None);
     }
 
-    /// Opens `form`, for a question of this client's own when `local`.
+    /// Opens `form`, for a question of this client's own when `local`. A
+    /// prompt's form it replaces waits to open again.
     pub(super) fn open_form_asking(&mut self, form: Form, local: Option<Local>) {
         let stash = match self.form.take() {
-            Some(open) => open.stash,
+            Some(open) => {
+                if let Some(Local::Prompt { prompt, .. }) = open.local {
+                    self.prompt_put_back(prompt);
+                }
+                open.stash
+            }
             None => self.composer.text().to_owned(),
         };
         self.composer.load("");

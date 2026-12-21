@@ -417,6 +417,9 @@ impl Chat {
             let returned = self.steering.count() + self.recall_commands();
             self.new_thread = None;
             let thread_id = self.new_thread_id();
+            // Nothing of the thread left is drawn on the new place (W12).
+            effects.extend(self.watch_left(now));
+            self.prompts.left_thread(&thread_id);
             effects.extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             if returned > 0 {
                 self.note_where_shown(format!(
@@ -435,6 +438,11 @@ impl Chat {
             self.reasoning_hint = None;
             self.catalog_moved();
             effects.push(Effect::NewThread);
+        } else if !first {
+            // The same place over a new feed: what the change hid is looked
+            // for once it is up.
+            let lost = self.watch.feed_down();
+            effects.extend(self.carry_watch(lost, now));
         }
         if first {
             self.catalog_connected(&connected.identity.id, &connected.backend_version);
@@ -478,8 +486,12 @@ impl Chat {
             Ok(said) => {
                 self.phase = Phase::SignedOut;
                 self.feed_down = false;
+                // No feed until a connection: what it misses meanwhile is
+                // looked for when one is up.
+                let lost = self.watch.feed_down();
+                let mut effects = self.carry_watch(lost, now);
                 // Typed while the file was written: nothing can send it now.
-                let effects = self.steer(now, Steering::recall_asked);
+                effects.extend(self.steer(now, Steering::recall_asked));
                 self.recall_commands();
                 self.show_answer(&running.echo, said, CommandLevel::Success);
                 effects

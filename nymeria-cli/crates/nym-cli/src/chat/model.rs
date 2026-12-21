@@ -29,7 +29,9 @@
 //! (`/export`, `/import`, `/artifacts download`), `model/doctor.rs`
 //! (`/doctor terminal`, `/doctor api`), `model/rewind.rs` (`/retry`,
 //! `/undo`). `model/attach.rs` is a message's `@file` attachments and the
-//! `@path` menu.
+//! `@path` menu. `model/watching.rs` shows the turns this client did not start
+//! on the open thread (the watcher, `nym_core::watch`); `model/prompts.rs`
+//! answers the prompts a turn waits on from a form.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -41,6 +43,7 @@ use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus};
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
 use nym_core::text::sanitize;
+use nym_core::watch::{self, FeedEvent, Watch};
 use nym_protocol::{Delivery, Identity, ThreadOverview};
 use nym_render::status::{
     Activity, ActivityPhase, Connection as LinkState, LayoutChange, NoticeLevel, StatusBarLayout,
@@ -58,9 +61,12 @@ pub use self::files::{DownloadRequest, ExportRequest};
 use self::leave::Quitting;
 pub use self::link::{Link, LinkOutcome, Linked};
 use self::panels::OpenForm;
+use self::prompts::Prompts;
 use self::rewind::Rewinding;
 pub use self::rewind::rewind_failed;
 use self::steer::Steered;
+pub use self::watching::{Heard, WatchEffect};
+use self::watching::{Opening, Watched};
 use super::escape::{EscapeFilter, Filtered};
 use crate::config::LeaveChoice;
 use crate::look::{Appearance, AppearanceEdit};
@@ -76,8 +82,10 @@ mod inspect;
 mod leave;
 mod link;
 mod panels;
+mod prompts;
 mod rewind;
 mod steer;
+mod watching;
 
 /// How long a status notice shows.
 pub const NOTICE_TTL: Duration = Duration::from_secs(6);
@@ -230,6 +238,8 @@ pub enum Effect {
     /// `/retry`): their rows stay printed, and what followed them is not
     /// printed again.
     Removed(Range<usize>),
+    /// The watcher's and the prompts' requests (`model/watching.rs`).
+    Watch(WatchEffect),
 }
 
 /// What the loader, the feed and the stop request report, as the model
@@ -241,17 +251,19 @@ pub enum FeedItem {
     Up,
     /// The feed is down; the listener keeps trying.
     Down,
-    /// One event of the account's feed. `fanout` marks a copy of another
-    /// turn's event made for a queued prompt's stream.
-    Event { parsed: Parsed, fanout: bool },
+    /// One event of the account's feed, with the marks its raw payload
+    /// carries (a copy made for a queued prompt's stream, its task).
+    Event(FeedEvent),
 }
 
 /// The thread on screen and what the server said about it when it was
-/// opened.
+/// opened: its history with the hidden anchors (`loader::messages`), drawn
+/// as the watcher says, and its status, the watcher's first look.
 #[derive(Clone, Debug)]
 pub struct Opened {
     pub thread: ThreadRef,
-    pub session: Session,
+    pub history: Value,
+    pub status: Option<watch::Status>,
     pub overview: Result<ThreadOverview, String>,
 }
 
@@ -318,6 +330,9 @@ pub struct Busy {
     /// The server would not take it into a busy thread (images cannot be
     /// queued): it comes back to the composer when the turn ends.
     refused: bool,
+    /// Its files are being read: nothing was sent yet, and leaving now
+    /// leaves it unsent.
+    reading: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -437,6 +452,20 @@ pub struct Chat {
     quitting: Option<Quitting>,
     /// What became of saving the answer to leaving, for the way out.
     saved_note: Option<String>,
+    /// Turns this client did not start on the open thread.
+    watch: Watch,
+    /// Such a turn on screen.
+    watched: Option<Watched>,
+    /// The stream read only to learn a turn's end (`Follow`), and how it
+    /// ended so far.
+    following: Option<(watch::Ticket, watch::FollowEnd)>,
+    /// The history the watcher is opening the thread with.
+    opening: Option<Opening>,
+    /// The thread is being read again to show it in place: the length the
+    /// transcript had then (what follows is kept).
+    reopening: Option<usize>,
+    /// Prompts a turn waits on (`model/prompts.rs`).
+    prompts: Prompts,
 }
 
 impl Chat {
@@ -504,6 +533,12 @@ impl Chat {
             leave_default: None,
             quitting: None,
             saved_note: None,
+            watch: Watch::new(),
+            watched: None,
+            following: None,
+            opening: None,
+            reopening: None,
+            prompts: Prompts::default(),
         };
         chat.set_appearance(appearance);
         chat
@@ -529,9 +564,10 @@ impl Chat {
     pub fn context(&self) -> Context {
         let form = self.form.as_ref().map(|open| &open.form);
         Context {
-            // A turn on screen: Ctrl+C stops it. While the machine settles
-            // what one left, a draft is cleared as at rest.
-            busy: self.busy.is_some(),
+            // A turn on screen (also one started elsewhere): Ctrl+C stops
+            // it. While the machine settles what one left, a draft is
+            // cleared as at rest.
+            busy: self.running(),
             history: form.is_none(),
             suggest: form.is_none() && self.usage_hint().is_empty(),
             secret: form.is_some_and(nym_core::form::Form::is_secret),
@@ -576,9 +612,14 @@ impl Chat {
         }
     }
 
+    /// A turn is on screen: this client's, or one it did not start.
+    pub fn running(&self) -> bool {
+        self.busy.is_some() || self.watched.is_some()
+    }
+
     /// What the activity segment says.
     pub fn activity(&self, now: Duration) -> Activity {
-        if self.busy.is_none() {
+        if !self.running() {
             return Activity::Ready;
         }
         let since = self.session.turn.started_at.unwrap_or(now);
@@ -632,8 +673,8 @@ impl Chat {
     }
 
     /// Whether the bar animates a spinner.
-    pub const fn animates(&self) -> bool {
-        self.animation && self.busy.is_some()
+    pub fn animates(&self) -> bool {
+        self.animation && self.running()
     }
 
     /// The next moment the screen changes without anything happening: a
@@ -646,7 +687,7 @@ impl Chat {
             .as_ref()
             .and_then(|timed| timed.until)
             .filter(|until| *until > now);
-        let busy = self.busy.as_ref().map(|_| {
+        let busy = self.running().then(|| {
             now + if self.animation {
                 SPINNER_TICK
             } else {
@@ -681,6 +722,7 @@ impl Chat {
             effects.extend(self.handle_key(key, now));
         }
         effects.extend(self.retry_catalog(now));
+        self.open_waiting_prompt(now);
         effects
     }
 
@@ -751,6 +793,7 @@ impl Chat {
             }
             Err(reason) => self.warn(&format!("Editor: {reason}"), now),
         }
+        self.prompt_guard_from(now);
     }
 
     /// A chat message, for the steering machine. One that may name files
@@ -832,10 +875,14 @@ impl Chat {
         true
     }
 
-    /// One of `/login`'s steps, or the question about leaving, is open:
-    /// what waits goes on once it is answered or closed.
+    /// One of `/login`'s steps, the question about leaving, or `/undo`'s,
+    /// is open: what waits goes on once it is answered or closed. A prompt
+    /// holds nothing back: it is the turn's question, not this client's.
     fn asking(&self) -> bool {
-        self.form.as_ref().is_some_and(|open| open.local.is_some())
+        self.form
+            .as_ref()
+            .and_then(|open| open.local.as_ref())
+            .is_some_and(|local| !matches!(local, panels::Local::Prompt { .. }))
     }
 
     /// What waited goes on, now that nothing stands in its way.
@@ -916,14 +963,16 @@ impl Chat {
         effects
     }
 
-    /// The thread the launch asked for is the session's: what was typed
-    /// while it loaded goes there.
+    /// The thread the launch asked for is the session's: its history is
+    /// drawn as the watcher says, and what was typed while it loaded goes
+    /// there.
     fn opened_at_launch(&mut self, opened: Opened, now: Duration) -> Vec<Effect> {
         let thread_id = opened.thread.id.clone();
         self.thread = Some(opened.thread);
-        self.session = opened.session;
         self.overview = Some(opened.overview);
-        self.steer_thread(now, |machine| machine.thread_named(&thread_id))
+        let mut effects = self.show_opened(&thread_id, opened.history, opened.status, None, now);
+        effects.extend(self.steer_thread(now, |machine| machine.thread_named(&thread_id)));
+        effects
     }
 
     /// An update of the stream of the message `id`: the turn on screen's,
@@ -953,16 +1002,27 @@ impl Chat {
             return self.turn_left(left, update, now);
         }
         // The message's own turn took the thread: the server holds it
-        // (`/undo`, `/retry`). A rejoin replays the start as an event.
-        if matches!(&update, TurnUpdate::Started(_))
-            || matches!(&update, TurnUpdate::Event(parsed) if matches!(parsed.event, Event::TurnStarted { .. }))
+        // (`/undo`, `/retry`), and the watcher knows the turn as this
+        // client's. A rejoin replays the start as an event.
+        if let TurnUpdate::Started(parsed) | TurnUpdate::Event(parsed) = &update
+            && let Event::TurnStarted { turn_id, .. } = &parsed.event
         {
             self.session.sent(nym_core::state::OnServer::Yes);
+            if let Some(turn_id) = turn_id {
+                self.watch.own_named(turn_id);
+            }
         }
         match update {
+            TurnUpdate::Read => {
+                if let Some(busy) = &mut self.busy {
+                    busy.reading = false;
+                }
+                Vec::new()
+            }
             TurnUpdate::Claimed => {
                 if let Some(id) = self.claiming.take() {
                     self.session.thread_id = Some(id.clone());
+                    self.watch.claimed(&id);
                     self.thread = Some(ThreadRef {
                         id,
                         title: String::new(),
@@ -990,25 +1050,7 @@ impl Chat {
                         Event::Error { code, .. } if code == IMAGES_NOT_QUEUED
                     );
                 }
-                // A first turn names its thread; a thread that had a title
-                // keeps it.
-                let untitled = self.title.is_none()
-                    && self
-                        .thread
-                        .as_ref()
-                        .is_none_or(|thread| thread.title.trim().is_empty());
-                // A turn sent on to another thread reports that thread's.
-                if let Event::Done {
-                    title,
-                    dispatched_to,
-                    ..
-                } = &parsed.event
-                    && untitled
-                    && dispatched_to.is_empty()
-                    && !title.trim().is_empty()
-                {
-                    self.title = Some(sanitize(title.trim()).into_owned());
-                }
+                self.title_from(&parsed);
                 self.session.apply(&parsed, now);
                 self.steer(now, |machine| machine.turn_event(&parsed.event))
             }
@@ -1023,13 +1065,7 @@ impl Chat {
                 if let Some(busy) = &mut self.busy {
                     busy.rejoining = true;
                 }
-                self.notice = Some(TimedNotice {
-                    notice: StatusNotice {
-                        text: "Connection lost, rejoining the turn...".to_owned(),
-                        level: NoticeLevel::Warning,
-                    },
-                    until: None,
-                });
+                self.say_rejoining();
                 Vec::new()
             }
             TurnUpdate::Rejoined => {
@@ -1041,6 +1077,39 @@ impl Chat {
             }
             TurnUpdate::Ended(end) => self.turn_ended(&end, now),
         }
+    }
+
+    /// A first turn names its thread; a thread that had a title keeps it.
+    /// A turn sent on to another thread reports that thread's.
+    fn title_from(&mut self, parsed: &Parsed) {
+        let untitled = self.title.is_none()
+            && self
+                .thread
+                .as_ref()
+                .is_none_or(|thread| thread.title.trim().is_empty());
+        if let Event::Done {
+            title,
+            dispatched_to,
+            ..
+        } = &parsed.event
+            && untitled
+            && dispatched_to.is_empty()
+            && !title.trim().is_empty()
+        {
+            self.title = Some(sanitize(title.trim()).into_owned());
+        }
+    }
+
+    /// A turn's stream was lost and is being rejoined: said until something
+    /// replaces it.
+    fn say_rejoining(&mut self) {
+        self.notice = Some(TimedNotice {
+            notice: StatusNotice {
+                text: "Connection lost, rejoining the turn...".to_owned(),
+                level: NoticeLevel::Warning,
+            },
+            until: None,
+        });
     }
 
     fn turn_ended(&mut self, end: &TurnEnd, now: Duration) -> Vec<Effect> {
@@ -1081,9 +1150,12 @@ impl Chat {
             nym_core::state::OnServer::Unsure
         });
         // Complete: what waits goes next. Stopped or failed: it comes back,
-        // unsent (D72).
+        // unsent (D72). The watcher first: a turn found meanwhile is looked
+        // for before the next message takes the thread.
         let outcome = self.session.turn.outcome;
-        self.steer(now, |machine| machine.turn_ended(outcome))
+        let mut effects = self.own_ended(now);
+        effects.extend(self.steer(now, |machine| machine.turn_ended(outcome)));
+        effects
     }
 
     /// An update of the turn a switch left before its message reached the
@@ -1109,7 +1181,8 @@ impl Chat {
             ),
             // Its claim, and its request's error, which its end follows:
             // the thread left's, not this one's.
-            TurnUpdate::Claimed
+            TurnUpdate::Read
+            | TurnUpdate::Claimed
             | TurnUpdate::Started(_)
             | TurnUpdate::Event(_)
             | TurnUpdate::Oversized
@@ -1122,6 +1195,15 @@ impl Chat {
         self.note_in_transcript(&note);
         effects.extend(self.release(now));
         effects
+    }
+
+    /// The thread messages go to now: the one open, else the id a new one
+    /// will be made under by the first message.
+    pub fn thread_or_new(&self) -> Option<&str> {
+        match &self.thread {
+            Some(thread) => Some(&thread.id),
+            None => self.new_thread.as_deref(),
+        }
     }
 
     /// The thread to resume this session with: the one open, else the new
@@ -1138,23 +1220,37 @@ impl Chat {
 
     /// The account's feed reports. `None` when it changed nothing here (most
     /// of the feed is other threads' traffic), so the loop need not repaint.
-    pub fn feed(&mut self, item: FeedItem) -> Option<Vec<Effect>> {
-        match item {
+    pub fn feed(&mut self, item: FeedItem, now: Duration) -> Option<Vec<Effect>> {
+        let effects = match item {
             FeedItem::Up | FeedItem::Down => {
                 let down = item == FeedItem::Down;
-                if self.feed_down == down {
-                    return None;
-                }
+                let changed = self.feed_down != down;
                 self.feed_down = down;
-                Some(Vec::new())
+                let effects = if down {
+                    let lost = self.watch.feed_down();
+                    self.carry_watch(lost, now)
+                } else {
+                    // Back (also a new connection's feed): what the loss
+                    // hid is looked for, and so are prompts.
+                    let back = self.watch.feed_up();
+                    let mut effects = self.carry_watch(back, now);
+                    if changed || !effects.is_empty() {
+                        effects.push(Effect::Watch(WatchEffect::FetchPrompts));
+                    }
+                    effects
+                };
+                (changed || !effects.is_empty()).then_some(effects)
             }
             // A copy of another turn's event: the turn itself is the news.
-            FeedItem::Event { fanout: true, .. } => None,
-            FeedItem::Event { parsed, .. } => self.feed_event(&parsed),
-        }
+            FeedItem::Event(FeedEvent { fanout: true, .. }) => None,
+            FeedItem::Event(item) => self.feed_event(&item, now),
+        };
+        self.open_waiting_prompt(now);
+        effects
     }
 
-    fn feed_event(&mut self, parsed: &Parsed) -> Option<Vec<Effect>> {
+    fn feed_event(&mut self, item: &FeedEvent, now: Duration) -> Option<Vec<Effect>> {
+        let parsed = &item.parsed;
         // For this client, whatever thread is open.
         if let Event::Interactive {
             kind: InteractiveKind::CliConfig,
@@ -1174,62 +1270,37 @@ impl Chat {
             self.note_in_transcript(&format!("Backend event feed: {line}"));
             return Some(Vec::new());
         }
+        // A prompt, for any thread: a form here, a notice for another.
+        if parsed.thread_id.is_some() && self.prompt_event(parsed, now) {
+            return Some(Vec::new());
+        }
         let here = self.thread.as_ref().map(|thread| thread.id.as_str());
         if here.is_none() || parsed.thread_id.as_deref() != here {
             return None;
         }
-        match &parsed.event {
+        let changed = match &parsed.event {
             Event::Diagnostic {
                 source_type,
                 payload,
                 ..
             } if source_type == "thread_updated" => {
-                let title = text_of(payload, "title")?;
-                if self.title.as_ref() == Some(&title) {
-                    return None;
+                let title = text_of(payload, "title");
+                let renamed = title.is_some() && self.title != title;
+                if renamed {
+                    self.title = title;
                 }
-                self.title = Some(title);
-                Some(Vec::new())
+                renamed
             }
-            Event::Interactive { kind, payload } => {
-                let line = waiting_line(*kind, payload)?;
-                self.note_in_transcript(&line);
-                Some(Vec::new())
+            Event::Notice { .. } => self.feed_notice(item, now),
+            Event::Diagnostic { source_type, .. }
+                if !FEED_SYNC_TYPES.contains(&source_type.as_str()) =>
+            {
+                self.feed_unknown(item, now)
             }
-            // A turn this client did not start (a scheduled task, a result
-            // delivered after a stop, another client's work routed here).
-            // Its output is not drawn yet, but saying nothing would leave
-            // the thread busy, and later changed, for no visible reason.
-            Event::TaskStarted { source, .. } => {
-                let from = if source.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({source})")
-                };
-                self.note_in_transcript(&format!(
-                    "A background turn started on this thread{from}. This build does not show \
-                     it live: its output will be in the thread's history."
-                ));
-                Some(Vec::new())
-            }
-            Event::TaskCompleted {
-                error,
-                error_message,
-                ..
-            } => {
-                let line = match (error, error_message.is_empty()) {
-                    (false, _) => {
-                        "The background turn finished. Reopen the thread to read it.".to_owned()
-                    }
-                    (true, true) => "The background turn failed.".to_owned(),
-                    (true, false) => format!("The background turn failed: {error_message}"),
-                };
-                self.note_in_transcript(&line);
-                Some(Vec::new())
-            }
-            // The rest of such a turn is not drawn yet.
-            _ => None,
-        }
+            _ => false,
+        };
+        let (effects, watched) = self.feed_watch(item, now);
+        (changed || watched).then_some(effects)
     }
 
     /// An agent's tool asked this client to read or change its status bar.
@@ -1371,59 +1442,29 @@ fn local_done(thread_id: &str) -> Parsed {
     }
 }
 
-/// What to say in the transcript when something waits for the user that
-/// this build cannot answer (the forms arrive with milestone 5), or when it
-/// was answered elsewhere.
-fn waiting_line(kind: InteractiveKind, payload: &JsonMap) -> Option<String> {
-    let field = |key: &str| text_of(payload, key);
-    match kind {
-        InteractiveKind::HookApproval => {
-            let record = field("record_id")?;
-            let tool = field("tool_name").unwrap_or_else(|| "a tool".to_owned());
-            let prompt = field("prompt").map_or_else(String::new, |prompt| format!(" ({prompt})"));
-            Some(format!(
-                "Approval needed: {tool}{prompt}. This build cannot answer it: use the desktop \
-                 app, or `/hooks approve {record}` (or `deny`) in another client. No answer \
-                 means deny."
-            ))
-        }
-        InteractiveKind::HookApprovalResolved => {
-            let tool = field("tool_name").unwrap_or_else(|| "tool call".to_owned());
-            let by = field("resolved_by").map_or_else(String::new, |by| format!(" ({by})"));
-            Some(match field("outcome").as_deref() {
-                Some("approved") => format!("Approved {tool}{by}"),
-                Some("denied") => format!("Denied {tool}{by}"),
-                Some("timeout") => format!("Approval timed out; {tool} was denied."),
-                Some("aborted") => format!("Turn cancelled; {tool} was denied."),
-                _ => format!("Approval for {tool} is no longer pending."),
-            })
-        }
-        InteractiveKind::FallbackPrompt => {
-            let record = field("record_id")?;
-            let from = field("from_model").unwrap_or_else(|| "the model".to_owned());
-            let to = field("to_model").unwrap_or_else(|| "the fallback model".to_owned());
-            let why = if field("kind").as_deref() == Some("refusal") {
-                format!("{from} refused this turn")
-            } else {
-                format!("{from} is failing")
-            };
-            Some(format!(
-                "Model swap consent: {why}. Swap to {to}? This build cannot answer it: use the \
-                 desktop app, or `/fallback approve {record} <minutes>` (or `/fallback deny \
-                 {record}`) in another client. No answer means the swap goes ahead."
-            ))
-        }
-        InteractiveKind::FallbackPromptResolved => {
-            let note = field("note");
-            Some(note.unwrap_or_else(|| match field("outcome").as_deref() {
-                Some("approved") => "Model swap approved.".to_owned(),
-                Some("denied") => "Model swap denied.".to_owned(),
-                _ => "The model swap question is no longer pending.".to_owned(),
-            }))
-        }
-        InteractiveKind::CliConfig => None,
-    }
-}
+/// Feed events that keep clients in step (threads, messages, queues,
+/// notifications, the browser): known, and not this session's to show, so
+/// never counted as unknown (`/details diagnostics`).
+const FEED_SYNC_TYPES: [&str; 18] = [
+    "message_added",
+    "thread_updated",
+    "thread_created",
+    "thread_deleted",
+    "thread_rewound",
+    "thread_cleared",
+    "thread_teams_changed",
+    "queue_restored",
+    "queue_withdrawn",
+    "dream_completed",
+    "notification",
+    "reaction_request",
+    "browser_login_started",
+    "browser_login_ended",
+    "browser_login_input",
+    "browser_command",
+    "browser_command_result",
+    "browser_session_release",
+];
 
 /// The bare word `help`: the keys. `/help` lists the commands.
 const KEY_HELP: &str = "Enter sends; Ctrl+J or Alt+Enter starts a new line. Ctrl+C clears the draft, or \

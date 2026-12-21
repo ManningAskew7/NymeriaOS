@@ -621,13 +621,17 @@ fn a_dropped_stream_is_rejoined_with_nothing_lost_or_printed_twice() {
     let _feed = serve(&backend);
     // The connection dies after `bravo`.
     backend.respond("POST", CHAT, Reply::events(four_pieces().drop_after(3)));
-    backend.respond(
+    // Nothing runs when the thread opens; the turn, when it is rejoined.
+    backend.respond_in_order(
         "GET",
         STATUS,
-        Reply::json(
-            200,
-            r#"{"thread_id": "thread-1", "processing": true, "turn": {"turn_id": "turn-1", "state": "live", "last_seq": 6}}"#,
-        ),
+        vec![
+            Reply::json(200, r#"{"thread_id": "thread-1", "processing": false}"#),
+            Reply::json(
+                200,
+                r#"{"thread_id": "thread-1", "processing": true, "turn": {"turn_id": "turn-1", "state": "live", "last_seq": 6}}"#,
+            ),
+        ],
     );
     backend.respond("GET", ATTACH, Reply::replay(four_pieces()));
     let mut session = open("rejoin", &backend);
@@ -686,7 +690,7 @@ fn a_turn_the_backend_lost_is_reported_and_the_prompt_works_again() {
 }
 
 #[test]
-fn the_feed_renames_the_thread_names_a_waiting_approval_and_answers_a_bar_command() {
+fn the_feed_renames_the_thread_closes_a_prompt_answered_elsewhere_and_answers_a_bar_command() {
     let backend = MockBackend::start();
     let feed = serve(&backend);
     backend.respond(
@@ -712,7 +716,17 @@ fn the_feed_renames_the_thread_names_a_waiting_approval_and_answers_a_bar_comman
         .to_string(),
     );
     session.wait_for_text("Approval needed: bash_execute (Deploy now?)", WAIT);
-    session.wait_for_text("/hooks approve rec-9", WAIT);
+    session.wait_for_text("Approve bash_execute", WAIT);
+    // Answered on another device: its form closes, and one line says so.
+    feed.send(
+        json!({"type": "hook_approval_resolved", "thread_id": "thread-1", "record_id": "rec-9",
+               "tool_name": "bash_execute", "outcome": "approved", "resolved_by": "desktop"})
+        .to_string(),
+    );
+    session.wait_for_text("Approved bash_execute (desktop)", WAIT);
+    session.wait_for("the form to close", WAIT, |emu| {
+        emu.count("Approve bash_execute") == 0
+    });
     {
         let emu = session.emu();
         assert_eq!(emu.count("Someone else's"), 0);
@@ -951,7 +965,10 @@ fn a_new_thread_is_claimed_before_its_first_message() {
     let mut session = start_connected("claim", &backend, "", 80, 30);
     session.wait_for_text(READY, WAIT);
     session.send(b"hello\r");
-    session.wait_for_text("Hello, new thread.", WAIT);
+    // Over, not only drawn: leaving mid-turn would ask (D16).
+    session.wait_for("the turn over", WAIT, |emu| {
+        emu.count("Hello, new thread.") == 1 && emu.count(IDLE_BAR) == 1
+    });
     let writes = support::writes(&backend);
     assert_eq!(writes.len(), 2, "{writes:?}");
     assert!(writes[0].path.ends_with("/claim"), "{}", writes[0].path);

@@ -7,7 +7,10 @@
 //! still means to send when the turn takes the thread. What comes back on
 //! the way out, or while the question is open, goes to the history file.
 //! The lines printed on the way out say what became of the turn, what is
-//! still queued on the server and what came back.
+//! still queued on the server and what came back. Two turns never ask: one
+//! this client did not start (it runs on, plan-m5 decision 7), and one
+//! whose message's files are still being read (nothing was sent: the
+//! message stays in the history file).
 
 use std::time::Duration;
 
@@ -33,6 +36,12 @@ pub(super) struct Quitting {
 
 /// The way out's first line while the turn on screen runs on.
 const RUNNING: &str = "The turn is still running on the server; its reply will be in the thread.";
+/// ...while the turn on screen is one this client did not start.
+const WATCHED: &str =
+    "The turn started elsewhere is still running on the server; its reply will be in the thread.";
+/// ...while the message's files were still being read.
+const READING: &str = "The message was not sent: its files were still being read. Up recalls it \
+                       in the next session.";
 const UNANSWERED: &str =
     "A stop was asked and not answered before leaving; the turn may still be running.";
 
@@ -46,7 +55,7 @@ impl Chat {
             effects.push(Effect::Quit);
             return effects;
         }
-        if self.busy.is_none() || self.quitting.is_some() {
+        if self.busy.as_ref().is_none_or(|busy| busy.reading) || self.quitting.is_some() {
             return vec![Effect::Quit];
         }
         match self.leave_default {
@@ -174,7 +183,9 @@ impl Chat {
     /// The lines to print on the way out, before how to resume.
     pub fn farewell(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        if self.busy.is_some() || self.quitting.is_some() {
+        if self.busy.as_ref().is_some_and(|busy| busy.reading) {
+            lines.push(READING.to_owned());
+        } else if self.running() || self.quitting.is_some() {
             let unanswered = self.steering.stop_out().is_some()
                 || self
                     .quitting
@@ -186,6 +197,8 @@ impl Chat {
                 lines.push(said.clone());
             } else if self.busy.is_some() {
                 lines.push(RUNNING.to_owned());
+            } else if self.watched.is_some() {
+                lines.push(WATCHED.to_owned());
             }
         }
         let rows = self.steering.rows();

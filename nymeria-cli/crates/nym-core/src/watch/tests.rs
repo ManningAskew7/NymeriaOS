@@ -1067,3 +1067,72 @@ fn a_feed_event_reads_its_fanout_mark_and_task_with_pythons_truth() {
     assert_eq!(plain.task_id, "");
     assert_eq!(FeedEvent::read("not json"), None);
 }
+
+// The session's three extra inputs: a thread made by this client's first
+// message, a reopen whose load failed, and the task drawn from the feed.
+
+#[test]
+fn a_thread_made_by_this_clients_first_message_is_watched_once_its_turn_ends() {
+    let mut watch = Watch::new();
+    watch.feed_up();
+    assert_eq!(watch.own_started(), []);
+    watch.claimed(THREAD);
+    assert_eq!(watch.showing(), Showing::Own, "its own turn is on screen");
+    assert_eq!(watch.feed(&started("todo-1")), [], "W8: nothing under it");
+    assert_eq!(watch.own_ended(), []);
+    assert_eq!(watch.showing(), Showing::Nothing);
+    let (_, after) = look(&watch.feed(&started("todo-2")));
+    assert_eq!(after, Duration::ZERO, "W1 on the new thread");
+    // A thread already open is not taken over.
+    let mut watch = idle();
+    watch.claimed("thread-2");
+    assert_eq!(watch.showing(), Showing::Nothing);
+    assert_eq!(
+        watch.feed(&on(
+            "thread-2",
+            json!({"type": "task_started", "task_id": "x"})
+        )),
+        []
+    );
+}
+
+#[test]
+fn a_reopen_whose_load_failed_leaves_the_screen_watched_as_it_was() {
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&output("", "an interactive turn's output")));
+    assert_eq!(
+        watch.looked(ticket, status(turn("turn-b", Some("m-7")))),
+        [Effect::Reopen]
+    );
+    // A message waiting meanwhile is looked for once the reopen is given up.
+    assert_eq!(watch.feed(&message("from the phone")), []);
+    let (ticket, after) = look(&watch.reopen_failed());
+    assert_eq!(after, Duration::ZERO);
+    let effects = watch.looked(ticket, status(turn("turn-c", Some("m-2"))));
+    assert_eq!(
+        attach(&effects).2,
+        StandIn::Echo("from the phone".to_owned())
+    );
+    // Outside a reopen it changes nothing.
+    let mut watch = idle();
+    assert_eq!(watch.reopen_failed(), []);
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    assert_eq!(watch.reopen_failed(), []);
+    assert_eq!(
+        watch.looked(ticket, no_turn()).len(),
+        1,
+        "its lookup still stands: the task is drawn from the feed"
+    );
+}
+
+#[test]
+fn the_task_drawn_from_the_feed_is_named_and_no_other() {
+    let mut watch = idle();
+    assert_eq!(watch.feed_task(), None);
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    assert_eq!(watch.feed_task(), None, "looking, not drawing");
+    watch.looked(ticket, no_turn());
+    assert_eq!(watch.feed_task(), Some("todo-1"));
+    watch.feed(&completed("todo-1"));
+    assert_eq!(watch.feed_task(), None);
+}

@@ -4,18 +4,19 @@
 //! that is not there yet is waited for (when the address was not chosen for
 //! this run) and connected to when it appears.
 //!
-//! [`open`] reads one thread (its history and overview); the launch uses it,
-//! and so does a thread switch a command asks for.
+//! [`open`] reads one thread (its history, status and overview); the launch
+//! uses it, and so do a thread switch a command asks for and the watcher's
+//! opening the thread again in place.
 
 use std::time::Duration;
 
-use nym_core::history::session_from_history;
 use nym_core::text::sanitize;
 use nym_protocol::{Client, History};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::model::{Connected, Opened};
+use super::watch_io;
 use crate::app::{self, Target};
 use crate::args::Args;
 use crate::config::Connection;
@@ -104,20 +105,23 @@ pub async fn load(
     ))));
 }
 
-/// Reads `thread`: its history as the session's state, and its overview. A
-/// history that cannot be read fails the whole; an overview that cannot is
-/// carried as its reason (the welcome panel says so).
+/// Reads `thread`: its history with the hidden anchors, its status (the
+/// watcher's look at a turn running on it) and its overview, side by side.
+/// A history that cannot be read fails the whole; a status that cannot is
+/// none; an overview that cannot is carried as its reason (the welcome
+/// panel says so).
 pub async fn open(client: &Client, thread: ThreadRef) -> Result<Opened, String> {
-    let (history, overview) = tokio::join!(
-        client.history(&thread.id, false),
+    let (history, status, overview) = tokio::join!(
+        client.history_with_anchors(&thread.id),
+        watch_io::read_status(client, &thread.id),
         client.overview(&thread.id)
     );
     let history = history
         .map_err(|error| format!("Cannot open thread '{}': {error}", sanitize(&thread.id)))?;
-    let session = session_from_history(&messages(&history), Some(&thread.id));
     Ok(Opened {
         thread,
-        session,
+        history: messages(&history),
+        status,
         overview: overview.map_err(|error| error.to_string()),
     })
 }

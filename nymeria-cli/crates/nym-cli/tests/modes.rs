@@ -1222,6 +1222,99 @@ fn a_stop_that_came_before_the_turn_began_is_asked_again_once_the_turn_shows() {
 }
 
 #[test]
+fn a_stop_that_came_too_early_is_asked_again_only_when_the_turn_takes_the_thread() {
+    // D74, as in the session: the request waits in the thread's queue, and
+    // the turn ahead picks it up. No turn of its own ever takes the thread,
+    // so the stop that found nothing is not asked again at the events that
+    // came first, nor at a turn start the stream mirrors after its message
+    // was picked up (the holder's, not its own).
+    let backend = backend();
+    one_thread(&backend);
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(
+            EventScript::new()
+                .payload(
+                    Duration::ZERO,
+                    payload(&json!({"type": "prompt_queued", "prompt_id": "p-1",
+                        "queue_thread_id": "1a2b3c4d", "position": 1, "seq": 1})),
+                )
+                .payload(
+                    Duration::from_millis(300),
+                    payload(&json!({"type": "prompt_injected", "prompt_ids": ["p-1"], "seq": 2})),
+                )
+                .payload(
+                    Duration::ZERO,
+                    payload(&json!({"type": "turn_started", "turn_id": "t-ahead", "seq": 3})),
+                )
+                .payload(Duration::ZERO, done_payload(4))
+                .delay_scale(1.0),
+        )
+        .delay(Duration::from_millis(1500)),
+    );
+    backend.respond(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        Reply::json(200, r#"{"status": "idle"}"#),
+    );
+    let running = start("stop-queued", &backend, &["-c", "-m", "hi"], None);
+    wait_for_request(&backend, "POST", "/chat");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(
+        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        1,
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_stop_answered_after_the_turn_took_the_thread_is_asked_again_at_once() {
+    // The turn took the thread while the stop was on its way: nothing more
+    // of it comes for longer than the run waits, so only asking again at
+    // once can stop it.
+    let backend = backend();
+    one_thread(&backend);
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(
+            EventScript::new()
+                .payload(
+                    Duration::ZERO,
+                    payload(&json!({"type": "turn_started", "turn_id": "t1", "seq": 1})),
+                )
+                .payload(Duration::from_secs(60), done_payload(2))
+                .delay_scale(1.0),
+        ),
+    );
+    backend.respond_in_order(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        vec![
+            Reply::json(200, r#"{"status": "idle"}"#).delay(Duration::from_millis(1000)),
+            Reply::json(200, r#"{"status": "stopping"}"#),
+        ],
+    );
+    let running = start("stop-raced", &backend, &["-c", "-m", "hi"], None);
+    wait_for_request(&backend, "POST", "/chat");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(
+        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        2,
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
 fn a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn() {
     let backend = backend();
     one_thread(&backend);

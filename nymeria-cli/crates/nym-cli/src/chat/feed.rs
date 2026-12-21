@@ -18,9 +18,8 @@
 
 use std::time::Duration;
 
-use nym_core::event;
+use nym_core::watch::FeedEvent;
 use nym_protocol::{Client, StreamItem};
-use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -113,28 +112,11 @@ const fn next_delay(delay: Duration) -> Duration {
     }
 }
 
-/// One payload of the feed as the model takes it. The mark of a copy made
-/// for a queued prompt's stream (`fanout`) is on the raw payload only, so it
-/// is read here, before the payload becomes a typed event.
+/// One payload of the feed as the model takes it: the marks only the raw
+/// payload carries (`fanout`, `task_id`) are read before it becomes a typed
+/// event (`watch::FeedEvent::read`).
 fn feed_item(payload: &str) -> Option<FeedItem> {
-    let fanout = serde_json::from_str::<Value>(payload)
-        .ok()
-        .and_then(|value| value.get("fanout").map(truthy))
-        .unwrap_or(false);
-    let parsed = event::parse(payload, None)?;
-    Some(FeedItem::Event { parsed, fanout })
-}
-
-/// Truth as the Python client reads the mark.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
+    FeedEvent::read(payload).map(FeedItem::Event)
 }
 
 #[cfg(test)]
@@ -203,7 +185,7 @@ mod tests {
         feed.send(r#"{"type":"thread_updated","thread_id":"t1","title":"New"}"#);
         assert!(matches!(
             next(&mut items, soon).await,
-            FeedItem::Event { fanout: false, .. }
+            FeedItem::Event(FeedEvent { fanout: false, .. })
         ));
 
         // Lost again before it had stayed up: the wait has doubled.
@@ -265,7 +247,7 @@ mod tests {
         feed = start(&new_backend, &new_stream);
         assert_eq!(next(&mut feed).await, FeedItem::Up);
         new_stream.send(r#"{"type":"thread_updated","thread_id":"t1","title":"New"}"#);
-        let FeedItem::Event { parsed, .. } = next(&mut feed).await else {
+        let FeedItem::Event(FeedEvent { parsed, .. }) = next(&mut feed).await else {
             panic!("the new connection's event");
         };
         assert!(format!("{parsed:?}").contains("New"), "{parsed:?}");
@@ -274,7 +256,7 @@ mod tests {
     #[test]
     fn the_copy_mark_is_read_from_the_raw_payload() {
         let item = |payload: &str| match feed_item(payload) {
-            Some(FeedItem::Event { parsed, fanout }) => (parsed, fanout),
+            Some(FeedItem::Event(FeedEvent { parsed, fanout, .. })) => (parsed, fanout),
             other => panic!("not an event: {other:?}"),
         };
         let (parsed, fanout) =
@@ -324,7 +306,7 @@ mod tests {
         feed.send(r#"{"type":"thread_updated","thread_id":"t1","title":"After"}"#);
         assert!(matches!(
             next(&mut items, soon).await,
-            FeedItem::Event { fanout: false, .. }
+            FeedItem::Event(FeedEvent { fanout: false, .. })
         ));
         let connections = backend
             .requests()
@@ -343,7 +325,7 @@ mod tests {
 
     #[test]
     fn an_event_without_a_thread_has_none() {
-        let Some(FeedItem::Event { parsed, .. }) =
+        let Some(FeedItem::Event(FeedEvent { parsed, .. })) =
             feed_item(r#"{"type":"cli_config","command_id":"c1","command_type":"statusbar_get"}"#)
         else {
             panic!("not an event");

@@ -19,7 +19,7 @@
 use std::io;
 use std::time::Duration;
 
-use nym_core::event::{Event, JsonMap, Parsed};
+use nym_core::event::{Event, JsonMap, Parsed, QueueKind};
 use nym_core::oneshot::{self, OneShotJson, OneShotPlain};
 use nym_protocol::{Client, Error, StopOutcome, StopStatus};
 use tokio::time::{Instant, sleep_until};
@@ -115,9 +115,23 @@ struct Stopping {
     give_up: Instant,
     /// The answer, once read. `None` in it: the request failed to run.
     answer: Option<Option<Result<StopOutcome, Error>>>,
-    /// The backend answered that nothing was running, before this turn had
-    /// shown an event: the stop came too early to stop anything.
+    /// The backend answered that nothing was running before this turn
+    /// took the thread: the stop came too early, and is asked again once,
+    /// when it does (deviation D74).
     early: bool,
+    /// The stop was asked again: never a third time.
+    resent: bool,
+}
+
+impl Stopping {
+    /// Asks again, once, and gives the turn the same time to end.
+    fn ask_again(&mut self, client: &Client, thread_id: &str) {
+        self.early = false;
+        self.resent = true;
+        self.answer = None;
+        self.request = Some(stop_request(client, thread_id));
+        self.give_up = Instant::now() + STOP_WAIT;
+    }
 }
 
 /// Sends the message and writes the turn. `Ok(Some(status))` when a signal
@@ -146,8 +160,11 @@ async fn turn(
     // for the turn to end by itself.
     let mut stopping: Option<Stopping> = None;
     let mut signalled = None;
-    // The turn has shown an event: from then on a stop has a turn to stop.
-    let mut shown = false;
+    // The turn took the thread (`turn_started`): from then on a stop has a
+    // turn to stop. Before, its request may wait in the thread's queue,
+    // under this prompt id.
+    let mut holds = false;
+    let mut queued: Option<String> = None;
     let exit = loop {
         let give_up = stopping.as_ref().map(|stopping| stopping.give_up);
         tokio::select! {
@@ -163,6 +180,7 @@ async fn turn(
                     give_up: Instant::now() + STOP_WAIT,
                     answer: None,
                     early: false,
+                    resent: false,
                 });
             }
             () = sleep_until(give_up.unwrap_or_else(Instant::now)), if give_up.is_some() => {
@@ -171,25 +189,46 @@ async fn turn(
             answer = stop_answer(&mut stopping) => {
                 if let Some(stopping) = &mut stopping {
                     stopping.request = None;
-                    // "Nothing is running" before the turn showed anything:
-                    // the message was sent, so its turn is still to come.
-                    stopping.early = !shown
-                        && matches!(&answer, Some(Ok(outcome)) if outcome.status == StopStatus::Idle);
+                    // "Nothing is running": the message was sent, so its
+                    // turn is still to come; or it took the thread while
+                    // the stop was on its way, and is asked again now.
+                    let idle = matches!(&answer, Some(Ok(outcome)) if outcome.status == StopStatus::Idle);
+                    stopping.early = idle && !holds && !stopping.resent;
                     stopping.answer = Some(answer);
+                    if idle && holds && !stopping.resent {
+                        stopping.ask_again(client, thread_id);
+                    }
                 }
             }
             update = turn.next() => match update {
+                Some(TurnUpdate::Started(_)) => {
+                    holds = true;
+                    queued = None;
+                    if let Some(stopping) = stopping.as_mut().filter(|stopping| stopping.early) {
+                        // The turn the first stop was too early for.
+                        stopping.ask_again(client, thread_id);
+                    }
+                }
                 Some(TurnUpdate::Event(parsed)) => {
-                    shown = true;
-                    if let Some(stopping) = &mut stopping
-                        && stopping.early
-                    {
-                        // The turn the first stop was too early for: ask
-                        // again, once, and give it the same time to end.
-                        stopping.early = false;
-                        stopping.answer = None;
-                        stopping.request = Some(stop_request(client, thread_id));
-                        stopping.give_up = Instant::now() + STOP_WAIT;
+                    match &parsed.event {
+                        Event::PromptQueue {
+                            kind: QueueKind::PromptQueued,
+                            prompt_id,
+                            ..
+                        } if !holds && !prompt_id.is_empty() => queued = Some(prompt_id.clone()),
+                        // Its request picked up by the turn it waited behind:
+                        // there is no turn of its own to stop any more.
+                        Event::PromptQueue {
+                            kind: QueueKind::PromptInjected,
+                            prompt_ids,
+                            ..
+                        } if queued.as_ref().is_some_and(|own| prompt_ids.contains(own)) => {
+                            queued = None;
+                            if let Some(stopping) = &mut stopping {
+                                stopping.early = false;
+                            }
+                        }
+                        _ => {}
                     }
                     output.event(&parsed)?;
                 }
@@ -200,9 +239,9 @@ async fn turn(
                     break Exit::StoppedUnseen;
                 }
                 Some(
-                    TurnUpdate::Claimed
+                    TurnUpdate::Read
+                    | TurnUpdate::Claimed
                     | TurnUpdate::Sent
-                    | TurnUpdate::Started(_)
                     | TurnUpdate::Rejoining { .. }
                     | TurnUpdate::Rejoined,
                 ) => {}

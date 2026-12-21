@@ -311,6 +311,8 @@ struct Screen {
     /// The stop out was asked before its request took the thread, so an
     /// answer that found nothing running came too early (deviation D74).
     stop_early: bool,
+    /// A turn this client did not start ([`Steering::watched`]).
+    watched: bool,
 }
 
 impl Screen {
@@ -323,6 +325,7 @@ impl Screen {
             queued: None,
             stop_wanted: false,
             stop_early: false,
+            watched: false,
         }
     }
 }
@@ -582,6 +585,33 @@ impl Steering {
                 outcome,
                 take_back: None,
             });
+        }
+        self.finish()
+    }
+
+    /// A turn this client did not start is on screen on the thread
+    /// (plan-m5 decision 7): it holds the thread, so a plain message is sent
+    /// into it and listed, a stop stops it, and what cannot go that way
+    /// waits for its end ([`Steering::watched_ended`]). While a turn is on
+    /// screen or being settled it changes nothing: what is typed then waits
+    /// and starts a turn of its own, which queues behind it.
+    pub fn watched(&mut self) -> Vec<Effect> {
+        if !self.busy() {
+            let mut screen = Screen::new(self.thread_id.clone(), String::new());
+            screen.holds = true;
+            screen.watched = true;
+            self.screen = Some(screen);
+            self.turn_started();
+            self.changed = true;
+        }
+        self.finish()
+    }
+
+    /// The turn of [`Steering::watched`] is over on screen, with the outcome
+    /// the session's reducer gave it; another turn on screen is not it.
+    pub fn watched_ended(&mut self, outcome: Outcome) -> Vec<Effect> {
+        if self.screen.as_ref().is_some_and(|screen| screen.watched) {
+            return self.turn_ended(outcome);
         }
         self.finish()
     }

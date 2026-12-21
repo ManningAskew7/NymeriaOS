@@ -2,7 +2,7 @@
 
 - **Area:** Status bar
 - **Status:** implemented
-- **State:** Milestone 5, lane C. `nym-core` `script.rs` (`Snapshot`, `segment_text`), `nym-cli` `chat/script_io.rs` (the runner), `chat/screen.rs` (`script_snapshot`, the lines the bars read), `chat/mod.rs` (the loop's part), `chat/model/appearance.rs` (`/statusbar set` takes the segment), `nym-render` `status.rs` (`script_commands`, the segment drawn). Tests: `script.rs`, `chat/script_io.rs` (each run, the timeout, a failure, the loop never held, the runner's end, a panic on either thread), `nym-render/tests/status_layout.rs` (`every_script_command_of_the_three_bars_runs_once_in_first_seen_order`, `a_script_segment_shows_its_commands_last_line_cleaned_and_nothing_before_one`), `chat/model/tests/own.rs` (`a_typed_script_segment_is_saved_with_the_whole_rest_as_its_command`), `tests/script_pty.rs` (typed, pushed, hung, and every way out).
+- **State:** Milestone 5, lane C. `nym-core` `script.rs` (`Snapshot`, `segment_text`), `nym-cli` `chat/script_io.rs` (the runner), `chat/screen.rs` (`script_snapshot`, the lines the bars read; its thread id and `busy` since milestone 5, lane B, test `the_script_snapshot_names_the_thread_to_be_created_and_a_watched_turn_as_busy`), `chat/mod.rs` (the loop's part), `chat/model/appearance.rs` (`/statusbar set` takes the segment), `nym-render` `status.rs` (`script_commands`, the segment drawn). Tests: `script.rs`, `chat/script_io.rs` (each run, the timeout, a failure, the loop never held, the runner's end, a panic on either thread), `nym-render/tests/status_layout.rs` (`every_script_command_of_the_three_bars_runs_once_in_first_seen_order`, `a_script_segment_shows_its_commands_last_line_cleaned_and_nothing_before_one`), `chat/model/tests/own.rs` (`a_typed_script_segment_is_saved_with_the_whole_rest_as_its_command`), `tests/script_pty.rs` (typed, pushed, hung, and every way out).
 
 ## Python client
 
@@ -16,7 +16,7 @@
 - The output is cleaned as server text is (`text::sanitize`: escape sequences removed whole, a carriage return read as a line break, other control characters dropped) before its first line is taken, so the breaks only Python counts (vertical tab, form feed, the separators `0x1c` to `0x1e`, NEL) join their lines here. The bar cleans it again when drawing.
 - The command runs in a process group of its own (`process_group(0)`) and the whole group is killed with `SIGKILL` on a timeout, when the session ends however it ends (quit, Ctrl+D, a handled signal), and by a panic on any thread. A command that ended by itself is never signalled afterwards, so what it left in the background stays, as in Python.
 - Windows (type-checked only; milestone 6): a one-line command runs through `cmd /C` with no window, and one of several lines shows nothing; a timeout or the session's end kills the command alone, and a panic kills nothing.
-- The snapshot has Python's keys, order and separators; non-ASCII text is written as UTF-8, and a new thread with no message yet has an empty id.
+- The snapshot has Python's keys, order and separators, and a new thread's id is the one it will be created under, as in Python; non-ASCII text is written as UTF-8. `busy` is true while any turn is drawn, one this client did not start included (D06); Python's is its own turn's only.
 - Open gap (milestone 5): a `script:` segment in the end-of-turn summary line shows nothing, because that line is printed from the turn's recorded figures; its command runs all the same.
 
 ## Why

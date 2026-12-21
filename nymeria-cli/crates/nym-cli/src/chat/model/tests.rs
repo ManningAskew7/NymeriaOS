@@ -48,7 +48,8 @@ fn opened(title: &str) -> Opened {
             updated_at: String::new(),
             created_at: String::new(),
         },
-        session: Session::new(Some(THREAD.to_owned())),
+        history: json!([]),
+        status: None,
         overview: Err("not asked".to_owned()),
     }
 }
@@ -59,7 +60,10 @@ fn ready() -> Chat {
     let mut chat = chat();
     assert_eq!(
         chat.connected(connection(Some(opened("A title"))), at(0)),
-        vec![Effect::FetchCatalog]
+        vec![
+            Effect::FetchCatalog,
+            Effect::Watch(WatchEffect::FetchPrompts)
+        ]
     );
     assert_eq!(
         chat.catalog_fetched(Err("refused".to_owned()), at(0)),
@@ -706,7 +710,7 @@ fn a_title_this_session_heard_is_not_replaced_by_a_turns_title() {
     let mut chat = chat();
     chat.connected(connection(Some(opened(""))), at(0));
     let renamed = json!({"type": "thread_updated", "thread_id": THREAD, "title": "Renamed"});
-    assert_eq!(chat.feed(feed_event(renamed)), Some(vec![]));
+    assert_eq!(feed(&mut chat, feed_event(renamed)), Some(vec![]));
     submit(&mut chat, "one", at(10));
     chat.turn(
         wire(json!({"type": "done", "title": "From the turn", "thread_id": THREAD})),
@@ -889,14 +893,14 @@ fn a_message_queued_during_a_turn_is_listed_until_it_goes() {
 fn an_error_on_the_feed_about_no_thread_is_said_once() {
     let mut chat = ready();
     let error = json!({"type": "error", "content": "Feed overloaded\nmore detail"});
-    assert_eq!(chat.feed(feed_event(error.clone())), Some(vec![]));
+    assert_eq!(feed(&mut chat, feed_event(error.clone())), Some(vec![]));
     assert_eq!(notices(&chat), ["Backend event feed: Feed overloaded"]);
     // The same line again changes nothing.
-    assert_eq!(chat.feed(feed_event(error)), None);
+    assert_eq!(feed(&mut chat, feed_event(error)), None);
     assert_eq!(notices(&chat).len(), 1);
     // Another thread's error is that thread's.
     let other = json!({"type": "error", "content": "elsewhere", "thread_id": "other"});
-    assert_eq!(chat.feed(feed_event(other)), None);
+    assert_eq!(feed(&mut chat, feed_event(other)), None);
 }
 
 #[test]
@@ -1025,130 +1029,40 @@ fn a_leaving_command_with_words_after_it_does_not_leave() {
 // ----- the feed --------------------------------------------------------------
 
 fn feed_event(payload: serde_json::Value) -> FeedItem {
-    FeedItem::Event {
-        parsed: event::parse(&payload.to_string(), None).expect("an event"),
-        fanout: false,
-    }
+    FeedItem::Event(FeedEvent::read(&payload.to_string()).expect("an event"))
+}
+
+/// The feed's `item`, at the session's start.
+fn feed(chat: &mut Chat, item: FeedItem) -> Option<Vec<Effect>> {
+    chat.feed(item, at(0))
 }
 
 #[test]
 fn a_new_title_for_the_open_thread_is_shown_and_other_threads_are_ignored() {
     let mut chat = ready();
     let renamed = json!({"type": "thread_updated", "thread_id": THREAD, "title": "Renamed"});
-    assert_eq!(chat.feed(feed_event(renamed.clone())), Some(vec![]));
+    assert_eq!(feed(&mut chat, feed_event(renamed.clone())), Some(vec![]));
     assert_eq!(chat.title.as_deref(), Some("Renamed"));
     // The same again changes nothing.
-    assert_eq!(chat.feed(feed_event(renamed)), None);
+    assert_eq!(feed(&mut chat, feed_event(renamed)), None);
     let elsewhere = json!({"type": "thread_updated", "thread_id": "other", "title": "Not mine"});
-    assert_eq!(chat.feed(feed_event(elsewhere)), None);
+    assert_eq!(feed(&mut chat, feed_event(elsewhere)), None);
     assert_eq!(chat.title.as_deref(), Some("Renamed"));
     let untitled = json!({"type": "thread_updated", "thread_id": THREAD, "title": ""});
-    assert_eq!(chat.feed(feed_event(untitled)), None);
+    assert_eq!(feed(&mut chat, feed_event(untitled)), None);
 }
 
 #[test]
-fn copies_made_for_queued_prompts_and_other_turns_change_nothing() {
+fn copies_made_for_queued_prompts_change_nothing() {
     let mut chat = ready();
     let before = chat.session.clone();
-    let copy = FeedItem::Event {
-        parsed: event::parse(
-            &json!({"type": "thread_updated", "thread_id": THREAD, "title": "X"}).to_string(),
-            None,
-        )
-        .expect("an event"),
-        fanout: true,
-    };
-    assert_eq!(chat.feed(copy), None);
+    let copy = json!({"type": "thread_updated", "thread_id": THREAD, "title": "X", "fanout": true});
+    assert_eq!(feed(&mut chat, feed_event(copy)), None);
     assert_eq!(chat.title, None);
-    // A turn someone else started on this thread is not drawn yet.
-    let output = json!({"type": "response", "content": "background words", "thread_id": THREAD});
-    assert_eq!(chat.feed(feed_event(output)), None);
+    let output = json!({"type": "response", "content": "its words", "thread_id": THREAD,
+        "task_id": "task-1", "fanout": true});
+    assert_eq!(feed(&mut chat, feed_event(output)), None);
     assert_eq!(chat.session, before);
-}
-
-#[test]
-fn a_background_turn_on_the_open_thread_is_said_and_its_output_is_not_drawn() {
-    let mut chat = ready();
-    let started = json!({
-        "type": "task_started", "thread_id": THREAD, "task_id": "task-1",
-        "prompt": "deliver the result", "source": "completion",
-    });
-    assert_eq!(chat.feed(feed_event(started)), Some(vec![]));
-    // Its content changes nothing here.
-    let content = json!({"type": "response", "thread_id": THREAD, "content": "secret essay"});
-    assert_eq!(chat.feed(feed_event(content)), None);
-    let finished = json!({"type": "task_completed", "thread_id": THREAD, "task_id": "task-1"});
-    assert_eq!(chat.feed(feed_event(finished)), Some(vec![]));
-    let lines = notices(&chat);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(
-        lines[0].starts_with("A background turn started on this thread (completion)."),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        lines[1].starts_with("The background turn finished."),
-        "{}",
-        lines[1]
-    );
-
-    let failed = json!({
-        "type": "task_completed", "thread_id": THREAD, "task_id": "task-2",
-        "error": true, "error_message": "the provider refused",
-    });
-    assert_eq!(chat.feed(feed_event(failed)), Some(vec![]));
-    assert_eq!(
-        notices(&chat)[2],
-        "The background turn failed: the provider refused"
-    );
-
-    // Another thread's background turn is none of this session's business.
-    let elsewhere = json!({"type": "task_started", "thread_id": "other", "task_id": "task-3"});
-    assert_eq!(chat.feed(feed_event(elsewhere)), None);
-    assert_eq!(notices(&chat).len(), 3);
-}
-
-#[test]
-fn a_waiting_approval_is_named_in_the_transcript_and_so_is_its_answer() {
-    let mut chat = ready();
-    let asked = json!({
-        "type": "hook_approval", "thread_id": THREAD, "record_id": "rec-7",
-        "tool_name": "bash_execute", "prompt": "Run the deploy?",
-    });
-    assert_eq!(chat.feed(feed_event(asked)), Some(vec![]));
-    let lines = notices(&chat);
-    assert_eq!(lines.len(), 1);
-    assert!(
-        lines[0].contains("Approval needed: bash_execute (Run the deploy?)"),
-        "{}",
-        lines[0]
-    );
-    assert!(lines[0].contains("/hooks approve rec-7"), "{}", lines[0]);
-
-    let answered = json!({
-        "type": "hook_approval_resolved", "thread_id": THREAD, "record_id": "rec-7",
-        "tool_name": "bash_execute", "outcome": "approved", "resolved_by": "desktop",
-    });
-    chat.feed(feed_event(answered));
-    assert_eq!(notices(&chat)[1], "Approved bash_execute (desktop)");
-
-    let consent = json!({
-        "type": "fallback_prompt", "thread_id": THREAD, "record_id": "fb-1",
-        "from_model": "model-a", "to_model": "model-b", "kind": "transport",
-    });
-    chat.feed(feed_event(consent));
-    let line = &notices(&chat)[2];
-    assert!(
-        line.contains("model-a is failing") && line.contains("model-b"),
-        "{line}"
-    );
-    assert!(line.contains("/fallback approve fb-1"), "{line}");
-
-    // Another thread's approval is not this session's business.
-    let elsewhere =
-        json!({"type": "hook_approval", "thread_id": "other", "record_id": "r", "tool_name": "t"});
-    assert_eq!(chat.feed(feed_event(elsewhere)), None);
-    assert_eq!(notices(&chat).len(), 3);
 }
 
 #[test]
@@ -1159,7 +1073,7 @@ fn an_agents_status_bar_command_is_handed_to_the_loop_whatever_thread_is_open() 
         "type": "cli_config", "command_id": "cmd-1", "command_type": "statusbar_set",
         "args": {"bar": "top", "segments": ["model", "thread"]},
     });
-    let effects = chat.feed(feed_event(set)).expect("something to do");
+    let effects = feed(&mut chat, feed_event(set)).expect("something to do");
     let [
         Effect::CliConfig {
             command_id,
@@ -1183,7 +1097,7 @@ fn an_agents_status_bar_command_is_handed_to_the_loop_whatever_thread_is_open() 
 
     // Without an id there is nothing to answer.
     let nameless = json!({"type": "cli_config", "command_type": "statusbar_get"});
-    assert_eq!(chat.feed(feed_event(nameless)), None);
+    assert_eq!(feed(&mut chat, feed_event(nameless)), None);
 }
 
 #[test]
@@ -1192,7 +1106,7 @@ fn a_status_bar_command_without_a_type_is_still_answered() {
     // than none.
     let mut chat = ready();
     let untyped = json!({"type": "cli_config", "command_id": "cmd-9"});
-    let effects = chat.feed(feed_event(untyped)).expect("something to do");
+    let effects = feed(&mut chat, feed_event(untyped)).expect("something to do");
     let [
         Effect::CliConfig {
             command_id,
@@ -1215,10 +1129,10 @@ fn with_no_thread_open_feed_events_about_no_thread_are_not_this_sessions() {
     let mut chat = chat();
     chat.connected(connection(None), at(0));
     let renamed = json!({"type": "thread_updated", "title": "Not mine"});
-    assert_eq!(chat.feed(feed_event(renamed)), None);
+    assert_eq!(feed(&mut chat, feed_event(renamed)), None);
     assert_eq!(chat.title, None);
     let asked = json!({"type": "hook_approval", "record_id": "rec-1", "tool_name": "t"});
-    assert_eq!(chat.feed(feed_event(asked)), None);
+    assert_eq!(feed(&mut chat, feed_event(asked)), None);
     assert_eq!(notices(&chat), Vec::<String>::new());
 }
 
@@ -1234,7 +1148,11 @@ fn an_approval_answered_elsewhere_says_how_it_ended() {
             "type": "hook_approval_resolved", "thread_id": THREAD, "record_id": "rec-7",
             "tool_name": "bash_execute", "outcome": outcome, "resolved_by": "desktop",
         });
-        assert_eq!(chat.feed(feed_event(answered)), Some(vec![]), "{outcome}");
+        assert_eq!(
+            feed(&mut chat, feed_event(answered)),
+            Some(vec![]),
+            "{outcome}"
+        );
         assert_eq!(notices(&chat), [line], "{outcome}");
     }
 }
@@ -1269,11 +1187,22 @@ fn the_feeds_state_is_the_connection_shown() {
             latency_ms: Some(12)
         }
     );
-    assert_eq!(chat.feed(FeedItem::Up), None, "already up");
-    assert_eq!(chat.feed(FeedItem::Down), Some(vec![]));
+    assert_eq!(feed(&mut chat, FeedItem::Up), None, "already up");
+    assert_eq!(feed(&mut chat, FeedItem::Down), Some(vec![]));
     assert_eq!(chat.connection(), LinkState::Disconnected);
-    assert_eq!(chat.feed(FeedItem::Down), None);
-    assert_eq!(chat.feed(FeedItem::Up), Some(vec![]));
+    assert_eq!(feed(&mut chat, FeedItem::Down), None);
+    // Back with nothing on screen: one lookup (W13), and the prompts.
+    let back = feed(&mut chat, FeedItem::Up).expect("a change");
+    assert!(
+        matches!(
+            &back[..],
+            [
+                Effect::Watch(WatchEffect::Look { after, .. }),
+                Effect::Watch(WatchEffect::FetchPrompts)
+            ] if after.is_zero()
+        ),
+        "{back:?}"
+    );
     assert_eq!(
         chat.connection(),
         LinkState::Ok {
@@ -1528,5 +1457,7 @@ mod commands;
 mod crossings;
 mod lane;
 mod own;
+mod prompts;
 mod rewind;
 mod steering;
+mod watching;

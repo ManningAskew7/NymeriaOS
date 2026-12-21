@@ -26,7 +26,7 @@ is judged.
 | [D03](deviations/D03-endpoint-wrappers-are-server-commands.md) | Commands | Server commands |
 | [D04](deviations/D04-help-shows-server-cards.md) | Commands | Server cards plus local entries |
 | [D05](deviations/D05-catalog-over-http.md) | Catalog | HTTP, role-aware; a failed fetch is tried again, an oversized catalog refused |
-| [D06](deviations/D06-background-turns-attach.md) | Background turns | Attach to the turn stream; feed rendering only as a scoped fallback |
+| [D06](deviations/D06-background-turns-attach.md) | Background turns | Attached to the turn's own stream behind a stand-in; a thread opened mid-turn shows history to the turn's message, then the turn; the feed draws only a task with nothing to attach; a turn that cannot be placed is said, not drawn |
 | [D07](deviations/D07-no-row-padding.md) | Rendering | No padding |
 | [D08](deviations/D08-code-blocks-flush-left.md) | Rendering | Flush-left, soft-wrapped, delimited by a label row |
 | [D09](deviations/D09-ordered-list-period.md) | Rendering | `1. item` |
@@ -45,7 +45,7 @@ is judged.
 | [D22](deviations/D22-rejected-stream-error-shown.md) | Transport | Read and shown |
 | [D23](deviations/D23-feed-reconnect-backoff.md) | Feed | Real backoff with a cap |
 | [D24](deviations/D24-no-setext-headings.md) | Rendering | Not recognized; `---` is a rule |
-| [D25](deviations/D25-background-turns-update-usage.md) | State | They do |
+| [D25](deviations/D25-background-turns-update-usage.md) | State | An attached turn's `done` updates context, usage and time |
 | [D26](deviations/D26-no-upward-root-search.md) | Files | `--root`, the environment variable, or `~/.nymeria` only |
 | [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded |
 | [D28](deviations/D28-path-completion-menu-and-history-search.md) | Input | Completion menu; real history search |
@@ -98,7 +98,7 @@ is judged.
 | [D75](deviations/D75-a-layout-is-never-saved-over-an-unreadable-settings-file.md) | Files | An unreadable `cli.json` is left alone; the layout is then not applied |
 | [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn, messages still queued on the server, unsent or brought back; no farewell |
 | [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
-| [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, background turns announced, feed errors noted once |
+| [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, feed errors noted once |
 | [D79](deviations/D79-a-chat-stream-answer-is-sent-again-as-chat.md) | Commands | A line the server says runs in a turn is sent again as chat, once; every spelling of `/stop` stops locally |
 | [D80](deviations/D80-the-slash-panel-closes-and-sends-what-was-typed.md) | Input | Escape closes the panel; Enter sends the user's own spelling |
 | [D81](deviations/D81-the-command-catalog-is-kept-on-disk.md) | Catalog | Kept on disk per address and acting user; the panel works before the backend answers |
@@ -136,6 +136,14 @@ is judged.
 | [D128](deviations/D128-a-script-segment-is-cleaned-and-dies-with-its-group.md) | Status bar | A `script:` segment's line is cleaned; its command's process group is killed on a timeout and on every way out, a panic included; Windows runs one-line commands only |
 | [D129](deviations/D129-a-word-that-only-looks-like-a-file-is-sent-as-text.md) | Input | An `@word` that only looks like a file name (`@pytest.fixture`, `@v1.2`) and names none is sent as text, with one notice |
 | [D130](deviations/D130-attachment-problems-name-the-path-as-typed.md) | Input | Attachment problems name the path as typed, a long one cut in the middle keeping the file name |
+| [D131](deviations/D131-prompt-answers-go-over-rest.md) | Prompts | Answered over REST off the loop, nothing echoed; one line per record, every outcome worded; a failed answer says why and is not retried |
+| [D132](deviations/D132-a-prompt-form-ignores-an-early-enter.md) | Prompts | Enter does nothing for 750 ms after a prompt's form opens |
+| [D133](deviations/D133-prompts-already-waiting-are-found-and-wait-their-turn.md) | Prompts | The waiting lists are read when a thread opens and when the feed comes back; one form at a time, the rest wait; Escape leaves it pending |
+| [D134](deviations/D134-a-prompt-on-another-thread-is-a-notice.md) | Prompts | A prompt on another thread is a status notice naming it and its thread |
+| [D135](deviations/D135-small-differences-of-the-prompt-forms.md) | Prompts | Holds sent in exact seconds, refused holds not offered, `·` in the swap hint, server text on one line |
+| [D136](deviations/D136-ctrl-c-stops-a-turn-started-elsewhere.md) | Background turns | Ctrl+C stops a turn this client did not start; typing steers it as an own turn's |
+| [D137](deviations/D137-leaving-a-turn-started-elsewhere-never-asks.md) | Lifecycle | Leaving during a turn started elsewhere never asks; the way out says it runs on |
+| [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, feed return and turn signals, never on a timer |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -146,5 +154,5 @@ milestone that brings them. These are not deviations: each is to be built.
 | --- | --- |
 | After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
-| Approval and model-swap prompts are notices, not forms; turns this client did not start are announced, not drawn (D06); a `script:` segment in the end-of-turn summary line shows nothing (its command runs; D128) | 5 |
+| A `script:` segment in the end-of-turn summary line shows nothing (its command runs; D128) | 5 |
 | Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |

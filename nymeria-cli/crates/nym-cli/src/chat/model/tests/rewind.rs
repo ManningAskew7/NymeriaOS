@@ -11,6 +11,7 @@ use nym_core::state::CommandLevel;
 use nym_protocol::{Error, Rejection};
 
 use super::commands::{escape, exchanges, run};
+use super::watching::{answer_look, drawn_stream, live, scheduled, status, task_started};
 use super::*;
 
 const NOTES: &str = "/work/notes.md";
@@ -286,10 +287,11 @@ fn a_turn_that_ran_after_the_last_message_stops_the_rewind() {
         for line in ["/retry", "/undo --yes", "/undo"] {
             let mut chat = answered();
             // The client heard of a background turn, or of nothing at all.
-            chat.feed(feed_event(
-                json!({"type": "task_started", "thread_id": THREAD,
-                "task_id": "task-1", "prompt": "deliver", "source": "completion"}),
-            ));
+            feed(
+                &mut chat,
+                feed_event(json!({"type": "task_started", "thread_id": THREAD,
+                "task_id": "task-1", "prompt": "deliver", "source": "completion"})),
+            );
             read_for(&mut chat, line, at(20));
             let mut history = hello_history();
             history
@@ -581,7 +583,7 @@ fn a_retry_of_a_message_whose_files_this_session_did_not_send_is_refused() {
         "attachments": [{"name": "notes.md", "mime_type": "text/markdown"}]},
         reply_entry("ok")]);
     let mut opened = opened("A title");
-    opened.session = nym_core::history::session_from_history(&history, Some(THREAD));
+    opened.history = history;
     let mut chat = super::chat();
     chat.connected(connection(Some(opened)), at(0));
     let effects = run(&mut chat, "/retry", at(3));
@@ -867,5 +869,68 @@ fn a_rewinds_refusal_is_the_servers_detail_or_pythons_fallback() {
     assert_eq!(
         rewind_failed(&rejected(404, "  ", None)),
         "Rewind failed (HTTP 404)."
+    );
+}
+
+// ----- after a turn this client did not start --------------------------------
+
+#[test]
+fn after_another_devices_turn_retry_names_that_devices_message() {
+    let mut chat = answered();
+    let added = json!({"type": "message_added", "thread_id": THREAD, "task_id": "",
+        "role": "user", "content": "from the phone"});
+    let effects = feed(&mut chat, feed_event(added)).expect("a lookup");
+    let effects = answer_look(
+        &mut chat,
+        &effects,
+        status(live("turn-b", Some("m-phone"))),
+        at(12),
+    );
+    let stream = drawn_stream(&effects, "turn-b");
+    chat.watched_update(stream, reply("phone answer"), at(13));
+    chat.watched_update(stream, done(), at(14));
+    chat.watched_update(stream, ended(Delivery::Answered), at(15));
+    read_for(&mut chat, "/retry", at(20));
+    let mut history = hello_history();
+    history.as_array_mut().expect("a list").extend([
+        user("from the phone", "m-phone"),
+        reply_entry("phone answer"),
+    ]);
+    let effects = chat.history_read(Ok(history), at(21));
+    assert_eq!(
+        rewinds(&effects),
+        [(THREAD, "m-phone")],
+        "the last exchange"
+    );
+}
+
+#[test]
+fn after_a_scheduled_tasks_turn_undo_refuses_to_take_back_the_message_before_it() {
+    let mut chat = answered();
+    let effects = feed(&mut chat, feed_event(task_started("todo-1"))).expect("a lookup");
+    let effects = answer_look(
+        &mut chat,
+        &effects,
+        status(scheduled("turn-a", "wake-1", "Water the plants")),
+        at(12),
+    );
+    let stream = drawn_stream(&effects, "turn-a");
+    chat.watched_update(stream, reply("watered"), at(13));
+    chat.watched_update(stream, done(), at(14));
+    chat.watched_update(stream, ended(Delivery::Answered), at(15));
+    read_for(&mut chat, "/undo --yes", at(20));
+    let mut history = hello_history();
+    history.as_array_mut().expect("a list").extend([
+        json!({"role": "user", "hidden": true, "content": "", "message_id": "wake-1"}),
+        reply_entry("watered"),
+    ]);
+    let effects = chat.history_read(Ok(history), at(21));
+    assert!(rewinds(&effects).is_empty(), "{effects:?}");
+    assert!(
+        last_answer(&chat)
+            .1
+            .starts_with("The thread changed since that message"),
+        "{}",
+        last_answer(&chat).1
     );
 }

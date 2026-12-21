@@ -91,11 +91,11 @@ impl Screen {
         let snapshot = Snapshot {
             model: input.model.as_deref().unwrap_or_default(),
             current_dir: self.cwd.as_ref().map_or("", |cwd| &cwd.path),
-            thread_id: chat.resume_thread().unwrap_or_default(),
+            thread_id: chat.thread_or_new().unwrap_or_default(),
             thread_label: input.thread.as_deref().unwrap_or_default(),
             connection_label: &connection.bar_label(),
             disconnected: connection == Connection::Disconnected,
-            busy: chat.busy.is_some(),
+            busy: chat.running(),
             context_stats: &chat.session.context_stats,
             usage: &chat.session.usage,
         };
@@ -333,9 +333,9 @@ impl Screen {
                     Some(Input::Text { label, .. }) => Some(label),
                     _ => None,
                 },
-                busy: open.is_busy() || chat.busy.is_some(),
+                busy: open.is_busy() || chat.running(),
             },
-            None if chat.busy.is_some() => PromptState::Busy,
+            None if chat.running() => PromptState::Busy,
             None => PromptState::Idle,
         };
         let composer = composer_rows(
@@ -1484,5 +1484,52 @@ mod tests {
         assert!(shown.contains(thought.trim()), "thinking in full: {shown}");
         assert!(shown.contains("› hello"), "{shown}");
         assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn the_script_snapshot_names_the_thread_to_be_created_and_a_watched_turn_as_busy() {
+        let snapshot = |screen: &Screen, chat: &Chat| -> serde_json::Value {
+            serde_json::from_str(&screen.script_snapshot(chat)).expect("JSON")
+        };
+        // No thread yet: the id its first message creates it under.
+        let (screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        assert_eq!(snapshot(&screen, &chat)["thread"]["id"], json!("id"));
+        assert_eq!(snapshot(&screen, &chat)["busy"], json!(false));
+        // A thread opened while a turn started elsewhere runs on it.
+        let (screen, mut chat) = screen_and_chat();
+        chat.phase = Phase::Connecting;
+        let turn = nym_core::watch::TurnView {
+            turn_id: "turn-a".to_owned(),
+            live: true,
+            last_seq: 3,
+            truncated: false,
+            anchor: Some("m-1".to_owned()),
+            autonomous: false,
+            source_label: String::new(),
+        };
+        chat.connected(
+            Connected {
+                identity: Identity::default(),
+                latency_ms: 1,
+                warnings: Vec::new(),
+                opened: Some(super::super::model::Opened {
+                    thread: crate::threads::ThreadRef {
+                        id: "thread-1".to_owned(),
+                        title: "Fixture notes".to_owned(),
+                        updated_at: String::new(),
+                        created_at: String::new(),
+                    },
+                    history: json!([{"role": "user", "content": "hi", "message_id": "m-1"}]),
+                    status: Some(nym_core::watch::Status { turn: Some(turn) }),
+                    overview: Err("not asked".to_owned()),
+                }),
+                backend_version: String::new(),
+            },
+            Duration::ZERO,
+        );
+        assert!(chat.busy.is_none(), "no turn of its own");
+        assert_eq!(snapshot(&screen, &chat)["thread"]["id"], json!("thread-1"));
+        assert_eq!(snapshot(&screen, &chat)["busy"], json!(true));
     }
 }

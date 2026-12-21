@@ -1056,3 +1056,76 @@ fn the_users_stop_is_out_until_answered_and_a_switch_ends_it() {
     assert_eq!(machine.stop_out(), None, "asked for the thread left");
     assert!(machine.stop_answered(ticket, stopping(&[])).is_empty());
 }
+
+// Plan-m5 W11: a turn this client did not start, on screen, is steered and
+// stopped like an own one.
+
+/// A machine with a turn started elsewhere on screen.
+fn watching() -> Steering {
+    let mut machine = Steering::new(THREAD);
+    assert_eq!(machine.watched(), []);
+    assert!(machine.busy(), "the prompt reads as busy");
+    machine
+}
+
+#[test]
+fn w11_a_plain_message_typed_during_a_watched_turn_is_sent_into_it_and_listed() {
+    let mut machine = watching();
+    steer(&mut machine, "and the other one");
+    assert_eq!(rows(&machine), [("and the other one", true)]);
+    // Messages that waited for a hold are sent once a watched turn shows.
+    let mut machine = Steering::new(THREAD);
+    machine.hold(true);
+    let (_, effects) = machine.submit(Message::new("typed while held"));
+    assert_eq!(effects, []);
+    let effects = machine.watched();
+    assert_eq!(sent_or_started(&effects), ["typed while held"]);
+    assert!(matches!(effects[..], [Effect::Send { .. }]), "{effects:?}");
+}
+
+#[test]
+fn w11_a_message_with_files_waits_for_the_watched_turn_to_end_then_starts_its_own() {
+    let mut machine = watching();
+    let (_, effects) = machine.submit(Message {
+        text: "look at this".into(),
+        typed: "look at this @a.txt".into(),
+        attachments: true,
+    });
+    assert_eq!(effects, []);
+    assert_eq!(rows(&machine), [("look at this", false)]);
+    let effects = machine.watched_ended(Outcome::Complete);
+    assert_eq!(sent_or_started(&effects), ["look at this"]);
+    assert!(matches!(effects[0], Effect::Start { .. }));
+}
+
+#[test]
+fn w11_ctrl_c_during_a_watched_turn_asks_one_stop_for_its_thread() {
+    let mut machine = watching();
+    let effects = machine.stop_asked();
+    let stops: Vec<&String> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Stop { thread_id, .. } => Some(thread_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stops, [THREAD]);
+    assert_eq!(
+        machine
+            .stop_asked()
+            .iter()
+            .filter(|e| matches!(e, Effect::Stop { .. }))
+            .count(),
+        0,
+        "a second press while the first is out sends nothing"
+    );
+}
+
+#[test]
+fn a_watched_turn_under_an_own_turn_changes_nothing_and_its_end_leaves_the_own_turn_running() {
+    let mut machine = running();
+    assert_eq!(machine.watched(), []);
+    assert_eq!(machine.watched_ended(Outcome::Complete), []);
+    assert!(machine.busy(), "the own turn is still on screen");
+    steer(&mut machine, "still steering the own turn");
+}

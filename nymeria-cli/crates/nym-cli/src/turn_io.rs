@@ -59,6 +59,9 @@ pub struct TurnRequest {
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // Handed out one at a time.
 pub enum TurnUpdate {
+    /// The message's files are read (only when it has some): from now on
+    /// the request goes out even if the session is left.
+    Read,
     /// The new thread id was claimed (only with `claim_first`).
     Claimed,
     /// The backend took the message: its stream opened. Before this, the
@@ -152,7 +155,10 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
         })
         .await;
         match read {
-            Ok(attachments) => attachments,
+            Ok(attachments) => {
+                out.send(TurnUpdate::Read);
+                attachments
+            }
             Err(reason) => {
                 out.event(error_event(thread_id, &reason, ATTACHMENT_ERROR));
                 return Delivery::NotSent;
@@ -224,7 +230,7 @@ async fn read_chat(
     }
 }
 
-/// Runs [`Rejoin`] until the turn ends or is given up.
+/// Rejoins a turn whose stream was lost, until it ends or is given up.
 async fn rejoin(
     client: &Client,
     thread_id: &str,
@@ -233,16 +239,67 @@ async fn rejoin(
     cause: &str,
     out: &Out,
 ) {
-    let (mut rejoin, mut step) =
-        Rejoin::begin(thread_id, turn_id, from_seq, client.base_url(), cause);
+    let (rejoin, step) = Rejoin::begin(thread_id, turn_id, from_seq, client.base_url(), cause);
+    follow(client, thread_id, rejoin, step, Some(cause.to_owned()), out).await;
+}
+
+/// Why a turn this client did not start is read from where it stands (the
+/// `turn_lost` details).
+const FOLLOWING: &str = "following the end of a turn this client did not start";
+
+/// Starts reading a turn this client did not start on `thread_id`: from its
+/// first payload when `from_seq` is `None` (`Rejoin::watch`: an attached
+/// turn, every event handed out to be drawn), else from `from_seq` after a
+/// status check (a turn only followed to learn its end). The rejoin rules
+/// of an own turn apply either way; `Ended` comes last, as for a message.
+pub fn watch(
+    client: Client,
+    thread_id: String,
+    turn_id: String,
+    from_seq: Option<u64>,
+) -> TurnHandle {
+    let (sender, updates) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        let out = Out(sender);
+        let (rejoin, step) = match from_seq {
+            None => Rejoin::watch(&thread_id, &turn_id, client.base_url()),
+            Some(from_seq) => Rejoin::begin(
+                &thread_id,
+                Some(&turn_id),
+                from_seq,
+                client.base_url(),
+                FOLLOWING,
+            ),
+        };
+        follow(&client, &thread_id, rejoin, step, None, &out).await;
+        out.send(TurnUpdate::Ended(TurnEnd {
+            delivery: Delivery::Answered,
+        }));
+    });
+    TurnHandle { updates, task }
+}
+
+/// Runs [`Rejoin`] from `step` until the turn ends or is given up.
+/// `unsaid_loss` is the loss that started it, said before the first status
+/// check.
+async fn follow(
+    client: &Client,
+    thread_id: &str,
+    mut rejoin: Rejoin,
+    mut step: Step,
+    mut unsaid_loss: Option<String>,
+    out: &Out,
+) {
     // `Rejoining` is said before the next status check: first for the loss
-    // that started this, then for each rejoined stream that is lost again.
-    let mut unsaid_loss = Some(cause.to_owned());
+    // that started this, then for each rejoined stream that is lost again;
+    // `Rejoined` when a stream opens after one was said.
+    let mut rejoining = false;
     loop {
         step = match step {
             Step::CheckStatus { after } => {
                 if let Some(cause) = unsaid_loss.take() {
                     out.send(TurnUpdate::Rejoining { cause });
+                    rejoining = true;
                 }
                 tokio::time::sleep(after).await;
                 let status = client.status(thread_id).await.ok();
@@ -254,7 +311,9 @@ async fn rejoin(
             Step::Attach { turn_id, from_seq } => {
                 match client.attach(thread_id, Some(&turn_id), from_seq).await {
                     Ok(stream) => {
-                        out.send(TurnUpdate::Rejoined);
+                        if std::mem::take(&mut rejoining) {
+                            out.send(TurnUpdate::Rejoined);
+                        }
                         let (end, lost) = read_attach(stream, &mut rejoin, out).await;
                         unsaid_loss = lost;
                         rejoin.attach_ended(end)
@@ -404,7 +463,7 @@ mod tests {
     use nym_testkit::backend::{EventScript, LiveStream, MockBackend, RecordedRequest, Reply};
     use serde_json::{Value, json};
 
-    use super::{TurnEnd, TurnRequest, TurnUpdate, spawn};
+    use super::{TurnEnd, TurnHandle, TurnRequest, TurnUpdate, spawn, watch};
 
     const THREAD: &str = "thread-1";
     const STATUS: &str = "/threads/thread-1/status";
@@ -430,7 +489,10 @@ mod tests {
 
     /// Every update of one turn, which must end with exactly one `Ended`.
     async fn run(base_url: String, request: TurnRequest) -> Vec<TurnUpdate> {
-        let mut handle = spawn(client(base_url), request);
+        drain(spawn(client(base_url), request)).await
+    }
+
+    async fn drain(mut handle: TurnHandle) -> Vec<TurnUpdate> {
         let mut updates = Vec::new();
         tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(update) = handle.next().await {
@@ -518,6 +580,7 @@ mod tests {
             .filter(|update| !matches!(update, TurnUpdate::Started(_)))
             .map(|update| match update {
                 TurnUpdate::Started(_) => unreachable!("filtered out"),
+                TurnUpdate::Read => "read".to_owned(),
                 TurnUpdate::Claimed => "claimed".to_owned(),
                 TurnUpdate::Sent => "sent".to_owned(),
                 TurnUpdate::Event(Parsed {
@@ -1288,10 +1351,13 @@ mod tests {
             ..request(false)
         };
         let updates = run(backend.base_url(), request).await;
+        let outline = outline(&updates);
         assert_eq!(
-            outline(&updates).last().map(String::as_str),
-            Some("ended Answered")
+            (outline.first(), outline.get(1)),
+            (Some(&"read".to_owned()), Some(&"sent".to_owned())),
+            "read, then sent: {outline:?}"
         );
+        assert_eq!(outline.last().map(String::as_str), Some("ended Answered"));
         let requests = backend.requests();
         let chat = sent(&requests, "POST", "/chat");
         assert_eq!(chat.len(), 1);
@@ -1398,5 +1464,111 @@ mod tests {
         assert_eq!(super::size(512 * 1024), "512 KB");
         assert_eq!(super::size(1024 * 1024), "1 MB");
         assert_eq!(super::size(1024 * 1024 + 1), "1 MB");
+    }
+
+    // A turn this client did not start (`watch`): drawn from its first
+    // payload, or only followed to its end; the rejoin rules either way.
+
+    #[tokio::test]
+    async fn a_watched_turn_is_read_from_its_first_payload_and_a_loss_is_rejoined() {
+        let backend = MockBackend::start();
+        backend.respond("GET", STATUS, live_status());
+        backend.respond_in_order(
+            "GET",
+            ATTACH,
+            vec![
+                // The attach frame and seq 1 to 4, then the connection drops.
+                Reply::replay(buffer(&turn()).drop_after(5)),
+                Reply::replay(buffer(&turn())),
+            ],
+        );
+        let handle = watch(
+            client(backend.base_url()),
+            THREAD.to_owned(),
+            "turn-1".to_owned(),
+            None,
+        );
+        let updates = drain(handle).await;
+        // `turn_started` is not handed out: the watcher knows the turn.
+        assert_eq!(
+            outline(&updates),
+            [
+                "2",
+                "3",
+                "4",
+                "rejoining",
+                "rejoined",
+                "5",
+                "6",
+                "7",
+                "8",
+                "ended Answered"
+            ]
+        );
+        let requests = backend.requests();
+        let queries: Vec<Option<&str>> = sent(&requests, "GET", ATTACH)
+            .iter()
+            .map(|request| request.query.as_deref())
+            .collect();
+        assert_eq!(
+            queries,
+            [
+                Some("from_seq=0&turn_id=turn-1"),
+                Some("from_seq=4&turn_id=turn-1")
+            ]
+        );
+        assert_eq!(
+            sent(&requests, "GET", STATUS).len(),
+            1,
+            "after the loss only"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_followed_turn_is_read_from_where_it_stands_after_a_status_check() {
+        let backend = MockBackend::start();
+        backend.respond("GET", STATUS, live_status());
+        backend.respond("GET", ATTACH, Reply::replay(buffer(&turn())));
+        let handle = watch(
+            client(backend.base_url()),
+            THREAD.to_owned(),
+            "turn-1".to_owned(),
+            Some(6),
+        );
+        let updates = drain(handle).await;
+        assert_eq!(
+            outline(&updates),
+            ["7", "8", "ended Answered"],
+            "nothing said"
+        );
+        let requests = backend.requests();
+        let attach = sent(&requests, "GET", ATTACH);
+        assert_eq!(attach.len(), 1);
+        assert_eq!(
+            attach[0].query.as_deref(),
+            Some("from_seq=6&turn_id=turn-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_watched_turn_the_server_no_longer_holds_ends_with_turn_lost() {
+        let backend = MockBackend::start();
+        backend.respond(
+            "GET",
+            STATUS,
+            Reply::json(200, json!({"processing": false}).to_string()),
+        );
+        let handle = watch(
+            client(backend.base_url()),
+            THREAD.to_owned(),
+            "turn-1".to_owned(),
+            None,
+        );
+        let updates = drain(handle).await;
+        assert_eq!(
+            outline(&updates),
+            ["turn_lost", "ended Answered"],
+            "{updates:#?}"
+        );
     }
 }

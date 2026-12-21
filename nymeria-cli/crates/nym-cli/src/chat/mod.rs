@@ -3,8 +3,9 @@
 //!
 //! Three parts. [`model`] is the session as a state machine with no I/O;
 //! [`screen`] turns it into rows; this module is the loop that joins them to
-//! the world: the terminal, the loader, the running turn, the account's
-//! feed, the stop request, the commands sent to the server, the programs it
+//! the world: the terminal, the loader, the running turn, turns this client
+//! did not start and prompts (`watch_io.rs`), the account's feed, the stop
+//! request, the commands sent to the server, the programs it
 //! hands the terminal to (the external editor, the pager), the status bar's
 //! scripts, `cli.json`, and time.
 //!
@@ -31,6 +32,7 @@ mod pager;
 mod screen;
 mod script_io;
 mod stream_io;
+mod watch_io;
 
 use std::io::IsTerminal as _;
 use std::process::ExitCode;
@@ -52,7 +54,7 @@ use self::handoff::{Ran, TempFile};
 use self::history_file::HistoryFile;
 use self::link_io::Here;
 use self::loader::Update;
-use self::model::{Chat, Checked, Effect, FeedItem, LinkOutcome, Opened};
+use self::model::{Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, Opened};
 use self::screen::Screen;
 use self::script_io::{Scripts, Timing};
 use self::stream_io::Streams;
@@ -68,7 +70,7 @@ use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
 use crate::stdio;
 use crate::threads::{self, ThreadRef};
-use crate::turn_io::TurnUpdate;
+use crate::turn_io::{self, TurnUpdate};
 
 /// The signals a terminal sends to everything in the foreground: while
 /// another program has the terminal they are that program's to act on.
@@ -306,8 +308,11 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     // The token the client carries: a connection command reuses it.
     let mut token: Option<Secret> = None;
     // Every chat request's stream, the turn on screen's and those sent
-    // into it.
+    // into it; and the streams of turns this client did not start, with
+    // what the watcher's other requests heard.
     let mut streams = Streams::new();
+    let mut watched = Streams::new();
+    let (heard_sender, mut heard) = mpsc::unbounded_channel::<Heard>();
     // A program to hand the terminal to, once no frame is in flight.
     let mut handoff: Option<Handoff> = None;
     let mut loading = true;
@@ -405,12 +410,15 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                             }
                         }
                     },
+                    Some((ticket, update)) = watched.next() => {
+                        held.extend(watched_update(&mut chat, &mut watched, ticket, update, started.elapsed()));
+                    },
                     // The feed is answered meanwhile: an agent's request to
                     // this client has ten seconds, and what the feed says
                     // for the transcript is shown when the program ends.
                     // Nothing here touches the terminal.
                     Some(item) = next_feed(&mut feed) => {
-                        for effect in chat.feed(item).unwrap_or_default() {
+                        for effect in chat.feed(item, started.elapsed()).unwrap_or_default() {
                             if let Effect::CliConfig { command_id, command_type, args } = effect {
                                 cli_config(
                                     &mut chat,
@@ -419,6 +427,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                                     CliConfigRequest { command_id, command_type, args },
                                     started.elapsed(),
                                 );
+                            } else {
+                                held.push(effect);
                             }
                         }
                     },
@@ -515,6 +525,14 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     effects = stream_update(&mut chat, &mut streams, id, update, started.elapsed());
                     pump.changed();
                 },
+                Some((ticket, update)) = watched.next() => {
+                    effects = watched_update(&mut chat, &mut watched, ticket, update, started.elapsed());
+                    pump.changed();
+                },
+                Some(answer) = heard.recv() => {
+                    effects = chat.heard(answer, started.elapsed());
+                    pump.changed();
+                },
                 Some(report) = reports.recv() => match report {
                     Report::Stopped { ticket, answer } => {
                         effects = chat.stopped(ticket, answer, started.elapsed());
@@ -609,7 +627,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     }
                 },
                 Some(item) = next_feed(&mut feed) => {
-                    if let Some(changed) = chat.feed(item) {
+                    if let Some(changed) = chat.feed(item, started.elapsed()) {
                         effects = changed;
                         pump.changed();
                     }
@@ -652,8 +670,11 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 }
                 Effect::Send { id, request } => {
                     if let Some(client) = &client {
-                        streams.start(id, client.clone(), request);
+                        streams.start(id, turn_io::spawn(client.clone(), request));
                     }
+                }
+                Effect::Watch(effect) => {
+                    watch_io::carry(effect, client.as_ref(), &heard_sender, &mut watched);
                 }
                 Effect::Stop { ticket, thread_id } => {
                     let reports = report_sender.clone();
@@ -985,7 +1006,7 @@ fn measure(chat: &mut Chat, screen: &Screen) {
 /// A stream's update taken: an ended stream is no longer listened to.
 fn stream_update(
     chat: &mut Chat,
-    streams: &mut Streams,
+    streams: &mut Streams<MessageId>,
     id: MessageId,
     update: TurnUpdate,
     now: Duration,
@@ -994,6 +1015,20 @@ fn stream_update(
         streams.ended(id);
     }
     chat.stream(id, update, now)
+}
+
+/// The same for a turn this client did not start.
+fn watched_update(
+    chat: &mut Chat,
+    streams: &mut Streams<nym_core::watch::Ticket>,
+    ticket: nym_core::watch::Ticket,
+    update: TurnUpdate,
+    now: Duration,
+) -> Vec<Effect> {
+    if matches!(update, TurnUpdate::Ended(_)) {
+        streams.ended(ticket);
+    }
+    chat.watched_update(ticket, update, now)
 }
 
 /// A look change: saved where both clients read it, and the look as saved;

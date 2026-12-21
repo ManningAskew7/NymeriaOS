@@ -484,6 +484,7 @@ impl Chat {
             Ok(outcome) => self.result(pending, &outcome),
         };
         effects.extend(self.next_command());
+        self.open_waiting_prompt(now);
         effects
     }
 
@@ -688,8 +689,8 @@ impl Chat {
                 {
                     opened.thread.title.clone_from(label);
                 }
+                let thread_id = opened.thread.id.clone();
                 self.thread = Some(opened.thread);
-                self.session = opened.session;
                 self.overview = Some(opened.overview);
                 self.title = None;
                 self.reasoning_hint = None;
@@ -697,8 +698,17 @@ impl Chat {
                 if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
                     self.notice = None;
                 }
+                effects.extend(self.show_opened(
+                    &thread_id,
+                    opened.history,
+                    opened.status,
+                    None,
+                    now,
+                ));
                 self.session.command(switching.exchange);
                 self.dismiss_form();
+                // A prompt's form it closed was the thread left's.
+                self.prompts.left_thread(&thread_id);
                 match left {
                     Some(left) if left.sent => {
                         effects.push(Effect::Release(left.id));
@@ -728,6 +738,7 @@ impl Chat {
         }
         effects.extend(self.next_command());
         effects.extend(self.leave_once_answered());
+        self.open_waiting_prompt(now);
         effects
     }
 

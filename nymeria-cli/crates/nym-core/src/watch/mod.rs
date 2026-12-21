@@ -421,6 +421,34 @@ impl Watch {
         }
     }
 
+    /// The task whose turn is drawn from the feed, if one is.
+    #[must_use]
+    pub fn feed_task(&self) -> Option<&str> {
+        match &self.state {
+            State::FeedDrawn { task_id } => Some(task_id),
+            _ => None,
+        }
+    }
+
+    /// This client's own turn made the thread `thread_id` (none was open):
+    /// it is on screen, and the thread is watched from now on.
+    pub fn claimed(&mut self, thread_id: &str) {
+        if matches!(self.state, State::Closed) {
+            self.thread = Some(thread_id.to_owned());
+            self.state = State::Own;
+        }
+    }
+
+    /// The thread could not be loaded for [`Effect::Reopen`]: the screen
+    /// stays as it was, and so does what the watcher knows of it.
+    pub fn reopen_failed(&mut self) -> Vec<Effect> {
+        if !matches!(self.state, State::Opening { ticket: None, .. }) {
+            return Vec::new();
+        }
+        self.state = State::Idle;
+        self.settle()
+    }
+
     /// The thread `thread_id` is opened, switched to, or opened again: the
     /// session loads it. Whatever was followed on the screen left is let
     /// go; this client's own turn stays on screen when its thread is opened
