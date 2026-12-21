@@ -38,7 +38,9 @@ use std::ops::Range;
 use std::time::Duration;
 
 use nym_core::command::{Catalog, SlashPanel};
-use nym_core::composer::{Composer, Context, History, Key, Outcome as KeyOutcome, PasteBursts};
+use nym_core::composer::{
+    Composer, Context, History, Key, Outcome as KeyOutcome, PasteBursts, paste_text,
+};
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus};
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
@@ -67,8 +69,8 @@ pub use self::rewind::rewind_failed;
 use self::steer::Steered;
 use self::watching::{Arrival, Opening, Watched};
 pub use self::watching::{Heard, WatchEffect};
-use super::clipboard_io::{Native, Tool};
-use super::escape::{EscapeFilter, Filtered};
+use super::clipboard_io::{Native, Order, Tool};
+use super::escape::{ESCAPE_WAIT, EscapeFilter, Filtered};
 use crate::config::LeaveChoice;
 use crate::look::{Appearance, AppearanceEdit};
 use crate::threads::ThreadRef;
@@ -329,15 +331,19 @@ impl Terminal {
     /// machine's clipboard, and OSC 52 is the route that reaches the
     /// user's), only where one can reach the clipboard, and only where the
     /// terminal is not known to take OSC 52, unless `NYM_CLIPBOARD=native`
-    /// says to anyway.
+    /// says to anyway. Never inside GNU screen, nor with
+    /// `NYM_CLIPBOARD=terminal`.
     pub fn native_first(&self) -> bool {
         !self.info.remote
             && !self.native.tools.is_empty()
-            && (self.native.forced
-                || matches!(
+            && match self.native.order {
+                Order::Program => true,
+                Order::Terminal(_) => false,
+                Order::Unsure => matches!(
                     self.info.clipboard,
                     Clipboard::Unknown | Clipboard::Refused(_)
-                ))
+                ),
+            }
     }
 }
 
@@ -447,6 +453,10 @@ pub struct Chat {
     /// rest of a key split after its Escape is still dropped). Off until
     /// the session sets it from [`TerminalInfo::paste_bursts`].
     pub bursts: PasteBursts,
+    /// The form open when the paste detector began to hold the keys it
+    /// holds (`None`: the chat draft had the composer), so they go where
+    /// they were typed.
+    held_in: Option<u64>,
     /// The width the composer is laid out at, for Up and Down.
     pub composer_width: usize,
     animation: bool,
@@ -553,6 +563,7 @@ impl Chat {
             notice: None,
             escape: EscapeFilter::default(),
             bursts: PasteBursts::default(),
+            held_in: None,
             composer_width: 0,
             animation,
             new_id,
@@ -753,11 +764,18 @@ impl Chat {
         {
             self.notice = None;
         }
-        let keys = match self.escape.due(now) {
-            Some(key) => self.bursts.key(key, now),
-            None => self.bursts.due(now),
+        // An Escape the filter lets go counts from when it was pressed: one
+        // pressed with a paste came with it (D139).
+        let pressed = self
+            .escape
+            .deadline()
+            .map_or(now, |until| until.saturating_sub(ESCAPE_WAIT));
+        let mut effects = match self.escape.due(now) {
+            Some(key) => self.through_bursts(key, pressed, now),
+            None => Vec::new(),
         };
-        let effects = self.handle_keys(keys, now);
+        let held = self.bursts.due(now);
+        effects.extend(self.hand_on_held(held, now));
         self.open_waiting_prompt(now);
         effects
     }
@@ -766,18 +784,45 @@ impl Chat {
     pub fn key(&mut self, key: Key, now: Duration) -> Vec<Effect> {
         let mut effects = self.tick(now);
         if let Filtered::Key(key) = self.escape.key(key, now) {
-            let keys = self.bursts.key(key, now);
-            effects.extend(self.handle_keys(keys, now));
+            effects.extend(self.through_bursts(key, now, now));
         }
         effects.extend(self.retry_catalog(now));
         self.open_waiting_prompt(now);
         effects
     }
 
-    fn handle_keys(&mut self, keys: Vec<Key>, now: Duration) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        for key in keys {
+    /// A key past the Escape filter, pressed at `arrived`, through the
+    /// paste detector: what the detector held goes where it was typed,
+    /// then the key itself, when not held, to whatever takes keys now.
+    fn through_bursts(&mut self, key: Key, arrived: Duration, now: Duration) -> Vec<Effect> {
+        let holding = self.bursts.deadline().is_some();
+        let released = self.bursts.key(key, arrived);
+        let starts = self.bursts.deadline().is_some() && (!holding || !released.held.is_empty());
+        let mut effects = self.hand_on_held(released.held, now);
+        if let Some(key) = released.key {
             effects.extend(self.handle_key(key, now));
+        }
+        if starts {
+            // Typed after everything handled above, so into what has the
+            // composer now.
+            self.held_in = self.form_id();
+        }
+        effects
+    }
+
+    /// Keys the paste detector held, handed on where they were typed. A
+    /// form that opened or closed by itself while they were held (a
+    /// command's answer, a prompt's end) does not take them: typed into the
+    /// chat draft, their text joins it where the form put it aside; typed
+    /// into a form that has gone, they went with it.
+    fn hand_on_held(&mut self, keys: Vec<Key>, now: Duration) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.form_id() == self.held_in {
+            for key in keys {
+                effects.extend(self.handle_key(key, now));
+            }
+        } else if self.held_in.is_none() {
+            self.join_put_aside(&paste_text(&keys));
         }
         effects
     }

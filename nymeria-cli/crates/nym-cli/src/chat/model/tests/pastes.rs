@@ -1,5 +1,6 @@
 //! Milestone 6 lane PW in the session: keys faster than typing taken as
-//! one paste where the terminal sends no paste events (D139), and a large
+//! one paste where the terminal sends no paste events (D139), held keys
+//! landing where they were typed whatever opens meanwhile, and a large
 //! paste kept in the composer as one element that leaves it in full by
 //! every way out (D29).
 
@@ -7,6 +8,7 @@ use nym_core::composer::{KEY_GAP, PASTE_MAX_CHARS, PasteBursts, QUIET};
 
 use super::commands::{admin, answer, escape, form_fixture, run};
 use super::*;
+use crate::chat::escape::ESCAPE_WAIT;
 
 /// A session whose terminal delivers no paste events.
 fn bursting() -> Chat {
@@ -99,6 +101,210 @@ fn the_rest_of_a_key_split_after_its_escape_is_still_dropped_not_pasted() {
     assert_eq!(chat.tick(at(1_000)), vec![]);
     assert_eq!(chat.composer.text(), "", "nothing was typed");
     assert!(chat.busy.is_some(), "and nothing was stopped");
+}
+
+/// `text` typed at a human pace from `from` ms, each key settled; the
+/// moment after the last.
+fn typed_slowly(chat: &mut Chat, text: &str, from: u64) -> u64 {
+    let mut now = from;
+    for character in text.chars() {
+        chat.key(Key::char(character), at(now));
+        chat.tick(at(now) + KEY_GAP);
+        now += 150;
+    }
+    now
+}
+
+fn approval(record: &str) -> serde_json::Value {
+    json!({"type": "hook_approval", "thread_id": THREAD, "record_id": record,
+        "tool_name": "bash_execute", "prompt": "Deploy now?", "tool_args_preview": "deploy.sh"})
+}
+
+fn answers(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Watch(WatchEffect::Answer { .. })))
+        .count()
+}
+
+#[test]
+fn a_paste_that_starts_with_a_blank_line_sends_nothing() {
+    let mut chat = bursting();
+    let now = typed_slowly(&mut chat, "Here is the log:", 0);
+    let mut effects = typed_out(&mut chat, "\n\nERROR one\nERROR two\n", at(now));
+    effects.extend(chat.tick(at(now) + QUIET));
+    assert!(sends(&effects).is_empty(), "{:?}", sends(&effects));
+    assert_eq!(
+        chat.composer.text(),
+        "Here is the log:\n\nERROR one\nERROR two\n"
+    );
+    // Tab-indented code keeps every tab, none taken for completion.
+    let mut chat = bursting();
+    for key in [
+        Key::plain(KeyCode::Tab),
+        Key::plain(KeyCode::Tab),
+        Key::char('i'),
+        Key::char('f'),
+    ] {
+        chat.key(key, at(10));
+    }
+    chat.tick(at(10) + QUIET);
+    assert_eq!(chat.composer.text(), "\t\tif");
+}
+
+#[test]
+fn a_paste_that_starts_with_a_blank_line_answers_no_open_prompt() {
+    let mut chat = bursting();
+    chat.feed(feed_event(approval("rec-1")), at(0));
+    assert!(chat.form().is_some(), "the approval form is open");
+    // Long after the form's Enter guard.
+    let mut effects = typed_out(&mut chat, "\n\nsome notes\n", at(2_000));
+    effects.extend(chat.tick(at(2_000) + QUIET));
+    assert_eq!(answers(&effects), 0, "{effects:?}");
+    assert!(chat.form().is_some(), "still asking");
+}
+
+#[test]
+fn a_held_enter_is_still_typed() {
+    let mut chat = bursting();
+    let now = typed_slowly(&mut chat, "hi", 0);
+    // Key repeat faster than the gap: never a paste, each Enter a key.
+    let mut effects = Vec::new();
+    for step in 0..4 {
+        effects.extend(chat.key(Key::plain(KeyCode::Enter), at(now + step)));
+    }
+    effects.extend(chat.tick(at(now + 1_000)));
+    let sent: Vec<&str> = sends(&effects)
+        .iter()
+        .map(|send| send.message.as_str())
+        .collect();
+    assert_eq!(
+        sent,
+        ["hi"],
+        "the first sends the draft, the rest find it empty"
+    );
+}
+
+#[test]
+fn a_prompt_that_arrives_while_a_paste_is_held_opens_after_it_lands_in_the_draft() {
+    let mut chat = bursting();
+    typed_out(&mut chat, "important pasted text", at(10));
+    assert_eq!(chat.composer.text(), "", "held");
+    chat.feed(feed_event(approval("rec-2")), at(20));
+    assert!(chat.form().is_none(), "not while keys are held");
+    assert!(
+        !notice_text(&chat, at(20)).contains("It opens when"),
+        "nothing visible is in its way: {}",
+        notice_text(&chat, at(20))
+    );
+    chat.tick(at(10) + QUIET);
+    assert!(chat.form().is_some(), "open once the paste is handed on");
+    assert_eq!(chat.composer.text(), "", "the composer is the form's");
+    // Left pending with Escape: the draft comes back, the paste in it.
+    escape(&mut chat, at(500));
+    assert!(chat.form().is_none());
+    assert_eq!(chat.composer.text(), "important pasted text");
+}
+
+#[test]
+fn a_commands_form_that_opens_while_keys_are_held_leaves_them_in_the_draft() {
+    // A paste, then a short run of typed keys.
+    for (held, deadline) in [("pasted words", QUIET), ("ok", KEY_GAP)] {
+        let mut chat = admin();
+        chat.bursts = PasteBursts::new(true);
+        run(&mut chat, "/model", at(1));
+        typed_out(&mut chat, held, at(2));
+        assert_eq!(chat.composer.text(), "", "held");
+        answer(&mut chat, &form_fixture("model-picker")["response"], at(3));
+        assert!(chat.form().is_some());
+        chat.tick(at(2) + deadline);
+        assert_eq!(chat.composer.text(), "", "the form's filter took nothing");
+        escape(&mut chat, at(500));
+        assert!(chat.form().is_none());
+        assert_eq!(chat.composer.text(), held, "back with the draft");
+    }
+}
+
+#[test]
+fn keys_typed_into_a_form_that_closed_by_itself_go_with_it() {
+    let mut chat = bursting();
+    let now = typed_slowly(&mut chat, "my draft", 0);
+    chat.feed(feed_event(approval("rec-1")), at(now));
+    assert!(chat.form().is_some());
+    typed_out(&mut chat, "meant for the form", at(now + 2_000));
+    let ended = json!({"type": "hook_approval_resolved", "thread_id": THREAD,
+        "record_id": "rec-1", "tool_name": "bash_execute", "outcome": "approved",
+        "resolved_by": "desktop"});
+    chat.feed(feed_event(ended), at(now + 2_010));
+    assert!(chat.form().is_none(), "answered elsewhere");
+    let effects = chat.tick(at(now + 2_000) + QUIET);
+    assert!(sends(&effects).is_empty());
+    assert_eq!(
+        chat.composer.text(),
+        "my draft",
+        "the chat draft, untouched"
+    );
+}
+
+#[test]
+fn stop_and_leave_keys_pressed_just_after_a_paste_still_act() {
+    // Ctrl+C 40 ms after the paste's last key stops the turn.
+    let mut chat = ready();
+    submit(&mut chat, "long task", at(0));
+    chat.bursts = PasteBursts::new(true);
+    typed_out(&mut chat, "pasted", at(100));
+    let mut effects = chat.key(Key::ctrl('c'), at(140));
+    effects.extend(chat.tick(at(2_000)));
+    assert_eq!(stops(&effects), 1);
+    // Editing keys act too: Home just after the paste, then Ctrl+D, which
+    // deletes forward.
+    let mut chat = bursting();
+    typed_out(&mut chat, "abc", at(100));
+    chat.key(Key::plain(KeyCode::Home), at(140));
+    chat.key(Key::ctrl('d'), at(300));
+    chat.tick(at(2_000));
+    assert_eq!(chat.composer.text(), "bc", "Home and Ctrl+D both acted");
+}
+
+#[test]
+fn an_escape_let_go_while_a_paste_is_held_comes_after_the_paste() {
+    // The Escape is pressed after the paste's keys, by more than the gap,
+    // and let go by its filter before the paste goes quiet.
+    let mut chat = ready();
+    submit(&mut chat, "long task", at(0));
+    chat.bursts = PasteBursts::new(true);
+    typed_out(&mut chat, "pasted", at(100));
+    let pressed = 100 + KEY_GAP.as_millis() as u64 + 1;
+    assert!(
+        chat.key(Key::plain(KeyCode::Escape), at(pressed))
+            .is_empty()
+    );
+    let let_go = at(pressed) + ESCAPE_WAIT;
+    assert!(let_go < at(100) + QUIET, "the paste is still held");
+    let effects = chat.tick(let_go);
+    assert_eq!(chat.composer.text(), "pasted", "the paste first");
+    assert_eq!(stops(&effects), 1, "then the Escape");
+    // One pressed with the paste came with it: dropped, nothing stops.
+    let mut chat = ready();
+    submit(&mut chat, "long task", at(0));
+    chat.bursts = PasteBursts::new(true);
+    typed_out(&mut chat, "pasted", at(100));
+    chat.key(Key::plain(KeyCode::Escape), at(101));
+    let mut effects = chat.tick(at(101) + ESCAPE_WAIT);
+    effects.extend(chat.tick(at(2_000)));
+    assert_eq!(stops(&effects), 0);
+    assert_eq!(chat.composer.text(), "pasted");
+}
+
+#[test]
+fn typing_read_in_one_batch_is_taken_as_a_paste_a_known_limit() {
+    // D139: keys typed while the loop was busy are read together, at one
+    // moment, and three of them are a paste: Enter is a line break.
+    let mut chat = bursting();
+    let mut effects = typed_out(&mut chat, "ok\n", at(500));
+    effects.extend(chat.tick(at(2_000)));
+    assert!(sends(&effects).is_empty());
+    assert_eq!(chat.composer.text(), "ok\n");
 }
 
 #[test]

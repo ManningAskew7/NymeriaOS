@@ -94,11 +94,13 @@ pub fn start(
         ("API_PORT", ""),
         // Never the machine's own `nymeria` command.
         ("NYMERIA_CLI_HELPER", "/nonexistent/nymeria"),
-        // Never the machine's clipboard: with no display named, `/copy`
-        // has no program to reach it with. Nor the user's own settings.
+        // Never the machine's clipboard: `/copy` goes through the terminal
+        // only (on macOS `pbcopy` needs no display), and no display is
+        // named. Nor the user's own settings.
+        ("NYM_CLIPBOARD", "terminal"),
         ("DISPLAY", ""),
         ("WAYLAND_DISPLAY", ""),
-        ("NYM_CLIPBOARD", ""),
+        ("STY", ""),
         ("NYM_PASTE_BURST", ""),
     ];
     all.extend_from_slice(environment);

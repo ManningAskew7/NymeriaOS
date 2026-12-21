@@ -10,7 +10,7 @@ use nym_core::text::sanitize;
 use nym_protocol::Health;
 use nym_term::caps::{Clipboard, ColorDepth, Reflow};
 
-use super::super::clipboard_io::names;
+use super::super::clipboard_io::{Order, names};
 use super::inspect::{aligned, fenced};
 use super::link::running;
 use super::{Chat, Effect, Phase, Terminal};
@@ -117,6 +117,8 @@ fn clipboard_route(terminal: &Terminal) -> String {
     if terminal.native_first() {
         let programs = names(&terminal.native.tools);
         format!("{programs} if found, else the terminal: {osc}")
+    } else if let Order::Terminal(why) = terminal.native.order {
+        format!("{osc}; no clipboard program: {why}")
     } else {
         osc
     }

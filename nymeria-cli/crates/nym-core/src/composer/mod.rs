@@ -53,7 +53,7 @@ mod tests;
 
 use std::ops::Range;
 
-pub use burst::{KEY_GAP, MIN_KEYS, PasteBursts, QUIET};
+pub use burst::{KEY_GAP, MIN_KEYS, PasteBursts, QUIET, Released, paste_text};
 pub use completion::{CompletionMenu, CompletionRequest};
 pub use history::{History, SearchStatus};
 pub use keymap::{Action, Key, KeyCode, Modifiers};

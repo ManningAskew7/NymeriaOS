@@ -82,6 +82,20 @@ impl Chat {
         self.form.as_ref().map(|open| &open.form)
     }
 
+    /// The number of the form on screen.
+    pub(super) fn form_id(&self) -> Option<u64> {
+        self.form.as_ref().map(|open| open.id)
+    }
+
+    /// Text typed into the chat draft that reached it only after the open
+    /// form put it aside (keys the paste detector held): it joins the
+    /// draft, at its end.
+    pub(super) fn join_put_aside(&mut self, text: &str) {
+        if let Some(open) = &mut self.form {
+            open.stash.push_str(text);
+        }
+    }
+
     /// Whether the slash panel is up.
     pub(super) fn panel_open(&mut self) -> bool {
         self.form.is_none()

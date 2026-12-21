@@ -433,10 +433,11 @@ const BATCH_MAX: usize = 1024;
 
 /// The terminal's input events. Dropping it stops reading, which is what the
 /// handoff to an external program needs: nothing may steal that program's
-/// keystrokes. It idles without periodic wakeups.
+/// keystrokes. It idles without periodic wakeups. `S` is the input
+/// library's event stream, or a scripted one in tests.
 #[derive(Debug, Default)]
-pub struct InputStream {
-    events: EventStream,
+pub struct InputStream<S = EventStream> {
+    events: S,
     /// The end was met behind a batch, to be said by the next call.
     ended: bool,
 }
@@ -446,7 +447,9 @@ impl InputStream {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
     /// The next input, or `None` when the terminal is gone.
     pub async fn next(&mut self) -> Option<Input> {
         if self.ended {
@@ -536,5 +539,85 @@ fn convert(event: Event) -> Option<Input> {
             rows: rows.max(2),
         })),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    use crossterm::event::KeyEvent;
+
+    use super::*;
+
+    /// Events as a terminal delivers them: the items in order (`None` is
+    /// the end), then none, ever.
+    struct Scripted(VecDeque<Option<io::Result<Event>>>);
+
+    impl Stream for Scripted {
+        type Item = io::Result<Event>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.0.pop_front().map_or(Poll::Pending, Poll::Ready)
+        }
+    }
+
+    fn stream(items: Vec<Option<io::Result<Event>>>) -> InputStream<Scripted> {
+        InputStream {
+            events: Scripted(items.into()),
+            ended: false,
+        }
+    }
+
+    fn key(c: char) -> Option<io::Result<Event>> {
+        Some(Ok(Event::Key(KeyEvent::new(
+            BackendKey::Char(c),
+            KeyModifiers::NONE,
+        ))))
+    }
+
+    fn typed(c: char) -> Input {
+        Input::Key(Key::char(c))
+    }
+
+    /// What one call answers without waiting: `None` while it would wait.
+    fn at_once<F: Future>(future: F) -> Option<F::Output> {
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        }
+    }
+
+    #[test]
+    fn a_batch_takes_what_waits_and_stops_where_nothing_does() {
+        let mut inputs = stream(vec![key('a'), key('b')]);
+        assert_eq!(
+            at_once(inputs.next_batch()),
+            Some(vec![typed('a'), typed('b')])
+        );
+        assert_eq!(at_once(inputs.next_batch()), None, "waits for more");
+    }
+
+    #[test]
+    fn an_end_or_an_error_behind_a_batch_ends_the_input_after_it() {
+        let error = Some(Err(io::Error::other("the terminal went away")));
+        // Whatever the stream would give after an error is never read.
+        let mut inputs = stream(vec![key('a'), key('b'), error, key('c')]);
+        assert_eq!(
+            at_once(inputs.next_batch()),
+            Some(vec![typed('a'), typed('b')])
+        );
+        assert_eq!(at_once(inputs.next_batch()), Some(Vec::new()), "the end");
+        assert_eq!(at_once(inputs.next_batch()), Some(Vec::new()));
+        // A stream that ended is not asked again.
+        let mut inputs = stream(vec![key('a'), None]);
+        assert_eq!(at_once(inputs.next_batch()), Some(vec![typed('a')]));
+        assert_eq!(at_once(inputs.next_batch()), Some(Vec::new()), "the end");
     }
 }

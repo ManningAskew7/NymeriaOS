@@ -154,10 +154,19 @@ fn a_large_bracketed_paste_shows_its_label_and_reaches_the_backend_whole() {
     leave(session);
 }
 
+/// The clipboard program this platform tries, and the arguments it is
+/// given: on macOS `pbcopy`, elsewhere `xclip` (with a display named).
+const PROGRAM: (&str, &str) = if cfg!(target_os = "macos") {
+    ("pbcopy", "")
+} else {
+    ("xclip", "-selection clipboard")
+};
+
 /// A `bin` directory in the test home holding `stty` (the shell around the
-/// client runs it) and an `xclip` stand-in that keeps what it is given in
-/// `copied`. The path to put on PATH.
-fn stand_in_xclip(home: &Path) -> PathBuf {
+/// client runs it) and a stand-in for this platform's clipboard program
+/// that keeps what it is given in `copied` and its arguments in `args`.
+/// The path to put on PATH.
+fn stand_in_program(home: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("a bin directory");
@@ -166,14 +175,14 @@ fn stand_in_xclip(home: &Path) -> PathBuf {
         .find(|path| Path::new(path).exists())
         .expect("stty");
     std::os::unix::fs::symlink(stty, bin.join("stty")).expect("link stty");
-    let xclip = bin.join("xclip");
+    let program = bin.join(PROGRAM.0);
     let script = format!(
         "#!/bin/sh\necho \"$@\" > '{args}'\n/bin/cat > '{copied}'\n",
-        args = home.join("xclip-args").display(),
+        args = home.join("args").display(),
         copied = home.join("copied").display(),
     );
-    std::fs::write(&xclip, script).expect("write the stand-in");
-    std::fs::set_permissions(&xclip, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::fs::write(&program, script).expect("write the stand-in");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
     bin
 }
 
@@ -182,7 +191,7 @@ fn copy_on_this_machine_goes_through_a_clipboard_program() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     let home = fresh_home("paste-copy-native");
-    let bin = stand_in_xclip(&home);
+    let bin = stand_in_program(&home);
     let path = bin.to_str().expect("a UTF-8 path");
     let local = [
         ("PATH", path),
@@ -190,18 +199,23 @@ fn copy_on_this_machine_goes_through_a_clipboard_program() {
         ("SSH_CONNECTION", ""),
         ("SSH_CLIENT", ""),
         ("SSH_TTY", ""),
+        // The tests' own setting is the terminal route only.
+        ("NYM_CLIPBOARD", ""),
     ];
     let mut session = open("paste-copy-native", &backend, &local);
     session.send(b"/copy\r");
     let chars = REPLY.chars().count();
     session.wait_for_text(
-        &format!("Copied response to the clipboard with xclip ({chars} chars)"),
+        &format!(
+            "Copied response to the clipboard with {} ({chars} chars)",
+            PROGRAM.0
+        ),
         WAIT,
     );
     let copied = std::fs::read_to_string(home.join("copied")).expect("the stand-in ran");
     assert_eq!(copied, REPLY);
-    let args = std::fs::read_to_string(home.join("xclip-args")).expect("its arguments");
-    assert_eq!(args.trim(), "-selection clipboard");
+    let args = std::fs::read_to_string(home.join("args")).expect("its arguments");
+    assert_eq!(args.trim(), PROGRAM.1);
     assert!(
         session.emu().clipboard_writes().is_empty(),
         "nothing through the terminal"
@@ -215,7 +229,7 @@ fn copy_over_ssh_goes_through_the_terminal_and_starts_no_program() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     let home = fresh_home("paste-copy-ssh");
-    let bin = stand_in_xclip(&home);
+    let bin = stand_in_program(&home);
     let path = bin.to_str().expect("a UTF-8 path");
     let remote = [
         ("PATH", path),
@@ -231,7 +245,7 @@ fn copy_over_ssh_goes_through_the_terminal_and_starts_no_program() {
     });
     assert_eq!(session.emu().clipboard_writes(), [REPLY]);
     assert!(
-        !home.join("xclip-args").exists(),
+        !home.join("args").exists(),
         "no program was started, though one was asked for"
     );
     leave(session);

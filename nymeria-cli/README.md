@@ -204,12 +204,15 @@ breaks it holds. One of more than 1,000 characters or 10 lines shows as
 `[pasted text #1: 1,234 chars, 42 lines]`: the arrow keys, Backspace,
 Delete, the word keys and undo take it as one piece, you can type before
 and after it, and it is sent, queued, opened in the editor and kept in
-history in full. Text that comes back (from the editor, a stopped turn,
+history in full (a message over 256 KB is sent but not kept in the
+history file). Text that comes back (from the editor, a stopped turn,
 history) is plain text again. Where the terminal sends a paste as typed
 keys (the Windows console, the Linux console), keys that arrive faster than
 anyone types are taken as one paste, which adds about 8 ms to every key;
 `NYM_PASTE_BURST=on` does the same on another terminal without bracketed
-paste, and `off` stops it. `/doctor terminal` says which applies.
+paste, and `off` stops it. `/doctor terminal` says which applies. Such a
+paste answers no form, and a key you press after it (Ctrl+C, Escape, an
+arrow) still acts.
 
 **Lists under the composer.** Typing `/` opens the list of commands that
 match: Up and Down move, Tab writes the selected one in, Enter runs it,
@@ -277,8 +280,11 @@ machine (not over SSH), where the terminal is not known to take them,
 `wl-copy` (Wayland), `xclip` or `xsel` (X), `pbcopy` (macOS), `clip.exe`
 (Windows), with no size limit, and the answer names it; without one it
 falls back to the terminal. `NYM_CLIPBOARD=native` uses the program first
-whatever the terminal takes. Over SSH a program is never used: it would
-fill the remote machine's clipboard.
+whatever the terminal takes, and `NYM_CLIPBOARD=terminal` never uses one.
+Over SSH a program is never used: it would fill the remote machine's
+clipboard. Nor inside GNU screen, which may be attached from another
+machine, unless `NYM_CLIPBOARD=native` says so. The program gets only the
+environment it needs (the display, the locale, the home), never a token.
 
 **Prompts from the server.** A tool call held for your approval, or a
 question about swapping to a fallback model, opens as a small form under
@@ -430,7 +436,7 @@ first:
 | Linux, x86_64 | Built and tested: the full test suite (including the emulator and pseudo-terminal tests against the real binary) runs here, and it is used day to day. The static musl build was run here too. |
 | Linux, arm64 | The static musl build links. Never run. |
 | macOS (Intel and Apple silicon) | Never built and never run. Every crate compiles for it, but linking needs Apple's SDK, so it cannot be built on Linux. A manual GitHub workflow (`nym-build.yml`) builds it and runs the whole test suite on macOS runners; that workflow has not been run yet. |
-| Windows (x86_64 and arm64) | Never run. The Windows code is type-checked, and an x86_64 build links (with the GNU target). The console items (24-bit color, the close and break events, the modes, paste bursts, `clip.exe`) are written blind (D140). The same workflow builds the MSVC binaries and runs the library crates' tests there (the client's own tests are written for Unix); it has not been run yet. |
+| Windows (x86_64 and arm64) | Never run. The Windows code is type-checked, and an x86_64 build links (with the GNU target). The console items (24-bit color, Ctrl+C, Ctrl+Break and closing the window, the modes, paste bursts, `clip.exe`) are written blind (D140). The same workflow builds the MSVC binaries and runs the library crates' tests there (the client's own tests are written for Unix); it has not been run yet. |
 
 ## Known limits
 
@@ -439,7 +445,11 @@ first:
   apart by its speed (D139). Not observed (it has never run on Windows);
   read from the code.
 - **Pastes typed out as keys** (Windows, the Linux console): one of fewer
-  than three keys is typed, so a short one ending in a line break sends.
+  than three different keys is typed, so a short one ending in a line
+  break sends, and so does a paste of nothing but blank lines (each is an
+  Enter). Keys are timed when the client reads them: typing that queued up
+  while it was busy, or that a slow link delivered in one lump, can count
+  as a paste, and its Enter then adds a line instead of sending.
 - **Clipboard on Linux** reaches a clipboard program only with a display
   named (`WAYLAND_DISPLAY` or `DISPLAY`); over SSH only the terminal's
   route (OSC 52) is used.

@@ -1,7 +1,8 @@
 //! Property tests: grapheme safety and undo over random editing, the whole
 //! composer driven the way the app drives it (large pastes included), the
-//! cleaning rule against a model, the layout's guarantees over random text,
-//! widths and scroll positions, and Up and Down moving on every press.
+//! full text against a model of what was typed and pasted, the cleaning
+//! rule against a model, the layout's guarantees over random text, widths
+//! and scroll positions, and Up and Down moving on every press.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -183,6 +184,98 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (0usize..10).prop_map(Step::Width),
         1 => any::<bool>().prop_map(Step::Secret),
     ]
+}
+
+/// An edit the content model follows: one that adds, removes or moves
+/// text. Characters are ones that are each a cluster of their own.
+#[derive(Clone, Debug)]
+enum Edit {
+    Act(Action),
+    Paste(String),
+}
+
+/// A typed character, or with `lines` a line feed too.
+fn plain_char(lines: bool) -> impl Strategy<Value = char> {
+    let mut chars = vec!['a', 'b', 'x', ' ', '.'];
+    if lines {
+        chars.push('\n');
+    }
+    proptest::sample::select(chars)
+}
+
+fn edit() -> impl Strategy<Value = Edit> {
+    prop_oneof![
+        4 => plain_char(false).prop_map(|c| Edit::Act(Action::Insert(c))),
+        1 => Just(Edit::Act(Action::Newline)),
+        1 => vec(plain_char(true), 0..8).prop_map(|chars| Edit::Paste(chars.into_iter().collect())),
+        1 => (any::<bool>(), vec(plain_char(true), 0..4)).prop_map(|(by_lines, tail)| {
+            let middle = if by_lines {
+                "ab\n".repeat(PASTE_MAX_LINES + 1)
+            } else {
+                "xa".repeat(PASTE_MAX_CHARS / 2 + 1)
+            };
+            Edit::Paste(format!("{middle}{}", tail.into_iter().collect::<String>()))
+        }),
+        3 => proptest::sample::select(vec![
+            Action::Left,
+            Action::Right,
+            Action::Backspace,
+            Action::Delete,
+            Action::BufferStart,
+            Action::BufferEnd,
+        ])
+        .prop_map(Edit::Act),
+    ]
+}
+
+/// The draft as the user reads it, in pieces: one per press of Left,
+/// Right, Backspace or Delete (a character, or a large paste whole), and
+/// the caret between them.
+#[derive(Debug, Default)]
+struct Draft {
+    pieces: Vec<String>,
+    caret: usize,
+}
+
+impl Draft {
+    fn apply(&mut self, edit: &Edit) {
+        match edit {
+            Edit::Paste(text)
+                if text.chars().count() > PASTE_MAX_CHARS
+                    || text.lines().count() > PASTE_MAX_LINES =>
+            {
+                self.insert(text.clone());
+            }
+            Edit::Paste(text) => text.chars().for_each(|c| self.insert(c.to_string())),
+            Edit::Act(Action::Insert(c)) => self.insert(c.to_string()),
+            Edit::Act(Action::Newline) => self.insert("\n".to_owned()),
+            Edit::Act(Action::Left) => self.caret = self.caret.saturating_sub(1),
+            Edit::Act(Action::Right) => self.caret = (self.caret + 1).min(self.pieces.len()),
+            Edit::Act(Action::Backspace) if self.caret > 0 => {
+                self.caret -= 1;
+                self.pieces.remove(self.caret);
+            }
+            Edit::Act(Action::Delete) if self.caret < self.pieces.len() => {
+                self.pieces.remove(self.caret);
+            }
+            Edit::Act(Action::BufferStart) => self.caret = 0,
+            Edit::Act(Action::BufferEnd) => self.caret = self.pieces.len(),
+            Edit::Act(_) => {}
+        }
+    }
+
+    fn insert(&mut self, piece: String) {
+        self.pieces.insert(self.caret, piece);
+        self.caret += 1;
+    }
+
+    fn text(&self) -> String {
+        self.pieces.concat()
+    }
+
+    fn caret_byte(&self) -> usize {
+        self.pieces[..self.caret].iter().map(String::len).sum()
+    }
 }
 
 /// Input for the cleaning model: text with no line break or escape
@@ -444,6 +537,26 @@ proptest! {
                 prop_assert!(request.mask && request.ghost.is_none());
             }
             check_state(&composer, &ctx, &step)?;
+        }
+    }
+
+    #[test]
+    fn the_full_text_is_what_was_typed_and_pasted_where_it_was_put(
+        edits in vec(edit(), 0..40),
+        width in 0usize..12,
+    ) {
+        let ctx = Context { width, ..Context::default() };
+        let mut composer = Composer::default();
+        let mut draft = Draft::default();
+        for edit in &edits {
+            let action = match edit {
+                Edit::Act(action) => action.clone(),
+                Edit::Paste(text) => Action::Paste(text.clone()),
+            };
+            composer.apply(action, &ctx);
+            draft.apply(edit);
+            prop_assert_eq!(composer.text(), draft.text(), "after {:?}", edit);
+            prop_assert_eq!(composer.caret(), draft.caret_byte(), "after {:?}", edit);
         }
     }
 

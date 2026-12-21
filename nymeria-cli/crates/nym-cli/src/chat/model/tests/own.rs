@@ -8,13 +8,13 @@ use nym_core::state::{
     ToolStatus, ToolStep,
 };
 use nym_render::status::{Bar, SegmentGroup, SegmentKey, SegmentRef};
-use nym_term::caps::{Clipboard, Platform};
+use nym_term::caps::{Clipboard, Platform, TerminalInfo};
 use serde_json::json;
 
 use super::super::inspect::COPY_LIMIT;
 use super::commands::{exchanges, run};
 use super::*;
-use crate::chat::clipboard_io::{Copied, Native};
+use crate::chat::clipboard_io::{Copied, Native, Order};
 use crate::look::{Appearance, AppearanceEdit};
 
 const CONFIG: &str = "/home/someone/.nymeria/cli.json";
@@ -1125,7 +1125,7 @@ fn a_terminal_that_takes_clipboard_writes_and_a_session_over_ssh_keep_the_termin
     assert!(chat.take_clipboard().is_some(), "OSC 52, the route home");
     let mut chat = with_programs(Clipboard::Refused("TERM is dumb"));
     chat.terminal.info.remote = true;
-    chat.terminal.native.forced = true;
+    chat.terminal.native.order = Order::Program;
     let (output, level, effects) = answered(&mut chat, "/copy");
     assert!(
         programs_asked(&effects).is_empty(),
@@ -1147,7 +1147,7 @@ fn a_terminal_that_takes_clipboard_writes_and_a_session_over_ssh_keep_the_termin
 #[test]
 fn nym_clipboard_native_tries_the_program_before_a_terminal_that_takes_writes() {
     let mut chat = with_programs(Clipboard::Accepts);
-    chat.terminal.native.forced = true;
+    chat.terminal.native.order = Order::Program;
     let effects = run(&mut chat, "/copy 2", at(1));
     assert_eq!(
         programs_asked(&effects),
@@ -1168,6 +1168,67 @@ fn nym_clipboard_native_tries_the_program_before_a_terminal_that_takes_writes() 
         carried(&chat.take_clipboard().expect("a write")),
         "The older reply."
     );
+}
+
+#[test]
+fn nym_clipboard_terminal_and_gnu_screen_never_start_a_program() {
+    for vars in [
+        [("DISPLAY", ":0"), ("NYM_CLIPBOARD", "terminal")],
+        // A screen session may have been attached from another machine.
+        [("DISPLAY", ":0"), ("STY", "1234.pts-0.host")],
+    ] {
+        let mut chat = copyable(Clipboard::Unknown);
+        chat.terminal.native = Native::detect(Platform::Unix, |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        });
+        assert_eq!(programs(&chat), ["xclip", "xsel"], "{vars:?}");
+        let (output, _, effects) = answered(&mut chat, "/copy");
+        assert!(programs_asked(&effects).is_empty(), "{vars:?}");
+        assert!(
+            output.starts_with("Sent response to the terminal's clipboard"),
+            "{output}"
+        );
+        assert!(chat.take_clipboard().is_some());
+    }
+}
+
+#[test]
+fn with_the_tests_setting_no_platform_runs_its_program_first() {
+    // What the pseudo-terminal tests give the binary: TERM pinned, no
+    // display, no SSH variables, and NYM_CLIPBOARD=terminal, without which
+    // macOS would run the real pbcopy.
+    for platform in [Platform::Unix, Platform::Mac, Platform::Windows] {
+        let terminal = |setting: &str| {
+            let env = |name: &str| match name {
+                "TERM" => Some("xterm-256color".to_owned()),
+                "NYM_CLIPBOARD" => Some(setting.to_owned()),
+                _ => None,
+            };
+            Terminal {
+                info: TerminalInfo::detect_on(platform, env),
+                native: Native::detect(platform, env),
+                ..Terminal::default()
+            }
+        };
+        assert!(!terminal("terminal").native_first(), "{platform:?}");
+        assert_eq!(
+            terminal("").native_first(),
+            platform != Platform::Unix,
+            "{platform:?}: a program that needs no display goes first"
+        );
+    }
+}
+
+/// The programs the session's terminal could copy with.
+fn programs(chat: &Chat) -> Vec<&'static str> {
+    chat.terminal
+        .native
+        .tools
+        .iter()
+        .map(|tool| tool.program)
+        .collect()
 }
 
 #[test]

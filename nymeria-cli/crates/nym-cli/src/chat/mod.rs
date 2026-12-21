@@ -969,9 +969,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 Effect::Removed(range) => screen.removed(range),
                 Effect::Copy { text, tools } => {
                     let reports = report_sender.clone();
-                    let path = std::env::var_os("PATH");
+                    let env = clipboard_io::environment(|name| std::env::var_os(name));
                     tokio::spawn(async move {
-                        let copied = clipboard_io::copy(tools, text, path, COPY_WAIT).await;
+                        let copied = clipboard_io::copy(tools, text, env, COPY_WAIT).await;
                         let _ = reports.send(Report::Copied(copied));
                     });
                 }

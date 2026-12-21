@@ -4,9 +4,11 @@
 //!
 //! The program is the first found on PATH among those that can reach this
 //! machine's clipboard from here, run directly (never through a shell),
-//! with its output dropped: `xclip`, `xsel` and `wl-copy` leave a process
+//! with its output dropped (`xclip`, `xsel` and `wl-copy` leave a process
 //! behind that keeps the selection, which must not hold a pipe of ours
-//! open. The wait is bounded and the program is reaped either way.
+//! open) and only the environment it needs: no token of this client's
+//! reaches it. One bounded wait covers finding and running it, and the
+//! program is reaped either way.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -16,11 +18,45 @@ use std::time::Duration;
 use nym_term::caps::Platform;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
+use tokio::time::{Instant, timeout_at};
 
 use super::pager::executable;
 
 /// How long the program may take, from looking it up to its exit.
 pub const COPY_WAIT: Duration = Duration::from_secs(3);
+
+/// The variables a clipboard program is given, when set (the Python
+/// client's allow-list, `subprocess_env.py`, with what each platform's
+/// program needs): where programs are, the home, the locale and temporary
+/// files; the X and Wayland displays and their credentials; on macOS the
+/// text encoding `pbcopy` reads with; on Windows what any program needs to
+/// start.
+const PASSED: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "DISPLAY",
+    "XAUTHORITY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "__CF_USER_TEXT_ENCODING",
+    "SystemRoot",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "SYSTEMDRIVE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "TEMP",
+    "TMP",
+];
 
 /// A clipboard program and how it is asked to take the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,15 +95,25 @@ const CLIP: Tool = Tool {
     utf16: true,
 };
 
+/// When a clipboard program goes before the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// Where the terminal is not known to take clipboard writes.
+    #[default]
+    Unsure,
+    /// `NYM_CLIPBOARD=native`: whatever the terminal takes.
+    Program,
+    /// Never, for the reason given.
+    Terminal(&'static str),
+}
+
 /// What the environment says of the native route.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Native {
     /// The programs that can reach this machine's clipboard, in the order
     /// they are tried: Wayland's, then X's, where a display names them.
     pub tools: Vec<Tool>,
-    /// `NYM_CLIPBOARD=native`: tried before the terminal, whatever the
-    /// terminal takes.
-    pub forced: bool,
+    pub order: Order,
 }
 
 impl Native {
@@ -88,10 +134,17 @@ impl Native {
                 tools
             }
         };
-        Self {
-            tools,
-            forced: env("NYM_CLIPBOARD").as_deref() == Some("native"),
-        }
+        let order = match env("NYM_CLIPBOARD").as_deref() {
+            Some("native") => Order::Program,
+            Some("terminal") => Order::Terminal("NYM_CLIPBOARD=terminal"),
+            // A screen session keeps the environment it was started with,
+            // and may be attached from another machine since.
+            _ if set("STY") => Order::Terminal(
+                "GNU screen may be attached from another machine (NYM_CLIPBOARD=native allows one)",
+            ),
+            _ => Order::Unsure,
+        };
+        Self { tools, order }
     }
 }
 
@@ -103,6 +156,15 @@ pub fn names(tools: &[Tool]) -> String {
         Some((last, [])) => (*last).to_owned(),
         Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
     }
+}
+
+/// The environment a clipboard program is given: the [`PASSED`] variables
+/// `get` finds.
+pub fn environment(get: impl Fn(&str) -> Option<OsString>) -> Vec<(&'static str, OsString)> {
+    PASSED
+        .iter()
+        .filter_map(|name| get(name).map(|value| (*name, value)))
+        .collect()
 }
 
 /// What became of a copy through a program.
@@ -119,16 +181,22 @@ pub enum Copied {
     },
 }
 
-/// Copies `text` with the first of `tools` found on `path` (the PATH
-/// variable's value), waiting at most `wait` for it.
+/// Copies `text` with the first of `tools` found on the PATH of `env` (the
+/// whole environment the program gets, [`environment`]), waiting at most
+/// `wait` for both.
 pub async fn copy(
     tools: Vec<Tool>,
     text: String,
-    path: Option<OsString>,
+    env: Vec<(&'static str, OsString)>,
     wait: Duration,
 ) -> Copied {
+    let deadline = Instant::now() + wait;
+    let path = env
+        .iter()
+        .find(|(name, _)| *name == "PATH")
+        .map(|(_, value)| value.clone());
     let lookup = tokio::task::spawn_blocking(move || find(&tools, path));
-    let found = match tokio::time::timeout(wait, lookup).await {
+    let found = match timeout_at(deadline, lookup).await {
         Ok(Ok(found)) => found,
         // The disk did not answer, or the lookup panicked: as good as none.
         Ok(Err(_)) | Err(_) => None,
@@ -142,6 +210,8 @@ pub async fn copy(
     };
     let spawned = Command::new(&program)
         .args(tool.args)
+        .env_clear()
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -153,7 +223,7 @@ pub async fn copy(
     };
     let bytes = encoded(&text, tool.utf16);
     let mut stdin = child.stdin.take();
-    let ran = tokio::time::timeout(wait, async {
+    let ran = timeout_at(deadline, async {
         if let Some(stdin) = stdin.as_mut() {
             // A program that stopped reading says why through its status.
             let _ = stdin.write_all(&bytes).await;
@@ -236,13 +306,69 @@ mod tests {
         );
         assert_eq!(programs(&native(Platform::Mac, &[])), ["pbcopy"]);
         assert_eq!(programs(&native(Platform::Windows, &[])), ["clip.exe"]);
-        assert!(native(Platform::Unix, &[("NYM_CLIPBOARD", "native")]).forced);
-        assert!(!native(Platform::Unix, &[("NYM_CLIPBOARD", "osc52")]).forced);
         assert_eq!(
             names(&native(Platform::Unix, &both).tools),
             "wl-copy, xclip or xsel"
         );
         assert_eq!(names(&[PBCOPY]), "pbcopy");
+    }
+
+    #[test]
+    fn the_setting_and_gnu_screen_decide_when_a_program_goes_first() {
+        let order = |vars: &[(&str, &str)]| native(Platform::Unix, vars).order;
+        assert_eq!(order(&[]), Order::Unsure);
+        assert_eq!(order(&[("NYM_CLIPBOARD", "osc52")]), Order::Unsure);
+        assert_eq!(order(&[("NYM_CLIPBOARD", "native")]), Order::Program);
+        for platform in [Platform::Unix, Platform::Mac, Platform::Windows] {
+            assert_eq!(
+                native(platform, &[("NYM_CLIPBOARD", "terminal")]).order,
+                Order::Terminal("NYM_CLIPBOARD=terminal"),
+                "{platform:?}"
+            );
+        }
+        let screen = [("STY", "1234.pts-0.host"), ("DISPLAY", ":0")];
+        assert!(matches!(order(&screen), Order::Terminal(why) if why.starts_with("GNU screen")));
+        assert_eq!(order(&[("STY", "")]), Order::Unsure, "set but empty");
+        let asked = [("STY", "1234.pts-0.host"), ("NYM_CLIPBOARD", "native")];
+        assert_eq!(order(&asked), Order::Program, "the user's word wins");
+    }
+
+    #[test]
+    fn a_program_gets_only_the_variables_it_needs() {
+        let vars = [
+            ("PATH", "/bin"),
+            ("DISPLAY", ":7"),
+            ("XAUTHORITY", "/home/u/.Xauthority"),
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ("HOME", "/home/u"),
+            ("LANG", "en_AU.UTF-8"),
+            ("SystemRoot", "C:\\Windows"),
+            ("NYMERIA_CLI_API_KEY", "secret"),
+            ("NYMERIA_SERVICE_TOKEN", "secret"),
+            ("SSH_AUTH_SOCK", "/tmp/agent"),
+            ("EDITOR", "vi"),
+        ];
+        let passed = environment(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        });
+        let names: Vec<&str> = passed.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "PATH",
+                "HOME",
+                "LANG",
+                "DISPLAY",
+                "XAUTHORITY",
+                "WAYLAND_DISPLAY",
+                "XDG_RUNTIME_DIR",
+                "SystemRoot"
+            ]
+        );
+        assert_eq!(passed[3], ("DISPLAY", OsString::from(":7")));
     }
 
     #[test]
@@ -261,6 +387,12 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
     }
 
+    /// An environment whose PATH is `dir` alone.
+    #[cfg(unix)]
+    fn on_path(dir: &std::path::Path) -> Vec<(&'static str, OsString)> {
+        vec![("PATH", dir.as_os_str().to_owned())]
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn the_first_program_on_path_takes_the_text_on_its_input() {
@@ -268,11 +400,10 @@ mod tests {
         let out = dir.join("copied");
         // xclip is not there: xsel, the next, is used.
         stand_in(&dir, "xsel", &format!("/bin/cat > '{}'", out.display()));
-        let path = Some(dir.as_os_str().to_owned());
         let copied = copy(
             vec![XCLIP, XSEL],
             "héllo\nworld".to_owned(),
-            path,
+            on_path(&dir),
             COPY_WAIT,
         )
         .await;
@@ -282,21 +413,103 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn clip_exe_is_fed_utf16_after_a_byte_order_mark() {
+        let dir = TestDir::new("clipboard-clip-exe");
+        let out = dir.join("copied");
+        stand_in(&dir, "clip.exe", &format!("/bin/cat > '{}'", out.display()));
+        let copied = copy(vec![CLIP], "aé".to_owned(), on_path(&dir), COPY_WAIT).await;
+        assert_eq!(copied, Copied::Done("clip.exe"));
+        assert_eq!(
+            std::fs::read(&out).expect("read"),
+            [0xFF, 0xFE, b'a', 0, 0xE9, 0]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_program_runs_with_the_environment_it_is_given_and_nothing_else() {
+        let dir = TestDir::new("clipboard-env");
+        let out = dir.join("env");
+        stand_in(
+            &dir,
+            "xclip",
+            &format!("/bin/cat > /dev/null; /usr/bin/env > '{}'", out.display()),
+        );
+        let mut env = on_path(&dir);
+        env.push(("DISPLAY", OsString::from(":7")));
+        let copied = copy(vec![XCLIP], "x".to_owned(), env, COPY_WAIT).await;
+        assert_eq!(copied, Copied::Done("xclip"));
+        let recorded = std::fs::read_to_string(&out).expect("read");
+        let names: Vec<&str> = recorded
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+            .collect();
+        assert!(recorded.contains("DISPLAY=:7\n"), "{recorded}");
+        // The shell running the stand-in adds its own few.
+        let shell = ["PWD", "SHLVL", "_", "OLDPWD"];
+        assert!(
+            names
+                .iter()
+                .all(|name| PASSED.contains(name) || shell.contains(name)),
+            "only what it was given: {names:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_the_program_writes_goes_nowhere_and_cannot_stall_it() {
+        let dir = TestDir::new("clipboard-output");
+        let out = dir.join("copied");
+        let fds = dir.join("fds");
+        // Far more than a pipe holds, on both outputs.
+        stand_in(
+            &dir,
+            "xclip",
+            &format!(
+                "out=$(/usr/bin/readlink /proc/$$/fd/1); err=$(/usr/bin/readlink /proc/$$/fd/2)\n\
+                 printf '%s\\n%s\\n' \"$out\" \"$err\" > '{fds}'\n\
+                 /usr/bin/head -c 200000 /dev/zero\n\
+                 /usr/bin/head -c 200000 /dev/zero >&2\n\
+                 /bin/cat > '{out}'",
+                fds = fds.display(),
+                out = out.display(),
+            ),
+        );
+        let copied = copy(
+            vec![XCLIP],
+            "kept".to_owned(),
+            on_path(&dir),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(copied, Copied::Done("xclip"));
+        assert_eq!(std::fs::read_to_string(&out).expect("read"), "kept");
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                std::fs::read_to_string(&fds).expect("read"),
+                "/dev/null\n/dev/null\n",
+                "never the terminal"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_missing_failing_or_hanging_program_is_said_so() {
         let dir = TestDir::new("clipboard-fail");
-        let path = || Some(dir.as_os_str().to_owned());
+        let env = || on_path(&dir);
         assert_eq!(
-            copy(vec![XCLIP], "x".to_owned(), path(), COPY_WAIT).await,
+            copy(vec![XCLIP], "x".to_owned(), env(), COPY_WAIT).await,
             Copied::NoTool
         );
         assert_eq!(
-            copy(vec![XCLIP], "x".to_owned(), None, COPY_WAIT).await,
+            copy(vec![XCLIP], "x".to_owned(), Vec::new(), COPY_WAIT).await,
             Copied::NoTool,
             "no PATH at all"
         );
         stand_in(&dir, "xclip", "/bin/cat > /dev/null; exit 3");
         assert_eq!(
-            copy(vec![XCLIP], "x".to_owned(), path(), COPY_WAIT).await,
+            copy(vec![XCLIP], "x".to_owned(), env(), COPY_WAIT).await,
             Copied::Failed {
                 program: "xclip",
                 reason: "it ended with status 3".to_owned()
@@ -314,7 +527,7 @@ mod tests {
         let copied = copy(
             vec![XSEL],
             "x".repeat(200_000),
-            path(),
+            env(),
             Duration::from_secs(1),
         )
         .await;

@@ -691,6 +691,31 @@ fn doctor_terminal_says_how_pastes_arrive_and_the_route_copy_takes() {
         shown.contains("xclip or xsel if found, else the terminal: sent, not known to arrive"),
         "{shown}"
     );
+    for (name, value, why) in [
+        ("NYM_CLIPBOARD", "terminal", "NYM_CLIPBOARD=terminal"),
+        (
+            "STY",
+            "1234.pts-0.host",
+            "GNU screen may be attached from another machine",
+        ),
+    ] {
+        chat.terminal.native =
+            crate::chat::clipboard_io::Native::detect(nym_term::caps::Platform::Unix, |asked| {
+                match asked {
+                    "DISPLAY" => Some(":0".to_owned()),
+                    _ if asked == name => Some(value.to_owned()),
+                    _ => None,
+                }
+            });
+        run(&mut chat, "/doctor terminal", at(3));
+        let shown = last(&chat).output;
+        assert!(
+            shown.contains(&format!(
+                "sent, not known to arrive; no clipboard program: {why}"
+            )),
+            "{shown}"
+        );
+    }
 }
 
 #[test]

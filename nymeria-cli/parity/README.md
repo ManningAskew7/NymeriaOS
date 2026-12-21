@@ -47,7 +47,7 @@ is judged.
 | [D24](deviations/D24-no-setext-headings.md) | Rendering | Not recognized; `---` is a rule |
 | [D25](deviations/D25-background-turns-update-usage.md) | State | An attached turn's `done` updates context, usage and time |
 | [D26](deviations/D26-no-upward-root-search.md) | Files | `--root`, the environment variable, or `~/.nymeria` only |
-| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded; on this machine, where the terminal is unknown or refuses it, a clipboard program first (`wl-copy`, `xclip`, `xsel`, `pbcopy`, `clip.exe`; `NYM_CLIPBOARD=native` asks for it), never over SSH |
+| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded; on this machine, where the terminal is unknown or refuses it, a clipboard program first (`wl-copy`, `xclip`, `xsel`, `pbcopy`, `clip.exe`; `NYM_CLIPBOARD=native` asks for it, `terminal` refuses it), never over SSH or inside GNU screen, given only the variables it needs |
 | [D28](deviations/D28-path-completion-menu-and-history-search.md) | Input | Completion menu; real history search |
 | [D29](deviations/D29-large-paste-placeholder.md) | Input | A paste over 1,000 characters or 10 lines is one element drawn as `[pasted text #N: ...]`, sent, queued, edited and remembered in full; what comes back is text |
 | [D30](deviations/D30-status-labels-from-overview.md) | Status bar | Overview only |
@@ -144,8 +144,8 @@ is judged.
 | [D136](deviations/D136-ctrl-c-stops-a-turn-started-elsewhere.md) | Background turns | Ctrl+C stops a turn this client did not start; typing steers it as an own turn's |
 | [D137](deviations/D137-leaving-a-turn-started-elsewhere-never-asks.md) | Lifecycle | Leaving during a turn started elsewhere never asks; the way out says it runs on |
 | [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, the feed's first connection and its return, and turn signals, never on a timer |
-| [D139](deviations/D139-pastes-told-apart-by-their-speed.md) | Input | Where no paste event arrives (Windows console, Linux console, `NYM_PASTE_BURST=on`), keys faster than typing are one paste whose line breaks send nothing |
-| [D140](deviations/D140-windows-console-items-written-blind.md) | Platform | Windows: 24-bit color, console close, break and shutdown restore and exit as signals, no bracketed paste or kitty push, paste bursts, `clip.exe`; written blind, never run |
+| [D139](deviations/D139-pastes-told-apart-by-their-speed.md) | Input | Where no paste event arrives (Windows console, Linux console, `NYM_PASTE_BURST=on`), keys faster than typing are one paste whose line breaks send nothing and answer no form; held keys land where they were typed |
+| [D140](deviations/D140-windows-console-items-written-blind.md) | Platform | Windows: 24-bit color, Ctrl+C, Ctrl+Break and closing the console restore and exit as signals, no bracketed paste or kitty push, paste bursts (a CRLF typed as two keys is one line break), `clip.exe`; written blind, never run |
 | [D150](deviations/D150-stop-requested-leaves-when-the-turn-settles.md) | Lifecycle | "Stop requested." leaves the bar once the stopped turn settles; a stop asked at rest keeps it |
 | [D151](deviations/D151-a-split-script-segment-is-shown-quoted.md) | Status bar | A `script:` or `text:` segment split at its spaces is refused with the segment shown quoted |
 | [D160](deviations/D160-an-approvals-arguments-are-shown-whole.md) | Prompts | An approval's arguments are printed whole (up to the server's 2,000 characters), wrapped, above its form |

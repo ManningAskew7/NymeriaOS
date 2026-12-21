@@ -6,8 +6,9 @@
 //! - Only the signed-in account's prompts: the feed carries no other, but
 //!   an admin's waiting lists hold every account's.
 //! - One form at a time: a prompt for the open thread waits while any other
-//!   form or panel is up (a status notice says so), and while the terminal
-//!   is handed to the editor or a pager, and opens when the screen is free.
+//!   form or panel is up (a status notice says so), while the terminal is
+//!   handed to the editor or a pager, and while keys are held to see
+//!   whether they are a paste (D139), and opens when the screen is free.
 //!   One on another thread is a status notice, never a form.
 //! - Enter does nothing for [`ENTER_GUARD`] after the form opens (on the
 //!   session's clock), so a line being typed cannot answer it by accident;
@@ -173,10 +174,15 @@ impl Chat {
             && !self.panel_open()
     }
 
-    /// Opens the first prompt waiting, when the screen is free. Its
-    /// arrival note is printed the first time only.
+    /// Opens the first prompt waiting, when the screen is free and no keys
+    /// are held to see whether they are a paste (they go to the draft they
+    /// were typed into first; nobody sees them held, so no notice says the
+    /// prompt waits). Its arrival note is printed the first time only.
     pub(super) fn open_waiting_prompt(&mut self, now: Duration) {
-        if self.prompts.waiting.is_empty() || !self.screen_free() {
+        if self.prompts.waiting.is_empty()
+            || !self.screen_free()
+            || self.bursts.deadline().is_some()
+        {
             return;
         }
         let Some(prompt) = self.prompts.waiting.pop_front() else {
