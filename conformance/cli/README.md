@@ -372,8 +372,8 @@ Both clients' readers play every script: the Python suite
 `SteeringQueue` against a client whose streams and answers the script
 advances by hand; `nymeria-cli/crates/nym-core/tests/queue_scripts.rs`
 drives the Rust steering machine (`nym-core` `steering/`). Behavior ids
-(`Q1` to `Q9`, `S1` to `S6`) are the plan's
-(`Nymeria/docs/private/plans/rust-cli-port/PLAN.md`, milestone 4).
+(`Q1` to `Q9`, `S1` to `S6`) name the steering and stop behaviors the
+table below lists.
 
 A script is `{id, description, behaviors, steps}`; the thread is
 `thread-1`. Each step is one input:

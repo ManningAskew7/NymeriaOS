@@ -1,0 +1,99 @@
+# Dependency policy for the Rust terminal client, checked by cargo-deny
+# (`cargo deny check` from this directory; CI runs it in `cli-rust-tests`).
+
+[graph]
+# The targets the client is built for: the six release targets, plus the
+# Linux and Windows hosts it is developed and cross-checked on. Crates only
+# other targets pull in (Android, WebAssembly, Redox) are not judged.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-gnu",
+]
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# Vulnerabilities and unsound crates always fail. A yanked crate fails too:
+# the lockfile should never hold one.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Only what the lockfile needs. A crate offering a choice (`MIT OR
+# Apache-2.0`) passes on any allowed one; the comments name the crates that
+# leave no choice. A license no crate needs any more is reported, so the
+# list shrinks with the lockfile.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    # subtle (through rustls).
+    "BSD-3-Clause",
+    # ring, rustls-webpki, untrusted.
+    "ISC",
+    # The ICU crates behind icu_normalizer and idna, and unicode-ident.
+    "Unicode-3.0",
+    # foldhash (through hashbrown).
+    "Zlib",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+# The workspace's own crates are `publish = false` and carry the project's
+# license (PolyForm-Noncommercial-1.0.0); they are not judged here.
+[licenses.private]
+ignore = true
+registries = []
+
+[bans]
+# A second version of a crate is a warning. The known ones are listed under
+# `skip`, so a new one stands out; an entry whose version leaves the
+# lockfile is reported, so the list does not outlive its reason.
+multiple-versions = "warn"
+# Every dependency is pinned (`=x.y.z`); the workspace's own crates depend
+# on each other by path, which is allowed because none is published.
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+deny = [
+    { crate = "openssl", reason = "TLS is rustls with ring: no system OpenSSL on any target" },
+    { crate = "openssl-sys", reason = "TLS is rustls with ring: no system OpenSSL on any target" },
+    { crate = "native-tls", reason = "TLS is rustls with ring: the same stack on every target" },
+    { crate = "aws-lc-rs", reason = "the crypto provider is ring (reqwest `rustls-no-provider`): aws-lc adds a C and assembly build to every target" },
+    { crate = "aws-lc-sys", reason = "the crypto provider is ring (reqwest `rustls-no-provider`): aws-lc adds a C and assembly build to every target" },
+]
+# Only the first entry reaches a shipped binary (Windows on arm64); the rest
+# come with the test-only emulator (`alacritty_terminal`), pseudo-terminal
+# (`portable-pty`) and snapshot (`insta`) crates.
+skip = [
+    { crate = "windows-sys@0.52.0", reason = "ring's processor feature check on Windows arm64; the rest of the tree is on 0.61" },
+    { crate = "windows-sys@0.59.0", reason = "alacritty_terminal, test only" },
+    { crate = "windows-sys@0.101.0", reason = "polling through alacritty_terminal, test only" },
+    { crate = "windows-link@0.101.0", reason = "windows-sys 0.101 and console (insta), test only" },
+    { crate = "base64@0.22.1", reason = "alacritty_terminal, test only" },
+    { crate = "signal-hook@0.4.6", reason = "alacritty_terminal, test only; crossterm uses 0.3" },
+    { crate = "bitflags@1.3.2", reason = "portable-pty, test only" },
+    { crate = "thiserror@1.0.69", reason = "filedescriptor through portable-pty, test only" },
+    { crate = "thiserror-impl@1.0.69", reason = "filedescriptor through portable-pty, test only" },
+    { crate = "syn@2.0.119", reason = "thiserror-impl 1 through portable-pty, test only" },
+]
+skip-tree = []
+
+[sources]
+# crates.io only: no other registry, no git dependency.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

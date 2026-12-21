@@ -242,35 +242,52 @@ jobs:
     name: Terminal client (Rust) checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The client is not in the public mirror yet (publish-prep strips it), and
-    # this workflow file is shared with the mirror.
-    if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
 
+    # The client is not in the public mirror yet (publish-prep strips it), and
+    # this workflow file is shared with the mirror, so every step after the
+    # checkout runs only when the client is there. The guard is per step
+    # because a job's `if` cannot call hashFiles (GitHub rejects the whole
+    # workflow file).
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
       # The toolchain version and components come from
-      # nymeria-cli/rust-toolchain.toml; rustup installs them on first use.
-      - name: Show Rust toolchain
+      # nymeria-cli/rust-toolchain.toml.
+      - name: Install the pinned Rust toolchain
+        if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
         working-directory: nymeria-cli
-        run: rustup show
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
       - name: Cache Rust build
+        if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: nymeria-cli
 
       - name: Check formatting
+        if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
         working-directory: nymeria-cli
         run: cargo fmt --all --check
 
       - name: Run clippy
+        if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
         working-directory: nymeria-cli
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Licenses, advisories, banned crates and sources: nymeria-cli/deny.toml.
+      - name: Check the dependency policy
+        if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
+        working-directory: nymeria-cli
+        run: |
+          cargo install --locked cargo-deny@0.22.3
+          cargo deny check
+
       # Includes the emulator suite and the pseudo-terminal end-to-end tests.
       - name: Run cargo test
+        if: ${{ hashFiles('nymeria-cli/Cargo.toml') != '' }}
         working-directory: nymeria-cli
         run: cargo test --workspace --locked
 
