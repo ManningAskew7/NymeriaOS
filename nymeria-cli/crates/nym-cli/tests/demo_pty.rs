@@ -13,13 +13,19 @@ use nym_testkit::pty::PtySession;
 
 const NYM: &str = env!("CARGO_BIN_EXE_nym");
 const WAIT: Duration = Duration::from_secs(20);
+/// The window title the shell has before the demo starts.
+const SHELL_TITLE: &str = "the shell";
 const CODE_LINE: &str = "    let greeting = format!(\"{}, {}! This line is deliberately far longer \
 than any reasonable terminal width so that it has to wrap.\", \"Hello\", \"world\");";
 
-/// Starts the demo under a shell that first prints a line of its own, the
-/// way a client is started from a prompt with earlier output above it.
+/// Starts the demo under a shell that first names the window and prints a
+/// line of its own, the way a client is started from a prompt with earlier
+/// output above it.
 fn start(tick_ms: &str, resize: &str, columns: u16, rows: u16) -> PtySession {
-    let script = format!("printf 'before the client\\n'; {NYM} demo; echo \"exit=$?\"; stty -a");
+    let script = format!(
+        "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {NYM} demo; echo \"exit=$?\"; stty \
+         -a"
+    );
     let session = PtySession::spawn(
         "/bin/sh",
         &["-c", &script],
@@ -29,6 +35,17 @@ fn start(tick_ms: &str, resize: &str, columns: u16, rows: u16) -> PtySession {
     );
     session.wait_for_text("ready", WAIT);
     session
+}
+
+/// The demo named the window while it ran, and the shell's title is back.
+fn assert_title_put_back(session: &PtySession) {
+    let emu = session.emu();
+    let titles = emu.titles();
+    assert!(
+        titles.contains(&Some("nym demo".to_owned())),
+        "the demo named the window: {titles:?}"
+    );
+    assert_eq!(emu.title().as_deref(), Some(SHELL_TITLE), "{titles:?}");
 }
 
 fn count(session: &PtySession, needle: &str) -> usize {
@@ -148,6 +165,8 @@ fn leaving_restores_the_terminal_and_leaves_no_footer() {
         stty.contains(" echo ") && !stty.contains("-echo "),
         "{stty}"
     );
+    drop(emu);
+    assert_title_put_back(&session);
 }
 
 #[test]
@@ -164,6 +183,8 @@ fn a_terminate_signal_mid_stream_restores_the_terminal() {
     assert!(emu.cursor_visible() && emu.autowrap() && !emu.bracketed_paste());
     let stty = emu.all_text().join(" ");
     assert!(stty.contains(" icanon") && !stty.contains("-icanon"));
+    drop(emu);
+    assert_title_put_back(&session);
 }
 
 #[test]
@@ -182,6 +203,8 @@ fn a_panic_restores_the_terminal_before_the_report_is_printed() {
     assert!(emu.cursor_visible() && emu.autowrap() && !emu.bracketed_paste());
     let stty = emu.all_text().join(" ");
     assert!(stty.contains(" icanon") && !stty.contains("-icanon"));
+    drop(emu);
+    assert_title_put_back(&session);
 }
 
 #[test]
@@ -292,6 +315,8 @@ fn a_panic_on_a_worker_thread_ends_the_client_with_the_terminal_restored() {
     assert!(emu.cursor_visible() && emu.autowrap() && !emu.bracketed_paste());
     let stty = emu.all_text().join(" ");
     assert!(stty.contains(" icanon") && !stty.contains("-icanon"));
+    drop(emu);
+    assert_title_put_back(&session);
 }
 
 #[test]

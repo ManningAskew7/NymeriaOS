@@ -81,8 +81,18 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | `nym list` | Prints the account's threads (the server's `/thread list`) and exits. |
 | `nym --help`, `nym --version` | What they say. |
 
-Display flags: `--color auto|always|never` (`NO_COLOR` and `FORCE_COLOR` are
-honored), `--ascii` (ASCII glyphs only), `--no-animation` (no spinner).
+Display flags: `--color auto|always|never` (`NO_COLOR`, `FORCE_COLOR` and
+`CLICOLOR_FORCE` are honored), `--ascii` (ASCII glyphs only),
+`--no-animation` (no spinner; `NYMERIA_CLI_ANIMATION=0` does the same).
+`NYMERIA_CLI_SYNC_OUTPUT=0` stops the synchronized-output brackets around
+each frame (`false`, `no` and `off` work for both variables, in any case).
+
+The session names the window after the open thread (`Nymeria` until it
+has a title) and puts the shell's title back on the way out. It leaves the
+title alone on Windows and on terminals that print the sequence as text
+(`TERM=linux`, `eterm`). With `TERM=dumb`, or `TERM` unset outside
+Windows, the session cannot be drawn, so `nym` says so and exits 2;
+`nym -m` and `nym list` still work.
 
 A one-shot `nym -m` exits 0 when the turn finished, 1 on an error, and 130
 when you stop it with Ctrl+C (the backend is asked to stop the turn). A
@@ -273,7 +283,7 @@ server's, and `/help <command>` shows each one's card.
 reaches your own machine's clipboard over SSH and through tmux (tmux needs
 `set-clipboard on`, or `allow-passthrough on` with an outer terminal that
 takes clipboard writes). Where the terminal is known to refuse them (GNU
-screen, `TERM=dumb`), `/copy` says so; `NYM_CLIPBOARD=osc52` sends them
+screen), `/copy` says so; `NYM_CLIPBOARD=osc52` sends them
 anyway. A reply over 75,000 bytes is not copied that way. On your own
 machine (not over SSH), where the terminal is not known to take them,
 `/copy` first gives the text to a clipboard program found on your PATH:
@@ -453,7 +463,7 @@ first:
 - **Clipboard on Linux** reaches a clipboard program only with a display
   named (`WAYLAND_DISPLAY` or `DISPLAY`); over SSH only the terminal's
   route (OSC 52) is used.
-- **The window title** is never set.
+- **The window title** is never set on Windows.
 - **A `script:` segment in the end-of-turn line** shows nothing (its
   command still runs).
 - **The kitty keyboard flags** survive if the client is killed with

@@ -18,6 +18,9 @@ use crate::{chat, list, oneshot, stdio};
 
 /// Exit status of a launch that failed.
 pub const FAILED: u8 = 1;
+/// Exit status of a launch asked for something it cannot do as asked, as
+/// the parser's own usage errors.
+pub const USAGE: u8 = 2;
 /// Exit status when the reader of standard output went away
 /// (`nym list | head`): the shell's status for a process ended by SIGPIPE.
 pub const CLOSED_PIPE: u8 = 128 + 13;

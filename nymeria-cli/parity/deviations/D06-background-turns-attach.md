@@ -19,6 +19,7 @@ Rendered from the account feed: the open thread's background events go through t
 - The feed's late tail of a turn attached or shown whole changes nothing; a task started while a turn is attached is looked for once its output comes.
 - A notice of the task being looked for (a prompt that needs the user, say) is kept and drawn once: with the turn drawn from the feed, or under the line that says a turn not drawn. With the turn's stream attached, the stream draws it.
 - A thread opened again whose own turn a switch let go shows that turn running, watched like any other.
+- A feed event of a type this client does not know, for the open thread, is counted as a diagnostic (`/details diagnostic`, D99) and changes nothing else; one that belongs to a turn whose stream is on screen is counted once, from that stream (U1). Python drops it silently.
 
 ## Why
 

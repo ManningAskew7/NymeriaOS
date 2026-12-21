@@ -1,8 +1,8 @@
 # D42: draft swaps are not undo steps
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Built and tested in `nym-core` `composer/` (`Composer::load`; tests `composer/tests.rs` `load_swaps_the_draft_with_nothing_to_undo_and_ends_every_mode`, `a_secret_step_leaves_nothing_to_undo_once_the_next_draft_loads`). The chat session swaps no draft yet; the swaps are form steps, which arrive with milestone 3.
+- **Status:** implemented
+- **State:** Milestone 3. `nym-core` `composer/` (`Composer::load`); the session swaps the draft with it when a form opens, steps between tabs and closes (`nym-cli` `chat/model/panels.rs` `form_key`, `close_form`). Tests: `nym-core/src/composer/tests.rs` (`load_swaps_the_draft_with_nothing_to_undo_and_ends_every_mode`, `a_secret_step_leaves_nothing_to_undo_once_the_next_draft_loads`).
 
 ## Python client
 

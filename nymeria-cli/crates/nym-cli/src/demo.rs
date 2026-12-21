@@ -371,6 +371,9 @@ async fn session() -> Result<Ending, String> {
         let _ = written_sender.send(ok);
     })
     .map_err(|error| format!("not a terminal: {error}"))?;
+    // Named like the session's window, so every way out of the demo, a
+    // panic included, shows the old title coming back.
+    terminal.set_title("nym demo");
     let size = nym_term::io::size();
 
     let info = TerminalInfo::detect(|name| std::env::var(name).ok());

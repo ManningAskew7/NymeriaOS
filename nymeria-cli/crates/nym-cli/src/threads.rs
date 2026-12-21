@@ -10,7 +10,7 @@
 use std::fmt;
 
 /// The title shown for a thread that has none.
-const UNTITLED: &str = "New Chat";
+pub const UNTITLED: &str = "New Chat";
 
 /// How many candidates an ambiguity message names.
 const AMBIGUITY_PREVIEW: usize = 5;

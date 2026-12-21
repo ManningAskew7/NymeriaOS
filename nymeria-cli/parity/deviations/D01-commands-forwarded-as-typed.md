@@ -6,11 +6,11 @@
 
 ## Python client
 
-Line re-composed after shell-style split.
+The line is split shell-style (`shlex`) and rebuilt before it is forwarded (`commands/backend.py` `_backend_line`): the command's canonical path in place of an alias spelling, then the words, each quoted again for the server's reader since `6b5fc20b` (so a quoted value still arrives whole), one space between them. What the server gets differs from what was typed in the alias spelling and the spacing between words, and a line with an unbalanced quote (an apostrophe in prose) is not sent at all: `Could not parse command: ...`.
 
 ## Rust client
 
-Forwarded as typed.
+Forwarded as typed, only its ends trimmed: the alias as spelled, the spacing as typed, an apostrophe as text. The server's reader splits it.
 
 ## Why
 

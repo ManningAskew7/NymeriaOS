@@ -48,6 +48,7 @@ impl Dimensions for Size {
 struct Recorder {
     replies: Arc<Mutex<Vec<String>>>,
     clipboard: Arc<Mutex<Vec<String>>>,
+    titles: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl EventListener for Recorder {
@@ -57,6 +58,8 @@ impl EventListener for Recorder {
             Event::ClipboardStore(_, text) => {
                 self.clipboard.lock().expect("clipboard lock").push(text);
             }
+            Event::Title(title) => self.titles.lock().expect("titles lock").push(Some(title)),
+            Event::ResetTitle => self.titles.lock().expect("titles lock").push(None),
             _ => {}
         }
     }
@@ -231,6 +234,20 @@ impl Emu {
             .lock()
             .expect("clipboard lock")
             .clone()
+    }
+
+    /// Every window title the program set, in order, a title popped from
+    /// the terminal's title stack included; `None` is the terminal's own
+    /// default.
+    #[must_use]
+    pub fn titles(&self) -> Vec<Option<String>> {
+        self.recorder.titles.lock().expect("titles lock").clone()
+    }
+
+    /// The window title shown now: `None` when nothing set one.
+    #[must_use]
+    pub fn title(&self) -> Option<String> {
+        self.titles().pop().flatten()
     }
 
     /// Every byte fed so far.

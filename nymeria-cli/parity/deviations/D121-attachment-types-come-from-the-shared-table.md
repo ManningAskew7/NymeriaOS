@@ -1,8 +1,8 @@
 # D121: attachment types come from the shared extension table
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Milestone 4, lane A2. Built and tested in `nym-core` `attach.rs` (`check`, `resolve`, `unreadable`); the lists, table and caps are `conformance/cli/attachments/types.json`, which `nym-core/tests/attach_fixtures.rs` and `Nymeria/tests/test_cli_attachment_fixtures.py` hold to `attachment_helpers.py`. The session sends files since milestone 4 lane C (`nym-cli` `attach_io.rs`, tests `attach_io/tests.rs`).
+- **Status:** implemented
+- **State:** Milestone 4, lane A2. Built in `nym-core` `attach.rs` (`check`, `resolve`, `unreadable`); the lists, table and caps are `conformance/cli/attachments/types.json`, which `nym-core/tests/attach_fixtures.rs` (`the_type_lists_extension_table_and_caps_are_the_shared_ones`, `each_file_is_sent_or_refused_as_python_decides`, `an_unreadable_file_is_refused_with_the_reason`) and `Nymeria/tests/test_cli_attachment_fixtures.py` hold to `attachment_helpers.py`; `~user` in `attach.rs` (`a_path_is_resolved_and_printed_as_pathlib_prints_it`). The session sends files since milestone 4 lane C (`nym-cli` `attach_io.rs`; `attach_io/tests.rs` `a_file_that_cannot_be_opened_says_the_systems_reason_without_its_number`).
 
 ## Python client
 

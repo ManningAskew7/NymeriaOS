@@ -15,7 +15,7 @@
 - a terminal known to take it (kitty, Ghostty, WezTerm, Alacritty, Windows Terminal, VS Code): the plain write, `Copied <what> to clipboard (N chars)`;
 - inside tmux: the plain write and a passthrough-wrapped one, and the answer says tmux needs `set-clipboard on` (or `allow-passthrough on`);
 - an unknown terminal: the write, and the answer says it may not have arrived;
-- `TERM=dumb`, GNU screen, Apple Terminal and VTE terminals (GNOME Terminal and its kin), which do not take it: nothing is written, and an error says why and to select the text in scrollback instead.
+- GNU screen, Apple Terminal and VTE terminals (GNOME Terminal and its kin), which do not take it: nothing is written, and an error says why and to select the text in scrollback instead.
 
 A refusal needs a sure sign, since a wrong one costs a working `/copy` while a write that is not taken costs nothing: GNU screen is `TERM=screen*` with `STY` set (a tmux over SSH also calls itself `screen`, and a terminal started inside screen inherits `STY`), and a VTE terminal is `VTE_VERSION` with `TERM=xterm-256color` and no `XTERM_VERSION` (any terminal opened from a VTE shell inherits `VTE_VERSION`). Anything less is an unknown terminal. `NYM_CLIPBOARD=osc52` says the terminal takes it, whatever the environment suggests (inside tmux the tmux route stays); a refusal names that setting. The scrollback rule is decided apart and stays cautious: either sign of GNU screen keeps a replay from clearing scrollback.
 

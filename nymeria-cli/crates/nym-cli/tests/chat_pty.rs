@@ -555,10 +555,18 @@ fn the_editor_gets_the_terminal_and_its_text_becomes_the_draft() {
         30,
     );
     session.wait_for_text(READY, WAIT);
+    session.wait_for("the thread's title on the window", WAIT, |emu| {
+        emu.title().as_deref() == Some("Fixture notes")
+    });
     session.send(b"the draft");
     session.wait_for_text("› the draft", WAIT);
     session.send(b"\x18\x05");
     session.wait_for_text("editor is open", WAIT);
+    assert_eq!(
+        session.emu().title().as_deref(),
+        Some(support::SHELL_TITLE),
+        "the editor has the terminal as the shell left it, title included"
+    );
     // While the editor has the terminal: an interrupt is the editor's
     // business (Ctrl+C there reaches this client too) and does not end the
     // session, and an agent's request to this client is answered without
@@ -597,6 +605,11 @@ fn the_editor_gets_the_terminal_and_its_text_becomes_the_draft() {
             "{screen}"
         );
         assert!(emu.bracketed_paste(), "the session's modes are on again");
+        assert_eq!(
+            emu.title().as_deref(),
+            Some("Fixture notes"),
+            "and the window is named again"
+        );
     }
     session.send(b"\r");
     session.wait_for_text("Edited message received.", WAIT);

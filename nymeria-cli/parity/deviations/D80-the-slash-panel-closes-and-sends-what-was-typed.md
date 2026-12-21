@@ -6,13 +6,13 @@
 
 ## Python client
 
-- Escape with the panel open does not stop the turn, and the panel stays open while the draft starts with `/`.
+- Escape with the panel open does not stop the turn, and the panel stays open while the draft starts with `/`: no number of Escapes stops a turn while the draft starts with `/` (`input.py` lines 459 to 480).
 - Enter on a row first writes the row's spelling into the composer: `/Thread Show` is sent as `/thread show`.
-- The rows include the client's endpoint wrappers (`/history`, `/model set`, ...) and its own command texts ("Exit the CLI"); `/help` reads `/help [query]`.
+- The rows include the client's endpoint wrappers (`/model set`, `/model available`, `/tools defaults`, ...) and its own command texts ("Exit the CLI"); `/help` reads `/help [query]`.
 
 ## Rust client
 
-- Escape closes the panel until the draft changes; it does not stop the turn either.
+- Escape closes the panel until the draft changes; it does not stop the turn either. With the panel closed, a second Escape on the same `/` draft stops the turn as Escape does anywhere (test `escape_closes_the_panel_keeps_the_text_and_stops_no_turn` presses it).
 - Enter on a row that is the draft's own spelling sends the draft as typed, case included, also when the draft reaches the row through a root alias (`/config get` for `/settings get`, `/hook list` for `/hooks list`); on any other row it sends that row (or writes it in and waits, for a command that needs input, as Python does, keeping the user's spelling).
 - With no server catalog (before the first fetch answers, or after it failed) the rows are this client's own only, and a server command typed whole would otherwise send the client row it is a prefix of (`/status` for `/statusbar`). There Enter takes the selected row only when the draft spells it or the arrows picked it; else the draft is sent as typed. The bare `/` still runs `/help`.
 - While the panel is up, Up and Down move its selection (Down never takes queued messages back); a recalled history entry that spells a command shows the panel but the arrows keep walking the history.

@@ -1,6 +1,6 @@
 # Parity matrix: the Python terminal client against `nym`
 
-One row per behavior of the Python client (`Nymeria/nymeria/triggers/cli/`), judged against the Rust client in this directory's crates, as of main at `c871314e`. The parity gate (`Nymeria/docs/private/plans/rust-cli-port/PLAN.md` section 9.3) is "no `gap` rows".
+One row per behavior of the Python client (`Nymeria/nymeria/triggers/cli/`), judged against the Rust client in this directory's crates, as of main at `b104a247` with milestone 7's gap pass (`feat(cli-rs): close the parity matrix's gaps`). The parity gate (`Nymeria/docs/private/plans/rust-cli-port/PLAN.md` section 9.3) is "no `gap` rows".
 
 - **`same`**: `nym` does it the same way. Evidence is a test (`path::function`, paths under `nymeria-cli/crates/`), a shared fixture under `conformance/cli/`, or "read in code" naming the Rust file where no test exists.
 - **`deviation`**: differs on purpose. `Dnn` is the file in `deviations/` (register: `README.md`).
@@ -13,26 +13,26 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 
 | Section | same | deviation | gap | dropped | Rows |
 | --- | --- | --- | --- | --- | --- |
-| [1. Launch flags and environment variables](#1-launch-flags-and-environment-variables) | 21 | 10 | 13 | 4 | 48 |
-| [2. Modes](#2-modes) | 17 | 9 | 4 | 1 | 31 |
-| [3. Connection, sign-in and accounts](#3-connection-sign-in-and-accounts) | 15 | 8 | 4 | 0 | 27 |
-| [4. The client's own commands](#4-the-clients-own-commands) | 13 | 30 | 2 | 0 | 45 |
+| [1. Launch flags and environment variables](#1-launch-flags-and-environment-variables) | 22 | 19 | 2 | 6 | 49 |
+| [2. Modes](#2-modes) | 16 | 14 | 0 | 1 | 31 |
+| [3. Connection, sign-in and accounts](#3-connection-sign-in-and-accounts) | 15 | 9 | 3 | 0 | 27 |
+| [4. The client's own commands](#4-the-clients-own-commands) | 13 | 31 | 1 | 0 | 45 |
 | [5. Server commands](#5-server-commands) | 10 | 13 | 7 | 1 | 31 |
-| [6. Key bindings](#6-key-bindings) | 19 | 13 | 7 | 0 | 39 |
+| [6. Key bindings](#6-key-bindings) | 19 | 17 | 3 | 0 | 39 |
 | [7. Slash menu and completion](#7-slash-menu-and-completion) | 17 | 14 | 0 | 0 | 31 |
-| [8. Forms](#8-forms) | 31 | 13 | 3 | 0 | 47 |
-| [9. Chat stream event types](#9-chat-stream-event-types) | 44 | 13 | 1 | 0 | 58 |
+| [8. Forms](#8-forms) | 31 | 15 | 1 | 0 | 47 |
+| [9. Chat stream event types](#9-chat-stream-event-types) | 44 | 14 | 0 | 0 | 58 |
 | [10. Account feed event types](#10-account-feed-event-types) | 10 | 13 | 0 | 0 | 23 |
-| [11. Rendering](#11-rendering) | 43 | 24 | 5 | 2 | 74 |
+| [11. Rendering](#11-rendering) | 43 | 29 | 0 | 2 | 74 |
 | [12. The status bar](#12-the-status-bar) | 26 | 6 | 4 | 2 | 38 |
-| [13. Messages during a turn](#13-messages-during-a-turn) | 17 | 9 | 1 | 0 | 27 |
+| [13. Messages during a turn](#13-messages-during-a-turn) | 17 | 10 | 0 | 0 | 27 |
 | [14. Attachments](#14-attachments) | 11 | 11 | 0 | 0 | 22 |
 | [15. Background turns and prompts](#15-background-turns-and-prompts) | 6 | 18 | 1 | 0 | 25 |
-| [16. cli.json and files](#16-clijson-and-files) | 14 | 8 | 3 | 0 | 25 |
-| [17. Lifecycle](#17-lifecycle) | 3 | 14 | 2 | 0 | 19 |
-| [18. Terminal handling](#18-terminal-handling) | 6 | 5 | 3 | 3 | 17 |
+| [16. cli.json and files](#16-clijson-and-files) | 14 | 9 | 1 | 1 | 25 |
+| [17. Lifecycle](#17-lifecycle) | 3 | 16 | 0 | 0 | 19 |
+| [18. Terminal handling](#18-terminal-handling) | 6 | 9 | 0 | 3 | 18 |
 | [19. Platforms](#19-platforms) | 2 | 6 | 3 | 1 | 12 |
-| **Total** | **325** | **237** | **63** | **14** | **639** |
+| **Total** | **325** | **273** | **26** | **17** | **641** |
 
 Closing sections: [Gap index](#gap-index), [Differences with no deviation file](#differences-with-no-deviation-file), [Expected behaviors with no test](#expected-behaviors-with-no-test), [Not established](#not-established), [Register notes](#register-notes).
 
@@ -45,7 +45,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF03 | `--thread`, `--thread-id`, `-t` name a thread (deprecated) | deviation | D65; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` (`-t`) |
 | LF04 | `-c`/`--continue` opens the most recently updated thread | same | `nym-cli/src/args.rs::continue_and_resume_exclude_each_other`, `nym-cli/tests/session_pty.rs::continue_opens_the_most_recent_thread_and_ctrl_c_does_not_leave` |
 | LF05 | `-r`/`--resume ID_OR_TITLE` opens a named thread | same | `nym-cli/src/args.rs::one_shot_takes_any_text_including_a_dash_and_a_leading_hyphen`, `nym-cli/tests/session_pty.rs::resuming_a_thread_shows_the_welcome_its_history_and_a_status_bar_until_quit` |
-| LF06 | `-c` together with `-r` is accepted and `-c` wins (app.py:549) | gap | unfiled; difference with no deviation file: a usage error, exit 2, `nym-cli/src/args.rs::continue_and_resume_exclude_each_other` |
+| LF06 | `-c` together with `-r` is accepted and `-c` wins (app.py:549) | deviation | D65; `nym-cli/src/args.rs::continue_and_resume_exclude_each_other` |
 | LF07 | `--transport api\|local\|auto`, `--fat`, `--thin` pick the engine | deviation | D65, D19; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` (`--fat`, `--thin`; `--transport` is refused as unknown, untested) |
 | LF08 | `--keep-db-backend` (fat mode) | dropped | Fat mode is out of scope (D19); PLAN.md 4.14 lists it dropped; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
 | LF09 | `--renderer rich\|plain\|auto` | dropped | One renderer; PLAN.md 4.14 (dropped) and 13 (renderer paths not ported); unknown to `nym-cli/src/args.rs`, untested |
@@ -55,17 +55,17 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF13 | `--user-id ID` names the user to act as (default `default`) | same | `nym-cli/src/config.rs::flags_beat_everything`, `nym-cli/src/connect.rs::a_named_user_is_acted_as_and_the_default_one_is_not` (header rule: D45) |
 | LF14 | `-m TEXT`; `-m -` reads stdin; a value may start with `-` | same | `nym-cli/src/args.rs::one_shot_takes_any_text_including_a_dash_and_a_leading_hyphen` |
 | LF15 | `--format plain\|json` shapes the one-shot output | same | `nym-cli/tests/modes.rs::every_corpus_stream_prints_the_python_clients_plain_output`, `nym-cli/tests/modes.rs::every_corpus_stream_prints_the_python_clients_json_lines_then_a_done` |
-| LF16 | `--format md\|jsonl` with `-m` falls back to plain (app.py:293-295) | gap | unfiled; difference with no deviation file: a usage error, `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
+| LF16 | `--format md\|jsonl` with `-m` falls back to plain (app.py:293-295) | deviation | D65; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
 | LF17 | `--format` without `-m` is accepted (it serves `--export`) | deviation | D65; `nym-cli/src/args.rs::a_format_without_a_message_is_refused` |
-| LF18 | `--export THREAD_ID` writes a thread to a file and exits, 0 or 1 (run.py:700-736) | gap | unfiled; PLAN.md 4.14 keeps the flag (`nym --export <thread>`), `nym-cli/src/args.rs` has none; the in-session `/export` exists (D104, D126) |
-| LF19 | `--output`/`-o PATH` names the `--export` file | gap | unfiled; not built, as LF18 |
+| LF18 | `--export THREAD_ID` writes a thread to a file and exits, 0 or 1 (run.py:700-736) | gap | #750 (ruled "build" in milestone 7, not reached); PLAN.md 4.14 keeps the flag (`nym --export <thread>`), `nym-cli/src/args.rs` has none; the in-session `/export` exists (D104, D126). Python's own flag fails without `--format` (its default `plain` is no export format: run.py:713, `commands/export.py` `_handle_export`) |
+| LF19 | `--output`/`-o PATH` names the `--export` file | gap | #750 (ruled "build" in milestone 7, not reached); as LF18 |
 | LF20 | `--no-animation` stops the spinner | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_has_nothing_to_wake_for` |
 | LF21 | `--ascii` uses ASCII glyphs only | same | `nym-cli/src/look.rs::the_flags_override_what_the_terminal_announced` |
 | LF22 | `--color auto\|always\|never` | same | `nym-cli/src/look.rs::the_flags_override_what_the_terminal_announced`, `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
 | LF23 | Global `--root DIR` (before `cli` only) names the install: env files, data dir, no discovery | deviation | D26 (no upward search), D21 (no data dir); `nym-cli/src/args.rs::connection_flags_reach_the_resolver_before_or_after_a_subcommand`, `nym-cli/src/config.rs::install_root_order` |
-| LF24 | Global `--log-level`/`-l` sets the level of `logs/cli.log` | gap | unfiled; no flag and no log file (FL19); the Python client sets its own logger to CRITICAL anyway (run.py:659) |
+| LF24 | Global `--log-level`/`-l` sets the level of `logs/cli.log` | dropped | D181 (no flag declared in `nym-cli/src/args.rs`, no log file); the Python client sets its own logger to CRITICAL anyway (run.py:659) |
 | LF25 | `nymeria --version` prints the version and exits 0 | same | `nym-cli/src/args.rs::version_and_help_are_handled_by_the_parser` (`nym <version>`) |
-| LF26 | `list` with `-c` or `-r` lists and ignores them; `-m` with `list` sends and ignores `list` | gap | unfiled; difference with no deviation file: a usage error, exit 2, `nym-cli/src/args.rs::a_thread_or_a_message_given_with_a_subcommand_is_an_error_not_dropped` |
+| LF26 | `list` with `-c` or `-r` lists and ignores them; `-m` with `list` sends and ignores `list` | deviation | D65; `nym-cli/src/args.rs::a_thread_or_a_message_given_with_a_subcommand_is_an_error_not_dropped` |
 | LF27 | `NYMERIA_PROJECT_ROOT` names the root; without it, discovery walks up from the working directory | deviation | D26; `nym-cli/src/config.rs::install_root_order` |
 | LF28 | `NYMERIA_API_URL` names the backend after `--api-url` | same | `nym-cli/src/config.rs::the_shell_beats_an_env_file`, `nym-cli/src/config.rs::flags_beat_everything` |
 | LF29 | Token variables tried in order: `NYMERIA_CLI_API_KEY`, `NYMERIA_SERVICE_TOKEN`, `NYMERIA_API_KEY` | same | `nym-cli/src/config.rs::token_variables_are_tried_in_order_across_shell_and_files` |
@@ -76,18 +76,19 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF34 | `NYMERIA_CLI_CONFIG` moves `cli.json` (`~` expanded) | same | `nym-cli/src/config.rs::cli_config_path_order` |
 | LF35 | `NYMERIA_CLI_LOCAL_LOGIN=0\|false\|no\|off` turns local sign-in off (local_login.py:169) | deviation | D20: honored by `nymeria cli-token` (token_helper.py:104-108), so `nym` runs it once and says its refusal; `nym-cli/src/connect.rs::the_commands_refusals_are_said_and_no_login_is_saved` |
 | LF36 | `NYMERIA_CLI_RICH_SCROLL_REGION` toggles the scroll-region footer | dropped | No scroll regions; PLAN.md 4.14 drops the matching flag; not read |
-| LF37 | `NYMERIA_CLI_SYNC_OUTPUT` on, off (`0`, `false`, `no`, `off`) or auto decides idle repaints by a DECRQM probe (capabilities.py:411-428) | gap | unfiled; difference with no deviation file: frames are always bracketed and only `0` turns that off (the probe's drop: TH08), `nym-term/src/caps.rs::synchronized_output_can_be_switched_off` |
-| LF38 | `NYMERIA_CLI_ANIMATION=0\|false\|no\|off` stops animation (capabilities.py:612) | gap | unfiled; not read, only `--no-animation` |
-| LF39 | `NYMERIA_HEADER_TIMEOUT` bounds the startup header fetch, 5 s (header.py:23) | gap | unfiled; not read; D46's plain request bounds apply and nothing waits on it (D71) |
+| LF37 | `NYMERIA_CLI_SYNC_OUTPUT` on, off (`0`, `false`, `no`, `off`) or auto decides idle repaints by a DECRQM probe (capabilities.py:411-428) | deviation | D183 (no probe: TH08); `nym-term/src/caps.rs::synchronized_output_can_be_switched_off` |
+| LF38 | `NYMERIA_CLI_ANIMATION=0\|false\|no\|off` stops animation (capabilities.py:612) | same | `nym-term/src/caps.rs::animation_can_be_switched_off_from_the_environment`, `nym-cli/src/look.rs::animation_stops_for_the_flag_or_the_environment` |
+| LF39 | `NYMERIA_HEADER_TIMEOUT` bounds the startup header fetch, 5 s (header.py:23) | dropped | D71 (not read: nothing waits on the header); `nym-cli/tests/session_pty.rs::an_overview_that_cannot_be_read_is_a_warning_not_the_end` |
 | LF40 | `NO_COLOR` turns color off | same | `nym-term/src/caps.rs::no_color_beats_every_other_color_signal` |
-| LF41 | `NO_COLOR` counts even when empty, `FORCE_COLOR` beats it, and it also stops animation (capabilities.py:147, 192-200, 636) | gap | unfiled; difference with no deviation file: an empty `NO_COLOR` is unset, `NO_COLOR` beats `FORCE_COLOR`, the spinner stays; `nym-term/src/caps.rs::no_color_beats_every_other_color_signal` |
-| LF42 | `FORCE_COLOR` 1, 2, 3 give 16, 256, 24-bit color; 0 or false none | same | `nym-term/src/caps.rs::force_color_levels_follow_the_convention` |
-| LF43 | `CLICOLOR_FORCE` forces color like `FORCE_COLOR` (capabilities.py:148-150, 669) | gap | unfiled; not read in `nym-term/src/caps.rs` |
+| LF41 | `NO_COLOR` counts even when empty, `FORCE_COLOR` beats it, and it also stops animation (capabilities.py:147, 192-200, 636) | deviation | D161; `nym-term/src/caps.rs::no_color_beats_every_other_color_signal`, `nym-term/src/caps.rs::force_color_levels_follow_the_convention` |
+| LF42 | `FORCE_COLOR` (else `CLICOLOR_FORCE`): `1`, `true`, `yes`, `on` give 16 colors, `2` 256, `3` 24-bit, another truthy value the `TERM` depth (or 16); `0`, `false`, `no`, `off` only do not force (capabilities.py:148, 668-677) | deviation | D161 (Rust: `0` and `false` turn color off, any other value gives 24-bit); `nym-term/src/caps.rs::force_color_levels_follow_the_convention`, `nym-term/src/caps.rs::color_depth_follows_colorterm_term_and_force_color` |
+| LF43 | `CLICOLOR_FORCE` forces color like `FORCE_COLOR` (capabilities.py:148-150, 669) | same | `nym-term/src/caps.rs::clicolor_force_forces_color_as_force_color_does` |
 | LF44 | `COLORTERM=truecolor\|24bit` gives 24-bit color | same | `nym-term/src/caps.rs::color_depth_follows_colorterm_term_and_force_color` |
-| LF45 | Without `COLORTERM`, depth from `TERM` alone (`-direct`, `256color`, known families 16, else none) | gap | unfiled; difference with no deviation file: known terminal programs get 24-bit and any other `TERM` 16, `nym-term/src/caps.rs::color_depth_follows_colorterm_term_and_force_color` |
+| LF45 | Without `COLORTERM`, depth from `TERM` alone (`-direct`, `256color`, known families 16, else none) | deviation | D162; `nym-term/src/caps.rs::color_depth_follows_colorterm_term_and_force_color`, `nym-term/src/caps.rs::unknown_terminal_gets_the_conservative_answers`, `nym-term/src/caps.rs::known_brands_get_links_clipboard_and_reflow` |
 | LF46 | `TERM=dumb` means no color (its mode: MD03) | same | `nym-term/src/caps.rs::no_color_beats_every_other_color_signal` |
-| LF47 | Unicode from the stdout encoding, then `LC_ALL`, `LC_CTYPE`, `LANG` (capabilities.py:713-722) | gap | unfiled; difference with no deviation file: locale variables only, so `LANG=C` gives ASCII where Python's UTF-8 stdout does not, `nym-term/src/caps.rs::locale_decides_unicode_and_ssh_marks_remote` |
+| LF47 | Unicode from the stdout encoding, then `LC_ALL`, `LC_CTYPE`, `LANG` (capabilities.py:713-722) | deviation | D163; `nym-term/src/caps.rs::locale_decides_unicode_and_ssh_marks_remote` |
 | LF48 | `VISUAL`, then `EDITOR` pick the external editor (prompt_toolkit `open_in_editor`) | same | `nym-cli/src/chat/editor.rs::visual_wins_over_editor_and_blank_settings_do_not_count` (fallback: KB08) |
+| LF49 | No variable picks how `/copy` reaches a clipboard (`nym` reads `NYM_CLIPBOARD`: `osc52` overrides a refusal, `native` asks for a clipboard program first, `terminal` refuses every program) | deviation | D27; `nym-term/src/caps.rs::the_clipboard_route_is_decided_from_the_environment`, `nym-cli/src/chat/clipboard_io.rs::the_setting_and_gnu_screen_decide_when_a_program_goes_first` |
 
 ## 2. Modes
 
@@ -95,11 +96,11 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | --- | --- | --- | --- |
 | MD01 | On a terminal, the interactive session: welcome, transcript, composer, status bar | same | `nym-cli/tests/session_pty.rs::a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is`, `nym-cli/tests/session_pty.rs::the_welcome_names_the_backend_address_also_on_this_machine` |
 | MD02 | Stdin or stdout not a terminal: the plain REPL reads lines and prints plain text | dropped | Renderer paths not ported, PLAN.md 4.14 (`--renderer`) and 13; `nym` says it needs a terminal, names `-m`, exits 1: `nym-cli/tests/session_pty.rs::with_its_output_piped_or_its_input_not_a_terminal_it_says_so`, `nym-cli/tests/session_pty.rs::with_its_output_sent_to_a_file_it_says_so_and_draws_nothing_there` |
-| MD03 | `TERM` empty or `dumb` on a terminal: `auto` picks the plain REPL (capabilities.py:268-269) | gap | unfiled; the full engine runs (raw mode, cursor moves) with color and scrollback clearing off, `nym-term/src/caps.rs::scrollback_clearing_is_assumed_except_where_known_missing` |
-| MD04 | `CI` set on a terminal: `auto` picks the plain REPL (capabilities.py:146, 270-271) | gap | unfiled; `CI` is read nowhere in `nymeria-cli/crates` |
+| MD03 | `TERM` empty or `dumb` on a terminal: `auto` picks the plain REPL (capabilities.py:268-269) | deviation | D182 (refused, exit 2, nothing drawn); `nym-term/src/caps.rs::a_dumb_or_unset_term_cannot_draw_the_session`, `nym-cli/tests/session_pty.rs::a_dumb_or_unset_terminal_is_refused_before_anything_is_drawn` |
+| MD04 | `CI` set on a terminal: `auto` picks the plain REPL (capabilities.py:146, 270-271) | deviation | D164; read in code: `CI` is read nowhere in `nymeria-cli/crates` (no test) |
 | MD05 | `list` forwards `/thread list` and shows it through the command renderer | deviation | D63; `nym-cli/tests/modes.rs::list_prints_the_servers_layout_and_exits_zero` |
 | MD06 | `list` exits 0 whether or not the listing worked | deviation | D63, D17; `nym-cli/tests/modes.rs::list_says_so_when_nothing_answers_and_when_the_command_fails`, `nym-cli/tests/modes.rs::list_with_a_rejected_token_exits_one_with_the_servers_reason` |
-| MD07 | `list` into a closed pipe ends in an unhandled broken-pipe error | gap | unfiled; difference with no deviation file (D62 says it for `-m` only): quiet exit 141, `nym-cli/tests/modes.rs::a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it` |
+| MD07 | `list` into a closed pipe ends in an unhandled broken-pipe error | deviation | D62; `nym-cli/tests/modes.rs::a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it` |
 | MD08 | `list` without a token signs in locally first | same | `nym-cli/tests/modes.rs::list_without_a_token_signs_in_locally` |
 | MD09 | One-shot plain: the reply on stdout, the rest on stderr | same | `nym-cli/tests/modes.rs::every_corpus_stream_prints_the_python_clients_plain_output`, `nym-core/tests/oneshot.rs::every_fixture_writes_what_the_python_client_writes_in_plain_format` |
 | MD10 | One-shot plain stderr lines: `[thinking]`, `> tool`, `< tool (status) preview`, `[dispatched]`, `Error:` | same | `nym-core/tests/oneshot.rs::plain_stderr_lines_follow_oneshot_py` |
@@ -109,7 +110,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | MD14 | An empty message: `Error: empty message`, exit 1, nothing sent | same | `nym-cli/tests/modes.rs::an_empty_message_is_an_error_and_nothing_is_asked` |
 | MD15 | A one-shot that cannot connect: `Error: <notice>`, exit 1, no waiting | same | read in code: `nym-cli/src/oneshot.rs` (`run`, the setup block) (no test); wording differs |
 | MD16 | A one-shot that signed in locally says so on stderr only | same | `nym-cli/tests/modes.rs::a_one_shot_without_a_token_signs_in_locally_and_keeps_stdout_for_the_reply` |
-| MD17 | `-m` with `-r` or `-c` resolves first; a miss prints the error and exits 1 | same | `nym-cli/tests/modes.rs::a_thread_that_does_not_resolve_ends_the_run_before_anything_is_sent` (stream: Differences) |
+| MD17 | `-m` with `-r` or `-c` resolves first; a miss prints the error and exits 1 | deviation | D165; `nym-cli/tests/modes.rs::a_thread_that_does_not_resolve_ends_the_run_before_anything_is_sent` |
 | MD18 | A one-shot to a new thread claims it best effort and sends even when the claim fails | deviation | D18; `nym-cli/tests/modes.rs::a_message_without_a_thread_claims_a_new_one_then_sends_to_it`, `nym-cli/tests/modes.rs::a_new_thread_that_cannot_be_claimed_is_never_sent_to` |
 | MD19 | A one-shot stream lost mid-turn may adopt another turn (#737 defect 9) | deviation | D62, D67, D68; `nym-cli/tests/modes.rs::a_stream_cut_mid_turn_is_rejoined_and_the_reply_printed_once` |
 | MD20 | `-r` rules: exact id, unique id prefix, exact title, unique case-folded title substring; the first rule that matches decides | same | `nym-cli/src/threads.rs::an_exact_id_wins_even_when_it_is_also_a_prefix_or_a_title_word`, `nym-cli/src/threads.rs::an_ambiguous_prefix_is_not_rescued_by_a_title_match`, `nym-cli/src/threads.rs::a_title_substring_matches_without_regard_to_case`, `nym-cli/src/threads.rs::whitespace_in_the_reference_is_collapsed` |
@@ -120,7 +121,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | MD25 | `-c` takes the highest `updated_at`, else `created_at`; the first listed among equals | same | `nym-cli/src/threads.rs::continue_picks_the_latest_update_falling_back_to_creation`, `nym-cli/src/threads.rs::continue_with_equal_stamps_takes_the_first_listed` |
 | MD26 | `-c` with no threads: `No threads found to continue.` | same | `nym-cli/src/threads.rs::continue_without_threads_says_so` |
 | MD27 | A resumed thread's history is replayed above the prompt | same | `nym-cli/tests/session_pty.rs::resuming_a_thread_shows_the_welcome_its_history_and_a_status_bar_until_quit` (how it reads: D50) |
-| MD28 | A history that cannot be loaded prints one warning and the session goes on (app.py:1271-1280) | gap | unfiled; difference with no deviation file: the launch ends, exit 1, `nym-cli/tests/session_pty.rs::a_history_that_cannot_be_read_ends_the_launch_with_the_reason` |
+| MD28 | A history that cannot be loaded prints one warning and the session goes on (app.py:1271-1280) | deviation | D17; `nym-cli/tests/session_pty.rs::a_history_that_cannot_be_read_ends_the_launch_with_the_reason` |
 | MD29 | Thread facts the header cannot read do not stop the session | same | `nym-cli/tests/session_pty.rs::an_overview_that_cannot_be_read_is_a_warning_not_the_end` |
 | MD30 | A bare launch claims a new thread (eight hex digits) before anything is sent | deviation | D18; `nym-cli/src/threads.rs::a_new_id_is_eight_hex_digits_and_differs_each_time`, `nym-cli/tests/chat_pty.rs::a_new_thread_is_claimed_before_its_first_message` |
 | MD31 | The prompt appears once connected or given up; a message sent while disconnected is refused | deviation | D71; `nym-cli/tests/chat_pty.rs::the_composer_is_there_before_the_backend_answers_and_early_messages_go_out_in_order` |
@@ -139,16 +140,16 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | CN08 | The address is used as given: user info allowed, a loopback backend may go through the environment's proxy | deviation | D64; `nym-protocol/tests/client.rs::a_base_url_with_a_user_or_password_is_refused_without_echoing_it`, `nym-protocol/tests/client.rs::a_loopback_backend_is_reached_without_the_environment_proxy`, `nym-cli/src/connect.rs::an_address_that_cannot_be_used_is_refused_before_any_request` |
 | CN09 | No token and no local sign-in: the session starts disconnected and says how to sign in | same | `nym-cli/src/connect.rs::without_a_token_nothing_is_asked_and_the_launch_is_stuck`, `nym-cli/tests/session_pty.rs::without_a_login_or_a_way_to_get_one_it_says_how_to_sign_in_and_stays` (advice copy: Differences) |
 | CN10 | A saved or default address that does not answer (also 5xx, 429, still starting): start disconnected, reconnect silently | same | `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears`, `nym-cli/src/connect.rs::a_backend_that_is_still_coming_up_is_waited_for`, `nym-cli/tests/chat_pty.rs::a_session_waiting_for_its_backend_writes_nothing_between_retries` |
-| CN11 | The silent reconnect polls every 3 s (repl_runtime.py:166) | gap | unfiled; difference with no deviation file: every 2 s (`nym-cli/src/chat/loader.rs` `RETRY_EVERY`), recorded only in m1-results.md section 3 |
+| CN11 | The silent reconnect polls every 3 s (repl_runtime.py:166) | deviation | D166; `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears`, `nym-cli/tests/chat_pty.rs::a_session_waiting_for_its_backend_writes_nothing_between_retries` |
 | CN12 | An address from a flag or the environment that does not answer: `Error:` and the launch ends, exit 0 | deviation | D17; `nym-cli/src/connect.rs::a_silent_address_is_retried_only_when_nobody_chose_it_explicitly`, `nym-cli/src/connect.rs::an_address_named_for_this_run_whose_backend_goes_away_ends_the_launch` |
 | CN13 | A token from the environment (shell or env file) refused with 401: a disconnected session naming the variable and its file (api.py:1117-1129) | deviation | D17; `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token` (ends, exit 1) |
 | CN14 | A `--api-key` token refused with 401: the reason, then the launch ends, exit 0 | deviation | D17; `nym-cli/tests/session_pty.rs::an_explicit_token_the_backend_refuses_ends_the_launch_with_the_servers_reason` |
 | CN15 | A saved token refused with 401 by its remote backend: disconnected, no retry, says how to get a new token | same | `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token` (wording differs) |
 | CN16 | The saved token refused with 401 at an address from the environment: disconnected (api.py:1163-1171) | same | read in code: `nym-cli/src/connect.rs` (`rejected_problem`: a saved token is `Stuck`) (no test) |
-| CN17 | A 403 at `/me` is not treated as a bad token: saved login `<message> Run /login to reconnect.`, explicit setting the error | gap | unfiled; difference with no deviation file: 401 and 403 both read as a refused token (`nym-protocol/src/error.rs` `is_auth`), advice is to replace it; no test |
+| CN17 | A 403 at `/me` is not treated as a bad token: saved login `<message> Run /login to reconnect.`, explicit setting the error | gap | #750 (ruled "build" in milestone 7, not reached); 401 and 403 both read as a refused token (`nym-protocol/src/error.rs` `is_auth`), advice is to replace it; no test |
 | CN18 | Errors name the flag, variable or env file a value came from, never the token | same | `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token`, `nym-cli/src/config.rs::an_env_file_beats_the_saved_login_and_names_its_file` |
-| CN19 | Connected with a value from an env file: one startup notice naming the file (api.py:980-996) | gap | unfiled; a source is named only in errors |
-| CN20 | After a failed connection at startup, `/login` or `/reconnect`, a hint at a backend answering at another loopback address (`suggest_reachable_backend`, `transport/api.py:1325`, called at `:1181` and `commands/connection.py:282`) | gap | unfiled (listed only in parity/README.md Open gaps, milestone 3) |
+| CN19 | Connected with a value from an env file: one startup notice naming the file (api.py:980-996) | gap | #750 (ruled "build" in milestone 7, not reached) (or a deviation once `/doctor api` names every source); a source is named only in errors |
+| CN20 | After a failed connection at startup, `/login` or `/reconnect`, a hint at a backend answering at another loopback address (`suggest_reachable_backend`, `transport/api.py:1325`, called at `:1181` and `commands/connection.py:282`) | gap | #750 |
 | CN21 | A tokenless launch at a loopback address signs itself in, in process (mint, present, confirm, revoke older) | deviation | D20; `nym-cli/src/connect.rs::without_a_token_a_local_backend_is_signed_in_to_and_the_login_saved`, `nym-cli/src/connect.rs::the_install_root_of_the_launch_is_passed_on`, `nym-cli/tests/session_pty.rs::without_a_token_a_backend_on_this_machine_is_signed_in_to_through_the_install` |
 | CN22 | Local sign-in only for loopback, never after `/logout`, never instead of a configured token | same | `nym-cli/src/connect.rs::a_backend_that_is_not_on_this_machine_is_never_signed_in_to_this_way`, `nym-cli/src/connect.rs::a_signed_out_profile_is_not_signed_back_in`, `nym-cli/src/connect.rs::a_configured_token_is_never_replaced_by_a_local_sign_in` (loopback set: D101) |
 | CN23 | A local backend that is down is waited for, then signed in to | same | `nym-cli/src/connect.rs::a_local_backend_that_is_down_is_waited_for_without_running_the_command` |
@@ -163,11 +164,11 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | --- | --- | --- | --- |
 | OC01 | `/help` lists every command of the local registry by category, in Python's own descriptions | deviation | D04 |
 | OC02 | `/help <query>` filters names, descriptions and categories by substring | deviation | D04 (`/help <command>` is the server's card, or this client's for its own) |
-| OC03 | `/help` with no connection still lists every command (the catalog is read in process) | gap | unfiled; no deviation file: with no connection `/help` shows the keys only (`nym-cli/src/chat/model/commands.rs:279-298`; read in code, no test) |
+| OC03 | `/help` with no connection still lists every command (the catalog is read in process) | gap | #750 (ruled "build" in milestone 7, not reached); with no connection `/help` shows the keys only (`nym-cli/src/chat/model/commands.rs`; read in code, no test) |
 | OC04 | `/h` runs `/help` | same | `nym-core/tests/command_route.rs::every_owned_command_routes_to_itself_under_every_spelling`; fixture `conformance/cli/commands/exchanges.json` `owned-help` |
 | OC05 | `/cls` resets the view and repaints from the top; scrollback kept | deviation | D73 |
 | OC06 | `/exit`, `/quit`, `/q` at rest leave the client | same | `nym-cli/src/chat/model/tests.rs::leaving_words_and_keys` |
-| OC07 | `/exit` and `/cls` ignore words after them (`/exit now` leaves) | gap | unfiled; no deviation file: words after `/exit`, `/cls` or `/redraw` are a usage error and the text stays, `nym-cli/src/chat/model/tests.rs::a_leaving_command_with_words_after_it_does_not_leave` |
+| OC07 | `/exit` and `/cls` ignore words after them (`/exit now` leaves) | deviation | D167; `nym-cli/src/chat/model/tests.rs::a_leaving_command_with_words_after_it_does_not_leave` (`/cls` and `/redraw` read in code) |
 | OC08 | Bare `exit`, `quit`, `q` (any case) leave; a message that only starts with one is a message | same | `nym-cli/src/chat/model/tests.rs::leaving_words_and_keys` |
 | OC09 | Bare `clear` resets the session view and redraws the header; scrollback kept | deviation | D73 |
 | OC10 | Bare `help` runs `/help` | deviation | D97 |
@@ -228,12 +229,12 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | SC15 | A forwarded line the server answers as chat-stream is shown as an error (#737 defect 4) | deviation | D79 |
 | SC16 | `/stop` as the first word (any case, any words after) stops locally | same | `nym-core/tests/command_route.rs::stop_is_local_in_any_spelling_of_its_first_word`; fixture `stop` |
 | SC17 | An alias of `/stop` (the user's own included) is forwarded | deviation | D79 |
-| SC18 | A 401 from a command gets the token copy (`<url> rejected the CLI token ... Run /login again`) | gap | unfiled |
+| SC18 | A 401 from a command gets the token copy (`<url> rejected the CLI token ... Run /login again`) | gap | #750 (ruled "build" in milestone 7, not reached) |
 | SC19 | A handler or transport fault is contained as `Command failed: <exc>` | deviation | D94 |
 | SC20 | A command while disconnected answers `Not connected. Run /login ...` | deviation | D71, D102 |
 | SC21 | `/model show` forwards (server command since `6b5fc20b`) | same | `nym-core/tests/command_route.rs::server_commands_and_unknown_words_are_forwarded` |
 | SC22 | `/model set <id>` writes the thread's model (`PATCH /threads/{id}/config`) | gap | #590 (`nym` forwards it; the server's alias writes the global default for an admin); fixture `endpoint-wrapper` |
-| SC23 | `/model available [provider]` lists a provider's models (`GET /models/available`) | gap | unfiled (no server spelling; `/model list` takes no provider) |
+| SC23 | `/model available [provider]` lists a provider's models (`GET /models/available`) | gap | #745 (no server spelling; `/model list` takes no provider) |
 | SC24 | `/tools defaults [list\|add\|remove]` edits the default core toolset | gap | #745 (server spellings: `/tools list core`, `/tools enable\|disable <name> global`) |
 | SC25 | `/tools defaults set\|reset` writes or clears the whole default list | gap | #745 |
 | SC26 | `/tools search <query>` forwards (server command since `6b5fc20b`) | same | `nym-core/tests/command_route.rs::server_commands_and_unknown_words_are_forwarded` |
@@ -256,14 +257,14 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`ComposerController._bu
 | KB05 | Alt+Enter (Escape then Enter) inserts a line feed while no form is open (`input.py:672-679`) | same | `nym-core/src/composer/tests.rs::alt_enter_inserts_a_newline`; `nym-cli/src/chat/model/tests.rs::alt_enter_that_arrives_in_two_pieces_is_a_new_line_not_a_submit` (the 50 ms wait: D78) |
 | KB06 | The Alt+Enter newline binding is off while a form is open (`input.py:676`) | deviation | D34 (Rust puts a line feed in the step's text, which the value drops: `nym-core/src/form/mod.rs` `one_line`; read in code, no session test). What Python does instead: Not established |
 | KB07 | Ctrl+X Ctrl+E opens the draft in an external editor and its text replaces the draft (`input.py:838-840`, `:508-509`) | same | `nym-core/src/composer/keymap.rs::ctrl_x_ctrl_e_is_a_chord_and_a_broken_chord_maps_the_second_key`; `nym-core/src/composer/tests.rs::ctrl_x_ctrl_e_asks_for_the_editor_and_its_result_is_one_undo_step`; `nym-cli/src/chat/model/tests.rs::the_editor_key_asks_for_the_editor_and_its_text_becomes_the_draft`; `nym-cli/tests/chat_pty.rs::the_editor_gets_the_terminal_and_its_text_becomes_the_draft` |
-| KB08 | With neither `$VISUAL` nor `$EDITOR` set, the editor is the first of `/usr/bin/editor`, `nano`, `pico`, `vi`, `emacs` that exists, and nothing opens on Windows (prompt_toolkit `buffer.py` `_open_file_in_editor`) | gap | unfiled. Rust runs `vi`, Notepad on Windows (`nym-cli/src/chat/editor.rs` `DEFAULT_EDITOR`; `nym-cli/src/chat/editor.rs::visual_wins_over_editor_and_blank_settings_do_not_count`) |
+| KB08 | With neither `$VISUAL` nor `$EDITOR` set, the editor is the first of `/usr/bin/editor`, `nano`, `pico`, `vi`, `emacs` that exists, and nothing opens on Windows (prompt_toolkit `buffer.py` `_open_file_in_editor`) | gap | #750 (ruled "build" in milestone 7, not reached). Rust runs `vi`, Notepad on Windows (`nym-cli/src/chat/editor.rs` `DEFAULT_EDITOR`; `nym-cli/src/chat/editor.rs::visual_wins_over_editor_and_blank_settings_do_not_count`) |
 | KB09 | Ctrl+D leaves whatever the composer holds (`repl_runtime.py:2247-2250`) | deviation | D33 (and D16 during a turn) |
 | KB10 | Ctrl+L clears the visible screen and replays the transcript, scrollback kept (`repl_runtime.py:2252-2254`) | deviation | D73 (`nym-core/src/composer/tests.rs::ctrl_l_asks_for_a_redraw`, `nym-cli/src/chat/model/tests.rs::clear_and_redraw`) |
 | KB11 | Ctrl+C at rest clears the composer for good and never exits (`input.py:451-457`) | deviation | D39 |
 | KB12 | Ctrl+C during a turn asks for a stop and keeps the draft; presses while the stop is in flight are swallowed (#11) (`input.py:451-455`) | same | `nym-core/src/composer/tests.rs::ctrl_c_during_a_turn_interrupts_and_keeps_the_text`; `nym-cli/src/chat/model/tests.rs::ctrl_c_during_a_turn_asks_to_stop_once`; `nym-cli/tests/chat_pty.rs::ctrl_c_asks_for_a_stop_once_and_what_was_sent_into_the_turn_comes_back_once` (a request only queued: D107) |
 | KB13 | A lone Escape stops a running turn after the 0.5 s chord wait plus prompt_toolkit's own flush, about 1 s (`input.py:813-820`; `repl_runtime.py:161`, `:2274`) | deviation | D15 |
 | KB14 | Escape or Ctrl+C with no turn running stops nothing (`input.py:459-471`) | same | `nym-cli/src/chat/model/tests.rs::escape_and_ctrl_c_stop_nothing_when_no_turn_runs` |
-| KB15 | Escape never stops the turn while the draft starts with `/`, a form is open or a completion is active (`input.py:459-480`) | gap | unfiled. Form and menu cases match (`nym-cli/src/chat/model/tests/commands.rs::escape_or_ctrl_g_closes_a_form_and_sends_nothing`, `nym-core/src/composer/tests.rs::escape_closes_the_menu_and_typing_closes_it_and_types`), but on a `/` draft Rust's first Escape closes the panel (D80) and a second one stops the turn: read in code, `nym-core/src/command/panel.rs` `dismiss`, `nym-cli/src/chat/model/panels.rs` `panel_key`, `nym-cli/src/chat/model.rs` `outcome` |
+| KB15 | Escape never stops the turn while the draft starts with `/`, a form is open or a completion is active (`input.py:459-480`) | deviation | D80; `nym-cli/src/chat/model/tests/commands.rs::escape_closes_the_panel_keeps_the_text_and_stops_no_turn`, `nym-cli/src/chat/model/tests/commands.rs::escape_or_ctrl_g_closes_a_form_and_sends_nothing` |
 | KB16 | An Alt chord nobody binds (Escape then a key) never acts as a lone Escape (`input.py:952-968`) | same | `nym-cli/src/chat/escape.rs::another_key_inside_the_wait_is_that_key_with_alt`; `nym-cli/src/chat/model/tests/commands.rs::a_key_right_after_escape_is_still_its_alt_form_with_the_panel_open`; `nym-core/src/composer/keymap.rs::typed_characters_insert_but_alt_and_ctrl_letters_do_not` |
 | KB17 | Up and Down move a form list's cursor, wrapping (`input.py:705-719`) | same | `nym-core/tests/form_state.rs::a_cursor_moved_past_either_end_wraps_around`; `nym-cli/src/chat/model/tests/commands.rs::every_recorded_form_session_typed_into_the_session_sends_its_line` |
 | KB18 | Up and Down in a form text step move the caret and never reach history (`input.py:721-738`, `:572-586`) | same | `nym-core/src/composer/tests.rs::up_and_down_in_a_form_text_step_move_the_caret_and_never_touch_history` (by screen rows: D35) |
@@ -278,16 +279,16 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`ComposerController._bu
 | KB27 | An edit to a recalled history entry stays until the buffer is reset | deviation | D37 |
 | KB28 | Backspace and Delete remove one code point | deviation | D38 |
 | KB29 | The inherited emacs set both share: Home, End, Ctrl+A/E, Ctrl+B/F, Ctrl+Left/Right and Alt+B/F by word, Ctrl+Home/End, Ctrl+N/P, Ctrl+K, Ctrl+U, Ctrl+W, Alt+Backspace, Alt+D, Ctrl+Delete, Ctrl+Y, Alt+Y, Ctrl+H, Ctrl+_ and Ctrl+X Ctrl+U undo (prompt_toolkit `emacs.py`, `basic.py`) | same | `nym-core/src/composer/tests.rs::home_and_ctrl_a_go_to_the_start_of_the_current_line`, `::end_and_ctrl_e_go_to_the_end_of_the_current_line`, `::ctrl_home_and_ctrl_end_go_to_the_ends_of_the_buffer`, `::left_right_and_ctrl_b_ctrl_f_move_one_grapheme`, `::alt_b_alt_f_and_ctrl_arrows_move_by_word`, `::ctrl_k_kills_to_the_line_end_and_joins_lines_at_the_end`, `::ctrl_u_kills_to_the_line_start_and_joins_lines_at_the_start`, `::ctrl_w_kills_a_whitespace_delimited_word`, `::alt_backspace_kills_a_small_word`, `::alt_d_kills_the_next_word`, `::ctrl_y_yanks_and_alt_y_cycles_older_kills_in_one_undo_step`, `::the_kill_ring_survives_a_submit`; `nym-core/src/composer/keymap.rs::word_and_buffer_motions_have_their_modifier_spellings`, `::redo_has_a_spelling_for_every_terminal` |
-| KB30 | Ctrl+Z inserts a literal Ctrl+Z character, and there is no redo (prompt_toolkit `basic.py` `_insert_ctrl_z`) | gap | unfiled. Rust: Ctrl+Z undoes, Alt+Z and Ctrl+Shift+Z redo (`nym-core/src/composer/keymap.rs` `map_ctrl`; `nym-core/src/composer/tests.rs::ctrl_z_undoes_a_word_at_a_time_and_ctrl_shift_z_redoes`) |
-| KB31 | Page Up and Page Down walk history (prompt_toolkit `basic.py`, `previous-history` and `next-history`) | gap | unfiled. Rust leaves them unbound (`nym-core/src/composer/keymap.rs` `map`; `nym-core/src/composer/tests.rs::page_and_function_keys_leave_the_composer_alone`; `nymeria-cli/README.md` "Keys") |
+| KB30 | Ctrl+Z inserts a literal Ctrl+Z character, and there is no redo (prompt_toolkit `basic.py` `_insert_ctrl_z`) | deviation | D168; `nym-core/src/composer/keymap.rs::redo_has_a_spelling_for_every_terminal`, `nym-core/src/composer/tests.rs::ctrl_z_undoes_a_word_at_a_time_and_ctrl_shift_z_redoes` |
+| KB31 | Page Up and Page Down walk history (prompt_toolkit `basic.py`, `previous-history` and `next-history`) | gap | #750 (ruled "build" in milestone 7, not reached). Rust leaves them unbound (`nym-core/src/composer/keymap.rs` `map`; `nym-core/src/composer/tests.rs::page_and_function_keys_leave_the_composer_alone`) |
 | KB32 | Function keys do nothing (prompt_toolkit `basic.py` ignore list) | same | `nym-core/src/composer/tests.rs::page_and_function_keys_leave_the_composer_alone` |
-| KB33 | Shift+arrows, Shift+Home/End and Ctrl+Shift+arrows select text; typing or Backspace replaces the selection (prompt_toolkit `defaults.py` `load_emacs_shift_selection_bindings`) | gap | unfiled. Rust has no selection; a shifted arrow only moves the caret (`nym-core/src/composer/keymap.rs` `map`) |
-| KB34 | prompt_toolkit's other emacs commands: Ctrl+T transpose, Alt+U/L/C case a word, Alt+\ delete spaces, Alt+< and Alt+> history ends, Alt+. and Alt+_ last argument, Alt+Ctrl+Y, Alt+#, Ctrl+O, Ctrl+Q quoted insert, Ctrl+X ( ) e macros, Alt+digit arguments (prompt_toolkit `emacs.py`, `basic.py`) | gap | unfiled. No Rust key: `nym-core/src/composer/keymap.rs` `map_ctrl` and `map_char` map them to nothing, and no record says which commands of the "comparable emacs set" (inventory 4.1) were left out |
+| KB33 | Shift+arrows, Shift+Home/End and Ctrl+Shift+arrows select text; typing or Backspace replaces the selection (prompt_toolkit `defaults.py` `load_emacs_shift_selection_bindings`) | deviation | D169; read in code: `nym-core/src/composer/keymap.rs` `map` (no test) |
+| KB34 | prompt_toolkit's other emacs commands: Ctrl+T transpose, Alt+U/L/C case a word, Alt+\ delete spaces, Alt+< and Alt+> history ends, Alt+. and Alt+_ last argument, Alt+Ctrl+Y, Alt+#, Ctrl+O, Ctrl+Q quoted insert, Ctrl+X ( ) e macros, Alt+digit arguments (prompt_toolkit `emacs.py`, `basic.py`) | gap | #750 (ruled "build" in milestone 7, not reached) (Ctrl+T, Alt+U/L/C, and Alt+< and Alt+>, which prompt_toolkit binds to the history ends, not the draft's; the rest to a deviation file). No Rust key: `nym-core/src/composer/keymap.rs` `map_ctrl` and `map_char` |
 | KB35 | A bracketed paste is one insert and never sends, whatever line breaks it holds | same | `nym-core/src/composer/tests.rs::a_multi_line_paste_is_one_edit_and_never_submits`; `nym-cli/src/chat/model/tests.rs::a_pasted_text_with_line_breaks_is_one_draft_and_nothing_is_sent`; `nym-cli/tests/chat_pty.rs::ctrl_c_at_rest_clears_the_draft_and_a_paste_is_one_draft_that_enter_sends` |
 | KB36 | A multi-line paste fills the buffer as text; nothing collapses to a placeholder (`input.py:1022-1038`) | deviation | D29 |
 | KB37 | A paste the terminal sends as plain keys: its first line break is Enter and sends | deviation | D139 |
 | KB38 | Typed and pasted text loses only the bracketed-paste markers and NUL; CR and CRLF become LF (`input.py:1022-1038`) | deviation | D40 |
-| KB39 | Inside a form, Ctrl+X Ctrl+E opens the editor on the step's value (no form filter, `input.py:838-840`), and Tab in a one-step form completes an `@path` in it (Tab steps only with several tabs, `input.py:770-784`) | gap | unfiled. Rust ignores both in a form: `nym-cli/src/chat/model/panels.rs` `form_key` ("Neither the editor nor a path completion fills a form's step"); read in code |
+| KB39 | Inside a form, Ctrl+X Ctrl+E opens the editor on the step's value (no form filter, `input.py:838-840`), and Tab in a one-step form completes an `@path` in it (Tab steps only with several tabs, `input.py:770-784`) | deviation | D170; read in code: `nym-cli/src/chat/model/panels.rs` `form_key` (no test) |
 
 ## 7. Slash menu and completion
 
@@ -355,15 +356,15 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | FO22 | Escape or Ctrl+G prints `{title} - dismissed` (`repl_runtime.py:1377-1395`) | deviation | D96 |
 | FO23 | A step's answer that lands after the form was closed is handled by the panel's own reset | deviation | D96 (shows its output, opens nothing) |
 | FO24 | Opening a form puts the chat draft aside and empties the composer; a chained step keeps that stash; closing brings the draft back (`repl_runtime.py:1296-1317`) | same | `nym-cli/src/chat/model/tests/commands.rs::a_form_puts_the_chat_draft_aside_and_its_answer_closes_it`, `::a_chains_next_step_replaces_the_form_and_its_notes_are_the_output`; `nym-cli/src/chat/model/tests/crossings.rs::what_was_handed_back_during_a_form_survives_ctrl_g_and_a_chains_next_step` |
-| FO25 | The chat draft comes back with its caret where it was (`repl_runtime.py:1303`, `:1314-1317`) | gap | unfiled. Rust puts the caret at the end: `nym-cli/src/chat/model/panels.rs` `close_form` calls `Composer::load`, whose `nym-core/src/composer/buffer.rs` `from_text` sets it there; read in code |
+| FO25 | The chat draft comes back with its caret where it was (`repl_runtime.py:1303`, `:1314-1317`) | gap | #750 (ruled "build" in milestone 7, not reached). Rust puts the caret at the end: `nym-cli/src/chat/model/panels.rs` `close_form` calls `Composer::load`, whose `nym-core/src/composer/buffer.rs` `from_text` sets it there; read in code |
 | FO26 | Messages handed back while a form is open (a stop, a failed turn) join the put-aside draft, `---` separated, never the step's value (`repl_runtime.py:566-593`) | same | `nym-cli/src/chat/model/tests/crossings.rs::a_stop_answered_while_a_form_is_open_hands_back_into_the_put_aside_draft`, `::a_message_that_never_left_comes_back_beside_a_secret_step_not_inside_it` |
 | FO27 | The result's markdown is printed beside the form, or the form's `notes` in its place (`commands/backend.py:567-595`) | same | `nym-cli/src/chat/model/tests/commands.rs::a_chains_next_step_replaces_the_form_and_its_notes_are_the_output` |
 | FO28 | A secret text step: the composer shows bullets except the last 4 characters of its last line, all bullets under 9 characters, no history ghost; the value reaches no history (`input.py:206-253`, `:325-353`) | same | `nym-core/src/composer/layout.rs::masking_shows_only_the_last_four_graphemes`; `nym-render/tests/composer_rows.rs::a_secret_field_is_drawn_masked_and_a_search_still_wins_the_rule`; `nym-cli/src/chat/model/tests/commands.rs::a_secret_step_is_masked_and_reaches_no_history_echo_or_bar`, `::a_secret_steps_value_stays_hidden_where_the_line_rule_would_let_it_through`; `nym-cli/tests/commands_pty.rs::secrets_typed_in_a_form_step_or_a_command_line_are_nowhere_on_screen_or_on_disk` |
-| FO29 | The mask counts characters (code points) for the 4 shown and the 9 threshold (`input.py:233-243`) | gap | unfiled. Rust counts grapheme clusters: `nym-core/src/composer/layout.rs` `reveal_from` |
+| FO29 | The mask counts characters (code points) for the 4 shown and the 9 threshold (`input.py:233-243`) | deviation | D171; `nym-core/src/composer/layout.rs::masking_shows_only_the_last_four_graphemes` |
 | FO30 | A secret step shares the kill ring and the undo stack | deviation | D41 |
 | FO31 | Swapping the buffer for a step keeps the undo stack | deviation | D42 |
 | FO32 | No step's typed text enters the history: form Enter never reaches `append_to_history` (`input.py:325-331`) | same | `nym-cli/src/chat/model/tests/commands.rs::a_secret_step_is_masked_and_reaches_no_history_echo_or_bar` (a secret step); a plain step is read in code only, no test: `nym-cli/src/chat/model/panels.rs` `submit_form` sends through `pending`, never remembers |
-| FO33 | A non-secret form step shows the history ghost, and Right or Ctrl+F at the end of a one-step form takes it into the value (`input.py:350-353`) | gap | unfiled. Rust offers no ghost in any form step: `nym-cli/src/chat/model.rs` `context` (`suggest: form.is_none() && ...`); D36 speaks of secret fields only |
+| FO33 | A non-secret form step shows the history ghost, and Right or Ctrl+F at the end of a one-step form takes it into the value (`input.py:350-353`) | deviation | D36; read in code: `nym-cli/src/chat/model.rs` `context` (no test) |
 | FO34 | The composer prompt reads `✎ {label} › ` on a text step and `◉ › ` on a list step | deviation | D91 |
 | FO35 | Panel header `{title}  ({position}/{total})`, the count only with a list; a rail of ` {label} ` pills when there is more than one tab (`form_panel.py:486-494`, `:520-545`) | same | `nym-render/tests/form_panel_rows.rs::a_radio_list_shows_its_title_rail_filter_rows_and_keys` |
 | FO36 | Search row: `Filter: ` then the typed text, else the placeholder, else `type to filter` (`form_panel.py:598-608`) | same | `nym-render/tests/form_panel_rows.rs::a_search_field_shows_its_placeholder_until_something_is_typed` |
@@ -384,7 +385,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | Id | Behavior (Python client) | Status | Evidence |
 | --- | --- | --- | --- |
 | EV01 | SSE grammar: one JSON object per `data: ` line; blank lines, `: keepalive` comments, `event:`/`id:`/`retry:` lines and `data: :` comment payloads ignored; no multi-line data | same | `nym-protocol/src/sse.rs::data_lines_become_payloads_and_everything_else_is_ignored`, `::empty_and_comment_payloads_are_skipped`, `::a_line_is_held_until_its_line_break_arrives` |
-| EV02 | A `data:` line with no space after the colon is not a payload (prefix is exactly `data: `) | gap | unfiled: Rust reads it (`nym-protocol/src/sse.rs::carriage_returns_and_a_missing_space_are_tolerated`); no deviation file. The server never sends it |
+| EV02 | A `data:` line with no space after the colon is not a payload (prefix is exactly `data: `) | deviation | D172; `nym-protocol/src/sse.rs::carriage_returns_and_a_missing_space_are_tolerated` |
 | EV03 | No idle bound on a stream; keepalives do nothing | deviation | D46; `nym-protocol/tests/client.rs::keepalive_comments_reset_the_idle_bound_and_yield_nothing`, `::silence_past_the_idle_bound_is_an_idle_timeout` |
 | EV04 | A line of any length is read | deviation | D46; `nym-protocol/src/sse.rs::an_oversized_line_is_dropped_once_and_the_stream_recovers`, `nym-cli/src/chat/model/tests.rs::an_oversized_event_is_reported` |
 | EV05 | Text that is not JSON, and `data: null`, are skipped without trace; bare `NaN`/`Infinity` are read | same | `nym-core/src/event.rs::non_json_and_null_are_dropped_and_other_values_are_malformed`, `::non_finite_numbers_from_python_read_as_null`, `nym-core/tests/turn_protocol.rs::text_that_is_not_json_is_skipped`, `::a_done_with_a_non_finite_figure_still_ends_the_turn` |
@@ -486,8 +487,8 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | RN10 | Setext headings (`===` or `---` under a paragraph) | deviation | D24 |
 | RN11 | A thematic break draws a rule (`NymeriaHR`) | same | `nym-render/tests/behaviors.rs::a_dash_line_after_a_paragraph_is_a_rule_and_changes_nothing_above_it` |
 | RN12 | An inline link shows as `text (url)` (Rich, `hyperlinks=False`, rich_markdown.py:195) | same | `nym-render/tests/snapshots.rs::fixtures_render_as_reviewed` (`snapshots__links_40`, `snapshots__links_80`) on a terminal without hyperlinks (with them: TH10) |
-| RN13 | An autolink or bare email shows its text and its target: `url (url)`, `a@b (mailto:a@b)` | gap | unfiled; difference with no deviation file: shown once, the target suffix left out when it equals the text (`nym-render/src/markdown/parse.rs` `text_is_dest`) |
-| RN14 | An image shows as `🌆 alt` (Rich `ImageItem`, no URL) | gap | unfiled; difference with no deviation file: shown as `alt (url)` like a link |
+| RN13 | An autolink or bare email shows its text and its target: `url (url)`, `a@b (mailto:a@b)` | deviation | D173; `nym-render/tests/snapshots.rs::fixtures_render_as_reviewed` (`snapshots__links_40`, `snapshots__links_80`) |
+| RN14 | An image shows as `🌆 alt` (Rich `ImageItem`, no URL) | deviation | D173; `nym-render/tests/snapshots.rs::fixtures_render_as_reviewed` (`snapshots__links_40`, `snapshots__links_80`) |
 | RN15 | Reference link definitions | deviation | D31 |
 | RN16 | Raw HTML, `<br>`, `<kbd>` | deviation | D32 |
 | RN17 | Tables draw in Rich's SIMPLE box with a styled header (`NymeriaTable`) | same | `nym-render/tests/snapshots.rs::fixtures_render_as_reviewed` (`snapshots__table_40`, `snapshots__table_80`) |
@@ -501,7 +502,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | RN25 | While streaming, the unfinished paragraph is the only provisional text | same | `nym-render/tests/behaviors.rs::eb15_plain_paragraph_shows_at_most_one_provisional_row` |
 | RN26 | Open markup (bold, code span, link) holds its rows until it closes | same | `nym-render/tests/behaviors.rs::eb15_open_bold_holds_its_rows`, `nym-render/tests/behaviors.rs::eb15_open_code_span_holds_its_rows`, `nym-render/tests/behaviors.rs::eb15_open_link_holds_its_rows` |
 | RN27 | A table is shown only once it is complete | same | `nym-render/tests/behaviors.rs::eb17_nothing_of_a_table_commits_before_it_is_complete` |
-| RN28 | A block quote or loose list is committed as one whole block (the block splitter) | gap | unfiled; difference with no deviation file: committed per leaf block as it completes, recorded only as a finding in m0-results.md section 3 ("Lists and quotes commit per leaf") |
+| RN28 | A tight list or a block quote commits whole, a loose list one blank-separated run at a time (rich_markdown.py:388-415 `_pop_section_block`) | deviation | D174; `nym-render/tests/behaviors.rs::eb16_a_fence_in_a_list_item_ends_with_the_item` |
 | RN29 | Ordered list markers are padded to the widest number, so a list waits until it is whole | dropped | Each marker takes its own width so items stream; m0-results.md section 3; `nym-render/tests/snapshots.rs::fixtures_render_as_reviewed` (`snapshots__lists_*`) |
 | RN30 | The output does not depend on how the stream was chunked, and history replay equals the live render | same | `nym-render/tests/properties.rs::any_chunking_commits_the_same_rows`, `nym-render/tests/properties.rs::replay_matches_a_fresh_render`, `nym-render/tests/properties.rs::width_change_mid_stream_loses_nothing`, `nym-render/tests/transcript_live.rs::every_frame_of_every_fixture_equals_the_render_from_data` |
 | RN31 | The user's message is echoed with its prompt marker and an attachment count | same | `nym-render/tests/transcript_snapshots.rs::entry_kinds_render_as_reviewed` (`transcript_snapshots__user_echo_unicode`, `transcript_snapshots__user_echo_ascii`) |
@@ -541,8 +542,8 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | RN65 | Command output: aligned rows, tables, fences, lists, the level glyph, the error voice | same | `nym-render/tests/exchange_output.rs::aligned_rows_tables_fences_and_lists_are_drawn_as_the_python_client_draws_them`, `nym-render/tests/exchange_output.rs::an_error_result_shows_in_the_error_voice_and_the_level_is_the_fallback`, `transcript_snapshots__command_exchanges_*` |
 | RN66 | Command output details (glyph wrap, bare `**Done.**`, links, fences drawn as markdown, indented first line as code) | deviation | D90 |
 | RN67 | Command output is not echoed and not kept on replay | deviation | D89 |
-| RN68 | ASCII mode renders markdown through a separate line renderer, not Rich (markdown.py:88) | gap | unfiled; difference with no deviation file: one renderer, ASCII changes only the glyphs |
-| RN69 | ASCII mode replaces bullets, dashes, curly quotes and non-breaking spaces inside the text (markdown.py:240 `_ascii_line`) | gap | unfiled; the text keeps its characters, only drawn chrome turns ASCII |
+| RN68 | ASCII mode renders markdown through a separate line renderer, not Rich (markdown.py:88) | deviation | D175; `nym-render/tests/snapshots.rs::ascii_glyphs_and_terminal_hyperlinks`, `transcript_snapshots__*_ascii` |
+| RN69 | ASCII mode replaces bullets, dashes, curly quotes and non-breaking spaces inside the text (markdown.py:240 `_ascii_line`) | deviation | D175; `nym-render/tests/snapshots.rs::ascii_glyphs_and_terminal_hyperlinks`, `transcript_snapshots__*_ascii` |
 | RN70 | ASCII chrome: rules, markers and glyphs | same | `transcript_snapshots__*_ascii` (all four snapshot tests in `nym-render/tests/transcript_snapshots.rs`), `nym-render/tests/composer_rows.rs::ascii_terminals_get_ascii_rules_and_glyph`, `nym-render/tests/snapshots.rs::ascii_glyphs_and_terminal_hyperlinks` |
 | RN71 | The theme's 23 drawn slots default to the Python colors | same | `nym-render/src/theme.rs::every_drawn_slot_defaults_to_the_python_clients_color` |
 | RN72 | Markdown element styles come from theme slots | same | read in code: `nym-render/src/theme.rs` (no test) |
@@ -559,11 +560,11 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | SB04 | The notice is cut to 60 columns, never below 20 | same | `nym-render/tests/transcript_properties.rs::the_bar_drops_by_priority_and_keeps_its_notice` |
 | SB05 | A notice of three cells or fewer | deviation | D60 |
 | SB06 | Activity phases and labels follow the turn, compaction included | same | `nym-cli/src/chat/model/tests.rs::the_activity_follows_the_reply`, `nym-cli/src/chat/model/tests.rs::the_activity_changes_phase_the_moment_a_quiet_time_is_up`, `nym-cli/src/chat/model/tests.rs::a_compaction_shows_as_compacting_until_it_is_over` |
-| SB07 | Activity detail: a bare `thread lock` or `thread lock: <holder>`, and a compaction's own message (indicator.py:289-304) | gap | unfiled; difference with no deviation file: `nym-cli/src/chat/model.rs` `activity` shows neither, and times every phase from the turn start |
+| SB07 | Activity detail: a bare `thread lock` or `thread lock: <holder>`, and a compaction's own message (indicator.py:289-304) | gap | #750 (ruled "build" in milestone 7, not reached). The holder is named (`nym-cli/src/chat/model/tests.rs::a_message_left_queued_behind_another_turn_says_where_its_reply_will_be`); a bare `thread lock` without one, a compaction's own message and per-phase timing are not (`nym-cli/src/chat/model.rs` `activity`) |
 | SB08 | Spinner frames advance every 100 ms during a turn | same | `nym-cli/src/chat/screen.rs::the_spinner_moves_while_a_turn_runs` |
 | SB09 | The bar repaints every 100 ms while idle | dropped | Nothing is written at rest; PLAN.md section 5 and m0-results.md; `nym-cli/tests/chat_pty.rs::an_idle_session_writes_nothing_to_the_terminal`, `nym-cli/tests/chat_pty.rs::an_idle_session_writes_nothing_after_a_turn_either` |
 | SB10 | Notices last 6 s and carry a level prefix and color | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_has_nothing_to_wake_for` (`NOTICE_TTL`), `transcript_snapshots__status_bar_*` |
-| SB11 | The latest stream error shows as an `Error:` notice | gap | unfiled; no error-level bar notice is ever set (`nym-cli/src/chat/model.rs` sets info and warning only); the error is in the transcript (D58) |
+| SB11 | The latest stream error shows as an `Error:` notice | gap | #750 (ruled "build" in milestone 7, not reached); no error-level bar notice is ever set (`nym-cli/src/chat/model.rs` sets info and warning only); the error is in the transcript (D58) |
 | SB12 | Context shown as a percentage of the compaction trigger | same | `nym-render/tests/transcript_snapshots.rs::status_bars_render_as_reviewed` (`transcript_snapshots__status_bar_*`, `ctx 91%`) |
 | SB13 | Context turns warning at 80% and error at 95% | same | read in code: `nym-render/src/status.rs` `context_piece` (no test) |
 | SB14 | Token counts are cut, not rounded | same | `nym-render/src/status.rs::token_counts_are_cut_not_rounded` |
@@ -575,7 +576,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | SB20 | Reasoning reads `think <effort>` or `think on` (app.py:1093) | same | `nym-cli/src/chat/screen.rs::a_hint_from_a_command_is_in_the_bar_at_once` |
 | SB21 | Tokens per second of the last turn | same | `transcript_snapshots__status_bar_*` |
 | SB22 | Connection reads `api <N>ms` or `disconnected` and ranks right after the activity | same | `transcript_snapshots__status_bar_*`, `nym-cli/src/chat/model/tests.rs::the_feeds_state_is_the_connection_shown` |
-| SB23 | Connection reads `api error` when the probe fails with an answer (header.py:43) | gap | unfiled; never produced, the bar shows `disconnected` |
+| SB23 | Connection reads `api error` when the probe fails with an answer (header.py:43) | gap | #750 (ruled "build" in milestone 7, not reached); never produced, the bar shows `disconnected` |
 | SB24 | Connection reads `local` in-process | dropped | D19 (API only) |
 | SB25 | The working directory keeps its end from a separator | same | `nym-render/src/status.rs::cwd_keeps_its_end_from_a_separator` |
 | SB26 | Extra segment `turn_time` says how the turn ended | same | `nym-cli/src/chat/screen.rs::a_bar_that_shows_the_last_turns_time_says_how_it_ended`, `nym-render/src/status.rs::durations_read_as_python_formats_them` |
@@ -604,11 +605,11 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | TQ06 | A steered message leaves the panel only when the turn on screen shows it (`prompt_injected`), where it is echoed; a receipt after the injection settles it | same | `nym-core/src/steering/tests.rs::a_message_leaves_the_panel_only_when_the_turn_on_screen_shows_it`, `::a_message_the_turn_showed_before_its_receipt_is_done_when_the_receipt_comes`; `conformance/cli/queues/picked-up-before-the-receipt.json`, `absorbed-at-a-boundary.json`, `picked-up-out-of-sight.json` |
 | TQ07 | A steered message that took the thread renders as its own turn after the one on screen | same | `nym-core/src/steering/tests.rs::a_message_that_took_the_thread_renders_after_the_turn_on_screen`; `conformance/cli/queues/message-becomes-its-own-turn.json` |
 | TQ08 | Queued panel: `queued N: text` rows, at most three plus `+K more queued`, padded, full height, last in the footer | deviation | D122; `nym-render/tests/queued_panel_rows.rs::past_three_messages_the_rest_are_counted_on_a_row_of_their_own`, `::short_of_room_fewer_messages_show_and_the_count_stays`, `nym-cli/src/chat/screen.rs::the_queued_panel_is_under_the_composer_above_the_slash_panel_and_never_in_scrollback` |
-| TQ09 | A message held locally sets the status notice `Queued message (1)` / `Queued messages (N)`, cleared when idle | gap | unfiled: no such notice in the Rust client (grep); the count shows only in the panel and the `queued` segment |
+| TQ09 | A message held locally sets the status notice `Queued message (1)` / `Queued messages (N)`, cleared when idle | deviation | D179; `nym-cli/src/chat/model/tests.rs::a_message_queued_during_a_turn_is_listed_until_it_goes`, `nym-cli/src/chat/screen.rs::the_queued_panel_is_under_the_composer_above_the_slash_panel_and_never_in_scrollback` |
 | TQ10 | Down (no panel open) takes every queued message back: waits for receipts, withdraws each on the server, returns all in order, the turn goes on; `Taking queued messages back...` then the count | same | `nym-core/src/steering/tests.rs::recall_withdraws_what_the_backend_holds_and_returns_everything_in_order`, `::recall_waits_for_the_receipt_of_a_message_just_sent`, `::a_message_typed_during_a_recall_is_sent_once_it_is_over`, `nym-cli/tests/chat_pty.rs::down_takes_a_message_sent_into_the_turn_back_and_the_turn_goes_on`; `conformance/cli/queues/recall-partial-failure.json` |
 | TQ11 | Stop keys Ctrl+C, Escape (after its chord wait) and `/stop`; one stop in flight, repeats swallowed | same | `nym-cli/src/chat/model/tests.rs::ctrl_c_during_a_turn_asks_to_stop_once`, `::escape_stops_a_turn_after_its_wait_and_a_split_arrow_key_stops_nothing`, `::the_clients_own_commands`, `nym-cli/tests/chat_pty.rs::ctrl_c_asks_for_a_stop_once_and_what_was_sent_into_the_turn_comes_back_once` |
 | TQ12 | `Stopping...` while the stop is out; then `Stop requested`, `Nothing is running on this thread` or `Could not reach the backend to stop the turn` (warning), with `; N queued message(s) returned to the composer.` | same | `nym-core/src/steering/tests.rs::stop_with_one_sent_one_waiting`, `::a_stop_that_cannot_be_asked_still_returns_what_waits_here`, `nym-cli/src/chat/model/tests.rs::a_stop_hands_waiting_messages_back_and_sends_none`, `::a_turn_that_completes_while_the_stop_is_in_flight_sends_nothing_after_it`, `::a_stop_that_could_not_be_asked_says_so` |
-| TQ13 | `Stop requested.` stays in the bar until replaced | deviation | D150; `nym-cli/src/chat/model/tests/watching.rs::stop_requested_leaves_the_bar_when_the_stopped_turn_settles` |
+| TQ13 | `Stop requested.` shows six seconds (the bar's default) whether or not the stopped turn has ended | deviation | D150; `nym-cli/src/chat/model/tests/watching.rs::stop_requested_leaves_the_bar_when_the_stopped_turn_settles` |
 | TQ14 | The stop's `restored_prompts` and the `restored` error on a message's own stream return each text once, whichever comes first; other clients' prompts too | same | `nym-core/src/steering/tests.rs::a_stop_returns_each_queued_message_once_when_its_answer_comes_first`, `::a_stop_returns_each_queued_message_once_when_the_stream_restore_comes_first`, `::a_stop_returns_other_clients_prompts_too`; `conformance/cli/queues/stop-answer-first.json`, `stop-restore-first.json`, `other-clients-prompts-in-the-stop.json` |
 | TQ15 | The local deque is drained into the composer at the stop; nothing is sent after it; a message typed while the stop is out waits for its answer | same | `nym-cli/src/chat/model/tests.rs::a_stop_hands_waiting_messages_back_and_sends_none`, `::a_message_submitted_while_a_stop_is_still_being_asked_waits_for_its_answer`; `conformance/cli/queues/typed-after-the-stop-answered.json` |
 | TQ16 | A stop answered idle ends the turn the screen still shows (a background one) with a made-up `cancelled` then `done` | deviation | D06 (every turn on screen ends by its own stream or the feed's loss line); `nym-cli/src/chat/model/tests/watching.rs::a_watched_stream_ending_without_its_done_is_closed_here`; feed-drawn case not established |
@@ -667,7 +668,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | BG08 | A plain message typed during a background turn the feed shows is steered into it (#654) | same | `nym-core/src/steering/tests.rs::w11_a_plain_message_typed_during_a_watched_turn_is_sent_into_it_and_listed`, `nym-cli/tests/watch_pty.rs::w11_a_message_typed_during_a_watched_turn_goes_into_it_and_ctrl_c_asks_one_stop` |
 | BG09 | A message with files or a leading `@` during a background turn takes the idle path and interleaves (#654 gap 1) | deviation | D136; `nym-core/src/steering/tests.rs::w11_a_message_with_files_waits_for_the_watched_turn_to_end_then_starts_its_own`, `nym-cli/src/chat/model/tests/watching.rs::w11_a_message_with_a_leading_at_waits_until_the_watched_turn_ends` |
 | BG10 | Only a typed `/stop` stops a background turn; Ctrl+C clears the composer (#654 gap 2) | deviation | D136; `nym-cli/src/chat/model/tests/watching.rs::w11_ctrl_c_during_a_watched_turn_asks_one_stop_and_leaving_never_asks`, `nym-cli/tests/watch_pty.rs::w11_a_thread_opened_mid_turn_at_launch_is_stopped_on_that_thread_by_ctrl_c` |
-| BG11 | A request sent while an unseen background turn holds the thread runs as its own; its mirror is dropped once the feed renders the holder (`fanout_dropped` among the mirror starts) | deviation | D06, D136 (an unseen turn is said, a typed message queues behind it, D107); `nym-cli/src/chat/model/tests.rs::a_message_left_queued_behind_another_turn_says_where_its_reply_will_be` |
+| BG11 | A request sent while an unseen background turn holds the thread runs as its own; its mirror is dropped once the feed renders the holder (`fanout_dropped` among the mirror starts) | deviation | D06, D136, D180 (an unseen turn is said, a typed message queues behind it, D107); `nym-cli/src/chat/model/tests.rs::a_message_left_queued_behind_another_turn_says_where_its_reply_will_be` |
 | BG12 | Approval form: note `Approval needed: <tool> (<question>)`, rows Approve (60-cell argument preview) and Deny | same | `nym-core/src/prompt/tests.rs::p1_a_hook_approval_asks_with_its_preview_beside_approve`, `::p1_a_hook_without_a_question_or_tool_name_uses_pythons_defaults`, `::p1_the_preview_is_one_clean_line_cut_to_sixty_cells`, `::p1_a_hook_row_answers_approved_or_not_and_nothing_else` |
 | BG13 | Arguments only as the Approve row's 60-cell preview | deviation | D160; `nym-core/src/prompt/tests.rs::the_note_carries_every_argument_up_to_the_servers_cap_and_the_row_their_start`, `nym-cli/src/chat/model/tests/prompts.rs::the_arrival_note_carries_every_argument_and_the_row_only_their_start` |
 | BG14 | The answer runs `/hooks approve\|deny <id>` or `/fallback approve <id> <minutes\|permanent>` / `/fallback deny <id>` through the command path | deviation | D131; `nym-protocol/tests/prompts.rs::a_hook_approval_is_answered_at_its_exact_id_with_a_typed_body`, `::a_model_swap_is_answered_with_its_hold`, `nym-cli/src/chat/model/tests/prompts.rs::p1_an_approval_opens_a_form_whose_enter_sends_the_row_and_one_line_tells_the_end` |
@@ -678,7 +679,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | BG19 | A prompt published before the client listened is never shown (#737 defect 20); a new prompt replaces an open form; Escape cancels the form | deviation | D133; `nym-cli/src/chat/model/tests/prompts.rs::p7_a_prompt_waiting_when_the_thread_opens_is_asked_and_one_elsewhere_is_a_notice`, `::p6_a_second_prompt_waits_for_the_first_form_and_none_is_lost`, `::p4_escape_leaves_the_prompt_pending_and_its_later_end_is_one_line`, `::only_the_signed_in_accounts_prompts_from_the_lists_are_shown` (stale records in the lists: #749) |
 | BG20 | A prompt on another thread shows nothing | deviation | D134; `nym-core/src/prompt/tests.rs::p7_a_prompt_on_another_thread_is_a_notice_naming_it`, `nym-cli/src/chat/model/tests/prompts.rs::prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_told_once` |
 | BG21 | Enter decides at once; typed text filters the rows | deviation | D132; `nym-cli/src/chat/model/tests/prompts.rs::p3_enter_within_750_ms_of_the_form_opening_sends_nothing`, `::typing_into_a_prompts_form_filters_nothing_restarts_its_guard_and_loses_no_draft`, `nym-cli/tests/watch_pty.rs::p1_p3_an_approval_opens_a_form_that_ignores_an_early_enter_and_sends_the_row_chosen` |
-| BG22 | A refusal rewind (`turn_rewound`, interactive only) hands the refused prompt back to the composer, never resent (#105) | gap | unfiled: nothing in `nym-cli` reads `TurnRewound` (grep); Python `repl_runtime.py:130-147`, `:767-769` |
+| BG22 | A refusal rewind (`turn_rewound`, interactive only) hands the refused prompt back to the composer, never resent (#105) | gap | #750 (ruled "build" in milestone 7, not reached): nothing in `nym-cli` reads `TurnRewound` (grep); Python `repl_runtime.py:130-147`, `:767-769` |
 | BG23 | A credential request (`auth_prompt*`) is one notice, once, from the feed and the turn's own stream alike; none for another thread | same | `nym-cli/src/chat/model/tests/watching.rs::n1_a_credential_request_on_the_feed_is_said_once_also_beside_its_turns_copy`, `nym-cli/tests/watch_pty.rs::n1_a_credential_request_is_shown_once_from_the_feed_and_its_turn_and_not_for_another_thread` |
 | BG24 | A notice of a background task is drawn with that task's turn | deviation | D06 (kept for a task being looked for, drawn once); `nym-cli/src/chat/model/tests/watching.rs::n1_a_notice_while_its_task_is_looked_for_is_drawn_once_with_the_turn_drawn_from_the_feed`, `::n1_a_notice_of_a_turn_said_not_drawn_is_drawn_once` |
 | BG25 | `ui_prompt` and `workflow_approval` are one-line notices pointing at the desktop app; not answerable from the terminal | same | differential (both); #601 is open for both clients |
@@ -693,10 +694,10 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | FL04 | `active_profile` counts only when it names a profile | same | `nym-cli/src/config.rs::an_active_profile_that_does_not_exist_is_none` |
 | FL05 | A login saves profile `default` as active; `created_at` kept, `updated_at` UTC ISO seconds | same | `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own`, `nym-cli/src/config.rs::iso_timestamps` |
 | FL06 | Unknown top-level keys survive every write | same | `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own` |
-| FL07 | Unknown keys inside a profile entry are dropped on save (credentials.py:219-231) | gap | unfiled; difference with no deviation file: kept, `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own` |
+| FL07 | Unknown keys inside a profile entry are dropped on save (credentials.py:219-231) | deviation | D176; `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own` |
 | FL08 | Sorted keys, two-space indent, trailing newline | same | `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own`, `nym-cli/src/config.rs::save_creates_a_private_file_and_directory` |
 | FL09 | Atomic write, file 0600 from creation | same | `nym-cli/src/config.rs::save_creates_a_private_file_and_directory`, `nym-cli/src/config.rs::save_replaces_a_wider_file_with_a_private_one`, `nym-cli/src/config.rs::a_write_never_takes_over_a_temporary_file_it_did_not_make` |
-| FL10 | The directory is made 0700 and an existing one is chmodded to 0700 on every write (credentials.py:186-187) | gap | unfiled; difference with no deviation file: only a directory it creates is 0700, `nym-cli/src/config.rs::save_creates_a_private_file_and_directory` |
+| FL10 | The directory is made 0700 and an existing one is chmodded to 0700 on every write (credentials.py:186-187) | gap | #750 (ruled "build" in milestone 7, not reached); only a directory it creates is 0700, `nym-cli/src/config.rs::save_creates_a_private_file_and_directory` |
 | FL11 | A file that cannot be read, or of another version, is overwritten by a write (#737 defect 17) | deviation | D75; `nym-cli/src/config.rs::save_refuses_a_file_it_does_not_understand` |
 | FL12 | A file with no `version` (look savers) is not a login file until a login writes one | deviation | D75; `nym-cli/src/config.rs::a_login_saves_into_a_file_the_python_look_savers_wrote_without_a_version` |
 | FL13 | A symbolic link is written through | deviation | D75; `nym-cli/src/config.rs::a_linked_file_stays_a_link_and_its_target_is_written` |
@@ -705,7 +706,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | FL16 | `status_bar` section read from any JSON object | same | `nym-cli/src/config.rs::status_bar_reads_what_the_python_client_wrote` (writing: D75, D98) |
 | FL17 | `tool_icon` key | same | `nym-cli/src/config.rs::the_look_reads_what_the_python_client_wrote` |
 | FL18 | Input history in `<data_dir>/cli_history` (prompt_toolkit `FileHistory`) | deviation | D21 (`nym_history` beside `cli.json`, JSON lines, 1000 kept, 0600); `nym-cli/src/chat/history_file.rs::it_lives_beside_the_saved_login`, `nym-cli/src/chat/history_file.rs::the_file_is_the_owners_alone`, `nym-cli/tests/chat_pty.rs::sent_messages_and_commands_are_remembered_for_the_next_session` |
-| FL19 | `<data_dir>/logs/cli.log`, created, nearly empty | gap | unfiled; `nym` writes no log file |
+| FL19 | `<data_dir>/logs/cli.log`, created, nearly empty | dropped | D181; `nym` writes no log file |
 | FL20 | A line that may carry a secret is never written to history | same | `nym-cli/tests/commands_pty.rs::secrets_typed_in_a_form_step_or_a_command_line_are_nowhere_on_screen_or_on_disk` (word reading: D82) |
 | FL21 | `<data_dir>/accounts.db` opened in process by the local sign-in | deviation | D20 (never opened; the install's command does it) |
 | FL22 | No command catalog on disk (Rust adds `nym_catalog.json`) | deviation | D81; `nym-cli/src/catalog_cache.rs::it_lives_beside_the_saved_login`, `nym-cli/src/catalog_cache.rs::the_file_is_the_owners_alone` |
@@ -733,8 +734,8 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | LC14 | Interactive statuses: 0 on leaving, 0 on a startup error, 2 on a usage error | deviation | D17 (startup error 1); `nym-cli/tests/session_pty.rs::resuming_a_thread_shows_the_welcome_its_history_and_a_status_bar_until_quit` (0), `nym-cli/src/args.rs::a_thread_or_a_message_given_with_a_subcommand_is_an_error_not_dropped` (2) |
 | LC15 | One-shot statuses 0 on success, 1 on failure | same | `nym-cli/tests/modes.rs::a_refused_message_is_an_error_in_both_formats` |
 | LC16 | One-shot Ctrl+C, other signals, closed pipe: Python's own interrupt or a traceback, turn left running | deviation | D62; `nym-cli/tests/modes.rs::ctrl_c_asks_the_backend_to_stop_and_exits_130_with_a_cancelled_ending`, `nym-cli/tests/modes.rs::a_terminate_signal_exits_143_and_leaves_the_turn_running`, `nym-cli/tests/modes.rs::a_signal_before_the_message_is_sent_just_ends_the_run` |
-| LC17 | An uncaught exception prints a traceback after the cleanup ran, exit 1 | gap | unfiled; difference with no deviation file: a panic restores the terminal and exits 101 (`nym-term/src/io.rs` hook), `nym-cli/tests/demo_pty.rs::a_panic_restores_the_terminal_before_the_report_is_printed` |
-| LC18 | An error in a background task prints a traceback over the transcript, waits for Enter, the session goes on (repl_runtime.py:2705-2721) | gap | unfiled; difference with no deviation file: a panic on any thread ends the client, `nym-cli/tests/demo_pty.rs::a_panic_on_a_worker_thread_ends_the_client_with_the_terminal_restored` |
+| LC17 | An uncaught exception prints a traceback after the cleanup ran, exit 1 | deviation | D177; `nym-cli/tests/demo_pty.rs::a_panic_restores_the_terminal_before_the_report_is_printed` |
+| LC18 | An error in a background task prints a traceback over the transcript, waits for Enter, the session goes on (repl_runtime.py:2705-2721) | deviation | D177; `nym-cli/tests/demo_pty.rs::a_panic_on_a_worker_thread_ends_the_client_with_the_terminal_restored` |
 | LC19 | A failed turn keeps the prompt alive (app.py:1692) | same | `nym-cli/tests/chat_pty.rs::a_turn_the_backend_lost_is_reported_and_the_prompt_works_again` |
 
 ## 18. Terminal handling
@@ -749,15 +750,16 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | TH06 | A resize clears and replays the transcript | deviation | D13 (`nym-cli/tests/chat_pty.rs::a_resize_during_a_stream_prints_nothing_twice`) |
 | TH07 | Clearing and redrawing the screen (`/clear`, Ctrl+L) | deviation | D73 (`nym-term/tests/engine.rs::replay_clears_everything_and_reprints_once`) |
 | TH08 | Synchronized output decided by a DECRQM 2026 probe | dropped | Frames always bracketed, "There is no blocking startup probe", PLAN.md 4.3; `nym-term/tests/engine.rs::a_frame_leaves_autowrap_on_and_balances_the_synchronized_update` |
-| TH09 | The window title is pushed, set to the thread title (cleaned), cleared and popped on exit; skipped on `linux` and `eterm`; on Windows through the console API (`terminal_title.py`) | gap | unfiled (listed only in parity/README.md Open gaps, milestone 3, and nymeria-cli/README.md Known limits); `nym-term/src/modes.rs` pushes and pops the title and sets none |
-| TH10 | Links are never terminal hyperlinks (rich_markdown.py:195) | gap | unfiled; difference with no deviation file: on known terminals the link text is wrapped in OSC 8 (`nym-term/src/encode.rs::hyperlinks_wrap_the_span_and_close_before_the_row_ends`, `nym-render/tests/snapshots.rs::ascii_glyphs_and_terminal_hyperlinks`); planned in PLAN.md 4.3 |
+| TH09 | The window title is pushed, set to the thread title (cleaned), cleared and popped on exit; skipped on `linux` and `eterm`; on Windows through the console API (`terminal_title.py`) | deviation | D184 (Windows: not set); `nym-term/src/caps.rs::the_title_is_set_where_the_terminal_takes_it`, `nym-term/src/modes.rs::a_title_is_one_clean_line_of_at_most_120_characters`, `nym-cli/src/chat/screen.rs::the_window_title_is_the_threads_own_title_else_the_clients_name`, `nym-cli/tests/session_pty.rs::the_window_is_named_after_the_thread_and_the_shells_title_comes_back`, `nym-cli/tests/session_pty.rs::a_terminal_that_prints_title_sequences_is_never_sent_one`, `nym-cli/tests/demo_pty.rs::a_panic_restores_the_terminal_before_the_report_is_printed` |
+| TH10 | Links are never terminal hyperlinks (rich_markdown.py:195) | deviation | D178; `nym-term/src/encode.rs::hyperlinks_wrap_the_span_and_close_before_the_row_ends`, `nym-term/src/caps.rs::known_brands_get_links_clipboard_and_reflow`, `nym-render/tests/snapshots.rs::ascii_glyphs_and_terminal_hyperlinks` |
 | TH11 | `/copy` uses the clipboard of the machine the client runs on | deviation | D27 |
 | TH12 | Bracketed paste is on | same | `nym-term/src/modes.rs::unix_writes_every_mode_and_windows_leaves_out_what_its_input_cannot_answer`, `nym-cli/tests/paste_pty.rs::a_large_bracketed_paste_shows_its_label_and_reaches_the_backend_whole` |
 | TH13 | No enhanced key reporting is asked for | deviation | D15 (kitty flags pushed; decision table in m0-results.md section 6) |
-| TH14 | Output the stream encoding cannot carry is replaced with `?` (capabilities.py:376, app.py:376) | gap | unfiled; difference with no deviation file: UTF-8 is always written (`nym-term/src/io.rs`) |
+| TH14 | Output the stream encoding cannot carry is replaced with `?` (capabilities.py:376, app.py:376) | deviation | D163; read in code: `nym-term/src/io.rs` (no test) |
 | TH15 | The terminal caret is placed in the composer (IME input) | same | `nym-term/tests/engine.rs::first_frame_paints_the_live_region_at_the_cursor_and_places_the_caret` |
 | TH16 | Cursor position reports are requested | dropped | m0-results.md section 3 ("No startup cursor seed") and nymeria-cli/CLAUDE.md rules; `nym-term/tests/engine.rs::the_engine_never_enters_the_alternate_screen_enables_the_mouse_or_asks_a_question` |
-| TH17 | Every way out restores the terminal modes | same | `nym-cli/tests/script_pty.rs::every_way_out_kills_the_running_commands_and_restores_the_terminal` |
+| TH17 | Every way out restores the terminal modes | same | `nym-cli/tests/script_pty.rs::every_way_out_kills_the_running_commands_and_restores_the_terminal` (the window title too: `nym-cli/tests/support/mod.rs` `assert_restored`) |
+| TH18 | `/copy` inside GNU screen runs a clipboard program as anywhere else | deviation | D27 (no program runs there unless `NYM_CLIPBOARD=native`: a screen session keeps the environment it started with and may be attached from another machine; the terminal write is refused too, since screen drops OSC 52); `nym-term/src/caps.rs::the_clipboard_route_is_decided_from_the_environment`, `nym-cli/src/chat/clipboard_io.rs::the_setting_and_gnu_screen_decide_when_a_program_goes_first` |
 
 ## 19. Platforms
 
@@ -783,53 +785,16 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | #590 | SC22 |
 | #736 (milestone 6, milestone 4 follow-ups) | SB33, PL02, PL03, PL12 |
 | #745 | SC24, SC25, SC27, SC29 |
-| unfiled, a behavior not built | LF18, LF19, LF24, LF38, LF39, LF43, MD04, CN19, CN20, SC18, SC23, FL19, SB11, SB23, TQ09, BG22, TH09 |
-| unfiled, a difference with no deviation file | LF06, LF16, LF26, LF37, LF41, LF45, LF47, MD03, MD07, MD28, CN11, CN17, OC03, OC07, KB08, KB15, KB30, KB31, KB33, KB34, KB39, FO25, FO29, FO33, EV02, RN13, RN14, RN28, RN68, RN69, SB07, FL07, FL10, LC17, LC18, TH10, TH14 |
+| #750 (ruled "build" for milestone 7 and not reached) | LF18, LF19, CN17, CN19, OC03, SC18, KB08, KB31, KB34, FO25, SB07, SB11, SB23, BG22, FL10 |
+| #745 | SC23 |
+| #750 | CN20 |
 
 ## Differences with no deviation file
 
-The gap rows of the last line above, plus details on `same` rows. Python first, then Rust.
+Details on `same` rows, where the behavior holds and only wording or the stream differs. Python first, then Rust.
 
-- LF06, LF26: `-c` with `-r`, and `-c`, `-r` or `-m` with `list`: one silently wins; a usage error, exit 2.
-- LF16: `--format md|jsonl` with `-m`: plain output; a usage error.
-- LF37: `NYMERIA_CLI_SYNC_OUTPUT` takes on, off and auto spellings; only `0` counts.
-- LF41: an empty `NO_COLOR` counts, `FORCE_COLOR` beats it, it stops the spinner; empty is unset, it beats `FORCE_COLOR`, the spinner stays.
-- LF45: color depth from `TERM` alone without `COLORTERM`; known terminal programs get 24-bit and any `TERM` at least 16 colors.
-- LF47: Unicode from the stdout encoding first; from the locale variables only (`LANG=C` gives ASCII).
-- MD03, MD04: `TERM` empty or `dumb`, or `CI` set, picks the plain REPL; the full engine runs.
-- MD07: `list` into a closed pipe ends in a traceback; quiet exit 141 (D62 says it for `-m` only).
-- MD17 (row `same`): a one-shot resolution error goes to stdout in red when stdout is a terminal; always to stderr.
-- MD28: an unreadable history is a warning and the session goes on; the launch ends, exit 1.
-- CN09, CN15, CN26 (rows `same`): the sign-in advice points at `/login`; `nym-cli/src/connect.rs` `SIGN_IN_ADVICE` and the saved-token advice still say to sign in with the Python client, and the local sign-in note drops "Not the one you meant? /login connects to a different backend."
-- CN11: the silent reconnect polls every 3 s; every 2 s (recorded only in `m1-results.md` section 3).
-- CN17: a 403 at `/me` is not a bad token; 401 and 403 both read as a refused token.
-- OC03: `/help` with no connection lists every command; it shows the keys only.
-- OC07: words after `/exit` or `/cls` are ignored; a usage error, the text stays.
-- KB08: with neither `VISUAL` nor `EDITOR`, `/usr/bin/editor`, `nano`, `pico`, `vi`, `emacs` (nothing on Windows); `vi` (Notepad on Windows).
-- KB15: Escape never stops a turn while the draft starts with `/`; the first Escape closes the panel (D80) and the second stops the turn.
-- KB30: Ctrl+Z inserts a literal 0x1A and nothing redoes; Ctrl+Z undoes, Alt+Z and Ctrl+Shift+Z redo.
-- KB31: Page Up and Page Down walk history; unbound.
-- KB33: Shift+arrow selection; none.
-- KB34: Ctrl+T, Alt+U/L/C, Alt+\, Alt+< and Alt+>, Alt+. and Alt+_, Ctrl+Q and other prompt_toolkit emacs commands; no keys.
-- KB39: in a form, Ctrl+X Ctrl+E edits the step's value (a secret too) and Tab completes an `@path` in a one-step form; both ignored.
-- FO25: the put-aside chat draft comes back with its caret where it was; at the end.
-- FO29: the secret mask counts code points; grapheme clusters.
-- FO33: a non-secret form step shows the history ghost; no step does (D36 speaks of secret steps only).
-- EV02: a `data:` line without the space is dropped; read (the server never sends one).
-- `nym-cli/src/chat/model.rs:1199-1203`: a request that ends still queued behind another turn says "The message is queued behind a turn already running on this thread. Its reply will be in the thread's history."; D107 and D136 describe the case, not this line.
-- RN13: autolinks and emails show `url (url)` and `a@b (mailto:a@b)`; once, without the suffix.
-- RN14: an image shows `🌆 alt`; `alt (url)`.
-- RN28: a block quote or loose list commits as one block; per leaf block (recorded only as a finding in `m0-results.md` section 3).
-- RN68, RN69: ASCII mode is a separate line renderer that replaces bullets, dashes, curly quotes and non-breaking spaces in the text; one renderer with ASCII chrome, the text keeps its characters.
-- SB07: the activity names a lock holder or a compaction's message and times each phase from its own start; neither, timed from the turn's start.
-- SB38 (row `same`): waiting for the saved backend is a warning that it will reconnect; an info notice "Waiting for the backend".
-- FL07: unknown keys inside a profile entry are dropped on save; kept.
-- FL10: an existing `~/.nymeria` is made 0700 on every write; only a directory `nym` creates.
-- LC17: an uncaught exception prints a traceback after the cleanup, exit 1; a panic restores the terminal, exit 101.
-- LC18: an error in a background task prints a traceback and the session goes on; a panic on any thread ends the client.
-- TH09 (row `gap`): beyond setting no title, `nym` writes the title push and pop on every terminal, `TERM=linux` and `eterm` included.
-- TH10: links are never terminal hyperlinks; OSC 8 on known terminals (planned in PLAN.md 4.3, no deviation file).
-- TH14: output the encoding cannot carry becomes `?`; UTF-8 always.
+- CN09, CN15, CN26 (rows `same`): the sign-in advice points at `/login`; `nym-cli/src/connect.rs` `SIGN_IN_ADVICE` and the saved-token advice still say to sign in with the Python client, and the local sign-in note drops "Not the one you meant? /login connects to a different backend." (ruled "build" for milestone 7, not reached)
+- SB38 (row `same`): waiting for the saved backend is a warning that it will reconnect; an info notice "Waiting for the backend" (ruled "build" for milestone 7, not reached).
 
 ## Expected behaviors with no test
 
@@ -869,25 +834,13 @@ PLAN.md section 6, behaviors 1 to 43, checked for a test in this tree. Every beh
 
 ## Register notes
 
-Places where the register or a results document disagrees with the code, found while filling the matrix.
+Places where the register or a results document disagrees with the code, found while filling the matrix. Milestone 7 fixed the files the first pass named (D01, D02, D03, D06, D17, D23, D28, D34, D36, D41, D42, D51, D62, D65, D71, D76, D80, D92, D120, D121, D128, D150); what is left:
 
-- Status `planned` though built: D02 (only the `--command --json` runner is missing), D03 (six wrappers became server commands in `6b5fc20b`, so its "11 endpoint wrappers" are five, and "`nym list` is the one command the session forwards" is stale), D34, D41, D42, D51 (session usage now reaches users through the `script:` snapshot), D120, D121.
-- D01: its Python section predates `6b5fc20b`, which re-quotes each word; what still differs is the alias spelling, the spacing between words and the apostrophe refusal.
-- D06 names the counting of unknown feed events (FD11) in its State line only.
 - D15 is the only file that mentions the kitty key flags; the decision is in `m0-results.md` section 6.
-- D17: "usage errors exit 2" is not a deviation (Python's argparse exits 2 too).
-- D23: its Python section leaves out the 5 s warning on every failed feed reconnect (FD19).
-- D28: State "Half user-facing" is stale; both halves are.
-- D36 does not say that no form step gets a suggestion (FO33).
-- D65 does not record the refusals of LF06, LF16 and LF26, nor name `--renderer`, `--keep-db-backend`, `--rich-scroll-region` (dropped in PLAN.md 4.14), `--log-level`, `--export` and `-o`.
 - D71 speaks of messages only; commands typed before the connection follow the same rule (`nym-cli/src/chat/model/tests/commands.rs::a_command_typed_before_the_connection_runs_once_connected_or_comes_back`).
-- D76 does not say the resume hint's words change (`Resume with: nym -r <id>`).
-- D80: its Python section, and the module comment of `nym-core/tests/command_panel.rs`, list `/history` among Python's wrapper rows (a server alias since `6b5fc20b`); it does not say a second Escape stops the turn (KB15).
-- D92 says ASCII terminals get ASCII marks throughout, but the session hands the renderer `nym-core`'s footer words, so a form footer keeps `↑↓`, `←→`, `·` and `…` there (a Rust defect against its own record).
-- D128: its first bullet says Python-only breaks join their lines; `nym-core/src/script.rs` splits on them (`s2_the_segment_is_the_first_line_that_is_not_blank`).
-- D150: its Python section says `Stop requested.` has no time limit; Python's notice takes the 6 s default (`rendering/status_bar.py` `DEFAULT_NOTICE_TTL_SECONDS`, `_notice_is_active`).
-- MD02 and the lost plain REPL are recorded only as PLAN.md's drop of `--renderer`; a deviation file would make it explicit and could cover MD03 and MD04.
+- D92 now says what the session does: on an ASCII terminal a form's footer keeps `↑↓`, `←→` and `·`, because the session hands the panel `nym-core`'s Unicode words (`chat/model/panels.rs` `form_view`). That is a Rust defect against the panel's own ASCII defaults, not a choice; the fix is small (pass only the server's `footer_hint`, and give this client's own forms ASCII hints in `chat/model/leave.rs` and `rewind.rs`).
+- MD02 and the lost plain REPL are recorded only as PLAN.md's drop of `--renderer`; D182 (MD03) and D164 (MD04) now say what a terminal without escape sequences, and `CI`, get.
 - `m5-results.md` section 6 says Python guards Enter on a prompt form at opening; it has no guard (D132 is right).
 - `nym-cli/src/chat/feed.rs`: its module comment says turns started elsewhere are ignored; milestone 5 draws them.
 - Backlog #737: defect 3 (`/import` makes an empty thread) is shared, not avoided; defect 5 is partly fixed by `6b5fc20b`. #736's milestone 3b follow-ups (`/reconnect` on a flag or environment connection, `/export` format from the file name) are done (D101, D126).
-- The parity README's Open gaps rows for the reachable-backend hint and the window title have no backlog number; LF18 and LF19 are tracked nowhere.
+- LF18 and LF19 (`--export`, `-o`) are tracked nowhere but this file; D65 says nothing of them.

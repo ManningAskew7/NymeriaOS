@@ -6,13 +6,13 @@
 
 ## Python client
 
-`repl_runtime.py` (the stop's answer) sets `Stop requested.` as a status notice with no time limit: it stays in the bar after the stopped turn has ended, until another notice replaces it.
+`repl_runtime.py` sets `Stop requested.` as a status notice when the stop's answer arrives (`_stop_current_turn`, after `finish_stop`), with no lifetime of its own, so it takes the bar's default: six seconds (`rendering/status_bar.py` `DEFAULT_NOTICE_TTL_SECONDS`, `_notice_is_active`), unless a newer notice replaces it. It shows its six seconds whether or not the stopped turn has ended meanwhile, and also when the answer arrives after the turn's end is already in the transcript.
 
 ## Rust client
 
-- Like the client's other notices it leaves after six seconds (`NOTICE_TTL`), and it leaves at once when the stopped turn, own or started elsewhere, has settled and nothing runs or waits to be sent.
-- A stop asked at rest (no turn on screen, the backend asked about the open thread) keeps its notice for its six seconds: no turn's end is coming to take it.
-- A notice that also counts the queued messages handed back (`Stop requested; 2 queued messages returned to the composer.`) stays its six seconds: what came back is still news.
+- The same six seconds (`NOTICE_TTL`), but the notice leaves at once when the stopped turn, own or started elsewhere, has settled and nothing runs or waits to be sent. An answer that arrives after the turn has settled shows no notice.
+- A stop asked at rest (no turn on screen, the backend asked about the open thread) keeps its notice for its six seconds, as in Python: no turn's end is coming to take it.
+- A notice that also counts the queued messages handed back (`Stop requested; 2 queued messages returned to the composer.`) stays its six seconds, as in Python: what came back is still news.
 
 ## Why
 

@@ -92,6 +92,17 @@ enum Handoff {
 
 /// Runs the session until the user leaves.
 pub fn run(args: &Args, settings: Settings) -> ExitCode {
+    // Before anything is drawn: a terminal that takes no escape sequences
+    // would show every frame as text (D182).
+    if let Some(reason) =
+        nym_term::caps::unusable(Platform::CURRENT, |name| std::env::var(name).ok())
+    {
+        stdio::err_line(&format!(
+            "Error: {reason}, so the interactive session cannot be drawn here; nym -m TEXT sends \
+             one message and nym list lists the threads."
+        ));
+        return ExitCode::from(app::USAGE);
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -210,8 +221,13 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     // must find them installed, or the default action kills the process
     // with the terminal still raw.
     let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
+    let look = Look::detect(args);
+    let modes = Modes {
+        title: look.info.title,
+        ..Modes::for_platform(Platform::CURRENT)
+    };
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
-    let terminal = Terminal::enter(Modes::for_platform(Platform::CURRENT), move |ok| {
+    let terminal = Terminal::enter(modes, move |ok| {
         let _ = written_sender.send(ok);
     })
     .map_err(|error| {
@@ -221,7 +237,6 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     // before that hook ends the process.
     handoff::remove_on_panic();
     let size = nym_term::io::size();
-    let look = Look::detect(args);
 
     // Local files, read before the first frame: both are small.
     let history_file = HistoryFile::beside(settings.cli_config.as_deref());
@@ -240,7 +255,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         sanitize(&settings.connection.api_url.value).into_owned(),
         history,
         appearance,
-        !args.no_animation,
+        look.animation,
         threads::new_id,
     );
     chat.config_path = settings
@@ -325,11 +340,18 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let mut loading = true;
     // The layout's `script:` segments, run off the loop.
     let mut scripts = Scripts::start(Timing::default());
+    // The window title shown: the open thread's (TH09).
+    let mut shown_title = String::new();
 
     let outcome = 'session: loop {
         // What the last pass changed: the commands, and what they read.
         scripts.follow(&chat.layout, &mut screen.scripts);
         scripts.snapshot(|| screen.script_snapshot(&chat));
+        let title = screen::window_title(&chat);
+        if title != shown_title {
+            terminal.set_title(&title);
+            shown_title = title;
+        }
         if let Some(next) = handoff.take_if(|_| pump.idle()) {
             // The file is kept here, not in the blocking task: it is removed
             // on every way out of this loop, also when a signal ends the

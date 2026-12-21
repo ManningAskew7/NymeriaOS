@@ -22,7 +22,7 @@ is judged.
 | Id | Area | Rust client |
 | --- | --- | --- |
 | [D01](deviations/D01-commands-forwarded-as-typed.md) | Commands | Forwarded as typed |
-| [D02](deviations/D02-no-json-token-stripping.md) | Commands | No token scanning; `--command --json` runner |
+| [D02](deviations/D02-no-json-token-stripping.md) | Commands | No token scanning; `--json` reaches the server (the `--command --json` runner is not built) |
 | [D03](deviations/D03-endpoint-wrappers-are-server-commands.md) | Commands | Server commands |
 | [D04](deviations/D04-help-shows-server-cards.md) | Commands | Server cards plus local entries |
 | [D05](deviations/D05-catalog-over-http.md) | Catalog | HTTP, role-aware; a failed fetch is tried again, an oversized catalog refused |
@@ -37,7 +37,7 @@ is judged.
 | [D14](deviations/D14-compaction-keeps-transcript.md) | State | Notice only |
 | [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms on every terminal (not configurable yet) |
 | [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once: leave it running, stop and leave, or stay; an "always" answer is kept in `cli.json`; a signal never asks |
-| [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero |
+| [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero; a history that cannot be read ends the launch |
 | [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send; a refused claim sends nothing |
 | [D19](deviations/D19-api-only.md) | Transport | API only |
 | [D20](deviations/D20-local-sign-in-helper.md) | Auth | Runs `nymeria cli-token`; never opens the account store |
@@ -56,7 +56,7 @@ is judged.
 | [D33](deviations/D33-ctrl-d-exits-only-when-empty.md) | Input | Exit when empty, else delete forward |
 | [D34](deviations/D34-alt-enter-newline-in-forms.md) | Input | Works in forms too |
 | [D35](deviations/D35-up-down-move-by-screen-rows.md) | Input | Screen rows; history from the first or last row |
-| [D36](deviations/D36-history-suggestion-rules.md) | Input | Whole-draft prefix, single line; End accepts |
+| [D36](deviations/D36-history-suggestion-rules.md) | Input | Whole-draft prefix, single line; End accepts; never in a form |
 | [D37](deviations/D37-history-edits-forgotten-after-walk.md) | Input | Kept during the walk only |
 | [D38](deviations/D38-backspace-deletes-a-whole-cluster.md) | Input | One grapheme cluster |
 | [D39](deviations/D39-ctrl-c-clear-is-undoable.md) | Input | Undo restores the text |
@@ -82,16 +82,16 @@ is judged.
 | [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row |
 | [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
 | [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
-| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn, or takes back a message only queued; shell exit statuses; a lost stream is rejoined, or said when it cannot be |
+| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn, or takes back a message only queued; shell exit statuses; a lost stream is rejoined, or said when it cannot be; `list` ends quietly on a closed pipe too |
 | [D63](deviations/D63-list-prints-the-servers-listing.md) | Commands | `nym list` prints the server's `/thread list` text line for line; a failed listing exits 1 |
 | [D64](deviations/D64-transport-refuses-unsafe-addresses.md) | Transport | No user information in the address; loopback never proxied; certificate failures named |
-| [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand |
+| [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand; contradicting flags are usage errors |
 | [D66](deviations/D66-a-mid-reply-notice-stays-where-it-came.md) | Rendering | A notice that arrives mid-reply stays where it came: the reply's later output goes on below it, in a second part of the same reply |
 | [D67](deviations/D67-lost-before-the-turn-started-is-not-adopted.md) | Transport | A stream lost before `turn_started` is not rejoined; the error says the reply will be in the thread's history |
 | [D68](deviations/D68-a-rejoined-turns-end-is-final.md) | Transport | A rejoin that delivered the turn's end is finished; no wait after the last attempt; replayed duplicates dropped |
 | [D69](deviations/D69-a-rejoin-is-said.md) | Transport | The bar says when a lost stream is being rejoined and when it is back |
 | [D70](deviations/D70-another-turn-on-the-thread-ends-a-rejoin.md) | Transport | A rejoin ends at once when another turn has the thread |
-| [D71](deviations/D71-messages-typed-before-the-connection-wait.md) | Lifecycle | Composer before the connection; early messages wait and are sent; nothing is accepted when the launch cannot connect |
+| [D71](deviations/D71-messages-typed-before-the-connection-wait.md) | Lifecycle | Composer before the connection; early messages wait and are sent; nothing is accepted when the launch cannot connect; `NYMERIA_HEADER_TIMEOUT` not read |
 | [D72](deviations/D72-a-failed-turn-hands-waiting-messages-back.md) | Queue | After an error or a stop, waiting messages go back to the composer; none is sent |
 | [D73](deviations/D73-clear-and-redraw-reprint-the-transcript.md) | Rendering | `clear`, `/redraw` and Ctrl+L reprint from data and clear scrollback; newest 3,000 rows |
 | [D74](deviations/D74-a-stop-that-came-too-early-is-sent-again.md) | Lifecycle | A stop answered "nothing running" (or not answered) before the turn began is sent again, once, when it begins |
@@ -100,7 +100,7 @@ is judged.
 | [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
 | [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, feed errors noted once |
 | [D79](deviations/D79-a-chat-stream-answer-is-sent-again-as-chat.md) | Commands | A line the server says runs in a turn is sent again as chat, once; every spelling of `/stop` stops locally |
-| [D80](deviations/D80-the-slash-panel-closes-and-sends-what-was-typed.md) | Input | Escape closes the panel; Enter sends the user's own spelling |
+| [D80](deviations/D80-the-slash-panel-closes-and-sends-what-was-typed.md) | Input | Escape closes the panel (a second stops the turn); Enter sends the user's own spelling |
 | [D81](deviations/D81-the-command-catalog-is-kept-on-disk.md) | Catalog | Kept on disk per address and acting user; the panel works before the backend answers |
 | [D82](deviations/D82-the-history-rule-reads-words-not-shell-tokens.md) | Commands | The secret rule splits at white space; with no catalog, any unknown command with arguments is kept out |
 | [D85](deviations/D85-a-form-sends-its-line-unfolded.md) | Forms | The substituted line keeps its runs of spaces |
@@ -146,18 +146,34 @@ is judged.
 | [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, the feed's first connection and its return, and turn signals, never on a timer |
 | [D139](deviations/D139-pastes-told-apart-by-their-speed.md) | Input | Where no paste event arrives (Windows console, Linux console, `NYM_PASTE_BURST=on`), keys faster than typing are one paste whose line breaks send nothing and answer no form; held keys land where they were typed |
 | [D140](deviations/D140-windows-console-items-written-blind.md) | Platform | Windows: 24-bit color, Ctrl+C, Ctrl+Break and closing the console restore and exit as signals, no bracketed paste or kitty push, paste bursts (a CRLF typed as two keys is one line break), `clip.exe`; written blind, never run |
-| [D150](deviations/D150-stop-requested-leaves-when-the-turn-settles.md) | Lifecycle | "Stop requested." leaves the bar once the stopped turn settles; a stop asked at rest keeps it |
+| [D150](deviations/D150-stop-requested-leaves-when-the-turn-settles.md) | Lifecycle | "Stop requested." also leaves the bar once the stopped turn settles; an answer after the turn settled shows none |
 | [D151](deviations/D151-a-split-script-segment-is-shown-quoted.md) | Status bar | A `script:` or `text:` segment split at its spaces is refused with the segment shown quoted |
 | [D160](deviations/D160-an-approvals-arguments-are-shown-whole.md) | Prompts | An approval's arguments are printed whole (up to the server's 2,000 characters), wrapped, above its form |
+| [D161](deviations/D161-no-color-follows-its-convention-and-wins.md) | Launch | An empty `NO_COLOR` is unset, a set one beats `FORCE_COLOR` and leaves the spinner alone; `FORCE_COLOR` reads as its convention (`0`/`false` off, `1`/`true` 16, `2` 256, else 24-bit) |
+| [D162](deviations/D162-color-depth-from-the-terminal-program.md) | Launch | Without `COLORTERM`, known terminal programs get 24-bit color and any other `TERM` 16 |
+| [D163](deviations/D163-unicode-from-the-locale-and-output-always-utf8.md) | Terminal | Unicode from the locale variables; output always UTF-8, nothing becomes `?` |
+| [D164](deviations/D164-ci-changes-nothing.md) | Modes | `CI` is not read |
+| [D165](deviations/D165-one-shot-errors-go-to-standard-error.md) | One-shot | Every error is one plain `Error:` line on standard error |
+| [D166](deviations/D166-a-backend-not-there-yet-is-tried-every-two-seconds.md) | Connection | A backend not there yet is tried again every 2 s |
+| [D167](deviations/D167-words-after-a-command-that-takes-none-are-an-error.md) | Commands | Words after `/exit`, `/cls` or `/redraw` are a usage error; the text stays |
+| [D168](deviations/D168-ctrl-z-undoes.md) | Input | Ctrl+Z undoes; Alt+Z and Ctrl+Shift+Z redo |
+| [D169](deviations/D169-selection-is-the-terminals-own.md) | Input | No selection in the composer; the terminal's own selection |
+| [D170](deviations/D170-a-form-step-has-no-editor-or-path-completion.md) | Forms | The editor key and `@path` completion do nothing in a form |
+| [D171](deviations/D171-the-secret-mask-counts-grapheme-clusters.md) | Forms | The secret mask counts grapheme clusters |
+| [D172](deviations/D172-a-data-line-without-the-space-is-read.md) | Transport | A `data:` line without the space is read |
+| [D173](deviations/D173-autolinks-show-once-and-images-as-links.md) | Rendering | An autolink shows its address once; an image reads `alt (address)` |
+| [D174](deviations/D174-quotes-and-lists-commit-per-leaf-block.md) | Streaming | Quotes and lists commit leaf by leaf |
+| [D175](deviations/D175-ascii-mode-changes-the-chrome-not-the-text.md) | Rendering | One renderer; ASCII mode swaps only the chrome |
+| [D176](deviations/D176-unknown-keys-in-a-profile-are-kept.md) | Files | Keys and entries a save does not own in `profiles` are kept |
+| [D177](deviations/D177-a-panic-on-any-thread-restores-and-ends-the-client.md) | Lifecycle | A panic on any thread restores the terminal and exits 101 |
+| [D178](deviations/D178-links-are-terminal-hyperlinks-where-known-to-work.md) | Rendering | OSC 8 hyperlinks on terminals known to take them |
+| [D179](deviations/D179-the-queued-count-is-in-the-panel-and-the-bar-segment.md) | Queue | Held messages are counted by the queued panel and segment; no `Queued message` notice |
+| [D180](deviations/D180-a-request-left-queued-says-where-its-reply-goes.md) | Queue | A request whose stream ends while still queued says its reply will be in the thread's history |
+| [D181](deviations/D181-no-log-file-and-no-log-level.md) | Files | No log file and no `--log-level` (dropped) |
+| [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming `-m` and `list` |
+| [D183](deviations/D183-sync-output-switches-the-frame-brackets.md) | Terminal | `NYMERIA_CLI_SYNC_OUTPUT` takes Python's spellings and switches the frame brackets; no probe |
+| [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is left alone on Windows; a title's escape sequences are removed whole |
 
-## Open gaps (until `MATRIX.md` exists)
+## Open gaps
 
-Behaviors of the Python client the Rust client does not have yet, by the
-milestone that brings them. These are not deviations: each is to be built.
-
-| Gap | Milestone |
-| --- | --- |
-| After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
-| The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
-| A `script:` segment in the end-of-turn summary line shows nothing (its command runs; D128) | 5 |
-| Windows: the release builds, and a first run of the console code written blind (D140) | 6 |
+The `gap` rows of [`MATRIX.md`](MATRIX.md) (its gap index says where each is filed).

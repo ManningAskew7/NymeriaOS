@@ -48,6 +48,9 @@ struct Shared {
     cursor_row: usize,
     /// The private output handle, opened on first use.
     out: Option<File>,
+    /// The bytes that set the window title the session shows, written
+    /// again when the terminal is taken back after a handoff.
+    title: Option<String>,
     /// The console output mode to put back (Windows only).
     #[cfg(windows)]
     saved_console_mode: Option<u32>,
@@ -57,6 +60,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     active: None,
     cursor_row: 0,
     out: None,
+    title: None,
     #[cfg(windows)]
     saved_console_mode: None,
 });
@@ -238,6 +242,8 @@ enum Message {
     Frame(Frame),
     /// Write without a report (the erase before a handoff or at exit).
     Quiet(Frame),
+    /// Set the window title: the bytes, kept for after a handoff.
+    Title(String),
     /// Everything queued before this has been dealt with.
     Sync(mpsc::Sender<()>),
 }
@@ -283,6 +289,15 @@ impl Terminal {
     /// stalled terminal delays frames instead of queueing stale ones.
     pub fn write(&self, frame: Frame) {
         self.send(Message::Frame(frame));
+    }
+
+    /// Shows `title` as the window title, cleaned ([`modes::set_title`]),
+    /// in order with the frames. Nothing is written where the title is not
+    /// one of the modes; every way out puts the old title back.
+    pub fn set_title(&self, title: &str) {
+        if self.modes.title {
+            self.send(Message::Title(modes::set_title(title)));
+        }
     }
 
     /// Hands the terminal back completely, for an external program (the
@@ -343,7 +358,13 @@ impl Terminal {
         state.active = Some(self.modes);
         state.cursor_row = 0;
         RESTORING.store(false, Ordering::SeqCst);
-        let enter = modes::enter(self.modes);
+        let mut enter = modes::enter(self.modes);
+        // Back from a handoff: the title the session showed, again.
+        if self.modes.title
+            && let Some(title) = &state.title
+        {
+            enter.push_str(title);
+        }
         match state.out.as_mut() {
             Some(file) => file.write_all(enter.as_bytes()),
             None => Ok(()),
@@ -390,6 +411,19 @@ fn write_loop(receiver: &mpsc::Receiver<Message>, on_written: &dyn Fn(bool)) {
             Message::Quiet(frame) => (frame, false),
             Message::Sync(done) => {
                 let _ = done.send(());
+                continue;
+            }
+            Message::Title(title) => {
+                let mut state = shared();
+                // As for a frame: after a restore the terminal is not ours.
+                // A failed write is left to the next frame to report.
+                if state.active.is_some()
+                    && !RESTORING.load(Ordering::SeqCst)
+                    && let Some(file) = state.out.as_mut()
+                {
+                    let _ = file.write_all(title.as_bytes());
+                }
+                state.title = Some(title);
                 continue;
             }
         };

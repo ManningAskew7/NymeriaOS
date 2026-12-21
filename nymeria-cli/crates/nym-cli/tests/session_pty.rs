@@ -546,6 +546,128 @@ fn redirected(test: &str, redirection: &str) -> (PtySession, MockBackend) {
 }
 
 #[test]
+fn the_window_is_named_after_the_thread_and_the_shells_title_comes_back() {
+    // TH09. The overview's title tries to end the title sequence and run
+    // one of its own.
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    backend.respond(
+        "GET",
+        "/threads/thread-1/overview",
+        Reply::json(
+            200,
+            r#"{"thread": {"title": "Fixture\u0007\u001b]0;owned\u0007 notes"}}"#,
+        ),
+    );
+    let mut session = start_connected("title", &backend, "-r thread-1", 100, 24);
+    session.wait_for("the thread's title on the window", WAIT, |emu| {
+        emu.title().as_deref() == Some("Fixture notes")
+    });
+    session.send(b"\x04");
+    session.wait_for_text("exit=0", WAIT);
+    assert_restored(&session);
+    let titles = session.emu().titles();
+    assert!(
+        !titles.iter().flatten().any(|title| title.contains("owned")),
+        "{titles:?}"
+    );
+
+    // A new thread has no title of its own yet: the client's name.
+    let session = start_connected("title-new", &backend, "", 100, 24);
+    session.wait_for_text(READY, WAIT);
+    session.wait_for("the client's name on the window", WAIT, |emu| {
+        emu.title().as_deref() == Some("Nymeria")
+    });
+    session.signal_children("TERM");
+    session.wait_for_text("exit=143", WAIT);
+    assert_restored(&session);
+}
+
+#[test]
+fn a_terminal_that_prints_title_sequences_is_never_sent_one() {
+    // TH09: the Linux console and Emacs's term show them as text.
+    for (test, term) in [("title-linux", "linux"), ("title-eterm", "eterm-color")] {
+        let backend = MockBackend::start();
+        let _feed = serve(&backend);
+        let url = backend.base_url();
+        let mut session = start(
+            test,
+            "-r thread-1",
+            &[
+                ("TERM", term),
+                ("NYMERIA_API_URL", &url),
+                ("NYMERIA_CLI_API_KEY", TOKEN),
+            ],
+            100,
+            24,
+        );
+        session.wait_for_text(READY, WAIT);
+        session.send(b"\x04");
+        session.wait_for_text("exit=0", WAIT);
+        assert_restored(&session);
+        let emu = session.emu();
+        assert_eq!(
+            emu.titles(),
+            vec![Some(support::SHELL_TITLE.to_owned())],
+            "{test}: only the shell's own"
+        );
+        let raw = String::from_utf8_lossy(emu.raw());
+        assert!(
+            !raw.contains("\x1b[22;0t") && !raw.contains("\x1b[23;0t"),
+            "{test}: no title stack either"
+        );
+    }
+}
+
+#[test]
+fn a_dumb_or_unset_terminal_is_refused_before_anything_is_drawn() {
+    for (test, term, why) in [
+        ("term-dumb", "dumb", "TERM is dumb"),
+        ("term-unset", "", "TERM is not set"),
+    ] {
+        let backend = MockBackend::start();
+        let _feed = serve(&backend);
+        let _ = fresh_home(test);
+        let url = backend.base_url();
+        let session = start(
+            test,
+            "-r thread-1",
+            &[
+                ("TERM", term),
+                ("NYMERIA_API_URL", &url),
+                ("NYMERIA_CLI_API_KEY", TOKEN),
+            ],
+            100,
+            24,
+        );
+        // A usage error: the launch asked for what this terminal cannot do.
+        session.wait_for_text("exit=2", WAIT);
+        let emu = session.emu();
+        let said = emu.copy_text();
+        assert!(
+            said.contains(&format!(
+                "Error: {why}, so the interactive session cannot be drawn"
+            )) && said.contains("nym -m TEXT sends one message")
+                && said.contains("nym list lists the threads"),
+            "{test}: {said}"
+        );
+        let raw = emu.raw();
+        let find = |needle: &[u8]| {
+            raw.windows(needle.len())
+                .position(|window| window == needle)
+                .expect("in the output")
+        };
+        let client = &raw[find(b"before the client") + 17..find(b"exit=2")];
+        assert!(
+            !client.contains(&0x1b),
+            "{test}: nothing drawn, no mode switched: {:?}",
+            String::from_utf8_lossy(client)
+        );
+        assert!(backend.requests().is_empty(), "{test}: nothing asked");
+    }
+}
+
+#[test]
 fn with_its_output_sent_to_a_file_it_says_so_and_draws_nothing_there() {
     let test = "to-a-file";
     let (session, backend) = redirected(test, "> \"$HOME/out.txt\"");

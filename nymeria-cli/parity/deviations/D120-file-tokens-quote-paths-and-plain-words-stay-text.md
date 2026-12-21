@@ -1,8 +1,8 @@
 # D120: `@file` tokens: a quoted path is one token, never dropped, and a word that names nothing stays text
 
 - **Area:** Input
-- **Status:** planned
-- **State:** Milestone 4, lane A2; quoted tokens never dropped since the milestone 4 review fixes. The rules are built and tested in `nym-core` `attach.rs` (`parse`; unit tests `a_quoted_path_is_a_file_whatever_follows_its_closing_quote`, `an_unclosed_quote_is_refused_whatever_else_the_message_holds`), against the shared vectors in `conformance/cli/attachments/parse.json` (the overrides naming this file: `quoted-path`, `unclosed-quote`, `quoted-path-then-punctuation`, `quoted-leading-token`, the plain words), held by `nym-core/tests/attach_fixtures.rs` and `Nymeria/tests/test_cli_attachment_fixtures.py`. The session reads them on Enter since milestone 4 lane C (`nym-cli` `attach_io.rs`, `chat/model/attach.rs`; D123, D127).
+- **Status:** implemented
+- **State:** Milestone 4, lane A2; quoted tokens never dropped since the milestone 4 review fixes. The rules are built and tested in `nym-core` `attach.rs` (`parse`; unit tests `a_quoted_path_is_a_file_whatever_follows_its_closing_quote`, `an_unclosed_quote_is_refused_whatever_else_the_message_holds`, `a_missing_word_is_a_file_only_when_it_is_plainly_a_path`, `a_word_that_names_something_on_disk_is_a_file`), against the shared vectors in `conformance/cli/attachments/parse.json` (the overrides naming this file: `quoted-path`, `unclosed-quote`, `quoted-path-then-punctuation`, `quoted-leading-token`, the plain words), held by `nym-core/tests/attach_fixtures.rs` and `Nymeria/tests/test_cli_attachment_fixtures.py`. The session reads them on Enter since milestone 4 lane C (`nym-cli` `attach_io.rs`, `chat/model/attach.rs`; D123, D127).
 
 ## Python client
 

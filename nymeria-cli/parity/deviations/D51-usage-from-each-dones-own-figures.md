@@ -1,8 +1,8 @@
 # D51: session usage counts each done's own figures
 
 - **Area:** State
-- **Status:** planned
-- **State:** Built and tested in `nym-core` `state/mod.rs` (`accumulate_usage`; tests `nym-core/tests/reducer.rs` `a_done_without_figures_adds_no_usage`, `usage_accumulates_from_done_only`). Nothing shows session usage yet: it reaches the user through the `script:` status segments of milestone 5.
+- **Status:** implemented
+- **State:** Milestone 1 (the reducer), milestone 5 (where the user sees it). `nym-core` `state/mod.rs` (`accumulate_usage`); session usage reaches the user as the `session_usage` of a `script:` segment's snapshot (`nym-core` `script.rs` `Snapshot`, filled from the session in `nym-cli` `chat/screen.rs`). Tests: `nym-core/tests/reducer.rs` (`a_done_without_figures_adds_no_usage`, `usage_accumulates_from_done_only`), `nym-core/src/script.rs` (`s6_the_snapshot_carries_the_python_clients_keys_in_its_order`).
 
 ## Python client
 

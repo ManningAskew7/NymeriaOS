@@ -423,22 +423,51 @@ fn spinner_frame(now: Duration) -> usize {
     usize::try_from(now.as_millis() / SPINNER_TICK.as_millis()).unwrap_or(0)
 }
 
-/// What the bars show: what the server said about the thread when it was
-/// opened, overruled by what this session has seen since.
-fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
-    let mut input = match (&chat.thread, &chat.overview) {
+/// What the window title says while no thread has a title of its own (the
+/// Python client's `APP_TITLE`).
+const APP_TITLE: &str = "Nymeria";
+
+/// The window title: the open thread's own title, else the client's name.
+/// A thread known only by its id, or by the placeholder, has none of its
+/// own (the Python client's `_open_thread_title`). Cleaned where it is
+/// written (`nym_term::modes::set_title`).
+pub fn window_title(chat: &Chat) -> String {
+    let from_overview = overview_input(chat).thread;
+    let id = chat.thread.as_ref().map_or("", |thread| thread.id.as_str());
+    let short: String = id.chars().take(8).collect();
+    thread_label(chat, from_overview)
+        .map(|label| label.trim().to_owned())
+        .filter(|label| {
+            !label.is_empty() && label != crate::threads::UNTITLED && label != id && *label != short
+        })
+        .unwrap_or_else(|| APP_TITLE.to_owned())
+}
+
+/// What the server said about the open thread when it was opened.
+fn overview_input(chat: &Chat) -> StatusInput {
+    match (&chat.thread, &chat.overview) {
         (Some(thread), Some(Ok(overview))) => {
             StatusInput::from_overview(&sections(overview), &thread.id)
         }
         _ => StatusInput::default(),
-    };
-    if let Some(title) = &chat.title {
-        input.thread = Some(title.clone());
-    } else if input.thread.is_none()
-        && let Some(thread) = &chat.thread
-    {
-        input.thread = Some(thread.display_title().to_owned());
     }
+}
+
+/// The thread's name as the bar shows it: a title this session heard,
+/// else the overview's (`from_overview`), else the thread list's.
+fn thread_label(chat: &Chat, from_overview: Option<String>) -> Option<String> {
+    chat.title.clone().or(from_overview).or_else(|| {
+        chat.thread
+            .as_ref()
+            .map(|thread| thread.display_title().to_owned())
+    })
+}
+
+/// What the bars show: what the server said about the thread when it was
+/// opened, overruled by what this session has seen since.
+fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
+    let mut input = overview_input(chat);
+    input.thread = thread_label(chat, input.thread.take());
     if let Some(reasoning) = &chat.reasoning_hint {
         input.reasoning.clone_from(reasoning);
     }
@@ -554,6 +583,7 @@ mod tests {
                 hyperlinks: false,
             },
             info: info.clone(),
+            animation,
         };
         let size = Size {
             columns: 80,
@@ -1449,6 +1479,7 @@ mod tests {
                 hyperlinks: true,
             },
             info: info.clone(),
+            animation: true,
         };
         let size = Size {
             columns: 60,
@@ -1486,6 +1517,82 @@ mod tests {
         assert!(shown.contains(thought.trim()), "thinking in full: {shown}");
         assert!(shown.contains("› hello"), "{shown}");
         assert!(text.ends_with('\n'));
+    }
+
+    /// Connected with `thread` open, listed under `listed`, and the
+    /// overview's thread section `overview` (`None`: it could not be read).
+    fn opened(thread: &str, listed: &str, overview: Option<serde_json::Value>) -> Chat {
+        let (_, mut chat) = screen_and_chat();
+        chat.phase = Phase::Connecting;
+        chat.connected(
+            Connected {
+                identity: Identity::default(),
+                latency_ms: 1,
+                warnings: Vec::new(),
+                opened: Some(super::super::model::Opened {
+                    thread: crate::threads::ThreadRef {
+                        id: thread.to_owned(),
+                        title: listed.to_owned(),
+                        updated_at: String::new(),
+                        created_at: String::new(),
+                    },
+                    history: json!([]),
+                    status: None,
+                    overview: overview.map_or_else(
+                        || Err("not read".to_owned()),
+                        |section| {
+                            Ok(serde_json::from_value(json!({"thread": section}))
+                                .expect("an overview"))
+                        },
+                    ),
+                }),
+                backend_version: String::new(),
+            },
+            Duration::ZERO,
+        );
+        chat
+    }
+
+    #[test]
+    fn the_window_title_is_the_threads_own_title_else_the_clients_name() {
+        // TH09: the Python client's `_open_thread_title() or APP_TITLE`.
+        let (_, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        assert_eq!(window_title(&chat), "Nymeria", "no thread open");
+        assert_eq!(
+            window_title(&opened("thread-1", "Fixture notes", None)),
+            "Fixture notes",
+            "the thread list's title"
+        );
+        assert_eq!(
+            window_title(&opened(
+                "thread-1",
+                "Listed",
+                Some(json!({"title": "From the overview"}))
+            )),
+            "From the overview",
+            "the bar's title"
+        );
+        // Known only by its id, or by the placeholder: none of its own.
+        assert_eq!(
+            window_title(&opened("thread-1", "", Some(json!({})))),
+            "Nymeria"
+        );
+        assert_eq!(window_title(&opened("1a2b3c4d5e6f", "", None)), "Nymeria");
+        assert_eq!(
+            window_title(&opened("t", "", Some(json!({"title": "1a2b3c4d"})))),
+            "1a2b3c4d",
+            "an id-like title of another thread is a title"
+        );
+        assert_eq!(
+            window_title(&opened("thread-1", "New Chat", None)),
+            "Nymeria"
+        );
+        assert_eq!(window_title(&opened("thread-1", "  ", None)), "Nymeria");
+        // A title this session heard (a first turn, the feed) wins.
+        let mut chat = opened("thread-1", "Fixture notes", None);
+        chat.title = Some("Renamed".to_owned());
+        assert_eq!(window_title(&chat), "Renamed");
     }
 
     #[test]

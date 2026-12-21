@@ -18,6 +18,9 @@ use crate::args::{Args, Color};
 pub struct Look {
     pub info: TerminalInfo,
     pub caps: RenderCaps,
+    /// The spinner and the other animation run: neither `--no-animation`
+    /// nor `NYMERIA_CLI_ANIMATION` switched them off.
+    pub animation: bool,
 }
 
 /// The `cli.json` keys of the user's look, as the Python client names them.
@@ -184,6 +187,7 @@ impl Look {
                 unicode: info.unicode,
                 hyperlinks: info.hyperlinks,
             },
+            animation: info.animation && !args.no_animation,
             info,
         }
     }
@@ -229,5 +233,16 @@ mod tests {
             &["--color", "always"],
         );
         assert_eq!(forced.info.color, ColorDepth::Ansi16);
+    }
+
+    #[test]
+    fn animation_stops_for_the_flag_or_the_environment() {
+        assert!(look(TerminalInfo::modern(), &[]).animation);
+        assert!(!look(TerminalInfo::modern(), &["--no-animation"]).animation);
+        let still = TerminalInfo {
+            animation: false,
+            ..TerminalInfo::modern()
+        };
+        assert!(!look(still, &[]).animation, "NYMERIA_CLI_ANIMATION=0");
     }
 }

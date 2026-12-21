@@ -72,6 +72,13 @@ pub struct TerminalInfo {
     /// Pastes arrive as plain keys, so keys faster than typing are taken
     /// as one (`nym_core::composer::PasteBursts`, D139).
     pub paste_bursts: bool,
+    /// The window title can be set, and the old one is put back from the
+    /// terminal's title stack. The Linux console and Emacs's term print the
+    /// sequences as text; Windows is left alone (D184).
+    pub title: bool,
+    /// The spinner and the other animation run (`NYMERIA_CLI_ANIMATION`
+    /// switches them off; so does `--no-animation`).
+    pub animation: bool,
 }
 
 impl TerminalInfo {
@@ -89,6 +96,8 @@ impl TerminalInfo {
             multiplexer: false,
             remote: false,
             paste_bursts: false,
+            title: false,
+            animation: true,
         }
     }
 
@@ -106,6 +115,8 @@ impl TerminalInfo {
             multiplexer: false,
             remote: false,
             paste_bursts: false,
+            title: true,
+            animation: true,
         }
     }
 
@@ -138,7 +149,14 @@ impl TerminalInfo {
         let color_brand = if multiplexer { Brand::Unknown } else { brand };
         info.color = detect_color(&get, &term, color_brand, platform);
         info.unicode = detect_unicode(&get);
-        info.synchronized_output = get("NYMERIA_CLI_SYNC_OUTPUT").as_deref() != Some("0");
+        // `on`, `auto` and anything else leave the brackets on: this client
+        // has no probe to run (TH08), and a typo must not switch them off.
+        info.synchronized_output =
+            !get("NYMERIA_CLI_SYNC_OUTPUT").is_some_and(|value| is_off(&value));
+        info.animation = !get("NYMERIA_CLI_ANIMATION").is_some_and(|value| is_off(&value));
+        let family = term.split('-').next().unwrap_or_default();
+        info.title =
+            platform != Platform::Windows && !matches!(family, "" | "dumb" | "linux" | "eterm");
 
         // Inside a multiplexer the brand variables describe whichever terminal
         // the multiplexer's server was started from, which may be long gone,
@@ -169,8 +187,6 @@ impl TerminalInfo {
             } else {
                 Clipboard::Accepts
             }
-        } else if term == "dumb" {
-            Clipboard::Refused("TERM is dumb")
         } else if tmux {
             Clipboard::Tmux
         } else if gnu_screen {
@@ -223,6 +239,28 @@ impl TerminalInfo {
         };
         info
     }
+}
+
+/// Why this terminal cannot draw the interactive session, or `None` when
+/// it can: `TERM` is `dumb`, or (off Windows, where no shell sets it)
+/// empty. The words name the variable for the user.
+#[must_use]
+pub fn unusable(platform: Platform, env: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let term = env("TERM").unwrap_or_default();
+    match term.trim() {
+        term if term.eq_ignore_ascii_case("dumb") => Some("TERM is dumb"),
+        "" if platform != Platform::Windows => Some("TERM is not set"),
+        _ => None,
+    }
+}
+
+/// A variable's value that switches something off, in the spellings the
+/// Python client takes: `0`, `false`, `no`, `off`, any case.
+fn is_off(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
 }
 
 /// The terminal program the environment names, for a diagnostic; `None`
@@ -327,7 +365,10 @@ fn detect_color(
     if get("NO_COLOR").is_some() {
         return ColorDepth::None;
     }
-    if let Some(force) = get("FORCE_COLOR") {
+    // `CLICOLOR_FORCE` stands in for an unset `FORCE_COLOR`; its own
+    // convention reads `0` as "do not force", not as "no color".
+    let force = get("FORCE_COLOR").or_else(|| get("CLICOLOR_FORCE").filter(|value| !is_off(value)));
+    if let Some(force) = force {
         return match force.as_str() {
             "0" | "false" => ColorDepth::None,
             "1" | "true" => ColorDepth::Ansi16,
@@ -535,7 +576,6 @@ mod tests {
         let refused =
             |vars: &[(&str, &str)]| matches!(detect(vars).clipboard, Clipboard::Refused(_));
         let route = |vars: &[(&str, &str)]| detect(vars).clipboard;
-        assert!(refused(&[("TERM", "dumb")]));
         assert_eq!(
             route(&[("STY", "1234.pts-0.host"), ("TERM", "screen-256color")]),
             Clipboard::Refused("GNU screen drops clipboard writes"),
@@ -575,7 +615,6 @@ mod tests {
             &[("VTE_VERSION", "7600"), ("TERM", "xterm-256color")][..],
             &[("STY", "1234.pts-0.host"), ("TERM", "screen")][..],
             &[("TERM_PROGRAM", "Apple_Terminal")][..],
-            &[("TERM", "dumb")][..],
         ] {
             let mut vars = vars.to_vec();
             vars.push(("NYM_CLIPBOARD", "osc52"));
@@ -594,10 +633,6 @@ mod tests {
             detect(&[("TMUX", "/tmp/t,1,0"), ("TERM", "screen-256color")]).clipboard,
             Clipboard::Tmux,
             "tmux calls itself screen"
-        );
-        assert_eq!(
-            detect(&[("TERM", "dumb"), ("TMUX", "/tmp/t,1,0")]).clipboard,
-            Clipboard::Refused("TERM is dumb")
         );
         assert_eq!(
             detect(&[("TERM_PROGRAM", "WezTerm"), ("SSH_TTY", "/dev/pts/1")]).clipboard,
@@ -670,6 +705,113 @@ mod tests {
     #[test]
     fn synchronized_output_can_be_switched_off() {
         assert!(detect(&[]).synchronized_output);
-        assert!(!detect(&[("NYMERIA_CLI_SYNC_OUTPUT", "0")]).synchronized_output);
+        for off in ["0", "off", "false", "no", "OFF", " No "] {
+            assert!(
+                !detect(&[("NYMERIA_CLI_SYNC_OUTPUT", off)]).synchronized_output,
+                "{off:?}"
+            );
+        }
+        for on in ["1", "on", "true", "yes", "auto", "", "sometimes"] {
+            assert!(
+                detect(&[("NYMERIA_CLI_SYNC_OUTPUT", on)]).synchronized_output,
+                "{on:?}: on, auto and a typo leave the brackets on"
+            );
+        }
+    }
+
+    #[test]
+    fn animation_can_be_switched_off_from_the_environment() {
+        assert!(detect(&[]).animation);
+        for off in ["0", "false", "no", "off", "Off"] {
+            assert!(
+                !detect(&[("NYMERIA_CLI_ANIMATION", off)]).animation,
+                "{off:?}"
+            );
+        }
+        for on in ["1", "yes", "on", ""] {
+            assert!(detect(&[("NYMERIA_CLI_ANIMATION", on)]).animation, "{on:?}");
+        }
+    }
+
+    #[test]
+    fn clicolor_force_forces_color_as_force_color_does() {
+        assert_eq!(
+            detect(&[("CLICOLOR_FORCE", "1"), ("TERM", "dumb")]).color,
+            ColorDepth::Ansi16
+        );
+        assert_eq!(
+            detect(&[("CLICOLOR_FORCE", "2")]).color,
+            ColorDepth::Ansi256
+        );
+        assert_eq!(
+            detect(&[("CLICOLOR_FORCE", "3")]).color,
+            ColorDepth::TrueColor
+        );
+        assert_eq!(
+            detect(&[("CLICOLOR_FORCE", "0"), ("TERM", "xterm-256color")]).color,
+            ColorDepth::Ansi256,
+            "0 does not force, and is not \"no color\" either"
+        );
+        assert_eq!(
+            detect(&[("CLICOLOR_FORCE", "3"), ("FORCE_COLOR", "1")]).color,
+            ColorDepth::Ansi16,
+            "FORCE_COLOR decides when both are set"
+        );
+        assert_eq!(
+            detect(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]).color,
+            ColorDepth::None,
+            "NO_COLOR still wins"
+        );
+    }
+
+    #[test]
+    fn the_title_is_set_where_the_terminal_takes_it() {
+        assert!(detect(&[("TERM", "xterm-256color")]).title);
+        assert!(detect(&[("TERM", "screen")]).title);
+        for titleless in ["linux", "linux-16color", "eterm", "eterm-color", "dumb", ""] {
+            assert!(!detect(&[("TERM", titleless)]).title, "{titleless:?}");
+        }
+        assert!(
+            !detect_on(
+                Platform::Windows,
+                &[("WT_SESSION", "1d9e"), ("TERM", "xterm-256color")]
+            )
+            .title,
+            "the console's own title is never read back, so it is left alone"
+        );
+    }
+
+    #[test]
+    fn a_dumb_or_unset_term_cannot_draw_the_session() {
+        let unusable = |platform, vars: &[(&str, &str)]| {
+            unusable(platform, |name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_string())
+            })
+        };
+        assert_eq!(
+            unusable(Platform::Unix, &[("TERM", "dumb")]),
+            Some("TERM is dumb")
+        );
+        assert_eq!(
+            unusable(Platform::Mac, &[("TERM", "DUMB ")]),
+            Some("TERM is dumb")
+        );
+        assert_eq!(
+            unusable(Platform::Unix, &[("TERM", "")]),
+            Some("TERM is not set")
+        );
+        assert_eq!(unusable(Platform::Unix, &[]), Some("TERM is not set"));
+        assert_eq!(unusable(Platform::Unix, &[("TERM", "xterm")]), None);
+        assert_eq!(
+            unusable(Platform::Windows, &[]),
+            None,
+            "no shell there sets it"
+        );
+        assert_eq!(
+            unusable(Platform::Windows, &[("TERM", "dumb")]),
+            Some("TERM is dumb")
+        );
     }
 }

@@ -952,11 +952,13 @@ fn copy_has_nothing_to_send_without_a_reply_or_its_text() {
 #[test]
 fn copy_follows_the_route_the_environment_named() {
     // C4, C5.
-    let mut chat = copyable(Clipboard::Refused("TERM is dumb"));
+    let mut chat = copyable(Clipboard::Refused(
+        "Apple Terminal does not take clipboard writes",
+    ));
     let (output, level, _) = answered(&mut chat, "/copy");
     assert_eq!(level, CommandLevel::Error);
     assert!(
-        output.starts_with("Nothing was copied: TERM is dumb."),
+        output.starts_with("Nothing was copied: Apple Terminal does not take clipboard writes."),
         "{output}"
     );
     assert_eq!(chat.take_clipboard(), None);
@@ -1079,7 +1081,10 @@ fn last_answer(chat: &Chat) -> (String, CommandLevel) {
 
 #[test]
 fn copy_goes_to_a_clipboard_program_where_the_terminal_is_not_known_to_take_it() {
-    for route in [Clipboard::Unknown, Clipboard::Refused("TERM is dumb")] {
+    for route in [
+        Clipboard::Unknown,
+        Clipboard::Refused("Apple Terminal does not take clipboard writes"),
+    ] {
         let mut chat = with_programs(route);
         let expected = newest_reply(&chat);
         let effects = run(&mut chat, "/copy", at(1));
@@ -1123,7 +1128,9 @@ fn a_terminal_that_takes_clipboard_writes_and_a_session_over_ssh_keep_the_termin
         "{output}"
     );
     assert!(chat.take_clipboard().is_some(), "OSC 52, the route home");
-    let mut chat = with_programs(Clipboard::Refused("TERM is dumb"));
+    let mut chat = with_programs(Clipboard::Refused(
+        "Apple Terminal does not take clipboard writes",
+    ));
     chat.terminal.info.remote = true;
     chat.terminal.native.order = Order::Program;
     let (output, level, effects) = answered(&mut chat, "/copy");
@@ -1133,7 +1140,7 @@ fn a_terminal_that_takes_clipboard_writes_and_a_session_over_ssh_keep_the_termin
     );
     assert_eq!(level, CommandLevel::Error);
     assert!(
-        output.starts_with("Nothing was copied: TERM is dumb."),
+        output.starts_with("Nothing was copied: Apple Terminal does not take clipboard writes."),
         "{output}"
     );
     // No display named: nothing can reach a clipboard, the terminal it is.
@@ -1248,7 +1255,9 @@ fn when_no_program_copies_the_terminal_route_is_taken_and_said() {
     );
     assert_eq!(carried(&chat.take_clipboard().expect("a write")), expected);
 
-    let mut chat = with_programs(Clipboard::Refused("TERM is dumb"));
+    let mut chat = with_programs(Clipboard::Refused(
+        "Apple Terminal does not take clipboard writes",
+    ));
     run(&mut chat, "/copy", at(1));
     chat.copy_done(Copied::Failed {
         program: "xclip",
@@ -1258,7 +1267,7 @@ fn when_no_program_copies_the_terminal_route_is_taken_and_said() {
     assert_eq!(level, CommandLevel::Error);
     assert!(
         output.starts_with(
-            "xclip could not copy: it did not finish in time. Nothing was copied: TERM is dumb."
+            "xclip could not copy: it did not finish in time. Nothing was copied: Apple Terminal does not take clipboard writes."
         ),
         "{output}"
     );

@@ -67,8 +67,12 @@ pub fn fresh_home(test: &str) -> PathBuf {
     dir
 }
 
-/// Starts `nym <arguments>` under a shell that first prints a line of its
-/// own and afterwards the exit status and the terminal settings. Nothing of
+/// The window title the shell has before the client starts.
+pub const SHELL_TITLE: &str = "the shell";
+
+/// Starts `nym <arguments>` under a shell that first names the window
+/// ([`SHELL_TITLE`]) and prints a line of its own, and afterwards the exit
+/// status and the terminal settings. Nothing of
 /// the machine's own Nymeria setup is visible to it: the home and the
 /// install root are an empty directory, and `environment` is all it gets.
 pub fn start(
@@ -104,8 +108,10 @@ pub fn start(
         ("NYM_PASTE_BURST", ""),
     ];
     all.extend_from_slice(environment);
-    let script =
-        format!("printf 'before the client\\n'; {NYM} {arguments}; echo \"exit=$?\"; stty -a");
+    let script = format!(
+        "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {NYM} {arguments}; echo \"exit=$?\"; \
+         stty -a"
+    );
     PtySession::spawn("/bin/sh", &["-c", &script], &all, columns, rows)
 }
 
@@ -128,12 +134,18 @@ pub fn start_connected(
     )
 }
 
-/// The terminal is back as the shell needs it and nothing of the footer is
-/// left anywhere.
+/// The terminal is back as the shell needs it, the window title the
+/// shell's again, and nothing of the footer is left anywhere.
 pub fn assert_restored(session: &PtySession) {
     session.wait_for_text("icanon", WAIT);
     let emu = session.emu();
     assert!(emu.cursor_visible() && emu.autowrap() && !emu.bracketed_paste());
+    assert_eq!(
+        emu.title().as_deref(),
+        Some(SHELL_TITLE),
+        "the window title is put back: {:?}",
+        emu.titles()
+    );
     assert!(!emu.alt_screen() && !emu.mouse_reporting());
     let all = emu.all_text().join("\n");
     assert!(all.contains(" icanon") && !all.contains("-icanon"), "{all}");
