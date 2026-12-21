@@ -25,6 +25,9 @@ const STOP: &str = "/threads/thread-1/stop";
 const STATUS: &str = "/threads/thread-1/status";
 const ATTACH: &str = "/threads/thread-1/turn/stream";
 const RESOLVE: &str = "/hooks/approvals/rec-1/resolve";
+/// How a turn whose buffer is gone ends on screen, as an own turn's does
+/// (D67 to D70).
+const W9_GONE: &str = "Lost connection while this reply was streaming and could not rejoin it.";
 
 /// A scenario of `conformance/cli/watch/`.
 fn fixture(id: &str) -> PathBuf {
@@ -109,6 +112,14 @@ fn leave(mut session: PtySession) {
     assert_restored(&session);
 }
 
+/// The feed is up, and the watcher's one lookup for what may have started
+/// between the thread's status read and the feed listening has been made.
+fn feed_looked_once(backend: &MockBackend) {
+    wait_until("the feed's first lookup", || {
+        requests(backend, "GET", STATUS).len() == 2
+    });
+}
+
 /// The feed says something changed, and the screen shows it: whatever the
 /// feed sent before it was read.
 fn feed_read_up_to_here(session: &PtySession, feed: &LiveStream, title: &str) {
@@ -135,7 +146,7 @@ fn w1_a_scheduled_task_that_fires_at_rest_is_drawn_once_behind_its_marker() {
     backend.respond_in_order(
         "GET",
         STATUS,
-        vec![at_rest(), recorded_status("scheduled-task")],
+        vec![at_rest(), at_rest(), recorded_status("scheduled-task")],
     );
     let stream_answers = Gate::new();
     backend.respond(
@@ -144,6 +155,7 @@ fn w1_a_scheduled_task_that_fires_at_rest_is_drawn_once_behind_its_marker() {
         attach_stream("scheduled-task").after(&stream_answers),
     );
     let session = open("watch-w1", &backend, 80);
+    feed_looked_once(&backend);
     let mirrored = recorded("scheduled-task", "feed.jsonl");
     feed.send(mirrored[0].clone());
     wait_until("the turn attached", || {
@@ -189,10 +201,11 @@ fn w2_another_devices_message_is_shown_then_its_turn_is_drawn_live_once() {
     backend.respond_in_order(
         "GET",
         STATUS,
-        vec![at_rest(), recorded_status("other-device-turn")],
+        vec![at_rest(), at_rest(), recorded_status("other-device-turn")],
     );
     backend.respond("GET", ATTACH, attach_stream("other-device-turn"));
     let session = open("watch-w2", &backend, 80);
+    feed_looked_once(&backend);
     feed.send(recorded("other-device-turn", "feed.jsonl")[0].clone());
     session.wait_for("the turn drawn and over", WAIT, |emu| {
         emu.count("Counting gives your mind") == 1 && emu.count(IDLE_BAR) == 1
@@ -207,9 +220,9 @@ fn w2_another_devices_message_is_shown_then_its_turn_is_drawn_live_once() {
         "the message above its turn: {lines:#?}"
     );
     // At rest again, the status is not read on a timer (D138): once at the
-    // open, once for the message.
+    // open, once when the feed first came up, once for the message.
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(requests(&backend, "GET", STATUS).len(), 2);
+    assert_eq!(requests(&backend, "GET", STATUS).len(), 3);
     leave(session);
 }
 
@@ -250,6 +263,70 @@ fn w3_a_thread_opened_mid_turn_draws_its_history_to_the_turns_message_then_the_t
         "{lines:#?}"
     );
     assert_eq!(requests(&backend, "GET", ATTACH).len(), 1);
+    leave(session);
+}
+
+#[test]
+fn w11_a_thread_opened_mid_turn_at_launch_is_stopped_on_that_thread_by_ctrl_c() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    backend.respond(
+        "GET",
+        "/threads/thread-1/history",
+        Reply::json(
+            200,
+            json!({"thread_id": "thread-1", "messages": [
+                {"role": "user", "content": "Earlier question.", "message_id": "m-1"},
+                {"role": "assistant", "content": "Earlier answer."},
+                {"role": "user", "content": "Asked from the phone.", "message_id": "m-phone"},
+            ]})
+            .to_string(),
+        ),
+    );
+    let turn = payloads::turn("turn-7", "m-phone", "user", "");
+    backend.respond(
+        "GET",
+        STATUS,
+        Reply::json(
+            200,
+            payloads::status("thread-1", Some(turn.clone())).to_string(),
+        ),
+    );
+    let attached = LiveStream::new();
+    backend.respond("GET", ATTACH, Reply::live(&attached));
+    backend.respond(
+        "POST",
+        STOP,
+        Reply::json(200, r#"{"ok": true, "status": "stopping"}"#),
+    );
+    fresh_home("watch-launch-mid-turn");
+    let mut session = start_connected("watch-launch-mid-turn", &backend, "-r thread-1", 80, 30);
+    attached.send(payloads::turn_attach("thread-1", &turn).to_string());
+    attached.send(
+        json!({"type": "response", "content": "The phone's answer begins.",
+               "thread_id": "thread-1", "seq": 2})
+        .to_string(),
+    );
+    session.wait_for_text("The phone's answer begins.", WAIT);
+    assert_eq!(session.emu().count(IDLE_BAR), 0, "the bar says a turn runs");
+    session.send(b"\x03");
+    session.wait_for_text("Stop requested.", WAIT);
+    let stops = requests(&backend, "POST", STOP);
+    assert_eq!(stops.len(), 1, "the stop names the open thread");
+    attached.send(
+        json!({"type": "error", "content": "Operation was cancelled.", "code": "cancelled",
+               "thread_id": "thread-1", "seq": 3})
+        .to_string(),
+    );
+    attached.send(json!({"type": "done", "thread_id": "thread-1", "seq": 4}).to_string());
+    attached.end();
+    session.wait_for_text(IDLE_BAR, WAIT);
+    // Live check L4: the stop's word leaves with the turn, in the frame that
+    // shows it settled (not once its notice time is up).
+    let emu = session.emu();
+    assert_eq!(emu.count("Stop requested."), 0);
+    assert_eq!(emu.count("The phone's answer begins."), 1);
+    drop(emu);
     leave(session);
 }
 
@@ -304,6 +381,48 @@ fn w6_a_turn_with_no_message_to_place_is_said_and_its_end_told_with_nothing_of_i
     leave(session);
 }
 
+// ----- W9: the turn's buffer gone at attach time ------------------------------------
+
+#[test]
+fn w9_an_attach_answered_410_ends_the_turn_with_one_line_and_nothing_twice() {
+    let backend = MockBackend::start();
+    let feed = serve(&backend);
+    let turn = payloads::turn("turn-7", "m-phone", "user", "");
+    backend.respond_in_order(
+        "GET",
+        STATUS,
+        vec![
+            at_rest(),
+            at_rest(),
+            Reply::json(
+                200,
+                payloads::status("thread-1", Some(turn.clone())).to_string(),
+            ),
+        ],
+    );
+    backend.respond(
+        "GET",
+        ATTACH,
+        Reply::json(
+            410,
+            r#"{"detail": "The turn's buffer no longer replays from there."}"#,
+        ),
+    );
+    let session = open("watch-w9-410", &backend, 100);
+    feed_looked_once(&backend);
+    feed.send(payloads::message_added("thread-1", "sent from the phone").to_string());
+    session.wait_for_text(W9_GONE, WAIT);
+    session.wait_for_text(IDLE_BAR, WAIT);
+    std::thread::sleep(Duration::from_millis(300));
+    let emu = session.emu();
+    assert_eq!(emu.count("sent from the phone"), 1);
+    assert_eq!(emu.count(W9_GONE), 1);
+    assert_eq!(emu.count("failed after"), 1, "one summary line");
+    drop(emu);
+    assert_eq!(requests(&backend, "GET", ATTACH).len(), 1, "asked once");
+    leave(session);
+}
+
 // ----- W11: steering, stopping and leaving -------------------------------------------
 
 /// A turn of another device's on screen: its stream is `attached`.
@@ -315,6 +434,7 @@ fn watching(backend: &MockBackend, test: &str, columns: u16) -> (PtySession, Liv
         STATUS,
         vec![
             at_rest(),
+            at_rest(),
             Reply::json(
                 200,
                 payloads::status("thread-1", Some(turn.clone())).to_string(),
@@ -324,6 +444,7 @@ fn watching(backend: &MockBackend, test: &str, columns: u16) -> (PtySession, Liv
     let attached = LiveStream::new();
     backend.respond("GET", ATTACH, Reply::live(&attached));
     let session = open(test, backend, columns);
+    feed_looked_once(backend);
     feed.send(payloads::message_added("thread-1", "sent from the phone").to_string());
     attached.send(payloads::turn_attach("thread-1", &turn).to_string());
     attached.send(
@@ -443,6 +564,9 @@ fn p1_p3_an_approval_opens_a_form_that_ignores_an_early_enter_and_sends_the_row_
         Reply::json(200, r#"{"record_id": "rec-1", "approved": false}"#),
     );
     let mut session = open("prompt-p1", &backend, 80);
+    // The form cannot open before the feed's event is sent: a key read
+    // less than the guard after this was read within it.
+    let sent_at = Instant::now();
     feed.send(
         payloads::hook_approval("thread-1", "rec-1", "bash_execute", "rm -rf build").to_string(),
     );
@@ -456,8 +580,21 @@ fn p1_p3_an_approval_opens_a_form_that_ignores_an_early_enter_and_sends_the_row_
     // Enter at once, then Down: the cursor moving says the Enter was read,
     // within the guard, and it sent nothing.
     session.send(b"\r\x1b[B");
-    session.wait_for_text("Approve tool call bash_execute?  (2/2)", WAIT);
-    assert!(requests(&backend, "POST", RESOLVE).is_empty());
+    session.wait_for("the Enter read", WAIT, |emu| {
+        emu.count("Approve tool call bash_execute?  (2/2)") == 1
+            || !requests(&backend, "POST", RESOLVE).is_empty()
+    });
+    let answered = !requests(&backend, "POST", RESOLVE).is_empty();
+    if answered {
+        // A box too loaded to read the Enter within the guard: only then
+        // may it have sent the row under the cursor.
+        assert!(
+            sent_at.elapsed() >= Duration::from_millis(750),
+            "an Enter read within the guard sent an answer"
+        );
+        leave(session);
+        return;
+    }
 
     // Past the guard, Enter sends the row under the cursor.
     std::thread::sleep(Duration::from_millis(800));

@@ -740,17 +740,23 @@ fn reopening(chat: &mut Chat) {
 #[test]
 fn w13_a_turn_found_when_the_feed_came_back_is_drawn_after_reading_the_thread_again() {
     let mut chat = ready();
+    submit(&mut chat, "earlier", at(0));
+    complete_turn(&mut chat, at(0));
     reopening(&mut chat);
     // Typed meanwhile: it waits for the thread.
     assert!(sends(&submit(&mut chat, "typed meanwhile", at(2))).is_empty());
     let mut opened = opened("A title");
-    opened.history = json!([{"role": "user", "content": "asked from the phone",
-        "message_id": "m-5"}]);
+    opened.history = json!([
+        {"role": "user", "content": "earlier", "message_id": "m-4"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "asked from the phone", "message_id": "m-5"},
+    ]);
     opened.status = status(live("turn-r", Some("m-5")));
     let effects = chat.heard(Heard::Reopened(Box::new(Ok(opened))), at(3));
     let stream = drawn_stream(&effects, "turn-r");
     assert!(effects.contains(&Effect::NewThread), "{effects:?}");
-    assert_eq!(user_messages(&chat), ["asked from the phone"]);
+    // The history takes the place of what the screen showed.
+    assert_eq!(user_messages(&chat), ["earlier", "asked from the phone"]);
     let sent = sends(&effects);
     assert_eq!(sent.len(), 1, "{effects:?}");
     assert!(sent[0].steered);
@@ -833,4 +839,505 @@ fn u1_an_unknown_event_on_the_feed_or_a_watched_stream_is_counted_and_the_sessio
     chat.watched_update(stream, reply("still drawn"), at(7));
     assert_eq!(count(&chat, "still drawn"), 1);
     assert!(chat.running());
+}
+
+// ----- W3, W11: a thread opened into a running turn ------------------------------
+
+/// Thread-1 opened at launch while a turn started elsewhere runs on it.
+fn launched_mid_turn() -> (Chat, Vec<Effect>) {
+    let mut opened = opened("A title");
+    opened.history = json!([{"role": "user", "content": "from the phone", "message_id": "m-2"}]);
+    opened.status = status(live("turn-c", Some("m-2")));
+    let mut chat = chat();
+    let effects = chat.connected(connection(Some(opened)), at(0));
+    (chat, effects)
+}
+
+#[test]
+fn w11_a_launch_mid_turn_ctrl_c_stops_the_open_thread() {
+    let (mut chat, effects) = launched_mid_turn();
+    drawn_stream(&effects, "turn-c");
+    assert!(chat.running());
+    let effects = chat.key(Key::ctrl('c'), at(10));
+    assert_eq!(stop_threads(&effects), [THREAD], "{effects:?}");
+}
+
+#[test]
+fn w11_a_launch_mid_turn_plain_message_is_steered_into_it() {
+    let (mut chat, _) = launched_mid_turn();
+    let effects = submit(&mut chat, "and also this", at(10));
+    let sent = sends(&effects);
+    assert_eq!(
+        sent.len(),
+        1,
+        "sent at once into the turn: {effects:?} queued={:?}",
+        queued(&chat)
+    );
+    assert!(sent[0].steered);
+    assert_eq!(sent[0].thread_id, THREAD);
+}
+
+#[test]
+fn w11_a_message_typed_while_connecting_goes_to_the_thread_opened_mid_turn() {
+    let mut chat = chat();
+    assert!(sends(&submit(&mut chat, "typed early", at(1))).is_empty());
+    let mut opened = opened("A title");
+    opened.history = json!([{"role": "user", "content": "from the phone", "message_id": "m-2"}]);
+    opened.status = status(live("turn-c", Some("m-2")));
+    let effects = chat.connected(connection(Some(opened)), at(2));
+    let sent: Vec<(String, bool, String)> = sends(&effects)
+        .iter()
+        .map(|request| {
+            (
+                request.thread_id.clone(),
+                request.steered,
+                request.message.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [(THREAD.to_owned(), true, "typed early".to_owned())],
+        "into the turn on the opened thread"
+    );
+}
+
+/// What the loop reports for a first `/login` that opened `opened`.
+fn first_login(opened: Opened) -> LinkOutcome {
+    LinkOutcome::Linked(Box::new(Linked {
+        place: crate::login::Place {
+            api_url: "http://localhost:8000".to_owned(),
+            user_id: "default".to_owned(),
+        },
+        connected: connection(Some(opened)),
+        said: vec![("Connected.".to_owned(), false)],
+    }))
+}
+
+#[test]
+fn w11_a_first_login_onto_a_thread_mid_turn_sends_what_was_typed_into_it_and_stops_it() {
+    let mut chat = chat();
+    chat.waiting("Cannot reach http://backend.test.");
+    submit(&mut chat, "typed while away", at(1));
+    run(&mut chat, "/login http://localhost:8000", at(2));
+    let mut opened = opened("A title");
+    opened.history = json!([{"role": "user", "content": "from the phone", "message_id": "m-2"}]);
+    opened.status = status(live("turn-c", Some("m-2")));
+    let effects = chat.linked(first_login(opened), at(3));
+    drawn_stream(&effects, "turn-c");
+    let sent: Vec<(&str, bool)> = sends(&effects)
+        .iter()
+        .map(|request| (request.thread_id.as_str(), request.steered))
+        .collect();
+    assert_eq!(sent, [(THREAD, true)], "{effects:?}");
+    let effects = chat.key(Key::ctrl('c'), at(4));
+    assert_eq!(stop_threads(&effects), [THREAD]);
+}
+
+/// From `chat`'s screen, a switch to thread-2 while a turn another device
+/// started runs there.
+fn switched_mid_turn(chat: &mut Chat) -> Vec<Effect> {
+    run(chat, "/thread switch thread-2", at(10));
+    let mut effects = answer(
+        chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(11),
+    );
+    let mut opened = opened_thread("thread-2", "Other");
+    opened.history = json!([{"role": "user", "content": "from the phone", "message_id": "m-7"}]);
+    opened.status = status(live("turn-x", Some("m-7")));
+    effects.extend(chat.thread_opened(Ok(opened), at(11)));
+    effects
+}
+
+/// The transcript's place of the first entry `found` picks.
+fn place_of(chat: &Chat, found: impl Fn(&Entry) -> bool) -> usize {
+    chat.session
+        .transcript
+        .iter()
+        .position(found)
+        .unwrap_or_else(|| panic!("not in {:?}", chat.session.transcript))
+}
+
+#[test]
+fn w3_a_switch_to_a_thread_mid_turn_tells_steering_and_draws_it_under_the_switch() {
+    let mut chat = ready();
+    let effects = switched_mid_turn(&mut chat);
+    drawn_stream(&effects, "turn-x");
+    assert!(chat.running(), "the turn is on screen");
+    assert!(chat.steering.busy(), "steering knows the watched turn");
+    // Live check L3: the switch's own line is above the thread's history,
+    // and the turn's reply comes under its message.
+    let switch = place_of(
+        &chat,
+        |entry| matches!(entry, Entry::Command(exchange) if exchange.output.contains("Switched to thread-2")),
+    );
+    let message = place_of(
+        &chat,
+        |entry| matches!(entry, Entry::User(user) if user.text == "from the phone"),
+    );
+    assert!(switch < message, "{:?}", chat.session.transcript);
+    let stream = drawn_stream(&effects, "turn-x");
+    chat.watched_update(stream, reply("the phone's answer"), at(12));
+    let answer = place_of(&chat, |entry| matches!(entry, Entry::Assistant(_)));
+    assert!(message < answer, "{:?}", chat.session.transcript);
+    assert_eq!(answer, chat.session.transcript.len() - 1);
+}
+
+#[test]
+fn w11_a_switch_to_a_thread_mid_turn_ctrl_c_stops_it() {
+    let mut chat = ready();
+    switched_mid_turn(&mut chat);
+    let effects = chat.key(Key::ctrl('c'), at(20));
+    assert_eq!(stop_threads(&effects), ["thread-2"], "{effects:?}");
+}
+
+#[test]
+fn w11_a_switch_to_a_thread_mid_turn_a_typed_message_does_not_cut_it() {
+    let mut chat = ready();
+    let effects = switched_mid_turn(&mut chat);
+    let stream = drawn_stream(&effects, "turn-x");
+    let effects = submit(&mut chat, "hello", at(20));
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1, "{effects:?}");
+    assert!(
+        sent[0].steered,
+        "steered into the watched turn, not a turn of its own: let go={:?} notices={:?}",
+        let_go(&effects),
+        notices(&chat)
+    );
+    assert_eq!(sent[0].thread_id, "thread-2");
+    assert!(!let_go(&effects).contains(&stream));
+    assert!(chat.running());
+}
+
+#[test]
+fn w11_a_switch_away_from_a_running_own_turn_into_a_running_one_stops_only_the_new_thread() {
+    // The own turn's request reached the server (it is let go at once), or
+    // not yet (it is let go once it has).
+    for reached in [true, false] {
+        let mut chat = ready();
+        submit(&mut chat, "long work", at(1));
+        if reached {
+            chat.turn(TurnUpdate::Sent, at(2));
+        }
+        let effects = switched_mid_turn(&mut chat);
+        drawn_stream(&effects, "turn-x");
+        assert!(chat.steering.busy());
+        let effects = chat.key(Key::ctrl('c'), at(20));
+        assert_eq!(stop_threads(&effects), ["thread-2"], "reached={reached}");
+    }
+}
+
+#[test]
+fn switching_back_to_a_thread_whose_own_turn_was_let_go_shows_it_running() {
+    let mut chat = ready();
+    submit(&mut chat, "long work", at(1));
+    chat.turn(TurnUpdate::Sent, at(2));
+    let started = json!({"type": "turn_started", "turn_id": "turn-own", "thread_id": THREAD,
+        "seq": 1});
+    chat.turn(
+        TurnUpdate::Started(event::parse(&started.to_string(), Some(THREAD)).expect("an event")),
+        at(2),
+    );
+    // Away to thread-2: the turn is let go and runs on.
+    run(&mut chat, "/thread switch thread-2", at(10));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(11),
+    );
+    chat.thread_opened(Ok(opened_thread("thread-2", "Other")), at(11));
+    assert!(!chat.running());
+    // Back to thread-1 while that turn still runs there.
+    run(&mut chat, "/thread switch thread-1", at(20));
+    answer(
+        &mut chat,
+        &json!({"command": "thread switch", "data": {"state": {"switch_thread":
+            {"thread_id": THREAD, "thread_label": THREAD}}}, "level": "success",
+            "markdown": "Switched", "success": true}),
+        at(21),
+    );
+    let mut back = opened_thread(THREAD, "A title");
+    back.history = json!([{"role": "user", "content": "long work", "message_id": "m-1"}]);
+    back.status = status(live("turn-own", Some("m-1")));
+    let effects = chat.thread_opened(Ok(back), at(22));
+    drawn_stream(&effects, "turn-own");
+    assert!(chat.running(), "{effects:?} notices={:?}", notices(&chat));
+    let effects = chat.key(Key::ctrl('c'), at(23));
+    assert_eq!(stop_threads(&effects), [THREAD]);
+}
+
+// ----- the stop's notice ------------------------------------------------------------
+
+#[test]
+fn stop_requested_leaves_the_bar_when_the_stopped_turn_settles() {
+    let stopping = || {
+        Ok(StopOutcome {
+            status: StopStatus::Stopping,
+            ..StopOutcome::default()
+        })
+    };
+    // A watched turn: answered while it runs, gone when it ends.
+    let (mut chat, stream) = watching();
+    chat.key(Key::ctrl('c'), at(10));
+    answer_stop(&mut chat, stopping(), at(11));
+    assert_eq!(notice_text(&chat, at(12)), "Stop requested.");
+    chat.watched_update(stream, cancelled(), at(13));
+    chat.watched_update(stream, ended(Delivery::Answered), at(14));
+    assert_eq!(notice_text(&chat, at(15)), "", "live check L4");
+    // An own turn: the same.
+    let mut chat = ready();
+    submit(&mut chat, "long work", at(1));
+    chat.key(Key::ctrl('c'), at(2));
+    answer_stop(&mut chat, stopping(), at(3));
+    assert_eq!(notice_text(&chat, at(4)), "Stop requested.");
+    chat.turn(cancelled(), at(5));
+    chat.turn(ended(Delivery::Answered), at(6));
+    assert_eq!(notice_text(&chat, at(7)), "");
+    // Answered after the turn ended: nothing to say then either.
+    let (mut chat, stream) = watching();
+    chat.key(Key::ctrl('c'), at(10));
+    chat.watched_update(stream, cancelled(), at(11));
+    chat.watched_update(stream, ended(Delivery::Answered), at(12));
+    answer_stop(&mut chat, stopping(), at(13));
+    assert_eq!(notice_text(&chat, at(14)), "");
+    // At rest, the answer is the only word of the stop: it stays.
+    let mut chat = ready();
+    submit(&mut chat, "/stop", at(1));
+    answer_stop(&mut chat, stopping(), at(2));
+    assert_eq!(notice_text(&chat, at(3)), "Stop requested.");
+}
+
+// ----- a message the turn on screen took in -------------------------------------------
+
+/// A `prompt_injected` of the turn on screen, taking in `text` sent from
+/// another device.
+/// The turn's stream took in a prompt of `source` (`user` for a message).
+fn took_in(text: &str, source: &str) -> TurnUpdate {
+    wire(
+        json!({"type": "prompt_injected", "thread_id": THREAD, "seq": 4,
+        "prompts": [{"text": text, "source": source, "prompt_id": "p-9"}]}),
+    )
+}
+
+#[test]
+fn a_message_a_turn_on_screen_took_in_is_not_looked_for_and_the_next_is_echoed_for_its_turn() {
+    // The watched turn takes it in.
+    let (mut chat, stream) = watching();
+    assert_eq!(
+        feed(&mut chat, feed_event(message_added("also water the ferns"))),
+        None,
+        "it waits behind the turn on screen"
+    );
+    chat.watched_update(stream, took_in("also water the ferns", "user"), at(6));
+    chat.watched_update(stream, done(), at(7));
+    let effects = chat.watched_update(stream, ended(Delivery::Answered), at(8));
+    assert!(
+        looks(&effects).is_empty(),
+        "nothing left to look for: {effects:?}"
+    );
+    let effects = feed(&mut chat, feed_event(message_added("the next one"))).expect("a lookup");
+    let effects = answer_look(
+        &mut chat,
+        &effects,
+        status(live("turn-n", Some("m-n"))),
+        at(9),
+    );
+    drawn_stream(&effects, "turn-n");
+    assert_eq!(count(&chat, "the next one"), 1);
+    assert_eq!(
+        count(&chat, "also water the ferns"),
+        1,
+        "drawn once, where taken in"
+    );
+    // This client's own turn takes it in.
+    let mut chat = ready();
+    submit(&mut chat, "mine", at(1));
+    feed(&mut chat, feed_event(message_added("from the phone")));
+    chat.turn(took_in("from the phone", "user"), at(2));
+    chat.turn(done(), at(3));
+    let effects = chat.turn(ended(Delivery::Answered), at(4));
+    assert!(looks(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_scheduled_prompt_taken_in_leaves_a_message_of_the_same_words_to_look_for() {
+    // `message_added` is a user's message only (the backend publishes it
+    // for no self-invoked request), so a trigger's prompt is never it.
+    let (mut chat, stream) = watching();
+    feed(&mut chat, feed_event(message_added("water the ferns")));
+    chat.watched_update(stream, took_in("water the ferns", "trigger"), at(6));
+    chat.watched_update(stream, done(), at(7));
+    let effects = chat.watched_update(stream, ended(Delivery::Answered), at(8));
+    assert_eq!(looks(&effects).len(), 1, "{effects:?}");
+}
+
+// ----- N1: a notice while its task is looked for -------------------------------------
+
+#[test]
+fn n1_a_notice_while_its_task_is_looked_for_is_drawn_once_with_the_turn_drawn_from_the_feed() {
+    let mut chat = ready();
+    let effects = feed(&mut chat, feed_event(task_started("todo-1"))).expect("a lookup");
+    let mut asked = auth_prompt(THREAD);
+    asked["task_id"] = json!("todo-1");
+    feed(&mut chat, feed_event(asked.clone()));
+    assert_eq!(count(&chat, "GitHub"), 0, "kept while looked for");
+    answer_look(&mut chat, &effects, nothing_running(), at(5));
+    assert!(chat.running(), "drawn from the feed");
+    assert_eq!(count(&chat, "GitHub"), 1);
+    // Its turn's copy of the same changes nothing.
+    feed(&mut chat, feed_event(asked));
+    assert_eq!(count(&chat, "GitHub"), 1);
+}
+
+#[test]
+fn n1_a_notice_of_a_turn_said_not_drawn_is_drawn_once() {
+    // Kept while its task is looked for, then said with it.
+    let mut chat = ready();
+    let effects = feed(&mut chat, feed_event(mirrored("todo-1", "words", 3))).expect("a lookup");
+    let mut asked = auth_prompt(THREAD);
+    asked["task_id"] = json!("todo-1");
+    feed(&mut chat, feed_event(asked.clone()));
+    let (_, asked_times) = answer_every_look(&mut chat, effects, &nothing_running());
+    assert_eq!(asked_times, nym_core::watch::LOOK_DELAYS.len());
+    assert!(
+        notices(&chat)
+            .iter()
+            .any(|line| line.contains("keeps no copy of it")),
+        "said: {:?}",
+        notices(&chat)
+    );
+    assert_eq!(count(&chat, "GitHub"), 1);
+    // Arriving once it is said: drawn then, and once.
+    let mut chat = ready();
+    let effects = feed(&mut chat, feed_event(mirrored("todo-1", "words", 3))).expect("a lookup");
+    answer_every_look(&mut chat, effects, &nothing_running());
+    feed(&mut chat, feed_event(asked.clone()));
+    feed(&mut chat, feed_event(asked));
+    assert_eq!(count(&chat, "GitHub"), 1);
+}
+
+// ----- W12: a connection change ---------------------------------------------------------
+
+#[test]
+fn w12_a_connection_change_during_a_watched_turn_lets_its_stream_go_and_draws_nothing_more() {
+    let mut chat = ready();
+    chat.identity = Some(Identity {
+        id: "sam".to_owned(),
+        ..Identity::default()
+    });
+    run(&mut chat, "/account switch robin", at(1));
+    // While the connection changes, a scheduled task's turn is drawn.
+    let effects = feed(&mut chat, feed_event(task_started("todo-1"))).expect("a lookup");
+    let effects = answer_look(
+        &mut chat,
+        &effects,
+        status(scheduled("turn-a", "wake-1", "Water the plants")),
+        at(5),
+    );
+    let stream = drawn_stream(&effects, "turn-a");
+    assert!(chat.steering.busy());
+    let moved = LinkOutcome::Linked(Box::new(Linked {
+        place: crate::login::Place {
+            api_url: "http://backend.test".to_owned(),
+            user_id: "robin".to_owned(),
+        },
+        connected: Connected {
+            identity: Identity {
+                id: "robin".to_owned(),
+                ..Identity::default()
+            },
+            ..connection(None)
+        },
+        said: Vec::new(),
+    }));
+    let effects = chat.linked(moved, at(20));
+    assert_eq!(let_go(&effects), [stream]);
+    assert!(!chat.running());
+    assert!(!chat.steering.busy(), "steering let it go");
+    chat.watched_update(stream, reply("late words"), at(21));
+    assert_eq!(count(&chat, "late words"), 0);
+    let effects = submit(&mut chat, "hi", at(22));
+    let sent = sends(&effects);
+    assert_eq!(sent.len(), 1, "{effects:?}");
+    assert!(!sent[0].steered, "a turn of its own on the new connection");
+    assert_ne!(sent[0].thread_id, THREAD);
+}
+
+// ----- kept honest: paths the tests above do not reach -----------------------------------
+
+#[test]
+fn a_watched_stream_ending_without_its_done_is_closed_here() {
+    let (mut chat, stream) = watching();
+    chat.watched_update(stream, reply("half a reply"), at(6));
+    chat.watched_update(stream, ended(Delivery::Answered), at(7));
+    assert!(!chat.running());
+    assert!(
+        !last_reply(&chat).starts_with("Streaming") && !last_reply(&chat).starts_with("Processing"),
+        "{}",
+        last_reply(&chat)
+    );
+}
+
+#[test]
+fn a_followed_stream_lost_says_its_end_cannot_be_told_not_that_it_failed() {
+    let mut opened = opened("A title");
+    opened.status = status(live("turn-d", None));
+    let mut chat = chat();
+    let effects = chat.connected(connection(Some(opened)), at(0));
+    let (ticket, _, _) = streams(&effects)[0].clone();
+    chat.watched_update(
+        ticket,
+        wire(
+            json!({"type": "error", "code": "turn_lost", "thread_id": THREAD,
+            "content": "The turn's stream was lost."}),
+        ),
+        at(1),
+    );
+    chat.watched_update(ticket, ended(Delivery::Answered), at(2));
+    let said = notices(&chat);
+    assert!(
+        said.last()
+            .is_some_and(|line| line.contains("can no longer tell")),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|line| line.contains("failed")), "{said:?}");
+}
+
+#[test]
+fn an_unknown_event_of_the_attached_turns_task_is_counted_by_its_stream_only() {
+    let (mut chat, _) = watching();
+    let before = chat.session.diagnostics.len();
+    feed(
+        &mut chat,
+        feed_event(json!({"type": "brand_new_thing", "thread_id": THREAD, "task_id": "todo-1"})),
+    );
+    assert_eq!(chat.session.diagnostics.len(), before);
+}
+
+#[test]
+fn a_reopen_answered_after_a_switch_leaves_the_new_thread_on_screen() {
+    let mut chat = ready();
+    feed(&mut chat, FeedItem::Down);
+    let back = feed(&mut chat, FeedItem::Up).expect("a lookup");
+    let effects = answer_look(&mut chat, &back, status(live("turn-z", Some("m-9"))), at(1));
+    assert_eq!(reopens(&effects), 1, "{effects:?}");
+    run(&mut chat, "/thread switch thread-2", at(2));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(3),
+    );
+    chat.thread_opened(Ok(opened_thread("thread-2", "Other")), at(3));
+    let mut late = opened("A title");
+    late.history = json!([{"role": "user", "content": "thread one's", "message_id": "m-9"}]);
+    late.status = status(live("turn-z", Some("m-9")));
+    let effects = chat.heard(Heard::Reopened(Box::new(Ok(late))), at(4));
+    assert!(streams(&effects).is_empty(), "{effects:?}");
+    assert_eq!(count(&chat, "thread one's"), 0);
+    assert_eq!(
+        chat.thread.as_ref().map(|thread| thread.id.as_str()),
+        Some("thread-2")
+    );
 }

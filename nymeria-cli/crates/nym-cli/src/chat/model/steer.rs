@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use nym_core::event::{Event, Parsed};
 use nym_core::steering::{
-    self, Level, Message, MessageId, Restored, Steering, StopAnswer, Ticket, WithdrawAnswer,
+    self, Level, Message, MessageId, Restored, STOP_REQUESTED, Steering, StopAnswer, Ticket,
+    WithdrawAnswer,
 };
 use nym_core::text::sanitize;
 use nym_protocol::{Delivery, StopOutcome, StopStatus, Withdrawal};
@@ -80,6 +81,18 @@ impl Chat {
                 .notice
                 .as_ref()
                 .is_some_and(|timed| timed.until.is_none() && timed.notice.text == RECALLING)
+        {
+            self.notice = None;
+        }
+        // A stop taken says nothing more once the turn it stopped is over
+        // (its end is in the transcript).
+        if !self.stop_at_rest
+            && self.busy.is_none()
+            && !self.steering.busy()
+            && self
+                .notice
+                .as_ref()
+                .is_some_and(|timed| timed.notice.text == STOP_REQUESTED)
         {
             self.notice = None;
         }
@@ -356,6 +369,9 @@ impl Chat {
         if self.busy.is_none() && self.thread.is_none() {
             self.say("Nothing is running.", now);
             return Vec::new();
+        }
+        if self.steering.stop_out().is_none() {
+            self.stop_at_rest = self.busy.is_none() && !self.steering.busy();
         }
         self.steer(now, Steering::stop_asked)
     }

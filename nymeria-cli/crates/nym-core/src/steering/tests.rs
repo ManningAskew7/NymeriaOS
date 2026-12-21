@@ -777,6 +777,18 @@ fn a_queued_request_that_left_the_queue_and_took_the_thread_is_stopped() {
     stop_ticket(&effects);
 }
 
+#[test]
+fn a_withdrawal_answered_after_the_turn_ahead_picked_the_request_up_keeps_no_stop() {
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    machine.turn_event(&injected(&["p7"]).event);
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert_eq!(stops(&effects), 0);
+    assert!(!machine.stop_wanted(), "nothing to wait for before leaving");
+    let effects = machine.turn_event(&ev(TOOK).event);
+    assert_eq!(stops(&effects), 0, "the turn ahead keeps running");
+}
+
 // D74: a stop that came before the turn took the thread.
 
 fn stops(effects: &[Effect]) -> usize {
@@ -1063,7 +1075,7 @@ fn the_users_stop_is_out_until_answered_and_a_switch_ends_it() {
 /// A machine with a turn started elsewhere on screen.
 fn watching() -> Steering {
     let mut machine = Steering::new(THREAD);
-    assert_eq!(machine.watched(), []);
+    assert_eq!(machine.watched(THREAD), []);
     assert!(machine.busy(), "the prompt reads as busy");
     machine
 }
@@ -1073,14 +1085,75 @@ fn w11_a_plain_message_typed_during_a_watched_turn_is_sent_into_it_and_listed() 
     let mut machine = watching();
     steer(&mut machine, "and the other one");
     assert_eq!(rows(&machine), [("and the other one", true)]);
-    // Messages that waited for a hold are sent once a watched turn shows.
+    // Messages that waited for a hold go into a watched turn told of while
+    // held, once the hold is let go: not before, since the session may still
+    // be changing the thread or the turn it shows.
     let mut machine = Steering::new(THREAD);
     machine.hold(true);
     let (_, effects) = machine.submit(Message::new("typed while held"));
     assert_eq!(effects, []);
-    let effects = machine.watched();
+    assert_eq!(machine.watched(THREAD), [], "nothing is sent while held");
+    let effects = machine.hold(false);
     assert_eq!(sent_or_started(&effects), ["typed while held"]);
+    assert!(
+        matches!(&effects[..], [Effect::Send { thread_id, .. }] if thread_id == THREAD),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn nothing_is_sent_into_the_turn_on_screen_while_held() {
+    let mut machine = watching();
+    machine.hold(true);
+    let (_, effects) = machine.submit(Message::new("typed while a switch loads"));
+    assert_eq!(effects, [], "it waits");
+    assert_eq!(rows(&machine), [("typed while a switch loads", false)]);
+    // Held again: still nothing.
+    assert_eq!(machine.hold(true), []);
+    let effects = machine.hold(false);
+    assert_eq!(sent_or_started(&effects), ["typed while a switch loads"]);
     assert!(matches!(effects[..], [Effect::Send { .. }]), "{effects:?}");
+}
+
+#[test]
+fn a_watched_turn_on_another_thread_than_the_one_messages_go_to_changes_nothing() {
+    // The provisional id of a session still connecting, and the thread the
+    // launch opens: the turn is the opened thread's, told before the
+    // machine knows that thread.
+    let mut machine = Steering::new("0000abcd");
+    machine.hold(true);
+    machine.submit(Message::new("typed early"));
+    assert_eq!(machine.watched("thread-1"), []);
+    assert!(
+        !machine.busy(),
+        "no turn on screen for the provisional thread"
+    );
+    // Named first, then told: the turn is the thread's, and what waited
+    // goes into it on that thread once let go.
+    let mut machine = Steering::new("0000abcd");
+    machine.hold(true);
+    machine.submit(Message::new("typed early"));
+    assert_eq!(machine.thread_named("thread-1"), []);
+    assert_eq!(machine.watched("thread-1"), []);
+    assert!(machine.busy());
+    let sent: Vec<String> = machine
+        .hold(false)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Send { thread_id, .. } => Some(thread_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["thread-1"]);
+    let stops: Vec<String> = machine
+        .stop_asked()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Stop { thread_id, .. } => Some(thread_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stops, ["thread-1"]);
 }
 
 #[test]
@@ -1124,7 +1197,7 @@ fn w11_ctrl_c_during_a_watched_turn_asks_one_stop_for_its_thread() {
 #[test]
 fn a_watched_turn_under_an_own_turn_changes_nothing_and_its_end_leaves_the_own_turn_running() {
     let mut machine = running();
-    assert_eq!(machine.watched(), []);
+    assert_eq!(machine.watched(THREAD), []);
     assert_eq!(machine.watched_ended(Outcome::Complete), []);
     assert!(machine.busy(), "the own turn is still on screen");
     steer(&mut machine, "still steering the own turn");

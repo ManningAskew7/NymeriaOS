@@ -469,6 +469,33 @@ fn a_typed_script_segment_is_saved_with_the_whole_rest_as_its_command() {
 }
 
 #[test]
+fn a_script_or_text_segment_split_at_its_spaces_is_shown_quoted() {
+    // Live check L6 (D151).
+    let mut chat = session();
+    let said = refused(
+        &mut chat,
+        "/statusbar set under script:date +%H:%M:%S model",
+    );
+    let (first, hint) = said.split_once('\n').expect("two lines");
+    assert!(
+        first.starts_with("Unknown segment: +%H:%M:%S. Built-in"),
+        "{said}"
+    );
+    assert_eq!(
+        hint,
+        "A script: or text: segment with spaces is written in quotes: \"script:date +%H:%M:%S\""
+    );
+    let said = refused(&mut chat, "/statusbar set turn model text:on call today");
+    assert!(
+        said.ends_with("written in quotes: \"text:on call today\""),
+        "{said}"
+    );
+    // Nothing custom before it: the word is simply unknown.
+    let said = refused(&mut chat, "/statusbar set under model bogus");
+    assert!(!said.contains("quotes"), "{said}");
+}
+
+#[test]
 fn the_status_bar_listing_says_what_a_script_segment_is() {
     // S1.
     let mut chat = session();

@@ -1359,3 +1359,28 @@ fn a_form_of_a_version_this_client_does_not_know_shows_the_markdown() {
             .trim()
     );
 }
+
+#[test]
+fn a_switch_forgets_the_prompts_waiting_on_the_thread_left() {
+    let approval = |record: &str| {
+        json!({"type": "hook_approval", "thread_id": THREAD, "record_id": record,
+            "tool_name": "bash_execute", "prompt": "Deploy now?", "tool_args_preview": "deploy.sh"})
+    };
+    let mut chat = admin();
+    run(&mut chat, "/thread switch thread-2", at(1));
+    // Asked on the thread left while the switch is on its way: they wait.
+    feed(&mut chat, feed_event(approval("rec-1")));
+    feed(&mut chat, feed_event(approval("rec-2")));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(2),
+    );
+    let effects = chat.thread_opened(Ok(opened_thread("thread-2", "Other")), at(3));
+    assert!(effects.contains(&Effect::Watch(WatchEffect::FetchPrompts)));
+    chat.heard(Heard::Prompts(Vec::new()), at(4));
+    assert!(
+        chat.form().is_none(),
+        "nothing of thread-1 is asked on thread-2"
+    );
+}

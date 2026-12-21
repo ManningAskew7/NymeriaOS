@@ -33,7 +33,7 @@ use nym_core::anchor;
 use nym_core::attach;
 use nym_core::command::Owned;
 use nym_core::form::Form;
-use nym_core::state::{CommandLevel, Entry, OnServer, UserMessage};
+use nym_core::state::{CommandLevel, Entry, NoticeKind, OnServer, UserMessage};
 use nym_core::steering::Message;
 use nym_core::text;
 use nym_protocol::Error;
@@ -244,24 +244,31 @@ impl Chat {
     }
 
     /// Why the last exchange cannot be taken back, known without asking
-    /// the server: its message is not in this thread, or may not be.
+    /// the server: its message is not in this thread, or may not be, or a
+    /// background task drawn here ran after it (the thread no longer ends
+    /// with it, and the screen already shows what ran).
     fn kept_back(&self) -> Option<String> {
         let range = self.session.last_exchange()?;
         let Entry::User(user) = &self.session.transcript[range.start] else {
             return None;
         };
-        let elsewhere = self.session.transcript[range]
-            .iter()
-            .find_map(|entry| match entry {
-                Entry::Assistant(reply) => reply.dispatch.as_ref(),
-                _ => None,
-            });
+        let exchange = &self.session.transcript[range];
+        let elsewhere = exchange.iter().find_map(|entry| match entry {
+            Entry::Assistant(reply) => reply.dispatch.as_ref(),
+            _ => None,
+        });
+        let background = exchange.iter().any(
+            |entry| matches!(entry, Entry::Notice(notice) if notice.kind == NoticeKind::Autonomous),
+        );
         let thread = self.thread.as_ref().map_or("", |thread| thread.id.as_str());
         match (user.on_server, elsewhere) {
             (OnServer::No, _) => Some(
                 "The last message was not sent: it went back to the composer when it failed. \
                  Nothing was removed."
                     .to_owned(),
+            ),
+            _ if background => Some(
+                "A background task ran after the last message, so nothing was removed.".to_owned(),
             ),
             (OnServer::Unsure | OnServer::Sending, _) => Some(format!(
                 "The last message may not be in the thread: no turn of its own ran it here. \

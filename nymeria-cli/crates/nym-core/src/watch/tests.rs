@@ -347,16 +347,33 @@ fn w4_this_clients_own_turn_is_never_attached() {
     let first = watch.feed(&message("hi"));
     let (_, last) = answer_all(&mut watch, &first, &status(turn("turn-own", Some("m-2"))));
     assert_eq!(last, []);
-    // Nor at open.
+    // Nor at open, when it is the turn on screen: the thread opened again
+    // in place under it, its stream over before the history came.
     let mut watch = Watch::new();
+    watch.claimed(THREAD);
     watch.own_named("turn-own");
     let ticket = load_ticket(&watch.open(THREAD));
+    assert_eq!(watch.own_ended(), []);
     let effects = watch.loaded(
         ticket,
         status(turn("turn-own", Some("m-1"))),
         &answered(&["m-1"]),
     );
     assert_eq!(effects, [Effect::Show { trim_at: None }]);
+}
+
+#[test]
+fn a_turn_of_this_clients_a_switch_let_go_is_watched_when_its_thread_opens_again() {
+    let mut watch = idle();
+    watch.own_started();
+    watch.own_named("turn-own");
+    // Away to another thread while it runs, then back.
+    watch.open("thread-2");
+    let ticket = load_ticket(&watch.open(THREAD));
+    let history = anchors(&[user("m-1"), reply(), user("m-2")]);
+    let effects = watch.loaded(ticket, status(turn("turn-own", Some("m-2"))), &history);
+    assert_eq!(attach(&effects).1, "turn-own", "{effects:?}");
+    assert_eq!(watch.showing(), Showing::Watched);
 }
 
 #[test]
@@ -797,11 +814,16 @@ fn w13_the_feed_back_with_nothing_on_screen_looks_once() {
     let (waits, last) = answer_all(&mut watch, &first, &no_turn());
     assert_eq!(waits, [Duration::ZERO], "one lookup");
     assert_eq!(last, []);
-    // The first connection is not a return.
+    // The first connection looks once too, as a return does: the status
+    // was read before the feed listened. Up again later, it does not.
     let mut watch = Watch::new();
     let ticket = load_ticket(&watch.open(THREAD));
     watch.loaded(ticket, no_turn(), &answered(&["m-1"]));
-    assert_eq!(watch.feed_up(), []);
+    let first = watch.feed_up();
+    let (waits, last) = answer_all(&mut watch, &first, &no_turn());
+    assert_eq!(waits, [Duration::ZERO], "one lookup");
+    assert_eq!(last, []);
+    assert_eq!(watch.feed_up(), [], "already up");
 }
 
 #[test]
@@ -843,7 +865,10 @@ fn a_tasks_turn_found_after_the_feed_was_back_reopens_rather_than_attaching_behi
 fn a_turn_found_after_the_feed_was_back_whose_message_ends_the_screen_is_attached() {
     let history = anchors(&[user("m-1"), reply(), user("m-2")]);
     let (mut watch, effects) = opened(&history, no_turn());
-    assert_eq!(effects, [Effect::Show { trim_at: None }]);
+    // Its message unanswered at open: looked for again, in vain.
+    let (waits, last) = answer_all(&mut watch, &effects, &no_turn());
+    assert_eq!(waits.len(), 3);
+    assert_eq!(last, []);
     watch.feed_down();
     let (ticket, _) = look(&watch.feed_up());
     let effects = watch.looked(ticket, status(turn("turn-a", Some("m-2"))));
@@ -1135,4 +1160,405 @@ fn the_task_drawn_from_the_feed_is_named_and_no_other() {
     assert_eq!(watch.feed_task(), Some("todo-1"));
     watch.feed(&completed("todo-1"));
     assert_eq!(watch.feed_task(), None);
+}
+
+// The review's cases: the feed's late tail of a turn shown, the first feed
+// connection, a message a watched turn took in.
+
+/// A task's turn attached at thread open (its start never seen on the feed),
+/// over and done on screen; then the feed, slower than the attach stream,
+/// delivers the turn's last chunk and its completion.
+#[test]
+fn the_feeds_late_tail_of_a_turn_attached_at_open_changes_nothing() {
+    let history = anchors(&[user("m-1"), reply(), stub("wake-1")]);
+    let running = autonomous(turn("turn-a", Some("wake-1")), "Water the plants");
+    let (mut watch, effects) = opened(&history, status(running.clone()));
+    let (ticket, _, _) = attach(&effects);
+    // Mirrored output while attached: ignored, as W8 says.
+    assert_eq!(watch.feed(&output("todo-1", "words")), []);
+    assert_eq!(watch.attach_ended(ticket), []);
+    // The attach stream's done and end were read before the feed's tail.
+    let late = watch.feed(&output("todo-1", "last words"));
+    assert_eq!(
+        late,
+        [],
+        "a late chunk of the turn just shown is no missed start"
+    );
+}
+
+#[test]
+fn the_feeds_late_tail_says_nothing_of_a_turn_shown_whole() {
+    let history = anchors(&[user("m-1"), reply(), stub("wake-1")]);
+    let running = autonomous(turn("turn-a", Some("wake-1")), "Water the plants");
+    let (mut watch, effects) = opened(&history, status(running.clone()));
+    let (ticket, _, _) = attach(&effects);
+    watch.attach_ended(ticket);
+    let first = watch.feed(&output("todo-1", "last words"));
+    // Its completion arrives while the needless lookups are out.
+    assert_eq!(watch.feed(&completed("todo-1")), []);
+    let (_, last) = answer_all(&mut watch, &first, &status(finished(running)));
+    assert!(
+        !last.iter().any(|effect| matches!(effect, Effect::Say(_))),
+        "nothing is said about a turn that was shown whole: {last:?}"
+    );
+}
+
+/// The first feed connection comes up after the thread's status was read
+/// at launch: a message another device sent in between is lost.
+#[test]
+fn the_first_feed_up_after_the_launch_read_looks_once() {
+    let mut watch = Watch::new();
+    let ticket = load_ticket(&watch.open(THREAD));
+    assert_eq!(
+        watch.loaded(ticket, no_turn(), &answered(&["m-1"])),
+        [Effect::Show { trim_at: None }]
+    );
+    let up = watch.feed_up();
+    assert!(
+        matches!(up.as_slice(), [Effect::Look { .. }]),
+        "the gap between the status read and the feed is looked into: {up:?}"
+    );
+}
+
+/// Another device's message that a watched turn took in mid-turn is still
+/// waiting here when that turn ends (nothing told the machine it was taken
+/// in); the device's next message starts a turn while the leftover is
+/// looked for. Either message may be the one that turn answers: the thread
+/// is read again rather than either echoed.
+#[test]
+fn a_message_absorbed_by_a_watched_turn_is_not_echoed_for_the_next_one() {
+    let mut watch = idle();
+    let first = watch.feed(&message("first from the phone"));
+    let (ticket, _) = look(&first);
+    let (a, _, _) = attach(&watch.looked(ticket, status(turn("turn-a", Some("m-a")))));
+    // Sent while turn-a runs: it goes into turn-a (its stream draws it).
+    assert_eq!(watch.feed(&message("second, steered into turn-a")), []);
+    let (ticket, _) = look(&watch.attach_ended(a));
+    let again = watch.looked(ticket, status(finished(turn("turn-a", Some("m-a")))));
+    let (ticket, _) = look(&again);
+    // The phone sends a third message: it becomes turn-b.
+    assert_eq!(watch.feed(&message("third from the phone")), []);
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-b"))));
+    assert_eq!(effects, [Effect::Reopen], "no guess is echoed");
+    // Read again, the history holds both messages and turn-b's: drawn to
+    // it, then attached.
+    let history = anchors(&[user("m-a"), reply(), user("m-b")]);
+    let ticket = load_ticket(&watch.open(THREAD));
+    let effects = watch.loaded(ticket, status(turn("turn-b", Some("m-b"))), &history);
+    assert_eq!(attach(&effects).2, StandIn::Nothing);
+}
+
+/// The same, with the turn's stream showing it took the second message in:
+/// nothing is left to guess, and the next turn is the third message's.
+#[test]
+fn a_message_the_turn_on_screen_took_in_is_not_looked_for() {
+    let mut watch = idle();
+    let first = watch.feed(&message("first from the phone"));
+    let (ticket, _) = look(&first);
+    let (a, _, _) = attach(&watch.looked(ticket, status(turn("turn-a", Some("m-a")))));
+    assert_eq!(watch.feed(&message("second, steered into turn-a")), []);
+    watch.taken_in("second, steered into turn-a");
+    assert_eq!(watch.attach_ended(a), [], "nothing left to look for");
+    let (ticket, _) = look(&watch.feed(&message("third from the phone")));
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-b"))));
+    assert_eq!(
+        attach(&effects).2,
+        StandIn::Echo("third from the phone".to_owned()),
+        "turn-b answers the third message"
+    );
+}
+
+/// One message waiting with nothing else behind it is the turn's to echo,
+/// even if it waited behind another turn: nothing else could be answered.
+#[test]
+fn a_lone_message_that_waited_behind_a_turn_is_echoed_for_the_turn_found() {
+    let mut watch = idle();
+    watch.own_started();
+    assert_eq!(watch.feed(&message("sent while the own turn ran")), []);
+    let (ticket, _) = look(&watch.own_ended());
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-b"))));
+    assert_eq!(
+        attach(&effects).2,
+        StandIn::Echo("sent while the own turn ran".to_owned())
+    );
+}
+
+// A history that ends at a message nothing answered yet (W5 at open).
+
+#[test]
+fn a_history_ending_unanswered_at_open_is_looked_at_again_until_its_turn_appears() {
+    let history = anchors(&[user("m-1"), reply(), user("m-2")]);
+    let (mut watch, effects) = opened(&history, no_turn());
+    assert_eq!(effects[0], Effect::Show { trim_at: None });
+    let (ticket, after) = look(&effects);
+    assert_eq!(after, LOOK_DELAYS[1], "the open's read was the first");
+    let (ticket, after) = look(&watch.looked(ticket, no_turn()));
+    assert_eq!(after, LOOK_DELAYS[2]);
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-2"))));
+    assert_eq!(
+        attach(&effects).2,
+        StandIn::Nothing,
+        "the screen ends at its message"
+    );
+}
+
+#[test]
+fn a_history_ending_at_a_message_the_status_says_was_answered_is_not_looked_at_again() {
+    let history = anchors(&[user("m-1"), reply(), user("m-2")]);
+    // The turn that answered it failed: nothing was added after it.
+    let (_, effects) = opened(&history, status(finished(turn("turn-b", Some("m-2")))));
+    assert_eq!(effects, [Effect::Show { trim_at: None }]);
+}
+
+// A trigger that joins a lookup already out is looked for once after it.
+
+#[test]
+fn a_task_started_while_the_first_feeds_lookup_is_out_is_attached_from_a_later_answer() {
+    let mut watch = Watch::new();
+    let ticket = load_ticket(&watch.open(THREAD));
+    watch.loaded(ticket, no_turn(), &answered(&["m-1"]));
+    let (ticket, _) = look(&watch.feed_up());
+    assert_eq!(watch.feed(&started("todo-1")), [], "it joins");
+    // The answer out was read before the task began.
+    let (ticket, after) = look(&watch.looked(ticket, no_turn()));
+    assert_eq!(after, LOOK_DELAYS[1]);
+    let running = autonomous(turn("turn-a", Some("wake-1")), "Water the plants");
+    let effects = watch.looked(ticket, status(running));
+    assert_eq!(attach(&effects).2, marker_for("Water the plants"));
+}
+
+// N1: a notice of a task looked for is kept and drawn once, as its turn is.
+
+fn notice(task: &str) -> FeedEvent {
+    item(
+        &json!({"type": "auth_prompt", "thread_id": THREAD, "task_id": task,
+        "provider": "GitHub", "request_code": "gh-7", "prompt_id": "p-1", "event_id": "e-1"}),
+    )
+}
+
+fn notices_drawn(effects: &[Effect]) -> usize {
+    drawn(effects)
+        .iter()
+        .filter(|event| matches!(event, Event::Notice { .. }))
+        .count()
+}
+
+#[test]
+fn a_notice_while_a_task_is_looked_for_is_drawn_with_its_turn_drawn_from_the_feed() {
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    assert_eq!(watch.feed(&notice("todo-1")), []);
+    watch.feed(&output("todo-1", "after the notice"));
+    let effects = watch.looked(ticket, no_turn());
+    assert_eq!(notices_drawn(&effects), 1, "{effects:?}");
+    let order = drawn_text(&effects);
+    let at = |needle: &str| order.iter().position(|text| text.contains(needle));
+    assert!(at("Notice") < at("after the notice"), "in order: {order:?}");
+}
+
+#[test]
+fn a_notice_while_a_task_is_looked_for_is_drawn_under_the_line_that_says_its_turn() {
+    // Its start missed and no copy of its turn: said, its notice drawn.
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&output("todo-1", "words")));
+    watch.feed(&notice("todo-1"));
+    let (_, last) = answer_all(
+        &mut watch,
+        &[Effect::Look {
+            ticket,
+            after: Duration::ZERO,
+        }],
+        &no_turn(),
+    );
+    assert!(
+        matches!(
+            &last[0],
+            Effect::Say(Note::NotShown {
+                why: Why::NoBuffer,
+                ..
+            })
+        ),
+        "{last:?}"
+    );
+    assert_eq!(notices_drawn(&last), 1, "{last:?}");
+    // Ran start to end unseen: said, its notice drawn.
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&output("todo-2", "words")));
+    watch.feed(&notice("todo-2"));
+    watch.feed(&completed("todo-2"));
+    let (_, last) = answer_all(
+        &mut watch,
+        &[Effect::Look {
+            ticket,
+            after: Duration::ZERO,
+        }],
+        &no_turn(),
+    );
+    assert_eq!(last[0], Effect::Say(Note::RanUnseen));
+    assert_eq!(notices_drawn(&last), 1, "{last:?}");
+}
+
+#[test]
+fn a_notice_while_a_task_is_looked_for_is_not_drawn_when_its_stream_is_attached() {
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    watch.feed(&notice("todo-1"));
+    let running = autonomous(turn("turn-a", Some("wake-1")), "Water the plants");
+    let effects = watch.looked(ticket, status(running));
+    attach(&effects);
+    assert_eq!(notices_drawn(&effects), 0, "the stream carries its own");
+}
+
+// Low 5: a task that starts while another turn is attached is not its tail.
+
+#[test]
+fn a_notice_with_no_task_is_never_kept_with_a_missed_start_with_no_task() {
+    let mut watch = idle();
+    let first = watch.feed(&output("", "no task named"));
+    assert_eq!(watch.feed(&notice("")), []);
+    let (_, last) = answer_all(&mut watch, &first, &no_turn());
+    assert!(
+        matches!(last.as_slice(), [Effect::Say(Note::NotShown { .. }), ..]),
+        "{last:?}"
+    );
+    assert_eq!(
+        notices_drawn(&last),
+        0,
+        "a notice of no task is the session's"
+    );
+}
+
+#[test]
+fn a_task_started_while_a_turn_is_attached_is_looked_for_once_its_output_comes() {
+    let history = anchors(&[user("m-1"), reply(), stub("wake-1")]);
+    let running = autonomous(turn("turn-a", Some("wake-1")), "Water the plants");
+    let (mut watch, effects) = opened(&history, status(running));
+    let (ticket, _, _) = attach(&effects);
+    watch.feed(&output("todo-1", "turn-a's copy"));
+    assert_eq!(watch.feed(&started("todo-2")), []);
+    assert_eq!(watch.feed(&output("todo-2", "the next turn's words")), []);
+    assert_eq!(watch.attach_ended(ticket), []);
+    assert_eq!(watch.feed(&output("todo-1", "turn-a's late tail")), []);
+    let more = watch.feed(&output("todo-2", "more of the next turn"));
+    assert!(
+        matches!(more.as_slice(), [Effect::Look { .. }]),
+        "a missed start: {more:?}"
+    );
+}
+
+#[test]
+fn a_missed_start_whose_lookups_find_only_a_finished_turn_never_shown_ran_unseen() {
+    let mut watch = idle();
+    let first = watch.feed(&output("todo-9", "words"));
+    let ended = status(finished(turn("turn-z", Some("m-z"))));
+    let (_, last) = answer_all(&mut watch, &first, &ended);
+    assert_eq!(last, [Effect::Say(Note::RanUnseen)]);
+}
+
+#[test]
+fn a_text_taken_in_takes_one_waiting_copy_of_it() {
+    let mut watch = idle();
+    watch.own_started();
+    watch.feed(&message("yes"));
+    watch.feed(&message("yes"));
+    watch.taken_in("yes");
+    // One "yes" still waits for its turn.
+    let (ticket, _) = look(&watch.own_ended());
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-b"))));
+    assert_eq!(attach(&effects).2, StandIn::Echo("yes".to_owned()));
+    assert_eq!(watch.attach_ended(attach(&effects).0), [], "none left");
+}
+
+// Cases the review's mutations showed no test reached.
+
+#[test]
+fn a_live_turn_whose_message_is_on_screen_with_more_after_it_reopens_the_thread() {
+    // m-1 is answered on screen, yet a turn on it runs: the screen is out
+    // of date with the thread.
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&message("hello")));
+    let effects = watch.looked(ticket, status(turn("turn-r", Some("m-1"))));
+    assert_eq!(effects, [Effect::Reopen]);
+}
+
+#[test]
+fn w6_a_missed_start_that_ends_while_it_is_looked_for_is_said_to_have_run_unseen() {
+    let mut watch = idle();
+    let first = watch.feed(&output("todo-1", "words"));
+    assert_eq!(watch.feed(&completed("todo-1")), []);
+    let (waits, last) = answer_all(&mut watch, &first, &no_turn());
+    assert_eq!(waits.len(), LOOK_DELAYS.len());
+    assert_eq!(last, [Effect::Say(Note::RanUnseen)]);
+    assert_eq!(
+        watch.showing(),
+        Showing::Nothing,
+        "not left waiting for an end"
+    );
+}
+
+#[test]
+fn w7_another_tasks_completion_does_not_end_the_turn_drawn_from_the_feed() {
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    watch.looked(ticket, no_turn());
+    assert_eq!(watch.feed_task(), Some("todo-1"));
+    assert_eq!(watch.feed(&completed("todo-2")), []);
+    assert_eq!(watch.feed_task(), Some("todo-1"), "still drawn");
+    assert_eq!(drawn_text(&watch.feed(&output("todo-1", "more"))), ["more"]);
+}
+
+#[test]
+fn nothing_of_a_task_is_kept_after_the_feed_dropped_while_it_was_looked_for() {
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    watch.feed(&output("todo-1", "before the drop"));
+    watch.feed_down();
+    watch.feed_up();
+    watch.feed(&output("todo-1", "after the drop"));
+    let effects = watch.looked(ticket, no_turn());
+    let text = drawn_text(&effects);
+    assert!(
+        text.iter().any(|line| line == "before the drop"),
+        "{text:?}"
+    );
+    assert!(
+        !text.iter().any(|line| line == "after the drop"),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_turn_on_a_message_already_attached_is_never_echoed_as_another_ones() {
+    // turn-b answered "hello" (echoed, its anchor learned when attached);
+    // a turn found later on that same message carries it on: the screen
+    // is read again rather than "again" echoed for it.
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&message("hello")));
+    let (b, _, _) = attach(&watch.looked(ticket, status(turn("turn-b", Some("m-2")))));
+    watch.attach_ended(b);
+    let (ticket, _) = look(&watch.feed(&message("again")));
+    let effects = watch.looked(ticket, status(turn("turn-c", Some("m-2"))));
+    assert_eq!(effects, [Effect::Reopen]);
+}
+
+#[test]
+fn a_message_that_joined_a_lookup_while_others_wait_is_not_guessed() {
+    // A task's lookup is out; the phone's message joins it, another waits.
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&started("todo-1")));
+    watch.feed(&message("first"));
+    watch.feed(&message("second"));
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-b"))));
+    assert_eq!(effects, [Effect::Reopen]);
+}
+
+#[test]
+fn a_message_sent_at_rest_is_echoed_for_the_turn_found_with_another_waiting() {
+    // Nothing ran when it came, so nothing took it in: the turn found is
+    // its own, whatever came after it.
+    let mut watch = idle();
+    let (ticket, _) = look(&watch.feed(&message("first")));
+    watch.feed(&message("second"));
+    let effects = watch.looked(ticket, status(turn("turn-b", Some("m-b"))));
+    assert_eq!(attach(&effects).2, StandIn::Echo("first".to_owned()));
 }

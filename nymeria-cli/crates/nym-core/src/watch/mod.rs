@@ -9,12 +9,14 @@
 //!
 //! - **Looked for** ([`Effect::Look`], `GET /threads/{id}/status`): when a
 //!   thread opens (the status read beside the history), when the feed
-//!   comes back with nothing on screen, on `task_started`, on another
-//!   device's `message_added`, and on turn output for a turn not on screen
-//!   (a missed start). `message_added` and a missed start are looked for
+//!   comes up with nothing on screen (back after a loss, or for the first
+//!   time: the status was read before it was listening), on `task_started`,
+//!   on another device's `message_added`, and on turn output for a turn not
+//!   on screen (a missed start). `message_added`, a missed start, and a
+//!   history that ends at a message nothing has answered yet are looked for
 //!   again after 0.4 s, 1 s and 2 s while nothing is found, since the turn
 //!   may not exist yet. One lookup is out at a time; what arrives meanwhile
-//!   joins it or waits.
+//!   joins it (and is looked for once more after it joined) or waits.
 //! - **Attached** ([`Effect::Attach`]): a live turn, not truncated, not
 //!   this client's, whose anchor (the message it answers) can be placed:
 //!   the history on screen ends at it, or something stands in for it (the
@@ -24,7 +26,11 @@
 //!   An anchor on screen with more after it, one that cannot be placed, or
 //!   any turn the screen does not end at found after the feed came back
 //!   (whole turns may have run meanwhile) opens the thread again in place
-//!   ([`Effect::Reopen`]).
+//!   ([`Effect::Reopen`]). So does a message of another device's that
+//!   waited behind a turn while others wait too: the turn it waited behind
+//!   may have taken it in, so the turn found may answer another, and the
+//!   thread is read rather than a guess echoed. A message the turn on screen
+//!   showed taken in ([`Watch::taken_in`]) waits for nothing.
 //! - **Drawn from the feed** ([`Effect::Draw`]): when `task_started` was
 //!   seen and nothing could be attached; only that task's events, ended by
 //!   its `task_completed` (or by a line when the feed drops).
@@ -35,9 +41,13 @@
 //!   silently ([`Effect::Follow`]).
 //!
 //! While a turn is attached, drawn from the feed, or this client's own is
-//! on screen, feed events of turns change nothing (W8). A finished turn is
-//! never attached (W4). The feed's notices, prompts and unknown events are
-//! the session's: the machine reads none of them.
+//! on screen, feed events of turns change nothing (W8); the tasks of those
+//! seen while a turn is attached are its own, so their late tail is no
+//! missed start. A finished turn is never attached (W4). The feed's
+//! prompts and unknown events are the session's, and so are its notices,
+//! except one of a task looked for: it is kept with the task and drawn once
+//! (N1) when the task's turn is drawn from the feed or said, never when its
+//! stream (which carries its own) is attached.
 //!
 //! Pure: no I/O, no clock. Delays are values in effects; the session waits
 //! them. Every request carries a [`Ticket`] and an answer with a stale one
@@ -248,6 +258,9 @@ enum State {
     Own,
     Attached {
         ticket: Ticket,
+        /// A task whose `task_started` came while it was attached: a turn
+        /// after it, whose events are not its tail.
+        newer: Option<String>,
     },
     FeedDrawn {
         task_id: String,
@@ -268,10 +281,19 @@ struct Looking {
     tries: usize,
     /// Another device's message: its text stands in for the user's side.
     message: Option<String>,
+    /// That message waited behind something (a turn on screen, a lookup
+    /// out): a turn may have taken it in.
+    waited: bool,
     task: Option<Task>,
     /// The feed came back: a turn whose anchor is not on screen means the
     /// screen missed something.
     feed_back: bool,
+    /// The history on screen ends at a message nothing has answered yet:
+    /// its turn may not exist yet.
+    unanswered: bool,
+    /// Lookups to make at least: one more after a trigger joined, since
+    /// the answer out may have been read before it.
+    min_tries: usize,
     /// The last answer showed a finished turn that was never shown.
     unseen: bool,
     /// The last answer's turn id, any state.
@@ -294,6 +316,9 @@ struct Task {
     cut: bool,
     /// Its `task_completed` was seen, kept or not.
     ended: bool,
+    /// Its notices (also in `kept` while that holds everything): drawn
+    /// with the line that says the turn, if it is said rather than drawn.
+    notices: Vec<Parsed>,
 }
 
 impl Task {
@@ -306,6 +331,7 @@ impl Task {
             overflow: false,
             cut: false,
             ended: false,
+            notices: Vec::new(),
         }
     }
 
@@ -329,6 +355,13 @@ impl Task {
         self.kept.push(event.parsed.clone());
     }
 
+    fn notice(&mut self, event: &FeedEvent) {
+        self.keep(event);
+        if self.notices.len() < KEEP_EVENTS {
+            self.notices.push(event.parsed.clone());
+        }
+    }
+
     /// What was kept runs to the turn's end.
     fn complete(&self) -> bool {
         matches!(
@@ -343,9 +376,16 @@ impl Task {
 
 /// The trigger that starts a lookup.
 enum Trigger {
-    Message(String),
+    /// Another device's message, and whether it waited behind something.
+    Message(String, bool),
     Task(Task),
     FeedBack,
+    /// The feed's first connection: the status the thread opened with was
+    /// read before it listened.
+    FirstFeed,
+    /// The history drawn ends at a message nothing has answered yet; the
+    /// status read beside it was the first lookup.
+    Unanswered,
 }
 
 /// What a status answer shows, as far as attaching goes.
@@ -373,7 +413,8 @@ pub struct Watch {
     known: HashSet<String>,
     /// The anchor the screen ends at: nothing was drawn after it.
     tail: Option<String>,
-    /// Turns this client started.
+    /// Turns this client started, on the thread open (a turn a switch let
+    /// go is watched like anyone's when its thread is opened again).
     own: VecDeque<String>,
     /// Turns attached, said, or drawn from the feed: never again.
     dealt: VecDeque<String>,
@@ -381,6 +422,7 @@ pub struct Watch {
     /// later feed events start nothing.
     tasks: VecDeque<String>,
     /// Another device's messages whose turns are still to be looked for.
+    /// Each waited behind something, so a turn may have taken it in.
     messages: VecDeque<String>,
     next_ticket: u64,
 }
@@ -460,6 +502,11 @@ impl Watch {
         if !same {
             self.messages.clear();
         }
+        // A turn of this client's not on screen is one a switch let go: it
+        // is watched like any other's now. The one on screen is named last.
+        let on_screen = self.own.back().cloned().filter(|_| own);
+        self.own.clear();
+        self.own.extend(on_screen);
         self.thread = Some(thread_id.to_owned());
         // A new screen: what the old one showed is above it.
         self.known.clear();
@@ -476,11 +523,11 @@ impl Watch {
     }
 
     /// The thread is left with none opened in its place (or the
-    /// connection changed): whatever was followed is let go.
+    /// connection changed): whatever was followed is let go, and turns of
+    /// this client's are forgotten as on any thread opened.
     pub fn left(&mut self) -> Vec<Effect> {
         let effects = self.release();
         *self = Self {
-            own: std::mem::take(&mut self.own),
             feed: self.feed,
             next_ticket: self.next_ticket,
             ..Self::new()
@@ -535,8 +582,16 @@ impl Watch {
                 effects
             }
             _ => {
+                let answered = status
+                    .as_ref()
+                    .and_then(|status| status.turn.as_ref())
+                    .and_then(|turn| turn.anchor.clone());
                 let mut effects = self.show_whole(anchors, State::Idle);
-                effects.extend(self.settle());
+                if self.tail.is_some() && self.tail != answered {
+                    effects.extend(self.look(Trigger::Unanswered));
+                } else {
+                    effects.extend(self.settle());
+                }
                 effects
             }
         }
@@ -617,6 +672,16 @@ impl Watch {
         {
             return Vec::new();
         }
+        if let State::Attached { newer, .. } = &mut self.state {
+            // One turn runs on a thread at a time: a task seen while one is
+            // attached is that turn, its feed copy (later than its stream,
+            // maybe), unless it started meanwhile.
+            if matches!(item.parsed.event, Event::TaskStarted { .. }) {
+                newer.get_or_insert_with(|| item.task_id.clone());
+            } else if newer.as_deref() != Some(item.task_id.as_str()) {
+                remember(&mut self.tasks, &item.task_id);
+            }
+        }
         match &item.parsed.event {
             Event::TaskStarted { task_id, .. } => self.task_started(task_id, item),
             Event::TaskCompleted { task_id, .. } => self.task_completed(task_id, item),
@@ -632,8 +697,18 @@ impl Watch {
                     Vec::new()
                 }
             }
-            Event::Notice { .. }
-            | Event::Interactive { .. }
+            Event::Notice { .. } => {
+                if let State::Looking(looking) = &mut self.state
+                    && let Some(task) = looking
+                        .task
+                        .as_mut()
+                        .filter(|task| !task.id.is_empty() && task.id == item.task_id)
+                {
+                    task.notice(item);
+                }
+                Vec::new()
+            }
+            Event::Interactive { .. }
             | Event::Diagnostic { .. }
             | Event::TurnStarted { .. }
             | Event::TurnAttach { .. }
@@ -648,21 +723,20 @@ impl Watch {
     }
 
     /// The feed is connected again (or for the first time). Coming back
-    /// with nothing on screen, it looks for what the loss hid (W13). With a
-    /// turn on screen there is nothing to look for (one turn runs on a
-    /// thread at a time), and a loading thread's status read is its lookup.
+    /// with nothing on screen, it looks for what the loss hid (W13). Up for
+    /// the first time with a thread drawn, it looks once too: the thread's
+    /// status was read before the feed listened, so a turn may have started
+    /// in between. With a turn on screen there is nothing to look for (one
+    /// turn runs on a thread at a time), and a loading thread's status read
+    /// is its lookup.
     pub fn feed_up(&mut self) -> Vec<Effect> {
-        let back = self.feed == Feed::Down;
-        self.feed = Feed::Up;
-        if !back {
-            return Vec::new();
-        }
-        match &mut self.state {
-            State::Idle => self.look(Trigger::FeedBack),
-            State::Looking(looking) => {
+        match (std::mem::replace(&mut self.feed, Feed::Up), &mut self.state) {
+            (Feed::Down, State::Idle) => self.look(Trigger::FeedBack),
+            (Feed::Down, State::Looking(looking)) => {
                 looking.feed_back = true;
                 Vec::new()
             }
+            (Feed::Unknown, State::Idle) => self.look(Trigger::FirstFeed),
             _ => Vec::new(),
         }
     }
@@ -716,7 +790,7 @@ impl Watch {
                     own: true,
                 };
             }
-            State::Attached { ticket } => {
+            State::Attached { ticket, .. } => {
                 effects.push(Effect::Release { ticket });
                 effects.push(Effect::Draw(cut(&thread, Cut::Superseded)));
             }
@@ -743,6 +817,15 @@ impl Watch {
         remember(&mut self.own, turn_id);
     }
 
+    /// The turn on screen took in a message of another device's (its
+    /// stream's `prompt_injected`, `text` as sent): that message has no turn
+    /// of its own to look for. The oldest waiting with that text goes.
+    pub fn taken_in(&mut self, text: &str) {
+        if let Some(at) = self.messages.iter().position(|message| message == text) {
+            self.messages.remove(at);
+        }
+    }
+
     /// This client's own turn is over on screen.
     pub fn own_ended(&mut self) -> Vec<Effect> {
         match &mut self.state {
@@ -762,7 +845,9 @@ impl Watch {
     /// rejoin rules gave it up and said so.
     pub fn attach_ended(&mut self, ticket: Ticket) -> Vec<Effect> {
         match self.state {
-            State::Attached { ticket: attached } if attached == ticket => {
+            State::Attached {
+                ticket: attached, ..
+            } if attached == ticket => {
                 self.state = State::Idle;
                 self.settle()
             }
@@ -814,6 +899,7 @@ impl Watch {
                     let mut task = Task::started(task_id);
                     task.keep(item);
                     looking.task = Some(task);
+                    looking.joined();
                 }
                 return Vec::new();
             }
@@ -894,9 +980,10 @@ impl Watch {
     fn message_added(&mut self, content: &str) -> Vec<Effect> {
         match &mut self.state {
             State::Closed => Vec::new(),
-            State::Idle => self.look(Trigger::Message(content.to_owned())),
+            State::Idle => self.look(Trigger::Message(content.to_owned(), false)),
             State::Looking(looking) if looking.message.is_none() => {
                 looking.message = Some(content.to_owned());
+                looking.waited = true;
                 Vec::new()
             }
             _ => {
@@ -938,21 +1025,30 @@ impl Watch {
             ticket,
             tries: 0,
             message: None,
+            waited: false,
             task: None,
             feed_back: false,
+            unanswered: false,
+            min_tries: 0,
             unseen: false,
             last_turn: None,
         };
         match trigger {
-            Trigger::Message(text) => looking.message = Some(text),
+            Trigger::Message(text, waited) => {
+                looking.message = Some(text);
+                looking.waited = waited;
+            }
             Trigger::Task(task) => looking.task = Some(task),
             Trigger::FeedBack => looking.feed_back = true,
+            Trigger::FirstFeed => {}
+            Trigger::Unanswered => {
+                looking.unanswered = true;
+                looking.tries = 1;
+            }
         }
+        let after = LOOK_DELAYS[looking.tries];
         self.state = State::Looking(Box::new(looking));
-        vec![Effect::Look {
-            ticket,
-            after: LOOK_DELAYS[0],
-        }]
+        vec![Effect::Look { ticket, after }]
     }
 
     /// Nothing is on screen any more: look for what waited.
@@ -961,7 +1057,7 @@ impl Watch {
             return Vec::new();
         }
         match self.messages.pop_front() {
-            Some(message) => self.look(Trigger::Message(message)),
+            Some(message) => self.look(Trigger::Message(message, true)),
             None => Vec::new(),
         }
     }
@@ -986,7 +1082,7 @@ impl Watch {
                     } else {
                         Why::NoAnchor
                     };
-                    self.not_shown(why, Some(&turn), task.map(|task| task.id))
+                    self.not_shown(why, Some(&turn), task)
                 }
             };
         };
@@ -1002,6 +1098,11 @@ impl Watch {
             return self.reopen();
         } else if turn.autonomous {
             StandIn::Marker(marker(&thread, &turn.source_label))
+        } else if looking.waited && !self.messages.is_empty() {
+            // The message waited behind a turn that may have taken it in,
+            // and others wait behind it: this turn may answer any of them.
+            self.return_message(looking.message);
+            return self.reopen();
         } else if let Some(text) = looking.message.clone() {
             StandIn::Echo(text)
         } else {
@@ -1019,6 +1120,9 @@ impl Watch {
         if let Some(task) = &looking.task {
             remember(&mut self.tasks, &task.id);
         }
+        // The status names a turn this screen has: attached, drawn, said,
+        // this client's own, or in the history drawn.
+        let shown = looking.last_turn.is_some() && !looking.unseen;
         let mut effects = Vec::new();
         match looking.task {
             Some(task) if task.started && !task.overflow => {
@@ -1027,8 +1131,14 @@ impl Watch {
                 }
                 return self.draw_from_feed(task);
             }
+            // Output whose start was not seen, while the thread's turn is
+            // one shown here: that turn's feed copy, arriving after its
+            // stream ended. Every turn has a buffer before its task's start
+            // is published, so a new task's turn would be the one named.
+            Some(_) if shown => {}
             Some(task) if task.ended || looking.unseen => {
                 effects.push(Effect::Say(Note::RanUnseen));
+                effects.extend(task.notices.into_iter().map(Effect::Draw));
             }
             Some(task) => {
                 let why = if task.overflow {
@@ -1036,7 +1146,7 @@ impl Watch {
                 } else {
                     Why::NoBuffer
                 };
-                return self.not_shown(why, None, Some(task.id));
+                return self.not_shown(why, None, Some(task));
             }
             None if looking.unseen => effects.push(Effect::Say(Note::RanUnseen)),
             None => {}
@@ -1074,7 +1184,10 @@ impl Watch {
         }
         self.tail = None;
         let ticket = self.ticket();
-        self.state = State::Attached { ticket };
+        self.state = State::Attached {
+            ticket,
+            newer: None,
+        };
         vec![Effect::Attach {
             ticket,
             turn_id: turn.turn_id.clone(),
@@ -1082,18 +1195,19 @@ impl Watch {
         }]
     }
 
-    fn not_shown(
-        &mut self,
-        why: Why,
-        turn: Option<&TurnView>,
-        task_id: Option<String>,
-    ) -> Vec<Effect> {
+    /// Says a running turn rather than drawing it, then what of it was
+    /// kept that is drawn anyway (its notices, N1).
+    fn not_shown(&mut self, why: Why, turn: Option<&TurnView>, task: Option<Task>) -> Vec<Effect> {
         let mut effects = vec![Effect::Say(Note::NotShown {
             why,
             source: turn
                 .map(|turn| turn.source_label.clone())
                 .unwrap_or_default(),
         })];
+        let task_id = task.map(|task| {
+            effects.extend(task.notices.into_iter().map(Effect::Draw));
+            task.id
+        });
         let follow = turn.map(|turn| {
             remember(&mut self.dealt, &turn.turn_id);
             let ticket = self.ticket();
@@ -1191,7 +1305,7 @@ impl Watch {
     /// Lets go of the stream open on the thread, if any.
     fn release(&mut self) -> Vec<Effect> {
         match self.state {
-            State::Attached { ticket }
+            State::Attached { ticket, .. }
             | State::NotShown {
                 follow: Some(ticket),
                 ..
@@ -1215,13 +1329,21 @@ impl Watch {
 
 impl Looking {
     /// Lookups to make before giving up: a turn that may not exist yet (a
-    /// message's, a missed start's) is looked for again.
+    /// message's, a missed start's, the unanswered message's at open) is
+    /// looked for again, and so is anything that joined the lookup out.
     fn limit(&self) -> usize {
-        if self.message.is_some() || self.task.as_ref().is_some_and(|task| !task.started) {
-            LOOK_DELAYS.len()
-        } else {
-            1
-        }
+        let again = self.message.is_some()
+            || self.unanswered
+            || self.task.as_ref().is_some_and(|task| !task.started);
+        let limit = if again { LOOK_DELAYS.len() } else { 1 };
+        limit.max(self.min_tries).min(LOOK_DELAYS.len())
+    }
+
+    /// A task's start joined while a lookup is out, whose answer may have
+    /// been read before it happened: one more lookup is made after it. (A
+    /// message or a missed start that joins is looked for again anyway.)
+    fn joined(&mut self) {
+        self.min_tries = self.min_tries.max(self.tries + 2);
     }
 }
 

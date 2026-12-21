@@ -905,32 +905,38 @@ fn after_another_devices_turn_retry_names_that_devices_message() {
 }
 
 #[test]
-fn after_a_scheduled_tasks_turn_undo_refuses_to_take_back_the_message_before_it() {
-    let mut chat = answered();
-    let effects = feed(&mut chat, feed_event(task_started("todo-1"))).expect("a lookup");
-    let effects = answer_look(
-        &mut chat,
-        &effects,
-        status(scheduled("turn-a", "wake-1", "Water the plants")),
-        at(12),
-    );
-    let stream = drawn_stream(&effects, "turn-a");
-    chat.watched_update(stream, reply("watered"), at(13));
-    chat.watched_update(stream, done(), at(14));
-    chat.watched_update(stream, ended(Delivery::Answered), at(15));
-    read_for(&mut chat, "/undo --yes", at(20));
-    let mut history = hello_history();
-    history.as_array_mut().expect("a list").extend([
-        json!({"role": "user", "hidden": true, "content": "", "message_id": "wake-1"}),
-        reply_entry("watered"),
-    ]);
-    let effects = chat.history_read(Ok(history), at(21));
-    assert!(rewinds(&effects).is_empty(), "{effects:?}");
-    assert!(
-        last_answer(&chat)
-            .1
-            .starts_with("The thread changed since that message"),
-        "{}",
-        last_answer(&chat).1
-    );
+fn after_a_scheduled_tasks_turn_drawn_here_a_rewind_says_so_and_asks_nothing() {
+    // Live check L2: what ran is on screen, so there is nothing to reopen
+    // the thread for, and the server need not be asked.
+    for line in ["/retry", "/undo --yes", "/undo"] {
+        let mut chat = answered();
+        let effects = feed(&mut chat, feed_event(task_started("todo-1"))).expect("a lookup");
+        let effects = answer_look(
+            &mut chat,
+            &effects,
+            status(scheduled("turn-a", "wake-1", "Water the plants")),
+            at(12),
+        );
+        let stream = drawn_stream(&effects, "turn-a");
+        chat.watched_update(stream, reply("watered"), at(13));
+        chat.watched_update(stream, done(), at(14));
+        chat.watched_update(stream, ended(Delivery::Answered), at(15));
+        let effects = run(&mut chat, line, at(20));
+        assert!(
+            reads(&effects).is_empty()
+                && rewinds(&effects).is_empty()
+                && sends(&effects).is_empty(),
+            "{line}: {effects:?}"
+        );
+        assert!(chat.form().is_none(), "{line}: no question");
+        assert_eq!(
+            last_answer(&chat),
+            (
+                line.to_owned(),
+                "A background task ran after the last message, so nothing was removed.".to_owned(),
+                CommandLevel::Error
+            ),
+            "{line}"
+        );
+    }
 }

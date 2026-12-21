@@ -5,9 +5,12 @@
 //! asks.
 //!
 //! - A thread opened (at launch, by a switch, or again in place) goes
-//!   through the machine first: its history is drawn only when the machine
-//!   says how (whole, or cut at a running turn's message), and while it
-//!   waits for the history again nothing is sent ([`Chat::held`]).
+//!   through one path ([`Chat::open_thread`]): steering, held, names the
+//!   thread first, so a turn attached as it loads is that thread's, and
+//!   nothing waiting goes anywhere on the way; then the history is drawn
+//!   only when the machine says how (whole, or cut at a running turn's
+//!   message), and while it waits for the history again nothing is sent
+//!   ([`Chat::held`]).
 //! - An attached turn's stream runs through the same pipeline as an own
 //!   turn's (`turn_io::watch`, the rejoin rules of D67 to D70): its events
 //!   are reduced, steer the machine, name the thread, and its `done` moves
@@ -21,7 +24,7 @@
 use std::time::Duration;
 
 use nym_core::anchor::{Anchors, trim_after};
-use nym_core::event::Event;
+use nym_core::event::{Event, QueueKind};
 use nym_core::history::session_from_history;
 use nym_core::prompt::{Answer, Prompt, Sent};
 use nym_core::state::{OnServer, Outcome};
@@ -103,36 +106,65 @@ pub(in crate::chat) struct Opening {
     history: Value,
     /// The [`WatchEffect::Reload`] out for it.
     reload: Option<Ticket>,
-    /// Shown again in place: the transcript from this entry on came after
-    /// the reopen began, and is kept below the history; the session's
-    /// usage, context and diagnostics stay.
-    kept_from: Option<usize>,
+    /// The transcript's first entries, kept above the history: what the
+    /// opening itself said (a switch's command and its notes).
+    above: usize,
+    /// The transcript from this entry on came after the opening began, and
+    /// is kept below the history.
+    below: usize,
+    /// Shown again in place: the session's usage, context and diagnostics
+    /// stay.
+    again: bool,
     /// The screen may have drawn something since it was opened: print it
     /// again from the welcome panel.
     replay: bool,
 }
 
+/// How a thread comes to be the session's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Arrival {
+    /// The thread the launch's connection (or a first `/login`) opened:
+    /// what was typed while it loaded was typed for it, and goes there.
+    Launch,
+    /// A switch: what waited was typed for the thread left and comes back
+    /// (D95).
+    Switch,
+    /// Opened again in place: the transcript from this entry on came after
+    /// the reopen began.
+    Again(usize),
+}
+
 impl Chat {
-    /// Opens `thread_id` in the watcher with its `history` and `status` as
-    /// read, and draws the history as the machine says. `kept_from`: the
-    /// thread is shown again in place (see [`Opening`]); otherwise the
-    /// session starts empty until the history is drawn.
-    pub(super) fn show_opened(
+    /// Opens `thread_id` with its `history` and `status` as read, and draws
+    /// the history as the machine says. Whatever the session's transcript
+    /// holds now is above the history (a switch's command and notes), except
+    /// that shown again in place, the history replaces what came before
+    /// `Arrival::Again`'s entry. Steering is held, and learns the thread,
+    /// before the watcher can attach a turn (the guide's last trap): that
+    /// turn is then the thread's, and what waited goes nowhere else. The
+    /// caller lets the hold go (`release`) once the rest of the opening is
+    /// done.
+    pub(super) fn open_thread(
         &mut self,
         thread_id: &str,
         history: Value,
         status: Option<Status>,
-        kept_from: Option<usize>,
+        arrival: Arrival,
         now: Duration,
     ) -> Vec<Effect> {
+        let mut acts = self.steering.hold(true);
+        match arrival {
+            Arrival::Launch => acts.extend(self.steering.thread_named(thread_id)),
+            Arrival::Switch => acts.extend(self.steering.thread_switched(thread_id)),
+            Arrival::Again(_) => {}
+        }
+        let mut effects = self.carried(acts, now);
         // What the screen left is above it, ended there or not.
-        self.watched = None;
-        self.following = None;
-        if kept_from.is_none() {
-            self.session = nym_core::state::Session::new(Some(thread_id.to_owned()));
+        self.forget_watched();
+        let again = matches!(arrival, Arrival::Again(_));
+        if !again {
             self.prompts.left_thread(thread_id);
         }
-        let mut effects = Vec::new();
         let mut load = None;
         for effect in self.watch.open(thread_id) {
             match effect {
@@ -144,12 +176,19 @@ impl Chat {
             return effects;
         };
         let anchors = Anchors::of(&history);
+        let held = self.session.transcript.len();
+        let (above, below) = match arrival {
+            Arrival::Again(kept_from) => (0, kept_from),
+            Arrival::Launch | Arrival::Switch => (held, held),
+        };
         self.opening = Some(Opening {
             thread_id: thread_id.to_owned(),
             history,
             reload: None,
-            kept_from,
-            replay: kept_from.is_some(),
+            above,
+            below,
+            again,
+            replay: again,
         });
         let answer = self.watch.loaded(ticket, status, &anchors);
         effects.extend(self.carry_watch(answer, now));
@@ -167,7 +206,7 @@ impl Chat {
         let mut out = Vec::new();
         for effect in effects {
             match effect {
-                // Only `Watch::open` asks it, answered in `show_opened`.
+                // Only `Watch::open` asks it, answered in `open_thread`.
                 watch::Effect::Load { .. } => {}
                 watch::Effect::Reload { ticket } => {
                     if let Some(opening) = &mut self.opening {
@@ -239,7 +278,8 @@ impl Chat {
     }
 
     /// Draws the history held for the opening thread: whole, or cut after
-    /// the message `trim_at`.
+    /// the message `trim_at`, between what the opening keeps above it and
+    /// what came after the opening began.
     fn show(&mut self, trim_at: Option<&str>) -> Vec<Effect> {
         let Some(opening) = self.opening.take() else {
             return Vec::new();
@@ -249,16 +289,18 @@ impl Chat {
             .unwrap_or(opening.history);
         let mut session = session_from_history(&history, Some(&opening.thread_id));
         let earlier = std::mem::take(&mut self.session);
-        let kept_from = opening.kept_from.unwrap_or(0);
-        if opening.kept_from.is_some() {
+        if opening.again {
             session.usage = earlier.usage;
             session.context_stats = earlier.context_stats;
             session.model = earlier.model;
             session.diagnostics = earlier.diagnostics;
         }
-        session
-            .transcript
-            .extend(earlier.transcript.into_iter().skip(kept_from));
+        let mut transcript = earlier.transcript;
+        let after = transcript.split_off(opening.below.min(transcript.len()));
+        transcript.truncate(opening.above);
+        transcript.append(&mut session.transcript);
+        transcript.extend(after);
+        session.transcript = transcript;
         session.settle_all();
         self.session = session;
         if opening.replay {
@@ -299,11 +341,11 @@ impl Chat {
         self.stop_said = None;
         let mut effects = vec![Effect::Watch(WatchEffect::Read {
             ticket,
-            thread_id,
+            thread_id: thread_id.clone(),
             turn_id,
             from_seq: None,
         })];
-        effects.extend(self.steer_watched(now));
+        effects.extend(self.steer_watched(&thread_id, now));
         effects
     }
 
@@ -311,26 +353,26 @@ impl Chat {
     /// machine: one drawn from the feed begins, or one ended or let go.
     fn sync_watched(&mut self, now: Duration) -> Vec<Effect> {
         let shown = self.watch.showing() == Showing::Watched;
-        match (shown, self.watched.is_some()) {
-            (true, false) => {
+        match (shown, self.watched.is_some(), self.watched_thread()) {
+            (true, false, Some(thread_id)) => {
                 self.watched = Some(Watched {
                     ticket: None,
                     ended: false,
                 });
                 self.stop_said = None;
-                self.steer_watched(now)
+                self.steer_watched(&thread_id, now)
             }
-            (false, true) => self.watched_over(now),
+            (false, true, _) => self.watched_over(now),
             _ => Vec::new(),
         }
     }
 
-    /// Steering learns of the turn on screen before its hold is brought up
-    /// to date: a turn drawn as the thread finishes loading is in place
-    /// before what was typed meanwhile may go, which then goes into it
-    /// rather than ahead of it as a turn of its own.
-    fn steer_watched(&mut self, now: Duration) -> Vec<Effect> {
-        let mut acts = self.steering.watched();
+    /// Steering learns of the turn on screen on `thread_id`, and only then
+    /// is its hold brought up to date: a turn drawn as the thread finishes
+    /// loading is in place before what was typed meanwhile may go, which
+    /// then goes into it rather than ahead of it as a turn of its own.
+    fn steer_watched(&mut self, thread_id: &str, now: Duration) -> Vec<Effect> {
+        let mut acts = self.steering.watched(thread_id);
         acts.extend(self.steering.hold(self.held()));
         self.carried(acts, now)
     }
@@ -361,6 +403,7 @@ impl Chat {
                 Event::Done { .. } | Event::Error { .. } | Event::TaskCompleted { .. }
             );
         }
+        self.taken_in(&parsed.event);
         self.title_from(parsed);
         self.session.apply(parsed, now);
         self.steer(now, |machine| machine.turn_event(&parsed.event))
@@ -498,11 +541,11 @@ impl Chat {
             Ok(opened) if self.watched_thread().as_deref() == Some(opened.thread.id.as_str()) => {
                 self.overview = Some(opened.overview);
                 let thread_id = opened.thread.id;
-                self.show_opened(
+                self.open_thread(
                     &thread_id,
                     opened.history,
                     opened.status,
-                    Some(kept_from),
+                    Arrival::Again(kept_from),
                     now,
                 )
             }
@@ -535,24 +578,45 @@ impl Chat {
     }
 
     /// The connection changed, or the thread was left with none in its
-    /// place: whatever the watcher followed is let go.
+    /// place: whatever the watcher followed is let go. Steering has let go
+    /// of the thread first (its switch clears the turn on screen).
     pub(super) fn watch_left(&mut self, now: Duration) -> Vec<Effect> {
+        self.forget_watched();
         let effects = self.watch.left();
-        let mut effects = self.carry_watch(effects, now);
+        let effects = self.carry_watch(effects, now);
         self.opening = None;
         self.reopening = None;
-        effects.extend(self.forget_watched(now));
         effects
     }
 
-    /// The watched turn is no longer this screen's (a thread switch or a
-    /// connection change): nothing of it is drawn, and steering lets it go.
-    fn forget_watched(&mut self, now: Duration) -> Vec<Effect> {
+    /// The watched turn is no longer this screen's (a thread opened, or a
+    /// connection change): nothing more of it is drawn here. Steering lets
+    /// it go with the thread change that comes first; a thread opened again
+    /// in place had nothing watched (the watcher attaches nothing while it
+    /// waits for the reopen).
+    fn forget_watched(&mut self) {
         self.following = None;
-        if self.watched.take().is_none() {
-            return Vec::new();
+        self.watched = None;
+    }
+
+    /// A turn on screen (this client's, or one watched) showed another
+    /// device's message taken in: no turn of its own is looked for.
+    pub(super) fn taken_in(&mut self, event: &Event) {
+        let Event::PromptQueue {
+            kind: QueueKind::PromptInjected,
+            prompts,
+            ..
+        } = event
+        else {
+            return;
+        };
+        for prompt in prompts {
+            if prompt.get("source").and_then(Value::as_str) == Some("user")
+                && let Some(text) = prompt.get("text").and_then(Value::as_str)
+            {
+                self.watch.taken_in(text);
+            }
         }
-        self.steer(now, |machine| machine.watched_ended(Outcome::Complete))
     }
 
     /// A feed event for the open thread, for the machine; and whether it

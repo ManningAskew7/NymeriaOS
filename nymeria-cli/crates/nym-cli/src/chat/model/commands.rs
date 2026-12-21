@@ -17,12 +17,12 @@ use nym_core::command::{
 };
 use nym_core::form::Form;
 use nym_core::hints::{self, Hint};
-use nym_core::state::{CommandExchange, CommandLevel};
+use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::steering::Message;
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
-use super::{Chat, Effect, KEY_HELP, Opened, Phase, keeps_running};
+use super::{Arrival, Chat, Effect, KEY_HELP, Opened, Phase, keeps_running};
 use crate::chat::help;
 
 /// A failed catalog fetch is tried again when the slash panel next shows an
@@ -674,8 +674,11 @@ impl Chat {
     /// closes. A turn this session was running there goes on on the server,
     /// let go at once when it has reached it, else once it does (nothing is
     /// sent until then, so its request is never cut short); so do messages
-    /// sent into it (D106), and what waited for it comes back (D95). On
-    /// failure the session stays where it was and says why.
+    /// sent into it (D106), and what waited for it comes back (D95). The
+    /// switch's command and what it says are printed above the thread's
+    /// history, and a turn running there is drawn under it, steered and
+    /// stopped on that thread. On failure the session stays where it was and
+    /// says why.
     pub fn thread_opened(&mut self, result: Result<Opened, String>, now: Duration) -> Vec<Effect> {
         let Some(switching) = self.switching.take() else {
             return Vec::new();
@@ -698,17 +701,13 @@ impl Chat {
                 if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
                     self.notice = None;
                 }
-                effects.extend(self.show_opened(
-                    &thread_id,
-                    opened.history,
-                    opened.status,
-                    None,
-                    now,
-                ));
+                // The new screen starts with the switch itself, its history
+                // drawn under it.
+                self.session = Session::new(Some(thread_id.clone()));
                 self.session.command(switching.exchange);
+                // A prompt's form it closes was the thread left's: opening
+                // the thread forgets that prompt.
                 self.dismiss_form();
-                // A prompt's form it closed was the thread left's.
-                self.prompts.left_thread(&thread_id);
                 match left {
                     Some(left) if left.sent => {
                         effects.push(Effect::Release(left.id));
@@ -717,10 +716,15 @@ impl Chat {
                     Some(left) => self.leaving = Some(left),
                     None => {}
                 }
+                effects.extend(self.open_thread(
+                    &thread_id,
+                    opened.history,
+                    opened.status,
+                    Arrival::Switch,
+                    now,
+                ));
                 effects.push(Effect::NewThread);
-                let thread_id = self.command_thread();
-                effects
-                    .extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
+                effects.extend(self.release(now));
             }
             Err(reason) => {
                 self.session.command(switching.exchange);

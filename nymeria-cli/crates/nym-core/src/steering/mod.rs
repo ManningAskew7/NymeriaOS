@@ -55,6 +55,10 @@ const DROPPED: &str =
     "the connection dropped before the backend confirmed it. Check the thread before resending.";
 /// A withdrawal answered after a thread switch (this client's own reason).
 const TAKEN_BACK: &str = "it was taken back out of the queue.";
+/// The notice of a stop the backend took when nothing came back with it.
+/// It says nothing once the turn it stopped is over, so the session takes
+/// it down then.
+pub const STOP_REQUESTED: &str = "Stop requested.";
 
 /// One message submitted to the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -498,8 +502,12 @@ impl Steering {
             .is_some_and(|screen| screen.stop_wanted)
     }
 
-    /// The session can (`false`) or cannot (`true`) start a turn now.
+    /// The session can (`false`) or cannot (`true`) start a turn now. While
+    /// held nothing is sent either, not even into the turn on screen: the
+    /// thread or the turn the session shows may be about to change. What
+    /// waited goes on when the hold is let go.
     pub fn hold(&mut self, held: bool) -> Vec<Effect> {
+        self.changed |= self.held && !held;
         self.held = held;
         self.finish()
     }
@@ -589,14 +597,18 @@ impl Steering {
         self.finish()
     }
 
-    /// A turn this client did not start is on screen on the thread
+    /// A turn this client did not start is on screen on `thread_id`
     /// (plan-m5 decision 7): it holds the thread, so a plain message is sent
     /// into it and listed, a stop stops it, and what cannot go that way
     /// waits for its end ([`Steering::watched_ended`]). While a turn is on
     /// screen or being settled it changes nothing: what is typed then waits
-    /// and starts a turn of its own, which queues behind it.
-    pub fn watched(&mut self) -> Vec<Effect> {
-        if !self.busy() {
+    /// and starts a turn of its own, which queues behind it. A turn on
+    /// another thread than the one messages go to changes nothing either:
+    /// the session names the thread first ([`Steering::thread_switched`],
+    /// [`Steering::thread_named`]), so nothing is ever sent or stopped on a
+    /// thread the screen does not show.
+    pub fn watched(&mut self, thread_id: &str) -> Vec<Effect> {
+        if thread_id == self.thread_id && !self.busy() {
             let mut screen = Screen::new(self.thread_id.clone(), String::new());
             screen.holds = true;
             screen.watched = true;
@@ -884,6 +896,7 @@ impl Steering {
 
     fn can_steer(&self, steerable: bool) -> bool {
         steerable
+            && !self.held
             && !self.paused
             && self.recall.is_none()
             && !self.unanswered()
@@ -1156,7 +1169,7 @@ impl Steering {
             Some(answer) if answer.idle && !retried => {
                 ("Nothing is running on this thread", Level::Info)
             }
-            Some(_) => ("Stop requested", Level::Info),
+            Some(_) => (STOP_REQUESTED.trim_end_matches('.'), Level::Info),
         };
         let restored = answer.map(|answer| answer.restored).unwrap_or_default();
         let mut texts = self.returned_by_stop(&restored);
@@ -1336,8 +1349,11 @@ impl Steering {
                     self.stop_now();
                 } else if let Some(screen) = self.screen.as_mut() {
                     // One sent on to another thread takes no thread here:
-                    // there is no turn start to wait for.
-                    screen.stop_wanted = !screen.dispatched;
+                    // there is no turn start to wait for. Nor does one the
+                    // turn ahead took in while the withdrawal was out (its
+                    // `prompt_injected` let go of `queued`): a stop now
+                    // would stop that turn.
+                    screen.stop_wanted = !screen.dispatched && screen.queued.is_some();
                     self.notice(
                         Level::Info,
                         "The message had already left the queue: it is being picked up.",

@@ -621,12 +621,15 @@ fn a_dropped_stream_is_rejoined_with_nothing_lost_or_printed_twice() {
     let _feed = serve(&backend);
     // The connection dies after `bravo`.
     backend.respond("POST", CHAT, Reply::events(four_pieces().drop_after(3)));
-    // Nothing runs when the thread opens; the turn, when it is rejoined.
+    // Nothing runs when the thread opens, nor when the feed first comes up
+    // (the watcher looks once then); the turn, when it is rejoined.
+    let at_rest = || Reply::json(200, r#"{"thread_id": "thread-1", "processing": false}"#);
     backend.respond_in_order(
         "GET",
         STATUS,
         vec![
-            Reply::json(200, r#"{"thread_id": "thread-1", "processing": false}"#),
+            at_rest(),
+            at_rest(),
             Reply::json(
                 200,
                 r#"{"thread_id": "thread-1", "processing": true, "turn": {"turn_id": "turn-1", "state": "live", "last_seq": 6}}"#,
@@ -635,6 +638,9 @@ fn a_dropped_stream_is_rejoined_with_nothing_lost_or_printed_twice() {
     );
     backend.respond("GET", ATTACH, Reply::replay(four_pieces()));
     let mut session = open("rejoin", &backend);
+    wait_until("the feed's first lookup", || {
+        requests(&backend, "GET", STATUS).len() == 2
+    });
     session.send(b"spell it\r");
     session.wait_for_text("alpha bravo charlie delta.", WAIT);
     session.wait_for_text(IDLE_BAR, WAIT);

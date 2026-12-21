@@ -417,10 +417,10 @@ impl Chat {
             let returned = self.steering.count() + self.recall_commands();
             self.new_thread = None;
             let thread_id = self.new_thread_id();
+            effects.extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             // Nothing of the thread left is drawn on the new place (W12).
             effects.extend(self.watch_left(now));
             self.prompts.left_thread(&thread_id);
-            effects.extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             if returned > 0 {
                 self.note_where_shown(format!(
                     "{returned} waiting line{} returned to the composer: {} was meant for the \

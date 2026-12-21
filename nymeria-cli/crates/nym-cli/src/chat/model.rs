@@ -65,8 +65,8 @@ use self::prompts::Prompts;
 use self::rewind::Rewinding;
 pub use self::rewind::rewind_failed;
 use self::steer::Steered;
+use self::watching::{Arrival, Opening, Watched};
 pub use self::watching::{Heard, WatchEffect};
-use self::watching::{Opening, Watched};
 use super::clipboard_io::{Native, Tool};
 use super::escape::{EscapeFilter, Filtered};
 use crate::config::LeaveChoice;
@@ -438,6 +438,9 @@ pub struct Chat {
     /// screen (or, while leaving, of the turn a switch left), for the way
     /// out.
     stop_said: Option<String>,
+    /// The user's last stop was asked with no turn on screen (`/stop` at
+    /// rest): its "Stop requested." is the only word of it, so it stays.
+    stop_at_rest: bool,
     notice: Option<TimedNotice>,
     escape: EscapeFilter,
     /// Pastes told apart by their speed, after the Escape filter (so the
@@ -546,6 +549,7 @@ impl Chat {
             notes: Vec::new(),
             notes_taken: 0,
             stop_said: None,
+            stop_at_rest: false,
             notice: None,
             escape: EscapeFilter::default(),
             bursts: PasteBursts::default(),
@@ -1021,13 +1025,20 @@ impl Chat {
 
     /// The thread the launch asked for is the session's: its history is
     /// drawn as the watcher says, and what was typed while it loaded goes
-    /// there.
+    /// there (into the turn running on it, if one is drawn).
     fn opened_at_launch(&mut self, opened: Opened, now: Duration) -> Vec<Effect> {
         let thread_id = opened.thread.id.clone();
         self.thread = Some(opened.thread);
         self.overview = Some(opened.overview);
-        let mut effects = self.show_opened(&thread_id, opened.history, opened.status, None, now);
-        effects.extend(self.steer_thread(now, |machine| machine.thread_named(&thread_id)));
+        self.session = Session::new(Some(thread_id.clone()));
+        let mut effects = self.open_thread(
+            &thread_id,
+            opened.history,
+            opened.status,
+            Arrival::Launch,
+            now,
+        );
+        effects.extend(self.release(now));
         effects
     }
 
@@ -1106,6 +1117,7 @@ impl Chat {
                         Event::Error { code, .. } if code == IMAGES_NOT_QUEUED
                     );
                 }
+                self.taken_in(&parsed.event);
                 self.title_from(&parsed);
                 self.session.apply(&parsed, now);
                 self.steer(now, |machine| machine.turn_event(&parsed.event))

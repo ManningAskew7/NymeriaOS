@@ -143,9 +143,11 @@ is judged.
 | [D135](deviations/D135-small-differences-of-the-prompt-forms.md) | Prompts | Holds sent in exact seconds, refused holds not offered, `·` in the swap hint, server text on one line |
 | [D136](deviations/D136-ctrl-c-stops-a-turn-started-elsewhere.md) | Background turns | Ctrl+C stops a turn this client did not start; typing steers it as an own turn's |
 | [D137](deviations/D137-leaving-a-turn-started-elsewhere-never-asks.md) | Lifecycle | Leaving during a turn started elsewhere never asks; the way out says it runs on |
-| [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, feed return and turn signals, never on a timer |
+| [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, the feed's first connection and its return, and turn signals, never on a timer |
 | [D139](deviations/D139-pastes-told-apart-by-their-speed.md) | Input | Where no paste event arrives (Windows console, Linux console, `NYM_PASTE_BURST=on`), keys faster than typing are one paste whose line breaks send nothing |
 | [D140](deviations/D140-windows-console-items-written-blind.md) | Platform | Windows: 24-bit color, console close, break and shutdown restore and exit as signals, no bracketed paste or kitty push, paste bursts, `clip.exe`; written blind, never run |
+| [D150](deviations/D150-stop-requested-leaves-when-the-turn-settles.md) | Lifecycle | "Stop requested." leaves the bar once the stopped turn settles; a stop asked at rest keeps it |
+| [D151](deviations/D151-a-split-script-segment-is-shown-quoted.md) | Status bar | A `script:` or `text:` segment split at its spaces is refused with the segment shown quoted |
 | [D160](deviations/D160-an-approvals-arguments-are-shown-whole.md) | Prompts | An approval's arguments are printed whole (up to the server's 2,000 characters), wrapped, above its form |
 
 ## Open gaps (until `MATRIX.md` exists)

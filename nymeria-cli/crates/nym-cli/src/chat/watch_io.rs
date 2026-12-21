@@ -170,3 +170,33 @@ async fn resolve(client: &Client, prompt: &Prompt, answer: Answer) -> Sent {
         Err(error) => Sent::Failed(error.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(body: &str) -> Status {
+        status(serde_json::from_str::<ThreadStatus>(body).expect("a status"))
+    }
+
+    #[test]
+    fn an_empty_message_id_is_no_anchor() {
+        let turn = |anchor: &str| {
+            format!(
+                r#"{{"thread_id": "t", "processing": true, "turn": {{"turn_id": "turn-1",
+                "state": "live", "last_seq": 3, "user_message_id": {anchor},
+                "holder_kind": "autonomous", "source_label": "Nightly"}}}}"#
+            )
+        };
+        let read_turn = |anchor: &str| read(&turn(anchor)).turn.expect("a turn");
+        assert_eq!(read_turn(r#""""#).anchor, None);
+        assert_eq!(read_turn("null").anchor, None);
+        let named = read_turn(r#""m-1""#);
+        assert_eq!(named.anchor.as_deref(), Some("m-1"));
+        assert!(named.live && named.autonomous);
+        assert_eq!(
+            (named.last_seq, named.source_label.as_str()),
+            (3, "Nightly")
+        );
+    }
+}

@@ -1187,6 +1187,25 @@ fn the_feeds_state_is_the_connection_shown() {
             latency_ms: Some(12)
         }
     );
+    // Its first connection: the thread's status was read before it
+    // listened, so one lookup, and the prompts.
+    let first = feed(&mut chat, FeedItem::Up).expect("a lookup");
+    let [
+        Effect::Watch(WatchEffect::Look { ticket, after, .. }),
+        Effect::Watch(WatchEffect::FetchPrompts),
+    ] = &first[..]
+    else {
+        panic!("{first:?}");
+    };
+    assert!(after.is_zero());
+    let ticket = *ticket;
+    chat.heard(
+        Heard::Looked {
+            ticket,
+            status: Some(nym_core::watch::Status::default()),
+        },
+        at(1),
+    );
     assert_eq!(feed(&mut chat, FeedItem::Up), None, "already up");
     assert_eq!(feed(&mut chat, FeedItem::Down), Some(vec![]));
     assert_eq!(chat.connection(), LinkState::Disconnected);

@@ -262,11 +262,42 @@ fn set_bar(bar: &str, raw: &[String]) -> Checked {
             done,
         ));
     }
-    let refs = raw
-        .iter()
-        .map(|item| SegmentRef::parse(item))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut refs = Vec::new();
+    for (at, item) in raw.iter().enumerate() {
+        match SegmentRef::parse(item) {
+            Ok(segment) => refs.push(segment),
+            // A `script:` or `text:` segment right before the word: most
+            // likely one segment split at its spaces.
+            Err(error)
+                if matches!(
+                    refs.last(),
+                    Some(SegmentRef::Script(_) | SegmentRef::Text(_))
+                ) =>
+            {
+                return Err(format!(
+                    "{error}\nA script: or text: segment with spaces is written in quotes: \
+                     \"{}\"",
+                    quoted(raw, at)
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let listed: Vec<String> = refs.iter().map(ToString::to_string).collect();
     let done = format!("Set {} to: {}.", bar.label(), listed.join(" "));
     Ok((AppearanceEdit::SetBar { bar, refs }, done))
+}
+
+/// The segment before `raw[at]` as it is written whole: its word, then the
+/// words from `at` up to the next one that reads as a segment of its own.
+fn quoted(raw: &[String], at: usize) -> String {
+    let rest = raw[at..]
+        .iter()
+        .take_while(|word| SegmentRef::parse(word).is_err());
+    raw[at - 1..at]
+        .iter()
+        .chain(rest)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
