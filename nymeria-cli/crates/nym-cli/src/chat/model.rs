@@ -38,7 +38,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use nym_core::command::{Catalog, SlashPanel};
-use nym_core::composer::{Composer, Context, History, Key, Outcome as KeyOutcome};
+use nym_core::composer::{Composer, Context, History, Key, Outcome as KeyOutcome, PasteBursts};
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus};
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
@@ -51,7 +51,7 @@ use nym_render::status::{
 };
 use nym_render::theme::DEFAULT_TOOL_ICON;
 use nym_render::{Theme, TranscriptOptions};
-use nym_term::caps::TerminalInfo;
+use nym_term::caps::{Clipboard, TerminalInfo};
 use serde_json::Value;
 
 use self::attach::{Attached, Checking};
@@ -67,6 +67,7 @@ pub use self::rewind::rewind_failed;
 use self::steer::Steered;
 pub use self::watching::{Heard, WatchEffect};
 use self::watching::{Opening, Watched};
+use super::clipboard_io::{Native, Tool};
 use super::escape::{EscapeFilter, Filtered};
 use crate::config::LeaveChoice;
 use crate::look::{Appearance, AppearanceEdit};
@@ -214,6 +215,12 @@ pub enum Effect {
     Download(DownloadRequest),
     /// Time `GET /health` and report with [`Chat::health_checked`].
     Health,
+    /// Give the text to the first of these clipboard programs on PATH, off
+    /// the loop, and report with [`Chat::copy_done`].
+    Copy {
+        text: String,
+        tools: Vec<Tool>,
+    },
     /// Ask the disk about a message's files, off the loop, and report with
     /// [`Chat::checked`] and the same ticket.
     Check {
@@ -299,6 +306,8 @@ pub struct Terminal {
     pub program: Option<&'static str>,
     pub columns: u16,
     pub rows: u16,
+    /// The clipboard programs that can reach this machine's clipboard.
+    pub native: Native,
 }
 
 impl Default for Terminal {
@@ -309,7 +318,26 @@ impl Default for Terminal {
             program: None,
             columns: 0,
             rows: 0,
+            native: Native::default(),
         }
+    }
+}
+
+impl Terminal {
+    /// Whether `/copy` tries a clipboard program before the terminal: only
+    /// on this machine (over SSH the program would fill the remote
+    /// machine's clipboard, and OSC 52 is the route that reaches the
+    /// user's), only where one can reach the clipboard, and only where the
+    /// terminal is not known to take OSC 52, unless `NYM_CLIPBOARD=native`
+    /// says to anyway.
+    pub fn native_first(&self) -> bool {
+        !self.info.remote
+            && !self.native.tools.is_empty()
+            && (self.native.forced
+                || matches!(
+                    self.info.clipboard,
+                    Clipboard::Unknown | Clipboard::Refused(_)
+                ))
     }
 }
 
@@ -394,6 +422,9 @@ pub struct Chat {
     pub terminal: Terminal,
     /// The clipboard write `/copy` asked for, for the next frame.
     clipboard_out: Option<String>,
+    /// What `/copy` gave a clipboard program, kept for the terminal's route
+    /// should the program fail.
+    copying: Option<(&'static str, String)>,
     /// The feed's state once connected; the launch's before.
     pub feed_down: bool,
     /// The feed's last error line that was about no thread, so that a
@@ -409,6 +440,10 @@ pub struct Chat {
     stop_said: Option<String>,
     notice: Option<TimedNotice>,
     escape: EscapeFilter,
+    /// Pastes told apart by their speed, after the Escape filter (so the
+    /// rest of a key split after its Escape is still dropped). Off until
+    /// the session sets it from [`TerminalInfo::paste_bursts`].
+    pub bursts: PasteBursts,
     /// The width the composer is laid out at, for Up and Down.
     pub composer_width: usize,
     animation: bool,
@@ -505,6 +540,7 @@ impl Chat {
             config_path: None,
             terminal: Terminal::default(),
             clipboard_out: None,
+            copying: None,
             feed_down: false,
             feed_error: None,
             notes: Vec::new(),
@@ -512,6 +548,7 @@ impl Chat {
             stop_said: None,
             notice: None,
             escape: EscapeFilter::default(),
+            bursts: PasteBursts::default(),
             composer_width: 0,
             animation,
             new_id,
@@ -678,7 +715,8 @@ impl Chat {
     }
 
     /// The next moment the screen changes without anything happening: a
-    /// held Escape runs out, a notice expires, a busy bar's time advances.
+    /// held Escape runs out, a paste goes quiet, a notice expires, a busy
+    /// bar's time advances.
     /// `None` when the session is at rest, so an idle client wakes for
     /// nothing.
     pub fn deadline(&self, now: Duration) -> Option<Duration> {
@@ -694,7 +732,7 @@ impl Chat {
                 SECOND_TICK
             }
         });
-        [self.escape.deadline(), notice, busy]
+        [self.escape.deadline(), self.bursts.deadline(), notice, busy]
             .into_iter()
             .flatten()
             .min()
@@ -702,27 +740,38 @@ impl Chat {
 
     // ----- inputs ----------------------------------------------------------
 
-    /// Time has passed: releases a held Escape.
+    /// Time has passed: releases a held Escape, and the keys held to see
+    /// whether they are a paste (a paste that went quiet, whole).
     pub fn tick(&mut self, now: Duration) -> Vec<Effect> {
         if let Some(timed) = &self.notice
             && timed.until.is_some_and(|until| now >= until)
         {
             self.notice = None;
         }
-        match self.escape.due(now) {
-            Some(key) => self.handle_key(key, now),
-            None => Vec::new(),
-        }
+        let keys = match self.escape.due(now) {
+            Some(key) => self.bursts.key(key, now),
+            None => self.bursts.due(now),
+        };
+        self.handle_keys(keys, now)
     }
 
     /// A key arrived.
     pub fn key(&mut self, key: Key, now: Duration) -> Vec<Effect> {
         let mut effects = self.tick(now);
         if let Filtered::Key(key) = self.escape.key(key, now) {
-            effects.extend(self.handle_key(key, now));
+            let keys = self.bursts.key(key, now);
+            effects.extend(self.handle_keys(keys, now));
         }
         effects.extend(self.retry_catalog(now));
         self.open_waiting_prompt(now);
+        effects
+    }
+
+    fn handle_keys(&mut self, keys: Vec<Key>, now: Duration) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for key in keys {
+            effects.extend(self.handle_key(key, now));
+        }
         effects
     }
 

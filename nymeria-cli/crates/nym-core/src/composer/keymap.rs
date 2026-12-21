@@ -195,6 +195,14 @@ pub enum Action {
     OpenEditor,
 }
 
+/// Whether a character key with `mods` types its character: with no
+/// modifier but Shift, or with Ctrl and Alt on a key that is not a letter.
+/// Windows reports AltGr as Ctrl+Alt; without that second case a German
+/// keyboard could not type `@` (AltGr+Q), the attachment trigger.
+pub(crate) const fn types(c: char, mods: Modifiers) -> bool {
+    (!mods.ctrl && !mods.alt) || (mods.ctrl && mods.alt && !c.is_ascii_alphabetic())
+}
+
 /// The key map. Its only state is the Ctrl+X chord prefix.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Keymap {
@@ -255,26 +263,22 @@ impl Keymap {
     }
 
     fn map_char(&mut self, c: char, mods: Modifiers) -> Action {
-        // Windows reports AltGr as Ctrl+Alt. Without this arm a German
-        // keyboard could not type `@` (AltGr+Q), the attachment trigger.
-        if mods.ctrl && mods.alt && !c.is_ascii_alphabetic() {
+        if types(c, mods) {
             return Action::Insert(c);
         }
         if mods.ctrl {
             return self.map_ctrl(c, mods.shift);
         }
-        if mods.alt {
-            return match c.to_ascii_lowercase() {
-                'b' => Action::WordLeft,
-                'f' => Action::WordRight,
-                'd' => Action::KillWordForward,
-                'y' => Action::YankPop,
-                // Redo where Ctrl+Shift+Z arrives as the same byte as Ctrl+Z.
-                'z' => Action::Redo,
-                _ => Action::None,
-            };
+        // Alt, the only modifier left.
+        match c.to_ascii_lowercase() {
+            'b' => Action::WordLeft,
+            'f' => Action::WordRight,
+            'd' => Action::KillWordForward,
+            'y' => Action::YankPop,
+            // Redo where Ctrl+Shift+Z arrives as the same byte as Ctrl+Z.
+            'z' => Action::Redo,
+            _ => Action::None,
         }
-        Action::Insert(c)
     }
 
     fn map_ctrl(&mut self, c: char, shift: bool) -> Action {

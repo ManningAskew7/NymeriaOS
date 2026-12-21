@@ -15,7 +15,9 @@
 //! - the bidi embeddings, overrides and isolates, and the other invisible
 //!   format characters `text::is_unsafe_char` lists (zero width space, word
 //!   joiner, byte order mark, tag characters), still go: they reorder or hide
-//!   text on screen, so what is shown would differ from what is sent.
+//!   text on screen, so what is shown would differ from what is sent;
+//! - the noncharacters U+FDD0 to U+FDEF go: they are reserved for a
+//!   program's own use, and the composer marks its large pastes with one.
 
 use crate::text;
 
@@ -27,7 +29,8 @@ const ST: char = '\u{9c}';
 /// True for a character the composer may hold, after line separators have
 /// been turned into line feeds.
 pub(crate) fn keeps(c: char) -> bool {
-    matches!(c, '\u{200C}' | '\u{200E}' | '\u{200F}') || !text::is_unsafe_char(c)
+    !matches!(c, '\u{FDD0}'..='\u{FDEF}')
+        && (matches!(c, '\u{200C}' | '\u{200E}' | '\u{200F}') || !text::is_unsafe_char(c))
 }
 
 /// A typed character as the composer stores it: a line or paragraph
@@ -225,6 +228,11 @@ mod tests {
             "tab\there",
             "tab kept, NUL and DEL dropped"
         );
+        assert_eq!(
+            clean("a\u{FDD0}b\u{FDEF}c\u{FDCF}\u{FDF0}"),
+            "abc\u{FDCF}\u{FDF0}",
+            "the noncharacters a paste could be mistaken for, and only those"
+        );
     }
 
     #[test]
@@ -236,5 +244,6 @@ mod tests {
         assert_eq!(typed('\n'), None, "a line feed is the Newline action's");
         assert_eq!(typed('\t'), None, "a tab is the Tab key's");
         assert_eq!(typed('é'), Some('é'));
+        assert_eq!(typed(super::super::paste::MARK), None);
     }
 }

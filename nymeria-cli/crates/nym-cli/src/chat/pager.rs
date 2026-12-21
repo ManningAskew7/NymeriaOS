@@ -101,7 +101,8 @@ fn found(program: &str, path: Option<&str>) -> bool {
     })
 }
 
-fn executable(path: &Path) -> bool {
+/// Whether `path` is a file this process may run.
+pub(super) fn executable(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };

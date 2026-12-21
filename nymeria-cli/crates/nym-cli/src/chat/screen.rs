@@ -811,7 +811,9 @@ mod tests {
         let draft: Vec<String> = (1..=20)
             .map(|line| format!("draft line {line:02}"))
             .collect();
-        chat.key(Key::Paste(draft.join("\n")), Duration::ZERO);
+        // Text the editor gave back, which stays text (a paste this long
+        // would be one element).
+        chat.composer.set_text(&draft.join("\n"));
         let shown = |emu: &Emu, line: &str| emu.screen_text().iter().any(|row| row.contains(line));
         let mut emu = Emu::new(80, 30);
         emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);

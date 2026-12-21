@@ -47,9 +47,9 @@ is judged.
 | [D24](deviations/D24-no-setext-headings.md) | Rendering | Not recognized; `---` is a rule |
 | [D25](deviations/D25-background-turns-update-usage.md) | State | An attached turn's `done` updates context, usage and time |
 | [D26](deviations/D26-no-upward-root-search.md) | Files | `--root`, the environment variable, or `~/.nymeria` only |
-| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded |
+| [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded; on this machine, where the terminal is unknown or refuses it, a clipboard program first (`wl-copy`, `xclip`, `xsel`, `pbcopy`, `clip.exe`; `NYM_CLIPBOARD=native` asks for it), never over SSH |
 | [D28](deviations/D28-path-completion-menu-and-history-search.md) | Input | Completion menu; real history search |
-| [D29](deviations/D29-large-paste-placeholder.md) | Input | Collapsed to a placeholder (optional) |
+| [D29](deviations/D29-large-paste-placeholder.md) | Input | A paste over 1,000 characters or 10 lines is one element drawn as `[pasted text #N: ...]`, sent, queued, edited and remembered in full; what comes back is text |
 | [D30](deviations/D30-status-labels-from-overview.md) | Status bar | Overview only |
 | [D31](deviations/D31-reference-definitions-shown-as-text.md) | Rendering | Shown as text; references do not resolve |
 | [D32](deviations/D32-raw-html-shown-as-text.md) | Rendering | Literal text |
@@ -144,6 +144,8 @@ is judged.
 | [D136](deviations/D136-ctrl-c-stops-a-turn-started-elsewhere.md) | Background turns | Ctrl+C stops a turn this client did not start; typing steers it as an own turn's |
 | [D137](deviations/D137-leaving-a-turn-started-elsewhere-never-asks.md) | Lifecycle | Leaving during a turn started elsewhere never asks; the way out says it runs on |
 | [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, feed return and turn signals, never on a timer |
+| [D139](deviations/D139-pastes-told-apart-by-their-speed.md) | Input | Where no paste event arrives (Windows console, Linux console, `NYM_PASTE_BURST=on`), keys faster than typing are one paste whose line breaks send nothing |
+| [D140](deviations/D140-windows-console-items-written-blind.md) | Platform | Windows: 24-bit color, console close, break and shutdown restore and exit as signals, no bracketed paste or kitty push, paste bursts, `clip.exe`; written blind, never run |
 
 ## Open gaps (until `MATRIX.md` exists)
 
@@ -155,4 +157,4 @@ milestone that brings them. These are not deviations: each is to be built.
 | After a failed connection, no hint that a backend answers at another local address (Python's `suggest_reachable_backend`) | 3 |
 | The terminal window title is never set; the resize policy is an environment variable (`NYM_RESIZE`), not a setting | 3 |
 | A `script:` segment in the end-of-turn summary line shows nothing (its command runs; D128) | 5 |
-| Windows input and the release builds; `/copy` through the machine's own clipboard tools (`pbcopy`, `xclip`, `xsel`, `wl-copy`) where the terminal does not take OSC 52 (D27) | 6 |
+| Windows: the release builds, and a first run of the console code written blind (D140) | 6 |

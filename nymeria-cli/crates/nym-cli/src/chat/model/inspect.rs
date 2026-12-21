@@ -3,12 +3,14 @@
 //! `rendering/details.py`), `/copy` (`commands/clipboard.py`),
 //! `/transcript` (this client's own: the whole transcript in a pager) and
 //! `/artifacts open` (`commands/artifacts.py`). Differences: D99
-//! (`/details`), D27 (`/copy` through the terminal), D100 (`/transcript`),
+//! (`/details`), D27 (`/copy` through the terminal, or a clipboard program
+//! where the terminal is not known to take it), D100 (`/transcript`),
 //! D103 (`/artifacts`).
 
 use std::collections::HashSet;
 use std::time::Duration;
 
+use nym_core::command::Owned;
 use nym_core::state::{
     Artifact, AssistantMessage, CommandLevel, Diagnostic, Entry, ErrorNotice, Session, Step,
     ToolStatus, ToolStep,
@@ -17,6 +19,8 @@ use nym_term::caps::Clipboard;
 use nym_term::encode::clipboard_write;
 use serde_json::{Map, Value};
 
+use super::super::clipboard_io::{Copied, names};
+use super::link::running;
 use super::{Chat, Effect};
 
 /// The most text `/details` shows unless asked for more.
@@ -40,28 +44,74 @@ impl Chat {
         self.answer(text, output, level)
     }
 
-    /// `/copy [N | code]`: a reply to the clipboard, through the terminal.
-    pub(super) fn copy(&mut self, args: &str, text: &str, _now: Duration) -> Vec<Effect> {
+    /// `/copy [N | code]`: a reply to the clipboard, through the terminal,
+    /// or first through a clipboard program of this machine where
+    /// [`super::Terminal::native_first`] says so.
+    pub(super) fn copy(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
         let words = match self.words(args, text) {
             Ok(words) => words,
             Err(effects) => return effects,
         };
-        let (output, level) = match copied(&self.session, words.first().map(String::as_str)) {
-            Err(error) => (error, CommandLevel::Error),
-            Ok((label, copy)) => self.send_to_clipboard(label, &copy),
+        let (label, copy) = match copied(&self.session, words.first().map(String::as_str)) {
+            Err(error) => return self.answer(text, error, CommandLevel::Error),
+            Ok(found) => found,
         };
-        self.answer(text, output, level)
+        if !self.terminal.native_first() {
+            let (output, level) = self.send_to_clipboard(label, &copy, "");
+            return self.answer(text, output, level);
+        }
+        if let Some(effects) = self.local_waits(Owned::Copy, now) {
+            return effects;
+        }
+        let mut effects = self.accept(text);
+        self.local = Some(running(Owned::Copy, text.trim()));
+        let tools = self.terminal.native.tools.clone();
+        self.copying = Some((label, copy.clone()));
+        effects.push(Effect::Copy { text: copy, tools });
+        effects
+    }
+
+    /// The clipboard program answered. When it could not copy, the
+    /// terminal's route is taken as `/copy` takes it without one, after a
+    /// sentence on why.
+    pub fn copy_done(&mut self, copied: Copied) {
+        let (Some(running), Some((label, copy))) = (self.local.take(), self.copying.take()) else {
+            return;
+        };
+        let chars = copy.chars().count();
+        let (output, level) = match copied {
+            Copied::Done(program) => (
+                format!("Copied {label} to the clipboard with {program} ({chars} chars)"),
+                CommandLevel::Success,
+            ),
+            Copied::NoTool => {
+                let looked = names(&self.terminal.native.tools);
+                let why = format!("No clipboard program was found (looked for {looked}). ");
+                self.send_to_clipboard(label, &copy, &why)
+            }
+            Copied::Failed { program, reason } => {
+                let why = format!("{program} could not copy: {reason}. ");
+                self.send_to_clipboard(label, &copy, &why)
+            }
+        };
+        self.show_answer(&running.echo, output, level);
     }
 
     /// Queues the clipboard write for the next frame and says how much went
-    /// and where; never the text.
-    fn send_to_clipboard(&mut self, label: &str, copy: &str) -> (String, CommandLevel) {
+    /// and where; never the text. `before` opens the answer: why a
+    /// clipboard program did not copy, when one was tried.
+    fn send_to_clipboard(
+        &mut self,
+        label: &str,
+        copy: &str,
+        before: &str,
+    ) -> (String, CommandLevel) {
         let bytes = copy.len();
         if bytes > COPY_LIMIT {
             return (
                 format!(
-                    "The {label} is {bytes} bytes, more than the {COPY_LIMIT} a terminal \
-                     clipboard write carries here, so nothing was copied."
+                    "{before}The {label} is {bytes} bytes, more than the {COPY_LIMIT} a \
+                     terminal clipboard write carries here, so nothing was copied."
                 ),
                 CommandLevel::Error,
             );
@@ -70,9 +120,10 @@ impl Chat {
         if let Clipboard::Refused(reason) = route {
             return (
                 format!(
-                    "Nothing was copied: {reason}. This client copies through the terminal \
-                     (OSC 52); use one that takes it, or select the text in scrollback. If \
-                     yours does take them, NYM_CLIPBOARD=osc52 sends them anyway."
+                    "{before}Nothing was copied: {reason}. This client copies through the \
+                     terminal (OSC 52); use one that takes it, or select the text in \
+                     scrollback. If yours does take them, NYM_CLIPBOARD=osc52 sends them \
+                     anyway."
                 ),
                 CommandLevel::Error,
             );
@@ -93,7 +144,13 @@ impl Chat {
                 format!("Copied {label} to clipboard ({chars} chars)")
             }
         };
-        (output, CommandLevel::Success)
+        // Sent all the same, but not by the route tried first.
+        let level = if before.is_empty() {
+            CommandLevel::Success
+        } else {
+            CommandLevel::Warning
+        };
+        (format!("{before}{output}"), level)
     }
 
     /// `/transcript`: the whole transcript in a pager.

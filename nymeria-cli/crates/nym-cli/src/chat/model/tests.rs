@@ -1457,6 +1457,7 @@ mod commands;
 mod crossings;
 mod lane;
 mod own;
+mod pastes;
 mod prompts;
 mod rewind;
 mod steering;

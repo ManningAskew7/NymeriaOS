@@ -8,11 +8,13 @@ use nym_core::state::{
     ToolStatus, ToolStep,
 };
 use nym_render::status::{Bar, SegmentGroup, SegmentKey, SegmentRef};
-use nym_term::caps::Clipboard;
+use nym_term::caps::{Clipboard, Platform};
 use serde_json::json;
 
+use super::super::inspect::COPY_LIMIT;
 use super::commands::{exchanges, run};
 use super::*;
+use crate::chat::clipboard_io::{Copied, Native};
 use crate::look::{Appearance, AppearanceEdit};
 
 const CONFIG: &str = "/home/someone/.nymeria/cli.json";
@@ -981,6 +983,207 @@ fn a_refused_copy_names_the_setting_that_sends_it_anyway() {
         output.ends_with("NYM_CLIPBOARD=osc52 sends them anyway."),
         "{output}"
     );
+}
+
+// ----- /copy through a clipboard program (D27) ------------------------------
+
+/// A session on this machine whose environment names a display, so
+/// `xclip` and `xsel` can reach the clipboard.
+fn with_programs(route: Clipboard) -> Chat {
+    let mut chat = copyable(route);
+    chat.terminal.native = Native::detect(Platform::Unix, |name| {
+        (name == "DISPLAY").then(|| ":0".to_owned())
+    });
+    chat
+}
+
+/// The copies handed to a clipboard program: the text and the programs.
+fn programs_asked(effects: &[Effect]) -> Vec<(String, Vec<&'static str>)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Copy { text, tools } => Some((
+                text.clone(),
+                tools.iter().map(|tool| tool.program).collect(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn newest_reply(chat: &Chat) -> String {
+    let Some(Entry::Assistant(newest)) = chat.session.transcript.last() else {
+        panic!("a reply");
+    };
+    newest.response_text()
+}
+
+fn last_answer(chat: &Chat) -> (String, CommandLevel) {
+    let exchange = *exchanges(chat).last().expect("an exchange");
+    (exchange.output.clone(), exchange.level)
+}
+
+#[test]
+fn copy_goes_to_a_clipboard_program_where_the_terminal_is_not_known_to_take_it() {
+    for route in [Clipboard::Unknown, Clipboard::Refused("TERM is dumb")] {
+        let mut chat = with_programs(route);
+        let expected = newest_reply(&chat);
+        let effects = run(&mut chat, "/copy", at(1));
+        assert_eq!(
+            programs_asked(&effects),
+            [(expected.clone(), vec!["xclip", "xsel"])],
+            "{route:?}"
+        );
+        assert_eq!(chat.take_clipboard(), None, "nothing through the terminal");
+        chat.copy_done(Copied::Done("xsel"));
+        assert_eq!(
+            last_answer(&chat),
+            (
+                format!(
+                    "Copied response to the clipboard with xsel ({} chars)",
+                    expected.chars().count()
+                ),
+                CommandLevel::Success
+            )
+        );
+        assert_eq!(chat.take_clipboard(), None);
+    }
+}
+
+#[test]
+fn a_terminal_that_takes_clipboard_writes_and_a_session_over_ssh_keep_the_terminal_route() {
+    for route in [Clipboard::Accepts, Clipboard::Tmux] {
+        let mut chat = with_programs(route);
+        let (_, level, effects) = answered(&mut chat, "/copy");
+        assert!(programs_asked(&effects).is_empty(), "{route:?}");
+        assert_eq!(level, CommandLevel::Success);
+        assert!(chat.take_clipboard().is_some(), "{route:?}");
+    }
+    // Over SSH a program would fill the remote machine's clipboard.
+    let mut chat = with_programs(Clipboard::Unknown);
+    chat.terminal.info.remote = true;
+    let (output, _, effects) = answered(&mut chat, "/copy");
+    assert!(programs_asked(&effects).is_empty());
+    assert!(
+        output.starts_with("Sent response to the terminal's clipboard"),
+        "{output}"
+    );
+    assert!(chat.take_clipboard().is_some(), "OSC 52, the route home");
+    let mut chat = with_programs(Clipboard::Refused("TERM is dumb"));
+    chat.terminal.info.remote = true;
+    chat.terminal.native.forced = true;
+    let (output, level, effects) = answered(&mut chat, "/copy");
+    assert!(
+        programs_asked(&effects).is_empty(),
+        "not even when asked for"
+    );
+    assert_eq!(level, CommandLevel::Error);
+    assert!(
+        output.starts_with("Nothing was copied: TERM is dumb."),
+        "{output}"
+    );
+    // No display named: nothing can reach a clipboard, the terminal it is.
+    let mut chat = copyable(Clipboard::Unknown);
+    chat.terminal.native = Native::detect(Platform::Unix, |_| None);
+    let (_, _, effects) = answered(&mut chat, "/copy");
+    assert!(programs_asked(&effects).is_empty());
+    assert!(chat.take_clipboard().is_some());
+}
+
+#[test]
+fn nym_clipboard_native_tries_the_program_before_a_terminal_that_takes_writes() {
+    let mut chat = with_programs(Clipboard::Accepts);
+    chat.terminal.native.forced = true;
+    let effects = run(&mut chat, "/copy 2", at(1));
+    assert_eq!(
+        programs_asked(&effects),
+        [("The older reply.".to_owned(), vec!["xclip", "xsel"])]
+    );
+    // It fails: the terminal, which takes them, gets the text after all.
+    chat.copy_done(Copied::Failed {
+        program: "xclip",
+        reason: "it ended with status 1".to_owned(),
+    });
+    let (output, level) = last_answer(&chat);
+    assert_eq!(level, CommandLevel::Warning);
+    assert_eq!(
+        output,
+        "xclip could not copy: it ended with status 1. Copied response to clipboard (16 chars)"
+    );
+    assert_eq!(
+        carried(&chat.take_clipboard().expect("a write")),
+        "The older reply."
+    );
+}
+
+#[test]
+fn when_no_program_copies_the_terminal_route_is_taken_and_said() {
+    let mut chat = with_programs(Clipboard::Unknown);
+    let expected = newest_reply(&chat);
+    run(&mut chat, "/copy", at(1));
+    chat.copy_done(Copied::NoTool);
+    let (output, level) = last_answer(&chat);
+    assert_eq!(level, CommandLevel::Warning);
+    assert!(
+        output.starts_with(
+            "No clipboard program was found (looked for xclip or xsel). Sent response to the \
+             terminal's clipboard"
+        ),
+        "{output}"
+    );
+    assert_eq!(carried(&chat.take_clipboard().expect("a write")), expected);
+
+    let mut chat = with_programs(Clipboard::Refused("TERM is dumb"));
+    run(&mut chat, "/copy", at(1));
+    chat.copy_done(Copied::Failed {
+        program: "xclip",
+        reason: "it did not finish in time".to_owned(),
+    });
+    let (output, level) = last_answer(&chat);
+    assert_eq!(level, CommandLevel::Error);
+    assert!(
+        output.starts_with(
+            "xclip could not copy: it did not finish in time. Nothing was copied: TERM is dumb."
+        ),
+        "{output}"
+    );
+    assert_eq!(chat.take_clipboard(), None);
+}
+
+#[test]
+fn a_program_takes_more_than_a_terminal_write_carries() {
+    let mut chat = with_programs(Clipboard::Unknown);
+    chat.session
+        .transcript
+        .push(reply_of(vec![Step::Text("x".repeat(COPY_LIMIT + 1))]));
+    let effects = run(&mut chat, "/copy", at(1));
+    assert_eq!(programs_asked(&effects)[0].0.len(), COPY_LIMIT + 1);
+    chat.copy_done(Copied::Done("xclip"));
+    assert_eq!(last_answer(&chat).1, CommandLevel::Success);
+    // Without the program the terminal's limit holds.
+    run(&mut chat, "/copy", at(2));
+    chat.copy_done(Copied::NoTool);
+    let (output, level) = last_answer(&chat);
+    assert_eq!(level, CommandLevel::Error);
+    assert!(output.contains("so nothing was copied"), "{output}");
+    assert_eq!(chat.take_clipboard(), None);
+}
+
+#[test]
+fn a_second_copy_waits_for_the_program_of_the_first() {
+    let mut chat = with_programs(Clipboard::Unknown);
+    run(&mut chat, "/copy", at(1));
+    let effects = run(&mut chat, "/copy 2", at(2));
+    assert!(programs_asked(&effects).is_empty());
+    assert_eq!(
+        chat.notice.as_ref().map(|timed| timed.notice.text.as_str()),
+        Some("/copy has to wait: /copy is running.")
+    );
+    // An answer with no copy out is let go.
+    chat.copy_done(Copied::Done("xclip"));
+    let answers = exchanges(&chat).len();
+    chat.copy_done(Copied::Done("xclip"));
+    assert_eq!(exchanges(&chat).len(), answers);
 }
 
 // ----- /transcript ----------------------------------------------------------

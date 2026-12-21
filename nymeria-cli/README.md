@@ -199,6 +199,18 @@ Escape acts after about 50 ms, so the first byte of an arrow key that
 arrived in pieces over a slow link is not taken for an Escape. Escape and
 then another key at once counts as Alt with that key.
 
+**Pastes.** A paste goes in as one edit and never sends, whatever line
+breaks it holds. One of more than 1,000 characters or 10 lines shows as
+`[pasted text #1: 1,234 chars, 42 lines]`: the arrow keys, Backspace,
+Delete, the word keys and undo take it as one piece, you can type before
+and after it, and it is sent, queued, opened in the editor and kept in
+history in full. Text that comes back (from the editor, a stopped turn,
+history) is plain text again. Where the terminal sends a paste as typed
+keys (the Windows console, the Linux console), keys that arrive faster than
+anyone types are taken as one paste, which adds about 8 ms to every key;
+`NYM_PASTE_BURST=on` does the same on another terminal without bracketed
+paste, and `off` stops it. `/doctor terminal` says which applies.
+
 **Lists under the composer.** Typing `/` opens the list of commands that
 match: Up and Down move, Tab writes the selected one in, Enter runs it,
 Escape closes the list. Tab on an `@path` completes the file name; several
@@ -259,11 +271,28 @@ reaches your own machine's clipboard over SSH and through tmux (tmux needs
 `set-clipboard on`, or `allow-passthrough on` with an outer terminal that
 takes clipboard writes). Where the terminal is known to refuse them (GNU
 screen, `TERM=dumb`), `/copy` says so; `NYM_CLIPBOARD=osc52` sends them
-anyway. A reply over 75,000 bytes is not copied.
+anyway. A reply over 75,000 bytes is not copied that way. On your own
+machine (not over SSH), where the terminal is not known to take them,
+`/copy` first gives the text to a clipboard program found on your PATH:
+`wl-copy` (Wayland), `xclip` or `xsel` (X), `pbcopy` (macOS), `clip.exe`
+(Windows), with no size limit, and the answer names it; without one it
+falls back to the terminal. `NYM_CLIPBOARD=native` uses the program first
+whatever the terminal takes. Over SSH a program is never used: it would
+fill the remote machine's clipboard.
 
-**Prompts the client cannot answer yet.** A tool approval or a model-swap
-question from the server shows as a notice naming the command that answers
-it from another client (`/hooks approve <id>`, `/fallback approve <id>`).
+**Prompts from the server.** A tool call held for your approval, or a
+question about swapping to a fallback model, opens as a small form under
+the composer: arrows choose, Enter decides, Escape leaves it for later
+(`/hooks approvals` lists what waits). Enter is ignored for the first
+moment after the form opens, so a line you were typing cannot answer it. A
+prompt that was already waiting when you open a thread is found then. One
+for another thread shows as a notice naming that thread.
+
+**Turns you did not start.** A scheduled task, a trigger, or a message you
+sent from another device on the open thread is drawn live as it runs, once.
+Typing during it sends your message into it, and Escape, Ctrl+C or `/stop`
+stops it. Opening a thread while a turn runs on it shows the history, then
+that turn.
 
 ## Messages during a turn
 
@@ -374,7 +403,8 @@ first:
    `clear` also clears it and starts again from the welcome panel (D73). A
    compaction keeps the transcript on screen and adds a notice (D14).
 7. **`/copy` goes through the terminal (OSC 52)**, so it works over SSH;
-   it does not use `pbcopy`, `xclip` and the like yet (D27).
+   on your own machine, where the terminal does not take it, it uses
+   `wl-copy`, `xclip`, `xsel`, `pbcopy` or `clip.exe` (D27).
 8. **`/help` shows the server's cards** with this client's commands added
    (D04), and server commands are sent exactly as typed (D01).
 9. **`/export` and `/artifacts download` never write over a file** unless
@@ -387,6 +417,8 @@ first:
 12. **`@file` rules:** a quoted path is one file, a message of one path is
     the file alone, and an `@word` that names nothing is text (D120, D123,
     D129).
+13. **A large paste is one element** of the draft, sent in full (D29), and
+    a paste the terminal types out as keys is still one paste (D139).
 
 ## Platforms
 
@@ -395,20 +427,19 @@ first:
 | Linux, x86_64 | Built and tested: the full test suite (including the emulator and pseudo-terminal tests against the real binary) runs here, and it is used day to day. The static musl build was run here too. |
 | Linux, arm64 | The static musl build links. Never run. |
 | macOS (Intel and Apple silicon) | Never built and never run. Every crate compiles for it, but linking needs Apple's SDK, so it cannot be built on Linux. A manual GitHub workflow (`nym-build.yml`) builds it and runs the whole test suite on macOS runners; that workflow has not been run yet. |
-| Windows (x86_64 and arm64) | Never run. The Windows code is type-checked, and an x86_64 build links (with the GNU target). The same workflow builds the MSVC binaries and runs the library crates' tests there (the client's own tests are written for Unix); it has not been run yet. |
+| Windows (x86_64 and arm64) | Never run. The Windows code is type-checked, and an x86_64 build links (with the GNU target). The console items (24-bit color, the close and break events, the modes, paste bursts, `clip.exe`) are written blind (D140). The same workflow builds the MSVC binaries and runs the library crates' tests there (the client's own tests are written for Unix); it has not been run yet. |
 
 ## Known limits
 
 - **Windows input.** The input library reads Windows console records,
-  which carry no paste events: a pasted text arrives as typed keys, so a
-  line break in it is expected to send the message, and a large paste is
-  slow. Not observed (it has never run on Windows); read from the code.
-- **Clipboard.** Only through the terminal (OSC 52); no native clipboard
-  tool yet.
-- **Approvals and model-swap questions** are notices, not forms: answer
-  them from another client.
-- **Turns this client did not start** (a scheduled task, another client)
-  are announced, not drawn.
+  which carry no paste events: a paste arrives as typed keys and is told
+  apart by its speed (D139). Not observed (it has never run on Windows);
+  read from the code.
+- **Pastes typed out as keys** (Windows, the Linux console): one of fewer
+  than three keys is typed, so a short one ending in a line break sends.
+- **Clipboard on Linux** reaches a clipboard program only with a display
+  named (`WAYLAND_DISPLAY` or `DISPLAY`); over SSH only the terminal's
+  route (OSC 52) is used.
 - **The window title** is never set.
 - **A `script:` segment in the end-of-turn line** shows nothing (its
   command still runs).

@@ -41,6 +41,20 @@ pub fn prefix_fitting(text: &str, max_width: usize) -> (&str, usize) {
     (text, used)
 }
 
+/// `1234567` as `1,234,567`.
+#[must_use]
+pub fn grouped(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
 /// True for characters that must never reach the terminal from server or
 /// model text: control characters, bidirectional overrides and invisible
 /// format characters. Line feed and tab are kept for the renderer to lay out.
@@ -254,6 +268,15 @@ mod tests {
         );
         assert_eq!(prefix_fitting("e\u{301}x", 1), ("e\u{301}", 1));
         assert_eq!(prefix_fitting("abc", 0), ("", 0));
+    }
+
+    #[test]
+    fn counts_group_by_thousands() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_000), "1,000");
+        assert_eq!(grouped(181_234_567), "181,234,567");
+        assert_eq!(grouped(-12_345), "-12,345");
     }
 
     #[test]

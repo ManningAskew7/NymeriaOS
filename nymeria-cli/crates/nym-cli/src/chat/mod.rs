@@ -18,6 +18,7 @@
 //! and how to come back to the thread as the last line. A signal never stops
 //! a running turn: the server owns it; a key asks first (`model/leave.rs`).
 
+mod clipboard_io;
 mod editor;
 mod escape;
 mod feed;
@@ -38,17 +39,19 @@ use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nym_core::composer::History;
+use nym_core::composer::{History, PasteBursts};
 use nym_core::steering::{MessageId, Ticket};
 use nym_core::text::sanitize;
 use nym_protocol::{Client, CommandOutcome, Health, StopOutcome, ThreadOverview, Withdrawal};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
+use nym_term::caps::Platform;
 use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
 use nym_term::modes::Modes;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
+use self::clipboard_io::{COPY_WAIT, Copied, Native};
 use self::feed::Feed;
 use self::handoff::{Ran, TempFile};
 use self::history_file::HistoryFile;
@@ -173,6 +176,8 @@ enum Report {
     Imported(Box<Result<(String, Imported, String), String>>),
     /// `/doctor api`'s health call and its time in milliseconds.
     Health(Result<(Health, u64), String>),
+    /// What a clipboard program did with `/copy`'s text.
+    Copied(Copied),
     /// What the disk said of a message's files, for the check `ticket`.
     Checked {
         ticket: u64,
@@ -206,7 +211,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     // with the terminal still raw.
     let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
-    let terminal = Terminal::enter(Modes::all(), move |ok| {
+    let terminal = Terminal::enter(Modes::for_platform(Platform::CURRENT), move |ok| {
         let _ = written_sender.send(ok);
     })
     .map_err(|error| {
@@ -253,7 +258,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         program: nym_term::caps::program_name(|name| std::env::var(name).ok()),
         columns: size.columns,
         rows: size.rows,
+        native: Native::detect(Platform::CURRENT, |name| std::env::var(name).ok()),
     };
+    chat.bursts = PasteBursts::new(look.info.paste_bursts);
     // Where `~` in a file command's path leads, and where a relative
     // `@path` starts.
     let home = Ambient::from_process().home;
@@ -482,12 +489,20 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     }
                     pump.written();
                 },
-                input = next_input(&mut inputs) => match input {
-                    None => break Ok(Ending::Quit),
-                    Some(Input::Resize(new)) => pump.resized(new),
-                    Some(Input::Key(key)) => {
-                        effects = chat.key(key, started.elapsed());
-                        pump.changed();
+                batch = next_inputs(&mut inputs) => {
+                    if batch.is_empty() {
+                        break Ok(Ending::Quit);
+                    }
+                    // One moment for keys that arrived together.
+                    let now = started.elapsed();
+                    for input in batch {
+                        match input {
+                            Input::Resize(new) => pump.resized(new),
+                            Input::Key(key) => {
+                                effects.extend(chat.key(key, now));
+                                pump.changed();
+                            }
+                        }
                     }
                 },
                 update = updates.recv(), if loading && !first_link => {
@@ -606,6 +621,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     }
                     Report::Health(result) => {
                         chat.health_checked(result);
+                        pump.changed();
+                    }
+                    Report::Copied(copied) => {
+                        chat.copy_done(copied);
                         pump.changed();
                     }
                     Report::Checked { ticket, answer } => {
@@ -948,6 +967,14 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     }
                 }
                 Effect::Removed(range) => screen.removed(range),
+                Effect::Copy { text, tools } => {
+                    let reports = report_sender.clone();
+                    let path = std::env::var_os("PATH");
+                    tokio::spawn(async move {
+                        let copied = clipboard_io::copy(tools, text, path, COPY_WAIT).await;
+                        let _ = reports.send(Report::Copied(copied));
+                    });
+                }
                 Effect::Health => {
                     let reports = report_sender.clone();
                     match client.clone() {
@@ -1086,10 +1113,11 @@ fn cli_config(
     }
 }
 
-/// The next input; never, while the terminal is handed to another program.
-async fn next_input(inputs: &mut Option<InputStream>) -> Option<Input> {
+/// The next inputs, those that arrived together; never, while the terminal
+/// is handed to another program. Empty when the terminal is gone.
+async fn next_inputs(inputs: &mut Option<InputStream>) -> Vec<Input> {
     match inputs {
-        Some(inputs) => inputs.next().await,
+        Some(inputs) => inputs.next_batch().await,
         None => std::future::pending().await,
     }
 }

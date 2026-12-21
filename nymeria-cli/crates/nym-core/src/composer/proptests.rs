@@ -1,7 +1,7 @@
 //! Property tests: grapheme safety and undo over random editing, the whole
-//! composer driven the way the app drives it, the cleaning rule against a
-//! model, and the layout's guarantees over random text, widths and scroll
-//! positions.
+//! composer driven the way the app drives it (large pastes included), the
+//! cleaning rule against a model, the layout's guarantees over random text,
+//! widths and scroll positions, and Up and Down moving on every press.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -47,6 +47,7 @@ const RAW: &[char] = &[
     '\u{2029}',
     '\u{AD}',
     '\u{61C}',
+    '\u{FDD0}',
 ];
 
 /// What the composer must never hold, written out from the cleaning rule's
@@ -66,6 +67,7 @@ fn forbidden(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{E0000}'..='\u{E007F}'
+                | '\u{FDD0}'..='\u{FDEF}'
         )
 }
 
@@ -95,11 +97,25 @@ fn raw_text(max: usize) -> impl Strategy<Value = String> {
     vec(raw_char(), 0..max).prop_map(|chars| chars.into_iter().collect())
 }
 
+/// A paste past one threshold or the other, with raw text around a plain
+/// middle, so its edges can be combining marks, joiners or escapes.
+fn large_paste() -> impl Strategy<Value = String> {
+    (raw_text(4), any::<bool>(), raw_text(4)).prop_map(|(head, by_lines, tail)| {
+        let middle = if by_lines {
+            "l\n".repeat(PASTE_MAX_LINES + 1)
+        } else {
+            "c".repeat(PASTE_MAX_CHARS + 1)
+        };
+        format!("{head}{middle}{tail}")
+    })
+}
+
 /// Every action, so the walk, search and menu paths are reached.
 fn any_action() -> impl Strategy<Value = Action> {
     prop_oneof![
         4 => raw_char().prop_map(Action::Insert),
         1 => raw_text(8).prop_map(Action::Paste),
+        1 => large_paste().prop_map(Action::Paste),
         3 => proptest::sample::select(vec![
             Action::None,
             Action::Newline,
@@ -266,7 +282,10 @@ fn fits(row: &Row, width: usize) -> bool {
     row.width() <= width || visible == 1
 }
 
-/// The checks every composer state must pass.
+/// The checks every composer state must pass. The caret is on a cluster
+/// boundary of the buffer's own text and of the drawn text; in the full
+/// text it may sit next to a paste that starts with a combining mark, so
+/// there it is only a char boundary.
 fn check_state(
     composer: &Composer,
     ctx: &Context,
@@ -275,13 +294,25 @@ fn check_state(
     let text = composer.text();
     let caret = composer.caret();
     prop_assert!(caret <= text.len() && text.is_char_boundary(caret));
+    let (own, own_caret) = (composer.buffer.text(), composer.buffer.caret());
     prop_assert!(
-        on_grapheme_boundary(text, caret),
-        "caret {caret} inside a cluster of {text:?} after {after:?}"
+        on_grapheme_boundary(own, own_caret),
+        "caret {own_caret} inside a cluster of {own:?} after {after:?}"
     );
     prop_assert!(
         !text.chars().any(forbidden),
         "forbidden character in {text:?} after {after:?}"
+    );
+    let request = composer.layout_request(ctx);
+    prop_assert!(
+        !request.text.contains(paste::MARK),
+        "a mark with no paste behind it after {after:?}"
+    );
+    prop_assert!(
+        on_grapheme_boundary(request.text, request.caret),
+        "drawn caret {} inside a cluster of {:?} after {after:?}",
+        request.caret,
+        request.text
     );
     let mut probe = composer.clone();
     if probe.buffer.undo() {
@@ -296,6 +327,26 @@ fn check_state(
             ..composer.layout_request(ctx)
         });
         prop_assert!(lay.caret.0 < lay.rows.len(), "caret row outside the rows");
+    }
+    // Labels wrap like text: every row fits, and the rows rejoin to what is
+    // drawn.
+    let lay = layout(&LayoutRequest {
+        max_rows: usize::MAX,
+        mask: false,
+        ghost: None,
+        ..composer.layout_request(ctx)
+    });
+    let width = if ctx.width == 0 {
+        usize::MAX
+    } else {
+        ctx.width.max(3)
+    };
+    for row in &lay.rows {
+        prop_assert!(fits(row, width), "row {:?} wider than {width}", row.text());
+    }
+    // A tab is drawn as spaces, so only text without one rejoins exactly.
+    if !request.text.contains('\t') {
+        prop_assert_eq!(joined(&lay.rows), request.text, "rows do not rejoin");
     }
     Ok(())
 }
@@ -393,6 +444,36 @@ proptest! {
                 prop_assert!(request.mask && request.ghost.is_none());
             }
             check_state(&composer, &ctx, &step)?;
+        }
+    }
+
+    #[test]
+    fn up_and_down_move_on_every_press_while_a_row_is_left(
+        actions in vec(any_action(), 0..40),
+        width in 3usize..16,
+        up in any::<bool>(),
+    ) {
+        let ctx = Context { width, ..Context::default() };
+        let mut composer = Composer::default();
+        for action in actions {
+            composer.apply(action, &ctx);
+        }
+        // Back to plain editing: Escape ends a search, Enter's submit is
+        // left unfinished.
+        composer.apply(Action::Escape, &ctx);
+        let lay = layout(&LayoutRequest {
+            max_rows: usize::MAX,
+            ..composer.layout_request(&ctx)
+        });
+        let row = lay.caret.0;
+        let before = composer.caret();
+        composer.apply(if up { Action::Up } else { Action::Down }, &ctx);
+        let after = composer.caret();
+        if up && row > 0 {
+            prop_assert!(after < before, "Up from row {row} stayed at {before}");
+        }
+        if !up && row + 1 < lay.total_rows {
+            prop_assert!(after > before, "Down from row {row} stayed at {before}");
         }
     }
 

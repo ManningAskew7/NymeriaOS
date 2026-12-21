@@ -1256,3 +1256,345 @@ fn the_backslash_rule_skips_line_feeds_after_the_backslash_as_python_does() {
     assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::None);
     assert_eq!(state(&c), ("a\n", 2));
 }
+
+// Large pastes (D29): one element, drawn as a label, sent in full.
+
+/// Text over the character threshold, on one line.
+fn long_text(fill: char) -> String {
+    std::iter::repeat_n(fill, PASTE_MAX_CHARS + 1).collect()
+}
+
+/// The label of paste `number` holding `text`.
+fn label(text: &str, number: usize) -> String {
+    let lines = text.lines().count();
+    format!(
+        "[pasted text #{number}: {} chars, {lines} line{}]",
+        crate::text::grouped(i64::try_from(text.chars().count()).unwrap()),
+        if lines == 1 { "" } else { "s" }
+    )
+}
+
+/// What the composer draws: its text with each paste as a label.
+fn shown(c: &Composer) -> String {
+    c.layout_request(&idle()).text.to_owned()
+}
+
+fn paste(c: &mut Composer, text: &str) {
+    assert_eq!(press(c, Key::Paste(text.to_owned())), Outcome::None);
+}
+
+#[test]
+fn a_large_paste_is_drawn_as_its_label_and_submitted_in_full() {
+    let pasted = long_text('x');
+    let mut c = at("say ", 4);
+    paste(&mut c, &pasted);
+    type_str(&mut c, " ok");
+    assert_eq!(shown(&c), format!("say {} ok", label(&pasted, 1)));
+    assert_eq!(label(&pasted, 1), "[pasted text #1: 1,001 chars, 1 line]");
+    let full = format!("say {pasted} ok");
+    assert_eq!(state(&c), (full.as_str(), full.len()));
+    let ctx = Context {
+        width: 30,
+        ..idle()
+    };
+    let lay = layout(&LayoutRequest {
+        max_rows: 99,
+        ..c.layout_request(&ctx)
+    });
+    let rows: Vec<String> = lay.rows.iter().map(crate::row::Row::text).collect();
+    assert_eq!(
+        rows.concat(),
+        format!("say {} ok", label(&pasted, 1)),
+        "the label wraps like text"
+    );
+    assert!(lay.rows.iter().all(|row| row.width() <= 30));
+    assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::Submit(full));
+}
+
+#[test]
+fn a_paste_is_large_past_a_thousand_characters_or_ten_lines() {
+    let mut c = Composer::default();
+    let chars = "y".repeat(PASTE_MAX_CHARS);
+    paste(&mut c, &chars);
+    assert_eq!(shown(&c), chars, "a thousand characters stay text");
+    c.load("");
+    paste(&mut c, &format!("{chars}y"));
+    assert_eq!(shown(&c), label(&format!("{chars}y"), 1));
+    c.load("");
+    let ten = "line\n".repeat(PASTE_MAX_LINES);
+    paste(&mut c, &ten);
+    assert_eq!(shown(&c), ten, "ten lines stay text");
+    c.load("");
+    let eleven = format!("{ten}more");
+    paste(&mut c, &eleven);
+    assert_eq!(shown(&c), label(&eleven, 1));
+    assert_eq!(label(&eleven, 1), "[pasted text #1: 54 chars, 11 lines]");
+    // Counted after cleaning: escape sequences do not make a paste large.
+    c.load("");
+    let colored = format!("\u{1b}[31m{}\u{1b}[0m", "z".repeat(990));
+    paste(&mut c, &colored);
+    assert_eq!(shown(&c), "z".repeat(990));
+}
+
+#[test]
+fn a_paste_is_one_unit_for_the_caret_backspace_and_delete() {
+    let pasted = long_text('p');
+    let mut c = at("ab", 1);
+    paste(&mut c, &pasted);
+    let after = 1 + pasted.len();
+    assert_eq!(c.caret(), after);
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(c.caret(), 1, "one Left crosses the whole paste");
+    press(&mut c, key(KeyCode::Right));
+    assert_eq!(c.caret(), after, "one Right crosses it back");
+    press(&mut c, key(KeyCode::Backspace));
+    assert_eq!(state(&c), ("ab", 1), "one Backspace removes it");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(state(&c), (format!("a{pasted}b").as_str(), after));
+    press(&mut c, key(KeyCode::Left));
+    press(&mut c, key(KeyCode::Delete));
+    assert_eq!(state(&c), ("ab", 1), "one Delete removes it");
+}
+
+#[test]
+fn word_motions_and_kills_take_a_paste_as_a_word_of_its_own() {
+    let pasted = long_text('w');
+    let mut c = at("foo", 3);
+    paste(&mut c, &pasted);
+    type_str(&mut c, "bar");
+    let full = format!("foo{pasted}bar");
+    let (before, after) = (3, 3 + pasted.len());
+    press(&mut c, Key::alt('b'));
+    assert_eq!(c.caret(), after, "the word after it stops at it");
+    press(&mut c, Key::alt('b'));
+    assert_eq!(c.caret(), before);
+    press(&mut c, Key::alt('b'));
+    assert_eq!(c.caret(), 0);
+    press(&mut c, Key::alt('f'));
+    assert_eq!(c.caret(), before);
+    press(&mut c, Key::alt('f'));
+    assert_eq!(c.caret(), after);
+    // Ctrl+W kills up to the paste, then the paste alone, into one entry
+    // that a yank puts back with the paste whole.
+    press(&mut c, Key::ctrl('e'));
+    press(&mut c, Key::ctrl('w'));
+    assert_eq!(c.text(), format!("foo{pasted}"));
+    press(&mut c, Key::ctrl('w'));
+    assert_eq!(state(&c), ("foo", 3));
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(state(&c), (full.as_str(), full.len()));
+    assert_eq!(shown(&c), format!("foo{}bar", label(&pasted, 1)));
+    // Ctrl+K from before it takes it and the rest of the line.
+    press(&mut c, Key::ctrl('a'));
+    press(&mut c, Key::alt('f'));
+    press(&mut c, Key::ctrl('k'));
+    assert_eq!(state(&c), ("foo", 3));
+    // Two side by side are two words.
+    c.load("");
+    paste(&mut c, &pasted);
+    paste(&mut c, &pasted);
+    press(&mut c, Key::alt('b'));
+    assert_eq!(c.caret(), pasted.len());
+    press(&mut c, Key::ctrl('w'));
+    assert_eq!(state(&c), (pasted.as_str(), 0), "the first one went");
+}
+
+#[test]
+fn undo_and_redo_take_a_paste_out_and_back_in_one_step() {
+    let pasted = format!("{}\nend", "line\n".repeat(20));
+    let mut c = Composer::default();
+    type_str(&mut c, "hi ");
+    paste(&mut c, &pasted);
+    type_str(&mut c, "bye");
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), format!("hi {pasted}"));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(state(&c), ("hi ", 3), "one undo removes the paste");
+    press(&mut c, Key::alt('z'));
+    let full = format!("hi {pasted}");
+    assert_eq!(
+        state(&c),
+        (full.as_str(), full.len()),
+        "one redo puts it back"
+    );
+    assert_eq!(shown(&c), format!("hi {}", label(&pasted, 1)));
+}
+
+#[test]
+fn several_pastes_keep_their_own_numbers_and_text() {
+    let (one, two, three) = (long_text('1'), long_text('2'), long_text('3'));
+    let mut c = Composer::default();
+    paste(&mut c, &one);
+    type_str(&mut c, " and ");
+    paste(&mut c, &two);
+    assert_eq!(
+        shown(&c),
+        format!("{} and {}", label(&one, 1), label(&two, 2))
+    );
+    assert_eq!(c.text(), format!("{one} and {two}"));
+    // Removing the first does not renumber the second, and a new paste
+    // never takes a number still shown.
+    press(&mut c, Key::ctrl('a'));
+    press(&mut c, key(KeyCode::Delete));
+    paste(&mut c, &three);
+    assert_eq!(
+        shown(&c),
+        format!("{} and {}", label(&three, 3), label(&two, 2))
+    );
+    assert_eq!(c.text(), format!("{three} and {two}"));
+    // An empty draft starts again at #1.
+    c.load("");
+    paste(&mut c, &one);
+    assert_eq!(shown(&c), label(&one, 1));
+}
+
+#[test]
+fn a_yanked_paste_is_numbered_for_the_draft_it_enters() {
+    let pasted = long_text('k');
+    let mut c = Composer::default();
+    paste(&mut c, &pasted);
+    press(&mut c, Key::ctrl('u'));
+    assert_eq!(c.text(), "");
+    press(&mut c, Key::ctrl('y'));
+    press(&mut c, Key::ctrl('y'));
+    assert_eq!(
+        shown(&c),
+        format!("{}{}", label(&pasted, 1), label(&pasted, 2))
+    );
+    assert_eq!(c.text(), format!("{pasted}{pasted}"));
+}
+
+#[test]
+fn a_secret_field_takes_a_large_paste_as_masked_text() {
+    let key_text = long_text('s');
+    let mut c = Composer::default();
+    c.handle(Key::Paste(key_text.clone()), &secret());
+    let request = c.layout_request(&secret());
+    assert_eq!(request.text, key_text, "nothing to collapse");
+    assert!(request.mask);
+}
+
+#[test]
+fn text_that_comes_back_is_kept_in_full_and_only_a_paste_collapses() {
+    let long = long_text('r');
+    let mut c = Composer::default();
+    c.set_text(&long);
+    assert_eq!(shown(&c), long, "the editor's result");
+    c.load(&long);
+    assert_eq!(shown(&c), long, "a draft put back");
+    c.load("");
+    assert_eq!(c.restore(std::slice::from_ref(&long)), 1);
+    assert_eq!(shown(&c), long, "a message handed back");
+    // History holds what was sent: the paste in full.
+    let mut c = Composer::default();
+    paste(&mut c, &long);
+    let Outcome::Submit(sent) = press(&mut c, key(KeyCode::Enter)) else {
+        panic!("Enter did not submit");
+    };
+    assert_eq!(sent, long);
+    assert!(c.finish_submit(&sent, true));
+    press(&mut c, key(KeyCode::Up));
+    assert_eq!(c.text(), long);
+    assert_eq!(shown(&c), long, "a history entry");
+}
+
+#[test]
+fn restore_adds_below_a_draft_and_keeps_its_paste_whole() {
+    let pasted = long_text('d');
+    let mut c = Composer::default();
+    paste(&mut c, &pasted);
+    assert_eq!(c.restore(&["handed back".to_owned()]), 1);
+    assert_eq!(c.text(), format!("{pasted}\n---\nhanded back"));
+    assert_eq!(
+        shown(&c),
+        format!("{}\n---\nhanded back", label(&pasted, 1))
+    );
+    assert_eq!(c.caret(), c.text().len());
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), pasted, "one undo takes the restore back");
+}
+
+#[test]
+fn a_backslash_ending_a_paste_is_the_pastes_and_enter_submits() {
+    let pasted = format!("{}\\", long_text('b'));
+    let mut c = Composer::default();
+    paste(&mut c, &pasted);
+    assert_eq!(press(&mut c, key(KeyCode::Enter)), Outcome::Submit(pasted));
+}
+
+#[test]
+fn up_and_down_through_a_wrapped_label_move_on_every_press() {
+    let pasted = long_text('u');
+    let mut c = at("a\n", 2);
+    paste(&mut c, &pasted);
+    type_str(&mut c, "\u{2028}b");
+    let ctx = Context {
+        width: 12,
+        ..idle()
+    };
+    let rows = |c: &Composer| {
+        layout(&LayoutRequest {
+            max_rows: 99,
+            ..c.layout_request(&ctx)
+        })
+    };
+    // `a`, the label over several rows, `b`.
+    assert!(rows(&c).total_rows > 4);
+    let after_paste = 2 + pasted.len();
+    let end = c.text().len();
+    let mut seen = vec![c.caret()];
+    for _ in 0..2 {
+        c.handle(key(KeyCode::Up), &ctx);
+        seen.push(c.caret());
+    }
+    assert_eq!(
+        seen,
+        [end, 2, 1],
+        "from `b`, up into the label goes to the paste's start, then to `a`"
+    );
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        c.handle(key(KeyCode::Down), &ctx);
+        seen.push(c.caret());
+    }
+    assert_eq!(
+        seen,
+        [after_paste, end],
+        "down into the label goes to the paste's end, then to `b`"
+    );
+}
+
+#[test]
+fn tab_never_completes_a_token_that_runs_into_a_paste() {
+    let pasted = long_text('t');
+    let mut c = at("see @src", 8);
+    assert!(matches!(
+        press(&mut c, key(KeyCode::Tab)),
+        Outcome::Complete(_)
+    ));
+    paste(&mut c, &pasted);
+    assert_eq!(press(&mut c, key(KeyCode::Tab)), Outcome::None);
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(
+        press(&mut c, key(KeyCode::Tab)),
+        Outcome::None,
+        "nor from before it"
+    );
+}
+
+#[test]
+fn up_into_a_label_joined_to_a_prepend_character_still_moves() {
+    // Found by the Up and Down property: U+0600 is a Prepend character,
+    // one cluster with the paste after it, so the paste's start is no
+    // place for the caret. Up takes the whole cluster.
+    let pasted = long_text('c');
+    let mut c = Composer::default();
+    paste(&mut c, &pasted);
+    press(&mut c, key(KeyCode::Left));
+    press(&mut c, Key::char('\u{600}'));
+    let end = c.text().len();
+    assert_eq!(c.caret(), end, "the caret cannot stop inside the cluster");
+    let ctx = Context { width: 3, ..idle() };
+    c.handle(key(KeyCode::Up), &ctx);
+    assert_eq!(c.caret(), 0);
+}

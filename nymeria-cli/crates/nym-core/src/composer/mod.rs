@@ -27,13 +27,24 @@
 //! [`Composer::set_text`] is the external editor's result, undoable;
 //! [`Composer::restore`] appends messages handed back by a stop or a recall
 //! to the draft.
+//!
+//! A large paste is one element in the draft, drawn as a label (`paste.rs`,
+//! D29). [`Composer::text`] and [`Composer::caret`] always read the full
+//! text, so whatever leaves the composer (a submit, the editor, history, a
+//! form's value) carries the paste in place. Text that comes back (the
+//! editor's result, a message handed back or recalled, a history entry, a
+//! draft a form put aside) comes back in full: only a paste is collapsed.
+//! [`PasteBursts`] turns keys that arrive faster than anyone types into one
+//! paste, for terminals that deliver no paste events (D139).
 
 mod buffer;
+mod burst;
 mod clean;
 mod completion;
 mod history;
 mod keymap;
 mod layout;
+mod paste;
 
 #[cfg(test)]
 mod proptests;
@@ -42,10 +53,12 @@ mod tests;
 
 use std::ops::Range;
 
+pub use burst::{KEY_GAP, MIN_KEYS, PasteBursts, QUIET};
 pub use completion::{CompletionMenu, CompletionRequest};
 pub use history::{History, SearchStatus};
 pub use keymap::{Action, Key, KeyCode, Modifiers};
 pub use layout::{Layout, LayoutRequest, layout};
+pub use paste::{MAX_CHARS as PASTE_MAX_CHARS, MAX_LINES as PASTE_MAX_LINES};
 
 use buffer::{Buffer, KillRing, WordKind};
 pub(crate) use clean::clean;
@@ -172,7 +185,7 @@ impl Default for Composer {
 impl std::fmt::Debug for Composer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Composer")
-            .field("chars", &self.buffer.text().chars().count())
+            .field("chars", &self.buffer.full().chars().count())
             .field("caret", &self.buffer.caret())
             .finish_non_exhaustive()
     }
@@ -226,15 +239,17 @@ impl Composer {
         }
     }
 
+    /// The draft, every large paste in full in its place.
     #[must_use]
     pub fn text(&self) -> &str {
-        self.buffer.text()
+        self.buffer.full()
     }
 
-    /// The caret, as a byte offset into [`Self::text`].
+    /// The caret, as a byte offset into [`Self::text`]. Never inside a
+    /// large paste: before or after it.
     #[must_use]
-    pub const fn caret(&self) -> usize {
-        self.buffer.caret()
+    pub fn caret(&self) -> usize {
+        self.buffer.full_caret()
     }
 
     /// True while Up has moved into history. Panels that also use the arrow
@@ -270,9 +285,10 @@ impl Composer {
         self.history.suggest(self.buffer.text())
     }
 
-    /// A layout request for the current state at `ctx.width`: masked when
-    /// `ctx.secret`, with the ghost when the context allows one. Set
-    /// `max_rows`, `top` and the styles on it before calling [`layout`].
+    /// A layout request for the current state at `ctx.width`, each large
+    /// paste as its label: masked when `ctx.secret`, with the ghost when the
+    /// context allows one. Set `max_rows`, `top` and the styles on it before
+    /// calling [`layout`].
     #[must_use]
     pub fn layout_request(&self, ctx: &Context) -> LayoutRequest<'_> {
         LayoutRequest {
@@ -282,7 +298,7 @@ impl Composer {
             } else {
                 None
             },
-            ..LayoutRequest::new(self.buffer.text(), self.buffer.caret(), ctx.width)
+            ..LayoutRequest::new(self.buffer.shown(), self.buffer.shown_caret(), ctx.width)
         }
     }
 
@@ -295,7 +311,7 @@ impl Composer {
     /// app appends to the history file exactly when memory changed.
     pub fn finish_submit(&mut self, submitted: &str, remember: bool) -> bool {
         let recorded = remember && self.history.push(submitted.to_owned());
-        if self.buffer.text() == submitted {
+        if self.text() == submitted {
             self.load("");
         }
         recorded
@@ -337,7 +353,9 @@ impl Composer {
     /// are skipped; they are joined to each other and to a non-blank draft by
     /// a `---` line, as the Python client does. During a history walk the
     /// texts join the draft the walk set aside, and the walk ends (the
-    /// shown entry is not the user's draft). Returns how many were restored.
+    /// shown entry is not the user's draft). The texts come back in full,
+    /// and the draft's own large pastes stay as they are. Returns how many
+    /// were restored.
     pub fn restore(&mut self, texts: &[String]) -> usize {
         let texts = restorable(texts);
         if texts.is_empty() {
@@ -352,8 +370,17 @@ impl Composer {
         self.menu = None;
         self.goal = None;
         self.last = Last::Other;
-        let text = joined_below(self.buffer.text(), &texts);
-        self.buffer.replace_all(&text, text.len());
+        let draft = self.buffer.text();
+        let end = draft.len();
+        if draft.trim().is_empty() {
+            let text = texts.join("\n---\n");
+            self.buffer.replace_all(&text, text.len());
+        } else {
+            // Added below the draft, which keeps its pastes whole; the
+            // caret ends after it.
+            self.buffer
+                .replace_range(end..end, &format!("\n---\n{}", texts.join("\n---\n")));
+        }
         texts.len()
     }
 
@@ -473,7 +500,15 @@ impl Composer {
         match action {
             Action::None => {}
             Action::Insert(c) => self.buffer.type_char(c),
-            Action::Paste(text) => self.buffer.insert(&clean(&text)),
+            Action::Paste(text) => {
+                let text = clean(&text);
+                // A secret stays text: masked, there is nothing to collapse.
+                if !ctx.secret && paste::is_large(&text) {
+                    self.buffer.insert_paste(text);
+                } else {
+                    self.buffer.insert(&text);
+                }
+            }
             Action::Newline => self.buffer.type_char('\n'),
             Action::Enter => return self.enter(),
             Action::Left => self.buffer.left(),
@@ -526,15 +561,15 @@ impl Composer {
                 self.kill(caret..end, false, &last, ctx);
             }
             Action::Yank => {
-                if let Some(text) = self.kills.get(0) {
-                    let range = self.buffer.insert_yank(text);
+                if let Some(cut) = self.kills.get(0) {
+                    let range = self.buffer.insert_yank(cut);
                     self.last = Last::Yank { range, index: 0 };
                 }
             }
             Action::YankPop => {
                 if let Last::Yank { range, index } = last
-                    && let Some(text) = self.kills.get(index + 1)
-                    && let Some(range) = self.buffer.replace_yank(range, text)
+                    && let Some(cut) = self.kills.get(index + 1)
+                    && let Some(range) = self.buffer.replace_yank(range, cut)
                 {
                     self.last = Last::Yank {
                         range,
@@ -581,9 +616,11 @@ impl Composer {
 
     /// Enter in the plain editing state.
     fn enter(&mut self) -> Outcome {
-        let text = self.buffer.text();
+        // The buffer's own text: a backslash at the end of a large paste is
+        // the paste's, not a line break asked for.
+        let own = self.buffer.text();
         let caret = self.buffer.caret();
-        let before = text[..caret].trim_end();
+        let before = own[..caret].trim_end();
         let slashes = before.len() - before.trim_end_matches('\\').len();
         if slashes % 2 == 1 {
             // An unescaped backslash before the caret (spaces after it
@@ -593,6 +630,7 @@ impl Composer {
             self.buffer.replace_range(slash..caret, "\n");
             return Outcome::None;
         }
+        let text = self.buffer.full();
         if text.trim().is_empty() {
             if !text.is_empty() {
                 self.buffer.replace_all("", 0);
@@ -602,14 +640,18 @@ impl Composer {
         Outcome::Submit(text.to_owned())
     }
 
-    /// Up and Down: a row up or down, history at the first or last row.
+    /// Up and Down: a row up or down, history at the first or last row. The
+    /// rows are the drawn ones; a move that lands in a large paste's label
+    /// goes to the paste's start going up and its end going down, so every
+    /// press moves.
     fn vertical(&mut self, up: bool, ctx: &Context) -> Outcome {
-        let text = self.buffer.text();
+        let text = self.buffer.shown();
         let capacity = layout::capacity(ctx.width);
         // The rows on screen: in a secret field those are the masked rows.
         let reveal = ctx.secret.then(|| layout::reveal_from(text));
         let lines = layout::wrap(text, capacity, reveal);
-        let (row, col) = layout::caret_cell(text, &lines, self.buffer.caret(), capacity, reveal);
+        let caret = self.buffer.shown_caret();
+        let (row, col) = layout::caret_cell(text, &lines, caret, capacity, reveal);
         let target = if up {
             row.checked_sub(1)
         } else {
@@ -618,6 +660,7 @@ impl Composer {
         if let Some(target) = target {
             let goal = *self.goal.get_or_insert(col);
             let pos = layout::pos_at_column(text, &lines[target], goal, capacity, reveal);
+            let pos = self.buffer.own_at(pos, !up);
             self.buffer.set_caret(pos);
             return Outcome::None;
         }

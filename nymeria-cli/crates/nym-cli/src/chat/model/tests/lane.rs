@@ -667,6 +667,33 @@ fn doctor_terminal_says_what_was_detected_and_asks_nothing() {
 }
 
 #[test]
+fn doctor_terminal_says_how_pastes_arrive_and_the_route_copy_takes() {
+    let mut chat = signed_in();
+    run(&mut chat, "/doctor terminal", at(1));
+    let shown = last(&chat).output;
+    assert!(
+        shown.contains("marked by the terminal (bracketed paste)"),
+        "{shown}"
+    );
+    assert!(shown.contains("sent, not known to arrive"), "{shown}");
+    chat.bursts = nym_core::composer::PasteBursts::new(true);
+    chat.terminal.native =
+        crate::chat::clipboard_io::Native::detect(nym_term::caps::Platform::Unix, |name| {
+            (name == "DISPLAY").then(|| ":0".to_owned())
+        });
+    run(&mut chat, "/doctor terminal", at(2));
+    let shown = last(&chat).output;
+    assert!(
+        shown.contains("keys faster than typing are one paste"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("xclip or xsel if found, else the terminal: sent, not known to arrive"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn doctor_api_times_health_and_never_shows_the_token() {
     // D2, D3.
     let mut chat = signed_in();

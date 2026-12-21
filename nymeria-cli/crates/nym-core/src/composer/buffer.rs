@@ -6,20 +6,27 @@
 //!   ever splits a cluster (a combining accent from its letter, a ZWJ family
 //!   emoji into its members);
 //! - every change is recorded in exactly one undo group, and undoing every
-//!   group restores the text the buffer was created with.
+//!   group restores the text the buffer was created with;
+//! - every large paste in the text is one [`MARK`] character, with its
+//!   [`Paste`] at the same place in `pastes`; an edit, undo or redo moves
+//!   the two together.
 //!
 //! The buffer does not sanitize. The composer filters what reaches it
 //! (typed characters, pastes, history entries) so that it never holds a
-//! control character other than line feed and tab.
+//! control character other than line feed and tab, nor a [`MARK`] that is
+//! not a paste.
 
 use std::collections::VecDeque;
 use std::ops::Range;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use super::paste::{self, MARK, Paste, Views};
+
 /// Text with a caret and an undo history.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Buffer {
+    /// The buffer's own text: a large paste is one [`MARK`] in it.
     text: String,
     caret: usize,
     undo: Vec<Group>,
@@ -27,6 +34,19 @@ pub(crate) struct Buffer {
     /// What the newest undo group may still absorb. Cleared by every motion,
     /// undo and redo, so an edit after moving the caret starts a new group.
     open: Option<Merge>,
+    /// The pastes behind the text's marks, in order.
+    pastes: Vec<Paste>,
+    /// The text in full and as drawn, while it holds a paste.
+    views: Option<Views>,
+}
+
+/// What an edit took out of the buffer: its own text, and the pastes behind
+/// that text's marks. Killed text is kept so, and a yank puts it back with
+/// its pastes still whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cut {
+    pub text: String,
+    pub pastes: Vec<Paste>,
 }
 
 /// One user-visible step of undo: the edits it made, in order, and where
@@ -38,12 +58,13 @@ struct Group {
     caret_after: usize,
 }
 
-/// One replacement: at byte `at`, `removed` was replaced by `inserted`.
+/// One replacement: at byte `at`, `removed` was replaced by `inserted`,
+/// each with the pastes behind its marks.
 #[derive(Clone, Debug)]
 struct Edit {
     at: usize,
-    removed: String,
-    inserted: String,
+    removed: Cut,
+    inserted: Cut,
 }
 
 /// Which run of edits the newest undo group belongs to.
@@ -78,15 +99,55 @@ impl Buffer {
         }
     }
 
+    /// The buffer's own text, each large paste one [`MARK`].
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The text with every paste in full: what leaves the composer.
+    #[must_use]
+    pub fn full(&self) -> &str {
+        self.views.as_ref().map_or(&self.text, |views| &views.full)
+    }
+
+    /// The text with every paste as its label: what is drawn.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.views.as_ref().map_or(&self.text, |views| &views.shown)
     }
 
     /// The caret, as a byte offset into [`Self::text`].
     #[must_use]
     pub const fn caret(&self) -> usize {
         self.caret
+    }
+
+    /// The caret in [`Self::full`].
+    #[must_use]
+    pub fn full_caret(&self) -> usize {
+        paste::outward(&self.text, &self.pastes, self.caret, true)
+    }
+
+    /// The caret in [`Self::shown`].
+    #[must_use]
+    pub fn shown_caret(&self) -> usize {
+        paste::outward(&self.text, &self.pastes, self.caret, false)
+    }
+
+    /// The position of [`Self::text`] at `pos` of [`Self::shown`], on a
+    /// cluster boundary: inside a label, the paste's start, or its end when
+    /// `after`. A character that joins a paste into one cluster with it (a
+    /// Prepend before, a combining mark after) is taken in the same
+    /// direction, so a motion through a label always moves.
+    #[must_use]
+    pub fn own_at(&self, pos: usize, after: bool) -> usize {
+        let pos = paste::inward(&self.text, &self.pastes, pos, after);
+        if after || is_boundary(&self.text, pos) {
+            ceil_boundary(&self.text, pos)
+        } else {
+            prev_boundary(&self.text, pos)
+        }
     }
 
     /// Moves the caret, snapping a position inside a cluster to the cluster's
@@ -138,6 +199,7 @@ impl Buffer {
         self.replace(
             at..at,
             c.encode_utf8(&mut [0; 4]),
+            Vec::new(),
             if joins { self.open } else { None },
         );
         self.open = Some(Merge::Typing { after_space });
@@ -146,28 +208,38 @@ impl Buffer {
     /// Inserts text at the caret as one undo step of its own.
     pub fn insert(&mut self, text: &str) {
         let at = self.caret;
-        self.replace(at..at, text, None);
+        self.replace(at..at, text, Vec::new(), None);
     }
 
-    /// Inserts yanked text as an undo step that a yank-pop may extend.
-    /// Returns the byte range it now occupies.
-    pub(crate) fn insert_yank(&mut self, text: &str) -> Range<usize> {
+    /// Inserts a large paste at the caret, as one element and one undo step.
+    pub(crate) fn insert_paste(&mut self, text: String) {
         let at = self.caret;
-        self.replace(at..at, text, None);
+        let paste = Paste::new(text.into(), paste::next_number(&self.pastes));
+        self.replace(at..at, MARK.encode_utf8(&mut [0; 4]), vec![paste], None);
+    }
+
+    /// Inserts yanked text as an undo step that a yank-pop may extend, its
+    /// pastes numbered for this buffer. Returns the byte range it now
+    /// occupies.
+    pub(crate) fn insert_yank(&mut self, cut: &Cut) -> Range<usize> {
+        let at = self.caret;
+        let pastes = paste::numbered(&self.pastes, &cut.pastes);
+        self.replace(at..at, &cut.text, pastes, None);
         self.open = Some(Merge::Yank);
-        at..at + text.len()
+        at..at + cut.text.len()
     }
 
     /// Replaces the text of the last yank, inside the same undo step, so one
     /// undo removes the yank however many times it was cycled. Does nothing
     /// unless the newest undo group is a yank that nothing has followed.
-    pub(crate) fn replace_yank(&mut self, range: Range<usize>, text: &str) -> Option<Range<usize>> {
+    pub(crate) fn replace_yank(&mut self, range: Range<usize>, cut: &Cut) -> Option<Range<usize>> {
         if self.open != Some(Merge::Yank) {
             return None;
         }
         let at = range.start;
-        self.replace(range, text, Some(Merge::Yank));
-        Some(at..at + text.len())
+        let pastes = paste::numbered(&self.pastes, &cut.pastes);
+        self.replace(range, &cut.text, pastes, Some(Merge::Yank));
+        Some(at..at + cut.text.len())
     }
 
     /// Deletes the grapheme before the caret. Consecutive backspaces are one
@@ -175,7 +247,7 @@ impl Buffer {
     pub fn backspace(&mut self) {
         let start = prev_boundary(&self.text, self.caret);
         if start < self.caret {
-            self.replace(start..self.caret, "", Some(Merge::Backspace));
+            self.replace(start..self.caret, "", Vec::new(), Some(Merge::Backspace));
         }
     }
 
@@ -184,38 +256,59 @@ impl Buffer {
     pub fn delete(&mut self) {
         let end = next_boundary(&self.text, self.caret);
         if end > self.caret {
-            self.replace(self.caret..end, "", Some(Merge::DeleteForward));
+            self.replace(self.caret..end, "", Vec::new(), Some(Merge::DeleteForward));
         }
     }
 
-    /// Replaces a range (on grapheme boundaries) as one undo step, caret
-    /// after the new text, and returns what the range held.
-    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> String {
-        self.replace(range, text, None)
+    /// Replaces a range (on grapheme boundaries) with plain text as one undo
+    /// step, caret after the new text, and returns what the range held.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> Cut {
+        self.replace(range, text, Vec::new(), None)
     }
 
-    /// Replaces the whole text as one undo step and puts the caret at `caret`.
+    /// Replaces the whole text with plain text as one undo step and puts the
+    /// caret at `caret`.
     pub fn replace_all(&mut self, text: &str, caret: usize) {
         let len = self.text.len();
-        self.replace(0..len, text, None);
+        self.replace(0..len, text, Vec::new(), None);
         self.set_caret(caret);
     }
 
     /// The one primitive every edit goes through. Records the edit, joining
     /// it to the newest undo group when `merge` matches what that group may
-    /// absorb, and leaves the caret after the inserted text.
-    fn replace(&mut self, range: Range<usize>, inserted: &str, merge: Option<Merge>) -> String {
+    /// absorb, and leaves the caret after the inserted text. `pastes` are
+    /// those behind the marks of `inserted`.
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        inserted: &str,
+        pastes: Vec<Paste>,
+        merge: Option<Merge>,
+    ) -> Cut {
         if range.is_empty() && inserted.is_empty() {
-            return String::new();
+            return Cut::default();
         }
-        let removed = self.text[range.clone()].to_owned();
+        debug_assert_eq!(paste::marks(inserted), pastes.len());
+        let first = paste::marks(&self.text[..range.start]);
+        let held = paste::marks(&self.text[range.clone()]);
+        let removed = Cut {
+            text: self.text[range.clone()].to_owned(),
+            pastes: self
+                .pastes
+                .splice(first..first + held, pastes.iter().cloned())
+                .collect(),
+        };
         let edit = Edit {
             at: range.start,
             removed: removed.clone(),
-            inserted: inserted.to_owned(),
+            inserted: Cut {
+                text: inserted.to_owned(),
+                pastes,
+            },
         };
         let caret_before = self.caret;
         self.text.replace_range(range.clone(), inserted);
+        self.refresh();
         // Inserting next to a combining mark, or deleting the line feed that
         // kept a lone accent apart from its letter, can merge the text on
         // either side into one cluster. Snap so the caret is never inside it.
@@ -236,15 +329,29 @@ impl Buffer {
         removed
     }
 
+    /// Swaps `out` for `into` at `at`, text and pastes, recording nothing:
+    /// how undo and redo replay an edit.
+    fn swap(&mut self, at: usize, out: &Cut, into: &Cut) {
+        let first = paste::marks(&self.text[..at]);
+        self.pastes
+            .splice(first..first + out.pastes.len(), into.pastes.iter().cloned());
+        self.text.replace_range(at..at + out.text.len(), &into.text);
+    }
+
+    /// Recomputes the full and drawn texts after a change.
+    fn refresh(&mut self) {
+        self.views = (!self.pastes.is_empty()).then(|| Views::new(&self.text, &self.pastes));
+    }
+
     /// Undoes the newest group. Returns false when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
         let Some(mut group) = self.undo.pop() else {
             return false;
         };
         for edit in group.edits.iter().rev() {
-            let range = edit.at..edit.at + edit.inserted.len();
-            self.text.replace_range(range, &edit.removed);
+            self.swap(edit.at, &edit.inserted, &edit.removed);
         }
+        self.refresh();
         // Redo returns the caret to where it was when undo was pressed, so
         // undo followed by redo leaves the buffer exactly as it was.
         group.caret_after = self.caret;
@@ -261,9 +368,9 @@ impl Buffer {
             return false;
         };
         for edit in &group.edits {
-            let range = edit.at..edit.at + edit.removed.len();
-            self.text.replace_range(range, &edit.inserted);
+            self.swap(edit.at, &edit.removed, &edit.inserted);
         }
+        self.refresh();
         self.caret = group.caret_after;
         self.undo.push(group);
         self.open = None;
@@ -274,31 +381,33 @@ impl Buffer {
 /// How many kills the ring keeps. Emacs keeps 120; a prompt needs far fewer.
 const KILL_RING_SIZE: usize = 32;
 
-/// Killed text, newest first. Lives in the composer, not in a buffer, so a
-/// cut survives a submit and a walk through history.
+/// Killed text, newest first, each with its pastes. Lives in the composer,
+/// not in a buffer, so a cut survives a submit and a walk through history.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct KillRing {
-    ring: VecDeque<String>,
+    ring: VecDeque<Cut>,
 }
 
 impl KillRing {
     /// Records killed text. When `extend` is true (the previous action was
     /// also a kill), the text joins the newest entry instead, on the side it
     /// was killed from, as in emacs: Ctrl+K Ctrl+K yanks back both lines.
-    pub fn push(&mut self, text: String, extend: bool, backward: bool) {
-        if text.is_empty() {
+    pub fn push(&mut self, cut: Cut, extend: bool, backward: bool) {
+        if cut.text.is_empty() {
             return;
         }
         match self.ring.front_mut() {
             Some(newest) if extend => {
                 if backward {
-                    newest.insert_str(0, &text);
+                    newest.text.insert_str(0, &cut.text);
+                    newest.pastes.splice(0..0, cut.pastes);
                 } else {
-                    newest.push_str(&text);
+                    newest.text.push_str(&cut.text);
+                    newest.pastes.extend(cut.pastes);
                 }
             }
             _ => {
-                self.ring.push_front(text);
+                self.ring.push_front(cut);
                 self.ring.truncate(KILL_RING_SIZE);
             }
         }
@@ -306,9 +415,9 @@ impl KillRing {
 
     /// The entry `index` places back from the newest, wrapping around.
     #[must_use]
-    pub fn get(&self, index: usize) -> Option<&str> {
+    pub fn get(&self, index: usize) -> Option<&Cut> {
         let len = self.ring.len();
-        (len > 0).then(|| self.ring[index % len].as_str())
+        (len > 0).then(|| &self.ring[index % len])
     }
 }
 
@@ -372,11 +481,15 @@ enum Class {
     Space,
     Word,
     Punct,
+    /// A large paste: a word of its own, whatever is next to it.
+    Paste,
 }
 
 fn class(grapheme: &str, kind: WordKind) -> Class {
     let c = grapheme.chars().next().unwrap_or(' ');
-    if c.is_whitespace() {
+    if c == MARK {
+        Class::Paste
+    } else if c.is_whitespace() {
         Class::Space
     } else if kind == WordKind::Big || c.is_alphanumeric() || c == '_' {
         Class::Word
@@ -386,7 +499,7 @@ fn class(grapheme: &str, kind: WordKind) -> Class {
 }
 
 /// The start of the word before `pos`: skip whitespace backwards, then one
-/// run of the same class.
+/// run of the same class (a large paste alone).
 pub(crate) fn word_start_before(text: &str, pos: usize, kind: WordKind) -> usize {
     let mut graphemes = text[..pos].grapheme_indices(true).rev().peekable();
     let mut start = pos;
@@ -396,13 +509,16 @@ pub(crate) fn word_start_before(text: &str, pos: usize, kind: WordKind) -> usize
     if let Some(run) = graphemes.peek().map(|(_, g)| class(g, kind)) {
         while let Some((i, _)) = graphemes.next_if(|(_, g)| class(g, kind) == run) {
             start = i;
+            if run == Class::Paste {
+                break;
+            }
         }
     }
     start
 }
 
 /// The end of the word after `pos`: skip whitespace forwards, then one run of
-/// the same class.
+/// the same class (a large paste alone).
 pub(crate) fn word_end_after(text: &str, pos: usize) -> usize {
     let mut graphemes = text[pos..].grapheme_indices(true).peekable();
     let mut end = pos;
@@ -412,6 +528,9 @@ pub(crate) fn word_end_after(text: &str, pos: usize) -> usize {
     if let Some(run) = graphemes.peek().map(|(_, g)| class(g, WordKind::Small)) {
         while let Some((i, g)) = graphemes.next_if(|(_, g)| class(g, WordKind::Small) == run) {
             end = pos + i + g.len();
+            if run == Class::Paste {
+                break;
+            }
         }
     }
     end
@@ -425,6 +544,13 @@ mod tests {
         let mut buffer = Buffer::from_text(text);
         buffer.set_caret(caret);
         buffer
+    }
+
+    fn plain(text: &str) -> Cut {
+        Cut {
+            text: text.to_owned(),
+            pastes: Vec::new(),
+        }
     }
 
     #[test]
@@ -535,18 +661,18 @@ mod tests {
     #[test]
     fn yank_pop_rewrites_the_yank_inside_one_undo_step() {
         let mut b = Buffer::from_text("x");
-        let range = b.insert_yank("first");
-        let range = b.replace_yank(range, "second").unwrap();
+        let range = b.insert_yank(&plain("first"));
+        let range = b.replace_yank(range, &plain("second")).unwrap();
         assert_eq!(b.text(), "xsecond");
         assert_eq!(range, 1..7);
         b.undo();
         assert_eq!(b.text(), "x");
 
         let mut b = Buffer::new();
-        let range = b.insert_yank("first");
+        let range = b.insert_yank(&plain("first"));
         b.left();
         assert_eq!(
-            b.replace_yank(range, "second"),
+            b.replace_yank(range, &plain("second")),
             None,
             "a motion ends the yank"
         );
@@ -579,28 +705,33 @@ mod tests {
     #[test]
     fn kill_ring_extends_a_streak_on_the_side_it_was_killed_from() {
         let mut ring = KillRing::default();
-        ring.push("one".into(), false, false);
-        ring.push(" two".into(), true, false);
-        ring.push("zero ".into(), true, true);
-        assert_eq!(ring.get(0), Some("zero one two"));
-        ring.push("new".into(), false, false);
-        assert_eq!(ring.get(0), Some("new"));
-        assert_eq!(ring.get(1), Some("zero one two"));
-        assert_eq!(ring.get(2), Some("new"), "the ring wraps");
-        ring.push(String::new(), false, false);
-        assert_eq!(ring.get(0), Some("new"), "an empty kill is not recorded");
+        let text = |ring: &KillRing, index| ring.get(index).map(|cut| cut.text.clone());
+        ring.push(plain("one"), false, false);
+        ring.push(plain(" two"), true, false);
+        ring.push(plain("zero "), true, true);
+        assert_eq!(text(&ring, 0).as_deref(), Some("zero one two"));
+        ring.push(plain("new"), false, false);
+        assert_eq!(text(&ring, 0).as_deref(), Some("new"));
+        assert_eq!(text(&ring, 1).as_deref(), Some("zero one two"));
+        assert_eq!(text(&ring, 2).as_deref(), Some("new"), "the ring wraps");
+        ring.push(Cut::default(), false, false);
+        assert_eq!(
+            text(&ring, 0).as_deref(),
+            Some("new"),
+            "an empty kill is not recorded"
+        );
     }
 
     #[test]
     fn kill_ring_forgets_the_oldest_beyond_its_size() {
         let mut ring = KillRing::default();
         for i in 0..=KILL_RING_SIZE {
-            ring.push(i.to_string(), false, false);
+            ring.push(plain(&i.to_string()), false, false);
         }
-        assert_eq!(ring.get(KILL_RING_SIZE - 1), Some("1"));
+        assert_eq!(ring.get(KILL_RING_SIZE - 1), Some(&plain("1")));
         assert_eq!(
             ring.get(KILL_RING_SIZE),
-            Some(KILL_RING_SIZE.to_string().as_str())
+            Some(&plain(&KILL_RING_SIZE.to_string()))
         );
     }
 }

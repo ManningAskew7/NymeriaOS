@@ -146,14 +146,8 @@ impl Chat {
         text: &str,
         now: Duration,
     ) -> Option<Vec<Effect>> {
-        if let Some(running) = self.linking.as_ref().or(self.local.as_ref()) {
-            let text = format!(
-                "/{} has to wait: {} is running.",
-                command.spec().name,
-                running.words
-            );
-            self.warn(&text, now);
-            return Some(Vec::new());
+        if let Some(effects) = self.local_waits(command, now) {
+            return Some(effects);
         }
         if self.checking.is_some() {
             // `/import` opens the thread it makes: the message would go
@@ -171,6 +165,19 @@ impl Chat {
             }
         };
         Some(self.answer(text, why.to_owned(), CommandLevel::Error))
+    }
+
+    /// A command of this client's that runs on its own, refused while
+    /// another such command or a connection change is out (the line kept).
+    pub(super) fn local_waits(&mut self, command: Owned, now: Duration) -> Option<Vec<Effect>> {
+        let running = self.linking.as_ref().or(self.local.as_ref())?;
+        let text = format!(
+            "/{} has to wait: {} is running.",
+            command.spec().name,
+            running.words
+        );
+        self.warn(&text, now);
+        Some(Vec::new())
     }
 
     /// A file command answered: what it did (`Ok`) or why not.

@@ -23,6 +23,7 @@ use std::io::{self, Write as _};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, TryLockError, mpsc};
+use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -426,12 +427,18 @@ pub enum Input {
     Resize(Size),
 }
 
+/// The most inputs one batch takes, so a paste typed out as thousands of
+/// keys still lets the session paint and hear signals between batches.
+const BATCH_MAX: usize = 1024;
+
 /// The terminal's input events. Dropping it stops reading, which is what the
 /// handoff to an external program needs: nothing may steal that program's
 /// keystrokes. It idles without periodic wakeups.
 #[derive(Debug, Default)]
 pub struct InputStream {
     events: EventStream,
+    /// The end was met behind a batch, to be said by the next call.
+    ended: bool,
 }
 
 impl InputStream {
@@ -442,6 +449,9 @@ impl InputStream {
 
     /// The next input, or `None` when the terminal is gone.
     pub async fn next(&mut self) -> Option<Input> {
+        if self.ended {
+            return None;
+        }
         loop {
             let event = poll_fn(|context| Pin::new(&mut self.events).poll_next(context)).await;
             match event {
@@ -453,6 +463,36 @@ impl InputStream {
                 Some(Err(_)) | None => return None,
             }
         }
+    }
+
+    /// The next input and every one already waiting behind it, in order,
+    /// so the session handles keys that arrived together at one moment: a
+    /// paste the terminal types out as keys is told apart by its speed,
+    /// which handling each key at its own moment would blur. Empty when the
+    /// terminal is gone.
+    pub async fn next_batch(&mut self) -> Vec<Input> {
+        let Some(first) = self.next().await else {
+            return Vec::new();
+        };
+        let mut batch = vec![first];
+        // The task's own waker: the input library wakes the waker of the
+        // poll that found nothing, once, when input next arrives.
+        poll_fn(|context| {
+            while batch.len() < BATCH_MAX {
+                match Pin::new(&mut self.events).poll_next(context) {
+                    Poll::Ready(Some(Ok(event))) => batch.extend(convert(event)),
+                    Poll::Ready(Some(Err(_)) | None) => {
+                        // Said by the next call, after this batch is handled.
+                        self.ended = true;
+                        break;
+                    }
+                    Poll::Pending => break,
+                }
+            }
+            Poll::Ready(())
+        })
+        .await;
+        batch
     }
 }
 

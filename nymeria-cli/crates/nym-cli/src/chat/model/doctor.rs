@@ -10,6 +10,7 @@ use nym_core::text::sanitize;
 use nym_protocol::Health;
 use nym_term::caps::{Clipboard, ColorDepth, Reflow};
 
+use super::super::clipboard_io::names;
 use super::inspect::{aligned, fenced};
 use super::link::running;
 use super::{Chat, Effect, Phase, Terminal};
@@ -26,7 +27,7 @@ impl Chat {
             let output = "Usage: /doctor terminal".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         }
-        let output = terminal_report(&self.terminal, self.animation);
+        let output = terminal_report(&self.terminal, self.animation, self.bursts.on());
         self.answer(text, output, CommandLevel::Info)
     }
 
@@ -105,6 +106,22 @@ impl Chat {
     }
 }
 
+/// The route `/copy` takes, in the order it is tried.
+fn clipboard_route(terminal: &Terminal) -> String {
+    let osc = match terminal.info.clipboard {
+        Clipboard::Accepts => "taken by the terminal".to_owned(),
+        Clipboard::Tmux => "through tmux".to_owned(),
+        Clipboard::Unknown => "sent, not known to arrive".to_owned(),
+        Clipboard::Refused(reason) => format!("not sent: {reason}"),
+    };
+    if terminal.native_first() {
+        let programs = names(&terminal.native.tools);
+        format!("{programs} if found, else the terminal: {osc}")
+    } else {
+        osc
+    }
+}
+
 /// The address without user information, should it hold any.
 fn address(url: &str) -> String {
     let url = sanitize(url);
@@ -121,8 +138,9 @@ fn address(url: &str) -> String {
     }
 }
 
-/// `/doctor terminal`'s rows.
-fn terminal_report(terminal: &Terminal, animation: bool) -> String {
+/// `/doctor terminal`'s rows. `bursts`: pastes are told apart by their
+/// speed.
+fn terminal_report(terminal: &Terminal, animation: bool, bursts: bool) -> String {
     let info = &terminal.info;
     let yes = |value: bool| if value { "yes" } else { "no" }.to_owned();
     let rows = [
@@ -151,14 +169,15 @@ fn terminal_report(terminal: &Terminal, animation: bool) -> String {
         ("Unicode", yes(info.unicode)),
         ("Hyperlinks", yes(info.hyperlinks)),
         ("Synchronized output", yes(info.synchronized_output)),
+        ("Clipboard (/copy)", clipboard_route(terminal)),
         (
-            "Clipboard (/copy)",
-            match info.clipboard {
-                Clipboard::Accepts => "taken by the terminal".to_owned(),
-                Clipboard::Tmux => "through tmux".to_owned(),
-                Clipboard::Unknown => "sent, not known to arrive".to_owned(),
-                Clipboard::Refused(reason) => format!("not sent: {reason}"),
-            },
+            "Pastes",
+            if bursts {
+                "keys faster than typing are one paste"
+            } else {
+                "marked by the terminal (bracketed paste)"
+            }
+            .to_owned(),
         ),
         (
             "Narrowed rows",

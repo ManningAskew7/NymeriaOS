@@ -17,6 +17,8 @@
 
 use std::ops::Range;
 
+use super::paste::MARK;
+
 /// What Tab asks the caller to complete: the path typed so far after `@`
 /// (inside the quote of a quoted token), up to the caret.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +48,9 @@ pub(crate) struct Target {
 /// message's first unquoted token with text after it, because a leading
 /// `@` then names a thread to send the message to. A line that is so far
 /// one token completes, since a lone `@path` is a file (D123), and so does
-/// a quoted one, which names no thread (D120).
+/// a quoted one, which names no thread (D120). `text` is the buffer's own,
+/// so a token that runs into a large paste is not one: the paste is a unit
+/// whose text is never edited in place.
 pub(crate) fn target(text: &str, caret: usize) -> Option<Target> {
     let lead = text.len() - text.trim_start().len();
     if text[lead..].starts_with('/') {
@@ -56,7 +60,8 @@ pub(crate) fn target(text: &str, caret: usize) -> Option<Target> {
     let mention = found.range.start - 1 == lead
         && !found.quoted
         && !text[found.range.end..].trim().is_empty();
-    (!mention).then_some(found)
+    let into_paste = text[found.range.clone()].contains(MARK);
+    (!mention && !into_paste).then_some(found)
 }
 
 /// A quoted token the caret is inside of, or just after.

@@ -4,6 +4,28 @@
 //! capability fails toward the conservative answer when the terminal is not
 //! recognized.
 
+/// The operating system the client runs on, as far as the terminal is
+/// concerned: on Windows the keys come from console input records, which
+/// carry no paste events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Unix,
+    Mac,
+    /// Written blind: type-checked, never run (D140).
+    Windows,
+}
+
+impl Platform {
+    /// The platform this binary was built for.
+    pub const CURRENT: Self = if cfg!(windows) {
+        Self::Windows
+    } else if cfg!(target_os = "macos") {
+        Self::Mac
+    } else {
+        Self::Unix
+    };
+}
+
 /// How many colors the terminal shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ColorDepth {
@@ -47,6 +69,9 @@ pub struct TerminalInfo {
     pub multiplexer: bool,
     /// Running over SSH.
     pub remote: bool,
+    /// Pastes arrive as plain keys, so keys faster than typing are taken
+    /// as one (`nym_core::composer::PasteBursts`, D139).
+    pub paste_bursts: bool,
 }
 
 impl TerminalInfo {
@@ -63,6 +88,7 @@ impl TerminalInfo {
             clears_scrollback: false,
             multiplexer: false,
             remote: false,
+            paste_bursts: false,
         }
     }
 
@@ -79,14 +105,23 @@ impl TerminalInfo {
             clears_scrollback: true,
             multiplexer: false,
             remote: false,
+            paste_bursts: false,
         }
     }
 
-    /// Builds the capabilities from environment variables.
+    /// Builds the capabilities from environment variables, on the platform
+    /// this binary was built for.
     ///
     /// `env` looks a variable up; passing a closure keeps this function pure.
     #[must_use]
     pub fn detect(env: impl Fn(&str) -> Option<String>) -> Self {
+        Self::detect_on(Platform::CURRENT, env)
+    }
+
+    /// [`Self::detect`] for a given platform, so each platform's answers can
+    /// be tested anywhere.
+    #[must_use]
+    pub fn detect_on(platform: Platform, env: impl Fn(&str) -> Option<String>) -> Self {
         let get = |name: &str| env(name).filter(|value| !value.is_empty());
         let term = get("TERM").unwrap_or_default();
         let brand = Brand::detect(&get, &term);
@@ -101,7 +136,7 @@ impl TerminalInfo {
         // A brand inherited into a multiplexer says nothing about the colors
         // the multiplexer passes through.
         let color_brand = if multiplexer { Brand::Unknown } else { brand };
-        info.color = detect_color(&get, &term, color_brand);
+        info.color = detect_color(&get, &term, color_brand, platform);
         info.unicode = detect_unicode(&get);
         info.synchronized_output = get("NYMERIA_CLI_SYNC_OUTPUT").as_deref() != Some("0");
 
@@ -178,6 +213,14 @@ impl TerminalInfo {
         // enough: a wrong guess only costs a replay.
         let maybe_screen = (term.starts_with("screen") || get("STY").is_some()) && !tmux;
         info.clears_scrollback = !zellij && !maybe_screen && term != "dumb";
+        // Where no paste event arrives: console input records on Windows,
+        // and the Linux console, which ignores bracketed paste. Elsewhere a
+        // terminal that ignores it too can be named with NYM_PASTE_BURST.
+        info.paste_bursts = match get("NYM_PASTE_BURST").as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => platform == Platform::Windows || term == "linux",
+        };
         info
     }
 }
@@ -274,7 +317,12 @@ impl Brand {
     }
 }
 
-fn detect_color(get: &impl Fn(&str) -> Option<String>, term: &str, brand: Brand) -> ColorDepth {
+fn detect_color(
+    get: &impl Fn(&str) -> Option<String>,
+    term: &str,
+    brand: Brand,
+    platform: Platform,
+) -> ColorDepth {
     // NO_COLOR wins over everything, as its convention requires.
     if get("NO_COLOR").is_some() {
         return ColorDepth::None;
@@ -292,6 +340,13 @@ fn detect_color(get: &impl Fn(&str) -> Option<String>, term: &str, brand: Brand)
     }
     let colorterm = get("COLORTERM").unwrap_or_default();
     if colorterm == "truecolor" || colorterm == "24bit" {
+        return ColorDepth::TrueColor;
+    }
+    // Written blind (D140): Windows Terminal is a brand below; the console
+    // of Windows 10 and later takes 24-bit color once virtual terminal
+    // processing is on, as the input library switches it on, and sets no
+    // variable of its own.
+    if platform == Platform::Windows {
         return ColorDepth::TrueColor;
     }
     if !matches!(brand, Brand::Unknown | Brand::Xterm | Brand::AppleTerminal) {
@@ -324,7 +379,11 @@ mod tests {
     use super::*;
 
     fn detect(vars: &[(&str, &str)]) -> TerminalInfo {
-        TerminalInfo::detect(|name| {
+        detect_on(Platform::Unix, vars)
+    }
+
+    fn detect_on(platform: Platform, vars: &[(&str, &str)]) -> TerminalInfo {
+        TerminalInfo::detect_on(platform, |name| {
             vars.iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_string())
@@ -559,6 +618,53 @@ mod tests {
         assert!(detect(&[]).unicode);
         assert!(detect(&[("SSH_CONNECTION", "1.2.3.4 5 6.7.8.9 22")]).remote);
         assert!(!detect(&[]).remote);
+    }
+
+    #[test]
+    fn windows_consoles_get_24_bit_color_and_the_color_variables_still_rule() {
+        let windows = |vars: &[(&str, &str)]| detect_on(Platform::Windows, vars).color;
+        assert_eq!(windows(&[]), ColorDepth::TrueColor, "the default console");
+        assert_eq!(windows(&[("WT_SESSION", "1d9e")]), ColorDepth::TrueColor);
+        assert_eq!(windows(&[("NO_COLOR", "1")]), ColorDepth::None);
+        assert_eq!(windows(&[("FORCE_COLOR", "1")]), ColorDepth::Ansi16);
+        assert_eq!(windows(&[("FORCE_COLOR", "2")]), ColorDepth::Ansi256);
+        assert_eq!(windows(&[("TERM", "dumb")]), ColorDepth::None);
+        assert_eq!(
+            detect_on(Platform::Unix, &[]).color,
+            ColorDepth::Ansi16,
+            "the same environment elsewhere stays conservative"
+        );
+        assert_eq!(
+            detect_on(Platform::Unix, &[("WT_SESSION", "1d9e")]).color,
+            ColorDepth::TrueColor,
+            "Windows Terminal reached through WSL"
+        );
+    }
+
+    #[test]
+    fn paste_bursts_are_on_where_no_paste_event_arrives_and_can_be_named() {
+        let bursts = |platform, vars: &[(&str, &str)]| detect_on(platform, vars).paste_bursts;
+        assert!(bursts(Platform::Windows, &[]));
+        assert!(bursts(Platform::Windows, &[("WT_SESSION", "1d9e")]));
+        assert!(
+            bursts(Platform::Unix, &[("TERM", "linux")]),
+            "the Linux console"
+        );
+        assert!(!bursts(Platform::Unix, &[("TERM", "xterm-256color")]));
+        assert!(!bursts(
+            Platform::Mac,
+            &[("TERM_PROGRAM", "Apple_Terminal")]
+        ));
+        assert!(bursts(
+            Platform::Unix,
+            &[("TERM", "xterm"), ("NYM_PASTE_BURST", "on")]
+        ));
+        assert!(!bursts(Platform::Windows, &[("NYM_PASTE_BURST", "off")]));
+        assert!(
+            bursts(Platform::Windows, &[("NYM_PASTE_BURST", "yes")]),
+            "another value is no setting"
+        );
+        assert!(!TerminalInfo::conservative().paste_bursts);
     }
 
     #[test]

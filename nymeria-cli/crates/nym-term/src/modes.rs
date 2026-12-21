@@ -5,6 +5,8 @@
 //! and by the handoff to an external program. It is safe to write more than
 //! once and safe to write when [`enter`] never ran.
 
+use crate::caps::Platform;
+
 /// Begin a synchronized update (DEC mode 2026).
 pub const SYNC_BEGIN: &str = "\x1b[?2026h";
 /// End a synchronized update.
@@ -58,6 +60,22 @@ impl Modes {
             title: true,
         }
     }
+
+    /// What is worth turning on where the keys come from. On Windows they
+    /// are console input records, which carry neither a bracketed paste
+    /// nor a kitty key report, so those two are not written (written blind:
+    /// type-checked, never run, D140).
+    #[must_use]
+    pub const fn for_platform(platform: Platform) -> Self {
+        match platform {
+            Platform::Windows => Self {
+                bracketed_paste: false,
+                enhanced_keyboard: false,
+                title: true,
+            },
+            Platform::Unix | Platform::Mac => Self::all(),
+        }
+    }
 }
 
 /// The bytes that switch the requested modes on.
@@ -97,4 +115,23 @@ pub fn restore(modes: Modes) -> String {
         out.push_str(TITLE_POP);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unix_writes_every_mode_and_windows_leaves_out_what_its_input_cannot_answer() {
+        for platform in [Platform::Unix, Platform::Mac] {
+            let modes = Modes::for_platform(platform);
+            assert_eq!(enter(modes), enter(Modes::all()), "byte for byte");
+            assert_eq!(restore(modes), restore(Modes::all()));
+        }
+        let windows = Modes::for_platform(Platform::Windows);
+        assert_eq!(enter(windows), TITLE_PUSH);
+        let back = restore(windows);
+        assert!(!back.contains(BRACKETED_PASTE_OFF) && !back.contains(KEYBOARD_POP));
+        assert!(back.ends_with(TITLE_POP));
+    }
 }

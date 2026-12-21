@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use nym_core::composer::{Key, KeyCode};
 use nym_core::row::{Attrs, Color, Row, Span, Style, soft_wrap_line};
 use nym_core::text;
-use nym_term::caps::TerminalInfo;
+use nym_term::caps::{Platform, TerminalInfo};
 use nym_term::engine::{Caret, Engine, Frame, ResizePolicy, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
 use nym_term::modes::Modes;
@@ -367,7 +367,7 @@ async fn session() -> Result<Ending, String> {
     // with the terminal still raw.
     let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
-    let terminal = Terminal::enter(Modes::all(), move |ok| {
+    let terminal = Terminal::enter(Modes::for_platform(Platform::CURRENT), move |ok| {
         let _ = written_sender.send(ok);
     })
     .map_err(|error| format!("not a terminal: {error}"))?;

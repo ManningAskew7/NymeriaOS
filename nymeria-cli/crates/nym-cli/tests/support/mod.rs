@@ -94,6 +94,12 @@ pub fn start(
         ("API_PORT", ""),
         // Never the machine's own `nymeria` command.
         ("NYMERIA_CLI_HELPER", "/nonexistent/nymeria"),
+        // Never the machine's clipboard: with no display named, `/copy`
+        // has no program to reach it with. Nor the user's own settings.
+        ("DISPLAY", ""),
+        ("WAYLAND_DISPLAY", ""),
+        ("NYM_CLIPBOARD", ""),
+        ("NYM_PASTE_BURST", ""),
     ];
     all.extend_from_slice(environment);
     let script =
