@@ -24,6 +24,10 @@ use crate::text::{one_line, prefix_fitting, width};
 
 /// The widest arguments preview beside the approve row, in cells.
 pub const PREVIEW_CELLS: usize = 60;
+/// The most of the arguments the note above the form shows, in characters:
+/// all the server sends (`hook_approvals.py` `_ARGS_PREVIEW_CAP`). A record
+/// the list reads from disk is not cut by the server.
+pub const ARGUMENTS_CHARS: usize = 2000;
 /// The holds offered when the prompt names none (the server's presets).
 pub const HOLD_PRESETS: [u64; 4] = [600, 3600, 7200, 28800];
 /// The hold marked when the prompt's default is not offered.
@@ -47,12 +51,16 @@ pub enum Prompt {
 pub struct HookApproval {
     pub record_id: String,
     pub thread_id: String,
+    /// The account whose turn waits, as the server named it; "" when none.
+    pub user_id: String,
     /// "" when the server named none.
     pub tool_name: String,
     /// The hook's question, "" when none.
     pub prompt: String,
     /// The call's arguments, cut to [`PREVIEW_CELLS`].
     pub preview: String,
+    /// The call's arguments, cut to [`ARGUMENTS_CHARS`].
+    pub arguments: String,
 }
 
 /// A model swap waiting for consent.
@@ -60,6 +68,8 @@ pub struct HookApproval {
 pub struct ModelSwap {
     pub record_id: String,
     pub thread_id: String,
+    /// The account whose turn waits, as the server named it; "" when none.
+    pub user_id: String,
     /// The model refused the turn (`kind == "refusal"`), rather than failed.
     pub refusal: bool,
     pub from_model: String,
@@ -148,7 +158,29 @@ impl Prompt {
         }
     }
 
-    /// The note printed above the form as it opens.
+    /// The account whose turn waits, as the server named it; "" when none.
+    #[must_use]
+    pub fn user_id(&self) -> &str {
+        match self {
+            Self::Hook(hook) => &hook.user_id,
+            Self::Swap(swap) => &swap.user_id,
+        }
+    }
+
+    /// The note printed above the form as it opens: the arrival, and for
+    /// a tool call all of its arguments, which the approve row can only
+    /// begin.
+    #[must_use]
+    pub fn note(&self) -> String {
+        match self {
+            Self::Hook(hook) if !hook.arguments.is_empty() => {
+                format!("{}\nArguments: {}", self.arrival(), hook.arguments)
+            }
+            _ => self.arrival(),
+        }
+    }
+
+    /// The one line that says it arrived.
     #[must_use]
     pub fn arrival(&self) -> String {
         match self {
@@ -172,15 +204,29 @@ impl Prompt {
     /// for it here.
     #[must_use]
     pub fn elsewhere(&self) -> String {
-        let command = match self {
+        format!(
+            "{} (thread {}). Switch to it to answer, or use {}.",
+            self.arrival(),
+            one_line(self.thread_id()),
+            self.command()
+        )
+    }
+
+    /// The command that lists it and answers it.
+    fn command(&self) -> &'static str {
+        match self {
             Self::Hook(_) => "/hooks approvals",
             Self::Swap(_) => "/fallback approvals",
+        }
+    }
+
+    /// What it waits on, and where, for a line that counts several.
+    fn waits_on(&self) -> String {
+        let what = match self {
+            Self::Hook(hook) => or(&hook.tool_name, "a tool call").to_owned(),
+            Self::Swap(_) => "a model swap".to_owned(),
         };
-        format!(
-            "{} (thread {}). Switch to it to answer, or use {command}.",
-            self.arrival(),
-            one_line(self.thread_id())
-        )
+        format!("{what} on thread {}", one_line(self.thread_id()))
     }
 
     /// The form that asks it. A row's id goes to [`Prompt::answer`]; the
@@ -312,6 +358,29 @@ impl Prompt {
     }
 }
 
+/// The notice for the prompts waiting on other threads that one notice
+/// tells: one names itself ([`Prompt::elsewhere`]); several are counted in
+/// one line, so a burst never hides one under the next.
+#[must_use]
+pub fn told_elsewhere(prompts: &[Prompt]) -> String {
+    if let [prompt] = prompts {
+        return prompt.elsewhere();
+    }
+    let waits: Vec<String> = prompts.iter().map(Prompt::waits_on).collect();
+    let mut commands: Vec<&str> = Vec::new();
+    for command in prompts.iter().map(Prompt::command) {
+        if !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    format!(
+        "{} prompts wait on other threads ({}). Switch to one to answer, or use {}.",
+        prompts.len(),
+        waits.join(", "),
+        commands.join(" or ")
+    )
+}
+
 impl HookApproval {
     fn title(&self) -> String {
         match self.prompt.as_str() {
@@ -411,9 +480,9 @@ impl Outcome {
 pub struct Resolved {
     pub record_id: String,
     pub outcome: Outcome,
-    /// Who answered, as the server names them; "" when none. Clear it for
-    /// an answer this client sent, so the line reads the same whichever of
-    /// the event and the resolve call comes first.
+    /// Who answered, as the server names them (the account's id, whatever
+    /// surface it answered from); "" when none. Without it the line reads
+    /// as [`Prompt::sent`] says this client's own answer.
     pub resolved_by: String,
     what: What,
 }
@@ -524,12 +593,15 @@ impl Resolved {
 
 fn hook(payload: &JsonMap) -> Option<Prompt> {
     let record_id = record_id(payload)?;
+    let arguments = one_line(&text(first(payload, &["tool_args_preview"])));
     Some(Prompt::Hook(HookApproval {
         record_id,
         thread_id: text(first(payload, &["thread_id"])),
+        user_id: text(first(payload, &["user_id"])),
         tool_name: field(payload, "tool_name"),
         prompt: field(payload, "prompt"),
-        preview: preview(&text(first(payload, &["tool_args_preview"]))),
+        preview: cut(&arguments, PREVIEW_CELLS),
+        arguments: cut_chars(arguments, ARGUMENTS_CHARS),
     }))
 }
 
@@ -565,6 +637,7 @@ fn swap(payload: &JsonMap) -> Option<Prompt> {
     Some(Prompt::Swap(ModelSwap {
         record_id,
         thread_id: text(first(payload, &["thread_id"])),
+        user_id: text(first(payload, &["user_id"])),
         refusal: text(first(payload, &["kind"])) == "refusal",
         from_model: field(payload, "from_model"),
         to_model: field(payload, "to_model"),
@@ -585,15 +658,22 @@ fn field(payload: &JsonMap, key: &str) -> String {
     one_line(&text(first(payload, &[key])))
 }
 
-/// The arguments preview on one line, cut to [`PREVIEW_CELLS`] with an
-/// ASCII ellipsis, as Python's `truncate_cell_width` cuts it.
-fn preview(raw: &str) -> String {
-    let line = one_line(raw);
-    if width(&line) <= PREVIEW_CELLS {
-        return line;
+/// `line` cut to `cells` with an ASCII ellipsis, as Python's
+/// `truncate_cell_width` cuts the arguments preview.
+fn cut(line: &str, cells: usize) -> String {
+    if width(line) <= cells {
+        return line.to_owned();
     }
-    let (kept, _) = prefix_fitting(&line, PREVIEW_CELLS - 3);
+    let (kept, _) = prefix_fitting(line, cells - 3);
     format!("{}...", kept.trim_end())
+}
+
+/// `line` cut to `chars` characters, an ASCII ellipsis marking the cut.
+fn cut_chars(line: String, chars: usize) -> String {
+    match line.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
 }
 
 fn or<'a>(value: &'a str, default: &'a str) -> &'a str {

@@ -11,6 +11,7 @@ mod common;
 use std::time::Duration;
 
 use nym_core::event::parse;
+use nym_core::projection::project;
 use nym_core::state::{
     Entry, MessageStatus, Outcome, Session, Step, ToolStatus, TranscriptChange, TurnStatus,
     TurnSummary,
@@ -616,4 +617,330 @@ fn an_errored_turn_without_a_done_keeps_its_summary_open_until_the_next_turn() {
     );
     session.start_turn("again", Vec::new(), Duration::ZERO);
     assert_eq!(session.settled_len(), 3);
+}
+
+// A notice in the middle of a reply (D66) stays where it came.
+
+fn kinds(session: &Session) -> Vec<&'static str> {
+    session
+        .transcript
+        .iter()
+        .map(|entry| match entry {
+            Entry::User(_) => "user",
+            Entry::Assistant(part) if part.continues => "rest of reply",
+            Entry::Assistant(_) => "reply",
+            Entry::Notice(_) => "notice",
+            Entry::TurnSummary(_) => "summary",
+            Entry::Command(_) => "command",
+        })
+        .collect()
+}
+
+fn retry() -> Value {
+    json!({"type": "provider_retry", "model": "m", "attempt": 1, "max_retries": 3, "reason": "overloaded"})
+}
+
+#[test]
+fn notes_mid_reply_stay_above_what_streams_after_them() {
+    // Live finding L5: an approval held the tool call. The notes this
+    // client printed while it waited come before the call and the answer,
+    // in the transcript and in the corpus projection (one reply there, as
+    // the Python client holds it, the notes after it).
+    let mut session = session("make a todo");
+    feed(
+        &mut session,
+        json!({"type": "thinking", "content": "Planning."}),
+    );
+    session.note("Approval needed: nym_todo");
+    session.note("Approved nym_todo");
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "notice"],
+        "nothing goes below the notes before output does"
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "nym_todo", "args": {}}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "nym_todo", "result": "ok"}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Done."}),
+    );
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        [
+            "user",
+            "reply",
+            "notice",
+            "notice",
+            "rest of reply",
+            "summary"
+        ]
+    );
+    assert_eq!(reply(&session, 1).status, MessageStatus::Complete);
+    assert!(matches!(reply(&session, 1).steps[..], [Step::Thinking(_)]));
+    assert!(matches!(
+        reply(&session, 4).steps[..],
+        [Step::Tool(_), Step::Text(_)]
+    ));
+    assert_eq!(session.settled_len(), session.transcript.len());
+
+    let projected = project(&session);
+    let kinds: Vec<&str> = projected["transcript"]
+        .as_array()
+        .expect("a transcript")
+        .iter()
+        .map(|entry| entry["kind"].as_str().expect("a kind"))
+        .collect();
+    assert_eq!(kinds, ["user", "assistant", "system", "system"]);
+    let steps: Vec<&str> = projected["transcript"][1]["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .map(|step| step["kind"].as_str().expect("a kind"))
+        .collect();
+    assert_eq!(steps, ["thinking", "tool", "response"]);
+}
+
+#[test]
+fn a_running_call_keeps_the_reply_whole_until_its_result_lands_on_its_row() {
+    let mut session = session("go");
+    feed(&mut session, json!({"type": "response", "content": "a"}));
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {}}),
+    );
+    feed(&mut session, retry());
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "bash", "result": "ok"}),
+    );
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice"],
+        "a result lands on its row, wherever the notice is"
+    );
+    feed(&mut session, json!({"type": "response", "content": "b"}));
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "rest of reply", "summary"]
+    );
+    let rows: Vec<(String, ToolStatus)> = session
+        .transcript
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Assistant(part) => Some(part),
+            _ => None,
+        })
+        .flat_map(|part| &part.steps)
+        .filter_map(|step| match step {
+            Step::Tool(tool) => Some((tool.id.clone(), tool.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, [("t1".to_owned(), ToolStatus::Success)], "one row");
+}
+
+#[test]
+fn calls_running_side_by_side_across_a_notice_stay_in_one_part() {
+    // The first call's row is still to land: a part above it would be
+    // final with the row running, and the result would land on a copy.
+    let mut session = session("go");
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {}}),
+    );
+    feed(&mut session, retry());
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t2", "name": "web", "args": {}}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "bash", "result": "one"}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t2", "name": "web", "result": "two"}),
+    );
+    assert_eq!(kinds(&session), ["user", "reply", "notice"]);
+    let rows: Vec<(&str, ToolStatus)> = reply(&session, 1)
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Tool(tool) => Some((tool.id.as_str(), tool.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [("t1", ToolStatus::Success), ("t2", ToolStatus::Success)]
+    );
+}
+
+#[test]
+fn a_call_made_again_after_a_notice_leaves_the_part_above() {
+    // As the Python client removes the call's earlier row from the reply.
+    let mut session = session("go");
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {}}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "bash", "result": "first"}),
+    );
+    feed(&mut session, retry());
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {"n": 2}}),
+    );
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "rest of reply"]
+    );
+    assert!(
+        reply(&session, 1).steps.is_empty(),
+        "{:?}",
+        reply(&session, 1)
+    );
+    assert!(matches!(
+        &reply(&session, 3).steps[..],
+        [Step::Tool(tool)] if tool.id == "t1" && tool.status == ToolStatus::Running
+    ));
+}
+
+#[test]
+fn a_task_completion_compares_with_every_part_of_the_reply() {
+    // It repeats the whole reply: nothing is added twice.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    feed(
+        &mut session,
+        json!({"type": "task_started", "task_id": "k1", "prompt": "check"}),
+    );
+    feed(&mut session, json!({"type": "response", "content": "Hel"}));
+    feed(&mut session, retry());
+    feed(&mut session, json!({"type": "response", "content": "lo"}));
+    feed(
+        &mut session,
+        json!({"type": "task_completed", "task_id": "k1", "content": "Hello there"}),
+    );
+    let texts: Vec<String> = session
+        .transcript
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Assistant(part) => Some(part.response_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Hel", "lo there"]);
+
+    // One that adds nothing opens no part below a notice.
+    let mut same = Session::new(Some("thread-1".to_owned()));
+    same.start_turn("go", Vec::new(), Duration::ZERO);
+    feed(&mut same, json!({"type": "response", "content": "Same."}));
+    feed(&mut same, retry());
+    feed(
+        &mut same,
+        json!({"type": "task_completed", "task_id": "k1", "content": "Same."}),
+    );
+    assert_eq!(kinds(&same), ["user", "reply", "notice", "summary"]);
+}
+
+#[test]
+fn a_result_for_a_landed_row_after_a_notice_lands_on_that_row() {
+    let mut session = session("go");
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {}}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "bash", "result": "partial", "status": "pending"}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "bash", "result": "first"}),
+    );
+    feed(&mut session, retry());
+    feed(
+        &mut session,
+        json!({"type": "tool_result", "id": "t1", "name": "bash", "result": "final", "status": "error"}),
+    );
+    assert_eq!(kinds(&session), ["user", "reply", "notice"]);
+    assert!(matches!(
+        &reply(&session, 1).steps[..],
+        [Step::Tool(tool)] if tool.status == ToolStatus::Error && tool.result == json!("final")
+    ));
+}
+
+#[test]
+fn output_after_an_error_goes_on_into_the_reply_above_its_open_summary() {
+    // As in the Python client; a notice after the summary splits nothing.
+    let mut session = session("go");
+    feed(&mut session, json!({"type": "response", "content": "a"}));
+    feed(
+        &mut session,
+        json!({"type": "error", "content": "lost", "code": "provider_error"}),
+    );
+    feed(&mut session, retry());
+    feed(&mut session, json!({"type": "response", "content": "b"}));
+    feed(&mut session, json!({"type": "done", "status": "error"}));
+    assert_eq!(kinds(&session), ["user", "reply", "summary", "notice"]);
+    assert_eq!(summaries(&session).len(), 1);
+}
+
+#[test]
+fn the_projection_holds_a_reply_a_notice_split_as_the_python_client_does() {
+    // One message, its text one step, its state the latest; the notice
+    // after it.
+    let mut session = session("go");
+    feed(&mut session, json!({"type": "response", "content": "Hel"}));
+    feed(&mut session, retry());
+    feed(&mut session, json!({"type": "response", "content": "lo."}));
+    let projected = project(&session);
+    let transcript = projected["transcript"].as_array().expect("a transcript");
+    assert_eq!(transcript.len(), 3, "{projected}");
+    assert_eq!(transcript[1]["status"], "streaming");
+    assert_eq!(
+        transcript[1]["steps"],
+        json!([{"kind": "response", "text": "Hello.", "update": false}])
+    );
+    assert_eq!(transcript[2]["kind"], "system");
+}
+
+#[test]
+fn a_stop_after_a_notice_adds_no_part_and_the_summary_stays_under_the_reply() {
+    let mut session = session("go");
+    feed(&mut session, json!({"type": "response", "content": "a"}));
+    feed(&mut session, retry());
+    feed(
+        &mut session,
+        json!({"type": "error", "content": "Stopped.", "code": "cancelled"}),
+    );
+    feed(&mut session, json!({"type": "done", "status": "cancelled"}));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "notice", "summary"]
+    );
+}
+
+#[test]
+fn a_reply_whose_body_is_above_the_notice_still_gets_its_summary() {
+    let mut session = session("go");
+    feed(&mut session, json!({"type": "response", "content": "a"}));
+    feed(&mut session, retry());
+    // Blank reasoning: the rest of the reply shows nothing of its own.
+    feed(&mut session, json!({"type": "thinking", "content": ""}));
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "rest of reply", "summary"]
+    );
 }

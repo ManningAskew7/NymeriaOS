@@ -13,7 +13,9 @@
 //! view.
 //!
 //! What is final comes from the reducer: entries below
-//! `Session::settled_len` never change again. Above it, a reply still takes
+//! `Session::settled_len` never change again, nor does a reply part a later
+//! part continues (a notice came in its middle, D66: the notice is printed
+//! between the two, where it came). Above it, a reply still takes
 //! output (its blocks settle one by one as later steps arrive; a landed
 //! tool row waits for the artifacts the server sends after its result,
 //! until the reply moves on) and holds everything after it, including a
@@ -23,7 +25,8 @@
 //! entry order: the first entry or block that can still change holds the
 //! frontier, and it and everything after it are provisional. A command
 //! exchange is final when added; one added while a reply is still open
-//! sits after it and is held with it, like a notice (D66), and the turn's
+//! sits after it and is held with it (as a notice is, until the reply's
+//! next output goes below that notice), and the turn's
 //! summary line is put above it by the reducer. Held, it is drawn
 //! collapsed (its echo, its first rows, a count of the rest), rendered once
 //! and kept, so a long result costs a frame little and leaves the reply in
@@ -45,7 +48,9 @@ mod tool_row;
 use std::time::Duration;
 
 use nym_core::row::{Attrs, Row, Span, Style};
-use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind, TurnSummary, UserMessage};
+use nym_core::state::{
+    CommandExchange, Entry, Notice, NoticeKind, TurnSummary, UserMessage, continued,
+};
 use nym_core::text;
 use serde_json::Value;
 
@@ -278,7 +283,7 @@ impl TranscriptView {
             let frontier = !sink.blocked;
             match entry {
                 Entry::Assistant(message) => {
-                    let live = index >= settled;
+                    let live = index >= settled && !continued(entries, index);
                     if frontier {
                         let cursor = self.active.get_or_insert_with(AssistantCursor::default);
                         if assistant::render(message, live, cursor, &mut sink, ctx) {

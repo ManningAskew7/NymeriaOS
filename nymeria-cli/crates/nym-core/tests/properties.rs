@@ -13,7 +13,7 @@ use nym_core::oneshot::{OneShotJson, OneShotPlain, line};
 use nym_core::projection::{digest, project};
 use nym_core::pyjson;
 use nym_core::state::{
-    CommandExchange, CommandLevel, Entry, Session, Step as Block, TranscriptChange,
+    CommandExchange, CommandLevel, Entry, Session, Step as Block, TranscriptChange, continued,
 };
 use nym_core::text::{is_unsafe_char, sanitize};
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
@@ -453,6 +453,15 @@ fn check_change(
         "a settled entry changed: {:?}",
         change
     );
+    // A reply part a later part continues (D66) is printed as final.
+    for index in (0..kept.min(before.len())).filter(|index| continued(before, *index)) {
+        prop_assert_eq!(
+            &after[index],
+            &before[index],
+            "a continued reply part changed: {:?}",
+            change
+        );
+    }
     if change.removed == 0 {
         prop_assert!(
             session.settled_len() >= settled_before,

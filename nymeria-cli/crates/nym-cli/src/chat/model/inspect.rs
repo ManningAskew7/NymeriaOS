@@ -166,6 +166,7 @@ impl Chat {
             );
         }
         let mut effects = self.accept(text);
+        self.handing_off();
         effects.push(Effect::OpenPager);
         effects
     }
@@ -227,10 +228,11 @@ impl Chat {
 
     /// The pager closed (`Ok`), or there was none or it failed (`Err`:
     /// what to say).
-    pub fn paged(&mut self, result: Result<(), String>) {
+    pub fn paged(&mut self, result: Result<(), String>, now: Duration) {
         if let Err(reason) = result {
             self.show_answer("/transcript", reason, CommandLevel::Error);
         }
+        self.handed_back(now);
     }
 }
 
@@ -238,14 +240,18 @@ impl Chat {
 
 /// What `/copy` takes: what it is called and the text. `Err` is the answer.
 fn copied(session: &Session, choice: Option<&str>) -> Result<(&'static str, String), String> {
-    let replies: Vec<&AssistantMessage> = session
-        .transcript
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Assistant(message) => Some(message),
-            _ => None,
-        })
-        .collect();
+    // A reply a notice came in the middle of is one reply in two parts
+    // (D66): its text is both parts', and it counts once.
+    let mut replies: Vec<String> = Vec::new();
+    for message in session.transcript.iter().filter_map(|entry| match entry {
+        Entry::Assistant(message) => Some(message),
+        _ => None,
+    }) {
+        match replies.last_mut() {
+            Some(text) if message.continues => text.push_str(&message.response_text()),
+            _ => replies.push(message.response_text()),
+        }
+    }
     if replies.is_empty() {
         return Err("No assistant responses in this thread yet.".to_owned());
     }
@@ -263,7 +269,7 @@ fn copied(session: &Session, choice: Option<&str>) -> Result<(&'static str, Stri
             replies.len()
         ));
     }
-    let text = replies[replies.len() - index].response_text();
+    let text = replies.swap_remove(replies.len() - index);
     if text.trim().is_empty() {
         return Err("Selected response is empty.".to_owned());
     }

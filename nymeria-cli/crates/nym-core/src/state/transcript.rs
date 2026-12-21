@@ -197,6 +197,26 @@ pub struct AssistantMessage {
     /// repeated tool call id removed the step that stood between them when
     /// they arrived. Only the projection reads it.
     pub(crate) separate_blocks: Vec<usize>,
+    /// The rest of the reply above it, after a notice that came in its
+    /// middle (D66): one reply, held in two parts so the notice stays where
+    /// it came. The Python client keeps one message.
+    pub continues: bool,
+}
+
+/// Whether the reply at `index` has a later part that continues it (D66):
+/// output goes on there, so this part never changes again, settled or not.
+#[must_use]
+pub fn continued(entries: &[Entry], index: usize) -> bool {
+    entries
+        .get(index + 1..)
+        .into_iter()
+        .flatten()
+        .find_map(|entry| match entry {
+            Entry::Assistant(next) => Some(next.continues),
+            Entry::Notice(_) | Entry::Command(_) => None,
+            Entry::User(_) | Entry::TurnSummary(_) => Some(false),
+        })
+        .unwrap_or(false)
 }
 
 /// One block of an assistant message, in display order.
@@ -330,6 +350,43 @@ impl AssistantMessage {
             dispatch: None,
             tool_reload: None,
             separate_blocks: Vec::new(),
+            continues: false,
+        }
+    }
+
+    /// Joins `part`, the rest of this reply after a notice (`continues`),
+    /// on, as the Python client holds the reply: one message, the first
+    /// step of the part going on into a trailing step of its kind, the
+    /// state the latest event left.
+    pub(crate) fn join(&mut self, part: &AssistantMessage) {
+        let offset = self.steps.len();
+        let mut steps = part.steps.iter();
+        let merged = match (self.steps.last_mut(), part.steps.first()) {
+            (Some(Step::Text(text)), Some(Step::Text(more)))
+            | (Some(Step::Thinking(text)), Some(Step::Thinking(more)))
+            | (Some(Step::Update(text)), Some(Step::Update(more))) => {
+                text.push_str(more);
+                steps.next();
+                1
+            }
+            _ => 0,
+        };
+        self.steps.extend(steps.cloned());
+        self.separate_blocks.extend(
+            part.separate_blocks
+                .iter()
+                .filter(|block| **block >= merged)
+                .map(|block| block + offset - merged),
+        );
+        self.status = part.status;
+        self.phase = part.phase;
+        self.phase_since = part.phase_since;
+        self.reasoning_call = part.reasoning_call;
+        if part.dispatch.is_some() {
+            self.dispatch.clone_from(&part.dispatch);
+        }
+        if part.tool_reload.is_some() {
+            self.tool_reload.clone_from(&part.tool_reload);
         }
     }
 

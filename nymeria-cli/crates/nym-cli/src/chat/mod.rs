@@ -353,7 +353,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     let now = started.elapsed();
                     match next {
                         Handoff::Editor(_) => chat.edited(Err(reason), now),
-                        Handoff::Pager => chat.paged(Err(reason)),
+                        Handoff::Pager => chat.paged(Err(reason), now),
                     }
                     terminal.write(screen.frame(&mut chat, now));
                     pump.sent();
@@ -462,7 +462,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 Handoff::Editor(_) => {
                     chat.edited(ran.result.and_then(|()| editor::read(&file)), now);
                 }
-                Handoff::Pager => chat.paged(ran.result),
+                Handoff::Pager => chat.paged(ran.result, now),
             }
             drop(file);
             // The program may have left the cursor anywhere on its line.

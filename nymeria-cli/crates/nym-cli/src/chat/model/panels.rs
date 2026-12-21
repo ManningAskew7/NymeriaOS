@@ -8,10 +8,10 @@
 //! Enter runs what was typed when it is a command's exact spelling (else
 //! the selected row, or writes in one that needs arguments), and Escape
 //! closes it until the draft changes. With a form open the composer's text
-//! is the form's filter or value: the chat draft is put aside when the form
-//! opens and comes back when it closes, with whatever was handed back while
-//! it was open, a secret step is masked, and nothing typed in any step
-//! reaches the history.
+//! is the form's filter or value (a prompt's form takes none): the chat
+//! draft is put aside when the form opens and comes back when it closes,
+//! with whatever was handed back while it was open, a secret step is
+//! masked, and nothing typed in any step reaches the history.
 
 use std::time::Duration;
 
@@ -155,13 +155,37 @@ impl Chat {
             return Vec::new();
         };
         let leave = matches!(open.local, Some(Local::Leave { .. }));
-        if let Some(Local::Prompt { prompt, .. }) = &open.local
-            && matches!(action, Action::Escape | Action::Abort)
-        {
-            let prompt = prompt.clone();
-            self.close_form();
-            self.prompt_left(&prompt, now);
-            return Vec::new();
+        if let Some(Local::Prompt { prompt, opened }) = &mut open.local {
+            // Only the keys the form names choose and answer: it takes no
+            // text, so nothing typed can pick a row, and none is lost from
+            // the draft it put aside.
+            return match action {
+                Action::Escape | Action::Abort => {
+                    let prompt = prompt.clone();
+                    self.close_form();
+                    self.prompt_left(&prompt, now);
+                    Vec::new()
+                }
+                Action::Enter => self.answer_prompt(now),
+                Action::Up | Action::Down => {
+                    open.form
+                        .move_selection(if action == Action::Up { -1 } else { 1 });
+                    Vec::new()
+                }
+                // As on a busy form: leaving, redrawing and stopping the
+                // turn still work, and none of them answers.
+                Action::Interrupt | Action::DeleteOrExit | Action::Redraw => {
+                    let outcome = self.composer.apply(action, context);
+                    self.outcome(outcome, now)
+                }
+                Action::None => Vec::new(),
+                // A line is being typed: the Enter that ends it is not an
+                // answer either.
+                _ => {
+                    *opened = now;
+                    Vec::new()
+                }
+            };
         }
         // Ctrl+C on the question about leaving is "stay", not a stop.
         if matches!(action, Action::Escape | Action::Abort)
@@ -175,7 +199,6 @@ impl Chat {
             (Some(Local::Login(_)), Action::Enter) => return self.answer_ask(now),
             (Some(Local::Leave { .. }), Action::Enter) => return self.answer_leave(now),
             (Some(Local::Undo { .. }), Action::Enter) => return self.answer_undo(),
-            (Some(Local::Prompt { .. }), Action::Enter) => return self.answer_prompt(now),
             _ => {}
         }
         if open.form.is_busy() {
@@ -321,6 +344,16 @@ impl Chat {
             stash,
             local,
         });
+    }
+
+    /// Puts `text` in place of the chat draft: the composer's, or, while a
+    /// form has the composer, the one it put aside. A form's own field is
+    /// never touched.
+    pub(super) fn set_draft(&mut self, text: &str) {
+        match &mut self.form {
+            Some(open) => text.clone_into(&mut open.stash),
+            None => self.composer.set_text(text),
+        }
     }
 
     /// Closes the open form: the step's value goes and the chat draft comes

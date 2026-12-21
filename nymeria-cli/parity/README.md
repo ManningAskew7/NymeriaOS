@@ -82,11 +82,11 @@ is judged.
 | [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row |
 | [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
 | [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
-| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn; shell exit statuses; a lost stream is rejoined, or said when it cannot be |
+| [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn, or takes back a message only queued; shell exit statuses; a lost stream is rejoined, or said when it cannot be |
 | [D63](deviations/D63-list-prints-the-servers-listing.md) | Commands | `nym list` prints the server's `/thread list` text line for line; a failed listing exits 1 |
 | [D64](deviations/D64-transport-refuses-unsafe-addresses.md) | Transport | No user information in the address; loopback never proxied; certificate failures named |
 | [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand |
-| [D66](deviations/D66-mid-reply-notice-follows-the-reply.md) | Rendering | A notice that arrives mid-reply is printed after the reply, live and replayed |
+| [D66](deviations/D66-a-mid-reply-notice-stays-where-it-came.md) | Rendering | A notice that arrives mid-reply stays where it came: the reply's later output goes on below it, in a second part of the same reply |
 | [D67](deviations/D67-lost-before-the-turn-started-is-not-adopted.md) | Transport | A stream lost before `turn_started` is not rejoined; the error says the reply will be in the thread's history |
 | [D68](deviations/D68-a-rejoined-turns-end-is-final.md) | Transport | A rejoin that delivered the turn's end is finished; no wait after the last attempt; replayed duplicates dropped |
 | [D69](deviations/D69-a-rejoin-is-said.md) | Transport | The bar says when a lost stream is being rejoined and when it is back |
@@ -94,7 +94,7 @@ is judged.
 | [D71](deviations/D71-messages-typed-before-the-connection-wait.md) | Lifecycle | Composer before the connection; early messages wait and are sent; nothing is accepted when the launch cannot connect |
 | [D72](deviations/D72-a-failed-turn-hands-waiting-messages-back.md) | Queue | After an error or a stop, waiting messages go back to the composer; none is sent |
 | [D73](deviations/D73-clear-and-redraw-reprint-the-transcript.md) | Rendering | `clear`, `/redraw` and Ctrl+L reprint from data and clear scrollback; newest 3,000 rows |
-| [D74](deviations/D74-a-stop-that-came-too-early-is-sent-again.md) | Lifecycle | A stop answered "nothing running" before the turn began is sent again when it begins |
+| [D74](deviations/D74-a-stop-that-came-too-early-is-sent-again.md) | Lifecycle | A stop answered "nothing running" (or not answered) before the turn began is sent again, once, when it begins |
 | [D75](deviations/D75-a-layout-is-never-saved-over-an-unreadable-settings-file.md) | Files | An unreadable `cli.json` is left alone; the layout is then not applied |
 | [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn, messages still queued on the server, unsent or brought back; no farewell |
 | [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
@@ -123,7 +123,7 @@ is judged.
 | [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
 | [D105](deviations/D105-doctor-rows.md) | Commands | `/doctor terminal` and `api` show this client's rows; `api` times the health call |
 | [D106](deviations/D106-a-switch-lets-sent-messages-go.md) | Queue | A switch hands back what waited here, lets messages sent into the turn left stay with it, and still returns what a stop or withdrawal took out of a queue |
-| [D107](deviations/D107-ctrl-c-withdraws-a-request-only-queued.md) | Queue | A stop while this client's request is only queued behind another turn withdraws that request; the other turn keeps running |
+| [D107](deviations/D107-ctrl-c-withdraws-a-request-only-queued.md) | Queue | A stop (the one-shot's Ctrl+C too) while this client's request is only queued behind another turn withdraws that request; the other turn keeps running |
 | [D108](deviations/D108-steering-holds-where-python-breaks-its-rules.md) | Queue | Three steering races keep their rules: a recall keeps each warning, a lost receipt never returns a text twice, nothing goes into a turn being stopped |
 | [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token, never a mention, never dropped (an unclosed quote is refused); an `@word` that names nothing and is no plain path stays text |
 | [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
@@ -136,16 +136,17 @@ is judged.
 | [D128](deviations/D128-a-script-segment-is-cleaned-and-dies-with-its-group.md) | Status bar | A `script:` segment's line is cleaned; its command's process group is killed on a timeout and on every way out, a panic included; Windows runs one-line commands only |
 | [D129](deviations/D129-a-word-that-only-looks-like-a-file-is-sent-as-text.md) | Input | An `@word` that only looks like a file name (`@pytest.fixture`, `@v1.2`) and names none is sent as text, with one notice |
 | [D130](deviations/D130-attachment-problems-name-the-path-as-typed.md) | Input | Attachment problems name the path as typed, a long one cut in the middle keeping the file name |
-| [D131](deviations/D131-prompt-answers-go-over-rest.md) | Prompts | Answered over REST off the loop, nothing echoed; one line per record, every outcome worded; a failed answer says why and is not retried |
-| [D132](deviations/D132-a-prompt-form-ignores-an-early-enter.md) | Prompts | Enter does nothing for 750 ms after a prompt's form opens |
-| [D133](deviations/D133-prompts-already-waiting-are-found-and-wait-their-turn.md) | Prompts | The waiting lists are read when a thread opens and when the feed comes back; one form at a time, the rest wait; Escape leaves it pending |
-| [D134](deviations/D134-a-prompt-on-another-thread-is-a-notice.md) | Prompts | A prompt on another thread is a status notice naming it and its thread |
+| [D131](deviations/D131-prompt-answers-go-over-rest.md) | Prompts | Answered over REST off the loop, nothing echoed; one line per record, every outcome worded, naming who when this answer did not take; a failed answer says why and is not retried |
+| [D132](deviations/D132-a-prompt-form-ignores-an-early-enter.md) | Prompts | Enter does nothing for 750 ms after a prompt's form opens or the editor or pager returns; no form opens under them; no typed filter |
+| [D133](deviations/D133-prompts-already-waiting-are-found-and-wait-their-turn.md) | Prompts | The waiting lists are read when a thread opens and when the feed comes back, the signed-in account's only; one form at a time, the rest wait; Escape leaves it pending |
+| [D134](deviations/D134-a-prompt-on-another-thread-is-a-notice.md) | Prompts | A prompt on another thread is a status notice naming it and its thread; several at once are counted in one |
 | [D135](deviations/D135-small-differences-of-the-prompt-forms.md) | Prompts | Holds sent in exact seconds, refused holds not offered, `·` in the swap hint, server text on one line |
 | [D136](deviations/D136-ctrl-c-stops-a-turn-started-elsewhere.md) | Background turns | Ctrl+C stops a turn this client did not start; typing steers it as an own turn's |
 | [D137](deviations/D137-leaving-a-turn-started-elsewhere-never-asks.md) | Lifecycle | Leaving during a turn started elsewhere never asks; the way out says it runs on |
 | [D138](deviations/D138-the-threads-status-is-read-at-moments-never-polled.md) | Background turns | The thread's status is read at open, feed return and turn signals, never on a timer |
 | [D139](deviations/D139-pastes-told-apart-by-their-speed.md) | Input | Where no paste event arrives (Windows console, Linux console, `NYM_PASTE_BURST=on`), keys faster than typing are one paste whose line breaks send nothing |
 | [D140](deviations/D140-windows-console-items-written-blind.md) | Platform | Windows: 24-bit color, console close, break and shutdown restore and exit as signals, no bracketed paste or kitty push, paste bursts, `clip.exe`; written blind, never run |
+| [D160](deviations/D160-an-approvals-arguments-are-shown-whole.md) | Prompts | An approval's arguments are printed whole (up to the server's 2,000 characters), wrapped, above its form |
 
 ## Open gaps (until `MATRIX.md` exists)
 

@@ -282,11 +282,14 @@ fill the remote machine's clipboard.
 
 **Prompts from the server.** A tool call held for your approval, or a
 question about swapping to a fallback model, opens as a small form under
-the composer: arrows choose, Enter decides, Escape leaves it for later
-(`/hooks approvals` lists what waits). Enter is ignored for the first
-moment after the form opens, so a line you were typing cannot answer it. A
-prompt that was already waiting when you open a thread is found then. One
-for another thread shows as a notice naming that thread.
+the composer, with the tool's full arguments printed above it: arrows
+choose, Enter decides, Escape leaves it for later (`/hooks approvals` lists
+what waits). Enter is ignored for the first moment after the form opens and
+after anything else is typed into it, so a line you were typing cannot
+answer it; it never opens while the editor or the pager has the terminal.
+Only your own account's prompts are shown. A prompt that was already
+waiting when you open a thread is found then. One for another thread shows
+as a notice naming that thread.
 
 **Turns you did not start.** A scheduled task, a trigger, or a message you
 sent from another device on the open thread is drawn live as it runs, once.

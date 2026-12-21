@@ -741,7 +741,8 @@ impl Chat {
     // ----- inputs ----------------------------------------------------------
 
     /// Time has passed: releases a held Escape, and the keys held to see
-    /// whether they are a paste (a paste that went quiet, whole).
+    /// whether they are a paste (a paste that went quiet, whole); a prompt
+    /// the screen was freed for opens.
     pub fn tick(&mut self, now: Duration) -> Vec<Effect> {
         if let Some(timed) = &self.notice
             && timed.until.is_some_and(|until| now >= until)
@@ -752,7 +753,9 @@ impl Chat {
             Some(key) => self.bursts.key(key, now),
             None => self.bursts.due(now),
         };
-        self.handle_keys(keys, now)
+        let effects = self.handle_keys(keys, now);
+        self.open_waiting_prompt(now);
+        effects
     }
 
     /// A key arrived.
@@ -817,7 +820,10 @@ impl Chat {
             }
             KeyOutcome::Exit => self.leave(now),
             KeyOutcome::Redraw => vec![Effect::Replay],
-            KeyOutcome::OpenEditor => vec![Effect::OpenEditor(self.composer.text().to_owned())],
+            KeyOutcome::OpenEditor => {
+                self.handing_off();
+                vec![Effect::OpenEditor(self.composer.text().to_owned())]
+            }
             KeyOutcome::RecallQueued => {
                 // While the slash panel is up, Down is the panel's, also
                 // when it has no row to move to.
@@ -830,19 +836,20 @@ impl Chat {
         }
     }
 
-    /// The editor came back with this text (`None`: it failed, the draft
-    /// stays).
+    /// The editor came back with this text (`Err`: it failed, the draft
+    /// stays). The text is the chat draft, also when a form opened
+    /// meanwhile.
     pub fn edited(&mut self, text: Result<String, String>, now: Duration) {
         match text {
             Ok(text) => {
                 // Editors end a file with a line feed the user did not type.
                 let text = text.strip_suffix('\n').unwrap_or(&text);
                 let text = text.strip_suffix('\r').unwrap_or(text);
-                self.composer.set_text(text);
+                self.set_draft(text);
             }
             Err(reason) => self.warn(&format!("Editor: {reason}"), now),
         }
-        self.prompt_guard_from(now);
+        self.handed_back(now);
     }
 
     /// A chat message, for the steering machine. One that may name files

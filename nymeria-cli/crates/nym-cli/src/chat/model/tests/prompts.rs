@@ -4,10 +4,52 @@
 //! backend's answers are given by hand.
 
 use nym_core::prompt::{Answer, Prompt, Sent};
+use nym_render::form_panel::FormBody;
 use serde_json::Value;
 
-use super::commands::executes;
+use super::commands::{admin, answer, escape, executes, form_fixture, opened_thread, run};
 use super::*;
+
+/// The account the sessions here are signed in as.
+const ME: &str = "me";
+
+/// A session like [`ready`], signed in as [`ME`].
+fn signed_in() -> Chat {
+    let mut chat = chat();
+    let mut connected = connection(Some(opened("A title")));
+    connected.identity.id = ME.to_owned();
+    chat.connected(connected, at(0));
+    chat.catalog_fetched(Err("refused".to_owned()), at(0));
+    chat
+}
+
+/// An entry of the waiting lists, owned by `user` ("" for none).
+fn listed(record: &str, thread: &str, user: &str) -> Prompt {
+    let mut entry = approval(record, thread);
+    entry["user_id"] = json!(user);
+    Prompt::hook_entry(&entry).expect("a prompt")
+}
+
+/// The open form's row labels and what its filter holds.
+fn shown(chat: &Chat) -> (Vec<String>, String) {
+    match chat.form_view().expect("a form").body {
+        FormBody::List(list) => (
+            list.options
+                .into_iter()
+                .map(|option| option.label)
+                .collect(),
+            list.filter.map(|filter| filter.text).unwrap_or_default(),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The open prompt form's title, or "" with none.
+fn form_title(chat: &Chat) -> String {
+    chat.form()
+        .map(|form| form.title().to_owned())
+        .unwrap_or_default()
+}
 
 fn approval(record: &str, thread: &str) -> Value {
     json!({"type": "hook_approval", "thread_id": thread, "record_id": record,
@@ -77,7 +119,7 @@ fn p1_an_approval_opens_a_form_whose_enter_sends_the_row_and_one_line_tells_the_
     assert!(format!("{form:?}").contains("Deny"), "{form:?}");
     assert_eq!(
         lines_about(&chat, "Approval needed"),
-        ["Approval needed: bash_execute (Deploy now?)"]
+        ["Approval needed: bash_execute (Deploy now?)\nArguments: deploy.sh"]
     );
     // The first row approves.
     let effects = enter(&mut chat, at(1000));
@@ -228,10 +270,12 @@ fn p6_a_second_prompt_waits_for_the_first_form_and_none_is_lost() {
 #[test]
 fn p7_a_prompt_waiting_when_the_thread_opens_is_asked_and_one_elsewhere_is_a_notice() {
     let mut chat = chat();
-    let effects = chat.connected(connection(Some(opened("A title"))), at(0));
+    let mut connected = connection(Some(opened("A title")));
+    connected.identity.id = ME.to_owned();
+    let effects = chat.connected(connected, at(0));
     assert!(effects.contains(&Effect::Watch(WatchEffect::FetchPrompts)));
-    let here = Prompt::hook_entry(&approval("rec-1", THREAD)).expect("a prompt");
-    let there = Prompt::hook_entry(&approval("rec-2", "thread-2")).expect("a prompt");
+    let here = listed("rec-1", THREAD, ME);
+    let there = listed("rec-2", "thread-2", ME);
     chat.heard(Heard::Prompts(vec![there, here]), at(5));
     assert!(chat.form().is_some(), "this thread's opens");
     assert!(
@@ -240,9 +284,8 @@ fn p7_a_prompt_waiting_when_the_thread_opens_is_asked_and_one_elsewhere_is_a_not
         notice_text(&chat, at(6))
     );
     // The same lists read again open nothing twice.
-    let again = Prompt::hook_entry(&approval("rec-1", THREAD)).expect("a prompt");
     enter(&mut chat, at(1000));
-    chat.heard(Heard::Prompts(vec![again]), at(1100));
+    chat.heard(Heard::Prompts(vec![listed("rec-1", THREAD, ME)]), at(1100));
     assert!(chat.form().is_none());
 }
 
@@ -278,4 +321,453 @@ fn p8_a_resolve_call_that_fails_says_why_once_and_retries_nothing() {
             notices(&chat)
         );
     }
+}
+
+/// The transcript's lines about how prompts ended or did not take: every
+/// notice but an arrival.
+fn ends(chat: &Chat) -> Vec<String> {
+    notices(chat)
+        .into_iter()
+        .filter(|line| !line.starts_with("Approval needed"))
+        .collect()
+}
+
+// ----- M4: the arguments, whole -----------------------------------------------------
+
+#[test]
+fn the_arrival_note_carries_every_argument_and_the_row_only_their_start() {
+    let mut chat = ready();
+    let command = format!(
+        "cd /srv/app && git pull && ./deploy.sh --prod && curl {}",
+        "x".repeat(300)
+    );
+    let arguments = json!({ "command": command }).to_string();
+    let mut held = approval("rec-1", THREAD);
+    held["tool_args_preview"] = json!(arguments);
+    feed(&mut chat, feed_event(held));
+    let note = lines_about(&chat, "Approval needed")
+        .pop()
+        .expect("the note");
+    assert_eq!(
+        note,
+        format!("Approval needed: bash_execute (Deploy now?)\nArguments: {arguments}")
+    );
+    let Some(FormBody::List(list)) = chat.form_view().map(|view| view.body) else {
+        panic!("a list");
+    };
+    assert!(
+        list.options[0].meta.ends_with("...") && list.options[0].meta.len() <= 60,
+        "{}",
+        list.options[0].meta
+    );
+}
+
+// ----- M1, M5: the editor and the pager have the terminal --------------------------
+
+#[test]
+fn a_prompt_that_arrives_while_the_editor_runs_opens_on_its_return_and_the_edited_text_is_the_draft()
+ {
+    let mut chat = ready();
+    for character in "draft".chars() {
+        chat.key(Key::char(character), at(1));
+    }
+    chat.key(Key::ctrl('x'), at(2));
+    assert_eq!(
+        chat.key(Key::ctrl('e'), at(3)),
+        vec![Effect::OpenEditor("draft".to_owned())]
+    );
+    // The loop reads the feed while the editor has the terminal.
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    assert!(chat.form().is_none(), "nothing opens under the editor");
+    chat.edited(
+        Ok("a long message written in the editor\n".to_owned()),
+        at(60_000),
+    );
+    // Back: the prompt opens now, its arrival said once, and the edited
+    // text is the draft it put aside, never its filter.
+    assert_eq!(form_title(&chat), "Deploy now?");
+    assert_eq!(shown(&chat).1, "");
+    assert_eq!(lines_about(&chat, "Approval needed").len(), 1);
+    chat.key(Key::plain(KeyCode::Escape), at(60_010));
+    chat.tick(at(61_000));
+    assert!(chat.form().is_none());
+    assert_eq!(chat.composer.text(), "a long message written in the editor");
+}
+
+#[test]
+fn the_edited_text_filters_no_prompt_row_and_enter_counts_from_the_editors_return() {
+    let mut chat = ready();
+    chat.key(Key::ctrl('x'), at(2));
+    chat.key(Key::ctrl('e'), at(3));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    // Text that matches only the approve row (its arguments).
+    chat.edited(Ok("deploy\n".to_owned()), at(60_000));
+    assert_eq!(
+        shown(&chat),
+        (
+            vec!["Approve bash_execute".to_owned(), "Deny".to_owned()],
+            String::new()
+        )
+    );
+    // The Enter that quit the editor, and any within the guard, answer
+    // nothing.
+    assert!(answers(&enter(&mut chat, at(60_001))).is_empty());
+    assert!(answers(&enter(&mut chat, at(60_749))).is_empty());
+    chat.key(Key::plain(KeyCode::Down), at(60_760));
+    assert_eq!(
+        answers(&enter(&mut chat, at(60_760))),
+        [("rec-1".to_owned(), Answer::Hook { approved: false })]
+    );
+    assert_eq!(chat.composer.text(), "deploy", "the draft, as edited");
+}
+
+#[test]
+fn a_prompt_that_arrives_while_the_pager_runs_opens_on_its_return_with_the_guard_from_then() {
+    for result in [
+        Ok(()),
+        Err("No pager to show the transcript in.".to_owned()),
+    ] {
+        let mut chat = ready();
+        submit(&mut chat, "go", at(10));
+        complete_turn(&mut chat, at(20));
+        assert!(run(&mut chat, "/transcript", at(30)).contains(&Effect::OpenPager));
+        chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+        assert!(chat.form().is_none(), "nothing opens under the pager");
+        chat.paged(result.clone(), at(30_000));
+        assert_eq!(form_title(&chat), "Deploy now?", "{result:?}");
+        // The Enter that ended `more` at the end of the file answers
+        // nothing.
+        assert!(answers(&enter(&mut chat, at(30_001))).is_empty());
+        assert_eq!(answers(&enter(&mut chat, at(30_750))).len(), 1);
+    }
+}
+
+#[test]
+fn a_form_that_opened_before_the_editor_took_the_terminal_keeps_the_edited_text_as_the_draft() {
+    let mut chat = ready();
+    submit(&mut chat, "go", at(10));
+    chat.key(Key::ctrl('x'), at(20));
+    assert_eq!(
+        chat.key(Key::ctrl('e'), at(21)),
+        vec![Effect::OpenEditor(String::new())]
+    );
+    // Before the loop handed the terminal over: the question about leaving.
+    chat.key(Key::ctrl('d'), at(22));
+    assert!(chat.leave_asked());
+    chat.edited(Ok("written in the editor\n".to_owned()), at(5000));
+    assert_eq!(shown(&chat).1, "", "not in the question's filter");
+    escape(&mut chat, at(5010));
+    assert!(chat.form().is_none(), "stayed");
+    assert_eq!(chat.composer.text(), "written in the editor");
+}
+
+// ----- L1: a prompt's form takes no text ---------------------------------------------
+
+#[test]
+fn typing_into_a_prompts_form_filters_nothing_restarts_its_guard_and_loses_no_draft() {
+    let mut chat = ready();
+    chat.composer.load("my draft");
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    for character in "ap".chars() {
+        chat.key(Key::char(character), at(300));
+    }
+    chat.key(Key::plain(KeyCode::Backspace), at(300));
+    assert_eq!(
+        shown(&chat),
+        (
+            vec!["Approve bash_execute".to_owned(), "Deny".to_owned()],
+            String::new()
+        )
+    );
+    // Past the guard from the opening, but a line was being typed.
+    assert!(answers(&enter(&mut chat, at(900))).is_empty());
+    assert!(chat.form().is_some());
+    // An Enter once the typing has stopped long enough is a decision.
+    chat.key(Key::plain(KeyCode::Down), at(1060));
+    assert_eq!(
+        answers(&enter(&mut chat, at(1060))),
+        [("rec-1".to_owned(), Answer::Hook { approved: false })]
+    );
+    assert_eq!(chat.composer.text(), "my draft");
+}
+
+// ----- M2: only the signed-in account's prompts ----------------------------------------
+
+#[test]
+fn only_the_signed_in_accounts_prompts_from_the_lists_are_shown() {
+    // An admin's lists hold every account's prompts.
+    let mut chat = signed_in();
+    chat.heard(
+        Heard::Prompts(vec![
+            listed("rec-8", "their-thread", "someone-else"),
+            listed("rec-9", THREAD, "someone-else"),
+            listed("rec-7", THREAD, ""),
+        ]),
+        at(5),
+    );
+    assert!(chat.form().is_none(), "another account's, or no one's");
+    assert_eq!(notice_text(&chat, at(6)), "", "and no notice either");
+    assert!(notices(&chat).is_empty());
+    chat.heard(Heard::Prompts(vec![listed("rec-1", THREAD, ME)]), at(10));
+    assert_eq!(form_title(&chat), "Deploy now?");
+}
+
+// ----- L2: who answered --------------------------------------------------------------------
+
+#[test]
+fn an_end_told_while_the_answer_was_out_waits_for_it_and_names_who_unless_this_answer_took() {
+    // Deny chosen here; the desktop's approval got there first, so this
+    // client's call finds nothing (404).
+    let mut chat = ready();
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    chat.key(Key::plain(KeyCode::Down), at(200));
+    let prompt = answered_prompt(&enter(&mut chat, at(1000)));
+    chat.feed(
+        feed_event(approval_resolved("rec-1", "approved", "desktop")),
+        at(1010),
+    );
+    assert!(
+        ends(&chat).is_empty(),
+        "nothing said before the call answers"
+    );
+    chat.heard(
+        Heard::Answered {
+            prompt,
+            answer: Answer::Hook { approved: false },
+            sent: Sent::Gone,
+        },
+        at(1020),
+    );
+    assert_eq!(ends(&chat), ["Approved bash_execute (desktop)"]);
+
+    // The call took: this answer is the one that took effect, whatever the
+    // event that came first says about who.
+    let mut chat = ready();
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    let prompt = answered_prompt(&enter(&mut chat, at(1000)));
+    chat.feed(
+        feed_event(approval_resolved("rec-1", "approved", "me")),
+        at(1010),
+    );
+    chat.heard(
+        Heard::Answered {
+            prompt,
+            answer: Answer::Hook { approved: true },
+            sent: Sent::Taken,
+        },
+        at(1020),
+    );
+    assert_eq!(ends(&chat), ["Approved bash_execute"]);
+}
+
+#[test]
+fn a_failed_answer_is_not_asked_again_and_its_later_end_names_who() {
+    let mut chat = signed_in();
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    let prompt = answered_prompt(&enter(&mut chat, at(1000)));
+    chat.heard(
+        Heard::Answered {
+            prompt,
+            answer: Answer::Hook { approved: true },
+            sent: Sent::Failed("the backend did not answer".to_owned()),
+        },
+        at(1100),
+    );
+    // The lists read again: not opened again this session.
+    chat.heard(Heard::Prompts(vec![listed("rec-1", THREAD, ME)]), at(1200));
+    assert!(chat.form().is_none());
+    chat.feed(
+        feed_event(approval_resolved("rec-1", "denied", "desktop")),
+        at(1300),
+    );
+    assert_eq!(
+        ends(&chat),
+        [
+            "Could not answer the approval for bash_execute: the backend did not answer. If it \
+             still waits, /hooks approvals lists it.",
+            "Denied bash_execute (desktop)"
+        ]
+    );
+}
+
+// ----- L3: a prompt put back opens when the screen is free ----------------------------
+
+#[test]
+fn a_prompt_the_question_about_leaving_put_back_opens_when_a_timed_escape_closes_it() {
+    let mut chat = ready();
+    submit(&mut chat, "go", at(10));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    assert_eq!(form_title(&chat), "Deploy now?");
+    chat.key(Key::ctrl('d'), at(200));
+    assert!(chat.leave_asked(), "the question about leaving is up");
+    // Escape ("stay"), released by the loop's timer, with no key after it.
+    chat.key(Key::plain(KeyCode::Escape), at(300));
+    chat.tick(at(2000));
+    assert_eq!(form_title(&chat), "Deploy now?", "open again");
+    assert_eq!(
+        lines_about(&chat, "Approval needed").len(),
+        1,
+        "its arrival said once"
+    );
+}
+
+#[test]
+fn a_commands_form_that_takes_a_prompts_place_gives_it_back_when_it_closes() {
+    let mut chat = admin();
+    run(&mut chat, "/model", at(1));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(2));
+    assert_eq!(form_title(&chat), "Deploy now?");
+    answer(&mut chat, &form_fixture("model-picker")["response"], at(3));
+    assert_eq!(form_title(&chat), "Select model", "the command's form");
+    escape(&mut chat, at(4));
+    assert_eq!(form_title(&chat), "Deploy now?", "the prompt is back");
+    assert_eq!(lines_about(&chat, "Approval needed").len(), 1);
+}
+
+#[test]
+fn a_prompt_waits_behind_the_path_menu_the_history_search_and_a_stop_on_the_way_out() {
+    // The `@path` menu.
+    let mut chat = ready();
+    for character in "see @src/m".chars() {
+        chat.key(Key::char(character), at(1));
+    }
+    chat.key(Key::plain(KeyCode::Tab), at(2));
+    assert!(chat.paths_listed(
+        "src/m",
+        vec!["src/main.rs".to_owned(), "src/mod/".to_owned()]
+    ));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(3));
+    assert!(chat.form().is_none(), "the menu is up");
+    escape(&mut chat, at(4));
+    assert_eq!(form_title(&chat), "Deploy now?", "the menu closed");
+
+    // The history search.
+    let mut chat = ready();
+    chat.key(Key::ctrl('r'), at(1));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(3));
+    assert!(chat.form().is_none(), "the search is up");
+    chat.key(Key::ctrl('g'), at(4));
+    assert_eq!(form_title(&chat), "Deploy now?", "the search ended");
+
+    // Leaving, once the stop asked on the way out is answered.
+    let mut chat = ready();
+    submit(&mut chat, "go", at(10));
+    chat.turn(TurnUpdate::Sent, at(11));
+    chat.leave_default = Some(LeaveChoice::Stop);
+    assert_eq!(stops(&chat.key(Key::ctrl('d'), at(20))), 1);
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(30));
+    assert!(chat.form().is_none(), "the session is leaving");
+}
+
+// ----- N2, N6, and once per record ---------------------------------------------------------
+
+#[test]
+fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_told_once() {
+    let mut chat = signed_in();
+    chat.heard(
+        Heard::Prompts(vec![
+            listed("rec-2", "thread-2", ME),
+            listed("rec-3", "thread-3", ME),
+        ]),
+        at(5),
+    );
+    assert_eq!(
+        notice_text(&chat, at(6)),
+        "2 prompts wait on other threads (bash_execute on thread thread-2, bash_execute on \
+         thread thread-3). Switch to one to answer, or use /hooks approvals."
+    );
+    // One more while that shows joins it.
+    let mut elsewhere = swap("fb-4");
+    elsewhere["thread_id"] = json!("thread-4");
+    chat.feed(feed_event(elsewhere), at(1000));
+    assert_eq!(
+        notice_text(&chat, at(1001)),
+        "3 prompts wait on other threads (bash_execute on thread thread-2, bash_execute on \
+         thread thread-3, a model swap on thread thread-4). Switch to one to answer, or use \
+         /hooks approvals or /fallback approvals."
+    );
+    // Once it is gone, one already told says nothing; a new one is told
+    // alone.
+    chat.heard(
+        Heard::Prompts(vec![listed("rec-2", "thread-2", ME)]),
+        at(10_000),
+    );
+    assert_eq!(notice_text(&chat, at(10_001)), "");
+    chat.feed(feed_event(approval("rec-5", "thread-5")), at(10_002));
+    assert_eq!(
+        notice_text(&chat, at(10_003)),
+        "Approval needed: bash_execute (Deploy now?) (thread thread-5). Switch to it to answer, \
+         or use /hooks approvals."
+    );
+}
+
+#[test]
+fn an_answer_whose_result_arrives_after_a_switch_names_its_thread() {
+    let mut chat = admin();
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    let prompt = answered_prompt(&enter(&mut chat, at(1000)));
+    run(&mut chat, "/thread switch thread-2", at(1100));
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(1200),
+    );
+    chat.thread_opened(Ok(opened_thread("thread-2", "")), at(1300));
+    chat.heard(
+        Heard::Answered {
+            prompt,
+            answer: Answer::Hook { approved: true },
+            sent: Sent::Taken,
+        },
+        at(1400),
+    );
+    assert_eq!(
+        lines_about(&chat, "Approved"),
+        ["Thread thread-1: Approved bash_execute"]
+    );
+}
+
+#[test]
+fn a_prompts_form_a_switch_closes_goes_with_the_thread_left() {
+    let mut chat = admin();
+    // Typed before the prompt came; its answer switches threads.
+    run(&mut chat, "/thread switch thread-2", at(1));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(2));
+    assert_eq!(form_title(&chat), "Deploy now?");
+    answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(3),
+    );
+    chat.thread_opened(Ok(opened_thread("thread-2", "")), at(4));
+    chat.key(Key::char('x'), at(5));
+    assert!(chat.form().is_none(), "thread-1's prompt is not asked here");
+}
+
+#[test]
+fn the_end_of_a_prompt_on_another_thread_prints_nothing_here() {
+    let mut chat = ready();
+    let mut ended = approval_resolved("rec-2", "approved", "desktop");
+    ended["thread_id"] = json!("thread-2");
+    feed(&mut chat, feed_event(ended));
+    assert!(notices(&chat).is_empty(), "{:?}", notices(&chat));
+}
+
+#[test]
+fn lists_read_again_never_ask_a_prompt_whose_form_is_open_or_whose_end_was_said() {
+    // Its form is open.
+    let mut chat = signed_in();
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(100));
+    chat.heard(Heard::Prompts(vec![listed("rec-1", THREAD, ME)]), at(200));
+    assert_eq!(answers(&enter(&mut chat, at(1000))).len(), 1);
+    assert!(chat.form().is_none(), "not asked a second time");
+
+    // Its end was said (the list was read before it ended).
+    let mut chat = signed_in();
+    feed(
+        &mut chat,
+        feed_event(approval_resolved("rec-1", "denied", "desktop")),
+    );
+    chat.heard(Heard::Prompts(vec![listed("rec-1", THREAD, ME)]), at(10));
+    assert!(chat.form().is_none());
 }

@@ -7,6 +7,8 @@
 //! models differ on purpose, a named filter below says what is left out and
 //! why; nothing else is adjusted.
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -26,9 +28,12 @@ const DIGEST_HEX_CHARS: usize = 16;
 #[must_use]
 pub fn project(session: &Session) -> Value {
     let mut refs: Vec<String> = Vec::new();
-    let transcript: Vec<Value> = python_working_set(session)
+    let entries: Vec<&Entry> = python_working_set(session)
         .iter()
         .filter(|entry| python_models(entry))
+        .collect();
+    let transcript: Vec<Value> = python_replies(&entries)
+        .iter()
         .map(|entry| entry_value(entry, &mut refs))
         .collect();
     let turn = &session.turn;
@@ -116,6 +121,28 @@ fn python_working_set(session: &Session) -> &[Entry] {
 /// cannot hold them.
 fn python_models(entry: &Entry) -> bool {
     !matches!(entry, Entry::TurnSummary(_) | Entry::Command(_))
+}
+
+/// Filter D66: a reply a notice came in the middle of is held here in two
+/// parts, the notice between them; the Python client keeps one message and
+/// the notice after it. The projection joins each part that `continues` a
+/// reply onto the part above.
+fn python_replies<'a>(entries: &[&'a Entry]) -> Vec<Cow<'a, Entry>> {
+    let mut out: Vec<Cow<'a, Entry>> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Entry::Assistant(part) = entry
+            && part.continues
+            && let Some(Entry::Assistant(reply)) = out
+                .iter_mut()
+                .rfind(|entry| matches!(entry.as_ref(), Entry::Assistant(_)))
+                .map(Cow::to_mut)
+        {
+            reply.join(part);
+            continue;
+        }
+        out.push(Cow::Borrowed(entry));
+    }
+    out
 }
 
 fn entry_value(entry: &Entry, refs: &mut Vec<String>) -> Value {

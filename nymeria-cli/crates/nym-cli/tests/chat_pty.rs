@@ -999,10 +999,15 @@ fn a_refused_claim_sends_nothing_and_gives_the_message_back() {
     session.wait_for_text(READY, WAIT);
     session.send(b"hello there\r");
     session.wait_for_text("Thread not found", WAIT);
+    // Twice on screen: its echo above, and back in the composer once the
+    // request is over (only then is nothing running, so leaving asks
+    // nothing).
     session.wait_for("the message back in the composer", WAIT, |emu| {
         emu.screen_text()
             .iter()
-            .any(|row| row.trim_end() == "› hello there")
+            .filter(|row| row.trim_end() == "› hello there")
+            .count()
+            == 2
     });
     assert!(chat_messages(&backend).is_empty());
     session.send(b"\x15");

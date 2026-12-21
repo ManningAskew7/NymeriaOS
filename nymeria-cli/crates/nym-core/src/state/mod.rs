@@ -372,10 +372,12 @@ impl Session {
     /// A slash command this client ran, with what it printed: appended at
     /// the end, its text cleaned (D54). Nothing changes it afterwards. With
     /// no reply open it is final at once. Run while a reply is still open, it
-    /// lands after that reply and is final when the reply is, as a notice
-    /// is (D66): the reply's later output goes on into the reply above it,
-    /// so the rows printed live and the rows a replay draws stay the same.
-    /// The turn's summary line is then put above it, under the reply.
+    /// lands after that reply and is final when the reply is: the reply's
+    /// later output goes on into the reply above it, so the rows printed
+    /// live and the rows a replay draws stay the same. (A notice after it
+    /// splits the reply there, D66, and the command is final with the part
+    /// above.) The turn's summary line is then put above it, under the
+    /// reply.
     pub fn command(&mut self, exchange: CommandExchange) -> TranscriptChange {
         self.change = TranscriptChange::default();
         self.push_entry(Entry::Command(CommandExchange {
@@ -814,6 +816,11 @@ impl Session {
             ended: None,
         };
         self.set_active(step.clone());
+        // A repeated call leaves the reply part it was in, as it leaves the
+        // reply in the Python client, wherever the new one lands.
+        if let Some(open) = self.open_reply_with_tool(&id) {
+            self.assistant_mut(open).remove_tool_steps(&id);
+        }
         let index = self.output_reply(Phase::Waiting, now);
         let message = self.assistant_mut(index);
         message.remove_tool_steps(&id);
@@ -831,7 +838,6 @@ impl Session {
         duration_ms: Option<i64>,
         now: Duration,
     ) {
-        let index = self.output_reply(Phase::ProcessingResults, now);
         let id = if !id.is_empty() {
             id.to_owned()
         } else if let Some(running) = self.running_tool_named(name) {
@@ -839,6 +845,10 @@ impl Session {
         } else {
             self.local_id(name, "tool-result")
         };
+        // A result for a row of the open reply lands on that row: it adds no
+        // output below a notice.
+        let in_place = self.open_reply_with_tool(&id).is_some();
+        let index = self.reply_for_output(Phase::ProcessingResults, now, !in_place);
         let existing = self.active_tools.iter().find(|tool| tool.id == id);
         let step = ToolStep {
             name: if name.is_empty() {
@@ -969,13 +979,25 @@ impl Session {
                 self.push_text(suffix, Phase::Typing, now);
             }
         } else {
-            let index = self.output_reply(Phase::Typing, now);
-            let shown = match &self.transcript[index] {
-                Entry::Assistant(message) => message.response_text(),
+            // Compared with the whole reply, all its parts (D66), as the
+            // output would go on into it; only text it adds splits it at a
+            // notice.
+            let shown = match self.reply() {
+                Reply::Open(index)
+                    if !self.transcript[index + 1..]
+                        .iter()
+                        .any(|entry| matches!(entry, Entry::User(_))) =>
+                {
+                    self.reply_text(index)
+                }
                 _ => String::new(),
             };
-            if let Some(suffix) = completion_suffix(&cleaned, &shown) {
-                self.push_text(suffix, Phase::Typing, now);
+            let suffix = completion_suffix(&cleaned, &shown);
+            let index = self.reply_for_output(Phase::Typing, now, suffix.is_some());
+            if let Some(suffix) = suffix {
+                let message = self.assistant_mut(index);
+                message.push_text(suffix);
+                set_phase(message, Phase::Typing, now);
             }
         }
         self.update_running_tools(
@@ -1020,8 +1042,9 @@ impl Session {
     }
 
     fn reduce_error(&mut self, content: &str, code: &str, details: &JsonMap, now: Duration) {
-        let index = self.output_reply(Phase::Processing, now);
-        if code == error_code::CANCELLED {
+        let stopped = code == error_code::CANCELLED;
+        let index = self.reply_for_output(Phase::Processing, now, !stopped);
+        if stopped {
             // A stop is the user's request, not a failure: no error record,
             // no error text in the reply, one marker. Not terminal: the
             // `done` that follows closes the turn.
@@ -1181,10 +1204,7 @@ impl Session {
         let Reply::Open(index) = self.reply() else {
             return;
         };
-        let Entry::Assistant(message) = &self.transcript[index] else {
-            return;
-        };
-        if !message.has_body()
+        if !self.parts(index).any(AssistantMessage::has_body)
             || self.transcript[index + 1..]
                 .iter()
                 .any(|entry| matches!(entry, Entry::TurnSummary(_)))
@@ -1425,13 +1445,10 @@ impl Session {
             return None;
         }
         let index = self.last_assistant_index()?;
-        let Entry::Assistant(message) = &self.transcript[index] else {
-            return None;
-        };
         (!self.transcript[index + 1..]
             .iter()
             .any(|entry| matches!(entry, Entry::User(_))))
-        .then(|| message.response_text())
+        .then(|| self.reply_text(index))
     }
 
     /// The reply an adjustment (a status, an artifact, a tool settling)
@@ -1451,10 +1468,20 @@ impl Session {
     ///
     /// Output after a user message the turn absorbed mid-turn opens a NEW
     /// reply (closing the interrupted one), so the transcript reads in the
-    /// order things happened. The split waits for that output: a turn that
-    /// ends right after absorbing a message closes on the reply it had.
-    /// Output after a settled reply opens a new one too (D56).
+    /// order things happened. Output after a notice that came in the middle
+    /// of the reply goes on into a new part of the same reply below the
+    /// notice (`continues`, D66). Either split waits for that output: a turn
+    /// that ends right after one closes on the reply it had. Output after a
+    /// settled reply opens a new one too (D56).
     fn output_reply(&mut self, phase: Phase, now: Duration) -> usize {
+        self.reply_for_output(phase, now, true)
+    }
+
+    /// [`output_reply`](Self::output_reply), where `at_notice` says whether
+    /// the output splits the reply at a notice: not for what adds nothing
+    /// to show (a stop's marker, a task's completion that repeats the
+    /// reply).
+    fn reply_for_output(&mut self, phase: Phase, now: Duration, at_notice: bool) -> usize {
         self.turn.status = TurnStatus::Streaming;
         self.turn.queue = None;
         let index = match self.reply() {
@@ -1463,11 +1490,19 @@ impl Session {
                     .iter()
                     .any(|entry| matches!(entry, Entry::User(_))) =>
             {
-                let interrupted = self.assistant_mut(index);
-                if interrupted.status == MessageStatus::Streaming {
-                    interrupted.status = MessageStatus::Complete;
-                }
+                self.close_part(index);
                 return self.push_reply(phase, now);
+            }
+            Reply::Open(index) if at_notice && self.noticed_mid_reply(index) => {
+                self.close_part(index);
+                let Entry::Assistant(above) = &self.transcript[index] else {
+                    unreachable!("the reducer addresses replies by their index")
+                };
+                let mut part = AssistantMessage::new(above.phase, above.phase_since);
+                part.reasoning_call = above.reasoning_call;
+                part.continues = true;
+                self.push_entry(Entry::Assistant(part));
+                self.transcript.len() - 1
             }
             Reply::Open(index) => index,
             Reply::Settled | Reply::Absent => return self.push_reply(phase, now),
@@ -1483,6 +1518,88 @@ impl Session {
     fn push_reply(&mut self, phase: Phase, now: Duration) -> usize {
         self.push_entry(Entry::Assistant(AssistantMessage::new(phase, now)));
         self.transcript.len() - 1
+    }
+
+    /// Closes the open reply at `index` where output leaves it.
+    fn close_part(&mut self, index: usize) {
+        let interrupted = self.assistant_mut(index);
+        if interrupted.status == MessageStatus::Streaming {
+            interrupted.status = MessageStatus::Complete;
+        }
+    }
+
+    /// Whether a notice came after the open reply at `index` while it was
+    /// still being written, so that its next output goes below the notice.
+    /// Not while one of its tool calls is still running (its result lands
+    /// on its row above), and not once its turn's summary is recorded
+    /// (output after an error goes on into the reply, as in the Python
+    /// client).
+    fn noticed_mid_reply(&self, index: usize) -> bool {
+        let Entry::Assistant(reply) = &self.transcript[index] else {
+            return false;
+        };
+        let live_tool = reply.steps.iter().any(|step| {
+            matches!(step, Step::Tool(tool)
+                if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending))
+        });
+        let after = &self.transcript[index + 1..];
+        !live_tool
+            && after.iter().any(|entry| matches!(entry, Entry::Notice(_)))
+            && !after
+                .iter()
+                .any(|entry| matches!(entry, Entry::TurnSummary(_)))
+    }
+
+    /// The open reply output would go on into, when it has a row for the
+    /// tool call `id`.
+    fn open_reply_with_tool(&self, id: &str) -> Option<usize> {
+        let Reply::Open(index) = self.reply() else {
+            return None;
+        };
+        let after = &self.transcript[index + 1..];
+        match &self.transcript[index] {
+            Entry::Assistant(reply)
+                if !after.iter().any(|entry| matches!(entry, Entry::User(_)))
+                    && reply
+                        .steps
+                        .iter()
+                        .any(|step| matches!(step, Step::Tool(tool) if tool.id == id)) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        }
+    }
+
+    /// The first part of the reply whose last part is at `index`.
+    fn first_part(&self, mut index: usize) -> usize {
+        while let Entry::Assistant(part) = &self.transcript[index]
+            && part.continues
+            && let Some(above) = self.transcript[self.segment_start..index]
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::Assistant(_)))
+        {
+            index = self.segment_start + above;
+        }
+        index
+    }
+
+    /// The parts of the reply whose last part is at `index`, in order.
+    fn parts(&self, index: usize) -> impl Iterator<Item = &AssistantMessage> {
+        self.transcript[self.first_part(index)..=index]
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Assistant(part) => Some(part),
+                _ => None,
+            })
+    }
+
+    /// The reply text of the reply whose last part is at `index`, all its
+    /// parts.
+    fn reply_text(&self, index: usize) -> String {
+        self.parts(index)
+            .map(AssistantMessage::response_text)
+            .collect()
     }
 
     // Every change to the transcript goes through the four functions below,

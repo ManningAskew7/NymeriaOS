@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use nym_core::event::{Event, Parsed};
 use nym_core::projection::{digest, project};
-use nym_core::state::{Entry, MessageStatus, Session, Step, ToolStatus, TurnStatus};
+use nym_core::state::{
+    AssistantMessage, Entry, MessageStatus, Session, Step, ToolStatus, ToolStep, TurnStatus,
+};
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
 use serde_json::Value;
 
@@ -47,6 +49,28 @@ fn last_index(session: &Session, user: bool) -> Option<usize> {
         .map(|offset| start + offset)
 }
 
+/// The parts above the reply part at `last` (`continues`, D66), nearest
+/// first.
+fn earlier_parts(session: &Session, last: usize) -> impl Iterator<Item = &AssistantMessage> {
+    let mut at = last;
+    std::iter::from_fn(move || {
+        let Entry::Assistant(part) = &session.transcript[at] else {
+            return None;
+        };
+        if !part.continues {
+            return None;
+        }
+        at = session.transcript[session.segment_start..at]
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::Assistant(_)))?
+            + session.segment_start;
+        match &session.transcript[at] {
+            Entry::Assistant(above) => Some(above),
+            _ => None,
+        }
+    })
+}
+
 /// Whether the Python client would change an entry this session has
 /// settled: the reply it writes into (its last one, unless output follows a
 /// user message), or the user message attached context annotates.
@@ -63,6 +87,30 @@ fn reaches_settled(session: &Session, event: &Event) -> bool {
         Entry::Assistant(message) => Some(message),
         _ => None,
     });
+    // A part of the reply above a notice (D66) is final, settled or not: the
+    // Python client still changes a tool row there that an event names
+    // again (an artifact without a call id names its tool by name).
+    let names = |tool: &ToolStep| match event {
+        Event::ToolCall { id, .. } | Event::ToolResult { id, .. } => {
+            !id.is_empty() && tool.id == *id
+        }
+        Event::WorkspaceArtifact {
+            tool_call_id,
+            tool_name,
+            ..
+        } if tool_call_id.is_empty() => !tool_name.is_empty() && tool.name == *tool_name,
+        Event::WorkspaceArtifact { tool_call_id, .. } => tool.id == *tool_call_id,
+        _ => false,
+    };
+    if let Some(last) = reply
+        && earlier_parts(session, last).any(|part| {
+            part.steps
+                .iter()
+                .any(|step| matches!(step, Step::Tool(tool) if names(tool)))
+        })
+    {
+        return true;
+    }
     match event {
         Event::Thinking { content, update } if *update && content.is_empty() => false,
         Event::Thinking { .. }

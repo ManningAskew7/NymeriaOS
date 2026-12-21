@@ -724,6 +724,57 @@ fn a_command_run_during_a_reply_prints_after_the_reply_and_once() {
     );
 }
 
+#[test]
+fn a_notice_that_comes_mid_reply_is_printed_where_it_came_once_the_reply_goes_on() {
+    // D66, live finding L5: shown under the open reply while nothing
+    // follows it, then printed between the part above and what streams
+    // after it, before the turn ends.
+    let mut live = Live::start("Explain");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "First part.\n\n"}));
+    let mut printed = texts(&live.frame(&mut view, usize::MAX).committed);
+    live.send(json!({"type": "provider_retry", "model": "m", "attempt": 1, "max_retries": 3, "reason": "overloaded"}));
+    let frame = live.frame(&mut view, usize::MAX);
+    printed.extend(texts(&frame.committed));
+    assert!(
+        texts(&frame.live)
+            .iter()
+            .any(|row| row.contains("Retrying")),
+        "shown at once: {:?}",
+        texts(&frame.live)
+    );
+    assert!(!printed.iter().any(|row| row.contains("Retrying")));
+
+    live.send(json!({"type": "response", "content": "Second part."}));
+    let frame = live.frame(&mut view, usize::MAX);
+    printed.extend(texts(&frame.committed));
+    let at = |rows: &[String], needle: &str| rows.iter().position(|row| row.contains(needle));
+    assert!(
+        matches!(
+            (at(&printed, "First part."), at(&printed, "Retrying")),
+            (Some(first), Some(notice)) if first < notice
+        ),
+        "printed while the turn runs: {printed:?}"
+    );
+    assert_eq!(at(&printed, "Second part."), None);
+    assert!(at(&texts(&frame.live), "Second part.").is_some());
+
+    live.send(done());
+    let frame = live.frame(&mut view, usize::MAX);
+    assert!(frame.live.is_empty(), "everything settled");
+    printed.extend(texts(&frame.committed));
+    assert_eq!(
+        printed,
+        live.rendered_from_data(),
+        "printed once, as from data"
+    );
+    assert!(
+        at(&printed, "Retrying") < at(&printed, "Second part.")
+            && at(&printed, "Second part.") < at(&printed, "42 t/s"),
+        "{printed:?}"
+    );
+}
+
 /// A command exchange whose output is `count` lines, `name 0` up.
 fn long_exchange(name: &str, count: usize) -> CommandExchange {
     CommandExchange {

@@ -867,6 +867,33 @@ fn copy_picks_a_reply_by_number_or_its_code_blocks() {
 }
 
 #[test]
+fn copy_takes_a_reply_a_notice_came_in_the_middle_of_whole_and_counts_it_once() {
+    // D66: the reducer holds that reply in two parts, the notice between.
+    let mut chat = copyable(Clipboard::Accepts);
+    chat.session.start_turn("go", Vec::new(), at(1));
+    let thread = chat.session.thread_id.clone();
+    for payload in [
+        json!({"type": "response", "content": "Before the retry, "}),
+        json!({"type": "provider_retry", "model": "m", "attempt": 1, "max_retries": 3, "reason": "overloaded"}),
+        json!({"type": "response", "content": "after it."}),
+        json!({"type": "done", "status": "complete"}),
+    ] {
+        let parsed =
+            nym_core::event::parse(&payload.to_string(), thread.as_deref()).expect("a payload");
+        chat.session.apply(&parsed, at(2));
+    }
+    answered(&mut chat, "/copy");
+    assert_eq!(
+        carried(&chat.take_clipboard().expect("a write")),
+        "Before the retry, after it."
+    );
+    answered(&mut chat, "/copy 2");
+    assert!(carried(&chat.take_clipboard().expect("a write")).contains("ls -la"));
+    let (output, _, _) = answered(&mut chat, "/copy 4");
+    assert_eq!(output, "Only 3 assistant response(s) available.");
+}
+
+#[test]
 fn copy_has_nothing_to_send_without_a_reply_or_its_text() {
     // C2, C3.
     let mut chat = session();
@@ -1208,13 +1235,13 @@ fn the_transcript_goes_to_the_pager_unless_there_is_nothing_to_page() {
     assert_eq!(acts(effects), [Effect::OpenPager]);
     assert_eq!(chat.composer.text(), "");
     let shown = exchanges(&chat).len();
-    chat.paged(Ok(()));
+    chat.paged(Ok(()), at(2));
     assert_eq!(
         exchanges(&chat).len(),
         shown,
         "back from the pager: nothing to say"
     );
-    chat.paged(Err("No pager to show the transcript in.".to_owned()));
+    chat.paged(Err("No pager to show the transcript in.".to_owned()), at(3));
     let said = (*exchanges(&chat).last().expect("an answer")).clone();
     assert_eq!(said.level, CommandLevel::Error);
     assert_eq!(said.output, "No pager to show the transcript in.");

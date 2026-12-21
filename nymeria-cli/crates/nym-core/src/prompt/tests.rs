@@ -302,6 +302,12 @@ fn p2_the_default_hold_falls_back_as_python_marks_it() {
         marked(json!({"hold_options": [0, 60], "default_hold_seconds": -5})),
         "0"
     );
+    // Below zero is this turn only (Python's `max(0, ...)`), not the 2 h
+    // row, wherever the 0 s row is listed.
+    assert_eq!(
+        marked(json!({"hold_options": [60, 7200, 0], "default_hold_seconds": -5})),
+        "0"
+    );
 }
 
 #[test]
@@ -533,5 +539,69 @@ fn an_own_answer_reads_the_same_from_the_event_once_who_is_cleared() {
     assert_eq!(
         event.line(),
         hook.sent(Answer::Hook { approved: true }, &Sent::Taken)
+    );
+}
+
+// The note above the form, the owner, and prompts told elsewhere.
+
+#[test]
+fn the_note_carries_every_argument_up_to_the_servers_cap_and_the_row_their_start() {
+    let arguments = format!("{{\"command\": \"{}\"}}", "x".repeat(300));
+    let prompt = hook_event(&json!({"tool_args_preview": arguments, "prompt": "Deploy?"}));
+    assert_eq!(
+        prompt.note(),
+        format!("Approval needed: bash (Deploy?)\nArguments: {arguments}")
+    );
+    assert_eq!(rows(&prompt)[0].2, format!("{}...", &arguments[..57]));
+    // A record read from disk is not cut by the server: cut here, marked.
+    let long = "y".repeat(ARGUMENTS_CHARS + 500);
+    let prompt = hook_event(&json!({"tool_args_preview": long}));
+    let shown = prompt.note();
+    let shown = shown.split_once("\nArguments: ").expect("arguments").1;
+    assert_eq!(shown, format!("{}...", "y".repeat(ARGUMENTS_CHARS)));
+    // Cleaned onto one line, as the row is.
+    let prompt = hook_event(&json!({"tool_args_preview": "{\"a\":\n 1,\u{1b}[31m \"b\": 2}"}));
+    assert_eq!(
+        prompt.note(),
+        "Approval needed: bash\nArguments: {\"a\": 1, \"b\": 2}"
+    );
+    // No arguments, or a swap: the arrival alone.
+    let prompt = hook_event(&json!({"tool_args_preview": ""}));
+    assert_eq!(prompt.note(), "Approval needed: bash");
+    let prompt = swap_event(&json!({}));
+    assert_eq!(prompt.note(), prompt.arrival());
+}
+
+#[test]
+fn a_prompt_names_the_account_it_waits_for_exactly() {
+    let entry = json!({"record_id": "r-1", "thread_id": "t-1", "user_id": "alice"});
+    assert_eq!(
+        Prompt::hook_entry(&entry).expect("a prompt").user_id(),
+        "alice"
+    );
+    let entry = json!({"record_id": "s-1", "thread_id": "t-1", "user_id": "bob"});
+    assert_eq!(
+        Prompt::swap_entry(&entry).expect("a prompt").user_id(),
+        "bob"
+    );
+    assert_eq!(hook_event(&json!({})).user_id(), "", "none named");
+}
+
+#[test]
+fn prompts_told_on_other_threads_together_are_counted_in_one_line() {
+    let one = hook_event(&json!({"thread_id": "t-2", "tool_name": "web_fetch"}));
+    assert_eq!(told_elsewhere(std::slice::from_ref(&one)), one.elsewhere());
+    let two = hook_event(&json!({"record_id": "r-2", "thread_id": "t-3", "tool_name": ""}));
+    assert_eq!(
+        told_elsewhere(&[one.clone(), two.clone()]),
+        "2 prompts wait on other threads (web_fetch on thread t-2, a tool call on thread t-3). \
+         Switch to one to answer, or use /hooks approvals."
+    );
+    let swap = swap_event(&json!({"thread_id": "t-4\n"}));
+    assert_eq!(
+        told_elsewhere(&[swap, one, two]),
+        "3 prompts wait on other threads (a model swap on thread t-4, web_fetch on thread t-2, a \
+         tool call on thread t-3). Switch to one to answer, or use /fallback approvals or /hooks \
+         approvals."
     );
 }

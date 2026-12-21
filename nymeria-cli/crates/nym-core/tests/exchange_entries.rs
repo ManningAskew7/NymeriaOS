@@ -128,14 +128,16 @@ fn a_command_run_during_a_turn_waits_behind_the_open_reply_which_keeps_its_outpu
 fn the_summary_goes_above_every_held_command_and_below_the_turns_own_notices() {
     let mut session = Session::new(Some("thread-1".to_owned()));
     session.start_turn("hi", Vec::new(), Duration::ZERO);
-    feed(&mut session, json!({"type": "response", "content": "Hel"}));
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Hello."}),
+    );
     session.command(exchange("/a", "one"));
     feed(
         &mut session,
         json!({"type": "provider_retry", "content": "Retrying."}),
     );
     session.command(exchange("/b", "two"));
-    feed(&mut session, json!({"type": "response", "content": "lo."}));
     feed(&mut session, json!({"type": "done", "status": "complete"}));
     assert_eq!(
         kinds(&session),
@@ -150,6 +152,43 @@ fn the_summary_goes_above_every_held_command_and_below_the_turns_own_notices() {
         "in the order they were run"
     );
     assert_eq!(session.settled_len(), 6);
+}
+
+#[test]
+fn output_after_a_notice_mid_reply_goes_below_it_with_the_commands_run_before_above() {
+    // D66: the reply goes on in a second part below the notice, so the
+    // transcript reads in the order things happened; the commands run
+    // before the notice are final with the part above it.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(&mut session, json!({"type": "response", "content": "Hel"}));
+    session.command(exchange("/a", "one"));
+    feed(
+        &mut session,
+        json!({"type": "provider_retry", "content": "Retrying."}),
+    );
+    session.command(exchange("/b", "two"));
+    feed(&mut session, json!({"type": "response", "content": "lo."}));
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    assert_eq!(
+        kinds(&session),
+        [
+            "user", "reply", "command", "notice", "command", "reply", "summary"
+        ]
+    );
+    assert_eq!(
+        (reply_text(&session, 1), reply_text(&session, 5)),
+        ("Hel".to_owned(), "lo.".to_owned())
+    );
+    let parts: Vec<bool> = [1, 5]
+        .iter()
+        .map(|index| match &session.transcript[*index] {
+            Entry::Assistant(part) => part.continues,
+            other => panic!("not a reply: {other:?}"),
+        })
+        .collect();
+    assert_eq!(parts, [false, true], "the second part continues the first");
+    assert_eq!(session.settled_len(), 7);
 }
 
 #[test]

@@ -1223,11 +1223,15 @@ fn a_stop_that_came_before_the_turn_began_is_asked_again_once_the_turn_shows() {
 
 #[test]
 fn a_stop_that_came_too_early_is_asked_again_only_when_the_turn_takes_the_thread() {
-    // D74, as in the session: the request waits in the thread's queue, and
-    // the turn ahead picks it up. No turn of its own ever takes the thread,
-    // so the stop that found nothing is not asked again at the events that
-    // came first, nor at a turn start the stream mirrors after its message
-    // was picked up (the holder's, not its own).
+    // D74, as in the session. The stop goes out while the server has not
+    // answered the message yet, and the thread is free: it finds nothing
+    // ("idle", as the backend answers then). Another turn takes the thread
+    // in that moment, the message waits in its queue, and that turn picks
+    // it up. No turn of its own ever takes the thread, so the stop is not
+    // asked again at the events that came first, nor at the turn start the
+    // stream mirrors after its message was picked up (the holder's, not
+    // its own). That turn runs on for two seconds, time enough for a wrong
+    // second stop to leave the process.
     let backend = backend();
     one_thread(&backend);
     backend.respond(
@@ -1248,7 +1252,7 @@ fn a_stop_that_came_too_early_is_asked_again_only_when_the_turn_takes_the_thread
                     Duration::ZERO,
                     payload(&json!({"type": "turn_started", "turn_id": "t-ahead", "seq": 3})),
                 )
-                .payload(Duration::ZERO, done_payload(4))
+                .payload(Duration::from_secs(2), done_payload(4))
                 .delay_scale(1.0),
         )
         .delay(Duration::from_millis(1500)),
@@ -1270,13 +1274,18 @@ fn a_stop_that_came_too_early_is_asked_again_only_when_the_turn_takes_the_thread
         "{}",
         run.stderr
     );
+    assert!(
+        sent(&backend, "DELETE", "/threads/1a2b3c4d/queue/p-1").is_empty(),
+        "the message was not known to be queued when the stop went out"
+    );
 }
 
 #[test]
 fn a_stop_answered_after_the_turn_took_the_thread_is_asked_again_at_once() {
-    // The turn took the thread while the stop was on its way: nothing more
-    // of it comes for longer than the run waits, so only asking again at
-    // once can stop it.
+    // The stop goes out before the turn takes the thread, and its "idle"
+    // comes back after: the turn took the thread while the stop was on its
+    // way. Nothing more of the turn comes for longer than the run waits, so
+    // only asking again at once can stop it.
     let backend = backend();
     one_thread(&backend);
     backend.respond(
@@ -1285,7 +1294,7 @@ fn a_stop_answered_after_the_turn_took_the_thread_is_asked_again_at_once() {
         Reply::events(
             EventScript::new()
                 .payload(
-                    Duration::ZERO,
+                    Duration::from_millis(500),
                     payload(&json!({"type": "turn_started", "turn_id": "t1", "seq": 1})),
                 )
                 .payload(Duration::from_secs(60), done_payload(2))
@@ -1296,7 +1305,7 @@ fn a_stop_answered_after_the_turn_took_the_thread_is_asked_again_at_once() {
         "POST",
         "/threads/1a2b3c4d/stop",
         vec![
-            Reply::json(200, r#"{"status": "idle"}"#).delay(Duration::from_millis(1000)),
+            Reply::json(200, r#"{"status": "idle"}"#).delay(Duration::from_millis(2000)),
             Reply::json(200, r#"{"status": "stopping"}"#),
         ],
     );
@@ -1343,6 +1352,289 @@ fn a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn() {
          Error: Interrupted.\n"
     );
     assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 1);
+}
+
+#[test]
+fn a_first_stop_that_failed_before_the_turn_began_is_asked_again_once_the_turn_shows() {
+    // D74: a stop that could not be asked counts as one that found nothing.
+    let backend = backend();
+    one_thread(&backend);
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(
+            reply_script()
+                .payload(
+                    Duration::from_millis(1500),
+                    json!({"type": "error", "content": "Stopped.", "code": "cancelled", "seq": 3, "turn_id": "t1", "thread_id": "1a2b3c4d"}).to_string(),
+                )
+                .payload(
+                    Duration::ZERO,
+                    json!({"type": "done", "status": "cancelled", "seq": 4, "turn_id": "t1", "thread_id": "1a2b3c4d"}).to_string(),
+                )
+                .delay_scale(1.0),
+        )
+        .delay(Duration::from_millis(1500)),
+    );
+    backend.respond_in_order(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        vec![
+            Reply::json(500, r#"{"detail": "stop failed"}"#),
+            Reply::json(200, r#"{"status": "stopping"}"#),
+        ],
+    );
+    let running = start("stop-failed-early", &backend, &["-c", "-m", "hi"], None);
+    wait_for_request(&backend, "POST", "/chat");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 2);
+    assert_eq!(run.stdout, "Hi there.\n");
+    assert_eq!(
+        run.stderr, "Error: Stopped.\n",
+        "the stop asked again settled it: no warning about the first"
+    );
+}
+
+#[test]
+fn a_stop_is_asked_again_at_most_once() {
+    // Both stops find nothing (the turn ends by itself before the second
+    // reaches it): the second is not asked a third time.
+    let backend = backend();
+    one_thread(&backend);
+    backend.respond(
+        "POST",
+        "/chat",
+        Reply::events(
+            reply_script()
+                .payload(Duration::from_secs(2), done_payload(3))
+                .delay_scale(1.0),
+        )
+        .delay(Duration::from_millis(1500)),
+    );
+    backend.respond(
+        "POST",
+        "/threads/1a2b3c4d/stop",
+        Reply::json(200, r#"{"status": "idle"}"#),
+    );
+    let running = start("stop-twice-at-most", &backend, &["-c", "-m", "hi"], None);
+    wait_for_request(&backend, "POST", "/chat");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(
+        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        2,
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.stdout, "Hi there.\n");
+}
+
+// ---------------------------------------- a message only queued (D107, D62)
+
+const STOP: &str = "/threads/1a2b3c4d/stop";
+const QUEUED: &str = "/threads/1a2b3c4d/queue/p-1";
+/// What the backend's stop answers while another device's turn holds the
+/// thread: it stops that turn and hands back everything queued there.
+const STOPPING_THE_HOLDER: &str = r#"{"status": "stopping", "thread_id": "1a2b3c4d", "holder": "desktop", "held_seconds": 4, "restored_prompts": [{"prompt_id": "p-1", "text": "hi"}]}"#;
+const NOT_QUEUED: &str =
+    r#"{"detail": {"code": "prompt_not_queued", "message": "This prompt is no longer queued."}}"#;
+
+fn queued_event() -> String {
+    queued_on(Some("1a2b3c4d"))
+}
+
+/// `prompt_queued` naming the thread whose queue holds the message (none:
+/// this thread's).
+fn queued_on(queue_thread: Option<&str>) -> String {
+    let mut event = json!({"type": "prompt_queued", "prompt_id": "p-1", "position": 1, "seq": 1});
+    if let Some(queue_thread) = queue_thread {
+        event["queue_thread_id"] = json!(queue_thread);
+    }
+    payload(&event)
+}
+
+/// Another device's turn holds the thread, so the message waits in the
+/// thread's queue; `stream` is what the message's stream then sends.
+fn held_by_another_turn(backend: &MockBackend, withdrawal: Reply, stream: EventScript) {
+    one_thread(backend);
+    backend.respond("POST", "/chat", Reply::events(stream.delay_scale(1.0)));
+    backend.respond("POST", STOP, Reply::json(200, STOPPING_THE_HOLDER));
+    backend.respond("DELETE", QUEUED, withdrawal);
+}
+
+/// Starts a one-shot and waits until it has read that its message is
+/// queued. Nothing it prints says so; `prompt_queued` comes with the
+/// stream's first bytes, so a second is ample.
+fn start_queued(test: &str, backend: &MockBackend, format: &str) -> Running {
+    let running = start(test, backend, &["-c", "-m", "hi", "--format", format], None);
+    wait_for_request(backend, "POST", "/chat");
+    std::thread::sleep(Duration::from_secs(1));
+    running
+}
+
+#[test]
+fn ctrl_c_while_the_message_is_only_queued_takes_it_back_and_leaves_the_turn_ahead() {
+    // The withdrawal goes to the queue the event names: another thread's
+    // (a message sent on to it waits there), or this thread's when it
+    // names none.
+    let elsewhere = "/threads/5e6f7a8b/queue/p-1";
+    for (format, queue_thread, withdrawn_at) in [
+        ("plain", Some("5e6f7a8b"), elsewhere),
+        ("json", None, QUEUED),
+    ] {
+        let backend = backend();
+        held_by_another_turn(
+            &backend,
+            Reply::json(200, r#"{"withdrawn": true}"#),
+            EventScript::new()
+                .payload(Duration::ZERO, queued_on(queue_thread))
+                .payload(Duration::from_secs(60), done_payload(2)),
+        );
+        backend.respond(
+            "DELETE",
+            elsewhere,
+            Reply::json(200, r#"{"withdrawn": true}"#),
+        );
+        let running = start_queued(&format!("withdraw-{format}"), &backend, format);
+        running.signal("INT");
+        let run = running.finish();
+
+        assert_eq!(run.status, 130, "{format}");
+        assert!(
+            sent(&backend, "POST", STOP).is_empty(),
+            "{format}: the turn ahead was stopped and the thread's queue emptied"
+        );
+        let withdrawals: Vec<String> = backend
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "DELETE")
+            .map(|request| request.path)
+            .collect();
+        assert_eq!(withdrawals, [withdrawn_at], "{format}");
+        assert!(
+            run.took < Duration::from_secs(4),
+            "{format}: {:?}",
+            run.took
+        );
+        let said = "Taken back out of the queue before it ran; the turn ahead of it keeps running.";
+        if format == "plain" {
+            assert_eq!(run.stdout, "");
+            assert_eq!(run.stderr, format!("Error: {said}\n"));
+        } else {
+            let lines: Vec<Value> = run
+                .stdout
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("a JSON line"))
+                .collect();
+            assert_eq!(lines.len(), 2, "{}", run.stdout);
+            assert_eq!(
+                lines[0],
+                json!({"type": "error", "content": said, "code": "cancelled"})
+            );
+            assert_eq!(lines[1]["type"], "done");
+            assert_eq!(lines[1]["status"], "cancelled");
+            assert_eq!(run.stderr, "");
+        }
+    }
+}
+
+#[test]
+fn a_message_that_left_the_queue_before_it_was_taken_back_is_stopped_when_its_turn_shows() {
+    // The withdrawal finds it gone: its own turn is about to take the
+    // thread, and is stopped once it does.
+    let backend = backend();
+    held_by_another_turn(
+        &backend,
+        Reply::json(404, NOT_QUEUED),
+        EventScript::new()
+            .payload(Duration::ZERO, queued_event())
+            .payload(
+                Duration::from_millis(1500),
+                payload(&json!({"type": "turn_started", "turn_id": "t-own", "seq": 2})),
+            )
+            .payload(
+                Duration::ZERO,
+                payload(&json!({"type": "response", "content": "Hi there.", "seq": 3})),
+            )
+            .payload(
+                Duration::from_millis(1500),
+                json!({"type": "error", "content": "Stopped.", "code": "cancelled", "seq": 4})
+                    .to_string(),
+            )
+            .payload(
+                Duration::ZERO,
+                json!({"type": "done", "status": "cancelled", "seq": 5}).to_string(),
+            ),
+    );
+    let running = start_queued("withdraw-gone", &backend, "plain");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(sent(&backend, "DELETE", QUEUED).len(), 1);
+    assert_eq!(sent(&backend, "POST", STOP).len(), 1, "{}", run.stderr);
+    assert_eq!(run.stdout, "Hi there.\n");
+    assert_eq!(run.stderr, "Error: Stopped.\n");
+}
+
+#[test]
+fn a_message_whose_turn_took_the_thread_while_it_was_taken_back_is_stopped_at_once() {
+    // The withdrawal is on its way when the turn of its own takes the
+    // thread; nothing more of the turn comes for longer than the run waits.
+    let backend = backend();
+    held_by_another_turn(
+        &backend,
+        Reply::json(404, NOT_QUEUED).delay(Duration::from_millis(2000)),
+        EventScript::new()
+            .payload(Duration::ZERO, queued_event())
+            .payload(
+                Duration::from_millis(1500),
+                payload(&json!({"type": "turn_started", "turn_id": "t-own", "seq": 2})),
+            )
+            .payload(Duration::from_secs(60), done_payload(3)),
+    );
+    let running = start_queued("withdraw-raced", &backend, "plain");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert_eq!(sent(&backend, "DELETE", QUEUED).len(), 1);
+    assert_eq!(sent(&backend, "POST", STOP).len(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr, "Error: Interrupted.\n");
+}
+
+#[test]
+fn a_withdrawal_that_failed_warns_that_the_message_may_still_run() {
+    let backend = backend();
+    held_by_another_turn(
+        &backend,
+        Reply::json(500, r#"{"detail": "queue unavailable"}"#),
+        EventScript::new()
+            .payload(Duration::ZERO, queued_event())
+            .payload(Duration::from_secs(60), done_payload(2)),
+    );
+    let running = start_queued("withdraw-failed", &backend, "plain");
+    running.signal("INT");
+    let run = running.finish();
+
+    assert_eq!(run.status, 130);
+    assert!(sent(&backend, "POST", STOP).is_empty());
+    assert!(run.took < Duration::from_secs(4), "{:?}", run.took);
+    assert!(
+        run.stderr
+            .starts_with("Warning: could not take the message back out of the queue (")
+            && run.stderr.contains("queue unavailable")
+            && run
+                .stderr
+                .ends_with("); it may still run.\nError: Interrupted.\n"),
+        "{}",
+        run.stderr
+    );
 }
 
 // ---- a backend on this machine, no token: the install signs the client in ----

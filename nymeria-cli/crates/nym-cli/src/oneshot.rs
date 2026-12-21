@@ -8,7 +8,8 @@
 //! - exit 0: the turn finished;
 //! - exit 1: an error was reported (before the turn or by it);
 //! - exit 130: interrupted with Ctrl+C. The backend is asked to stop the
-//!   turn, and the output still ends the way a stopped turn ends;
+//!   turn (or, while the message is only queued behind another turn, to
+//!   take it back), and the output still ends the way a stopped turn ends;
 //! - exit 128 plus the signal number for the other ending signals, which
 //!   leave the turn running: its result is saved to the thread.
 //!
@@ -21,7 +22,7 @@ use std::time::Duration;
 
 use nym_core::event::{Event, JsonMap, Parsed, QueueKind};
 use nym_core::oneshot::{self, OneShotJson, OneShotPlain};
-use nym_protocol::{Client, Error, StopOutcome, StopStatus};
+use nym_protocol::{Client, Error, StopOutcome, StopStatus, Withdrawal};
 use tokio::time::{Instant, sleep_until};
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings, Target};
@@ -99,6 +100,8 @@ enum Exit {
     /// The stream ended without the turn's end after the stop was asked
     /// for: the turn was stopped, not lost, so it is not rejoined.
     StoppedUnseen,
+    /// The message was taken back out of the queue before any turn read it.
+    Withdrawn,
     /// A signal or the stop's time limit ended the wait first.
     Left,
     /// The driver went away without ending the turn (a defect in this
@@ -107,23 +110,61 @@ enum Exit {
     Died,
 }
 
-/// An interrupt's stop request.
+/// What an interrupt asked of the backend, and what came of it.
 struct Stopping {
-    /// The request in flight, until its answer is read.
+    /// The stop request in flight, until its answer is read.
     request: Option<tokio::task::JoinHandle<Result<StopOutcome, Error>>>,
+    /// The withdrawal in flight, until its answer is read: the message was
+    /// only queued behind another turn, so it is taken back rather than the
+    /// thread stopped, which would stop that turn and empty the queue
+    /// (deviation D107).
+    withdrawal: Option<tokio::task::JoinHandle<Result<Withdrawal, Error>>>,
     /// When to stop waiting for the turn to end by itself.
     give_up: Instant,
-    /// The answer, once read. `None` in it: the request failed to run.
+    /// The stop's answer, once read. `None` in it: the request failed to
+    /// run.
     answer: Option<Option<Result<StopOutcome, Error>>>,
-    /// The backend answered that nothing was running before this turn
-    /// took the thread: the stop came too early, and is asked again once,
-    /// when it does (deviation D74).
+    /// Asked before this run's turn took the thread.
+    before: bool,
+    /// A stop asked before the turn took the thread found nothing running,
+    /// or could not be asked (or a withdrawal found the message gone from
+    /// the queue): it is asked again once, when the turn takes the thread
+    /// (deviation D74).
     early: bool,
     /// The stop was asked again: never a third time.
     resent: bool,
+    /// The withdrawal could not be asked: why, for the way out.
+    not_withdrawn: Option<String>,
 }
 
 impl Stopping {
+    /// Ctrl+C: the message only queued is withdrawn, else the thread is
+    /// stopped.
+    fn new(
+        client: &Client,
+        thread_id: &str,
+        queued: Option<&(String, String)>,
+        holds: bool,
+    ) -> Self {
+        let (request, withdrawal) = match queued {
+            Some((prompt_id, queue_thread)) => (
+                None,
+                Some(withdraw_request(client, queue_thread, prompt_id)),
+            ),
+            None => (Some(stop_request(client, thread_id)), None),
+        };
+        Self {
+            request,
+            withdrawal,
+            give_up: Instant::now() + STOP_WAIT,
+            answer: None,
+            before: !holds,
+            early: false,
+            resent: false,
+            not_withdrawn: None,
+        }
+    }
+
     /// Asks again, once, and gives the turn the same time to end.
     fn ask_again(&mut self, client: &Client, thread_id: &str) {
         self.early = false;
@@ -131,6 +172,26 @@ impl Stopping {
         self.answer = None;
         self.request = Some(stop_request(client, thread_id));
         self.give_up = Instant::now() + STOP_WAIT;
+    }
+
+    /// The warning the run ends with, when the backend could not be asked
+    /// or did not confirm in time; `left`: no ending came from the stream.
+    fn warning(&self, left: bool) -> Option<String> {
+        if let Some(why) = &self.not_withdrawn {
+            return Some(why.clone());
+        }
+        match &self.answer {
+            Some(Some(Err(error))) => Some(format!(
+                "Warning: could not ask the backend to stop the turn ({error}); it may still be \
+                 running."
+            )),
+            Some(None) => Some(STOP_LOST.to_owned()),
+            // It found nothing, and no turn showed up in time to ask again.
+            Some(Some(Ok(_))) if self.early => Some(UNCONFIRMED.to_owned()),
+            Some(Some(Ok(_))) => None,
+            None if left => Some(UNCONFIRMED.to_owned()),
+            None => None,
+        }
     }
 }
 
@@ -156,15 +217,15 @@ async fn turn(
             files: Vec::new(),
         },
     );
-    // Set by the first interrupt: the stop request and when to stop waiting
+    // Set by the first interrupt: what was asked and when to stop waiting
     // for the turn to end by itself.
     let mut stopping: Option<Stopping> = None;
     let mut signalled = None;
     // The turn took the thread (`turn_started`): from then on a stop has a
-    // turn to stop. Before, its request may wait in the thread's queue,
-    // under this prompt id.
+    // turn to stop. Before, its request may wait in a thread's queue: its
+    // prompt id, and the thread whose queue holds it.
     let mut holds = false;
-    let mut queued: Option<String> = None;
+    let mut queued: Option<(String, String)> = None;
     let exit = loop {
         let give_up = stopping.as_ref().map(|stopping| stopping.give_up);
         tokio::select! {
@@ -175,28 +236,54 @@ async fn turn(
                     // Another ending signal, or a second Ctrl+C: leave now.
                     break Exit::Left;
                 }
-                stopping = Some(Stopping {
-                    request: Some(stop_request(client, thread_id)),
-                    give_up: Instant::now() + STOP_WAIT,
-                    answer: None,
-                    early: false,
-                    resent: false,
-                });
+                stopping = Some(Stopping::new(client, thread_id, queued.as_ref(), holds));
             }
             () = sleep_until(give_up.unwrap_or_else(Instant::now)), if give_up.is_some() => {
                 break Exit::Left;
             }
-            answer = stop_answer(&mut stopping) => {
+            answer = answered(&mut stopping) => {
                 if let Some(stopping) = &mut stopping {
-                    stopping.request = None;
-                    // "Nothing is running": the message was sent, so its
-                    // turn is still to come; or it took the thread while
-                    // the stop was on its way, and is asked again now.
-                    let idle = matches!(&answer, Some(Ok(outcome)) if outcome.status == StopStatus::Idle);
-                    stopping.early = idle && !holds && !stopping.resent;
-                    stopping.answer = Some(answer);
-                    if idle && holds && !stopping.resent {
-                        stopping.ask_again(client, thread_id);
+                    match answer {
+                        Answered::Withdraw(answer) => {
+                            stopping.withdrawal = None;
+                            match answer {
+                                Some(Ok(Withdrawal::Withdrawn)) => break Exit::Withdrawn,
+                                // It left the queue meanwhile. A turn of its
+                                // own is stopped, now or when it takes the
+                                // thread; one the turn ahead took in leaves
+                                // nothing to stop.
+                                Some(Ok(Withdrawal::NotQueued)) if holds => {
+                                    stopping.ask_again(client, thread_id);
+                                }
+                                Some(Ok(Withdrawal::NotQueued)) => stopping.early = queued.is_some(),
+                                unanswered => {
+                                    let why = match unanswered {
+                                        Some(Err(error)) => error.to_string(),
+                                        _ => "the request failed inside this client".to_owned(),
+                                    };
+                                    stopping.not_withdrawn = Some(format!(
+                                        "Warning: could not take the message back out of the \
+                                         queue ({why}); it may still run."
+                                    ));
+                                    break Exit::Left;
+                                }
+                            }
+                        }
+                        Answered::Stop(answer) => {
+                            stopping.request = None;
+                            // "Nothing is running", or no answer, to a stop
+                            // asked before the turn took the thread: the
+                            // message was sent, so its turn is still to
+                            // come; or it took the thread while the stop was
+                            // on its way, and is asked again now.
+                            let stopped = matches!(&answer, Some(Ok(outcome)) if outcome.status != StopStatus::Idle);
+                            let again = !stopped && stopping.before && !stopping.resent;
+                            stopping.early = again && !holds;
+                            stopping.answer = Some(answer);
+                            if again && holds {
+                                stopping.ask_again(client, thread_id);
+                            }
+                        }
                     }
                 }
             }
@@ -214,15 +301,23 @@ async fn turn(
                         Event::PromptQueue {
                             kind: QueueKind::PromptQueued,
                             prompt_id,
+                            queue_thread_id,
                             ..
-                        } if !holds && !prompt_id.is_empty() => queued = Some(prompt_id.clone()),
+                        } if !holds && !prompt_id.is_empty() => {
+                            let queue_thread = if queue_thread_id.is_empty() {
+                                thread_id
+                            } else {
+                                queue_thread_id
+                            };
+                            queued = Some((prompt_id.clone(), queue_thread.to_owned()));
+                        }
                         // Its request picked up by the turn it waited behind:
                         // there is no turn of its own to stop any more.
                         Event::PromptQueue {
                             kind: QueueKind::PromptInjected,
                             prompt_ids,
                             ..
-                        } if queued.as_ref().is_some_and(|own| prompt_ids.contains(own)) => {
+                        } if queued.as_ref().is_some_and(|(own, _)| prompt_ids.contains(own)) => {
                             queued = None;
                             if let Some(stopping) = &mut stopping {
                                 stopping.early = false;
@@ -251,23 +346,17 @@ async fn turn(
         }
     };
 
-    if let Some(stopping) = stopping {
-        match stopping.answer {
-            // A stop that found nothing to stop, and no turn showed up in
-            // time to ask again: the turn was not stopped.
-            Some(_) if stopping.early => report_stop(None),
-            Some(answer) => report_stop(answer.map(|answer| answer.map(drop))),
-            // Neither the stream nor the stop request said how it went.
-            None if matches!(exit, Exit::Left) => report_stop(None),
-            // The stream itself ended; the answer to the stop request adds
-            // nothing.
-            None => {}
-        }
+    if let Some(warning) = stopping
+        .as_ref()
+        .and_then(|stopping| stopping.warning(matches!(exit, Exit::Left)))
+    {
+        stdio::err_line(&warning);
     }
     match exit {
         Exit::Ended => {}
         Exit::Died => output.event(&error_event(thread_id, DIED, "client_error"))?,
         Exit::StoppedUnseen => output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?,
+        Exit::Withdrawn => output.event(&error_event(thread_id, WITHDRAWN, "cancelled"))?,
         Exit::Left if signalled == Some(INTERRUPT) => {
             output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?;
         }
@@ -280,6 +369,9 @@ async fn turn(
 
 /// What an interrupted run reports when the server did not say it first.
 const INTERRUPTED: &str = "Interrupted.";
+/// What a run reports whose message was taken back out of the queue.
+const WITHDRAWN: &str =
+    "Taken back out of the queue before it ran; the turn ahead of it keeps running.";
 /// What a run ended by another signal reports.
 const LEFT_RUNNING: &str = "Ended by a signal before the reply finished. The turn may still be running; its \
                             result is saved to the thread.";
@@ -288,6 +380,13 @@ const LEFT_RUNNING: &str = "Ended by a signal before the reply finished. The tur
 /// went away without a word.
 const DIED: &str = "The client stopped following this turn because of an internal error. The turn may still \
                     be running; its result is saved to the thread.";
+
+/// The warning when the stop's answer did not settle it in time.
+const UNCONFIRMED: &str =
+    "Warning: the backend did not confirm the stop in time; the turn may still be running.";
+/// The warning when the stop request failed inside this client.
+const STOP_LOST: &str = "Warning: the stop request failed inside this client before the backend \
+                         answered; the turn may still be running.";
 
 /// Asks the backend to stop whatever holds the thread.
 fn stop_request(
@@ -299,28 +398,37 @@ fn stop_request(
     tokio::spawn(async move { client.stop(&id).await })
 }
 
-/// The answer to the stop request in flight; never, when there is none.
-/// `None` when the request's task failed.
-async fn stop_answer(stopping: &mut Option<Stopping>) -> Option<Result<StopOutcome, Error>> {
-    match stopping
-        .as_mut()
-        .and_then(|stopping| stopping.request.as_mut())
-    {
-        Some(request) => request.await.ok(),
-        None => std::future::pending().await,
-    }
+/// Asks the backend to take the message back out of `queue_thread`'s
+/// queue, leaving the turn ahead of it alone.
+fn withdraw_request(
+    client: &Client,
+    queue_thread: &str,
+    prompt_id: &str,
+) -> tokio::task::JoinHandle<Result<Withdrawal, Error>> {
+    let client = client.clone();
+    let (thread, prompt) = (queue_thread.to_owned(), prompt_id.to_owned());
+    tokio::spawn(async move { client.withdraw(&thread, &prompt).await })
 }
 
-/// Says so when the backend could not be asked to stop the turn.
-fn report_stop(outcome: Option<Result<(), Error>>) {
-    match outcome {
-        Some(Ok(())) => {}
-        Some(Err(error)) => stdio::err_line(&format!(
-            "Warning: could not ask the backend to stop the turn ({error}); it may still be running."
-        )),
-        None => stdio::err_line(
-            "Warning: the backend did not confirm the stop in time; the turn may still be running.",
-        ),
+/// An answer to what the interrupt asked. `None` in it: the request's task
+/// failed.
+enum Answered {
+    Stop(Option<Result<StopOutcome, Error>>),
+    Withdraw(Option<Result<Withdrawal, Error>>),
+}
+
+/// The answer to the request in flight (one at a time); never, when there
+/// is none.
+async fn answered(stopping: &mut Option<Stopping>) -> Answered {
+    let Some(stopping) = stopping.as_mut() else {
+        return std::future::pending().await;
+    };
+    if let Some(request) = stopping.withdrawal.as_mut() {
+        return Answered::Withdraw(request.await.ok());
+    }
+    match stopping.request.as_mut() {
+        Some(request) => Answered::Stop(request.await.ok()),
+        None => std::future::pending().await,
     }
 }
 
@@ -386,5 +494,46 @@ fn write_json(object: Option<serde_json::Value>) -> io::Result<()> {
     match object {
         Some(object) => stdio::out(&format!("{}\n", oneshot::line(&object))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stopping(answer: Option<Option<Result<StopOutcome, Error>>>) -> Stopping {
+        Stopping {
+            request: None,
+            withdrawal: None,
+            give_up: Instant::now(),
+            answer,
+            before: false,
+            early: false,
+            resent: false,
+            not_withdrawn: None,
+        }
+    }
+
+    #[test]
+    fn a_stop_whose_request_died_in_this_client_says_so_rather_than_blaming_the_backend() {
+        // The request's task ended without an answer: a defect here, not a
+        // slow backend.
+        for left in [true, false] {
+            assert_eq!(
+                stopping(Some(None)).warning(left).as_deref(),
+                Some(
+                    "Warning: the stop request failed inside this client before the backend \
+                     answered; the turn may still be running."
+                )
+            );
+        }
+        // Not answered by the time the run gave up waiting: the backend's.
+        assert_eq!(
+            stopping(None).warning(true).as_deref(),
+            Some(
+                "Warning: the backend did not confirm the stop in time; the turn may still be running."
+            )
+        );
+        assert_eq!(stopping(None).warning(false), None);
     }
 }
