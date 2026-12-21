@@ -41,14 +41,15 @@ pub(super) struct Steered {
 impl Chat {
     /// The session cannot start a turn now: not connected, a thread or a
     /// connection still opening, a message for the thread left still on its
-    /// way, a question of this client's own open, a rewind out, or leaving.
+    /// way, a question of this client's own open, or leaving. (A rewind
+    /// needs nothing here: it starts only with the machine empty, and
+    /// nothing typed reaches the machine while it is out.)
     pub(super) fn held(&self) -> bool {
         self.phase != Phase::Ready
             || self.leaving.is_some()
             || self.switching.is_some()
             || self.linking.is_some()
             || self.asking()
-            || self.rewinding.is_some()
             || self.quitting.is_some()
     }
 

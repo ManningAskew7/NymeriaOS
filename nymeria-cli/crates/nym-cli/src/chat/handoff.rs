@@ -220,8 +220,8 @@ mod tests {
 
     #[test]
     fn a_panic_removes_the_files_of_a_handoff() {
-        let report =
-            std::env::temp_dir().join(format!("nym-handoff-panic-report-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("handoff-panic-report");
+        let report = dir.join("report");
         let run = std::process::Command::new(std::env::current_exe().expect("this test binary"))
             .args([
                 "--exact",
@@ -233,7 +233,6 @@ mod tests {
             .output()
             .expect("ran");
         let path = PathBuf::from(fs::read_to_string(&report).expect("the file's path"));
-        let _ = fs::remove_file(&report);
         assert!(!run.status.success(), "it panicked");
         assert!(path.ends_with("transcript.txt"), "{}", path.display());
         assert!(

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use nym_core::history::session_from_history;
 use nym_core::text::sanitize;
-use nym_protocol::Client;
+use nym_protocol::{Client, History};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -114,15 +114,21 @@ pub async fn open(client: &Client, thread: ThreadRef) -> Result<Opened, String> 
     );
     let history = history
         .map_err(|error| format!("Cannot open thread '{}': {error}", sanitize(&thread.id)))?;
-    let messages: Vec<Value> = history
-        .messages
-        .iter()
-        .filter_map(|raw| serde_json::from_str(raw.get()).ok())
-        .collect();
-    let session = session_from_history(&Value::Array(messages), Some(&thread.id));
+    let session = session_from_history(&messages(&history), Some(&thread.id));
     Ok(Opened {
         thread,
         session,
         overview: overview.map_err(|error| error.to_string()),
     })
+}
+
+/// A history's messages as one list; an entry that is not JSON is skipped.
+pub fn messages(history: &History) -> Value {
+    Value::Array(
+        history
+            .messages
+            .iter()
+            .filter_map(|raw| serde_json::from_str(raw.get()).ok())
+            .collect(),
+    )
 }

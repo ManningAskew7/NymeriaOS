@@ -353,15 +353,13 @@ mod tests {
         );
         // The default root only when it exists: otherwise the command finds
         // its install its own way.
-        let home = std::env::temp_dir().join(format!("nym-signin-home-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::test_dir::TestDir::new("signin-home");
         let ambient = Ambient {
-            home: Some(home.clone()),
+            home: Some(home.to_path_buf()),
             ..Ambient::default()
         };
         assert_eq!(root_of(&ambient), None);
         std::fs::create_dir_all(home.join(".nymeria")).expect("create the default root");
         assert_eq!(root_of(&ambient), Some(home.join(".nymeria")));
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

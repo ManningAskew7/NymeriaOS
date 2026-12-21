@@ -14,10 +14,13 @@ use std::time::{Duration, Instant};
 use nym_testkit::backend::{EventScript, MockBackend, RecordedRequest, Reply};
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
-use support::{READY, WAIT, assert_restored, fresh_home, serve, start_connected};
+use support::{IDLE_BAR, READY, WAIT, assert_restored, fresh_home, serve, start_connected};
 
 const CHAT: &str = "/chat";
+const HISTORY: &str = "/threads/thread-1/history";
 const REWIND: &str = "/threads/thread-1/rewind";
+/// The id the fixture's history gives its one message.
+const FIXTURE_MESSAGE: &str = "00000000-0000-0000-0000-000000000001";
 /// What `notes.md` holds: never on screen, never in the history file.
 const NOTES: &str = "# private notes, twenty-nine";
 
@@ -108,6 +111,28 @@ fn open(test: &str, backend: &MockBackend) -> (PtySession, PathBuf) {
     (session, home)
 }
 
+/// The fixture thread's history, then `entries` after it.
+fn history_with(entries: &[Value]) -> Reply {
+    let mut messages = vec![
+        json!({"role": "user", "content": "Reply with exactly this sentence and nothing else: \
+            Hello from the resume fixture. Do not use any tools.", "message_id": FIXTURE_MESSAGE}),
+        json!({"role": "assistant", "content": "Hello from the resume fixture."}),
+    ];
+    messages.extend_from_slice(entries);
+    Reply::json(
+        200,
+        json!({"thread_id": "thread-1", "messages": messages}).to_string(),
+    )
+}
+
+/// Waits until the turn has ended here, not only on the screen: the reply
+/// is drawn at its `done`, but the turn is over for the session only once
+/// its stream has ended, and the bar reads Ready only from then on.
+fn turn_over(session: &PtySession, reply: &str) {
+    session.wait_for_text(reply, WAIT);
+    session.wait_for_text(IDLE_BAR, WAIT);
+}
+
 /// Clears the draft (Ctrl+C at rest), then leaves (Ctrl+D).
 fn leave(mut session: PtySession) {
     session.send(b"\x03");
@@ -125,7 +150,7 @@ fn a_message_with_a_file_arrives_with_it_and_its_bytes_go_nowhere_else() {
     backend.respond("POST", CHAT, turn("Read it."));
     let (mut session, home) = open("attach-send", &backend);
     session.send(b"see @~/notes.md please\r");
-    session.wait_for_text("Read it.", WAIT);
+    turn_over(&session, "Read it.");
     assert_eq!(chats(&backend), [("see please".to_owned(), notes_file())]);
     session.wait_for_text("1 attachment", WAIT);
     assert_eq!(session.emu().count("private notes"), 0, "not on screen");
@@ -142,9 +167,10 @@ fn a_path_that_names_no_file_keeps_the_draft_and_says_why() {
     let _feed = serve(&backend);
     let (mut session, _home) = open("attach-missing", &backend);
     session.send(b"read @~/gone.txt\r");
-    session.wait_for_text("Attachment not found:", WAIT);
+    // Said once the disk answered, so nothing can be sent after it; the
+    // path as typed (D130).
+    session.wait_for_text("Warning: Attachment not found: ~/gone.txt", WAIT);
     assert_eq!(composer_text(&session), "› read @~/gone.txt");
-    std::thread::sleep(Duration::from_millis(200));
     assert!(requests(&backend, "POST", CHAT).is_empty());
     leave(session);
 }
@@ -165,19 +191,40 @@ fn tab_completes_a_path_from_the_disk() {
     wait_until("the directory, left open", || {
         composer_text(&session) == "› see @~/notes.md and @~/docs/"
     });
+    // A line that is so far one token completes too (D123).
+    session.send(b"\x03");
+    wait_until("an empty draft", || composer_text(&session) == "›");
+    session.send(b"@~/no\t");
+    wait_until("the lone token completed", || {
+        composer_text(&session) == "› @~/notes.md"
+    });
     leave(session);
 }
 
 #[test]
 fn retry_sends_the_last_message_again_with_its_file() {
-    // R1.
+    // R1: the history is read first, and the rewind names the message the
+    // thread ends with, which the server keeps under its notes on the file.
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     backend.respond_in_order("POST", CHAT, vec![turn("First."), turn("Second.")]);
+    let sent = json!({"role": "user", "message_id": "m-see",
+        "content": "The user attached 1 file in your sandbox under /w.\n- notes.md (1 KB) at /w/notes.md\n\nsee",
+        "attachments": [{"name": "notes.md", "type": "document"}]});
+    backend.respond_in_order(
+        "GET",
+        HISTORY,
+        vec![
+            history_with(&[]),
+            history_with(&[sent, json!({"role": "assistant", "content": "First."})]),
+        ],
+    );
     backend.respond("POST", REWIND, Reply::rewound("thread-1", 1, 2));
     let (mut session, _home) = open("attach-retry", &backend);
     session.send(b"see @~/notes.md\r");
-    session.wait_for_text("First.", WAIT);
+    // `/retry` typed right after the reply: refused while the turn still
+    // runs here, so it is typed once the turn is over.
+    turn_over(&session, "First.");
     session.send(b"/retry\r");
     session.wait_for_text("Second.", WAIT);
     session.wait_for_text("sending its message again", WAIT);
@@ -193,6 +240,48 @@ fn retry_sends_the_last_message_again_with_its_file() {
         .map(|request| request.path)
         .collect();
     assert_eq!(order, [CHAT, REWIND, CHAT]);
+    let rewinds = requests(&backend, "POST", REWIND);
+    let body: Value = serde_json::from_slice(&rewinds[0].body).expect("a JSON body");
+    assert_eq!(body, json!({"to_message_id": "m-see"}));
+    let reads = requests(&backend, "GET", HISTORY);
+    assert_eq!(reads.len(), 2, "the launch, then /retry's read");
+    assert_eq!(
+        reads[1].query.as_deref(),
+        Some("include_internal=false&include_hidden_anchors=true")
+    );
+    turn_over(&session, "Second.");
+    leave(session);
+}
+
+#[test]
+fn retry_after_a_background_turn_takes_nothing_back() {
+    // A scheduled task ran on the thread after the message: its wakeup is
+    // the thread's last user message, hidden from the history unless asked
+    // for. Nothing is rewound and nothing is sent.
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    backend.respond("POST", CHAT, turn("First."));
+    backend.respond_in_order(
+        "GET",
+        HISTORY,
+        vec![
+            history_with(&[]),
+            history_with(&[
+                json!({"role": "user", "content": "hello", "message_id": "m-hello"}),
+                json!({"role": "assistant", "content": "First."}),
+                json!({"role": "user", "hidden": true, "content": "", "message_id": "wake-1"}),
+                json!({"role": "assistant", "content": "The task ran."}),
+            ]),
+        ],
+    );
+    backend.respond("POST", REWIND, Reply::rewound("thread-1", 1, 2));
+    let (mut session, _home) = open("attach-retry-later", &backend);
+    session.send(b"hello\r");
+    turn_over(&session, "First.");
+    session.send(b"/retry\r");
+    session.wait_for_text("The thread changed since that message", WAIT);
+    assert!(requests(&backend, "POST", REWIND).is_empty());
+    assert_eq!(chats(&backend).len(), 1, "nothing sent again");
     leave(session);
 }
 
@@ -204,8 +293,13 @@ fn undo_asks_then_rewinds_and_says_what_it_removed() {
     backend.respond("POST", REWIND, Reply::rewound("thread-1", 1, 2));
     let (mut session, _home) = open("attach-undo", &backend);
     session.send(b"/undo\r");
+    // The question is drawn once the history named the message, and the
+    // rewind waits for its answer.
     session.wait_for_text("Undo the last exchange", WAIT);
-    std::thread::sleep(Duration::from_millis(200));
+    session.wait_for_text(
+        "Remove \"Reply with exactly this sentence and...\" and its reply?",
+        WAIT,
+    );
     assert!(
         requests(&backend, "POST", REWIND).is_empty(),
         "it asks first"
@@ -218,7 +312,12 @@ fn undo_asks_then_rewinds_and_says_what_it_removed() {
     let rewinds = requests(&backend, "POST", REWIND);
     assert_eq!(rewinds.len(), 1);
     let body: Value = serde_json::from_slice(&rewinds[0].body).expect("a JSON body");
-    assert_eq!(body, json!({"steps": 1}));
+    assert_eq!(body, json!({"to_message_id": FIXTURE_MESSAGE}));
+    assert_eq!(
+        requests(&backend, "GET", HISTORY).len(),
+        3,
+        "the launch, the read before the question, the read after it"
+    );
     // The rows stay in scrollback.
     assert_eq!(support::reply_rows(&session), 1);
     leave(session);

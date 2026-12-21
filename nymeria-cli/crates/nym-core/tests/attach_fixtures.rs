@@ -4,11 +4,13 @@
 //! `attachment_helpers.py`), every file of a given name and size is sent or
 //! refused as Python's `build_attachment` decides, and every typed message
 //! gives Python's message, files and errors (A1 to A5), except where a
-//! vector's `rust` override names a planned difference (D120, D123).
+//! vector's `rust` override names a planned difference (D120, D123, D129,
+//! D130).
 //!
 //! The parse vectors run the way the session will: [`attach::parse`] with
-//! the vector's files as what exists, then each file's problem (missing, a
-//! directory, refused by [`attach::check`]) in token order.
+//! the vector's files as what exists, an unclosed quote first, then each
+//! file's problem (missing, a directory, refused by [`attach::check`]) in
+//! token order, named as typed; and the notice said once it is sent.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -104,7 +106,7 @@ fn an_unreadable_file_is_refused_with_the_reason() {
         let path = Path::new(CWD).join(vector["file_name"].as_str().expect("a name"));
         let reason = vector["reason"].as_str().expect("a reason");
         assert_eq!(
-            attach::unreadable(&path, reason),
+            attach::unreadable(&path.display().to_string(), reason),
             vector["expected"]
                 .as_str()
                 .expect("a text")
@@ -161,15 +163,19 @@ fn each_message_gives_pythons_message_files_and_errors_unless_a_deviation_says_o
         );
 
         let mut attachments = Vec::new();
-        let mut errors = Vec::new();
-        for path in &parsed.files {
+        let mut errors: Vec<String> = parsed
+            .unclosed
+            .iter()
+            .map(|token| attach::unclosed(token))
+            .collect();
+        for (path, typed) in parsed.files.iter().zip(&parsed.typed) {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             match disk.get(path).copied() {
-                None => errors.push(attach::not_found(path)),
+                None => errors.push(attach::not_found(typed)),
                 Some(Value::String(kind)) if kind == "dir" => {
-                    errors.push(attach::not_a_file(path));
+                    errors.push(attach::not_a_file(typed));
                 }
                 Some(size) => {
                     let size = size.as_u64().expect("a size");
@@ -203,5 +209,11 @@ fn each_message_gives_pythons_message_files_and_errors_unless_a_deviation_says_o
             .collect();
         assert_eq!(errors, want, "{id}");
         assert_eq!(parsed.kept, strings(held(expected, "kept")), "{id}");
+        // The notice is the Rust client's alone: none unless given.
+        assert_eq!(
+            parsed.notice().as_deref(),
+            held(expected, "notice").as_str(),
+            "{id}"
+        );
     }
 }

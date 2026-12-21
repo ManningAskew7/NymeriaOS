@@ -8,7 +8,9 @@
 //! two-column gutter, wrapped inside it). A fenced block is its body, each
 //! line as written with no styling at all, and no marker rows: a fence
 //! here quotes a payload or a table of rows (`/details`, `/doctor`), and
-//! starts wherever a line opens one. Only blocks whose layout markdown
+//! starts wherever a line opens one that a closing fence (no info string)
+//! follows; a lone line of backticks or tildes, an underline, is text.
+//! Only blocks whose layout markdown
 //! keeps by construction go through the markdown renderer: tables and
 //! rules, and headings and lists that hold no aligned text.
 //!
@@ -86,21 +88,11 @@ pub(crate) fn output_rows(markdown: &str, level: CommandLevel, ctx: &RenderCtx<'
     rows
 }
 
-/// A fenced block's lines without its fences: the opening line, and the
-/// closing one when the block has it.
+/// A fenced block's lines without its opening and closing fences.
 fn fence_body<'a>(lines: &'a [&'a str]) -> &'a [&'a str] {
-    let body = lines.get(1..).unwrap_or_default();
-    match (
-        lines.first().and_then(|first| fence(first)),
-        body.split_last(),
-    ) {
-        (Some(opener), Some((last, inner)))
-            if fence(last).is_some_and(|close| close.0 == opener.0 && close.1 >= opener.1) =>
-        {
-            inner
-        }
-        _ => body,
-    }
+    lines
+        .get(1..lines.len().saturating_sub(1))
+        .unwrap_or_default()
 }
 
 /// The glyph a result opens with.
@@ -503,28 +495,25 @@ fn space_aligned(line: &str) -> bool {
 
 /// The output split into blocks the way the Python client's splitter cuts
 /// complete text (`split_stable_markdown_blocks`): a fence to its closing
-/// fence (or the end), a table to its last row, a heading or a rule alone,
-/// a list or a quote to a blank line or a line that does not continue it,
-/// anything else to a blank line. A fence line also ends the block before
-/// it, as in CommonMark. Blank lines between blocks are counted, never
-/// drawn as they are.
+/// fence, a table to its last row, a heading or a rule alone, a list or a
+/// quote to a blank line or a line that does not continue it, anything else
+/// to a blank line. A fence that opens also ends the block before it, as in
+/// CommonMark; one with no closing fence after it opens nothing (D90).
+/// Blank lines between blocks are counted, never drawn as they are.
 fn split_blocks(text: &str) -> Vec<Block<'_>> {
     let lines: Vec<&str> = text.split('\n').collect();
     let blank = |line: &str| line.trim().is_empty();
     let count_blanks = |from: usize| lines[from..].iter().take_while(|line| blank(line)).count();
+    let opens = |index: usize| fence_close(&lines, index).is_some();
     let mut blocks = Vec::new();
     let mut at = 0;
     let mut leading = count_blanks(0);
     at += leading;
     while at < lines.len() {
         let first = lines[at];
-        let end = if let Some(opener) = fence(first) {
-            (at + 1..lines.len())
-                .find(|index| {
-                    fence(lines[*index])
-                        .is_some_and(|close| close.0 == opener.0 && close.1 >= opener.1)
-                })
-                .map_or(lines.len(), |close| close + 1)
+        let fenced = fence_close(&lines, at);
+        let end = if let Some(close) = fenced {
+            close + 1
         } else if table_start(&lines[at..]) {
             at + 2
                 + lines[at + 2..]
@@ -534,29 +523,32 @@ fn split_blocks(text: &str) -> Vec<Block<'_>> {
         } else if heading(first) || rule(first) {
             at + 1
         } else if list_item(first) || quote(first) {
-            let continues = |line: &str| {
+            let continues = |index: usize| {
+                let line = lines[index];
                 !blank(line)
-                    && fence(line).is_none()
+                    && !opens(index)
                     && (list_item(line) && list_item(first)
                         || quote(line) && quote(first)
                         || continuation(line))
             };
             at + 1
-                + lines[at + 1..]
-                    .iter()
-                    .take_while(|line| continues(line))
+                + (at + 1..lines.len())
+                    .take_while(|index| continues(*index))
                     .count()
         } else {
             at + 1
-                + lines[at + 1..]
-                    .iter()
-                    .take_while(|line| !blank(line) && fence(line).is_none())
+                + (at + 1..lines.len())
+                    .take_while(|index| !blank(lines[*index]) && !opens(*index))
                     .count()
         };
         let trailing = count_blanks(end);
         let block = &lines[at..end];
         blocks.push(Block {
-            kind: classify(block),
+            kind: if fenced.is_some() {
+                Kind::Code
+            } else {
+                classify(block)
+            },
             lines: block.to_vec(),
             leading_blanks: leading,
             trailing_blanks: trailing,
@@ -567,15 +559,13 @@ fn split_blocks(text: &str) -> Vec<Block<'_>> {
     blocks
 }
 
-/// What a block is from its first lines. An indented first line is text,
-/// not code (D90): commands indent to align.
+/// What a block that is no fence is from its first lines. An indented
+/// first line is text, not code (D90): commands indent to align.
 fn classify(lines: &[&str]) -> Kind {
     let Some(first) = lines.first() else {
         return Kind::Paragraph;
     };
-    if fence(first).is_some() {
-        Kind::Code
-    } else if table_start(lines) {
+    if table_start(lines) {
         Kind::Table
     } else if heading(first) {
         Kind::Heading
@@ -602,6 +592,22 @@ fn fence(line: &str) -> Option<(char, usize)> {
     let marker = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let run = rest.chars().take_while(|c| *c == marker).count();
     (run >= 3).then_some((marker, run))
+}
+
+/// Where the fence that `lines[at]` opens closes: the next line of its
+/// character, at least as long, with nothing after it (a closing fence
+/// takes no info string). `None`: no fence opens there.
+fn fence_close(lines: &[&str], at: usize) -> Option<usize> {
+    let (marker, length) = fence(lines[at])?;
+    (at + 1..lines.len()).find(|index| {
+        let line = lines[*index];
+        fence(line).is_some_and(|(close, run)| close == marker && run >= length)
+            && line
+                .trim_start()
+                .trim_start_matches(marker)
+                .trim()
+                .is_empty()
+    })
 }
 
 /// `^\s{0,3}#{1,6}\s+.+`
@@ -743,7 +749,22 @@ mod tests {
             kinds("```\ncode\n\nstill\n```\nend"),
             [(Code, 5, 0), (Paragraph, 1, 0)]
         );
-        assert_eq!(kinds("```\nnever closed\n\nat all"), [(Code, 4, 0)]);
+        // A fence with no closing fence after it opens nothing: a lone line
+        // of backticks or tildes (an underline) is text, and a line that
+        // carries an info string closes nothing.
+        assert_eq!(
+            kinds("```\nnever closed\n\nat all"),
+            [(Paragraph, 2, 1), (Paragraph, 1, 0)]
+        );
+        assert_eq!(
+            kinds("Name\n~~~~\nvalue\n\n```rust\nx\n```rust\nend"),
+            [(Paragraph, 3, 1), (Paragraph, 4, 0)]
+        );
+        assert_eq!(
+            kinds("intro\n~~~ text\nbody\n~~~~\nafter"),
+            [(Paragraph, 1, 0), (Code, 3, 0), (Paragraph, 1, 0)],
+            "an opening fence ends the paragraph before it"
+        );
         assert_eq!(
             kinds("| a | b |\n|---|:---:|\n| 1 | 2 |\nafter"),
             [(Table, 3, 0), (Paragraph, 1, 0)]

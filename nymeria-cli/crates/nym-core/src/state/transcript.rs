@@ -148,6 +148,27 @@ pub struct UserMessage {
     pub attachments: Vec<Attachment>,
     /// The `context_attached` summary when one annotated this message.
     pub context_summary: String,
+    /// Whether the thread on the server holds it, as far as this client
+    /// knows: only a message it holds can be taken back (`/undo`, `/retry`).
+    pub on_server: OnServer,
+}
+
+/// Whether the server holds a user message in its thread, as far as this
+/// client knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnServer {
+    /// Read from the thread's history, picked up by a turn, or sent from
+    /// here and its turn ran on the thread.
+    #[default]
+    Yes,
+    /// Sent from here; its turn has not ended.
+    Sending,
+    /// It never reached the server, and went back to the composer.
+    No,
+    /// It reached the server, but no turn of its own ran it here: no answer
+    /// came, it waited behind another turn and was taken back, or it was
+    /// refused before it ran. It may not be in the thread.
+    Unsure,
 }
 
 /// What an attachment pill shows. The bytes never enter the transcript.

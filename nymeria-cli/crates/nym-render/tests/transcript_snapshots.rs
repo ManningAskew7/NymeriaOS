@@ -116,6 +116,7 @@ fn user_entries() -> Vec<Entry> {
                 },
             ],
             context_summary: String::new(),
+            ..UserMessage::default()
         }),
         Entry::User(UserMessage::default()),
     ]

@@ -402,21 +402,22 @@ impl Client {
         }
     }
 
-    /// `POST /threads/{id}/rewind` with `{"steps": steps}`: removes the
-    /// thread's last `steps` exchanges (a user message and everything that
-    /// answered it) from its stored state. Returns how many stored messages
-    /// went; 0 when there was nothing to remove.
+    /// `POST /threads/{id}/rewind` with `{"to_message_id": message_id}`:
+    /// removes the user message with that id (its history entry's
+    /// `message_id`) and everything after it from the thread's stored
+    /// state. Returns how many stored messages went; 0 when there was
+    /// nothing to remove.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] for a thread id the server could not address;
     /// otherwise any [`Error`]. The server refuses while a turn holds the
-    /// thread (409) and when the exchange is no longer in the thread's
-    /// state (404); [`Rejection::message`](crate::Rejection::message) is its
-    /// own sentence for either.
-    pub async fn rewind(&self, thread_id: &str, steps: u32) -> Result<u64, Error> {
+    /// thread (409) and when the message is no longer in the thread's state
+    /// (404); [`Rejection::message`](crate::Rejection::message) is its own
+    /// sentence for either.
+    pub async fn rewind_to(&self, thread_id: &str, message_id: &str) -> Result<u64, Error> {
         let url = self.url(&format!("{}/rewind", thread_path(thread_id)?), &[]);
-        let body = serde_json::to_vec(&serde_json::json!({ "steps": steps }))
+        let body = serde_json::to_vec(&serde_json::json!({ "to_message_id": message_id }))
             .map_err(|error| Error::Invalid(error.to_string()))?;
         let request = self
             .http

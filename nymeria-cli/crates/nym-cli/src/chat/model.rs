@@ -207,15 +207,24 @@ pub enum Effect {
     /// Time `GET /health` and report with [`Chat::health_checked`].
     Health,
     /// Ask the disk about a message's files, off the loop, and report with
-    /// [`Chat::checked`].
-    Check(Check),
+    /// [`Chat::checked`] and the same ticket.
+    Check {
+        ticket: u64,
+        check: Check,
+    },
     /// List what the `@path` being completed may name, off the loop, and
     /// report with [`Chat::paths_listed`].
     ListPaths(String),
-    /// Take the thread's last exchange back (`POST /threads/{id}/rewind`,
-    /// one step) and report with [`Chat::rewound`].
+    /// Read the thread's history with its hidden anchors, off the loop, and
+    /// report with [`Chat::history_read`]: what a rewind would take back.
+    ReadHistory {
+        thread_id: String,
+    },
+    /// Take the thread back to before this message (`POST /threads/{id}/
+    /// rewind`, `to_message_id`) and report with [`Chat::rewound`].
     Rewind {
         thread_id: String,
+        message_id: String,
     },
     /// These transcript entries were taken out of the state (`/undo`,
     /// `/retry`): their rows stay printed, and what followed them is not
@@ -346,6 +355,9 @@ pub struct Chat {
     attached: BTreeMap<MessageId, Attached>,
     /// A submit whose files the disk is being asked about.
     checking: Option<Checking>,
+    /// The last check sent out: an answer to an earlier one, let go, is
+    /// dropped.
+    check_ticket: u64,
     /// `/undo` or `/retry`: the rewind on its way, and what follows it.
     rewinding: Option<Rewinding>,
     pub busy: Option<Busy>,
@@ -453,6 +465,7 @@ impl Chat {
             steered: BTreeMap::new(),
             attached: BTreeMap::new(),
             checking: None,
+            check_ticket: 0,
             rewinding: None,
             busy: None,
             leaving: None,
@@ -690,6 +703,11 @@ impl Chat {
     fn outcome(&mut self, outcome: KeyOutcome, now: Duration) -> Vec<Effect> {
         match outcome {
             KeyOutcome::None | KeyOutcome::Abort => Vec::new(),
+            KeyOutcome::Interrupt | KeyOutcome::Escape
+                if self.checking.is_some() && self.busy.is_none() =>
+            {
+                self.let_check_go(now)
+            }
             KeyOutcome::Complete(request) => vec![Effect::ListPaths(request.prefix)],
             KeyOutcome::Submit(text) => self.submit(&text, now),
             KeyOutcome::Interrupt | KeyOutcome::Escape => {
@@ -934,6 +952,13 @@ impl Chat {
         if let Some(left) = self.leaving.take() {
             return self.turn_left(left, update, now);
         }
+        // The message's own turn took the thread: the server holds it
+        // (`/undo`, `/retry`). A rejoin replays the start as an event.
+        if matches!(&update, TurnUpdate::Started(_))
+            || matches!(&update, TurnUpdate::Event(parsed) if matches!(parsed.event, Event::TurnStarted { .. }))
+        {
+            self.session.sent(nym_core::state::OnServer::Yes);
+        }
         match update {
             TurnUpdate::Claimed => {
                 if let Some(id) = self.claiming.take() {
@@ -1040,13 +1065,21 @@ impl Chat {
                  will be in the thread's history.",
             );
         }
-        if end.delivery == Delivery::NotSent || busy.refused {
+        let unsent = end.delivery == Delivery::NotSent || busy.refused;
+        if unsent {
             // The backend never took it: back where it can be sent again
             // (as typed, its files' tokens included), below whatever was
             // typed since and ahead of what waited behind it (handed back
             // next).
             self.hand_back(std::slice::from_ref(&busy.message));
         }
+        // One whose turn showed itself is held already (above); any other
+        // may not be in the thread, and is never taken back.
+        self.session.sent(if unsent {
+            nym_core::state::OnServer::No
+        } else {
+            nym_core::state::OnServer::Unsure
+        });
         // Complete: what waits goes next. Stopped or failed: it comes back,
         // unsent (D72).
         let outcome = self.session.turn.outcome;

@@ -8,6 +8,7 @@ use nym_testkit::backend::{MockBackend, Reply};
 use sha2::Digest as _;
 
 use super::*;
+use crate::test_dir::TestDir;
 
 const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8"}"#;
 const ME: &str = r#"{"id": "sam", "display_name": "Sam", "role": "admin"}"#;
@@ -16,27 +17,16 @@ const TOKEN: &str = "nym_typed_secret";
 /// is all these tests need of it (its own tests are `login.rs`'s).
 const NO_TOKENS: &str = "[]";
 
-struct Scratch(PathBuf);
+/// A scratch directory, removed when the test lets go of it.
+struct Scratch(TestDir);
 
 impl Scratch {
     fn new(label: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("nym-link-{label}-{}-{unique}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("scratch directory");
-        Self(path)
+        Self(TestDir::new(&format!("link-{label}")))
     }
 
     fn config(&self) -> PathBuf {
         self.0.join("cli.json")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -411,23 +401,107 @@ async fn reconnect_proves_the_sessions_own_token_before_any_saved_login() {
         before,
         "nothing saved"
     );
+}
 
-    // Refused: said, and nothing else is tried.
+#[tokio::test]
+async fn reconnect_with_its_own_token_refused_uses_the_saved_login_and_says_so() {
+    // D101: revoked, or replaced by `nym login` in another terminal.
+    let backend = backend();
+    let scratch = Scratch::new("reconnect-refused");
+    let url = backend.base_url();
+    save(&scratch, &url, "nym_saved");
+    backend.respond_in_order(
+        "GET",
+        "/me",
+        vec![
+            Reply::json(401, r#"{"detail": "expired"}"#),
+            Reply::json(200, ME),
+        ],
+    );
+    let done = run(
+        Link::Reconnect { first: false },
+        here(&scratch, &url, Some(TOKEN)),
+    )
+    .await;
+    assert_eq!(
+        linked(&done).said,
+        vec![
+            (format!("Reconnected to {url} as default."), false),
+            (
+                "The session's token was refused, so the saved login was used.".to_owned(),
+                true
+            ),
+        ]
+    );
+    assert_eq!(
+        done.1.as_ref().map(|(_, token)| token.expose()),
+        Some("nym_saved")
+    );
+    let shown: Vec<_> = backend
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/me")
+        .map(|request| request.header("authorization").map(str::to_owned))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            Some(format!("Bearer {TOKEN}")),
+            Some("Bearer nym_saved".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reconnect_falls_back_only_on_a_refused_token_and_never_to_the_same_one() {
+    let scratch = Scratch::new("reconnect-no-fallback");
+    // The saved login is the token refused: nothing else to try.
+    let backend = backend();
+    let url = backend.base_url();
+    save(&scratch, &url, TOKEN);
     backend.respond("GET", "/me", Reply::json(401, r#"{"detail": "expired"}"#));
     let done = run(
         Link::Reconnect { first: false },
         here(&scratch, &url, Some(TOKEN)),
     )
     .await;
-    assert!(matches!(&done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
-    assert!(done.1.is_none());
     assert!(
+        matches!(&done.0, LinkOutcome::Failed(text) if text.ends_with("There is no other login to reconnect with.")),
+        "{:?}",
+        done.0
+    );
+    let asked = |backend: &MockBackend| {
         backend
             .requests()
             .iter()
-            .all(|request| request.header("authorization") != Some("Bearer nym_saved")),
-        "the saved login is not tried"
+            .filter(|request| request.path == "/me")
+            .count()
+    };
+    assert_eq!(asked(&backend), 1, "the same token is not tried again");
+    // A refusal other than 401, or a backend that does not answer: the
+    // saved login is not tried.
+    save(&scratch, &url, "nym_saved");
+    backend.respond(
+        "GET",
+        "/me",
+        Reply::json(403, r#"{"detail": "not allowed"}"#),
     );
+    let done = run(
+        Link::Reconnect { first: false },
+        here(&scratch, &url, Some(TOKEN)),
+    )
+    .await;
+    assert!(matches!(&done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
+    assert_eq!(asked(&backend), 2);
+    let down = MockBackend::start();
+    down.respond("GET", "/health", Reply::hang_up());
+    let done = run(
+        Link::Reconnect { first: false },
+        here(&scratch, &down.base_url(), Some(TOKEN)),
+    )
+    .await;
+    assert!(matches!(&done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
+    assert_eq!(asked(&backend), 2, "the saved login's backend never asked");
 }
 
 #[tokio::test]

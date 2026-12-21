@@ -517,6 +517,39 @@ fn several_candidates_open_a_menu_that_tab_moves_and_enter_accepts() {
 }
 
 #[test]
+fn the_same_listing_again_keeps_the_menu_where_it_was_moved() {
+    // Tab twice before the first answer: two answers for one token.
+    let mut c = at("see @s", 6);
+    press(&mut c, key(KeyCode::Tab));
+    let listing = || vec!["src/".into(), "setup.py".into(), "scripts/".into()];
+    assert!(c.show_completions("s", listing()));
+    press(&mut c, key(KeyCode::Tab));
+    assert!(!c.show_completions("s", listing()), "nothing changed");
+    assert_eq!(c.completion_menu().unwrap().selected(), 1);
+    // A listing that changed opens afresh.
+    assert!(c.show_completions("s", vec!["src/".into(), "sbin/".into()]));
+    assert_eq!(c.completion_menu().unwrap().selected(), 0);
+}
+
+#[test]
+fn a_line_that_is_one_token_so_far_asks_for_its_paths() {
+    // D123: Tab on `@no` at the start of a line completes it; with text
+    // after it, a leading token is a mention and Tab asks nothing.
+    for (text, prefix) in [("@no", "no"), (r#"@"my no"#, "my no")] {
+        let mut c = at(text, text.len());
+        assert_eq!(
+            press(&mut c, key(KeyCode::Tab)),
+            Outcome::Complete(CompletionRequest {
+                prefix: prefix.into()
+            }),
+            "{text:?}"
+        );
+    }
+    let mut c = at("@no hi", 3);
+    assert_eq!(press(&mut c, key(KeyCode::Tab)), Outcome::None);
+}
+
+#[test]
 fn a_quoted_token_takes_a_quoted_candidate_and_a_directory_keeps_it_open() {
     let mut c = at(r#"see @"my d"#, 10);
     assert_eq!(

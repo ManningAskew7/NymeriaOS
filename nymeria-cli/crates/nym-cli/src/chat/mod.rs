@@ -171,13 +171,18 @@ enum Report {
     Imported(Box<Result<(String, Imported, String), String>>),
     /// `/doctor api`'s health call and its time in milliseconds.
     Health(Result<(Health, u64), String>),
-    /// What the disk said of a message's files.
-    Checked(Result<Checked, String>),
+    /// What the disk said of a message's files, for the check `ticket`.
+    Checked {
+        ticket: u64,
+        answer: Result<Checked, String>,
+    },
     /// What an `@path` being completed may name.
     Listed {
         prefix: String,
         candidates: Vec<String>,
     },
+    /// The thread's history with its hidden anchors, for a rewind.
+    HistoryRead(Result<serde_json::Value, String>),
     /// The rewind's answer: messages removed, or the server's sentence.
     Rewound(Result<u64, String>),
 }
@@ -585,14 +590,18 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         chat.health_checked(result);
                         pump.changed();
                     }
-                    Report::Checked(answer) => {
-                        effects = chat.checked(answer, started.elapsed());
+                    Report::Checked { ticket, answer } => {
+                        effects = chat.checked(ticket, answer, started.elapsed());
                         pump.changed();
                     }
                     Report::Listed { prefix, candidates } => {
                         if chat.paths_listed(&prefix, candidates) {
                             pump.changed();
                         }
+                    }
+                    Report::HistoryRead(answer) => {
+                        effects = chat.history_read(answer, started.elapsed());
+                        pump.changed();
                     }
                     Report::Rewound(answer) => {
                         effects = chat.rewound(answer, started.elapsed());
@@ -859,11 +868,15 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         }
                     }
                 }
-                Effect::Check(check) => {
+                Effect::Check { ticket, check } => {
                     let reports = report_sender.clone();
                     let (cwd, home) = (cwd.clone(), home.clone());
-                    tokio::task::spawn_blocking(move || {
-                        let _ = reports.send(Report::Checked(check.run(&cwd, home.as_deref())));
+                    tokio::spawn(async move {
+                        let answer = attach_io::off_the_loop(attach_io::DISK_WAIT, move |asking| {
+                            check.run(&cwd, home.as_deref(), asking)
+                        })
+                        .await;
+                        let _ = reports.send(Report::Checked { ticket, answer });
                     });
                 }
                 Effect::ListPaths(prefix) => {
@@ -874,13 +887,35 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         let _ = reports.send(Report::Listed { prefix, candidates });
                     });
                 }
-                Effect::Rewind { thread_id } => {
+                Effect::ReadHistory { thread_id } => {
                     let reports = report_sender.clone();
                     match client.clone() {
                         Some(client) => {
                             tokio::spawn(async move {
                                 let answer = client
-                                    .rewind(&thread_id, 1)
+                                    .history_with_anchors(&thread_id)
+                                    .await
+                                    .map(|history| loader::messages(&history))
+                                    .map_err(|error| error.to_string());
+                                let _ = reports.send(Report::HistoryRead(answer));
+                            });
+                        }
+                        None => {
+                            let _ =
+                                reports.send(Report::HistoryRead(Err(NOT_CONNECTED.to_owned())));
+                        }
+                    }
+                }
+                Effect::Rewind {
+                    thread_id,
+                    message_id,
+                } => {
+                    let reports = report_sender.clone();
+                    match client.clone() {
+                        Some(client) => {
+                            tokio::spawn(async move {
+                                let answer = client
+                                    .rewind_to(&thread_id, &message_id)
                                     .await
                                     .map_err(|error| model::rewind_failed(&error));
                                 let _ = reports.send(Report::Rewound(answer));

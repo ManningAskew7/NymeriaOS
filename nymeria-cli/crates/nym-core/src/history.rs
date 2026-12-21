@@ -19,8 +19,8 @@ use crate::event::{JsonMap, opt_int, text};
 use crate::state::copy::truthy_text;
 use crate::state::{
     Artifact, AssistantMessage, Attachment, Compaction, Entry, MessageStatus, Notice, NoticeKind,
-    Phase, Session, Step, ToolReload, ToolStatus, ToolStep, UserMessage, absorbed_entry, clean,
-    clean_json, clean_map, merge_artifact, path_name,
+    OnServer, Phase, Session, Step, ToolReload, ToolStatus, ToolStep, UserMessage, absorbed_entry,
+    clean, clean_json, clean_map, merge_artifact, path_name,
 };
 
 /// The idle session a client resuming `thread_id` starts from.
@@ -75,7 +75,7 @@ fn tool(step: &Step) -> Option<&ToolStep> {
     }
 }
 
-fn user(message: &JsonMap) -> UserMessage {
+pub(crate) fn user(message: &JsonMap) -> UserMessage {
     UserMessage {
         text: clean(&content_text(message.get("content"))),
         attachments: objects(message.get("attachments"))
@@ -86,6 +86,7 @@ fn user(message: &JsonMap) -> UserMessage {
             })
             .collect(),
         context_summary: clean(&truthy_text(message.get("context_summary"))),
+        on_server: OnServer::Yes,
     }
 }
 

@@ -620,6 +620,10 @@ fn a_wire_done_is_not_doubled() {
 fn a_turn_the_wire_ended_is_not_ended_again_when_its_driver_finishes() {
     let mut chat = ready();
     submit(&mut chat, "one", at(10));
+    // Its turn took the thread, as the wire says first.
+    let started = json!({"type": "turn_started", "turn_id": "turn-1", "thread_id": THREAD});
+    let started = event::parse(&started.to_string(), Some(THREAD)).expect("an event");
+    chat.turn(TurnUpdate::Started(started), at(15));
     chat.turn(reply("ok"), at(20));
     chat.turn(
         wire(

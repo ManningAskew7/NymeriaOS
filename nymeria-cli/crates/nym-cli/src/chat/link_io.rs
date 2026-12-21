@@ -112,57 +112,90 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
     finish(place, live, said, first, here).await
 }
 
-/// `/reconnect`: the session's own address and token, proven again (a
-/// session connected by `NYMERIA_CLI_API_KEY` or a flag has no saved login
-/// to fall back on, D101); with none, the saved login, as a launch would
-/// use it; without one, this machine's own sign-in where the launch may
-/// use it.
+/// `/reconnect`: the session's own address and token, proven again. With
+/// none, or when the backend refuses it (401: revoked, or replaced by a
+/// login in another terminal), what a launch would use: the saved login,
+/// unless it is the token just refused, then this machine's own sign-in
+/// where the launch may use it; the answer says which (D101). A backend
+/// that does not answer is no reason to try another token.
 async fn reconnect(first: bool, here: &Here) -> Done {
+    let mut refused = None;
     if let Some(token) = &here.token {
         let place = here.place.clone();
-        return match login::prove(&place, token).await {
-            Err(refusal) => (LinkOutcome::Failed(refusal.message().to_owned()), None),
+        match login::prove(&place, token).await {
             Ok(live) => {
                 let said = vec![(reconnected(&place), false)];
-                finish(place, live, said, first, here).await
+                return finish(place, live, said, first, here).await;
             }
-        };
+            Err(Refusal::Token {
+                status: 401,
+                message,
+                ..
+            }) => refused = Some((token, message)),
+            Err(refusal) => return (LinkOutcome::Failed(refusal.message().to_owned()), None),
+        }
     }
     let saved = here.cli_config.as_deref().map(CliConfig::load);
     let profile = saved
         .as_ref()
         .and_then(CliConfig::active)
         .filter(|profile| !profile.api_key.is_empty())
+        .filter(|profile| {
+            refused
+                .as_ref()
+                .is_none_or(|(token, _)| profile.api_key != token.expose())
+        })
         .cloned();
-    let connection = match profile {
-        Some(profile) => Connection {
-            api_url: Sourced::new(profile.api_url, Source::Saved),
-            token: Some(Sourced::new(profile.api_key, Source::Saved)),
-            user_id: Sourced::new(profile.user_id, Source::Saved),
-        },
+    let (connection, used) = match profile {
+        Some(profile) => (
+            Connection {
+                api_url: Sourced::new(profile.api_url, Source::Saved),
+                token: Some(Sourced::new(profile.api_key, Source::Saved)),
+                user_id: Sourced::new(profile.user_id, Source::Saved),
+            },
+            "the saved login",
+        ),
         None => {
             let may_sign_in = here.local.is_some()
                 && is_loopback_url(&here.place.api_url)
                 && saved.is_none_or(|config| config.local_auto_login);
             if !may_sign_in {
-                let text = "No saved connection to reconnect to. Run /login first.";
-                return (LinkOutcome::Failed(text.to_owned()), None);
+                let text = match refused {
+                    Some((_, message)) => {
+                        format!("{message} There is no other login to reconnect with.")
+                    }
+                    None => "No saved connection to reconnect to. Run /login first.".to_owned(),
+                };
+                return (LinkOutcome::Failed(text), None);
             }
-            Connection {
-                api_url: Sourced::new(here.place.api_url.clone(), Source::Default),
-                token: None,
-                user_id: Sourced::new(here.place.user_id.clone(), Source::Default),
-            }
+            (
+                Connection {
+                    api_url: Sourced::new(here.place.api_url.clone(), Source::Default),
+                    token: None,
+                    user_id: Sourced::new(here.place.user_id.clone(), Source::Default),
+                },
+                "this machine's sign-in",
+            )
         }
     };
     match connect(&connection, here.local.as_ref()).await {
-        Err(problem) => (LinkOutcome::Failed(problem.message), None),
+        Err(problem) => {
+            let text = match refused {
+                Some((_, message)) => format!("{message} Then {used} failed: {}", problem.message),
+                None => problem.message,
+            };
+            (LinkOutcome::Failed(text), None)
+        }
         Ok(mut live) => {
             let place = Place {
                 api_url: connection.api_url.value,
                 user_id: connection.user_id.value,
             };
             let mut said = vec![(reconnected(&place), false)];
+            if refused.is_some() {
+                let text = format!("The session's token was refused, so {used} was used.");
+                said.push((text, true));
+            }
             // A sign-in's own note says what it did: part of the answer.
             said.extend(live.warnings.drain(..).map(|warning| (warning, true)));
             finish(place, live, said, first, here).await

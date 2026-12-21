@@ -147,9 +147,10 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
         Vec::new()
     } else {
         let files = request.files.clone();
-        let read = tokio::task::spawn_blocking(move || attach_io::read_files(&files))
-            .await
-            .unwrap_or_else(|_| Err("The files could not be read.".to_owned()));
+        let read = attach_io::off_the_loop(attach_io::DISK_WAIT, move |asking| {
+            attach_io::read_files(&files, asking)
+        })
+        .await;
         match read {
             Ok(attachments) => attachments,
             Err(reason) => {
@@ -1336,7 +1337,7 @@ mod tests {
         };
         let updates = run(backend.base_url(), request).await;
         assert_eq!(outline(&updates), ["attachment_error", "ended NotSent"]);
-        let reason = format!("Attachment not found: {}", gone.display());
+        let reason = nym_core::attach::not_found(&gone.display().to_string());
         assert_eq!(error(&events(&updates)[0]).0, reason);
         assert!(backend.requests().is_empty(), "{:?}", backend.requests());
     }

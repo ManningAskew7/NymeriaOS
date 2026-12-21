@@ -15,7 +15,7 @@ fn checks(effects: &[Effect]) -> Vec<&Check> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Check(check) => Some(check),
+            Effect::Check { check, .. } => Some(check),
             _ => None,
         })
         .collect()
@@ -25,6 +25,7 @@ fn checked(message: &str, files: &[&str]) -> Result<Checked, String> {
     Ok(Checked {
         message: message.to_owned(),
         files: files.iter().map(PathBuf::from).collect(),
+        notice: None,
     })
 }
 
@@ -44,7 +45,7 @@ fn pills(chat: &Chat) -> Vec<Vec<Attachment>> {
 fn typed_with_files(chat: &mut Chat, line: &str, message: &str, files: &[&str]) -> Vec<Effect> {
     let effects = submit(chat, line, at(10));
     assert_eq!(checks(&effects), [&Check::Line(line.to_owned())]);
-    chat.checked(checked(message, files), at(11))
+    chat.checked(chat.check_ticket, checked(message, files), at(11))
 }
 
 // ----- A1, A2: Enter asks the disk first ---------------------------------
@@ -55,13 +56,16 @@ fn a_message_naming_a_file_is_sent_with_it_once_the_disk_has_answered() {
     let effects = submit(&mut chat, "see @notes.md now", at(10));
     assert_eq!(
         effects,
-        [Effect::Check(Check::Line("see @notes.md now".to_owned()))],
+        [Effect::Check {
+            ticket: chat.check_ticket,
+            check: Check::Line("see @notes.md now".to_owned())
+        }],
         "nothing is taken before the answer"
     );
     assert_eq!(chat.composer.text(), "see @notes.md now");
     assert!(chat.busy.is_none());
 
-    let effects = chat.checked(checked("see now", &[NOTES]), at(11));
+    let effects = chat.checked(chat.check_ticket, checked("see now", &[NOTES]), at(11));
     let sent = sends(&effects);
     assert_eq!(sent.len(), 1, "{effects:?}");
     assert_eq!(
@@ -90,7 +94,7 @@ fn a_problem_with_a_file_keeps_the_draft_and_says_the_first_one() {
     let mut chat = ready();
     submit(&mut chat, "read @gone.txt and @big.png", at(10));
     let problem = "Attachment not found: /work/gone.txt";
-    let effects = chat.checked(Err(problem.to_owned()), at(11));
+    let effects = chat.checked(chat.check_ticket, Err(problem.to_owned()), at(11));
     assert_eq!(effects, []);
     assert_eq!(chat.composer.text(), "read @gone.txt and @big.png");
     let notice = chat.notice(at(12)).expect("a notice");
@@ -105,14 +109,19 @@ fn a_problem_with_a_file_keeps_the_draft_and_says_the_first_one() {
 }
 
 #[test]
-fn a_line_that_cannot_name_a_file_goes_at_once_and_a_word_naming_nothing_stays_text() {
-    // A5: a leading mention is sent as typed, the disk unasked.
+fn a_line_without_a_token_goes_at_once_and_a_mention_or_a_word_naming_nothing_as_typed() {
     let mut chat = ready();
-    let effects = submit(&mut chat, "@thread-2 summarize this", at(10));
-    assert!(checks(&effects).is_empty());
+    let effects = submit(&mut chat, "summarize mail a@b.c", at(10));
+    assert!(checks(&effects).is_empty(), "the disk unasked");
+    assert_eq!(sends(&effects)[0].message, "summarize mail a@b.c");
+    complete_turn(&mut chat, at(11));
+    // A5: a leading mention is sent as typed, once the disk said it names
+    // no file.
+    let effects = typed_with_files(&mut chat, "@thread-2 summarize this", "", &[]);
     assert_eq!(sends(&effects)[0].message, "@thread-2 summarize this");
     assert!(sends(&effects)[0].files.is_empty());
-    complete_turn(&mut chat, at(11));
+    assert_eq!(chat.notice(at(12)), None, "nothing to say");
+    complete_turn(&mut chat, at(13));
     // A3: a word the disk says names nothing goes as typed.
     let effects = typed_with_files(&mut chat, "ping @bob", "ping @bob", &[]);
     assert_eq!(sends(&effects)[0].message, "ping @bob");
@@ -141,9 +150,140 @@ fn a_message_typed_while_files_are_checked_waits_in_the_composer() {
         notice_text(&chat, at(12)),
         "Not sent yet: the files of the message before are being checked."
     );
-    let effects = chat.checked(checked("see", &[NOTES]), at(13));
+    let effects = chat.checked(chat.check_ticket, checked("see", &[NOTES]), at(13));
     assert_eq!(sends(&effects)[0].message, "see");
     assert_eq!(chat.composer.text(), "and this", "typed since: left alone");
+}
+
+#[test]
+fn a_leading_file_mention_or_a_word_naming_no_file_is_sent_as_typed_and_said() {
+    // D123, D129: what the check found to say is said once it is sent.
+    let mut chat = ready();
+    for (line, said) in [
+        (
+            "@notes.md summarize it",
+            "@notes.md is read as a thread mention; files go after the text.",
+        ),
+        (
+            "use @pytest.fixture here",
+            "@pytest.fixture names no file, so it was sent as text.",
+        ),
+    ] {
+        let effects = submit(&mut chat, line, at(10));
+        assert_eq!(checks(&effects), [&Check::Line(line.to_owned())]);
+        let effects = chat.checked(
+            chat.check_ticket,
+            Ok(Checked {
+                notice: Some(said.to_owned()),
+                ..Checked::default()
+            }),
+            at(11),
+        );
+        assert_eq!(sends(&effects)[0].message, line, "as typed");
+        assert_eq!(notice_text(&chat, at(12)), said);
+        complete_turn(&mut chat, at(13));
+    }
+}
+
+#[test]
+fn escape_lets_a_check_that_never_answers_go_and_its_late_answer_changes_nothing() {
+    // A disk that hangs: Escape gives the session back, the draft kept.
+    let mut chat = ready();
+    submit(&mut chat, "see @/mnt/nas/notes.md", at(10));
+    let hung = chat.check_ticket;
+    super::commands::escape(&mut chat, at(11));
+    assert_eq!(chat.composer.text(), "see @/mnt/nas/notes.md");
+    assert_eq!(
+        notice_text(&chat, at(12)),
+        "Stopped checking the files: the message was not sent."
+    );
+    chat.composer.load("");
+    let effects = submit(&mut chat, "hello", at(13));
+    assert_eq!(sends(&effects).len(), 1, "{:?}", notice_text(&chat, at(13)));
+    complete_turn(&mut chat, at(14));
+    // A new check goes out; the hung one answers late, then the new one.
+    let effects = submit(&mut chat, "see @a.md", at(15));
+    assert_eq!(checks(&effects).len(), 1);
+    let late = chat.checked(hung, checked("see", &[NOTES]), at(16));
+    assert_eq!(late, [], "the answer to a check let go");
+    assert_eq!(chat.composer.text(), "see @a.md");
+    let effects = chat.checked(chat.check_ticket, checked("see", &["/work/a.md"]), at(17));
+    assert_eq!(sends(&effects)[0].files, [PathBuf::from("/work/a.md")]);
+}
+
+#[test]
+fn a_disk_given_up_on_keeps_the_draft_and_names_the_path() {
+    let mut chat = ready();
+    submit(&mut chat, "see @/mnt/nas/notes.md", at(10));
+    let said = "Attachment did not answer: /mnt/nas/notes.md";
+    let effects = chat.checked(chat.check_ticket, Err(said.to_owned()), at(25));
+    assert_eq!(effects, []);
+    assert_eq!(chat.composer.text(), "see @/mnt/nas/notes.md");
+    assert_eq!(notice_text(&chat, at(26)), said);
+    assert!(chat.busy.is_none() && chat.steering.count() == 0);
+}
+
+#[test]
+fn commands_wait_while_a_messages_files_are_checked() {
+    // A thread switch would take the message to another thread.
+    let mut chat = ready();
+    submit(&mut chat, "see @notes.md", at(10));
+    chat.composer.load("");
+    let effects = super::commands::run(&mut chat, "/resume thread-2", at(11));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Execute { .. })),
+        "{effects:?}"
+    );
+    for (line, name) in [("/import notes.md", "import"), ("/undo", "undo")] {
+        chat.composer.load("");
+        super::commands::run(&mut chat, line, at(12));
+        assert_eq!(
+            notice_text(&chat, at(12)),
+            format!("/{name} has to wait: a message's files are being checked.")
+        );
+    }
+    // The message goes first, to the thread it was typed for, then the
+    // command.
+    let effects = chat.checked(chat.check_ticket, checked("see", &[NOTES]), at(13));
+    let sent = sends(&effects);
+    assert_eq!((sent.len(), sent[0].thread_id.as_str()), (1, THREAD));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Execute { .. })),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_thread_opened_while_its_files_were_checked_keeps_the_message() {
+    // A command out before Enter answers with a switch meanwhile: the
+    // message was typed for the thread left, so it stays in the composer.
+    let switch = super::commands::form_fixture("hint-switch-thread");
+    let mut chat = super::commands::admin();
+    super::commands::run(&mut chat, "/thread switch thread-2", at(9));
+    submit(&mut chat, "see @notes.md", at(10));
+    super::commands::answer(&mut chat, &switch["response"], at(11));
+    let effects = chat.checked(chat.check_ticket, checked("see", &[NOTES]), at(12));
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    assert_eq!(chat.composer.text(), "see @notes.md");
+    assert_eq!(
+        notice_text(&chat, at(13)),
+        "Thread thread-2 is opening: send this once it is open."
+    );
+}
+
+#[test]
+fn a_message_whose_session_changed_while_its_files_were_checked_is_not_sent() {
+    // The connection went while the disk was asked: the draft stays.
+    let mut chat = ready();
+    submit(&mut chat, "see @notes.md", at(10));
+    chat.phase = Phase::SignedOut;
+    let effects = chat.checked(chat.check_ticket, checked("see", &[NOTES]), at(11));
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    assert_eq!(chat.composer.text(), "see @notes.md");
 }
 
 // ----- Q4: a message with files waits, and its files are read when sent --
@@ -218,17 +358,21 @@ fn a_message_a_busy_thread_will_not_queue_for_its_images_comes_back() {
 }
 
 #[test]
-fn a_waiting_message_with_files_that_comes_back_leaves_no_files_behind() {
+fn a_waiting_message_with_files_that_comes_back_is_checked_and_read_again() {
     let mut chat = ready();
     submit(&mut chat, "first", at(10));
     typed_with_files(&mut chat, "and @notes.md", "and", &[NOTES]);
-    assert_eq!(chat.attached.len(), 1);
-    // Down on an empty draft takes back what waits.
+    // Down on an empty draft takes back what waits, as typed.
     chat.key(Key::plain(KeyCode::Down), at(12));
-    assert_eq!(chat.composer.text(), "and @notes.md", "as typed");
-    assert!(chat.attached.is_empty(), "typed again, its files go again");
+    assert_eq!(chat.composer.text(), "and @notes.md");
     // The turn ends with nothing left to start.
     assert!(sends(&complete_turn(&mut chat, at(20))).is_empty());
+    // Sent again, its files are what the disk says now, not what it said
+    // the first time.
+    let effects = chat.key(Key::plain(KeyCode::Enter), at(21));
+    assert_eq!(checks(&effects), [&Check::Line("and @notes.md".to_owned())]);
+    let effects = chat.checked(chat.check_ticket, checked("and", &["/work/b.md"]), at(22));
+    assert_eq!(sends(&effects)[0].files, [PathBuf::from("/work/b.md")]);
 }
 
 // ----- A6: the `@path` menu ----------------------------------------------
@@ -272,10 +416,27 @@ fn tab_on_a_path_asks_for_what_it_may_name_and_the_answer_completes_it() {
 }
 
 #[test]
-fn tab_on_a_leading_mention_asks_nothing() {
+fn tab_on_a_line_that_is_one_token_completes_it_and_on_a_mention_asks_nothing() {
+    // D123: a lone `@path` is a file, so it completes as one.
+    for (typed, prefix) in [("@su", "su"), (r#"@"my no"#, "my no")] {
+        let mut chat = ready();
+        for character in typed.chars() {
+            chat.key(Key::char(character), at(1));
+        }
+        assert_eq!(
+            chat.key(Key::plain(KeyCode::Tab), at(2)),
+            [Effect::ListPaths(prefix.to_owned())],
+            "{typed:?}"
+        );
+        assert!(chat.paths_listed(prefix, vec![format!("{prefix}b.md")]));
+    }
+    // A leading token with text after it names a thread.
     let mut chat = ready();
-    for character in "@thr".chars() {
+    for character in "@thr hi".chars() {
         chat.key(Key::char(character), at(1));
+    }
+    for _ in 0..3 {
+        chat.key(Key::plain(KeyCode::Left), at(1));
     }
     assert_eq!(chat.key(Key::plain(KeyCode::Tab), at(2)), []);
 }

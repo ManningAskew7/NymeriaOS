@@ -590,9 +590,9 @@ and `unreadable_vectors`, `{file_name, reason, expected}` with the file under
 
 Where the Rust client differs on purpose, `expected` carries `"rust": {...}`
 and `"deviation": "Dnn"` (as in `forms/`): each key under `rust` replaces
-that key for the Rust client, and `kept` (the `@` words the Rust client
-leaves in the text, as typed) is the Rust client's alone, empty unless
-given. The Python test fails an override equal to Python's value or one
+that key for the Rust client. Two keys are the Rust client's alone: `kept`
+(the `@` words it leaves in the text, as typed; empty unless given) and
+`notice` (what it says once the message is sent; none unless given). The Python test fails an override equal to Python's value or one
 naming no file in `nymeria-cli/parity/deviations/`.
 
 Pick extensions no MIME database names for unsupported-type vectors (the

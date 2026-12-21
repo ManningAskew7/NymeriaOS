@@ -8,20 +8,14 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::export::{ExportArgs, Format};
+use crate::test_dir::TestDir;
 
-struct Scratch(PathBuf);
+/// A scratch directory, removed when the test lets go of it.
+struct Scratch(TestDir);
 
 impl Scratch {
     fn new(label: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nym-file-io-{label}-{}-{unique}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("scratch directory");
-        Self(path)
+        Self(TestDir::new(&format!("file-io-{label}")))
     }
 
     fn names(&self) -> Vec<String> {
@@ -37,12 +31,6 @@ impl Scratch {
             .collect();
         names.sort();
         names
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -223,7 +211,7 @@ async fn an_import_reads_the_named_file_and_claims_a_thread_under_its_title() {
         client(&backend),
         "~/trip.json".to_owned(),
         "0000abce".to_owned(),
-        Some(scratch.0.clone()),
+        Some(scratch.0.to_path_buf()),
     )
     .await;
     assert!(found.is_ok(), "{found:?}");

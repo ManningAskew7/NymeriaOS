@@ -41,17 +41,22 @@ pub(crate) struct Target {
 ///
 /// A token is a run of non-white space starting with `@`, or `@"` up to
 /// its closing quote on the same line (or the caret, while it is open), as
-/// the submit-time attachment parser reads it. Two cases are excluded, both
-/// as in the Python client: a message that is a slash command, and the
-/// message's first token, because a leading `@` names a thread to send the
-/// message to rather than a file.
+/// the submit-time attachment parser reads it. Two cases are excluded, as
+/// in the Python client: a message that is a slash command, and the
+/// message's first unquoted token with text after it, because a leading
+/// `@` then names a thread to send the message to. A line that is so far
+/// one token completes, since a lone `@path` is a file (D123), and so does
+/// a quoted one, which names no thread (D120).
 pub(crate) fn target(text: &str, caret: usize) -> Option<Target> {
     let lead = text.len() - text.trim_start().len();
     if text[lead..].starts_with('/') {
         return None;
     }
     let found = quoted(text, caret).or_else(|| plain(text, caret))?;
-    (found.range.start - 1 != lead).then_some(found)
+    let mention = found.range.start - 1 == lead
+        && !found.quoted
+        && !text[found.range.end..].trim().is_empty();
+    (!mention).then_some(found)
 }
 
 /// A quoted token the caret is inside of, or just after.
@@ -202,6 +207,7 @@ mod tests {
     fn a_leading_mention_a_command_and_plain_words_are_not_paths() {
         assert_eq!(target("@thread hi", 7), None, "leading @ is a mention");
         assert_eq!(target("  @thread hi", 9), None, "even after spaces");
+        assert_eq!(target("@thr hi", 2), None, "the caret inside it");
         assert_eq!(
             target("/attach @file", 13),
             None,
@@ -239,10 +245,29 @@ mod tests {
             assert_eq!((found.range, found.quoted), (5..close, true), "{caret}");
             assert_eq!(found.prefix, &text[6..caret.min(close - 1)], "{caret}");
         }
-        // Past it, the plain rule finds nothing; a quoted mention is a
-        // mention.
+        // Past it, the plain rule finds nothing.
         assert_eq!(target(text, text.len()), None);
-        assert_eq!(target(r#"@"Quoted Name" hi"#, 4), None);
+    }
+
+    #[test]
+    fn a_line_that_is_so_far_one_token_completes_it() {
+        // D123: a lone `@path` is a file, so it is completed.
+        for (text, prefix, quoted) in [
+            ("@no", "no", false),
+            ("  @su", "su", false),
+            ("@su  ", "su", false),
+            (r#"@"my no"#, "my no", true),
+            // A quoted token names no thread (D120), text after it or not.
+            (r#"@"my no" hi"#, "my no", true),
+        ] {
+            let caret = text.find(prefix).expect("the prefix") + prefix.len();
+            let found = target(text, caret).expect("a target");
+            assert_eq!(
+                (found.prefix.as_str(), found.quoted),
+                (prefix, quoted),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

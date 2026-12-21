@@ -5,7 +5,8 @@
 //! disk ([`Effect::Check`]) which tokens name files and whether each may be
 //! sent. A problem keeps the draft and says the first one in the Python
 //! client's words; otherwise the submit is taken and the machine gets the
-//! message with its paths. The files are read when its turn starts
+//! message with its paths. Commands wait meanwhile, and Escape (with no
+//! turn to stop) lets the check go: its answer, if one comes, is dropped. The files are read when its turn starts
 //! (`turn_io`), never here, so the session holds paths and never bytes. A
 //! message with files never goes into a running turn (the backend's queue
 //! cannot carry them): it waits and starts a turn of its own.
@@ -46,25 +47,54 @@ impl Chat {
     /// A submit waits for the disk: nothing is taken yet.
     pub(super) fn check(&mut self, checking: Checking, check: Check) -> Vec<Effect> {
         self.checking = Some(checking);
-        vec![Effect::Check(check)]
+        self.check_ticket += 1;
+        vec![Effect::Check {
+            ticket: self.check_ticket,
+            check,
+        }]
+    }
+
+    /// Escape or Ctrl+C while the disk is asked: the check is let go, and
+    /// what waited for it stays where it was (the draft in the composer,
+    /// nothing rewound).
+    pub(super) fn let_check_go(&mut self, now: Duration) -> Vec<Effect> {
+        let said = match self.checking.take() {
+            Some(Checking::Message(_)) => "Stopped checking the files: the message was not sent.",
+            Some(Checking::Retry { .. }) => {
+                self.local = None;
+                "Stopped checking /retry's files: nothing was removed."
+            }
+            None => return Vec::new(),
+        };
+        self.say(said, now);
+        self.next_command()
     }
 
     /// A check or a rewind is out: a message typed now would overtake it,
     /// so it stays in the composer, and the bar says why.
     pub(super) fn checking_or_rewinding(&mut self, now: Duration) -> bool {
-        let what = match &self.checking {
-            Some(Checking::Message(_)) => "the files of the message before are being checked",
-            Some(Checking::Retry { .. }) => "/retry is checking its files",
-            None if self.rewinding.is_some() => "the thread is being rewound",
-            None => return false,
+        let what = match (&self.checking, &self.rewinding) {
+            (Some(Checking::Message(_)), _) => "the files of the message before are being checked",
+            (Some(Checking::Retry { .. }), _) => "/retry is checking its files",
+            (None, Some(rewinding)) => rewinding.under_way(),
+            (None, None) => return false,
         };
         self.warn(&format!("Not sent yet: {what}."), now);
         true
     }
 
-    /// The disk answered (`Err`: the first problem, in the Python client's
-    /// words). What waited for it goes on.
-    pub fn checked(&mut self, answer: Result<Checked, String>, now: Duration) -> Vec<Effect> {
+    /// The disk answered the check `ticket` (`Err`: the first problem, in
+    /// the Python client's words). What waited for it goes on; the answer to
+    /// a check let go changes nothing.
+    pub fn checked(
+        &mut self,
+        ticket: u64,
+        answer: Result<Checked, String>,
+        now: Duration,
+    ) -> Vec<Effect> {
+        if ticket != self.check_ticket {
+            return Vec::new();
+        }
         let Some(checking) = self.checking.take() else {
             return Vec::new();
         };
@@ -98,7 +128,11 @@ impl Chat {
                 attachments: true,
             }
         };
-        self.send_typed(text, message, checked.files, now)
+        let effects = self.send_typed(text, message, checked.files, now);
+        if let Some(notice) = &checked.notice {
+            self.say(notice, now);
+        }
+        effects
     }
 
     /// What the `@path` asked about as `prefix` may name. Dropped when the

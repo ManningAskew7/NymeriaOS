@@ -409,15 +409,16 @@ impl Chat {
     }
 
     /// Sends the oldest waiting command when nothing stands in the way:
-    /// connected, no command out, no thread switch loading, no `/retry` or
-    /// `/undo` under way (a command could change the thread beneath it).
+    /// connected, no command out, no thread switch loading, no message's
+    /// files being checked, no `/retry` or `/undo` under way (a command
+    /// could change the thread beneath it).
     pub(super) fn next_command(&mut self) -> Vec<Effect> {
         if self.phase != Phase::Ready
             || self.command_out.is_some()
             || self.switching.is_some()
             || self.linking.is_some()
             || self.asking()
-            || matches!(self.checking, Some(super::Checking::Retry { .. }))
+            || self.checking.is_some()
             || self.rewinding.is_some()
         {
             return Vec::new();

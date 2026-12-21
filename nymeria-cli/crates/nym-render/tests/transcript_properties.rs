@@ -267,6 +267,7 @@ fn entry() -> impl Strategy<Value = Entry> {
                     })
                     .collect(),
                 context_summary: String::new(),
+                ..UserMessage::default()
             })
         }),
         (

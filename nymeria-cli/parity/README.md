@@ -117,7 +117,7 @@ is judged.
 | [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json` |
 | [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
 | [D100](deviations/D100-transcript-in-a-pager.md) | Commands | `/transcript` (new) hands the whole transcript to `$PAGER` or `less` |
-| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread; `/reconnect` proves the session's own token first |
+| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread; `/reconnect` proves the session's own token first, the saved login or local sign-in only after a 401 |
 | [D102](deviations/D102-logout-says-what-it-removed.md) | Commands | `/logout` says what it removed, refuses an unreadable `cli.json`, leaves the session signed out |
 | [D103](deviations/D103-artifact-download-saves-the-file.md) | Commands | `/artifacts download` saves the file (`--output`, `--force`) under a safe name, capped and never over a file |
 | [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
@@ -125,15 +125,17 @@ is judged.
 | [D106](deviations/D106-a-switch-lets-sent-messages-go.md) | Queue | A switch hands back what waited here, lets messages sent into the turn left stay with it, and still returns what a stop or withdrawal took out of a queue |
 | [D107](deviations/D107-ctrl-c-withdraws-a-request-only-queued.md) | Queue | A stop while this client's request is only queued behind another turn withdraws that request; the other turn keeps running |
 | [D108](deviations/D108-steering-holds-where-python-breaks-its-rules.md) | Queue | Three steering races keep their rules: a recall keeps each warning, a lost receipt never returns a text twice, nothing goes into a turn being stopped |
-| [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token; an `@word` that names nothing and does not look like a path stays text |
+| [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token, never a mention, never dropped (an unclosed quote is refused); an `@word` that names nothing and is no plain path stays text |
 | [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
 | [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; above a slash or form panel |
-| [D123](deviations/D123-a-lone-path-is-the-file-alone.md) | Input | A message that is one `@path` naming a file is that file alone (`[attachment]`) |
-| [D124](deviations/D124-retry-sends-its-files-again.md) | Commands | `/retry` sends the files again from their paths (checked before the rewind), keeps a new prompt as typed, waits for a running turn |
-| [D125](deviations/D125-undo-asks-in-a-step-and-keeps-scrollback.md) | Commands | `/undo` asks in a local step, waits for a running turn, leaves scrollback alone and says so |
+| [D123](deviations/D123-a-lone-path-is-the-file-alone.md) | Input | A message that is one `@path` naming a file is that file alone (`[attachment]`) and Tab completes it; a leading `@file` before text is said to be a mention |
+| [D124](deviations/D124-retry-sends-its-files-again.md) | Commands | `/retry` rewinds only the message it names (history read first, by message id, refused when in doubt), sends the files again from their paths, keeps a new prompt as typed, waits for a running turn |
+| [D125](deviations/D125-undo-asks-in-a-step-and-keeps-scrollback.md) | Commands | `/undo` rewinds only the message it names, asks in a local step quoting its head, waits for a running turn, leaves scrollback alone and says so |
 | [D126](deviations/D126-export-format-from-the-file-name.md) | Commands | `/export --output name.md` takes its format from the name; a format word wins |
-| [D127](deviations/D127-files-are-checked-on-enter-and-read-when-sent.md) | Input | Files checked off the loop on Enter, read when sent; a refused message (413, images into a busy thread) comes back with words |
+| [D127](deviations/D127-files-are-checked-on-enter-and-read-when-sent.md) | Input | Files checked off the loop on Enter, opened once, read when sent; a hung disk given up on; a refused message (413, images into a busy thread) comes back with words |
 | [D128](deviations/D128-a-script-segment-is-cleaned-and-dies-with-its-group.md) | Status bar | A `script:` segment's line is cleaned; its command's process group is killed on a timeout and on every way out, a panic included; Windows runs one-line commands only |
+| [D129](deviations/D129-a-word-that-only-looks-like-a-file-is-sent-as-text.md) | Input | An `@word` that only looks like a file name (`@pytest.fixture`, `@v1.2`) and names none is sent as text, with one notice |
+| [D130](deviations/D130-attachment-problems-name-the-path-as-typed.md) | Input | Attachment problems name the path as typed, a long one cut in the middle keeping the file name |
 
 ## Open gaps (until `MATRIX.md` exists)
 

@@ -461,26 +461,30 @@ async fn a_stop_names_each_restored_message_its_prompt_and_its_user() {
 // R1 to R3: rewinding.
 
 #[tokio::test]
-async fn rewind_sends_its_steps_and_reads_what_was_removed() {
+async fn rewind_names_its_message_and_reads_what_was_removed() {
     let backend = MockBackend::start();
     let client = client(&backend);
     backend.respond("POST", "/threads/a%2Fb/rewind", Reply::rewound("a/b", 1, 3));
-    assert_eq!(client.rewind("a/b", 1).await.unwrap(), 3);
+    assert_eq!(client.rewind_to("a/b", "m-1").await.unwrap(), 3);
     backend.respond(
         "POST",
         "/threads/a%2Fb/rewind",
         Reply::json(200, r#"{"status": "ok", "removed": "many"}"#),
     );
     assert_eq!(
-        client.rewind("a/b", 2).await.unwrap(),
+        client.rewind_to("a/b", "m-2").await.unwrap(),
         0,
         "a wrong type reads as none"
     );
 
     let requests = backend.requests();
     assert_eq!(requests[0].header("content-type"), Some("application/json"));
-    assert_eq!(body(&backend, 0), json!({"steps": 1}));
-    assert_eq!(body(&backend, 1), json!({"steps": 2}));
+    assert_eq!(
+        body(&backend, 0),
+        json!({"to_message_id": "m-1"}),
+        "the message alone names the cut: no count of steps"
+    );
+    assert_eq!(body(&backend, 1), json!({"to_message_id": "m-2"}));
 }
 
 #[tokio::test]
@@ -502,7 +506,7 @@ async fn a_refused_rewind_is_the_servers_sentence() {
     ];
     for (reply, status, sentence) in cases {
         backend.respond("POST", "/threads/t/rewind", reply);
-        let Err(Error::Rejected(rejection)) = client.rewind("t", 1).await else {
+        let Err(Error::Rejected(rejection)) = client.rewind_to("t", "m-1").await else {
             panic!("{status} is a rejection");
         };
         assert_eq!(

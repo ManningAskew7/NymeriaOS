@@ -136,7 +136,7 @@ async fn call_everything(client: &Client, thread_id: &str) {
     );
     let (_, end) = drain(&mut client.chat(thread_id, "hi").await.unwrap()).await;
     end.unwrap();
-    assert_eq!(client.rewind(thread_id, 1).await.unwrap(), 2);
+    assert_eq!(client.rewind_to(thread_id, "m-1").await.unwrap(), 2);
     assert_eq!(
         client.withdraw(thread_id, "p/1 x").await.unwrap(),
         Withdrawal::Withdrawn
@@ -337,7 +337,7 @@ async fn dot_segment_and_empty_thread_ids_are_refused_before_anything_is_sent() 
         let command = client.execute_command("/x", Some(id), false).await;
         assert!(matches!(command, Err(Error::Invalid(_))), "{id:?}");
         assert!(
-            matches!(client.rewind(id, 1).await, Err(Error::Invalid(_))),
+            matches!(client.rewind_to(id, "m-1").await, Err(Error::Invalid(_))),
             "{id:?}"
         );
         for (thread, prompt) in [(id, "p"), ("t", id)] {

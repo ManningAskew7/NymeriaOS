@@ -49,8 +49,8 @@ pub(super) enum Local {
     /// came back while it is open, kept if the session leaves.
     Leave { returned: Vec<String> },
     /// `/undo` without `--yes` (`model/rewind.rs`): `echo` is the line the
-    /// answer is shown under.
-    Undo { echo: String },
+    /// answer is shown under, `message_id` the message the question quotes.
+    Undo { echo: String, message_id: String },
 }
 
 impl OpenForm {

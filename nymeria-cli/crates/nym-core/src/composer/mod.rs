@@ -398,6 +398,14 @@ impl Composer {
                 self.buffer.replace_range(target.range, &only);
                 true
             }
+            // The same listing again (Tab pressed again before the first
+            // answer came) keeps the menu where the user moved it.
+            _ if self.menu.as_ref().is_some_and(|menu| {
+                menu.candidates() == candidates.as_slice() && menu.range == target.range
+            }) =>
+            {
+                false
+            }
             _ => {
                 self.menu = Some(CompletionMenu::new(candidates, target.range));
                 true

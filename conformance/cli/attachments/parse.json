@@ -305,39 +305,63 @@
       "text": "read @~/notes.txt"
     },
     {
-      "description": "A path that names nothing: refused, the draft stays.",
+      "description": "A dotted word that names nothing: Python refuses it; the Rust client sends it as text and says so.",
       "expected": {
         "attachments": [],
+        "deviation": "D129",
         "errors": [
           "Attachment not found: {cwd}/missing.txt"
         ],
-        "message": "see"
+        "message": "see",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@missing.txt"
+          ],
+          "message": "see @missing.txt",
+          "notice": "@missing.txt names no file, so it was sent as text."
+        }
       },
       "files": {},
       "id": "missing-file",
       "text": "see @missing.txt"
     },
     {
-      "description": "A leading dot reads as a path, so a missing one is refused.",
+      "description": "A leading dot reads as a path to Python, so a missing one is refused; the Rust client sends it as text and says so.",
       "expected": {
         "attachments": [],
+        "deviation": "D129",
         "errors": [
           "Attachment not found: {cwd}/.env"
         ],
-        "message": "load"
+        "message": "load",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@.env"
+          ],
+          "message": "load @.env",
+          "notice": "@.env names no file, so it was sent as text."
+        }
       },
       "files": {},
       "id": "missing-dotfile",
       "text": "load @.env"
     },
     {
-      "description": "A directory is not a file.",
+      "description": "A directory is not a file (the Rust client names the path as typed).",
       "expected": {
         "attachments": [],
+        "deviation": "D130",
         "errors": [
           "Attachment is not a file: {cwd}/sub"
         ],
-        "message": "list"
+        "message": "list",
+        "rust": {
+          "errors": [
+            "Attachment is not a file: sub"
+          ]
+        }
       },
       "files": {
         "sub": "dir"
@@ -391,7 +415,7 @@
       "text": "check @big.png"
     },
     {
-      "description": "Every problem is reported in token order; the first is the one shown.",
+      "description": "Every problem is reported in token order; the first is the one shown (the Rust client names each path as typed).",
       "expected": {
         "attachments": [
           {
@@ -401,12 +425,20 @@
             "size": 1
           }
         ],
+        "deviation": "D130",
         "errors": [
-          "Attachment not found: {cwd}/missing.md",
+          "Attachment not found: {cwd}/gone/missing.md",
           "Attachment is not a file: {cwd}/sub",
           "Image big.png is too large (10 MB; max 10 MB)."
         ],
-        "message": "a"
+        "message": "a",
+        "rust": {
+          "errors": [
+            "Attachment not found: gone/missing.md",
+            "Attachment is not a file: sub",
+            "Image big.png is too large (10 MB; max 10 MB)."
+          ]
+        }
       },
       "files": {
         "big.png": 10485761,
@@ -414,7 +446,7 @@
         "sub": "dir"
       },
       "id": "errors-in-order",
-      "text": "a @missing.md @sub @big.png @ok.txt"
+      "text": "a @gone/missing.md @sub @big.png @ok.txt"
     },
     {
       "description": "A path with a space, quoted.",
@@ -445,7 +477,7 @@
       "text": "send @\"my report.pdf\" now"
     },
     {
-      "description": "An unclosed quote is no quoted token, and the word left stays text.",
+      "description": "An unclosed quote: Python reads the word up to the space; the Rust client refuses the line.",
       "expected": {
         "attachments": [],
         "deviation": "D120",
@@ -454,9 +486,8 @@
         ],
         "message": "x file",
         "rust": {
-          "errors": [],
-          "kept": [
-            "@\"my"
+          "errors": [
+            "Attachment quote not closed: @\"my file"
           ],
           "message": "x @\"my file"
         }
@@ -536,6 +567,138 @@
       },
       "id": "word-beside-a-file",
       "text": "ask @carol  about @a.txt"
+    },
+    {
+      "description": "A quoted path followed by punctuation: the Rust client sends the file and keeps the punctuation as text.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D120",
+        "errors": [
+          "Attachment not found: {cwd}/\"my"
+        ],
+        "message": "see notes.md\", thanks",
+        "rust": {
+          "attachments": [
+            {
+              "file_name": "my notes.md",
+              "file_type": "document",
+              "mime_type": "text/markdown",
+              "size": 4
+            }
+          ],
+          "errors": [],
+          "message": "see , thanks"
+        }
+      },
+      "files": {
+        "my notes.md": 4
+      },
+      "id": "quoted-path-then-punctuation",
+      "text": "see @\"my notes.md\", thanks"
+    },
+    {
+      "description": "A quoted path names no thread: the Rust client reads it as a file at the start too.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D120",
+        "errors": [],
+        "message": "@\"my notes.md\" summarise",
+        "rust": {
+          "attachments": [
+            {
+              "file_name": "my notes.md",
+              "file_type": "document",
+              "mime_type": "text/markdown",
+              "size": 4
+            }
+          ],
+          "message": "summarise"
+        }
+      },
+      "files": {
+        "my notes.md": 4
+      },
+      "id": "quoted-leading-token",
+      "text": "@\"my notes.md\" summarise"
+    },
+    {
+      "description": "Dotted words naming no file (pasted code, a version): the Rust client sends them as text and says so once.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D129",
+        "errors": [
+          "Attachment not found: {cwd}/pytest.fixture",
+          "Attachment not found: {cwd}/v1.2"
+        ],
+        "message": "use from",
+        "rust": {
+          "errors": [],
+          "kept": [
+            "@pytest.fixture",
+            "@v1.2"
+          ],
+          "message": "use @pytest.fixture from @v1.2",
+          "notice": "@pytest.fixture and 1 more name no file, so they were sent as text."
+        }
+      },
+      "files": {},
+      "id": "dotted-words-in-code",
+      "text": "use @pytest.fixture from @v1.2"
+    },
+    {
+      "description": "A word with a separator is plainly a path: refused when missing (the Rust client names it as typed).",
+      "expected": {
+        "attachments": [],
+        "deviation": "D130",
+        "errors": [
+          "Attachment not found: {cwd}/docs/missing.md"
+        ],
+        "message": "see",
+        "rust": {
+          "errors": [
+            "Attachment not found: docs/missing.md"
+          ]
+        }
+      },
+      "files": {},
+      "id": "missing-path-with-a-separator",
+      "text": "see @docs/missing.md"
+    },
+    {
+      "description": "A long path in a refusal: the Rust client cuts its middle and keeps the file name.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D130",
+        "errors": [
+          "Attachment not found: {home}/projects/clients/acme/quarterly/reports/missing-report.pdf"
+        ],
+        "message": "see",
+        "rust": {
+          "errors": [
+            "Attachment not found: ~/proje.../missing-report.pdf"
+          ]
+        }
+      },
+      "files": {},
+      "id": "long-missing-path",
+      "text": "see @~/projects/clients/acme/quarterly/reports/missing-report.pdf"
+    },
+    {
+      "description": "A leading @file with text after it is a thread mention, sent as typed; the Rust client says a file goes after the text.",
+      "expected": {
+        "attachments": [],
+        "deviation": "D123",
+        "errors": [],
+        "message": "@notes.md summarise it",
+        "rust": {
+          "notice": "@notes.md is read as a thread mention; files go after the text."
+        }
+      },
+      "files": {
+        "notes.md": 4
+      },
+      "id": "leading-mention-naming-a-file",
+      "text": "@notes.md summarise it"
     }
   ]
 }

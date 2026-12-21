@@ -137,8 +137,9 @@ impl Chat {
     }
 
     /// A command of this client's that needs the backend, refused when the
-    /// session is not connected (answered) or another such command or a
-    /// connection change is out (the line kept). `None` lets it run.
+    /// session is not connected (answered) or another such command, a
+    /// connection change or a message's file check is out (the line kept).
+    /// `None` lets it run.
     pub(super) fn local_refused(
         &mut self,
         command: Owned,
@@ -151,6 +152,14 @@ impl Chat {
                 command.spec().name,
                 running.words
             );
+            self.warn(&text, now);
+            return Some(Vec::new());
+        }
+        if self.checking.is_some() {
+            // `/import` opens the thread it makes: the message would go
+            // there.
+            let name = command.spec().name;
+            let text = format!("/{name} has to wait: a message's files are being checked.");
             self.warn(&text, now);
             return Some(Vec::new());
         }

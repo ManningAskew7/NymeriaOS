@@ -247,6 +247,7 @@ impl Session {
             text: clean(message),
             attachments,
             context_summary: String::new(),
+            on_server: OnServer::Sending,
         }));
         self.push_entry(Entry::Assistant(AssistantMessage::new(
             Phase::Processing,
@@ -264,9 +265,13 @@ impl Session {
 
     /// The thread's last exchange: the last reply with the user message
     /// before it (the Python client's `_undo_last_exchange_from_renderer`
-    /// cut), and the summary and notices that follow the reply. Command
-    /// exchanges after it are not part of it. Only the current segment is
-    /// searched. `None` when there is no exchange.
+    /// cut), and the turn's notices and summary line under the reply. A
+    /// turn's summary goes under its notices, so what follows the summary
+    /// came after the turn; with no summary, the session's own notes
+    /// ([`NoticeKind::System`]: a background turn, a connection note) are
+    /// not the turn's either. Command exchanges after it are not part of
+    /// it. Only the current segment is searched. `None` when there is no
+    /// exchange.
     #[must_use]
     pub fn last_exchange(&self) -> Option<Range<usize>> {
         let reply = self.segment_start
@@ -278,13 +283,39 @@ impl Session {
             + self.transcript[self.segment_start..reply]
                 .iter()
                 .rposition(|entry| matches!(entry, Entry::User(_)))?;
-        let end = reply
-            + 1
-            + self.transcript[reply + 1..]
+        let under: Vec<&Entry> = self.transcript[reply + 1..]
+            .iter()
+            .take_while(|entry| matches!(entry, Entry::TurnSummary(_) | Entry::Notice(_)))
+            .collect();
+        let turns = match under
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::TurnSummary(_)))
+        {
+            Some(summary) => summary + 1,
+            None => under
                 .iter()
-                .take_while(|entry| matches!(entry, Entry::TurnSummary(_) | Entry::Notice(_)))
-                .count();
-        Some(start..end)
+                .take_while(|entry| {
+                    !matches!(entry, Entry::Notice(notice) if notice.kind == NoticeKind::System)
+                })
+                .count(),
+        };
+        Some(start..reply + 1 + turns)
+    }
+
+    /// The message of the turn this client started last, its turn over:
+    /// whether the server holds it ([`UserMessage::on_server`]).
+    pub fn sent(&mut self, on_server: OnServer) {
+        let sending = self
+            .transcript
+            .iter_mut()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::User(user) if user.on_server == OnServer::Sending => Some(user),
+                _ => None,
+            });
+        if let Some(user) = sending {
+            user.on_server = on_server;
+        }
     }
 
     /// The thread was rewound one exchange (`/undo`, `/retry`): the

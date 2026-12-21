@@ -330,3 +330,80 @@ fn removing_the_last_exchange_after_a_mid_turn_message_takes_only_the_last_user_
     assert_eq!(session.remove_last_exchange(), Some(2..5));
     assert_eq!(kinds(&session), ["user", "reply"]);
 }
+
+#[test]
+fn removing_the_last_exchange_keeps_the_notes_that_came_after_its_turn() {
+    // The turn's own notices go with it; a note after its summary (a
+    // background turn, a connection note) was no part of it, and neither is
+    // a session note under a turn that has no summary.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Hello."}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "provider_retry", "model": "m", "attempt": 1, "max_retries": 3,
+            "reason": "busy"}),
+    );
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    session.note("A background turn started on this thread.");
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "notice", "summary", "notice"]
+    );
+    assert_eq!(session.remove_last_exchange(), Some(0..4));
+    assert_eq!(kinds(&session), ["notice"]);
+    assert_eq!(session.settled_len(), 1);
+
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("hi", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "error", "content": "Stopped.", "code": "cancelled"}),
+    );
+    feed(&mut session, json!({"type": "done", "status": "cancelled"}));
+    session.note("Connection lost; the feed is back.");
+    assert_eq!(kinds(&session), ["user", "reply", "notice", "notice"]);
+    assert_eq!(
+        session.remove_last_exchange(),
+        Some(0..3),
+        "the stop's marker is the turn's"
+    );
+    assert_eq!(kinds(&session), ["notice"]);
+}
+
+#[test]
+fn a_message_sent_from_here_says_whether_the_server_holds_it() {
+    use nym_core::state::{OnServer, UserMessage};
+    let on_server = |session: &Session| -> Vec<OnServer> {
+        session
+            .transcript
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::User(UserMessage { on_server, .. }) => Some(*on_server),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("one", Vec::new(), Duration::ZERO);
+    assert_eq!(on_server(&session), [OnServer::Sending]);
+    session.sent(OnServer::Yes);
+    feed(&mut session, json!({"type": "done", "status": "complete"}));
+    session.start_turn("two", Vec::new(), Duration::ZERO);
+    session.sent(OnServer::No);
+    session.sent(OnServer::Unsure);
+    assert_eq!(
+        on_server(&session),
+        [OnServer::Yes, OnServer::No],
+        "only a message still on its way is settled, once"
+    );
+    // A message a turn picked up, or read from the history, is held.
+    feed(
+        &mut session,
+        json!({"type": "prompt_injected", "prompts": [{"source": "user", "text": "three"}]}),
+    );
+    assert_eq!(on_server(&session)[2], OnServer::Yes);
+}

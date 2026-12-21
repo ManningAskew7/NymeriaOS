@@ -2,19 +2,15 @@
 //! I2): never over a file or through a link unasked, nothing left behind.
 
 use super::*;
+use crate::test_dir::TestDir;
 
 /// A fresh directory under the system temp dir, removed on drop.
-struct Scratch(PathBuf);
+/// A scratch directory, removed when the test lets go of it.
+struct Scratch(TestDir);
 
 impl Scratch {
     fn new(label: &str) -> Self {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("nym-files-{label}-{}-{unique}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("scratch directory");
-        Self(path)
+        Self(TestDir::new(&format!("files-{label}")))
     }
 
     /// The names in the directory, sorted.
@@ -31,12 +27,6 @@ impl Scratch {
             .collect();
         names.sort();
         names
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

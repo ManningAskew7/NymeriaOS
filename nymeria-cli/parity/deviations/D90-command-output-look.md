@@ -2,7 +2,7 @@
 
 - **Area:** Rendering
 - **Status:** implemented
-- **State:** Milestone 3, lane R; fences since milestone 4 lane C. `nym-render` `command_output.rs`; tests `nym-render/tests/exchange_output.rs` (the Python references in its comments were taken by running the Python client's `RichConsoleCommandOutputSink` at width 40), `transcript_snapshots.rs` (`command_exchanges_*`).
+- **State:** Milestone 3, lane R; fences since milestone 4 lane C, the closing-fence rule since its review fixes (`command_output.rs` `blocks_are_cut_as_the_python_splitter_cuts_complete_text`, `exchange_output.rs` `aligned_rows_tables_fences_and_lists_are_drawn_as_the_python_client_draws_them`). `nym-render` `command_output.rs`; tests `nym-render/tests/exchange_output.rs` (the Python references in its comments were taken by running the Python client's `RichConsoleCommandOutputSink` at width 40), `transcript_snapshots.rs` (`command_exchanges_*`).
 
 ## Python client
 
@@ -10,7 +10,7 @@
 
 ## Rust client
 
-Same gutter, glyphs (`+`, `x`, `!` in ASCII), block rules and colors, with these differences: the glyph line wraps inside the gutter; a glyph with nothing after it shows its word (`✓ Done.`, `✗ Error.`), so an echoed command never stands without its outcome; a link shows its text; no blank row opens the output; an indented first line is aligned text, kept verbatim (commands indent to align, not to quote code); a fenced block is its body, each line as written in the gutter with no styling and no marker rows, and a fence line ends the paragraph before it (`/doctor` and `/details` write a label line straight above a fence, which Python's splitter and this client's before lane C read as one paragraph, drawing the backticks as lines of their own); a table needs its leading pipe (D43). The output's blank row comes from the exchange's spacing (D89).
+Same gutter, glyphs (`+`, `x`, `!` in ASCII), block rules and colors, with these differences: the glyph line wraps inside the gutter; a glyph with nothing after it shows its word (`✓ Done.`, `✗ Error.`), so an echoed command never stands without its outcome; a link shows its text; no blank row opens the output; an indented first line is aligned text, kept verbatim (commands indent to align, not to quote code); a fenced block is its body, each line as written in the gutter with no styling and no marker rows; a fence opens only when a closing fence follows (a closing fence takes no info string), so a lone line of backticks or tildes, an underline, is text and the output after it keeps its look; a fence that opens ends the paragraph before it (`/doctor` and `/details` write a label line straight above a fence, which Python's splitter and this client's before lane C read as one paragraph, drawing the backticks as lines of their own); a table needs its leading pipe (D43). The output's blank row comes from the exchange's spacing (D89).
 
 ## Why
 

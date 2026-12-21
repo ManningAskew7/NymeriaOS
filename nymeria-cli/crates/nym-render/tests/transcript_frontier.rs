@@ -240,6 +240,58 @@ fn a_rewound_exchange_stays_printed_and_the_view_goes_on_after_it() {
 }
 
 #[test]
+fn an_exchange_taken_out_while_its_reply_was_half_printed_leaves_no_place_behind() {
+    // `/undo`: the reply's first paragraph was printed, the rest still
+    // live, when the exchange went. The next reply prints from its start,
+    // not from where the one taken out stood.
+    let mut live = Live::start("First question");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "First paragraph.\n\nSecond para"}));
+    let printed = texts(&live.frame(&mut view, 0).committed);
+    assert!(
+        printed.iter().any(|row| row.contains("First paragraph.")),
+        "{printed:?}"
+    );
+    live.send(done());
+    let range = live.session.remove_last_exchange().expect("an exchange");
+    view.removed(range);
+    live.next_turn("Another question");
+    live.send(json!({"type": "response", "content": "Its first paragraph.\n\nIts second."}));
+    live.send(done());
+    let after = texts(&live.frame(&mut view, usize::MAX).committed);
+    assert!(
+        after.iter().any(|row| row.contains("Its first paragraph.")),
+        "{after:?}"
+    );
+    assert!(
+        after.iter().any(|row| row.contains("Its second.")),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn a_reply_landing_where_a_half_printed_exchange_was_taken_out_prints_whole() {
+    // A reply with no message of its own (a background turn's) lands at
+    // the cut before the next frame: the place the reply taken out had
+    // reached is not its place.
+    let mut live = Live::start("First question");
+    let mut view = TranscriptView::new();
+    live.send(json!({"type": "response", "content": "First paragraph.\n\nSecond para"}));
+    let _ = live.frame(&mut view, 0);
+    live.send(done());
+    let range = live.session.remove_last_exchange().expect("an exchange");
+    view.removed(range);
+    live.stream = TurnStream::new(THREAD);
+    live.send(json!({"type": "response", "content": "Its first paragraph.\n\nIts second."}));
+    live.send(done());
+    let after = texts(&live.frame(&mut view, usize::MAX).committed);
+    assert!(
+        after.iter().any(|row| row.contains("Its first paragraph.")),
+        "{after:?}"
+    );
+}
+
+#[test]
 fn a_summary_recorded_at_an_error_waits_for_its_done() {
     let mut live = Live::start("Go");
     let mut view = TranscriptView::new();

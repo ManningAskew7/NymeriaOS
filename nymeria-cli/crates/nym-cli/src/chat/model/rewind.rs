@@ -1,28 +1,43 @@
 //! `/retry` and `/undo` (behaviors R1 to R3; the Python client's
-//! `commands/conversation.py`): the thread is rewound one step on the
-//! server (`POST /threads/{id}/rewind`), then the state drops the exchange
-//! the server dropped. Scrollback is never touched: the rows stay printed,
-//! and `/redraw` draws the transcript without them (D125).
+//! `commands/conversation.py`): the thread is taken back on the server to
+//! before the last exchange's message (`POST /threads/{id}/rewind`, by
+//! `to_message_id`), then the state drops the exchange. Scrollback is never
+//! touched: the rows stay printed, and `/redraw` draws the transcript
+//! without them (D125).
+//!
+//! Only the exchange named is ever taken back (D124, D125). Its message
+//! must be one the server holds ([`OnServer`]) and must have run on this
+//! thread; otherwise nothing is asked. Then the thread's history is read
+//! (with its hidden anchors, off the loop), and the rewind goes ahead only
+//! when the thread still ends with that message
+//! ([`nym_core::anchor::rewind_target`]). The rewind names the message by
+//! its id, so a message that went meanwhile is the server's 404, never
+//! another exchange.
 //!
 //! Both are refused while a turn runs or messages wait, which the rewind
-//! would race; while it is out nothing typed starts and no command runs. A
-//! refused rewind (409, 404) says the server's sentence and changes
-//! nothing. `/retry` sends the last message again, its files read again
-//! from the paths it was sent with and checked before anything is rewound,
-//! or a new prompt typed after the command word, read as a typed message
-//! (D124). `/undo` asks first, in a step of this client's own, unless given
-//! `--yes`.
+//! would race; while the history is read or the rewind is out nothing typed
+//! starts and no command runs. A refused rewind (409, 404) says the
+//! server's sentence and changes nothing; so does one that removed nothing.
+//! `/retry` sends the last message again, its files read again from the
+//! paths it was sent with and checked before anything is rewound, or a new
+//! prompt typed after the command word, read as a typed message (D124).
+//! `/undo` asks first, quoting the message the history named, in a step of
+//! this client's own, unless given `--yes`; once answered, the history is
+//! read again, so a message that is no longer the thread's last is not
+//! taken back.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use nym_core::anchor;
 use nym_core::attach;
 use nym_core::command::Owned;
 use nym_core::form::Form;
-use nym_core::state::{CommandLevel, Entry};
+use nym_core::state::{CommandLevel, Entry, OnServer, UserMessage};
 use nym_core::steering::Message;
+use nym_core::text;
 use nym_protocol::Error;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::attach::{Check, Checked, Checking};
 use super::link::running;
@@ -32,10 +47,23 @@ use super::{Chat, Effect};
 /// What a rewind on its way is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Rewinding {
+    thread_id: String,
     /// The line the answer is shown under.
     echo: String,
     /// `/retry`'s message, sent once the rewind holds; `None` for `/undo`.
     retry: Option<Retry>,
+    /// While the history is read: what follows. `None` once the rewind is
+    /// out.
+    reading: Option<Reading>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reading {
+    /// `/undo`'s question comes next.
+    ask: bool,
+    /// The message the user agreed to take back: the thread must still end
+    /// with it.
+    agreed: Option<String>,
 }
 
 /// What `/retry` sends once the thread is rewound.
@@ -60,16 +88,13 @@ impl Chat {
             let output = "No active thread is selected.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         }
-        let last = self.session.last_exchange().and_then(|range| {
-            match &self.session.transcript[range.start] {
-                Entry::User(user) => Some(user.clone()),
-                _ => None,
-            }
-        });
-        let Some(user) = last else {
+        let Some(user) = self.last_message().cloned() else {
             let output = "No user message found to retry.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         };
+        if let Some(why) = self.kept_back() {
+            return self.answer(text, why, CommandLevel::Error);
+        }
         let (retry, check) = if args.is_empty() {
             let files: Option<Vec<PathBuf>> = user
                 .attachments
@@ -139,10 +164,8 @@ impl Chat {
         match answer {
             Err(reason) => {
                 self.local = None;
-                self.warn(
-                    &format!("/retry stopped, nothing was removed: {reason}"),
-                    now,
-                );
+                // The problem first: cut to fit, it keeps the file's name.
+                self.warn(&format!("{reason} (/retry removed nothing)"), now);
                 return Vec::new();
             }
             Ok(checked) if retry.replaced && !checked.files.is_empty() => {
@@ -160,7 +183,7 @@ impl Chat {
 
     fn start_retry(&mut self, text: &str, retry: Retry) -> Vec<Effect> {
         let mut effects = self.accept(text);
-        effects.extend(self.rewind(text.trim().to_owned(), Some(retry)));
+        effects.extend(self.read_history(text.trim().to_owned(), Some(retry), false, None));
         effects
     }
 
@@ -188,59 +211,185 @@ impl Chat {
             let output = "No active thread is selected.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         }
-        let Some(range) = self.session.last_exchange() else {
+        if self.last_message().is_none() {
             let output = "No exchange to undo.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
-        };
-        let mut effects = self.accept(text);
-        let echo = text.trim().to_owned();
-        if confirmed {
-            effects.extend(self.rewind(echo, None));
-            return effects;
         }
-        let said = match &self.session.transcript[range.start] {
-            Entry::User(user) => preview(&user.text),
-            _ => String::new(),
-        };
-        self.open_form_asking(undo_form(&said), Some(Local::Undo { echo }));
+        if let Some(why) = self.kept_back() {
+            return self.answer(text, why, CommandLevel::Error);
+        }
+        let mut effects = self.accept(text);
+        effects.extend(self.read_history(text.trim().to_owned(), None, !confirmed, None));
         effects
     }
 
     /// Enter on `/undo`'s question. A thread switch would have closed it,
-    /// so the thread is the one it asked about.
+    /// so the thread is the one it asked about; whether it still ends with
+    /// the message quoted is read again.
     pub(super) fn answer_undo(&mut self) -> Vec<Effect> {
-        let Some(Some(Local::Undo { echo })) = self.close_form().map(|open| open.local) else {
+        let Some(Some(Local::Undo { echo, message_id })) = self.close_form().map(|open| open.local)
+        else {
             return Vec::new();
         };
-        self.rewind(echo, None)
+        self.read_history(echo, None, false, Some(message_id))
     }
 
-    /// Asks for the rewind; `retry` follows it.
-    fn rewind(&mut self, echo: String, retry: Option<Retry>) -> Vec<Effect> {
+    /// The last exchange's message.
+    fn last_message(&self) -> Option<&UserMessage> {
+        let range = self.session.last_exchange()?;
+        match &self.session.transcript[range.start] {
+            Entry::User(user) => Some(user),
+            _ => None,
+        }
+    }
+
+    /// Why the last exchange cannot be taken back, known without asking
+    /// the server: its message is not in this thread, or may not be.
+    fn kept_back(&self) -> Option<String> {
+        let range = self.session.last_exchange()?;
+        let Entry::User(user) = &self.session.transcript[range.start] else {
+            return None;
+        };
+        let elsewhere = self.session.transcript[range]
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Assistant(reply) => reply.dispatch.as_ref(),
+                _ => None,
+            });
+        let thread = self.thread.as_ref().map_or("", |thread| thread.id.as_str());
+        match (user.on_server, elsewhere) {
+            (OnServer::No, _) => Some(
+                "The last message was not sent: it went back to the composer when it failed. \
+                 Nothing was removed."
+                    .to_owned(),
+            ),
+            (OnServer::Unsure | OnServer::Sending, _) => Some(format!(
+                "The last message may not be in the thread: no turn of its own ran it here. \
+                 Nothing was removed. Reopen the thread to see what it holds: /thread switch \
+                 {}",
+                text::sanitize(thread)
+            )),
+            (OnServer::Yes, Some(dispatch)) => {
+                let name = [&dispatch.title, &dispatch.thread_id]
+                    .into_iter()
+                    .find(|name| !name.is_empty())
+                    .map_or("another thread", String::as_str);
+                Some(format!(
+                    "The last message ran on thread {name}, not on this one. Nothing was removed."
+                ))
+            }
+            (OnServer::Yes, None) => None,
+        }
+    }
+
+    /// Reads the thread's history for the message a rewind would take back;
+    /// [`Chat::history_read`] goes on.
+    fn read_history(
+        &mut self,
+        echo: String,
+        retry: Option<Retry>,
+        ask: bool,
+        agreed: Option<String>,
+    ) -> Vec<Effect> {
         let Some(thread) = &self.thread else {
             return Vec::new();
         };
         let thread_id = thread.id.clone();
-        let command = if retry.is_some() {
-            Owned::Retry
-        } else {
-            Owned::Undo
+        self.local = Some(running(command_of(retry.as_ref()), &echo));
+        self.rewinding = Some(Rewinding {
+            thread_id: thread_id.clone(),
+            echo,
+            retry,
+            reading: Some(Reading { ask, agreed }),
+        });
+        vec![Effect::ReadHistory { thread_id }]
+    }
+
+    /// The thread's history, read with its hidden anchors (`Err`: why it
+    /// could not be). The rewind goes ahead (or `/undo` asks) only when the
+    /// thread ends with the last exchange's message.
+    pub fn history_read(&mut self, answer: Result<Value, String>, now: Duration) -> Vec<Effect> {
+        let Some(Rewinding {
+            thread_id,
+            echo,
+            retry,
+            reading: Some(Reading { ask, agreed }),
+        }) = self.rewinding.take_if(|out| out.reading.is_some())
+        else {
+            return Vec::new();
         };
-        self.local = Some(running(command, &echo));
-        self.rewinding = Some(Rewinding { echo, retry });
-        vec![Effect::Rewind { thread_id }]
+        self.local = None;
+        let target = match answer {
+            Err(reason) => Err(format!(
+                "Could not read the thread to find the message to take back ({reason}). Nothing \
+                 was removed."
+            )),
+            Ok(history) => self
+                .last_message()
+                .and_then(|user| anchor::rewind_target(&history, user))
+                .filter(|id| agreed.as_ref().is_none_or(|agreed| agreed == id))
+                .ok_or_else(|| {
+                    format!(
+                        "The thread changed since that message (something ran after it), so \
+                         nothing was removed. Reopen the thread to see it: /thread switch {}",
+                        text::sanitize(&thread_id)
+                    )
+                }),
+        };
+        let message_id = match target {
+            Ok(message_id) => message_id,
+            Err(why) => {
+                self.show_answer(&echo, why, CommandLevel::Error);
+                return self.resume(now);
+            }
+        };
+        if ask {
+            let said = self
+                .last_message()
+                .map(|user| head(&user.text))
+                .unwrap_or_default();
+            self.open_form_asking(undo_form(&said), Some(Local::Undo { echo, message_id }));
+            return Vec::new();
+        }
+        self.local = Some(running(command_of(retry.as_ref()), &echo));
+        self.rewinding = Some(Rewinding {
+            thread_id: thread_id.clone(),
+            echo,
+            retry,
+            reading: None,
+        });
+        vec![Effect::Rewind {
+            thread_id,
+            message_id,
+        }]
     }
 
     /// The server answered the rewind: how many messages of the thread's
     /// state it removed, or (`Err`) its sentence, and then nothing changed.
     pub fn rewound(&mut self, answer: Result<u64, String>, now: Duration) -> Vec<Effect> {
-        let Some(Rewinding { echo, retry }) = self.rewinding.take() else {
+        let Some(Rewinding { echo, retry, .. }) =
+            self.rewinding.take_if(|out| out.reading.is_none())
+        else {
             return Vec::new();
         };
         self.local = None;
         let mut effects = Vec::new();
         match answer {
             Err(reason) => self.show_answer(&echo, reason, CommandLevel::Error),
+            // Nothing went (compaction took it, say): nothing changes here
+            // either, and nothing is sent again.
+            Ok(0) => {
+                let sent = if retry.is_some() {
+                    " Nothing was sent again."
+                } else {
+                    ""
+                };
+                self.show_answer(
+                    &echo,
+                    format!("Nothing was removed: the server had nothing to take back.{sent}"),
+                    CommandLevel::Warning,
+                );
+            }
             Ok(removed) => {
                 if let Some(range) = self.session.remove_last_exchange() {
                     effects.push(Effect::Removed(range));
@@ -291,8 +440,6 @@ impl Chat {
             "a message is still on its way to the server".to_owned()
         } else if self.steering.stop_out().is_some() {
             "a stop is on its way".to_owned()
-        } else if self.checking.is_some() {
-            "a message's files are being checked".to_owned()
         } else if let Some(out) = &self.command_out {
             format!("{} is running", out.words)
         } else if self.switching.is_some() {
@@ -306,8 +453,27 @@ impl Chat {
     }
 }
 
+impl Rewinding {
+    /// What holds a message typed meanwhile, for the bar.
+    pub(super) const fn under_way(&self) -> &'static str {
+        match (&self.reading, &self.retry) {
+            (Some(_), Some(_)) => "/retry is reading the thread",
+            (Some(_), None) => "/undo is reading the thread",
+            (None, _) => "the thread is being rewound",
+        }
+    }
+}
+
+fn command_of(retry: Option<&Retry>) -> Owned {
+    if retry.is_some() {
+        Owned::Retry
+    } else {
+        Owned::Undo
+    }
+}
+
 /// The server's sentence for a refused rewind: its `detail` (409 while a
-/// turn holds the thread, 404 when the exchange is gone), else the Python
+/// turn holds the thread, 404 when the message is gone), else the Python
 /// client's `Rewind failed (HTTP N).`.
 pub fn rewind_failed(error: &Error) -> String {
     match error {
@@ -346,17 +512,18 @@ fn token(path: &Path) -> String {
     }
 }
 
-/// The start of a message, for `/undo`'s question.
-fn preview(text: &str) -> String {
-    const LONGEST: usize = 60;
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= LONGEST {
-        line
-    } else {
-        let cut: String = line.chars().take(LONGEST - 3).collect();
-        format!("{}...", cut.trim_end())
+/// The start of a message for `/undo`'s question: one line, at most
+/// [`HEAD_CELLS`] cells, so the question fits an 80-column row.
+fn head(message: &str) -> String {
+    let line = text::one_line(message);
+    if text::width(&line) <= HEAD_CELLS {
+        return line;
     }
+    let (cut, _) = text::prefix_fitting(&line, HEAD_CELLS - 3);
+    format!("{}...", cut.trim_end())
 }
+
+const HEAD_CELLS: usize = 40;
 
 /// `/undo`'s question, a step of this client's own: Enter is answered
 /// here, never sent.
@@ -364,7 +531,7 @@ fn undo_form(said: &str) -> Form {
     let description = if said.is_empty() {
         "Remove your last message and its reply from the thread?".to_owned()
     } else {
-        format!("Remove your last message (\"{said}\") and its reply from the thread?")
+        format!("Remove \"{said}\" and its reply?")
     };
     let payload = json!({
         "version": 1,

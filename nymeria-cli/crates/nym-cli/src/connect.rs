@@ -720,17 +720,14 @@ mod tests {
     /// A scratch directory with a stand-in for the `nymeria` command: a
     /// script that records its arguments and then runs `body`.
     struct Helper {
-        dir: PathBuf,
+        dir: crate::test_dir::TestDir,
         sign_in: LocalSignIn,
     }
 
     impl Helper {
         fn new(test: &str, body: &str) -> Self {
             use std::os::unix::fs::PermissionsExt as _;
-            let dir =
-                std::env::temp_dir().join(format!("nym-connect-{}-{test}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("scratch directory");
+            let dir = crate::test_dir::TestDir::new(&format!("connect-{test}"));
             let script = dir.join("nymeria");
             std::fs::write(
                 &script,
@@ -758,12 +755,6 @@ mod tests {
         fn saved(&self) -> Option<serde_json::Value> {
             let text = std::fs::read_to_string(&self.sign_in.cli_config).ok()?;
             Some(serde_json::from_str(&text).expect("cli.json is JSON"))
-        }
-    }
-
-    impl Drop for Helper {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 

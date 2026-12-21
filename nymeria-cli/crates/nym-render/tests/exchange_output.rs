@@ -122,6 +122,17 @@ fn aligned_rows_tables_fences_and_lists_are_drawn_as_the_python_client_draws_the
         ),
         ["  Backend", "  url    **x**  `y`", "  # not a heading"]
     );
+    // A line of tildes or backticks with no closing fence after it is
+    // text: an underline stays, and what follows is drawn as text.
+    assert_eq!(
+        shown(&[output("Name\n~~~~\nvalue **bold**", Info)], 40),
+        ["  Name", "  ~~~~", "  value bold"]
+    );
+    assert_eq!(
+        shown(&[output("~~~\nopen *x*\n~~~ rust", Info)], 40),
+        ["  ~~~", "  open x", "  ~~~ rust"],
+        "a closing fence takes no info string"
+    );
     assert_eq!(
         shown(&[output("Options:\n\n- one\n- two\n\nTail", Info)], 40),
         ["  Options:", "", "   • one", "   • two", "", "  Tail"]
@@ -437,6 +448,7 @@ fn exchanges_sit_one_blank_row_apart_and_apart_from_a_summary_line() {
         text: "hello".to_owned(),
         attachments: Vec::new(),
         context_summary: String::new(),
+        ..UserMessage::default()
     });
     let entries = [
         summary.clone(),
