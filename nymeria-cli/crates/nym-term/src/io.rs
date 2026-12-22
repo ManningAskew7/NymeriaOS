@@ -13,13 +13,16 @@
 //! anything, so the two cannot interleave: a frame is either fully written
 //! before the terminal is restored, or dropped.
 //!
-//! Output goes through a private duplicate of the standard output handle,
-//! not through `std::io::stdout`: that one is line buffered and would cut
-//! each frame into two writes at its last line break.
+//! Output goes through a private handle ([`Output`]), not through
+//! `std::io::stdout`: that one is line buffered and would cut each frame
+//! into two writes at its last line break.
 
+#[cfg(unix)]
 use std::fs::File;
 use std::future::poll_fn;
-use std::io::{self, Write as _};
+use std::io;
+#[cfg(unix)]
+use std::io::Write as _;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, TryLockError, mpsc};
@@ -27,9 +30,11 @@ use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, EventStream, KeyCode as BackendKey, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, EventStream, KeyCode as BackendKey, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use futures_core::Stream;
-use nym_core::composer::{Key, KeyCode, Modifiers};
+use nym_core::composer::{KEY_GAP, Key, KeyCode, Modifiers};
 
 use crate::caps::Platform;
 use crate::engine::{Frame, Size};
@@ -48,7 +53,7 @@ struct Shared {
     /// last frame written.
     cursor_row: usize,
     /// The private output handle, opened on first use.
-    out: Option<File>,
+    out: Option<Output>,
     /// The bytes that set the window title the session shows, written
     /// again when the terminal is taken back after a handoff.
     title: Option<String>,
@@ -94,17 +99,38 @@ fn shared_with_patience() -> Option<MutexGuard<'static, Shared>> {
     }
 }
 
-/// A duplicate of the standard output handle, without std's line buffering.
-fn open_output() -> io::Result<File> {
+/// The terminal to write to, without std's line buffering.
+///
+/// On Windows this is the console and not a file: a console reads the bytes
+/// written to its handle in its code page, which is hardly ever UTF-8, and
+/// only its own call takes text as it is. (Switching the code page instead
+/// would switch it for the shell too, which shares the console.)
+struct Output {
     #[cfg(unix)]
-    {
-        use std::os::fd::AsFd as _;
-        Ok(File::from(io::stdout().as_fd().try_clone_to_owned()?))
-    }
+    terminal: File,
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle as _;
-        Ok(File::from(io::stdout().as_handle().try_clone_to_owned()?))
+    terminal: crossterm_winapi::Console,
+}
+
+impl Output {
+    fn open() -> io::Result<Self> {
+        #[cfg(unix)]
+        let terminal = {
+            use std::os::fd::AsFd as _;
+            File::from(io::stdout().as_fd().try_clone_to_owned()?)
+        };
+        #[cfg(windows)]
+        let terminal = crossterm_winapi::Console::output()?;
+        Ok(Self { terminal })
+    }
+
+    /// Writes all of `bytes`, UTF-8 text, in one write where the terminal
+    /// takes it whole.
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(unix)]
+        return self.terminal.write_all(bytes);
+        #[cfg(windows)]
+        return self.terminal.write_char_buffer(bytes).map(drop);
     }
 }
 
@@ -170,9 +196,9 @@ fn undo_modes() {
         }
         out.push_str(ERASE_DOWN);
         out.push_str(&modes::restore(modes));
-        if let Some(file) = state.out.as_mut() {
+        if let Some(output) = state.out.as_mut() {
             // Nothing useful can be done if the terminal is gone.
-            let _ = file.write_all(out.as_bytes());
+            let _ = output.write_all(out.as_bytes());
         }
         #[cfg(windows)]
         if let Some(saved) = state.saved_console_mode.take() {
@@ -391,7 +417,7 @@ impl Terminal {
         HANDED_OUT.store(false, Ordering::SeqCst);
         let mut state = shared();
         if state.out.is_none() {
-            state.out = Some(open_output()?);
+            state.out = Some(Output::open()?);
         }
         #[cfg(windows)]
         if state.saved_console_mode.is_none() {
@@ -410,7 +436,7 @@ impl Terminal {
             enter.push_str(title);
         }
         match state.out.as_mut() {
-            Some(file) => file.write_all(enter.as_bytes()),
+            Some(output) => output.write_all(enter.as_bytes()),
             None => Ok(()),
         }
     }
@@ -442,9 +468,9 @@ impl Drop for Terminal {
 /// handed out). Skipped when a stuck write holds the terminal.
 fn write_now(bytes: &str) {
     if let Some(mut state) = shared_with_patience()
-        && let Some(file) = state.out.as_mut()
+        && let Some(output) = state.out.as_mut()
     {
-        let _ = file.write_all(bytes.as_bytes());
+        let _ = output.write_all(bytes.as_bytes());
     }
 }
 
@@ -463,9 +489,9 @@ fn write_loop(receiver: &mpsc::Receiver<Message>, on_written: &dyn Fn(bool)) {
                 // A failed write is left to the next frame to report.
                 if state.active.is_some()
                     && !RESTORING.load(Ordering::SeqCst)
-                    && let Some(file) = state.out.as_mut()
+                    && let Some(output) = state.out.as_mut()
                 {
-                    let _ = file.write_all(title.as_bytes());
+                    let _ = output.write_all(title.as_bytes());
                 }
                 state.title = Some(title);
                 continue;
@@ -479,7 +505,7 @@ fn write_loop(receiver: &mpsc::Receiver<Message>, on_written: &dyn Fn(bool)) {
                 Ok(())
             } else {
                 let result = match state.out.as_mut() {
-                    Some(file) => file.write_all(&frame.bytes),
+                    Some(output) => output.write_all(&frame.bytes),
                     None => Ok(()),
                 };
                 if result.is_ok() {
@@ -509,6 +535,12 @@ pub enum Input {
 /// keys still lets the session paint and hear signals between batches.
 const BATCH_MAX: usize = 1024;
 
+/// The longest one batch reads. Its keys are handled as of one moment, so it
+/// has to be shorter than what tells a paste from typing: the Windows
+/// console takes tens of microseconds a key, and a thousand of them would
+/// pass for the silence that ends a paste.
+const BATCH_TIME: Duration = KEY_GAP.checked_div(2).expect("not by zero");
+
 /// The terminal's input events. Dropping it stops reading, which is what the
 /// handoff to an external program needs: nothing may steal that program's
 /// keystrokes. It idles without periodic wakeups. `S` is the input
@@ -520,6 +552,51 @@ pub struct InputStream<S = EventStream> {
     closed: fn() -> bool,
     /// The end was met behind a batch, to be said by the next call.
     ended: bool,
+    alt_codes: AltCodes,
+}
+
+/// Finds the characters the Windows console types as Alt codes. It does so
+/// for a pasted symbol that no key of the user's layout makes (a dash, a
+/// curly quote, an arrow), as for one entered on the number pad: the
+/// character comes with the release of Alt, which the input library reports
+/// as the release of that character's key.
+///
+/// What tells it from a key let go is that no key is down. A key pressed
+/// elsewhere and let go here looks the same (a terminal keeps the press of
+/// its own shortcuts), so only characters beyond ASCII are taken.
+#[derive(Debug, Default)]
+struct AltCodes {
+    /// The characters whose keys are down.
+    down: Vec<char>,
+}
+
+impl AltCodes {
+    /// `event`, or the press it stands for.
+    fn read(&mut self, event: Event) -> Event {
+        let Event::Key(key) = &event else {
+            return event;
+        };
+        let BackendKey::Char(c) = key.code else {
+            return event;
+        };
+        if key.kind != KeyEventKind::Release {
+            // One beyond 16 bits is put together from two halves and has no
+            // release of its own.
+            if c.len_utf16() == 1 && !self.down.contains(&c) {
+                self.down.push(c);
+            }
+            return event;
+        }
+        if let Some(index) = self.down.iter().position(|down| *down == c) {
+            self.down.swap_remove(index);
+        } else if !self.down.is_empty() {
+            // Another character than it was pressed as: Shift went first.
+            self.down.clear();
+        } else if !c.is_ascii() && !key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Event::Key(KeyEvent::new(key.code, KeyModifiers::NONE));
+        }
+        event
+    }
 }
 
 impl InputStream {
@@ -529,6 +606,7 @@ impl InputStream {
             events: EventStream::default(),
             closed: stdin_is_closed,
             ended: false,
+            alt_codes: AltCodes::default(),
         }
     }
 }
@@ -564,13 +642,21 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
             let event = poll_fn(|context| self.poll_event(context)).await;
             match event {
                 Some(Ok(event)) => {
-                    if let Some(input) = convert(Platform::CURRENT, event) {
+                    if let Some(input) = self.input(event) {
                         return Some(input);
                     }
                 }
                 Some(Err(_)) | None => return None,
             }
         }
+    }
+
+    fn input(&mut self, event: Event) -> Option<Input> {
+        let event = match Platform::CURRENT {
+            Platform::Windows => self.alt_codes.read(event),
+            Platform::Unix | Platform::Mac => event,
+        };
+        convert(Platform::CURRENT, event)
     }
 
     /// The library's next event. A closed terminal is the end, and the
@@ -596,12 +682,13 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
             return Vec::new();
         };
         let mut batch = vec![first];
+        let until = Instant::now() + BATCH_TIME;
         // The task's own waker: the input library wakes the waker of the
         // poll that found nothing, once, when input next arrives.
         poll_fn(|context| {
-            while batch.len() < BATCH_MAX {
+            while batch.len() < BATCH_MAX && Instant::now() < until {
                 match self.poll_event(context) {
-                    Poll::Ready(Some(Ok(event))) => batch.extend(convert(Platform::CURRENT, event)),
+                    Poll::Ready(Some(Ok(event))) => batch.extend(self.input(event)),
                     Poll::Ready(Some(Err(_)) | None) => {
                         // Said by the next call, after this batch is handled.
                         self.ended = true;
@@ -673,8 +760,6 @@ mod tests {
     use std::future::Future;
     use std::task::Waker;
 
-    use crossterm::event::KeyEvent;
-
     use super::*;
 
     /// Events as a terminal delivers them: the items in order (`None` is
@@ -694,6 +779,7 @@ mod tests {
             events: Scripted(items.into()),
             closed: || false,
             ended: false,
+            alt_codes: AltCodes::default(),
         }
     }
 
@@ -757,6 +843,93 @@ mod tests {
             Some(vec![typed('a'), typed('b')])
         );
         assert_eq!(at_once(inputs.next_batch()), None, "waits for more");
+    }
+
+    /// A terminal that always has another key, each slow to read.
+    struct Slow;
+
+    impl Stream for Slow {
+        type Item = io::Result<Event>;
+
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            std::thread::sleep(Duration::from_millis(1));
+            Poll::Ready(key('a'))
+        }
+    }
+
+    #[test]
+    fn a_batch_of_keys_slow_to_read_ends_before_it_would_look_like_a_pause() {
+        let mut inputs = InputStream {
+            events: Slow,
+            closed: || false,
+            ended: false,
+            alt_codes: AltCodes::default(),
+        };
+        let batch = at_once(inputs.next_batch()).expect("keys were waiting");
+        // Each takes a millisecond or more.
+        assert!(batch.len() <= 1 + BATCH_TIME.as_millis() as usize);
+        assert!(!batch.is_empty());
+    }
+
+    /// What `events` type, each a character, whether its key goes down, and
+    /// what is held with it.
+    fn typed_on_windows(events: &[(char, bool, KeyModifiers)]) -> String {
+        let mut codes = AltCodes::default();
+        let events = events.iter().map(|&(c, down, modifiers)| {
+            let kind = if down {
+                KeyEventKind::Press
+            } else {
+                KeyEventKind::Release
+            };
+            Event::Key(KeyEvent::new_with_kind(
+                BackendKey::Char(c),
+                modifiers,
+                kind,
+            ))
+        });
+        events
+            .filter_map(|event| convert(Platform::Windows, codes.read(event)))
+            .map(|input| match input {
+                Input::Key(Key::Press {
+                    code: KeyCode::Char(c),
+                    mods,
+                }) if mods == Modifiers::NONE => c,
+                other => panic!("no plain character: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_character_that_comes_with_the_release_of_alt_is_typed() {
+        const NONE: KeyModifiers = KeyModifiers::NONE;
+        let (down, up) = (true, false);
+        // A paste of `a–“b`: neither symbol is on the layout.
+        let paste = [
+            ('a', down, NONE),
+            ('a', up, NONE),
+            ('–', up, NONE),
+            ('“', up, KeyModifiers::ALT),
+            ('b', down, NONE),
+            ('b', up, NONE),
+        ];
+        assert_eq!(typed_on_windows(&paste), "a–“b");
+        // One of two halves leaves no key down behind it.
+        assert_eq!(
+            typed_on_windows(&[('🦀', down, NONE), ('–', up, NONE)]),
+            "🦀–"
+        );
+    }
+
+    #[test]
+    fn a_key_let_go_types_nothing_whatever_it_is_let_go_as() {
+        const NONE: KeyModifiers = KeyModifiers::NONE;
+        let (down, up) = (true, false);
+        assert_eq!(typed_on_windows(&[('é', down, NONE), ('é', up, NONE)]), "é");
+        // A French keyboard: Shift makes the `2`, and was let go first.
+        assert_eq!(typed_on_windows(&[('2', down, NONE), ('é', up, NONE)]), "2");
+        // The terminal kept the press of its own shortcut (Ctrl+V).
+        assert_eq!(typed_on_windows(&[('v', up, NONE)]), "");
+        assert_eq!(typed_on_windows(&[('é', up, KeyModifiers::CONTROL)]), "");
     }
 
     #[test]

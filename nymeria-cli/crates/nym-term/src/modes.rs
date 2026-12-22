@@ -30,7 +30,8 @@ const TITLE_PUSH: &str = "\x1b[22;0t";
 const TITLE_POP: &str = "\x1b[23;0t";
 /// The empty title, written before the pop: a terminal without a title
 /// stack then falls back to its own default instead of keeping the
-/// thread's name.
+/// thread's name. The Windows console, which has none, goes back to the
+/// title it started with, and the shell then puts back its own (D184).
 const TITLE_CLEAR: &str = "\x1b]0;\x07";
 /// The most characters a title keeps, as in the Python client.
 const TITLE_LIMIT: usize = 120;
@@ -69,9 +70,8 @@ impl Modes {
 
     /// What is worth turning on for this terminal. On Windows the keys are
     /// console input records, which carry neither a bracketed paste nor a
-    /// kitty key report, so those two are not written (written blind:
-    /// type-checked, never run, D140). The title only where the terminal
-    /// takes it ([`TerminalInfo::title`]).
+    /// kitty key report, so those two are not written (D140).
+    /// The title only where the terminal takes it ([`TerminalInfo::title`]).
     #[must_use]
     pub const fn for_terminal(platform: Platform, info: &TerminalInfo) -> Self {
         let reported = !matches!(platform, Platform::Windows);
@@ -167,10 +167,10 @@ mod tests {
             assert_eq!(restore(on(platform)), restore(Modes::all()));
         }
         let windows = on(Platform::Windows);
-        assert_eq!(enter(windows), "");
+        assert_eq!(enter(windows), TITLE_PUSH);
         let back = restore(windows);
         assert!(!back.contains(BRACKETED_PASTE_OFF) && !back.contains(KEYBOARD_POP));
-        assert!(!back.contains(TITLE_POP) && !back.contains("\x1b]0;"));
+        assert!(back.contains(TITLE_CLEAR), "the console's own title");
     }
 
     #[test]

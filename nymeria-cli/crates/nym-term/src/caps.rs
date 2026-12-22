@@ -74,8 +74,8 @@ pub struct TerminalInfo {
     /// as one (`nym_core::composer::PasteBursts`, D139).
     pub paste_bursts: bool,
     /// The window title can be set, and the old one is put back from the
-    /// terminal's title stack. The Linux console and Emacs's term print the
-    /// sequences as text; Windows is left alone (D184).
+    /// terminal's title stack (on Windows by the console, D184). The Linux
+    /// console and Emacs's term print the sequences as text.
     pub title: bool,
     /// The spinner and the other animation run (`NYMERIA_CLI_ANIMATION`
     /// switches them off; so does `--no-animation`).
@@ -160,7 +160,7 @@ impl TerminalInfo {
             !switch(&env, "NYMERIA_CLI_SYNC_OUTPUT").is_some_and(|value| is_off(&value));
         info.animation = !switch(&env, "NYMERIA_CLI_ANIMATION").is_some_and(|value| is_off(&value));
         let family = term.split('-').next().unwrap_or_default();
-        info.title = platform != Platform::Windows && !matches!(family, "dumb" | "linux" | "eterm");
+        info.title = !matches!(family, "dumb" | "linux" | "eterm");
 
         // Inside a multiplexer the brand variables describe whichever terminal
         // the multiplexer's server was started from, which may be long gone,
@@ -881,14 +881,9 @@ mod tests {
         ] {
             assert!(!detect(&[("TERM", titleless)]).title, "{titleless:?}");
         }
-        assert!(
-            !detect_on(
-                Platform::Windows,
-                &[("WT_SESSION", "1d9e"), ("TERM", "xterm-256color")]
-            )
-            .title,
-            "the console's own title is never read back, so it is left alone"
-        );
+        // Windows consoles do, and rarely set `TERM`.
+        assert!(detect_on(Platform::Windows, &[("WT_SESSION", "1d9e")]).title);
+        assert!(detect_on(Platform::Windows, &[]).title);
     }
 
     #[test]

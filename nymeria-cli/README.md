@@ -35,7 +35,8 @@ model; without `thread` it changes the default for every thread**
 ## What does not work yet
 
 - **macOS:** never built, never run.
-- **Windows:** never run. The code has only been type-checked.
+- **Windows:** new. The basics work in a console; the window closing,
+  `/copy`, the editor and the pager have not been tried.
 - **Linux on arm64:** started only under an emulator, never on a real
   machine.
 - **`/model set <id>`** changes the default for every thread. In the Python
@@ -447,7 +448,7 @@ still work. Where only the variable is missing, `TERM=xterm-256color nym`
 starts the session.
 
 **The window title** is the open thread's (`Nymeria` until it has one), and
-your shell's own comes back when you leave. It is left alone on Windows and on
+your shell's own comes back when you leave. It is left alone on
 terminals that would print it as text (`TERM=linux`, `eterm`).
 
 **Clipboard.** `/copy` has two ways:
@@ -519,7 +520,8 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | Linux, x86_64 | Built and tested: the full test suite runs here, against the real binary in a pseudo-terminal too. The static build was run here as well. |
 | Linux, arm64 | The static build runs under an emulator (`qemu`) on the x86_64 machine: it lists threads and sends a message, and the tests that drive the real binary pass there, all but the one that times the first frame. Never run on an arm64 machine. |
 | macOS (Intel and Apple silicon) | Never built and never run. Linking needs Apple's SDK, so it cannot be built on Linux. |
-| Windows (x86_64 and arm64) | Never run. The code is type-checked, and an x86_64 build links (with the GNU target). Everything about the Windows console (color, Ctrl+C, closing the window, pastes, `clip.exe`) is written from its documentation and has not been seen working. |
+| Windows, x86_64 | Built with the Visual Studio tools and run on Windows 11. Tests drive the real binary in a console there: drawing, typing, pastes, Ctrl+C, resizing and leaving. Closing the window, `clip.exe`, the editor and the pager are written from the documentation and have not been seen working. |
+| Windows, arm64 | Never built and never run. |
 
 A manual GitHub workflow (`nym-build.yml`) builds all of them on machines of
 their own; it has not been run yet.

@@ -172,7 +172,7 @@ is judged.
 | [D181](deviations/D181-no-log-file-and-no-log-level.md) | Files | No log file and no `--log-level` (dropped) |
 | [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming what works |
 | [D183](deviations/D183-sync-output-switches-the-frame-brackets.md) | Terminal | `NYMERIA_CLI_SYNC_OUTPUT` takes Python's spellings and switches the frame brackets; no probe |
-| [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is left alone on Windows and given back for the editor and the pager; a title's escape sequences are removed whole, and it is never cut inside a character |
+| [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is given back for the editor and the pager, on Windows by the console and the shell; a title's escape sequences are removed whole, and it is never cut inside a character |
 | [D185](deviations/D185-emacs-keys-not-carried-over.md) | Input | prompt_toolkit's rarer emacs keys (macros, counts, the mark, last arguments, quoted insert and more) are not commands here; Alt+C leaves `3rd` as it is |
 | [D186](deviations/D186-the-activity-time-is-the-turns.md) | Status bar | The time beside the activity is the turn's in every phase, from when its message was drawn |
 | [D187](deviations/D187-a-refused-message-never-joins-a-draft.md) | Background turns | The messages the provider refused come back as typed, into a blank draft only; else a notice says Up finds them (one that may hold a secret goes below the draft) |
